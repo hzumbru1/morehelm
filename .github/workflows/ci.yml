@@ -49,10 +49,10 @@ jobs:
       - name: Build web bundle
         run: npm run build -w apps/web
 
-  test:
-    name: Full test suite (ubuntu-latest)
+  root-tests:
+    name: Root guards & CSS tests
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -63,6 +63,48 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web bundle
+        run: npm run build -w apps/web
+
+      - name: Run root CSS, theme, primitive, hygiene & script guard tests
+        run: node --test tests/*.test.ts
+
+  server-tests:
+    name: Server tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run server test suite shard ${{ matrix.shard }}/4
+        run: cd apps/server && npx vitest run --configLoader native --shard=${{ matrix.shard }}/4
+
+  desktop-rust-tests:
+    name: Desktop Rust tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Linux desktop test dependencies
         run: |
@@ -81,18 +123,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build web bundle
-        run: npm run build -w apps/web
-
-      - name: Run root CSS, theme, primitive & script guard tests
-        run: node --test tests/*.test.ts
-
-      - name: Run server test suite
-        run: cd apps/server && npx vitest run --configLoader native
 
       - name: Run desktop Rust tests
         run: cd apps/desktop/src-tauri && cargo test
