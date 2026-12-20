@@ -76,6 +76,8 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 interface DictationButtonProps {
   disabled?: boolean
+  /** Render as a compact icon button inside the chat composer bar. */
+  compact?: boolean
   /** Append finalized dictated text into the composer. */
   onTranscript: (text: string) => void
   /** Optional error callback rendered near the composer. */
@@ -90,7 +92,12 @@ interface DictationButtonProps {
  * the user's machines — and falls back to the browser Web Speech API in
  * browser/PWA sessions.
  */
-export function DictationButton({ disabled, onTranscript, onError }: DictationButtonProps) {
+export function DictationButton({
+  disabled,
+  compact = false,
+  onTranscript,
+  onError,
+}: DictationButtonProps) {
   const [localStatus, setLocalStatus] = useState<TranscribeStatus | null>(null)
   const [listening, setListening] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
@@ -331,14 +338,51 @@ export function DictationButton({ disabled, onTranscript, onError }: DictationBu
     <>
       <button
         type="button"
-        className={listening ? 'danger' : 'ghost'}
+        className={
+          compact
+            ? listening
+              ? 'composer-icon-btn danger'
+              : 'composer-icon-btn ghost'
+            : listening
+              ? 'danger'
+              : 'ghost'
+        }
         disabled={disabled || transcribing || !supported}
         aria-pressed={listening}
-        aria-label={listening ? 'Stop dictation' : 'Dictate'}
+        aria-label={transcribing ? 'Transcribing audio' : listening ? 'Stop dictation' : 'Dictate'}
         title={title}
         onClick={handleClick}
       >
-        {transcribing ? 'Transcribing…' : listening ? 'Stop mic' : 'Dictate'}
+        {compact ? (
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            {listening ? (
+              <rect x="6" y="6" width="12" height="12" fill="currentColor" stroke="none" />
+            ) : (
+              <>
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M5 11a7 7 0 0 0 14 0" />
+                <path d="M12 18v3" />
+                <path d="M8 21h8" />
+              </>
+            )}
+          </svg>
+        ) : transcribing ? (
+          'Transcribing…'
+        ) : listening ? (
+          'Stop mic'
+        ) : (
+          'Dictate'
+        )}
       </button>
       {showBrowserFallbackAction ? (
         <button

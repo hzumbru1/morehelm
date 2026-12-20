@@ -104,6 +104,10 @@ for (const selector of [
   '.scheduled-body',
   '.activity-body',
   '.audit-body',
+  '.sidebar-scroll',
+  '.workspace-overview',
+  '.devices-body',
+  '.usage-body',
 ]) {
   test(`${selector} contains overscroll instead of chaining it to the document`, () => {
     assert.match(baseRule(selector), /overscroll-behavior:\s*contain/)
@@ -132,13 +136,16 @@ test('.ui-dialog-overlay and .ui-dialog-content are fixed overlays using --z-mod
   )
 })
 
-test('.rail stacks above the mobile sidebar so the menu toggle stays clickable', () => {
-  const railRule = baseRule('.rail')
-  assert.match(railRule, /z-index:\s*var\(--z-rail\)/, '.rail must declare z-index: var(--z-rail)')
+test('mobile .sidebar drawer slides from left: 0 above .sidebar-backdrop using z-index tokens', () => {
   assert.match(
     STYLES,
-    /@media \(max-width:\s*760px\)[\s\S]*?\.sidebar\s*\{[^}]*left:\s*56px;/,
-    'mobile .sidebar must start at left: 56px beside the compact rail',
+    /@media \(max-width:\s*760px\)[\s\S]*?\.sidebar\s*\{[^}]*left:\s*0;[\s\S]*?z-index:\s*var\(--z-sidebar\);/,
+    'mobile .sidebar must start at left: 0 with z-index: var(--z-sidebar)',
+  )
+  assert.match(
+    STYLES,
+    /@media \(max-width:\s*760px\)[\s\S]*?\.sidebar-backdrop\s*\{[^}]*left:\s*0;[\s\S]*?z-index:\s*var\(--z-backdrop\);/,
+    'mobile .sidebar-backdrop must cover from left: 0 with z-index: var(--z-backdrop)',
   )
 })
 

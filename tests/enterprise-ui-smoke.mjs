@@ -132,6 +132,22 @@ class CdpPage {
     }
     throw new Error(`Timed out waiting for: ${label}`)
   }
+  async realClick(selector) {
+    const pt = await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)})
+      if (!el) return null
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = el.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    if (!pt) throw new Error(`Could not find ${selector} to click`)
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+  }
+  async pressEscape() {
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  }
   async clickText(selector, text) {
     const clicked = await this.eval(`(() => {
       const els = [...document.querySelectorAll(${JSON.stringify(selector)})]
@@ -255,7 +271,7 @@ async function main() {
     // Reload the app and assert the legal gate does NOT reappear (#26).
     await page.send('Page.navigate', { url: baseUrl })
     const reloadedMain = await page.waitFor(
-      `document.body.textContent.includes('+ Temporary chat')`,
+      `document.body.textContent.includes('New conversation')`,
       'main workspace after reload',
     )
     const gateGoneAfterReload = await page.eval(`!document.querySelector('[role="dialog"]')`)
@@ -265,9 +281,18 @@ async function main() {
       `dismissed=${gateDismissed} api=${persistedApi} reload=${reloadedMain} noDialog=${gateGoneAfterReload}`,
     )
 
-    // 6. Verify sidebar controls (+ Temporary chat, License & terms, Research rail)
-    check('Sidebar shows "+ Temporary chat"', await page.eval(`document.body.textContent.includes('+ Temporary chat')`))
-    check('Sidebar shows "License & terms"', await page.eval(`document.body.textContent.includes('License & terms')`))
+    // 6. Verify Chat-First sidebar controls (New conversation, Temporary chat, Help & legal -> License & terms)
+    check(
+      'Sidebar shows "New conversation" and Temporary chat trigger',
+      await page.eval(
+        `document.body.textContent.includes('New conversation') && !!document.querySelector('button[aria-label="Temporary chat"]')`,
+      ),
+    )
+    await page.realClick('button[aria-label="Help and legal"]')
+    await page.waitFor(`document.body.textContent.includes('License & terms')`, 'help and legal menu')
+    check('Sidebar Help & legal menu shows "License & terms"', true)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="menu"]')`, 'help and legal menu closed')
 
     // 7. Open Settings -> Skills & plugins, Workspace -> Governance, Workspace -> SCIM 2.0
     await page.clickText('button', 'Settings')
@@ -297,7 +322,7 @@ async function main() {
     check('Creating a SCIM bearer token works live in Chrome UI', true)
 
     // 8. Open Account -> verify TOTP 2FA, Custom instructions, Cross-chat memory, MCP credentials
-    await page.clickText('button', 'Account')
+    await page.eval(`document.querySelector('button[aria-label="Account"]')?.click()`)
     await page.waitFor(`document.body.textContent.includes('Two-factor authentication (TOTP)')`, 'Account TOTP section')
     check('Account -> TOTP 2FA section renders live', true)
     check('Account -> Custom instructions renders live', await page.eval(`document.body.textContent.includes('Custom instructions')`))

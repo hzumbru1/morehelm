@@ -13,6 +13,8 @@ import { formatRelativeTime } from './MissionControl.js'
 interface NotificationsBellProps {
   /** Deep-link into a notification's conversation. */
   onOpenConversation: (conversationId: string) => void
+  /** Compact icon trigger inside the unified sidebar header. */
+  compact?: boolean
 }
 
 /** How often the bell refetches while the app is open. */
@@ -27,7 +29,10 @@ const LIST_LIMIT = 30
  * them via the live run's own permission path — a stale approval answers
  * 409 and the list refetches so the buttons disappear.
  */
-export function NotificationsBell({ onOpenConversation }: NotificationsBellProps) {
+export function NotificationsBell({
+  onOpenConversation,
+  compact = false,
+}: NotificationsBellProps) {
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [open, setOpen] = useState(false)
@@ -83,7 +88,13 @@ export function NotificationsBell({ onOpenConversation }: NotificationsBellProps
     }
   }
 
-  const triggerClass = unreadCount > 0 ? 'rail-button bell-button has-unread' : 'rail-button bell-button'
+  const triggerClass = compact
+    ? unreadCount > 0
+      ? 'sidebar-util-btn bell-button has-unread'
+      : 'sidebar-util-btn bell-button'
+    : unreadCount > 0
+      ? 'rail-button bell-button has-unread'
+      : 'rail-button bell-button'
 
   return (
     <div className="bell-root">
@@ -93,11 +104,11 @@ export function NotificationsBell({ onOpenConversation }: NotificationsBellProps
           setOpen(nextOpen)
           if (nextOpen) void refresh()
         }}
-        side="right"
-        align="end"
+        side={compact ? 'bottom' : 'right'}
+        align={compact ? 'start' : 'end'}
         ariaLabel="Notifications"
         tooltip={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
-        tooltipSide="right"
+        tooltipSide={compact ? 'bottom' : 'right'}
         className="bell-dropdown notif-popover"
         trigger={
           <button
@@ -107,8 +118,8 @@ export function NotificationsBell({ onOpenConversation }: NotificationsBellProps
           >
             <svg
               viewBox="0 0 24 24"
-              width="22"
-              height="22"
+              width={compact ? '18' : '22'}
+              height={compact ? '18' : '22'}
               fill="none"
               stroke="currentColor"
               strokeWidth="1.8"

@@ -18,6 +18,8 @@ export interface CommandPaletteProps {
   onSelectDevice: (deviceId: string) => void
   onOpenPane: (
     pane:
+      | 'devices'
+      | 'usage'
       | 'search'
       | 'library'
       | 'scheduled'
@@ -112,6 +114,26 @@ export function CommandPalette({
     }
 
     items.push(
+      {
+        id: 'action:devices',
+        group: 'Actions',
+        label: 'Open Devices',
+        keywords: 'devices computers nodes pair open terminal',
+        run: () => {
+          onOpenPane('devices')
+          onClose()
+        },
+      },
+      {
+        id: 'action:usage',
+        group: 'Actions',
+        label: 'Open Usage & quotas',
+        keywords: 'usage tokens quota breakdown limits',
+        run: () => {
+          onOpenPane('usage')
+          onClose()
+        },
+      },
       {
         id: 'action:search',
         group: 'Actions',

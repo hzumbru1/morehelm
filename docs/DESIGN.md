@@ -177,13 +177,14 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
   - `2px solid var(--accent)` bottom underline on active `<TabsTrigger>` items over a `1px` border track.
 - **Flush Bottom-Bordered Inputs:** `--field-bg` surface with `1px solid var(--border-strong)` bottom border and `2px solid var(--focus-ring)` inset focus outline (`outline-offset: -2px`).
 - **Balanced Spacing Scale:**
-  - Rail: `58px` desktop (`56px` at `<=760px`), rail buttons `48px` tall (`44px` mobile) with `4px` gap.
-  - Sidebar: `268px` desktop (`min(calc(100vw - 56px), 320px)` mobile drawer), padded New Chat block (`12px 14px`), list rows `11px 14px`.
+  - Unified collapsible Sidebar: `256px` desktop (`min(86vw, 310px)` mobile slide-over drawer at `<=760px`), calm utility top bar (`44px`), clean navigation rows (`7px 10px`), two-line conversation rows (`7px 8px`), and pinned Settings/Appearance/Account footer.
+  - Chat Top Bar: `44px` single slim breadcrumb + overflow menu + right workspace panel toggle.
+  - Chat Stream & Floating Composer: centered `780px` reading column (`20px` message gap) with a sharp `0px` floating composer frame containing an integrated bottom control bar (`+` menu, Computer selector, Model selector, Mode selector, Dictation, Send/Stop).
+  - Collapsible Right Workspace Panel: closed by default; `400px` resizable split pane on desktop (with 1-click full-width maximize and full-bleed sheet on `<=1024px`) housing `Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, and `Artifacts`.
   - Pane content padding: `22px 28px` desktop (`16px` tablet `<=1024px`, `14px` mobile `<=760px`).
   - Header bar padding: `14px 24px` desktop (`12px 14px` mobile).
   - Section gap: `22px`; Card padding: `20px 22px`; Nested subcard padding: `16px 20px`.
   - Action buttons: `9px 16px` (`6px 12px` compact), **minimum `8px` gap** (`--btn-gap`) between adjacent buttons with `flex-wrap: wrap`.
-  - Chat stream message gap: `20px`; Docked composer padding: `16px 24px`.
 
 ## Modular CSS Architecture (`apps/web/src/styles/`)
 
@@ -197,7 +198,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 
 ## Layout & Stacking Contract
 
-- **Shell & Resizable Split Panes:** `.shell` flex row holding `.rail` and `.layout` (`grid-template-columns: var(--sidebar-width) auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr)`). Four major split panes use `useResizablePane` + `<ResizeHandle>` (`apps/web/src/ui/ResizeHandle.tsx` + `apps/web/src/ui/resize.ts`) with pointer drag, double-click reset, keyboard arrow adjustments (`ArrowLeft`/`ArrowRight` 16px, `Shift+Arrow` 48px, `Home`/`End`, `Enter`/`0`), viewport-ratio clamping, and `localStorage` persistence:
+- **Shell & Resizable Split Panes:** `.shell` flex row holding `.layout` (`grid-template-columns: clamp(220px, var(--sidebar-width), 420px) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr)`, collapsing to `minmax(0, 1fr)` when `.sidebar-collapsed` is active). Four major split panes use `useResizablePane` + `<ResizeHandle>` (`apps/web/src/ui/ResizeHandle.tsx` + `apps/web/src/ui/resize.ts`) with pointer drag, double-click reset, keyboard arrow adjustments (`ArrowLeft`/`ArrowRight` 16px, `Shift+Arrow` 48px, `Home`/`End`, `Enter`/`0`), viewport-ratio clamping, and `localStorage` persistence:
   - Workspace sidebar (`overseeker-pane-sidebar`, default `268px`, `220–480px`, `maxViewportRatio: 0.45`)
   - Chat side drawers (`Files`, `Diff / PR`, `Artifacts` — `overseeker-pane-chat-side`, default `384px`, `260–680px`, `maxViewportRatio: 0.55`)
   - Files tab list (`overseeker-pane-files`, default `260px`, `180–520px`, `maxViewportRatio: 0.55`)
