@@ -1,0 +1,44 @@
+{
+  "name": "@overseeker/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.1",
+    "@electric-sql/pglite": "^0.6.1",
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.2.0",
+    "@overseeker/shared": "*",
+    "croner": "^11.1.0",
+    "docx": "^9.16.2",
+    "fastify": "^5.12.8",
+    "jose": "^6.3.0",
+    "node-pty": "^1.1.0",
+    "nodemailer": "^10.6.6",
+    "openid-client": "^6.9.1",
+    "pdf-parse": "^1.1.1",
+    "pdfkit": "^0.21.0",
+    "pg": "^8.23.1",
+    "web-push": "^4.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/nodemailer": "^7.0.12",
+    "@types/pdfkit": "^0.17.7",
+    "@types/pg": "^8.23.1",
+    "@types/web-push": "^3.6.4",
+    "@types/ws": "^8.5.0",
+    "fast-check": "^4.11.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

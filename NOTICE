@@ -1,0 +1,17 @@
+Overseeker
+Copyright 2026 Overseeker Contributors
+
+This product includes software developed as part of the Overseeker project
+(https://github.com/hzumbru1/overseeker).
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this software except in compliance with the License. You may obtain a copy of
+the License in the LICENSE file at the root of this repository or at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Third-party libraries and toolchains resolved during build or runtime (including
+npm dependencies declared in package-lock.json, Rust crates declared in
+apps/desktop/src-tauri/Cargo.lock, and optional external runtimes such as
+OpenCode and Open Terminal) are distributed under their respective upstream
+open-source licenses.

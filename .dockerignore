@@ -1,0 +1,28 @@
+# Keep the build context small and deterministic. The Dockerfile copies only
+# the manifests, packages/shared, apps/server, apps/web and scripts/install
+# explicitly, so this mostly avoids shipping local state and native builds for
+# the wrong platform. Note that `*.md` below matches the context root only --
+# Docker's `*` doesn't cross a slash -- so scripts/install/README.md still
+# reaches the image, as do the installers and templates the hub serves. The
+# guard in apps/server/test/docker-runtime-assets.test.ts checks these
+# patterns against every runtime asset, since a pattern that quietly ate one
+# would break pairing in the image while the checkout kept working.
+.git
+.github
+node_modules
+**/node_modules
+dist
+**/dist
+repos
+tests
+docs
+apps/desktop
+*.md
+!TERMS.md
+!DISCLAIMER.md
+*.log
+.env
+.env.*
+!.env.example
+apps/server/data
+.DS_Store

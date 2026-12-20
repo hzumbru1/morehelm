@@ -1,0 +1,30 @@
+# Overseeker systemd user-unit template for Linux.
+#
+# Rendered by scripts/install/install.sh and installed as
+# ~/.config/systemd/user/<unit>.service, then loaded with
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now <unit>
+# Do not edit the installed copy; edit the installer or the template and
+# re-run it instead. The unit runs a generated launcher in <prefix>/bin,
+# which reads the environment from <prefix>/etc and appends output to the
+# log file below. No sudo, no system-wide units and no other services are
+# touched.
+[Unit]
+Description=__DESCRIPTION__
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__WORKING_DIRECTORY__
+__ENVIRONMENT_LINES__
+ExecStart=__EXEC_START__
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+StandardOutput=append:__LOG_PATH__
+StandardError=append:__LOG_PATH__
+
+[Install]
+WantedBy=default.target

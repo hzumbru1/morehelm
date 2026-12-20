@@ -1,0 +1,1784 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
+import type {
+  Conversation,
+  Device,
+  HarnessId,
+  LegalAcceptanceStatus,
+  Project,
+  SessionUser,
+} from '@overseeker/shared'
+import {
+  WORKSPACE_OPEN_ERROR_PARAM,
+  archiveConversation,
+  closeEphemeralConversation,
+  createConversation,
+  createDevice,
+  createEphemeralConversation,
+  deleteConversation,
+  errorMessage,
+  getLegalAcceptance,
+  getSession,
+  isRunnableDevice,
+  listConversations,
+  listDevices,
+  listProjects,
+  logout,
+  restoreConversation,
+} from './api.js'
+import type { CreateDeviceInput } from './api.js'
+import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
+import { Login } from './components/Login.js'
+import { Devices } from './components/Devices.js'
+import { ProjectsPanel } from './components/Projects.js'
+import { ConversationList } from './components/ConversationList.js'
+import { Chat } from './components/Chat.js'
+import { TerminalPanel } from './components/Terminal.js'
+import { FilesPanel } from './components/Files.js'
+import { BrowserPanel } from './components/Browser.js'
+import { DesktopPanel } from './components/Desktop.js'
+import { UsagePanel } from './components/Usage.js'
+import { MissionControl } from './components/MissionControl.js'
+import { ScheduledTasks } from './components/ScheduledTasks.js'
+import { ResearchPanel } from './components/ResearchPanel.js'
+import { ArtifactLibrary } from './components/ArtifactLibrary.js'
+import { NotificationsBell } from './components/NotificationsBell.js'
+import { CommandPalette } from './components/CommandPalette.js'
+import { SearchPanel } from './components/Search.js'
+import { WorkspacePanel } from './components/Workspace.js'
+import { SettingsPanel } from './components/Settings.js'
+import type { SettingsTab, WorkspaceTab } from './components/Settings.js'
+import { AccountPanel } from './components/Account.js'
+import { HelpPanel } from './components/Help.js'
+import { LegalModal } from './components/LegalModal.js'
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal.js'
+import { applyTheme, initTheme, subscribeThemeChange } from './theme/themeEngine.js'
+import type { SurfaceMode } from './theme/themeEngine.js'
+import {
+  AppearanceControls,
+  Banner,
+  Button,
+  Dialog,
+  Popover,
+  ResizeHandle,
+  Tooltip,
+  TooltipProvider,
+  useResizablePane,
+} from './ui/index.js'
+
+type SessionState =
+  | { status: 'loading' }
+  | { status: 'anonymous' }
+  | { status: 'authenticated'; session: SessionUser }
+
+type PaneTab =
+  | 'terminal'
+  | 'files'
+  | 'browser'
+  | 'desktop'
+  | 'workspaces'
+  | 'activity'
+  | 'scheduled'
+  | 'research'
+  | 'library'
+  | 'search'
+  | 'account'
+  | 'settings'
+  | 'help'
+
+
+/** Stroke icon used by the rail buttons (24x24, currentColor). */
+function RailIcon({ paths }: { paths: string[] }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="22"
+      height="22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths.map((d) => (
+        <path key={d} d={d} />
+      ))}
+    </svg>
+  )
+}
+
+/** One rail tile: icon-only, name shown immediately in a right-side tooltip and for screen readers. */
+function RailButton({
+  label,
+  title,
+  active,
+  disabled,
+  onClick,
+  paths,
+}: {
+  label: string
+  title: string
+  active?: boolean
+  disabled?: boolean
+  onClick: () => void
+  paths: string[]
+}) {
+  return (
+    <Tooltip content={label} side="right" sideOffset={8}>
+      <button
+        type="button"
+        className={active ? 'rail-button active' : 'rail-button'}
+        aria-label={label}
+        aria-description={title !== label ? title : undefined}
+        aria-pressed={active}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        <RailIcon paths={paths} />
+        <span className="sr-only">{label}</span>
+      </button>
+    </Tooltip>
+  )
+}
+
+const ICON = {
+  chat: ['M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4z'],
+  terminal: [
+    'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+    'M7 9l4 3-4 3',
+    'M13 15h4',
+  ],
+  files: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
+  browser: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M3 12h18', 'M12 3a15 15 0 0 1 0 18', 'M12 3a15 15 0 0 0 0 18'],
+  desktop: ['M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z', 'M9 20h6', 'M12 16v4'],
+  workspaces: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z'],
+  audit: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3.5 6h.5', 'M3.5 12h.5', 'M3.5 18h.5'],
+  activity: ['M3 12h4l3 8 4-16 3 8h4'],
+  scheduled: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
+  research: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'],
+  library: ['M12 3l9 5-9 5-9-5z', 'M3 13l9 5 9-5', 'M3 18l9 5 9-5'],
+  search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20.5 20.5L16.7 16.7'],
+  help: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M9.5 9.3A2.6 2.6 0 1 1 12 12.4v1.1', 'M12 17h.01'],
+  account: ['M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4.5 20.5c1.4-3.8 4.4-5.2 7.5-5.2s6.1 1.4 7.5 5.2'],
+  settings: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
+  appearance: [
+    'M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A3.6 3.6 0 0 0 21 12.8 9 9 0 0 0 12 3z',
+    'M7.5 11.5h.01',
+    'M10.5 7.5h.01',
+    'M14.5 7.5h.01',
+    'M16.5 11.5h.01',
+  ],
+  logout: ['M14 4H7a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7', 'M10 12h11', 'M17 8l4 4-4 4'],
+}
+
+/** Settings sliders need their knobs; drawn separately from the line paths. */
+function SettingsIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="22"
+      height="22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M4 7h16M4 12h16M4 17h16" />
+      <circle cx="9" cy="7" r="2.2" fill="var(--bg-alt)" />
+      <circle cx="15" cy="12" r="2.2" fill="var(--bg-alt)" />
+      <circle cx="7" cy="17" r="2.2" fill="var(--bg-alt)" />
+    </svg>
+  )
+}
+
+export function App() {
+  const [authState, setAuthState] = useState<SessionState>({ status: 'loading' })
+  const [devices, setDevices] = useState<Device[]>([])
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [ephemeralConversation, setEphemeralConversation] = useState<Conversation | null>(null)
+  /** Whether the conversation list shows archived conversations instead of active ones. */
+  const [archivedView, setArchivedView] = useState(false)
+  const [projects, setProjects] = useState<Project[]>([])
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
+  const [usageKey, setUsageKey] = useState(0)
+  // A failed single-sign-on hand-off (`GET /api/workspaces/:id/open`) redirects
+  // back to the app with `?open_error=<code>`; open the Workspaces panel so the
+  // code is explained instead of silently dropped.
+  const [openErrorCode, setOpenErrorCode] = useState<string | null>(() => readWorkspaceOpenError())
+  // `?c=<conversationId>` deep link (Web Push click-through, desktop OS
+  // notifications): selected once the conversation list has loaded, then the
+  // parameter is dropped so a reload does not repeat it.
+  const [pendingConversationId, setPendingConversationId] = useState<string | null>(() =>
+    readConversationParam(),
+  )
+  const [pendingScreenshotId, setPendingScreenshotId] = useState<string | null>(() =>
+    readScreenshotParam(),
+  )
+  const [pendingArtifactToken, setPendingArtifactToken] = useState<string | null>(() =>
+    readArtifactParam(),
+  )
+  // Message a search deep link wants scrolled to (and flashed) in the chat;
+  // cleared by the chat once it has scrolled there.
+  const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null)
+  const [pane, setPane] = useState<PaneTab | null>(() =>
+    openErrorCode === null ? null : 'workspaces',
+  )
+  // Which Settings section to land on when the shell opens it (Help's admin
+  // shortcuts point at the Audit tab, now inside Settings).
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('members')
+  const [settingsInitialWorkspaceTab, setSettingsInitialWorkspaceTab] =
+    useState<WorkspaceTab>('quota')
+  const [navOpen, setNavOpen] = useState(false)
+  const [loadingData, setLoadingData] = useState(false)
+  const [dataError, setDataError] = useState('')
+  const [legalAcceptance, setLegalAcceptance] = useState<LegalAcceptanceStatus | null>(null)
+  const [legalCheckError, setLegalCheckError] = useState('')
+  const [legalRetryNonce, setLegalRetryNonce] = useState(0)
+  const [legalViewerOpen, setLegalViewerOpen] = useState(false)
+  // Offline banner: the app shell can load from the service-worker cache while
+  // the API is unreachable, so say so instead of looking mysteriously broken.
+  const online = useOnlineStatus()
+  // Dynamic HCT surface mode & accent theme engine (synced across tabs/windows).
+  const [themeState, setThemeState] = useState<{ mode: SurfaceMode; accent: string }>(() =>
+    initTheme(),
+  )
+  const sidebarPane = useResizablePane({
+    storageKey: 'overseeker-pane-sidebar',
+    defaultWidth: 268,
+    minWidth: 220,
+    maxWidth: 480,
+    direction: 'left',
+    maxViewportRatio: 0.45,
+  })
+
+  useEffect(() => subscribeThemeChange(setThemeState), [])
+
+  // Drop `?open_error=` from the address bar so a reload does not repeat the
+  // banner, and forget the code once the Workspaces panel is closed.
+  useEffect(() => {
+    clearWorkspaceOpenErrorParam()
+    clearConversationParam()
+    clearScreenshotParam()
+  }, [])
+
+  useEffect(() => {
+    if (pane !== 'workspaces') setOpenErrorCode(null)
+  }, [pane])
+
+  // Listen for same-origin desktop screenshot handoff events (NEW-23) so
+  // global Cmd/Ctrl+Shift+S can attach screenshots without full page reload.
+  useEffect(() => {
+    const onDesktopScreenshot = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: unknown }>).detail
+      if (detail && typeof detail.id === 'string' && detail.id.trim()) {
+        setPendingScreenshotId(detail.id.trim())
+      }
+    }
+    window.addEventListener('overseeker:screenshot', onDesktopScreenshot)
+    return () => window.removeEventListener('overseeker:screenshot', onDesktopScreenshot)
+  }, [])
+
+  const handlePendingScreenshotConsumed = useCallback(() => {
+    setPendingScreenshotId(null)
+  }, [])
+
+  useEffect(() => {
+    if (authState.status !== 'authenticated') {
+      setLegalAcceptance(null)
+      setLegalCheckError('')
+      return
+    }
+    let cancelled = false
+    setLegalCheckError('')
+    void getLegalAcceptance()
+      .then((status) => {
+        if (!cancelled) {
+          setLegalAcceptance(status)
+          setLegalCheckError('')
+        }
+      })
+      .catch((err: unknown) => {
+        // Fail closed (#5): never silently skip the legal acceptance gate on error.
+        if (!cancelled) {
+          setLegalAcceptance(null)
+          setLegalCheckError(errorMessage(err))
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [authState, legalRetryNonce])
+
+  // Open an org-internal artifact deep link (`#artifact=<token>`, or the
+  // legacy `?artifact=` form) once signed
+  // in; if anonymous, the token stays in state while the user signs in.
+  useEffect(() => {
+    if (authState.status !== 'authenticated' || !pendingArtifactToken) return
+    clearArtifactParam()
+    setPane('library')
+  }, [authState.status, pendingArtifactToken])
+
+  // Check the session on load; a 401 means "not signed in" rather than an error.
+  useEffect(() => {
+    let cancelled = false
+    getSession()
+      .then((session) => {
+        if (!cancelled) setAuthState({ status: 'authenticated', session })
+      })
+      .catch(() => {
+        // Any /me failure (401, network) means "not signed in" for the MVP.
+        if (!cancelled) setAuthState({ status: 'anonymous' })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const session = authState.status === 'authenticated' ? authState.session : null
+  // Audit is owner/admin-only; members never see the control or the panel.
+  const canViewAudit = session !== null && (session.role === 'owner' || session.role === 'admin')
+  const canManageDevices = canViewAudit
+  // Workspace links are visible to every member; only owners/admins may add,
+  // manage every entry (personal entries stay editable by their owner) or
+  // provision an Overseeker-managed OpenChamber.
+  const canManageWorkspaces = canViewAudit
+  // Settings is open to workspace owners/admins *and* the deployment's
+  // instance admin (a server seat independent of the org role). Only
+  // owners/admins get the Members tab; an instance-admin-only account lands on
+  // the Instance tab and never calls /api/members.
+  // The panel's Instance tab is gated separately: it is only offered once
+  // GET /api/admin/settings succeeds for the deployment's instance admin (the
+  // first account that registered), so org admins without that seat never see it.
+  const canViewSettings = canViewAudit || session?.instanceAdmin === true
+
+  // Load org data once signed in AND legal terms are accepted (#5).
+  const termsAccepted = legalAcceptance?.accepted === true
+  useEffect(() => {
+    if (!session) {
+      setDevices([])
+      setConversations([])
+      setProjects([])
+      setSelectedDeviceId(null)
+      setSelectedConversationId(null)
+      // While the session check is still in flight, keep a pane opened by an
+      // `?open_error=` redirect (it is shown once the user is known to be signed
+      // in); clear panes once the visit is confirmed signed out.
+      if (authState.status !== 'loading') setPane(null)
+      return
+    }
+    if (!termsAccepted) {
+      setLoadingData(false)
+      return
+    }
+    let cancelled = false
+    setLoadingData(true)
+    setDataError('')
+    Promise.all([listDevices(), listConversations(), listProjects()])
+      .then(([loadedDevices, loadedConversations, loadedProjects]) => {
+        if (cancelled) return
+        setDevices(loadedDevices)
+        setConversations(loadedConversations)
+        setProjects(loadedProjects)
+        const defaultDevice =
+          loadedDevices.find((device) => isRunnableDevice(device, session.user.id)) ??
+          loadedDevices.find((device) => !device.disconnectedAt && device.accessLevel === 'read') ??
+          null
+        setSelectedDeviceId((current) => current ?? defaultDevice?.id ?? null)
+        setSelectedConversationId((current) => current ?? loadedConversations[0]?.id ?? null)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setDataError(errorMessage(err))
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingData(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [session?.user.id, authState.status, termsAccepted])
+
+  const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
+  const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
+  const selectedDeviceRunnable =
+    selectedDevice !== null && isRunnableDevice(selectedDevice, session?.user.id)
+  const selectedDeviceReadable =
+    selectedDevice !== null &&
+    !selectedDevice.disconnectedAt &&
+    (selectedDeviceRunnable || selectedDevice.accessLevel === 'read')
+  const selectedConversation =
+    ephemeralConversation ??
+    conversations.find((conversation) => conversation.id === selectedConversationId) ??
+    null
+
+  // Terminal and Files are available per selected device; Files is remote-only.
+  const terminalAvailable = selectedDeviceRunnable && selectedDevice?.capabilities.terminal === true
+  const filesAvailable = selectedDeviceReadable && selectedDevice?.kind === 'open-terminal'
+  // Browser and Desktop are proxied through a configured open-terminal device.
+  // The server still reports these capability flags as false for now, so fall
+  // back to "configured open-terminal" (base URL or stored token).
+  const remoteConfigured =
+    selectedDevice?.kind === 'open-terminal' &&
+    (selectedDevice.hasToken === true || Boolean(selectedDevice.config?.baseUrl))
+  const browserAvailable =
+    selectedDeviceRunnable && (selectedDevice?.capabilities.browser === true || remoteConfigured)
+  const desktopAvailable =
+    selectedDeviceRunnable && (selectedDevice?.capabilities.desktop === true || remoteConfigured)
+
+  // Close the pane if the selected device stops supporting the active tab.
+  useEffect(() => {
+    if (pane === 'terminal' && !terminalAvailable) setPane(null)
+    if (pane === 'files' && !filesAvailable) setPane(null)
+    if (pane === 'browser' && !browserAvailable) setPane(null)
+    if (pane === 'desktop' && !desktopAvailable) setPane(null)
+    if (pane === 'settings' && !canViewSettings) setPane(null)
+  }, [pane, terminalAvailable, filesAvailable, browserAvailable, desktopAvailable, canViewAudit, canViewSettings])
+
+  // On phones the sidebar is an off-canvas drawer; Escape closes it.
+  useEffect(() => {
+    if (!navOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNavOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [navOpen])
+
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && event.target === window) {
+        setPaletteOpen(false)
+        setShortcutsOpen(false)
+        return
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            target.closest('.xterm, [data-terminal], input, textarea, select'))
+        ) {
+          const inTerminal = Boolean(target.closest('.xterm, [data-terminal]'))
+          // Ignore Ctrl+K in terminals so readline kill-line works, and do not hijack editable fields.
+          if (!inTerminal || (event.ctrlKey && !event.metaKey)) return
+        }
+        event.preventDefault()
+        setPaletteOpen((open) => !open)
+        return
+      }
+      if (event.key === '?' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            target.closest('.xterm, [data-terminal], input, textarea, select'))
+        ) {
+          return
+        }
+        event.preventDefault()
+        setShortcutsOpen((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  function togglePane(tab: PaneTab) {
+    setPane((current) => (current === tab ? null : tab))
+  }
+
+  function handleSelectDevice(id: string) {
+    setSelectedDeviceId(id)
+    setNavOpen(false)
+  }
+
+  // Bumped by "Show Devices" so the focus effect below re-runs after React has
+  // committed the sidebar-open render. On a phone the sidebar is an off-canvas
+  // drawer that stays `visibility: hidden` until its `open` class lands, and
+  // focusing an input inside it before that commit is silently ignored.
+  const [focusDevicesTick, setFocusDevicesTick] = useState(0)
+
+  /** Refetch the project list after a sidebar create/edit/delete/upload. */
+  async function refreshProjects() {
+    try {
+      setProjects(await listProjects())
+    } catch (err: unknown) {
+      setDataError(errorMessage(err))
+    }
+  }
+
+  /** Refetch the conversation list after a project delete unassigns some. */
+  async function refreshConversations() {
+    try {
+      setConversations(await listConversations(archivedView))
+    } catch (err: unknown) {
+      setDataError(errorMessage(err))
+    }
+  }
+
+  // Sequence for the Active/Archived toggle below (C14), incremented per
+  // switch so a slow earlier response cannot overwrite the newer view's
+  // list — the same pattern as the artifact library's reload sequencing.
+  const conversationListSeq = useRef(0)
+
+  /** Switch the conversation list between active and archived, refetching. */
+  function handleShowArchivedChange(archived: boolean) {
+    setArchivedView(archived)
+    const seq = ++conversationListSeq.current
+    void (async () => {
+      try {
+        const loaded = await listConversations(archived)
+        if (seq === conversationListSeq.current) setConversations(loaded)
+      } catch (err: unknown) {
+        if (seq === conversationListSeq.current) setDataError(errorMessage(err))
+      }
+    })()
+  }
+
+  /** Fork: the new conversation belongs to the signed-in user; show it. */
+  async function handleForkedConversation(conversation: Conversation) {
+    await refreshConversations()
+    handleSelectConversation(conversation.id)
+  }
+
+  /** Archive: the conversation leaves whichever list is showing it. */
+  async function handleArchiveConversation(id: string) {
+    await archiveConversation(id)
+    setConversations((current) => current.filter((conversation) => conversation.id !== id))
+  }
+
+  /**
+   * Restore: from the archived view this switches back to the active
+   * list (where the conversation now lives) keeping the selection;
+   * anywhere else the row is updated in place.
+   */
+  async function handleRestoreConversation(id: string) {
+    await restoreConversation(id)
+    if (archivedView) {
+      setArchivedView(false)
+      try {
+        setConversations(await listConversations(false))
+      } catch (err: unknown) {
+        setDataError(errorMessage(err))
+      }
+    } else {
+      setConversations((current) =>
+        current.map((conversation) => {
+          if (conversation.id !== id) return conversation
+          const next = { ...conversation }
+          delete next.archivedAt
+          return next
+        }),
+      )
+    }
+  }
+
+  /** Hard delete: drop the row; clear the selection when it was open. */
+  async function handleDeleteConversation(id: string) {
+    await deleteConversation(id)
+    setConversations((current) => current.filter((conversation) => conversation.id !== id))
+    if (selectedConversationId === id) setSelectedConversationId(null)
+  }
+
+  /**
+   * Reveal the sidebar and put the cursor in the Devices form: it is always on
+   * screen on a desktop but is an off-canvas drawer on a phone, and "Add a
+   * device" from the help pane or the empty-chat callout should land on the form
+   * rather than silently opening a menu.
+   */
+  function handleShowDevices() {
+    setNavOpen(true)
+    setFocusDevicesTick((tick) => tick + 1)
+  }
+
+  useEffect(() => {
+    if (focusDevicesTick === 0) return
+    // The effect runs after the commit that adds the sidebar's `open` class.
+    // On a phone the drawer starts out `visibility: hidden` and only becomes
+    // focusable once its 220ms slide-in transition is under way, so retry a few
+    // times instead of betting on one delay (the input itself never changes).
+    let timer = 0
+    let attempts = 0
+    const focusInput = () => {
+      const input = document.getElementById('device-name')
+      if (!(input instanceof HTMLInputElement)) return
+      input.focus()
+      if (document.activeElement === input) {
+        input.scrollIntoView?.({ block: 'nearest' })
+        return
+      }
+      if (attempts < 4) {
+        attempts += 1
+        timer = window.setTimeout(focusInput, 80)
+      }
+    }
+    timer = window.setTimeout(focusInput, 0)
+    return () => window.clearTimeout(timer)
+  }, [focusDevicesTick])
+
+  function handleSignedIn(nextSession: SessionUser) {
+    setAuthState({ status: 'authenticated', session: nextSession })
+  }
+
+  async function handleLogout() {
+    try {
+      await logout()
+    } catch {
+      /* logging out locally is still fine */
+    }
+    setAuthState({ status: 'anonymous' })
+  }
+
+  async function handleAddDevice(input: CreateDeviceInput) {
+    const device = await createDevice(input)
+    setDevices((current) => [device, ...current])
+    setSelectedDeviceId(device.id)
+  }
+
+  /** Refetch the device list after a sidebar edit/delete so rows stay in sync. */
+  async function refreshDevices() {
+    try {
+      const loaded = await listDevices()
+      setDevices(loaded)
+      // Falling back to the first runnable device keeps the sidebar useful after
+      // the selected device was deleted.
+      setSelectedDeviceId((current) => {
+        if (current && loaded.some((device) => device.id === current)) return current
+        const fallback =
+          loaded.find((device) => isRunnableDevice(device, session?.user.id)) ??
+          loaded.find((device) => !device.disconnectedAt && device.accessLevel === 'read') ??
+          null
+        return fallback?.id ?? null
+      })
+    } catch (err: unknown) {
+      setDataError(errorMessage(err))
+    }
+  }
+
+  /**
+   * Re-fetch the signed-in session after Settings changed a role or removed a
+   * member: the account's own role (or instance-admin seat) may have changed.
+   * An expired/revoked session drops back to the login screen.
+   */
+  async function handleSessionChanged() {
+    try {
+      const refreshed = await getSession()
+      setAuthState({ status: 'authenticated', session: refreshed })
+    } catch {
+      setAuthState({ status: 'anonymous' })
+    }
+  }
+
+  async function handleCreateConversation(input: {
+    deviceId: string
+    harness: HarnessId
+    title?: string
+    model?: string
+    cwd?: string
+    projectId?: string
+  }) {
+    if (ephemeralConversation) {
+      void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
+      setEphemeralConversation(null)
+    }
+    const conversation = await createConversation(input)
+    setConversations((current) => [conversation, ...current])
+    setSelectedDeviceId(conversation.deviceId)
+    setSelectedConversationId(conversation.id)
+    setUsageKey((key) => key + 1)
+  }
+
+  async function handleNewConversationFromPalette() {
+    const targetDevice =
+      runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
+    if (!targetDevice) {
+      handleShowDevices()
+      return
+    }
+    const harness: HarnessId = targetDevice.capabilities.harnesses.includes('opencode')
+      ? 'opencode'
+      : targetDevice.capabilities.harnesses[0] ?? 'opencode'
+    try {
+      setDataError('')
+      await handleCreateConversation({ deviceId: targetDevice.id, harness })
+      setPane(null)
+      setNavOpen(false)
+    } catch (err) {
+      setDataError(errorMessage(err))
+    }
+  }
+
+  async function handleStartEphemeralChat() {
+    const targetDevice =
+      runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
+    if (!targetDevice) {
+      setDataError('Register a device first to start a temporary chat.')
+      return
+    }
+    if (ephemeralConversation) {
+      void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
+    }
+    try {
+      setDataError('')
+      const harness: HarnessId = targetDevice.capabilities.harnesses.includes('opencode')
+        ? 'opencode'
+        : targetDevice.capabilities.harnesses[0] ?? 'opencode'
+      const created = await createEphemeralConversation({
+        deviceId: targetDevice.id,
+        harness,
+      })
+      setEphemeralConversation(created)
+      setSelectedDeviceId(created.deviceId)
+      setPane(null)
+      setNavOpen(false)
+    } catch (err) {
+      setDataError(errorMessage(err))
+    }
+  }
+
+  async function handleCloseEphemeralChat() {
+    if (!ephemeralConversation) return
+    const id = ephemeralConversation.id
+    setEphemeralConversation(null)
+    try {
+      await closeEphemeralConversation(id)
+    } catch {
+      /* already gone */
+    }
+  }
+
+  function handleConversationModelChanged(id: string, model: string | null) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (model) next.model = model
+        else delete next.model
+        return next
+      }),
+    )
+  }
+
+  function handleConversationPlanModeChanged(id: string, planMode: boolean) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (planMode) next.planMode = true
+        else delete next.planMode
+        return next
+      }),
+    )
+  }
+
+  function handleConversationComputerUseChanged(id: string, computerUse: boolean) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (computerUse) next.computerUse = true
+        else delete next.computerUse
+        return next
+      }),
+    )
+  }
+
+  function handleConversationEnabledMcpsChanged(id: string, servers: string[] | null) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (servers !== null) next.enabledMcpServers = servers
+        else delete next.enabledMcpServers
+        return next
+      }),
+    )
+  }
+
+  function handleConversationCwdChanged(id: string, cwd: string | null) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (cwd) next.cwd = cwd
+        else delete next.cwd
+        return next
+      }),
+    )
+  }
+
+  function handleConversationProjectChanged(id: string, projectId: string | null) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (projectId) next.projectId = projectId
+        else delete next.projectId
+        return next
+      }),
+    )
+  }
+
+  function handleSelectConversation(id: string) {
+    if (ephemeralConversation) {
+      void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
+      setEphemeralConversation(null)
+    }
+    setHighlightMessageId(null)
+    // Opening a compressed chat restores it on the server, so the
+    // badge has done its job — don't leave it claiming otherwise
+    // until the next list refresh.
+    setConversations((current) =>
+      current.some((conversation) => conversation.id === id && conversation.coldArchivedAt)
+        ? current.map((conversation) => {
+            if (conversation.id !== id) return conversation
+            const next = { ...conversation }
+            delete next.coldArchivedAt
+            return next
+          })
+        : current,
+    )
+    setSelectedConversationId(id)
+    setUsageKey((key) => key + 1)
+    setNavOpen(false)
+  }
+
+  // Record the most recently used device (the selected conversation's)
+  // for the desktop quick-entry window's picker default. localStorage is
+  // shared with that window — same hub origin, same webview data store.
+  useEffect(() => {
+    if (!selectedConversationId) return
+    const conversation = conversations.find((entry) => entry.id === selectedConversationId)
+    if (!conversation) return
+    try {
+      window.localStorage.setItem(LAST_DEVICE_STORAGE_KEY, conversation.deviceId)
+    } catch {
+      /* storage unavailable — quick entry falls back to the first device */
+    }
+  }, [selectedConversationId, conversations])
+
+  // Apply a `?c=` deep link once the conversation list knows the id. An id
+  // the user cannot see (another org, deleted) is dropped silently — the
+  // parameter is already out of the address bar, so nothing repeats.
+  useEffect(() => {
+    if (!pendingConversationId || conversations.length === 0) return
+    if (conversations.some((conversation) => conversation.id === pendingConversationId)) {
+      handleSelectConversation(pendingConversationId)
+    }
+    setPendingConversationId(null)
+  }, [pendingConversationId, conversations])
+
+  /** Deep-link from Mission Control / a notification: select and show the chat. */
+  function handleOpenConversation(id: string) {
+    handleSelectConversation(id)
+    setPane(null)
+  }
+
+  /** Deep-link from search: select the conversation and scroll to the message. */
+  function handleOpenSearchResult(conversationId: string, messageId?: string) {
+    setSelectedConversationId(conversationId)
+    setHighlightMessageId(messageId ?? null)
+    setUsageKey((key) => key + 1)
+    setNavOpen(false)
+    setPane(null)
+  }
+
+  const paneTabs = (
+    <div className="tabs" role="tablist" aria-label="Conversation workspace">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={pane === null}
+        className={pane === null ? 'tab active' : 'tab'}
+        title="Back to the conversation"
+        onClick={() => setPane(null)}
+      >
+        Chat
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={pane === 'terminal'}
+        className={pane === 'terminal' ? 'tab active' : 'tab'}
+        disabled={!terminalAvailable}
+        title={
+          terminalAvailable
+            ? 'Open a shell on the selected device'
+            : 'Select a device with terminal capability'
+        }
+        onClick={() => setPane('terminal')}
+      >
+        Terminal
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={pane === 'files'}
+        className={pane === 'files' ? 'tab active' : 'tab'}
+        disabled={!filesAvailable}
+        title={
+          filesAvailable
+            ? 'Browse files on the selected open-terminal device'
+            : 'Files are available for open-terminal devices'
+        }
+        onClick={() => setPane('files')}
+      >
+        Files
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={pane === 'browser'}
+        className={pane === 'browser' ? 'tab active' : 'tab'}
+        disabled={!browserAvailable}
+        title={
+          browserAvailable
+            ? 'Open a remote browser on the selected device'
+            : 'Browser is available for configured open-terminal devices'
+        }
+        onClick={() => setPane('browser')}
+      >
+        Browser
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={pane === 'desktop'}
+        className={pane === 'desktop' ? 'tab active' : 'tab'}
+        disabled={!desktopAvailable}
+        title={
+          desktopAvailable
+            ? 'View and control the desktop of the selected device'
+            : 'Desktop is available for configured open-terminal devices'
+        }
+        onClick={() => setPane('desktop')}
+      >
+        Desktop
+      </button>
+    </div>
+  )
+
+  if (authState.status === 'loading') {
+    return (
+      <TooltipProvider>
+        <div className="loading">Loading Overseeker…</div>
+      </TooltipProvider>
+    )
+  }
+
+  if (!session) {
+    return (
+      <TooltipProvider>
+        <div className="auth-shell">
+          <OfflineBanner online={online} />
+          <UpdateBanner />
+          <Login onAuthenticated={handleSignedIn} />
+        </div>
+      </TooltipProvider>
+    )
+  }
+
+  return (
+    <TooltipProvider delayDuration={150} skipDelayDuration={300}>
+      <div className="app">
+      <OfflineBanner online={online} />
+      <UpdateBanner />
+      <SsoLinkBanner />
+      <div className="shell">
+        <nav className="rail" aria-label="Primary">
+          <Tooltip
+            content={navOpen ? 'Close workspace menu' : 'Open workspace menu'}
+            side="right"
+            sideOffset={8}
+          >
+            <button
+              type="button"
+              className="icon-button nav-toggle"
+              aria-label={navOpen ? 'Close workspace menu' : 'Open workspace menu'}
+              aria-expanded={navOpen}
+              aria-controls="workspace-sidebar"
+              onClick={() => setNavOpen((open) => !open)}
+            >
+              <span aria-hidden="true">{navOpen ? '\u2715' : '\u2630'}</span>
+            </button>
+          </Tooltip>
+          <Tooltip content="Overseeker (Chat)" side="right" sideOffset={8}>
+            <button
+              type="button"
+              className="rail-logo"
+              aria-label="Overseeker — back to chat"
+              onClick={() => setPane(null)}
+            >
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"
+                />
+                <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
+              </svg>
+            </button>
+          </Tooltip>
+          <RailButton
+            label="Chat"
+            title="Chat"
+            active={pane === null}
+            onClick={() => setPane(null)}
+            paths={ICON.chat}
+          />
+          <RailButton
+            label="Workspaces"
+            title={
+              pane === 'workspaces'
+                ? 'Hide the workspace links panel'
+                : 'OpenChamber and Open Terminal links for this workspace'
+            }
+            active={pane === 'workspaces'}
+            onClick={() => togglePane('workspaces')}
+            paths={ICON.workspaces}
+          />
+          <RailButton
+            label="Mission Control"
+            title="Mission Control: live agent runs on every device in your workspaces"
+            active={pane === 'activity'}
+            onClick={() => togglePane('activity')}
+            paths={ICON.activity}
+          />
+          <RailButton
+            label="Scheduled"
+            title="Scheduled tasks: prompts the hub runs for you on a schedule"
+            active={pane === 'scheduled'}
+            onClick={() => togglePane('scheduled')}
+            paths={ICON.scheduled}
+          />
+          <RailButton
+            label="Research"
+            title="Research mode: long-running multi-source investigations ending in a report artifact"
+            active={pane === 'research'}
+            onClick={() => togglePane('research')}
+            paths={ICON.research}
+          />
+          <RailButton
+            label="Artifacts"
+            title="Artifacts library: documents, sheets and slides from your conversations"
+            active={pane === 'library'}
+            onClick={() => togglePane('library')}
+            paths={ICON.library}
+          />
+          <RailButton
+            label="Search"
+            title="Search conversations, messages and projects across your workspaces"
+            active={pane === 'search'}
+            onClick={() => togglePane('search')}
+            paths={ICON.search}
+          />
+          <span className="rail-spacer" />
+          {termsAccepted ? <NotificationsBell onOpenConversation={handleOpenConversation} /> : null}
+          <RailButton
+            label="Account"
+            title={
+              pane === 'account'
+                ? 'Hide account'
+                : 'Your account: password and notification preferences'
+            }
+            active={pane === 'account'}
+            onClick={() => togglePane('account')}
+            paths={ICON.account}
+          />
+          {canViewSettings ? (
+            <Tooltip content="Settings" side="right" sideOffset={8}>
+              <button
+                type="button"
+                className={pane === 'settings' ? 'rail-button active' : 'rail-button'}
+                aria-label="Settings"
+                aria-pressed={pane === 'settings'}
+                onClick={() => togglePane('settings')}
+              >
+                <SettingsIcon />
+                <span className="sr-only">Settings</span>
+              </button>
+            </Tooltip>
+          ) : null}
+          <Popover
+            trigger={
+              <button
+                type="button"
+                className="rail-button"
+                aria-label="Appearance"
+              >
+                <RailIcon paths={ICON.appearance} />
+                <span className="sr-only">Appearance</span>
+              </button>
+            }
+            side="right"
+            align="end"
+            ariaLabel="Appearance"
+            tooltip="Appearance"
+            tooltipSide="right"
+            className="popover"
+          >
+            <AppearanceControls
+              mode={themeState.mode}
+              accent={themeState.accent}
+              onChange={(m, a) => applyTheme(m, a)}
+              compact
+            />
+          </Popover>
+          <RailButton
+            label="Log out"
+            title="Log out"
+            onClick={() => void handleLogout()}
+            paths={ICON.logout}
+          />
+        </nav>
+
+
+      <div
+        className="layout"
+        style={{ '--sidebar-width': `${sidebarPane.width}px` } as CSSProperties}
+      >
+        {navOpen ? (
+          <button
+            type="button"
+            className="sidebar-backdrop"
+            aria-label="Close workspace menu"
+            onClick={() => setNavOpen(false)}
+          />
+        ) : null}
+        <aside id="workspace-sidebar" className={navOpen ? 'sidebar open' : 'sidebar'}>
+          {dataError ? <Banner tone="danger" role="alert">{dataError}</Banner> : null}
+          {loadingData ? <div className="muted small">Loading workspace…</div> : null}
+          <Devices
+            devices={devices}
+            revealTick={focusDevicesTick}
+            selectedId={selectedDeviceId}
+            onSelect={handleSelectDevice}
+            onCreate={handleAddDevice}
+            canManage={canManageDevices}
+            currentUserId={session.user.id}
+            onChanged={() => void refreshDevices()}
+          />
+          <div className="sidebar-cta-block">
+            <Button
+              variant="secondary"
+              className="sidebar-ephemeral-btn"
+              title="Start a temporary chat whose transcript is never saved or searchable and is discarded on close; only token usage counts persist"
+              onClick={() => void handleStartEphemeralChat()}
+            >
+              + Temporary chat
+            </Button>
+          </div>
+          <ConversationList
+            conversations={conversations}
+            devices={runnableDevices}
+            projects={projects}
+            selectedId={selectedConversationId}
+            onSelect={handleSelectConversation}
+            onCreate={handleCreateConversation}
+            archivedView={archivedView}
+            onShowArchivedChange={handleShowArchivedChange}
+            onArchive={handleArchiveConversation}
+            onRestore={handleRestoreConversation}
+            onDelete={handleDeleteConversation}
+            currentUserId={session.user.id}
+            canDeleteAny={canViewAudit}
+          />
+          <ProjectsPanel
+            projects={projects}
+            conversations={conversations}
+            selectedConversationId={selectedConversationId}
+            onSelectConversation={handleSelectConversation}
+            onProjectsChanged={() => void refreshProjects()}
+            onConversationsChanged={() => void refreshConversations()}
+          />
+          {termsAccepted ? (
+            <UsagePanel
+              conversationId={selectedConversationId}
+              refreshKey={usageKey}
+              canManageQuota={canViewAudit}
+            />
+          ) : null}
+          <button
+            type="button"
+            className={pane === 'help' ? 'sidebar-help-link active' : 'sidebar-help-link'}
+            title="Setup checklist, remote-computer quickstart and troubleshooting"
+            onClick={() => togglePane('help')}
+          >
+            Setup &amp; help
+          </button>
+          <button
+            type="button"
+            className="sidebar-help-link"
+            title="Apache-2.0 License, Terms of Use, and AI Agent Liability Disclaimer"
+            onClick={() => setLegalViewerOpen(true)}
+          >
+            License &amp; terms
+          </button>
+          <button
+            type="button"
+            className="profile-row"
+            title="Account"
+            onClick={() => setPane('account')}
+          >
+            <span className="profile-avatar" aria-hidden="true">
+              {session.user.name
+                .split(/\s+/)
+                .map((word) => word[0])
+                .slice(0, 2)
+                .join('')
+                .toUpperCase()}
+            </span>
+            <span className="profile-meta">
+              <span className="profile-name">{session.user.name}</span>
+              <span className="profile-sub">
+                {session.org.name} · {session.role}
+              </span>
+            </span>
+            <span className="profile-chevron" aria-hidden="true">
+              ›
+            </span>
+          </button>
+        </aside>
+        <ResizeHandle
+          label="Resize workspace sidebar"
+          handleProps={sidebarPane.handleProps}
+        />
+
+        <div className="main-col">
+          {pane === null && selectedConversation ? (
+            <div className="workspace-tabbar">{paneTabs}</div>
+          ) : null}
+          <div className={pane === null ? 'chat-slot' : 'chat-slot chat-slot-hidden'}>
+            <>
+              {selectedConversation ? (
+              <Chat
+                key={selectedConversation.id}
+                conversation={selectedConversation}
+                device={
+                  devices.find((device) => device.id === selectedConversation.deviceId) ?? null
+                }
+                projects={projects}
+                onRunFinished={() => setUsageKey((key) => key + 1)}
+                onModelChanged={(model) =>
+                  handleConversationModelChanged(selectedConversation.id, model)
+                }
+                onCwdChanged={(cwd) =>
+                  handleConversationCwdChanged(selectedConversation.id, cwd)
+                }
+                onPlanModeChanged={(planMode) =>
+                  handleConversationPlanModeChanged(selectedConversation.id, planMode)
+                }
+                onComputerUseChanged={(computerUse) =>
+                  handleConversationComputerUseChanged(selectedConversation.id, computerUse)
+                }
+                onEnabledMcpServersChanged={(servers) =>
+                  handleConversationEnabledMcpsChanged(selectedConversation.id, servers)
+                }
+                onOpenDesktop={
+                  desktopAvailable
+                    ? () => {
+                        setSelectedDeviceId(selectedConversation.deviceId)
+                        setPane('desktop')
+                      }
+                    : undefined
+                }
+                onProjectChanged={(projectId) =>
+                  handleConversationProjectChanged(selectedConversation.id, projectId)
+                }
+                onRestoreConversation={(id) => handleRestoreConversation(id)}
+                currentUserId={session.user.id}
+                ownDevices={runnableDevices}
+                onForked={(conversation) => void handleForkedConversation(conversation)}
+                onCloseEphemeral={
+                  selectedConversation.ephemeral ? () => void handleCloseEphemeralChat() : undefined
+                }
+                pendingScreenshotId={pendingScreenshotId}
+                onPendingScreenshotConsumed={handlePendingScreenshotConsumed}
+                highlightMessageId={highlightMessageId}
+                onHighlightConsumed={() => setHighlightMessageId(null)}
+              />
+            ) : (
+              <div className="chat-empty">
+                <div className="welcome-card">
+                  <h2>Welcome to Overseeker</h2>
+                  <p>
+                    Chat with coding agents on registered computers. Start a conversation against a
+                    machine — its available terminal, files, browser and desktop panes are one click
+                    away.
+                  </p>
+                  <div className="welcome-actions" role="group" aria-label="Get started">
+                    {canManageDevices ? (
+                      <button
+                        type="button"
+                        className="primary"
+                        title="Register an Open Terminal device in the sidebar: on a phone, tap ☰ to open it; on a desktop it is the Devices form on the left"
+                        onClick={handleShowDevices}
+                      >
+                        Add a device
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="secondary"
+                      title="OpenChamber links for this workspace — provision one or add an existing URL"
+                      onClick={() => togglePane('workspaces')}
+                    >
+                      Workspaces
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      title="Setup checklist, remote-computer quickstart, SSO and provider hints, troubleshooting"
+                      onClick={() => togglePane('help')}
+                    >
+                      Setup &amp; help
+                    </button>
+                  </div>
+                  <p className="muted small welcome-note">
+                    {canManageDevices
+                      ? `The device form lives in the sidebar${runnableDevices.length === 0 ? ' — register the hub’s Open Terminal or a remote computer first' : ''}.`
+                      : 'Only workspace owners and admins can add devices.'}{' '}
+                    No conversation selected yet.
+                  </p>
+                </div>
+              </div>
+              )}
+            </>
+          </div>
+
+          {pane === 'terminal' && selectedDevice && terminalAvailable ? (
+            <TerminalPanel
+              device={selectedDevice}
+              tabs={paneTabs}
+              onClose={() => setPane(null)}
+            />
+          ) : null}
+
+          {pane === 'files' && selectedDevice && filesAvailable ? (
+            <FilesPanel device={selectedDevice} tabs={paneTabs} onClose={() => setPane(null)} />
+          ) : null}
+
+          {pane === 'browser' && selectedDevice && browserAvailable ? (
+            <BrowserPanel
+              key={`browser-${selectedDevice.id}`}
+              device={selectedDevice}
+              tabs={paneTabs}
+              onClose={() => setPane(null)}
+            />
+          ) : null}
+
+          {pane === 'desktop' && selectedDevice && desktopAvailable ? (
+            <DesktopPanel
+              key={`desktop-${selectedDevice.id}`}
+              device={selectedDevice}
+              tabs={paneTabs}
+              onClose={() => setPane(null)}
+            />
+          ) : null}
+
+          {pane === 'workspaces' ? (
+            <WorkspacePanel
+              onClose={() => setPane(null)}
+              canManage={canManageWorkspaces}
+              canProvision={canManageWorkspaces}
+              currentUserId={session.user.id}
+              openErrorCode={openErrorCode ?? undefined}
+              onOpenDeviceDesktop={(deviceId) => {
+                setSelectedDeviceId(deviceId)
+                setPane('desktop')
+              }}
+            />
+          ) : null}
+
+          {pane === 'activity' ? (
+            <MissionControl
+              onClose={() => setPane(null)}
+              onOpenConversation={handleOpenConversation}
+            />
+          ) : null}
+
+          {pane === 'scheduled' ? (
+            <ScheduledTasks
+              devices={runnableDevices}
+              projects={projects}
+              conversations={conversations}
+              onClose={() => setPane(null)}
+              onOpenConversation={handleOpenConversation}
+            />
+          ) : null}
+
+          {pane === 'research' ? (
+            <ResearchPanel
+              devices={runnableDevices}
+              projects={projects}
+              onClose={() => setPane(null)}
+              onOpenConversation={handleOpenConversation}
+              onOpenArtifactsLibrary={() => setPane('library')}
+            />
+          ) : null}
+
+          {pane === 'library' ? (
+            <ArtifactLibrary
+              onClose={() => setPane(null)}
+              onOpenConversation={handleOpenConversation}
+              currentUserId={session.user.id}
+              initialSharedToken={pendingArtifactToken}
+              onSharedTokenConsumed={() => setPendingArtifactToken(null)}
+            />
+          ) : null}
+
+          {pane === 'search' ? (
+            <SearchPanel
+              onClose={() => setPane(null)}
+              onOpenConversation={handleOpenSearchResult}
+            />
+          ) : null}
+
+          {pane === 'account' ? (
+            <AccountPanel
+              session={session}
+              onClose={() => setPane(null)}
+              onSignedOut={() => setAuthState({ status: 'anonymous' })}
+              onSessionChanged={(nextSession) =>
+                setAuthState({ status: 'authenticated', session: nextSession })
+              }
+            />
+          ) : null}
+
+          {pane === 'settings' && canViewSettings ? (
+            <SettingsPanel
+              initialTab={settingsInitialTab}
+              initialWorkspaceTab={settingsInitialWorkspaceTab}
+              onClose={() => setPane(null)}
+              currentUserId={session.user.id}
+              canManageMembers={canViewAudit}
+              onSessionChanged={() => void handleSessionChanged()}
+            />
+          ) : null}
+
+          {pane === 'help' ? (
+            <HelpPanel
+              onClose={() => setPane(null)}
+              onOpenPane={(target) => {
+                if (target === 'audit') {
+                  setSettingsInitialTab('workspace')
+                  setSettingsInitialWorkspaceTab('audit')
+                  setPane('settings')
+                } else {
+                  setPane(target)
+                }
+              }}
+              onShowDevices={handleShowDevices}
+              canViewAdmin={canViewAudit}
+            />
+          ) : null}
+        </div>
+      </div>
+      </div>
+      {legalCheckError && !legalAcceptance ? (
+        <Dialog
+          open
+          onOpenChange={() => undefined}
+          dismissible={false}
+          size="sm"
+          title="Could not verify terms acceptance"
+          description="Overseeker must verify that you have accepted the current Terms of Use before loading your workspace."
+          ariaLabel="Terms verification required"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => void handleLogout()}>
+                Sign out
+              </Button>
+              <Button variant="primary" onClick={() => setLegalRetryNonce((n) => n + 1)}>
+                Retry
+              </Button>
+            </>
+          }
+        >
+          <Banner tone="danger" role="alert">
+            {legalCheckError}
+          </Banner>
+        </Dialog>
+      ) : legalAcceptance && !legalAcceptance.accepted ? (
+        <LegalModal
+          mode="gate"
+          acceptance={legalAcceptance}
+          onAccepted={(status) => setLegalAcceptance(status)}
+          onLogout={() => void handleLogout()}
+        />
+      ) : legalViewerOpen ? (
+        <LegalModal
+          mode="viewer"
+          acceptance={legalAcceptance}
+          onClose={() => setLegalViewerOpen(false)}
+        />
+      ) : null}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        conversations={conversations}
+        devices={runnableDevices}
+        canViewSettings={canViewSettings}
+        canViewAudit={canViewAudit}
+        canViewInstance={session.instanceAdmin === true}
+        onNewConversation={() => void handleNewConversationFromPalette()}
+        onOpenConversation={handleOpenConversation}
+        onSelectDevice={handleSelectDevice}
+        onOpenPane={(target) => setPane(target)}
+        onOpenSettings={(tab) => {
+          setSettingsInitialTab(tab)
+          setPane('settings')
+        }}
+      />
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+      </div>
+    </TooltipProvider>
+  )
+}
+
+/** Live `navigator.onLine` flag (the app is client-rendered; default to online). */
+function useOnlineStatus(): boolean {
+  const [online, setOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  )
+  useEffect(() => {
+    const goOnline = () => setOnline(true)
+    const goOffline = () => setOnline(false)
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
+  return online
+}
+
+/**
+ * "A new version is ready" banner: main.tsx dispatches
+ * `overseeker:update-ready` when a new service worker takes over an
+ * already-controlled page (a fresh deploy went live). Reloading swaps the
+ * running bundle for the new one; dismissing keeps the old bundle until
+ * the next navigation.
+ */
+function UpdateBanner() {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const onReady = () => setVisible(true)
+    window.addEventListener('overseeker:update-ready', onReady)
+    return () => window.removeEventListener('overseeker:update-ready', onReady)
+  }, [])
+  if (!visible) return null
+  return (
+    <div className="update-banner" role="status">
+      <span>A new version of Overseeker is ready.</span>
+      <button type="button" className="update-banner-reload" onClick={() => window.location.reload()}>
+        Reload
+      </button>
+      <button
+        type="button"
+        className="icon-button update-banner-dismiss"
+        aria-label="Dismiss update notice"
+        onClick={() => setVisible(false)}
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
+/**
+ * The outcome of linking an identity provider account (#36). The
+ * callback redirects back here rather than to the login page, because
+ * the person is already signed in and would never see that page.
+ */
+function SsoLinkBanner() {
+  const [message, setMessage] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('sso_linked') === '1') {
+        return 'Single sign-on is linked to this account. You can sign in through your identity provider from now on.'
+      }
+      const code = params.get('sso_link_error')
+      if (code === null) return null
+      if (code === 'sso_identity_conflict') {
+        return "That identity provider account couldn't be linked: it's already linked to a different user, or this account already has a different one. Nothing changed."
+      }
+      if (code === 'sso_invalid_state') {
+        return "The single sign-on link didn't finish — the session that started it is gone, or the attempt expired. Start it again from Account settings."
+      }
+      if (code === 'sso_denied') {
+        return 'The identity provider denied or cancelled the link. Nothing changed.'
+      }
+      return "Single sign-on couldn't be linked. Nothing changed; try again from Account settings."
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href)
+      if (!url.searchParams.has('sso_linked') && !url.searchParams.has('sso_link_error')) return
+      url.searchParams.delete('sso_linked')
+      url.searchParams.delete('sso_link_error')
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    } catch {
+      /* history is best-effort */
+    }
+  }, [])
+  if (!message) return null
+  return (
+    <div className="update-banner" role="status">
+      <span>{message}</span>
+      <button
+        type="button"
+        className="icon-button update-banner-dismiss"
+        aria-label="Dismiss single sign-on notice"
+        onClick={() => setMessage(null)}
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
+/** Thin banner above the shell/login when the browser reports the network is down. */
+function OfflineBanner({ online }: { online: boolean }) {
+  if (online) return null
+  return (
+    <div className="offline-banner" role="status" aria-live="polite">
+      <span aria-hidden="true">⚠</span>
+      You are offline — Overseeker needs a connection to the server. Actions will fail until the
+      network returns.
+    </div>
+  )
+}
+
+/**
+ * Read `?open_error=` left by a failed workspace single-sign-on hand-off.
+ *
+ * `GET /api/workspaces/:id/open` answers a browser navigation that cannot sign in
+ * with a redirect back to the app carrying this code (the same contract OIDC uses
+ * for `?sso_error=`). Returns `null` when the parameter is absent (nothing to
+ * report) and `''` when it is present without a code — the server contract treats
+ * an absent code as a generic open failure.
+ */
+function readWorkspaceOpenError(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    if (!params.has(WORKSPACE_OPEN_ERROR_PARAM)) return null
+    return params.get(WORKSPACE_OPEN_ERROR_PARAM)?.trim() ?? ''
+  } catch {
+    return null
+  }
+}
+
+/** Remove `open_error` from the address bar so a reload does not repeat the banner. */
+function clearWorkspaceOpenErrorParam(): void {
+  try {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has(WORKSPACE_OPEN_ERROR_PARAM)) return
+    url.searchParams.delete(WORKSPACE_OPEN_ERROR_PARAM)
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    /* history is best-effort */
+  }
+}
+
+/**
+ * Read the `?c=<conversationId>` deep link left by a Web Push click-through
+ * or a desktop OS notification. Returns null when absent/empty.
+ */
+function readConversationParam(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const value = params.get('c')?.trim()
+    return value ? value : null
+  } catch {
+    return null
+  }
+}
+
+function readScreenshotParam(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const value = params.get('screenshot')?.trim()
+    return value ? value : null
+  } catch {
+    return null
+  }
+}
+
+function clearScreenshotParam(): void {
+  try {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('screenshot')) return
+    url.searchParams.delete('screenshot')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    /* history is best-effort */
+  }
+}
+
+/**
+ * Read an artifact share token from the address bar.
+ *
+ * New links carry it in the fragment (`/#artifact=…`), which the
+ * browser never sends, so a token live for weeks doesn't land in a
+ * proxy's request line. The query form is still read because links
+ * copied before the move are sitting in chats and documents and
+ * should keep working until they expire — the same call invites made.
+ */
+function readArtifactParam(): string | null {
+  try {
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+    const fromFragment = fragment.get('artifact')?.trim()
+    if (fromFragment) return fromFragment
+    const legacy = new URLSearchParams(window.location.search).get('artifact')?.trim()
+    return legacy ? legacy : null
+  } catch {
+    return null
+  }
+}
+
+/** Remove the share token, in either form, so a reload doesn't reopen it. */
+function clearArtifactParam(): void {
+  try {
+    const url = new URL(window.location.href)
+    const fragment = new URLSearchParams(url.hash.replace(/^#/, ''))
+    let changed = false
+    if (fragment.has('artifact')) {
+      fragment.delete('artifact')
+      const rest = fragment.toString()
+      url.hash = rest ? `#${rest}` : ''
+      changed = true
+    }
+    if (url.searchParams.has('artifact')) {
+      url.searchParams.delete('artifact')
+      changed = true
+    }
+    if (changed) {
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    }
+  } catch {
+    /* history is best-effort */
+  }
+}
+
+/** Remove `c` from the address bar; the shell applies the selection itself. */
+function clearConversationParam(): void {
+  try {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('c')) return
+    url.searchParams.delete('c')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    /* history is best-effort */
+  }
+}

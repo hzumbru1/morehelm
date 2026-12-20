@@ -1,0 +1,167 @@
+/**
+ * Harness abstraction for the Overseeker MVP.
+ *
+ * Contract: docs/mvp-spec.md "Chat / ACP". A conversation runs on exactly one
+ * harness at a time; `createHarness` returns a single-use run object. The mock
+ * harness is deterministic and is limited to tests or explicitly enabled
+ * development; the ACP harness is the real agent bridge and stays optional.
+ */
+import type { HarnessId, StreamEvent } from '@overseeker/shared'
+import type { McpServer } from '@agentclientprotocol/sdk'
+import {
+  AcpHarness,
+  DEFAULT_ACP_COMMAND,
+  DEFAULT_CANCEL_GRACE_MS,
+  DEFAULT_CLOSE_TIMEOUT_MS,
+  DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  DEFAULT_SHUTDOWN_GRACE_MS,
+  parseCommandLine,
+  resolveAcpCommand,
+  type AcpCommandSource,
+  type AcpDiagnostics,
+  type AcpHarnessOptions,
+  type ResolvedAcpCommand,
+} from './acp/acp.js'
+import { MockHarness } from './acp/mock.js'
+import {
+  createRemoteAcpProcessFactory,
+  type RemoteAcpOptions,
+} from './acp/remote.js'
+
+export const ALLOW_MOCK_HARNESS_ENV = 'OVERSEEKER_ALLOW_MOCK_HARNESS'
+export const MOCK_HARNESS_DISABLED =
+  'mock harness is unavailable; use opencode (mock is allowed only in tests or with OVERSEEKER_ALLOW_MOCK_HARNESS=1 during development)'
+
+/** Tests may use mock automatically; development requires an exact opt-in. */
+export function isMockHarnessEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    env.NODE_ENV === 'test' ||
+    (env.NODE_ENV !== 'production' && env[ALLOW_MOCK_HARNESS_ENV] === '1')
+  )
+}
+
+/**
+ * One attachment handed to the agent run, with its bytes (base64). The ACP
+ * harness turns these into content blocks (see `buildPromptBlocks` in
+ * `src/acp/acp.ts`); the mock harness ignores them.
+ */
+export interface PromptAttachment {
+  /** Original filename, for the prompt reference lines and resource URIs. */
+  filename: string
+  /** Declared MIME type (allowlisted at upload; see routes/attachments.ts). */
+  mimeType: string
+  /** File bytes, base64-encoded. */
+  dataBase64: string
+  /**
+   * Text extracted from the file, when it is a PDF (see `src/pdf.ts`).
+   * The prompt route extracts it before the run starts and fails the
+   * prompt with a clear error when the PDF cannot be read; `undefined`
+   * means "not a PDF". Empty string means the PDF yielded no text (e.g.
+   * scanned images only) — the prompt builder says so in a reference line
+   * rather than sending nothing.
+   */
+  extractedText?: string
+}
+
+export interface HarnessStartInput {
+  conversationId: string
+  text: string
+  /** Attachments for this turn (see {@link PromptAttachment}). */
+  attachments?: PromptAttachment[]
+  cwd?: string
+  /**
+   * Model to start the turn on, as the ACP model config-option value
+   * (`<provider>/<model>`). Absent means the agent's default. The ACP
+   * harness applies it with `session/set_config_option` right after
+   * `session/new`; the mock harness ignores it.
+   */
+  model?: string
+  /**
+   * Plan mode: the agent plans only and must not edit files or run terminal
+   * commands. The ACP harness applies the agent's `plan` mode config
+   * option and enforces it server-side; the mock harness ignores it.
+   */
+  planMode?: boolean
+  /**
+   * Additional MCP servers to attach to the ACP session (for example,
+   * Overseeker's run-scoped desktop computer-use MCP server). Ignored by
+   * the mock harness.
+   */
+  mcpServers?: McpServer[]
+}
+
+export interface HarnessRun {
+  start(input: HarnessStartInput, emit: (event: StreamEvent) => void): Promise<void>
+  respondPermission(requestId: string, optionId: string): void
+  prepare?(input: HarnessStartInput, emit: (event: StreamEvent) => void): Promise<void>
+  dispose?(): Promise<void>
+  cancel(): void
+}
+
+export interface CreateHarnessOptions extends AcpHarnessOptions {
+  /**
+   * Run the agent on an Open Terminal device instead of the hub. When set,
+   * the ACP transport is the device's agent session (`src/acp/remote.ts`);
+   * the protocol flow, events, permissions and usage are identical.
+   */
+  remote?: RemoteAcpOptions
+}
+
+/**
+ * Create a single-use run for `harness`. 'mock' never touches the network or a
+ * child process; every other id goes through the ACP bridge (spawned lazily on
+ * `start`, so constructing one is side-effect free). With `options.remote`
+ * the bridge runs on the selected Open Terminal device instead of the hub.
+ */
+/** `OVERSEEKER_RUN_STALL_TIMEOUT_MS`: operator override for the ACP
+ * no-output deadline (0 disables the watchdog). Invalid values are
+ * ignored in favour of the built-in default. */
+function envStallTimeoutMs(): number | undefined {
+  const raw = process.env.OVERSEEKER_RUN_STALL_TIMEOUT_MS
+  if (!raw) return undefined
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : undefined
+}
+
+export function createHarness(
+  harness: HarnessId | string,
+  options: CreateHarnessOptions = {},
+): HarnessRun {
+  switch (harness) {
+    case 'mock':
+      if (!isMockHarnessEnabled()) throw new Error(MOCK_HARNESS_DISABLED)
+      return new MockHarness()
+    case 'opencode': {
+      const { remote, ...acpOptions } = options
+      return new AcpHarness({
+        ...acpOptions,
+        ...(acpOptions.stallTimeoutMs === undefined
+          ? { stallTimeoutMs: envStallTimeoutMs() }
+          : {}),
+        harness,
+        ...(remote ? { processFactory: createRemoteAcpProcessFactory(remote) } : {}),
+      })
+    }
+    default:
+      throw new Error(`unsupported harness: ${harness}`)
+  }
+}
+
+export {
+  AcpHarness,
+  MockHarness,
+  DEFAULT_ACP_COMMAND,
+  DEFAULT_CANCEL_GRACE_MS,
+  DEFAULT_CLOSE_TIMEOUT_MS,
+  DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  DEFAULT_SHUTDOWN_GRACE_MS,
+  parseCommandLine,
+  resolveAcpCommand,
+}
+export type {
+  AcpCommandSource,
+  AcpDiagnostics,
+  AcpHarnessOptions,
+  ResolvedAcpCommand,
+  RemoteAcpOptions,
+}

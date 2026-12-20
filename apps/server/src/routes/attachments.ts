@@ -1,0 +1,409 @@
+/**
+ * Chat attachments for Overseeker's native chat (R3).
+ *
+ * A user attaches an image or file to a prompt:
+ *
+ *   POST /api/conversations/:id/attachments  `{ filename, mimeType, dataBase64 }`
+ *     → `{ attachment: { id, filename, mimeType, sizeBytes, createdAt } }`
+ *   GET  /api/conversations/:id/attachments
+ *     → `{ attachments: [...] }` (metadata only)
+ *   GET  /api/conversations/:id/attachments/:attachmentId
+ *     → `{ attachment: { ..., dataBase64 } }` (for display/download)
+ *   DELETE /api/conversations/:id/attachments/:attachmentId
+ *     → `{ ok: true }` (only while no message references the attachment)
+ *
+ * The prompt route (`POST /api/conversations/:id/prompt`) accepts an
+ * optional `attachmentIds` array; the attachments are stored on the user
+ * message (`messages.attachments_json`) so the transcript shows them, and
+ * passed to the agent run as ACP content blocks (see `src/acp/acp.ts`:
+ * images as `image` blocks when the agent advertises image support, text
+ * files as embedded `resource` blocks or inline text, anything else as a
+ * file reference — the agent has no other way to read them).
+ *
+ * Storage decision: the bytes live **in the database** (`chat_attachments`,
+ * base64 in a TEXT column), following the existing convention that every
+ * durable value is a TEXT column (messages, sealed credentials, JSON blobs).
+ * That keeps the single-database deployment story — a PGlite/Postgres backup
+ * covers attachments, there is no second store to lose or permission, and no
+ * on-disk path to serve safely. The cost is database bloat, bounded by the
+ * 5 MB per-file limit below; a future move to on-disk storage under the
+ * install prefix would only change this module and `src/db.ts`.
+ *
+ * Uploads are JSON base64 rather than multipart: the server has no
+ * multipart plugin and a JSON body needs no new dependency. The upload route
+ * carries a per-route `bodyLimit` of 8 MB because Fastify's default 1 MB
+ * body limit would otherwise reject a 5 MB file before the route's own size
+ * check could answer `400`. Limits: 5 MB decoded per file, 4 attachments
+ * per prompt, images (png/jpeg/gif/webp)
+ * plus plain-text files (text/plain, text/markdown, text/csv) and PDF.
+ * Image magic bytes are checked against the declared MIME type, and PDFs
+ * against their `%PDF` prefix, so a mislabelled upload is a `400`, not a
+ * corrupt thumbnail or an unreadable PDF later. A PDF's text is extracted
+ * at prompt time (`src/pdf.ts`) and sent to the agent as context — see
+ * `buildPromptBlocks` — so an encrypted or corrupt PDF fails the prompt
+ * with a clear error instead of silently reaching the agent as a name only.
+ *
+ * Tenancy follows the conversation routes: the conversation must belong to
+ * the session's org (unknown/foreign = 404), and an attachment id that does
+ * not belong to that conversation is a 404 too. No attachment content ever
+ * reaches the audit log.
+ */
+import { Buffer } from 'node:buffer'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { ChatAttachment } from '@overseeker/shared'
+import type { Db } from '../db.js'
+import { acquireConversationWorkHold } from '../conversation-cold-archive.js'
+import { newId, nowIso } from '../db.js'
+import {
+  BadRequestError,
+  NotFoundError,
+  sendError,
+  requireSession,
+} from '../tenancy.js'
+import {
+  conversationIdParam,
+  requireCreatorConversationRow,
+  requireVisibleConversationRow,
+} from './conversations.js'
+
+/** Longest accepted attachment filename (after sanitising). */
+export const MAX_ATTACHMENT_FILENAME_LENGTH = 255
+
+/** Largest decoded attachment: 5 MiB. */
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+
+/** Largest base64 payload accepted (5 MiB decodes from ~6.8 MB of base64). */
+export const MAX_ATTACHMENT_BASE64_LENGTH = 7_100_000
+
+/**
+ * JSON body limit for the upload route: 8 MB covers a 5 MB file as base64
+ * plus the envelope. Fastify answers 413 above this, before the route runs.
+ */
+export const MAX_ATTACHMENT_BODY_LIMIT_BYTES = 8 * 1024 * 1024
+
+/** Most attachments one prompt may reference. */
+export const MAX_ATTACHMENTS_PER_PROMPT = 4
+
+/** MIME types an attachment may carry. */
+export const ALLOWED_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'application/pdf',
+])
+
+/** MIME types sent to the agent as `image` content blocks. */
+export const IMAGE_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+])
+
+/** MIME types whose content is text the agent can read inline or as a resource. */
+export const TEXT_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+])
+
+/** How much of a text file is inlined into the prompt when the agent has no embedded-resource support. */
+export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
+
+/** A stored attachment row (snake_case columns, see db.ts). Exactly one of `conversation_id` / `project_id` is set (see the scope check in db.ts). */
+export interface ChatAttachmentRow {
+  id: string
+  org_id: string
+  conversation_id: string | null
+  project_id: string | null
+  filename: string
+  mime_type: string
+  size_bytes: number
+  data_base64: string
+  created_at: string
+}
+
+/** Columns selected into {@link ChatAttachmentRow}. */
+const ATTACHMENT_COLUMNS =
+  'id, org_id, conversation_id, project_id, filename, mime_type, size_bytes, data_base64, created_at'
+
+/** Metadata columns (no bytes) for list responses. */
+const ATTACHMENT_METADATA_COLUMNS =
+  'id, org_id, conversation_id, filename, mime_type, size_bytes, created_at'
+
+/** Map a row onto the API metadata shape (never carries the bytes). */
+export function rowToChatAttachment(
+  row: Pick<ChatAttachmentRow, 'id' | 'filename' | 'mime_type' | 'size_bytes' | 'created_at'>,
+): ChatAttachment {
+  return {
+    id: row.id,
+    filename: row.filename,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    createdAt: row.created_at,
+  }
+}
+
+/** Register the attachment routes on `app`. */
+export function registerAttachmentRoutes(app: FastifyInstance, db: Db): void {
+  // 8 MB of JSON covers a 5 MB file as base64 (~6.8 MB) plus the envelope;
+  // anything larger is a 413 from Fastify before the route's own 400.
+  app.post(
+    '/api/conversations/:id/attachments',
+    { bodyLimit: MAX_ATTACHMENT_BODY_LIMIT_BYTES },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const conversation = await requireCreatorConversationRow(
+        db,
+        session.org.id,
+        session.user.id,
+        conversationIdParam(request),
+      )
+      const body = asRecord(request.body)
+      const filename = parseAttachmentFilename(body.filename)
+      const mimeType = parseAttachmentMimeType(body.mimeType)
+      const { bytes, dataBase64 } = parseAttachmentData(body.dataBase64)
+      if (!attachmentMagicMatches(bytes, mimeType)) {
+        throw new BadRequestError('the file content does not match its declared type')
+      }
+
+      const attachment: ChatAttachment = {
+        id: newId(),
+        filename,
+        mimeType,
+        sizeBytes: bytes.length,
+        createdAt: nowIso(),
+      }
+      await db.run(
+        `INSERT INTO chat_attachments
+           (id, org_id, conversation_id, filename, mime_type, size_bytes, data_base64, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          attachment.id,
+          session.org.id,
+          conversation.id,
+          attachment.filename,
+          attachment.mimeType,
+          attachment.sizeBytes,
+          dataBase64,
+          attachment.createdAt,
+        ],
+      )
+      return reply.send({ attachment })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+    },
+  )
+
+  app.get('/api/conversations/:id/attachments', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const conversation = await requireVisibleConversationRow(
+        db,
+        session.org.id,
+        session.user.id,
+        conversationIdParam(request),
+      )
+      const rows = await db.all<ChatAttachmentRow>(
+        `SELECT ${ATTACHMENT_METADATA_COLUMNS}
+           FROM chat_attachments
+          WHERE org_id = $1 AND conversation_id = $2
+          ORDER BY created_at ASC, ctid ASC`,
+        [session.org.id, conversation.id],
+      )
+      return reply.send({ attachments: rows.map(rowToChatAttachment) })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.get<{ Params: { id: string; attachmentId: string } }>(
+    '/api/conversations/:id/attachments/:attachmentId',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireVisibleConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        const row = await loadAttachmentRow(db, session.org.id, conversation.id, attachmentParam(request))
+        return reply.send({
+          attachment: { ...rowToChatAttachment(row), dataBase64: row.data_base64 },
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  app.delete<{ Params: { id: string; attachmentId: string } }>(
+    '/api/conversations/:id/attachments/:attachmentId',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      let releaseHold: (() => void) | undefined
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        releaseHold = await acquireConversationWorkHold(db, session.org.id, conversation.id)
+        const attachmentId = attachmentParam(request)
+        await loadAttachmentRow(db, session.org.id, conversation.id, attachmentId)
+        // A referenced attachment is part of the transcript: deleting it
+        // would leave a message pointing at bytes that no longer exist.
+        const referenced = await db.get(
+          `SELECT 1 AS x FROM messages
+            WHERE conversation_id = $1 AND attachments_json LIKE $2`,
+          [conversation.id, `%${attachmentId}%`],
+        )
+        if (referenced) {
+          throw new BadRequestError('this attachment is part of a sent message and cannot be deleted')
+        }
+        await db.run('DELETE FROM chat_attachments WHERE id = $1 AND org_id = $2', [
+          attachmentId,
+          session.org.id,
+        ])
+        return reply.send({ ok: true })
+      } catch (err) {
+        return sendError(reply, err)
+      } finally { releaseHold?.() }
+    },
+  )
+}
+
+/**
+ * Load one attachment's rows for a prompt: every id must belong to this
+ * conversation in this org (an unknown/foreign id is a 404, in prompt order).
+ */
+export async function loadPromptAttachments(
+  db: Db,
+  orgId: string,
+  conversationId: string,
+  attachmentIds: readonly string[],
+): Promise<ChatAttachmentRow[]> {
+  const rows: ChatAttachmentRow[] = []
+  for (const attachmentId of attachmentIds) {
+    const row = await loadAttachmentRow(db, orgId, conversationId, attachmentId)
+    rows.push(row)
+  }
+  return rows
+}
+
+/** Org- + conversation-scoped lookup; unknown/foreign ids are a 404. */
+async function loadAttachmentRow(
+  db: Db,
+  orgId: string,
+  conversationId: string,
+  attachmentId: string,
+): Promise<ChatAttachmentRow> {
+  const row = await db.get<ChatAttachmentRow>(
+    `SELECT ${ATTACHMENT_COLUMNS}
+       FROM chat_attachments
+      WHERE id = $1 AND org_id = $2 AND conversation_id = $3`,
+    [attachmentId, orgId, conversationId],
+  )
+  if (!row) throw new NotFoundError('attachment not found')
+  return row
+}
+
+/** Filename: a bare name, no path, no NUL, within the length limit. Exported for the project-attachment routes (routes/projects.ts), which share the same upload validation. */
+export function parseAttachmentFilename(value: unknown): string {
+  if (typeof value !== 'string') throw new BadRequestError('filename is required')
+  const bare = value.replace(/\\/g, '/').split('/').pop()?.trim() ?? ''
+  if (bare.length === 0) throw new BadRequestError('filename is required')
+  if (bare === '.' || bare === '..') throw new BadRequestError('filename is required')
+  if (bare.includes('\0')) throw new BadRequestError('filename must not contain NUL characters')
+  if (bare.length > MAX_ATTACHMENT_FILENAME_LENGTH) {
+    throw new BadRequestError(`filename must be ${MAX_ATTACHMENT_FILENAME_LENGTH} characters or fewer`)
+  }
+  return bare
+}
+
+/** MIME type: must be on the allowlist (lowercased, no parameters). Shared with the project-attachment routes. */
+export function parseAttachmentMimeType(value: unknown): string {
+  if (typeof value !== 'string') throw new BadRequestError('mimeType is required')
+  const mime = value.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mime)) {
+    throw new BadRequestError(
+      `mimeType must be one of: ${[...ALLOWED_ATTACHMENT_MIME_TYPES].join(', ')}`,
+    )
+  }
+  return mime
+}
+
+/** Base64 payload: valid base64, within the size limit once decoded. Shared with the project-attachment routes. */
+export function parseAttachmentData(value: unknown): { bytes: Buffer; dataBase64: string } {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new BadRequestError('dataBase64 is required')
+  }
+  if (value.length > MAX_ATTACHMENT_BASE64_LENGTH) {
+    throw new BadRequestError(`attachment must be ${MAX_ATTACHMENT_BYTES} bytes or fewer`)
+  }
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(value)) {
+    throw new BadRequestError('dataBase64 must be base64')
+  }
+  let bytes: Buffer
+  try {
+    bytes = Buffer.from(value, 'base64')
+  } catch {
+    throw new BadRequestError('dataBase64 must be base64')
+  }
+  if (bytes.length === 0) throw new BadRequestError('dataBase64 must not decode to empty')
+  if (bytes.length > MAX_ATTACHMENT_BYTES) {
+    throw new BadRequestError(`attachment must be ${MAX_ATTACHMENT_BYTES} bytes or fewer`)
+  }
+  // Normalise to canonical base64 so the stored value round-trips exactly.
+  return { bytes, dataBase64: bytes.toString('base64') }
+}
+
+/**
+ * True when the bytes start with the magic for the declared type: the image
+ * signatures for `image/*`, the `%PDF` prefix for PDFs. Plain-text types
+ * have no reliable prefix and are not sniffed.
+ */
+export function attachmentMagicMatches(bytes: Buffer, mimeType: string): boolean {
+  if (mimeType === 'image/png') {
+    return bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  }
+  if (mimeType === 'image/jpeg') {
+    return bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8
+  }
+  if (mimeType === 'image/gif') {
+    return bytes.length >= 6 && (bytes.subarray(0, 6).toString('ascii') === 'GIF87a' || bytes.subarray(0, 6).toString('ascii') === 'GIF89a')
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      bytes.length >= 12 &&
+      bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+    )
+  }
+  if (mimeType === 'application/pdf') {
+    return bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === '%PDF'
+  }
+  return true
+}
+
+function attachmentParam(request: FastifyRequest): string {
+  const raw = (request.params as { attachmentId?: unknown } | undefined)?.attachmentId
+  if (typeof raw !== 'string' || raw.length === 0) {
+    throw new BadRequestError('attachment id is required')
+  }
+  return raw
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}

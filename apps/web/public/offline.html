@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#161616" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="robots" content="noindex" />
+    <title>Overseeker — offline</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(24px, env(safe-area-inset-top)) 16px
+          max(24px, env(safe-area-inset-bottom));
+        padding-left: max(16px, env(safe-area-inset-left));
+        padding-right: max(16px, env(safe-area-inset-right));
+        background: #161616;
+        color: #f4f4f4;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+      }
+      main {
+        width: 100%;
+        max-width: 400px;
+        text-align: center;
+        background: #212124;
+        border: 1px solid #383840;
+        border-top: 3px solid #7c5cbf;
+        border-radius: 0;
+        padding: 28px 24px;
+      }
+      .eye {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 14px;
+        display: block;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+      }
+      p {
+        margin: 0 0 18px;
+        color: #c2c4cc;
+        font-size: 14px;
+      }
+      button {
+        min-height: 40px;
+        padding: 9px 18px;
+        border-radius: 0;
+        border: 1px solid #7c5cbf;
+        background: #7c5cbf;
+        color: #ffffff;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #6b4bad;
+        border-color: #6b4bad;
+      }
+      button:focus-visible {
+        outline: 2px solid #c6abff;
+        outline-offset: 2px;
+      }
+      .hint {
+        margin: 16px 0 0;
+        font-size: 12px;
+        color: #c2c4cc;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg class="eye" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+        <ellipse cx="256" cy="256" rx="158" ry="98" fill="none" stroke="#c6abff" stroke-width="26" />
+        <circle cx="256" cy="256" r="62" fill="#7c5cbf" />
+        <circle cx="256" cy="256" r="26" fill="#161616" />
+        <circle cx="232" cy="232" r="14" fill="#f4f4f4" />
+      </svg>
+      <h1>Overseeker is offline</h1>
+      <p>The app shell is cached, but this page needs the Overseeker server. Reconnect and retry.</p>
+      <button type="button" onclick="location.reload()">Retry</button>
+      <p class="hint">
+        On the same network as the server? Make sure it is running, then retry. Your chats stay on
+        the server; this page only needs a connection.
+      </p>
+    </main>
+    <script>
+      // Coming back online: reload automatically so the user lands back in the app.
+      window.addEventListener('online', function () {
+        window.location.reload()
+      })
+    </script>
+  </body>
+</html>

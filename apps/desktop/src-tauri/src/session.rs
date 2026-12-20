@@ -1,0 +1,602 @@
+//! Hub session handling for the desktop shell.
+//!
+//! Design (see `docs/desktop-shell.md`):
+//!
+//! - The hub authenticates with the HttpOnly `wb_session` cookie
+//!   (`apps/server/src/tenancy.ts`). JavaScript in the webview can never read
+//!   it, so the shell obtains the token itself: it POSTs the user's
+//!   credentials to the hub's existing `/api/auth/login` from Rust and reads
+//!   the `Set-Cookie` response header.
+//! - The token is stored in the OS keychain via the `keyring` crate
+//!   (macOS Keychain Services, Windows Credential Manager, Linux Secret
+//!   Service) under service `dev.overseeker.desktop`, account = hub origin.
+//!   It is never written to a plaintext file or a log.
+//! - The token is presented to the webview with Tauri's `set_cookie`, which
+//!   on macOS writes into the WKWebView cookie store (blocking until WebKit
+//!   confirms). The SPA then sees a normal authenticated session; no hub
+//!   endpoint or SPA change was needed.
+//! - The webview's own cookie store also persists the cookie across restarts,
+//!   so the keychain token is the restore path when that store is cleared or
+//!   the cookie expires (30-day hub TTL).
+//! - OIDC/SSO users log in through the hub page inside the webview instead:
+//!   the shell cannot perform that flow from Rust, and their session lives
+//!   only in the webview cookie store (also persistent across restarts).
+
+use cookie::{Cookie, SameSite};
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, WebviewWindow};
+use url::{Host, Url};
+
+use crate::config::{normalize_hub_url, resolve_hub_url, save_config, DesktopConfig};
+use crate::updater::updater_configured;
+
+/// Name of the hub session cookie (`apps/server/src/auth.ts`).
+pub const SESSION_COOKIE_NAME: &str = "wb_session";
+/// Mirror of the hub's `SESSION_TTL_SECONDS` (30 days).
+pub const SESSION_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Keychain service for the stored session token.
+pub const KEYCHAIN_SERVICE: &str = "dev.overseeker.desktop";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUserInfo {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    #[serde(default)]
+    pub org_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopStatus {
+    pub hub_url: Option<String>,
+    pub has_session: bool,
+    pub session_user: Option<SessionUserInfo>,
+    pub updater_configured: bool,
+}
+
+fn hub_origin(hub: &Url) -> String {
+    let mut origin = format!("{}://{}", hub.scheme(), hub.host_str().unwrap_or(""));
+    if let Some(port) = hub.port() {
+        origin.push_str(&format!(":{port}"));
+    }
+    origin
+}
+
+fn keychain_entry(hub: &Url) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, &hub_origin(hub))
+        .map_err(|e| format!("keychain unavailable: {e}"))
+}
+
+/// The keychain-stored session token for the hub, unvalidated. `None` when
+/// the user never signed in natively — the setup and OIDC flows keep their
+/// session only in the webview cookie store, which the shell cannot read.
+/// The notification poller treats a hub 401 as "signed out" itself, so no
+/// validation round-trip happens here.
+pub fn stored_session_token(hub: &Url) -> Option<String> {
+    keychain_entry(hub).ok()?.get_password().ok()
+}
+
+pub(crate) fn hub_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("Overseeker-Desktop/0.2.0")
+        .build()
+        .map_err(|e| format!("cannot build HTTP client: {e}"))
+}
+
+fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    app.get_webview_window("main")
+        .ok_or_else(|| "main window is not open".to_string())
+}
+
+fn parse_session_user(body: &serde_json::Value) -> Option<SessionUserInfo> {
+    let user = body.get("user")?;
+    Some(SessionUserInfo {
+        id: user.get("id")?.as_str()?.to_string(),
+        email: user.get("email")?.as_str()?.to_string(),
+        name: user.get("name")?.as_str().unwrap_or("").to_string(),
+        org_name: body
+            .get("org")
+            .and_then(|org| org.get("name"))
+            .and_then(|name| name.as_str())
+            .map(str::to_string),
+    })
+}
+
+fn extract_session_token(response: &reqwest::Response) -> Option<String> {
+    let prefix = format!("{SESSION_COOKIE_NAME}=");
+    for value in response.headers().get_all("set-cookie").iter() {
+        let text = value.to_str().ok()?;
+        for part in text.split(';') {
+            let part = part.trim();
+            if let Some(token) = part.strip_prefix(&prefix) {
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// POST the hub's existing login endpoint and return the session token plus
+/// the session user. The token comes from the `Set-Cookie` header only — the
+/// login response body never contains it.
+async fn hub_login(
+    hub: &Url,
+    email: &str,
+    password: &str,
+    totp_code: Option<&str>,
+) -> Result<(String, SessionUserInfo), String> {
+    let client = hub_client()?;
+    let url = hub
+        .join("api/auth/login")
+        .map_err(|e| format!("bad hub URL: {e}"))?;
+    let mut payload = serde_json::json!({ "email": email, "password": password });
+    if let Some(code) = totp_code.map(str::trim).filter(|c| !c.is_empty()) {
+        payload["totpCode"] = serde_json::Value::String(code.to_string());
+    }
+    let response = client
+        .post(url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach hub at {hub}: {e}"))?;
+    let status = response.status();
+    if status == StatusCode::UNAUTHORIZED {
+        let body = response.json::<serde_json::Value>().await.ok();
+        if body
+            .as_ref()
+            .and_then(|v| v.get("totpRequired"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            return Err("TOTP_REQUIRED: two-factor authentication code required".to_string());
+        }
+        if let Some(msg) = body
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return Err(msg.to_string());
+        }
+        return Err("invalid email or password".to_string());
+    }
+    if status == StatusCode::FORBIDDEN {
+        let body = response.json::<serde_json::Value>().await.ok();
+        if let Some(msg) = body
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return Err(msg.to_string());
+        }
+        return Err("sign-in forbidden by workspace policy".to_string());
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err("too many login attempts — wait a few minutes and try again".to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("hub login failed (HTTP {})", status.as_u16()));
+    }
+    let token = extract_session_token(&response)
+        .ok_or_else(|| "hub login succeeded but returned no session cookie".to_string())?;
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("cannot read hub login response: {e}"))?;
+    let user = parse_session_user(&body)
+        .ok_or_else(|| "cannot read user from hub login response".to_string())?;
+    Ok((token, user))
+}
+
+/// GET the hub's existing `/api/auth/me` with the token.
+/// `Ok(None)` = the hub positively rejected the token (expired/revoked).
+/// `Err` = the hub could not be reached at all.
+async fn hub_me(hub: &Url, token: &str) -> Result<Option<SessionUserInfo>, String> {
+    let client = hub_client()?;
+    let url = hub
+        .join("api/auth/me")
+        .map_err(|e| format!("bad hub URL: {e}"))?;
+    let response = client
+        .get(url)
+        .header("cookie", format!("{SESSION_COOKIE_NAME}={token}"))
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach hub at {hub}: {e}"))?;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "hub session check failed (HTTP {})",
+            response.status().as_u16()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("cannot read hub response: {e}"))?;
+    Ok(parse_session_user(&body))
+}
+
+/// Best-effort server-side logout. Never fails the local sign-out.
+async fn hub_logout(hub: &Url, token: &str) {
+    if let Ok(client) = hub_client() {
+        if let Ok(url) = hub.join("api/auth/logout") {
+            let _ = client
+                .post(url)
+                .header("cookie", format!("{SESSION_COOKIE_NAME}={token}"))
+                .send()
+                .await;
+        }
+    }
+}
+
+/// Build the `wb_session` cookie for the webview, mirroring the hub's own
+/// `Set-Cookie` attributes (HttpOnly, SameSite=Lax, 30-day Max-Age, Secure
+/// only over https). Domain is set for both DNS names and IPv4/IPv6 literals
+/// so Tauri/WKWebView cookie writes and deletions match IP-hosted hubs (NEW-16).
+fn session_cookie(hub: &Url, token: String) -> Cookie<'static> {
+    let mut builder = Cookie::build(Cookie::new(SESSION_COOKIE_NAME, token))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .max_age(cookie::time::Duration::seconds(SESSION_TTL_SECONDS));
+    if hub.scheme() == "https" {
+        builder = builder.secure(true);
+    }
+    match hub.host() {
+        Some(Host::Domain(domain)) => {
+            builder = builder.domain(domain.to_owned());
+        }
+        Some(Host::Ipv4(ip)) => {
+            builder = builder.domain(ip.to_string());
+        }
+        Some(Host::Ipv6(ip)) => {
+            builder = builder.domain(ip.to_string());
+        }
+        None => {}
+    }
+    builder.build()
+}
+
+/// Resize and retitle the main window from setup dimensions to full workspace
+/// dimensions once the user navigates into the hub (NEW-36).
+fn configure_hub_window(window: &WebviewWindow) {
+    let _ = window.set_title("Overseeker");
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
+    let _ = window.set_size(tauri::LogicalSize::new(1280.0, 800.0));
+}
+
+/// Write the session token into the webview's cookie store. On macOS this
+/// blocks until WKWebView confirms, so a navigation right after it sees the
+/// cookie.
+pub fn inject_session_cookie(
+    window: &WebviewWindow,
+    hub: &Url,
+    token: &str,
+) -> Result<(), String> {
+    window
+        .set_cookie(session_cookie(hub, token.to_string()))
+        .map_err(|e| format!("cannot set session cookie in webview: {e}"))
+}
+
+pub fn clear_session_cookie(window: &WebviewWindow, hub: &Url) -> Result<(), String> {
+    window
+        .delete_cookie(session_cookie(hub, String::new()))
+        .map_err(|e| format!("cannot clear session cookie in webview: {e}"))
+}
+
+/// The stored token if it is still valid on the hub. A token the hub rejects
+/// is deleted from the keychain; a token that cannot be checked because the
+/// hub is unreachable is returned anyway — the webview will sort it out when
+/// the hub comes back.
+async fn read_valid_token(hub: &Url) -> Option<String> {
+    let entry = keychain_entry(hub).ok()?;
+    let token = entry.get_password().ok()?;
+    match hub_me(hub, &token).await {
+        Ok(Some(_)) => Some(token),
+        Ok(None) => {
+            let _ = entry.delete_credential();
+            None
+        }
+        Err(e) => {
+            eprintln!("[overseeker-desktop] hub unreachable, keeping saved session: {e}");
+            Some(token)
+        }
+    }
+}
+
+/// Restore a saved keychain session into the main window after startup, then
+/// reload the hub page so the SPA sees the session on first paint.
+pub async fn restore_session(app: AppHandle) {
+    let Some(hub) = resolve_hub_url(&app) else {
+        return;
+    };
+    let Ok(window) = main_window(&app) else {
+        return;
+    };
+    let Some(token) = read_valid_token(&hub).await else {
+        return;
+    };
+    if let Err(e) = inject_session_cookie(&window, &hub, &token) {
+        eprintln!("[overseeker-desktop] cannot restore session cookie: {e}");
+        return;
+    }
+    if let Err(e) = window.navigate(hub.clone()) {
+        eprintln!("[overseeker-desktop] cannot open hub: {e}");
+    }
+}
+
+/// Sign out everywhere the shell owns a session: hub-side (best effort, for
+/// both keychain and webview-only/OIDC sessions), keychain, and the webview
+/// cookie store (including `oc_ui_session*` workspace cookies). Then show the
+/// hub login page (NEW-16).
+pub async fn sign_out(app: &AppHandle) -> Result<(), String> {
+    let hub = resolve_hub_url(app).ok_or_else(|| "no hub URL is configured".to_string())?;
+    let window = main_window(app)?;
+    let mut logged_out_token: Option<String> = None;
+    if let Ok(entry) = keychain_entry(&hub) {
+        if let Ok(token) = entry.get_password() {
+            hub_logout(&hub, &token).await;
+            logged_out_token = Some(token);
+            let _ = entry.delete_credential();
+        }
+    }
+    if let Ok(cookies) = window.cookies_for_url(hub.clone()) {
+        for cookie in cookies {
+            let name = cookie.name().to_string();
+            let value = cookie.value().to_string();
+            if name == SESSION_COOKIE_NAME {
+                if !value.is_empty() && logged_out_token.as_deref() != Some(value.as_str()) {
+                    hub_logout(&hub, &value).await;
+                    logged_out_token = Some(value);
+                }
+                let _ = window.delete_cookie(cookie);
+            } else if name.starts_with("oc_ui_session") {
+                let _ = window.delete_cookie(cookie);
+            }
+        }
+    }
+    let _ = clear_session_cookie(&window, &hub);
+    window
+        .navigate(hub.clone())
+        .map_err(|e| format!("cannot open hub: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_desktop_status(app: AppHandle) -> Result<DesktopStatus, String> {
+    let hub_url = resolve_hub_url(&app);
+    let mut has_session = false;
+    let mut session_user = None;
+    if let Some(hub) = &hub_url {
+        if let Ok(entry) = keychain_entry(hub) {
+            if let Ok(token) = entry.get_password() {
+                has_session = true;
+                if let Ok(user) = hub_me(hub, &token).await {
+                    session_user = user;
+                }
+            }
+        }
+    }
+    Ok(DesktopStatus {
+        hub_url: hub_url.map(|url| url.to_string()),
+        has_session,
+        session_user,
+        updater_configured: updater_configured(&app),
+    })
+}
+
+#[tauri::command]
+pub async fn set_hub_url(app: AppHandle, url: String) -> Result<String, String> {
+    let normalized = normalize_hub_url(&url)?;
+    // A different hub means a different session: drop any stored token for
+    // the old hub so it can never be presented to the new one.
+    if let Some(old) = resolve_hub_url(&app) {
+        if old != normalized {
+            if let Ok(entry) = keychain_entry(&old) {
+                let _ = entry.delete_credential();
+            }
+        }
+    }
+    save_config(&app, &DesktopConfig { hub_url: Some(normalized.to_string()) })?;
+    Ok(normalized.to_string())
+}
+
+#[tauri::command]
+pub async fn desktop_login(
+    app: AppHandle,
+    email: String,
+    password: String,
+    totp_code: Option<String>,
+) -> Result<SessionUserInfo, String> {
+    let hub = resolve_hub_url(&app).ok_or_else(|| "no hub URL is configured".to_string())?;
+    let (token, user) = hub_login(&hub, email.trim(), &password, totp_code.as_deref()).await?;
+    let entry = keychain_entry(&hub)?;
+    entry
+        .set_password(&token)
+        .map_err(|e| format!("cannot store session in keychain: {e}"))?;
+    let window = main_window(&app)?;
+    inject_session_cookie(&window, &hub, &token)?;
+    configure_hub_window(&window);
+    window
+        .navigate(hub.clone())
+        .map_err(|e| format!("cannot open hub: {e}"))?;
+    Ok(user)
+}
+
+#[tauri::command]
+pub async fn desktop_logout(app: AppHandle) -> Result<(), String> {
+    sign_out(&app).await
+}
+
+#[tauri::command]
+pub async fn continue_without_sign_in(app: AppHandle) -> Result<(), String> {
+    let hub = resolve_hub_url(&app).ok_or_else(|| "no hub URL is configured".to_string())?;
+    let window = main_window(&app)?;
+    configure_hub_window(&window);
+    window
+        .navigate(hub.clone())
+        .map_err(|e| format!("cannot open hub: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Throwaway-hub login test. Needs a running hub with a user; the
+    /// credentials come from the environment so no secret lands in the repo.
+    /// Skipped unless OVERSEEKER_TEST_HUB_URL + OVERSEEKER_TEST_EMAIL +
+    /// OVERSEEKER_TEST_PASSWORD are all set.
+    fn test_hub() -> Option<(Url, String, String)> {
+        let hub = std::env::var("OVERSEEKER_TEST_HUB_URL").ok()?;
+        let email = std::env::var("OVERSEEKER_TEST_EMAIL").ok()?;
+        let password = std::env::var("OVERSEEKER_TEST_PASSWORD").ok()?;
+        Some((Url::parse(&hub).ok()?, email, password))
+    }
+
+    #[test]
+    fn normalize_hub_url_accepts_origins_and_rejects_junk() {
+        assert_eq!(
+            normalize_hub_url("https://hub.tailnet.ts.net:8787/some/path?x=1")
+                .unwrap()
+                .as_str(),
+            "https://hub.tailnet.ts.net:8787/"
+        );
+        assert_eq!(
+            normalize_hub_url("  http://127.0.0.1:18901/  ").unwrap().as_str(),
+            "http://127.0.0.1:18901/"
+        );
+        assert!(normalize_hub_url("").is_err());
+        assert!(normalize_hub_url("not a url").is_err());
+        assert!(normalize_hub_url("ftp://example.com").is_err());
+        assert!(normalize_hub_url("https://user:pass@example.com").is_err());
+    }
+
+    #[test]
+    fn extract_session_token_reads_set_cookie() {
+        let response = http::Response::builder()
+            .header(
+                "set-cookie",
+                "wb_session=abc123def; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
+            )
+            .body("")
+            .unwrap();
+        let response = reqwest::Response::from(response);
+        assert_eq!(extract_session_token(&response).as_deref(), Some("abc123def"));
+    }
+
+    #[test]
+    fn session_cookie_sets_domain_for_dns_and_ip_hosts() {
+        let dns = Url::parse("https://hub.example.com/").unwrap();
+        assert_eq!(session_cookie(&dns, "t".into()).domain(), Some("hub.example.com"));
+        let ipv4 = Url::parse("http://127.0.0.1:8787/").unwrap();
+        assert_eq!(session_cookie(&ipv4, "t".into()).domain(), Some("127.0.0.1"));
+        let ipv6 = Url::parse("http://[::1]:8787/").unwrap();
+        assert_eq!(session_cookie(&ipv6, "t".into()).domain(), Some("::1"));
+    }
+
+    #[test]
+    fn desktop_status_serializes_camel_case() {
+        let status = DesktopStatus {
+            hub_url: Some("https://hub.example.com/".to_string()),
+            has_session: true,
+            session_user: None,
+            updater_configured: false,
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["hubUrl"], "https://hub.example.com/");
+        assert_eq!(json["hasSession"], true);
+        assert!(json["sessionUser"].is_null());
+        assert_eq!(json["updaterConfigured"], false);
+    }
+
+    #[tokio::test]
+    async fn hub_login_and_me_round_trip() {
+        let Some((hub, email, password)) = test_hub() else {
+            return;
+        };
+        let (token, user) = hub_login(&hub, &email, &password, None)
+            .await
+            .expect("login against the throwaway hub");
+        assert!(!token.is_empty());
+        assert_eq!(user.email, email);
+        assert_eq!(hub_me(&hub, &token).await.expect("me").unwrap().email, email);
+        // A bogus token is rejected, not an error.
+        assert!(hub_me(&hub, "definitely-not-a-session").await.unwrap().is_none());
+        hub_logout(&hub, &token).await;
+        assert!(hub_me(&hub, &token).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn keychain_round_trip() {
+        let Some((hub, _, _)) = test_hub() else {
+            return;
+        };
+        // A throwaway account so the test can never clobber a real session.
+        let account = format!(
+            "{}/test-{}",
+            hub_origin(&hub),
+            std::process::id()
+        );
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account)
+            .expect("keychain entry");
+        entry.set_password("test-token-123").expect("keychain write");
+        assert_eq!(entry.get_password().expect("keychain read"), "test-token-123");
+        entry.delete_credential().expect("keychain delete");
+        assert!(entry.get_password().is_err());
+    }
+
+    /// One-off helper for the end-to-end restore test (see
+    /// `docs/desktop-shell.md`): stores `OVERSEEKER_TEST_SEED_TOKEN` as the
+    /// real session for the hub, exactly as `desktop_login` would, so the
+    /// GUI app can restore it on launch. Not an assertion test.
+    #[test]
+    fn seed_keychain_for_restore_test() {
+        let Ok(token) = std::env::var("OVERSEEKER_TEST_SEED_TOKEN") else {
+            return;
+        };
+        let Some((hub, _, _)) = test_hub() else {
+            return;
+        };
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &hub_origin(&hub))
+            .expect("keychain entry");
+        entry.set_password(&token).expect("keychain write");
+    }
+
+    /// Cleanup for the helper above: removes the seeded real session.
+    #[test]
+    fn delete_keychain_for_restore_test() {
+        let Some((hub, _, _)) = test_hub() else {
+            return;
+        };
+        if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &hub_origin(&hub)) {
+            let _ = entry.delete_credential();
+        }
+    }
+
+    /// Read-only check for the restore test: reports only the length of the
+    /// stored real session token (never the value) so a failure can be
+    /// attributed to a missing entry vs a rejected one.
+    #[test]
+    fn read_keychain_for_restore_test() {
+        let Some((hub, _, _)) = test_hub() else {
+            return;
+        };
+        match keyring::Entry::new(KEYCHAIN_SERVICE, &hub_origin(&hub)) {
+            Ok(entry) => match entry.get_password() {
+                Ok(token) => eprintln!("restore-test: stored token length = {}", token.len()),
+                Err(e) => eprintln!("restore-test: no stored token ({e})"),
+            },
+            Err(e) => eprintln!("restore-test: keychain unavailable ({e})"),
+        }
+    }
+}

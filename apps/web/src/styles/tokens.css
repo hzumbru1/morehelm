@@ -1,0 +1,194 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surface layers — Dark Gray 100 (default) */
+  --bg: #161616;
+  --layer-01: #212124;
+  --layer-02: #2d2d32;
+  --layer-hover: #36363c;
+  --field-bg: #26262a;
+  --code-bg: #1b1b1f;
+  --text: #f4f4f4;
+  --muted: #c2c4cc;
+  --border: #383840;
+  --border-hairline: #2e2e35;
+  --border-strong: #6a6c78;
+
+  /* Default HCT Violet accent fallbacks (overridden dynamically by themeEngine) */
+  --accent: #c6abff;
+  --accent-strong: #d7c2ff;
+  --on-accent: #290064;
+  --accent-container: #401c80;
+  --on-accent-container: #efe3ff;
+  --accent-border: #6141a3;
+  --selected: #401c80;
+  --selected-border: #c6abff;
+  --focus-ring: #c6abff;
+  --accent-2: var(--accent);
+
+  /* Semantic status tokens (WCAG AA >= 4.5:1 across all surface layers) */
+  --ok: #4be39a;
+  --ok-bg: #10261b;
+  --ok-border: #2c6e4e;
+  --warn: #f5c14d;
+  --warn-bg: #29200c;
+  --warn-border: #785f22;
+  --danger: #ff8585;
+  --danger-bg: #2e1518;
+  --danger-border: #7d3238;
+  --danger-strong: #b8292f;
+  --on-danger: #ffffff;
+
+  /* Legacy CSS variable aliases */
+  --bg-alt: var(--layer-01);
+  --panel: var(--layer-01);
+  --panel-2: var(--layer-02);
+  --hover-bg: var(--layer-hover);
+  --auth-glow: var(--accent-container);
+
+  /* Offline-bundled typography */
+  --font-sans: 'Roboto Variable', 'Roboto', system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --font-mono: 'Roboto Mono Variable', 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: var(--font-mono);
+
+  /* Geometry — sharp 0px structural grid, pill reserved for Tag & Switch */
+  --radius: 0px;
+  --radius-pill: 9999px;
+
+  /* Balanced spacing scale (v2) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --rail-width: 58px;
+  --rail-width-mobile: 56px;
+  --sidebar-width: 268px;
+  --chat-side-width: 384px;
+  --files-list-width: 260px;
+  --library-list-width: 352px;
+  --pane-pad-y: 22px;
+  --pane-pad-x: 28px;
+  --card-pad-y: 20px;
+  --card-pad-x: 22px;
+  --subcard-pad-y: 16px;
+  --subcard-pad-x: 20px;
+  --section-gap: 22px;
+  --btn-gap: 8px;
+  --btn-pad-y: 9px;
+  --btn-pad-x: 16px;
+  --btn-sm-pad-y: 6px;
+  --btn-sm-pad-x: 12px;
+  --field-pad-y: 11px;
+  --field-pad-x: 14px;
+  --row-pad-y: 11px;
+  --row-pad-x: 14px;
+
+  /* Overlays & elevation */
+  --scrim: rgba(0, 0, 0, 0.68);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.58);
+
+  /* Z-index stacking contract */
+  --z-sticky: 20;
+  --z-backdrop: 58;
+  --z-sidebar: 60;
+  --z-rail: 65;
+  --z-popover: 80;
+  --z-modal: 100;
+
+  /* Motion */
+  --duration-fast: 110ms;
+  --duration-normal: 150ms;
+}
+
+[data-theme='oled'] {
+  color-scheme: dark;
+
+  --bg: #000000;
+  --layer-01: #0d0d10;
+  --layer-02: #17171c;
+  --layer-hover: #222229;
+  --field-bg: #121216;
+  --code-bg: #08080b;
+  --text: #f4f4f6;
+  --muted: #b0b2bc;
+  --border: #27272f;
+  --border-hairline: #1b1b22;
+  --border-strong: #4f515e;
+
+  /* OLED default HCT Violet accent fallbacks */
+  --accent: #c6abff;
+  --accent-strong: #d7c2ff;
+  --on-accent: #290064;
+  --accent-container: #370f78;
+  --on-accent-container: #efe3ff;
+  --accent-border: #6141a3;
+  --selected: #370f78;
+  --selected-border: #c6abff;
+  --focus-ring: #c6abff;
+  --accent-2: var(--accent);
+
+  --ok: #4be39a;
+  --ok-bg: #081a11;
+  --ok-border: #245c41;
+  --warn: #f5c14d;
+  --warn-bg: #1e1707;
+  --warn-border: #66501c;
+  --danger: #ff8585;
+  --danger-bg: #220e10;
+  --danger-border: #6e2a30;
+  --danger-strong: #b8292f;
+  --on-danger: #ffffff;
+
+  --scrim: rgba(0, 0, 0, 0.78);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.72);
+  --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.8);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #ffffff;
+  --layer-01: #f4f4f4;
+  --layer-02: #ebebee;
+  --layer-hover: #e5e5ea;
+  --field-bg: #f4f4f4;
+  --code-bg: #f4f4f6;
+  --text: #161616;
+  --muted: #525252;
+  --border: #dcdce0;
+  --border-hairline: #e8e8ec;
+  --border-strong: #8d8d8d;
+
+  /* Light default HCT Violet accent fallbacks */
+  --accent: #6b4bad;
+  --accent-strong: #533294;
+  --on-accent: #ffffff;
+  --accent-container: #eaddff;
+  --on-accent-container: #310371;
+  --accent-border: #c6abff;
+  --selected: #efe3ff;
+  --selected-border: #7858bb;
+  --focus-ring: #6b4bad;
+  --accent-2: var(--accent);
+
+  --ok: #0e683f;
+  --ok-bg: #e7f6ee;
+  --ok-border: #6cb894;
+  --warn: #7a4d00;
+  --warn-bg: #fdf3dc;
+  --warn-border: #cfa95a;
+  --danger: #b51d24;
+  --danger-bg: #fdeaea;
+  --danger-border: #df9498;
+  --danger-strong: #9e1920;
+  --on-danger: #ffffff;
+
+  --scrim: rgba(22, 22, 22, 0.52);
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.16);
+  --shadow-modal: 0 20px 48px rgba(0, 0, 0, 0.22);
+}

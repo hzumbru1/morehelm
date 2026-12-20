@@ -1,0 +1,453 @@
+import { useEffect, useState } from 'react'
+import type { FormEvent } from 'react'
+import type { OrgGovernancePolicy, SiemDeliveryStats } from '@overseeker/shared'
+import {
+  errorMessage,
+  getOrgGovernance,
+  archiveOrgRetention,
+  getSiemDelivery,
+  getSsoReadiness,
+  updateOrgGovernance,
+} from '../api.js'
+import type { OrgGovernancePatch, SsoReadiness } from '../api.js'
+import { Banner, ButtonGroup, SectionCard, Switch } from '../ui/index.js'
+
+function parseModelList(raw: string): string[] | null {
+  const items = raw
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return items.length > 0 ? Array.from(new Set(items)) : null
+}
+
+/**
+ * Org Governance Pack admin panel:
+ * mandatory org instructions, feature toggles, allowed models, per-user token
+ * cap, conversation retention (cold archival), and SIEM audit webhook delivery.
+ */
+export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) {
+  const [policy, setPolicy] = useState<OrgGovernancePolicy | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [archiving, setArchiving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const [mandatoryInstructions, setMandatoryInstructions] = useState('')
+  const [allowComputerUse, setAllowComputerUse] = useState(true)
+  const [allowEphemeralChats, setAllowEphemeralChats] = useState(true)
+  const [allowOrgArtifactLinks, setAllowOrgArtifactLinks] = useState(true)
+  const [requireSsoLogin, setRequireSsoLogin] = useState(false)
+  const [allowedModelsText, setAllowedModelsText] = useState('')
+  const [perUserLimitText, setPerUserLimitText] = useState('')
+  const [retentionDaysText, setRetentionDaysText] = useState('')
+  const [siemWebhookUrl, setSiemWebhookUrl] = useState('')
+  const [siemWebhookSecret, setSiemWebhookSecret] = useState('')
+  const [clearSiemSecret, setClearSiemSecret] = useState(false)
+  const [ssoReadiness, setSsoReadiness] = useState<SsoReadiness | null>(null)
+  const [siemDelivery, setSiemDelivery] = useState<SiemDeliveryStats | null>(null)
+
+  function hydrate(next: OrgGovernancePolicy) {
+    setPolicy(next)
+    setMandatoryInstructions(next.mandatoryInstructions)
+    setAllowComputerUse(next.allowComputerUse)
+    setAllowEphemeralChats(next.allowEphemeralChats)
+    setAllowOrgArtifactLinks(next.allowOrgArtifactLinks)
+    setRequireSsoLogin(next.requireSsoLogin)
+    setAllowedModelsText(next.allowedModels ? next.allowedModels.join(', ') : '')
+    setPerUserLimitText(
+      next.perUserMonthlyTokenLimit !== null ? String(next.perUserMonthlyTokenLimit) : '',
+    )
+    setRetentionDaysText(
+      next.conversationRetentionDays !== null ? String(next.conversationRetentionDays) : '',
+    )
+    setSiemWebhookUrl(next.siemWebhookUrl ?? '')
+    setSiemWebhookSecret('')
+    setClearSiemSecret(false)
+  }
+
+  async function reload() {
+    setLoading(true)
+    setError('')
+    try {
+      const next = await getOrgGovernance()
+      hydrate(next)
+      // Best-effort: an older hub has no readiness route, and the save
+      // still refuses with the same list, so a failure here only costs
+      // the admin the advance warning.
+      setSsoReadiness(await getSsoReadiness().catch(() => null))
+      // Best-effort: delivery health shouldn't block editing the policy.
+      setSiemDelivery(await getSiemDelivery().catch(() => null))
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void reload()
+  }, [refreshKey])
+
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (saving) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      let perUserLimit: number | null = null
+      if (perUserLimitText.trim()) {
+        const parsed = Number.parseInt(perUserLimitText.trim(), 10)
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          throw new Error('Per-user monthly token limit must be a positive integer or blank.')
+        }
+        perUserLimit = parsed
+      }
+
+      let retentionDays: number | null = null
+      if (retentionDaysText.trim()) {
+        const parsed = Number.parseInt(retentionDaysText.trim(), 10)
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+          throw new Error('Conversation retention must be between 1 and 3650 days, or blank.')
+        }
+        retentionDays = parsed
+      }
+
+      const patch: OrgGovernancePatch = {
+        mandatoryInstructions,
+        allowComputerUse,
+        allowEphemeralChats,
+        allowOrgArtifactLinks,
+        requireSsoLogin,
+        allowedModels: parseModelList(allowedModelsText),
+        perUserMonthlyTokenLimit: perUserLimit,
+        conversationRetentionDays: retentionDays,
+        siemWebhookUrl: siemWebhookUrl.trim() ? siemWebhookUrl.trim() : null,
+      }
+      if (clearSiemSecret) {
+        patch.siemWebhookSecret = null
+      } else if (siemWebhookSecret.trim()) {
+        patch.siemWebhookSecret = siemWebhookSecret.trim()
+      }
+
+      const updated = await updateOrgGovernance(patch)
+      if (updated.currentSessionRevoked) {
+        // This browser signed in with a password, so requiring SSO
+        // signed it out with everybody else. Go to the sign-in page,
+        // which explains why, instead of sitting in an app whose every
+        // call now fails.
+        window.location.assign('/?sso_required=1')
+        return
+      }
+      hydrate(updated)
+      setSsoReadiness(await getSsoReadiness().catch(() => null))
+      // A repointed or cleared webhook drops its old backlog on save,
+      // so the delivery line has to be re-read or it keeps describing
+      // a queue that no longer exists.
+      setSiemDelivery(await getSiemDelivery().catch(() => null))
+      setNotice(
+        updated.ssoSessionsRevoked
+          ? `Saved workspace governance policy. Single sign-on is now required, and ${updated.ssoSessionsRevoked} password session${updated.ssoSessionsRevoked === 1 ? ' was' : 's were'} signed out.`
+          : 'Saved workspace governance policy.',
+      )
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleArchiveNow() {
+    if (archiving) return
+    setArchiving(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await archiveOrgRetention()
+      setNotice(
+        result.archivedConversations === 0
+          ? 'No conversations have been inactive long enough to compress.'
+          : `Archived and compressed ${result.archivedConversations} inactive conversation${result.archivedConversations === 1 ? '' : 's'}. Nothing was deleted; opening one restores it.`,
+      )
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  if (loading && !policy) {
+    return <p className="muted small settings-zero-margin">Loading governance policy…</p>
+  }
+
+  return (
+    <SectionCard
+      title="Workspace governance & guardrails"
+      description="Policies apply to every member in this workspace and are enforced server-side."
+    >
+      <form className="settings-stack" onSubmit={handleSave}>
+        {error ? <Banner tone="danger">{error}</Banner> : null}
+        {notice ? <Banner tone="ok">{notice}</Banner> : null}
+
+        <div className="field">
+          <label htmlFor="governance-mandatory-instructions">
+            Mandatory org instructions (non-overridable)
+          </label>
+          <span className="muted small">
+            Prepended automatically to every standard and ephemeral conversation prompt in this
+            workspace. Leave blank to disable.
+          </span>
+          <textarea
+            id="governance-mandatory-instructions"
+            rows={4}
+            value={mandatoryInstructions}
+            onChange={(e) => setMandatoryInstructions(e.target.value)}
+            placeholder="Example: Never include customer PII or production credentials in outputs or external requests."
+            maxLength={8000}
+          />
+        </div>
+
+        <fieldset className="settings-fieldset">
+          <legend>Feature controls</legend>
+          <Switch
+            checked={allowComputerUse}
+            onCheckedChange={setAllowComputerUse}
+            label="Allow desktop Computer Use mode in chats"
+          />
+          <Switch
+            checked={allowEphemeralChats}
+            onCheckedChange={setAllowEphemeralChats}
+            label="Allow ephemeral / temporary conversations"
+          />
+          <Switch
+            checked={allowOrgArtifactLinks}
+            onCheckedChange={setAllowOrgArtifactLinks}
+            label="Allow org-internal shareable artifact links"
+          />
+          <Switch
+            checked={requireSsoLogin}
+            onCheckedChange={setRequireSsoLogin}
+            label="Require SSO login (disable password login for this workspace)"
+          />
+          {ssoReadiness && !policy?.requireSsoLogin ? (
+            <SsoReadinessNote readiness={ssoReadiness} armed={requireSsoLogin} />
+          ) : null}
+        </fieldset>
+
+        <div className="field">
+          <label htmlFor="governance-allowed-models">Allowed models</label>
+          <span className="muted small">
+            Comma- or newline-separated model IDs (e.g. <code>anthropic/claude-sonnet-4</code>). Leave
+            blank to allow any configured model.
+          </span>
+          <input
+            id="governance-allowed-models"
+            type="text"
+            value={allowedModelsText}
+            onChange={(e) => setAllowedModelsText(e.target.value)}
+            placeholder="All models allowed"
+          />
+        </div>
+
+        <div className="governance-limits-grid">
+          <div className="field">
+            <label htmlFor="governance-per-user-limit">Per-user monthly token limit</label>
+            <span className="muted small">
+              Blank = unlimited (subject to workspace quota). When set, each member runs one active
+              turn at a time so usage is recorded before the next turn.
+            </span>
+            <input
+              id="governance-per-user-limit"
+              type="number"
+              min={1}
+              step={1}
+              value={perUserLimitText}
+              onChange={(e) => setPerUserLimitText(e.target.value)}
+              placeholder="Unlimited"
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="governance-retention-days">
+              Compress inactive conversations after (days)
+            </label>
+            <span className="muted small">
+              Off by default. When you set a window, retention archives and gzip-compresses
+              conversations that have been inactive longer than that, on a daily schedule — it never
+              deletes chats, artifacts, or memories. Artifacts and cross-chat memories stay fully
+              intact and linked the whole time, and opening a compressed chat restores it exactly,
+              attachments and checkpoints included. Compressed chats stay in the list by title;
+              message search finds them again once they have been opened. 1–3650 days; blank = off.
+            </span>
+            <input
+              id="governance-retention-days"
+              type="number"
+              min={1}
+              max={3650}
+              step={1}
+              value={retentionDaysText}
+              onChange={(e) => setRetentionDaysText(e.target.value)}
+              placeholder="Off"
+            />
+          </div>
+        </div>
+
+        <fieldset className="settings-fieldset">
+          <legend>SIEM audit webhook</legend>
+          <p className="muted small settings-zero-margin">
+            Point this to a dedicated organization SIEM collector endpoint. Audit events wait in a
+            durable per-workspace outbox (up to 500) until the collector accepts them, so an outage
+            or a hub restart doesn&apos;t lose them; delivery is in order, rate-limited, and backed off
+            on failures. An event queued under a signing secret is never sent unsigned.
+          </p>
+          <div className="field">
+            <label htmlFor="governance-siem-url">Webhook URL (HTTP/HTTPS)</label>
+            <input
+              id="governance-siem-url"
+              type="url"
+              value={siemWebhookUrl}
+              onChange={(e) => setSiemWebhookUrl(e.target.value)}
+              placeholder="https://siem.example.com/ingest/overseeker"
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="governance-siem-secret">
+              HMAC-SHA256 signing secret{' '}
+              {policy?.hasSiemWebhookSecret ? '(configured — leave blank to keep)' : '(optional)'}
+            </label>
+            <input
+              id="governance-siem-secret"
+              type="password"
+              value={siemWebhookSecret}
+              onChange={(e) => {
+                setSiemWebhookSecret(e.target.value)
+                if (e.target.value) setClearSiemSecret(false)
+              }}
+              placeholder={
+                policy?.hasSiemWebhookSecret ? 'Leave blank to keep existing secret' : 'Optional shared secret'
+              }
+              autoComplete="new-password"
+            />
+          </div>
+          {siemDelivery ? (
+            <p className="muted small settings-zero-margin" role="status">
+              Delivery: {siemDelivery.queued} queued
+              {siemDelivery.oldestQueuedAt
+                ? ` (oldest ${new Date(siemDelivery.oldestQueuedAt).toLocaleString()})`
+                : ''}
+              {' · '}
+              {siemDelivery.droppedCount} dropped
+              {siemDelivery.lastFailureAt
+                ? ` · last failure ${siemDelivery.lastFailureReason ?? 'unknown'} at ${new Date(siemDelivery.lastFailureAt).toLocaleString()}`
+                : ''}
+              {siemDelivery.lastSuccessAt
+                ? ` · last success ${new Date(siemDelivery.lastSuccessAt).toLocaleString()}`
+                : ''}
+              . Dropped events are the ones that overflowed the 500-event cap during an outage, or
+              whose webhook was repointed or cleared before they landed.
+            </p>
+          ) : null}
+          {policy?.hasSiemWebhookSecret ? (
+            <Switch
+              checked={clearSiemSecret}
+              onCheckedChange={(checked) => {
+                setClearSiemSecret(checked)
+                if (checked) setSiemWebhookSecret('')
+              }}
+              label="Clear stored SIEM signing secret on save"
+            />
+          ) : null}
+        </fieldset>
+
+        <ButtonGroup>
+          <button type="submit" className="primary" disabled={saving}>
+            {saving ? 'Saving…' : 'Save governance policy'}
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={archiving || !policy?.conversationRetentionDays}
+            onClick={() => void handleArchiveNow()}
+            title={
+              policy?.conversationRetentionDays
+                ? `Archive and compress conversations inactive for more than ${policy.conversationRetentionDays} days. Nothing is deleted, and opening a chat restores it.`
+                : 'Save a retention window first — retention is off by default'
+            }
+          >
+            {archiving ? 'Compressing…' : 'Compress inactive conversations now'}
+          </button>
+          {policy?.updatedAt ? (
+            <span className="muted small settings-right-meta">
+              Last updated {new Date(policy.updatedAt).toLocaleString()}
+            </span>
+          ) : null}
+        </ButtonGroup>
+      </form>
+    </SectionCard>
+  )
+}
+
+/**
+ * What requiring SSO would do, shown beside the toggle rather than
+ * after the save. The server refuses the save while anybody would lose their
+ * way in, and this is the same list.
+ */
+function SsoReadinessNote({ readiness, armed }: { readiness: SsoReadiness; armed: boolean }) {
+  if (!readiness.configured) {
+    return (
+      <p className="muted small settings-zero-margin">
+        Single sign-on isn&apos;t configured on this hub yet, so this can&apos;t be turned on.
+      </p>
+    )
+  }
+  const blocked = readiness.blockedMembers
+  if (blocked.length > 0) {
+    return (
+      <Banner tone="danger">
+        <div className="settings-stack-sm">
+          <span>
+            This can&apos;t be turned on yet: {blocked.length} member
+            {blocked.length === 1 ? '' : 's'} would have no way to sign in. Members with a
+            password link their identity provider account in Account settings while their
+            password still works.
+          </span>
+          <span className="small">
+            {blocked
+              .map(
+                (m) =>
+                  `${m.email}${m.reason === 'other_issuer' ? ' (bound to a different issuer — needs an administrator)' : ''}`,
+              )
+              .join(', ')}
+          </span>
+        </div>
+      </Banner>
+    )
+  }
+  if (!armed) {
+    return (
+      <p className="muted small settings-zero-margin">
+        Everyone in this workspace can sign in through the identity provider, so this is safe
+        to turn on.
+      </p>
+    )
+  }
+  return (
+    <Banner tone="warn">
+      <div className="settings-stack-sm">
+        <span>
+          Saving this signs out {readiness.sessionsToRevoke} password session
+          {readiness.sessionsToRevoke === 1 ? '' : 's'} right away, including yours if you
+          signed in with a password. Everyone can sign back in through the identity provider.
+        </span>
+        {readiness.pendingPasswordInvites > 0 ? (
+          <span className="small">
+            {readiness.pendingPasswordInvites} pending password invite
+            {readiness.pendingPasswordInvites === 1 ? '' : 's'} will stop being acceptable while
+            this is on. Provision those people through your identity provider instead.
+          </span>
+        ) : null}
+      </div>
+    </Banner>
+  )
+}

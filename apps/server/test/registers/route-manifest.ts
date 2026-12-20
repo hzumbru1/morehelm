@@ -1,0 +1,482 @@
+/**
+ * The route manifest: every route the app registers, who may call it, and
+ * whose thing it touches.
+ *
+ * Nothing here enforces anything by itself. The test beside it builds the
+ * real app, diffs Fastify's registrations against this list in both
+ * directions, and then checks the declarations against the handlers — a
+ * route claiming a session must reach requireSession, a public route must
+ * not, an admin route must contain a role check, and the two WebSockets
+ * can't be declared as plain HTTP. What that buys is modest and real:
+ * adding a route forces a one-line statement of who may call it, in a file
+ * a reviewer sees, and forgetting to think about it stops being possible.
+ * Whether the handler's object check is actually right remains the job of
+ * the adversarial isolation tests and the SQL owner-predicate guard.
+ *
+ * `object` is the sentence that matters most. "Session" alone says almost
+ * nothing, because nearly every isolation bug is a signed-in member
+ * reaching another member's device, conversation or credential. The
+ * sentence names whose thing this is and what makes it theirs, including
+ * the awkward cases: an admin may disconnect a device they can't use,
+ * cancel a queued prompt in a conversation they can't read, and deliver a
+ * credential only to a device they personally own.
+ *
+ * Out of scope, stated plainly: the built web bundle and its SPA fallback.
+ * Static serving registers only when a web dist exists, the test deletes
+ * WEB_DIST and the app refuses the default dist under Vitest, so those
+ * routes never appear here. They're public files with no account data, and
+ * a manifest that changed shape depending on whether someone had run a
+ * web build would be worse than one that names the gap.
+ */
+import type { RouteDeclaration, RouteModifier, RoutePrincipal } from './routes.js'
+
+const route = (
+  method: string,
+  url: string,
+  principal: RoutePrincipal,
+  object: string,
+  modifiers: readonly RouteModifier[] = [],
+  socket = false,
+): RouteDeclaration => ({ method, url, principal, object, modifiers, socket })
+
+const publicRoute = (m: string, u: string, o: string, mods: readonly RouteModifier[] = ['legal-exempt']) =>
+  route(m, u, 'public', o, mods)
+const credentials = (m: string, u: string, o: string) => route(m, u, 'credentials', o, ['legal-exempt'])
+const oidc = (m: string, u: string, o: string) => route(m, u, 'oidc', o, ['legal-exempt'])
+const recovery = (m: string, u: string, o: string) => route(m, u, 'recovery-token', o, ['legal-exempt'])
+const scim = (m: string, u: string, o: string) => route(m, u, 'scim-bearer', o, ['legal-exempt'])
+const session = (m: string, u: string, o: string, mods: readonly RouteModifier[] = []) => route(m, u, 'session', o, mods)
+const socket = (m: string, u: string, o: string) => route(m, u, 'session', o, [], true)
+
+export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
+  // app.ts
+  publicRoute('GET', '/health', 'Liveness only; the probe names no org, user or device.'),
+  publicRoute('GET', '/api/health', 'Liveness only; the probe names no org, user or device.'),
+  publicRoute('GET', '/install.sh', 'A closed list of install assets, served file by file with no directory to traverse.'),
+  publicRoute('GET', '/install.ps1', 'A closed list of install assets, served file by file with no directory to traverse.'),
+  publicRoute('GET', '/install/launchd.plist.template', 'A closed list of install assets, served file by file with no directory to traverse.'),
+  publicRoute('GET', '/install/systemd.service.template', 'A closed list of install assets, served file by file with no directory to traverse.'),
+  publicRoute('GET', '/install/*', 'A closed list of install assets, served file by file with no directory to traverse.'),
+
+  // routes/updates.ts
+  publicRoute('GET', '/updates/latest.json', 'The desktop update feed from its configured directory; no account data rides along.'),
+  publicRoute('GET', '/updates/:file', 'The desktop update feed from its configured directory; no account data rides along.'),
+
+  // routes/auth.ts
+  publicRoute('GET', '/api/auth/status', 'Whether sign-in is open and which methods exist, before anyone has an account to protect.'),
+  publicRoute('GET', '/api/auth/csrf', 'A CSRF token for the caller\'s own browser.'),
+  credentials('POST', '/api/auth/register', 'A new account, gated by registration policy and the setup token where one is required.'),
+  credentials('POST', '/api/auth/login', 'The account whose password (and TOTP, when enrolled) the caller proves.'),
+  credentials('POST', '/api/auth/invites/accept', 'The invite whose token the caller presents, matched by hash and re-checked against its creator.'),
+  credentials('POST', '/api/auth/logout', 'The session whose cookie the caller holds; no cookie means nothing to end.'),
+  session('GET', '/api/auth/me', 'The caller\'s own account, org and role.', ['legal-exempt']),
+
+  // routes/recovery.ts
+  recovery('POST', '/api/auth/recovery/inspect', 'The account under the single-use recovery token the caller presents; the token is a hold, never a session.'),
+  recovery('POST', '/api/auth/recovery/totp-setup', 'The account under the single-use recovery token the caller presents; the token is a hold, never a session.'),
+  recovery('POST', '/api/auth/recovery/complete', 'The account under the single-use recovery token the caller presents; the token is a hold, never a session.'),
+
+  // routes/auth.ts
+  oidc('GET', '/api/auth/oidc/status', 'Which SSO issuers exist, so the sign-in page can offer them.'),
+  oidc('GET', '/api/auth/oidc/start', 'A fresh sign-in state for the caller\'s browser.'),
+  session('GET', '/api/account/sso-link', 'The caller\'s own linked identity status.'),
+  session('POST', '/api/auth/oidc/link/start', 'The caller\'s own account, linking a new identity after fresh re-authentication.', ['fresh-reauth']),
+  oidc('GET', '/api/auth/oidc/callback', 'The identity the issuer just proved, matched to an account or refused.'),
+  oidc('POST', '/api/auth/oidc/totp', 'The half-finished sign-in whose challenge token the caller holds.'),
+
+  // routes/account.ts
+  session('POST', '/api/account/password', 'The caller\'s own password, after proving the current one.'),
+  session('GET', '/api/account/sessions', 'The caller\'s own sessions; another user\'s session id matches nothing.'),
+  session('DELETE', '/api/account/sessions/:id', 'The caller\'s own sessions; another user\'s session id matches nothing.'),
+  session('POST', '/api/account/sessions/revoke-others', 'The caller\'s own sessions; another user\'s session id matches nothing.'),
+
+  // routes/audit.ts
+  session('GET', '/api/audit', 'The caller\'s org audit log, which members cannot read.', ['org-admin']),
+  session('GET', '/api/audit/export.csv', 'The caller\'s org audit log, which members cannot read.', ['org-admin']),
+
+  // routes/devices.ts
+  session('GET', '/api/devices', 'The caller\'s own devices in full, plus summary rows for the rest of the org when the caller is an admin; creation follows the registration policy.'),
+  session('GET', '/api/devices/sharing', 'The caller\'s own devices with their active sharing grants and pending requests; no admin role needed.'),
+  session('GET', '/api/devices/:id/grants', 'Device owner only; active and historical grants plus pending requests for that device.'),
+  session('POST', '/api/devices/:id/grants', 'Device owner only; creating a full-use grant requires fresh re-authentication.', ['fresh-reauth']),
+  session('PATCH', '/api/devices/:id/grants/:grantId', 'Device owner only; upgrading read to full requires fresh re-authentication and downgrading tears down live full-use work.', ['fresh-reauth']),
+  session('DELETE', '/api/devices/:id/grants/:grantId', 'Device owner only; revokes an active grant and tears down live work.'),
+  session('PATCH', '/api/devices/:id/requestable', 'Device owner only; toggles whether non-admin org members may request access to this device.'),
+  session('POST', '/api/devices/:id/grant-requests', 'Org member if device is requestable, or org owner/admin for any device in the org.'),
+  session('POST', '/api/devices/:id/grant-requests/:requestId/resolve', 'Device owner only; approving a full-use request requires fresh re-authentication.', ['fresh-reauth']),
+  session('GET', '/api/devices/:id/activity', 'Device owner only; per-device audit activity feed (no admin role needed).'),
+  session('GET', '/api/devices/:id/sharing-disclosure', 'Device owner only; secret-free names/counts of delivered MCP servers and providers.'),
+  session('POST', '/api/devices', 'The caller\'s own devices in full, plus summary rows for the rest of the org when the caller is an admin; creation follows the registration policy.'),
+  session('POST', '/api/devices/pairing-codes', 'The caller\'s own pairing codes, created under the org registration policy.'),
+  session('GET', '/api/devices/pairing-codes/:id', 'The caller\'s own pairing codes, created under the org registration policy.'),
+  route('POST', '/api/pair/claim', 'pairing-code', 'The pairing code the device presents, matched by hash; the device belongs to the code\'s creator.', ['legal-exempt']),
+  session('PATCH', '/api/devices/:id', 'The caller\'s own device; an admin who doesn\'t own it may not edit or delete it.'),
+  session('DELETE', '/api/devices/:id', 'The caller\'s own device; an admin who doesn\'t own it may not edit or delete it.'),
+  session('POST', '/api/devices/:id/disconnect', 'The caller\'s own device, or any org device for an admin — disconnect is the whole of admin device power.'),
+  session('POST', '/api/devices/:id/reconnect', 'The caller\'s own device only; nobody reconnects a machine for its owner.'),
+  session('GET', '/api/devices/:id/files', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/dirs', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/git', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/git/diff', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:id/git/commit', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:id/git/pr', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
+
+  // routes/workspaces.ts
+  session('GET', '/api/workspaces', 'Workspaces the caller may see — their own plus org-shared rows, with admins seeing the org; registering one needs an admin.'),
+  session('POST', '/api/workspaces/:id/open-token', 'A workspace the caller may open, with the one-click handoff bound to that caller.'),
+  session('GET', '/api/workspaces/:id/open', 'A workspace the caller may open, with the one-click handoff bound to that caller.'),
+  session('POST', '/api/workspaces', 'Workspaces the caller may see — their own plus org-shared rows, with admins seeing the org; registering one needs an admin.', ['org-admin']),
+  session('PUT', '/api/workspaces/:id', 'A workspace the caller owns, or any in the org for an admin.'),
+  session('DELETE', '/api/workspaces/:id', 'A workspace the caller owns, or any in the org for an admin.'),
+
+  // routes/provision.ts
+  session('POST', '/api/workspaces/provision', 'A new provisioned workspace in the caller\'s org, which only admins may create.', ['org-admin']),
+  session('POST', '/api/workspaces/provision-shared', 'A new provisioned workspace in the caller\'s org, which only admins may create.', ['org-admin']),
+  session('POST', '/api/workspaces/provision-open-terminal', 'A new provisioned workspace in the caller\'s org, which only admins may create.', ['org-admin']),
+  session('POST', '/api/workspaces/:id/start', 'A provisioned workspace the caller owns, or any in the org for an admin.'),
+  session('POST', '/api/workspaces/:id/stop', 'A provisioned workspace the caller owns, or any in the org for an admin.'),
+  session('POST', '/api/workspaces/:id/restart', 'A provisioned workspace the caller owns, or any in the org for an admin.'),
+  session('POST', '/api/workspaces/:id/deprovision', 'A provisioned workspace in the caller\'s org, removed by an admin.', ['org-admin']),
+
+  // routes/settings.ts
+  session('GET', '/api/admin/settings', 'Instance settings; repointing the email provider additionally needs fresh re-authentication.', ['instance-admin']),
+  session('PUT', '/api/admin/settings', 'Instance settings; repointing the email provider additionally needs fresh re-authentication.', ['instance-admin', 'fresh-reauth']),
+  session('POST', '/api/admin/settings/email/test', 'Instance email configuration, tested without exposing its secrets.', ['instance-admin']),
+
+  // routes/instance-admins.ts
+  session('GET', '/api/admin/admins', 'The instance-admin seats themselves, guarded against removing the last one.', ['instance-admin']),
+  session('POST', '/api/admin/admins', 'The instance-admin seats themselves, behind fresh re-authentication and guarded against removing the last one.', ['instance-admin', 'fresh-reauth']),
+  session('DELETE', '/api/admin/admins/:userId', 'The instance-admin seats themselves, behind fresh re-authentication and guarded against removing the last one.', ['instance-admin', 'fresh-reauth']),
+  session('POST', '/api/admin/admins/transfer', 'The instance-admin seats themselves, behind fresh re-authentication and guarded against removing the last one.', ['instance-admin', 'fresh-reauth']),
+
+  // routes/backup.ts
+  session('POST', '/api/admin/backup', 'A whole-instance backup or restore, behind fresh re-authentication because it carries everyone\'s data.', ['instance-admin', 'fresh-reauth']),
+  session('POST', '/api/admin/backup/restore', 'A whole-instance backup or restore, behind fresh re-authentication because it carries everyone\'s data.', ['instance-admin', 'fresh-reauth']),
+
+  // routes/org-oidc.ts
+  session('GET', '/api/org/oidc', 'The caller\'s org SSO configuration, for org admins.', ['org-admin']),
+  session('PUT', '/api/org/oidc', 'The caller\'s org SSO configuration, for org admins behind fresh re-authentication.', ['org-admin', 'fresh-reauth']),
+
+  // routes/org-device-registration.ts
+  session('GET', '/api/org/device-registration', 'Which roles in the caller\'s org may register devices, set by org admins.', ['org-admin']),
+  session('PUT', '/api/org/device-registration', 'Which roles in the caller\'s org may register devices, set by org admins.', ['org-admin']),
+
+  // routes/system.ts
+  session('GET', '/api/admin/system', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
+  session('POST', '/api/admin/system/pull', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
+  session('GET', '/api/admin/system/upgrade-check', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
+  session('POST', '/api/admin/system/upgrade-check', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
+  session('POST', '/api/admin/system/restart', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
+  session('POST', '/api/admin/system/update', 'The hub host itself: image, updates and restart, for instance admins behind fresh re-authentication.', ['instance-admin', 'fresh-reauth']),
+
+  // routes/conversations.ts
+  session('GET', '/api/conversations', 'The caller\'s own conversations plus the ones shared with them, never the whole org\'s; a new one runs on their own device.'),
+  session('POST', '/api/conversations', 'The caller\'s own conversations plus the ones shared with them, never the whole org\'s; a new one runs on their own device.'),
+  session('POST', '/api/conversations/:id/messages/:messageId/truncate', 'Messages in the caller\'s own conversation.'),
+  session('GET', '/api/conversations/:id/export', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
+  session('GET', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
+  session('PATCH', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
+  session('POST', '/api/conversations/:id/archive', 'The caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/restore', 'The caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/share', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
+  session('DELETE', '/api/conversations/:id/share/:userId', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
+  session('POST', '/api/conversations/:id/fork', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
+  session('DELETE', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
+  session('GET', '/api/conversations/:id/messages', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
+
+  // routes/projects.ts
+  session('GET', '/api/projects', 'Org projects, which are shared containers; private work inside them stays private.'),
+  session('POST', '/api/projects', 'Create an org project; org owners/admins only so members cannot inject shared project instructions.', ['org-admin']),
+  session('GET', '/api/projects/:id', 'Org projects, which are shared containers; private work inside them stays private.'),
+  session('PATCH', '/api/projects/:id', 'Update an org project; org owners/admins only so members cannot edit shared project instructions.', ['org-admin']),
+  session('DELETE', '/api/projects/:id', 'Delete an org project (unlinks conversations without deleting private work); org owners/admins only.', ['org-admin']),
+  session('GET', '/api/projects/:id/conversations', 'Conversations in an org project that the caller may personally see.'),
+  session('POST', '/api/projects/:id/attachments', 'Upload an attachment to an org project; org owners/admins only.', ['org-admin']),
+  session('GET', '/api/projects/:id/attachments', 'Attachments of an org project, readable by members through that project.'),
+  session('GET', '/api/projects/:id/attachments/:attachmentId', 'Attachments of an org project, readable by members through that project.'),
+  session('DELETE', '/api/projects/:id/attachments/:attachmentId', 'Delete an attachment from an org project; org owners/admins only.', ['org-admin']),
+
+  // routes/prompts.ts
+  session('GET', '/api/prompts', 'The caller\'s own private prompts.'),
+  session('POST', '/api/prompts', 'The caller\'s own private prompts.'),
+  session('PATCH', '/api/prompts/:id', 'The caller\'s own private prompts.'),
+  session('DELETE', '/api/prompts/:id', 'The caller\'s own private prompts.'),
+  session('GET', '/api/projects/:id/prompts', 'Prompts shared through an org project.'),
+  session('POST', '/api/projects/:id/prompts', 'Prompts shared through an org project.'),
+  session('PATCH', '/api/projects/:id/prompts/:promptId', 'Prompts shared through an org project.'),
+  session('DELETE', '/api/projects/:id/prompts/:promptId', 'Prompts shared through an org project.'),
+  session('GET', '/api/conversations/:id/available-prompts', 'Prompts available in a conversation the caller may see: their private ones plus the project\'s.'),
+
+  // routes/memories.ts
+  session('GET', '/api/memories', 'The caller\'s own memories and memory settings in their org.'),
+  session('POST', '/api/memories', 'The caller\'s own memories and memory settings in their org.'),
+  session('PATCH', '/api/memories/:id', 'The caller\'s own memories and memory settings in their org.'),
+  session('DELETE', '/api/memories/:id', 'The caller\'s own memories and memory settings in their org.'),
+  session('DELETE', '/api/memories', 'The caller\'s own memories and memory settings in their org.'),
+  session('PUT', '/api/memories/settings', 'The caller\'s own memories and memory settings in their org.'),
+
+  // routes/user-instructions.ts
+  session('GET', '/api/account/instructions', 'The caller\'s own instructions.'),
+  session('PUT', '/api/account/instructions', 'The caller\'s own instructions.'),
+
+  // routes/screenshot-handoff.ts
+  session('POST', '/api/account/pending-screenshot', 'A screenshot the caller\'s own session parked in memory, gone when it expires.'),
+  session('GET', '/api/account/pending-screenshot/:id', 'A screenshot the caller\'s own session parked in memory, gone when it expires.'),
+
+  // routes/transcribe.ts
+  session('GET', '/api/transcribe/status', 'Audio the caller uploads for transcription; nothing is stored against another user.'),
+  session('POST', '/api/transcribe', 'Audio the caller uploads for transcription; nothing is stored against another user.'),
+
+  // routes/artifacts.ts
+  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts/shared/:token', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
+  session('GET', '/api/artifacts/shared/:token/versions/:version', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
+  session('GET', '/api/artifacts/shared/:token/export', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
+  session('POST', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
+  session('DELETE', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
+  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('PATCH', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('DELETE', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('POST', '/api/artifacts/:id/versions', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+
+  // routes/search.ts
+  session('GET', '/api/search', 'Only what the caller may already see: their conversations, shared ones, and org projects.'),
+
+  // routes/chat.ts
+  session('POST', '/api/conversations/:id/prompt', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
+  session('POST', '/api/conversations/:id/messages/:messageId/regenerate', 'Messages in the caller\'s own conversation.'),
+  session('GET', '/api/conversations/:id/events', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
+  session('POST', '/api/conversations/:id/permissions/:requestId', 'The live run in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/cancel', 'The live run in the caller\'s own conversation.'),
+
+  // routes/ephemeral.ts
+  session('POST', '/api/ephemeral/conversations', 'An ephemeral session the caller owns in memory, on their own device.'),
+  session('GET', '/api/ephemeral/conversations/:id/messages', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
+  session('POST', '/api/ephemeral/conversations/:id/prompt', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
+  session('GET', '/api/ephemeral/conversations/:id/events', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
+  session('POST', '/api/ephemeral/conversations/:id/permissions/:requestId', 'The live run in the caller\'s own conversation.'),
+  session('POST', '/api/ephemeral/conversations/:id/cancel', 'The live run in the caller\'s own conversation.'),
+  session('DELETE', '/api/ephemeral/conversations/:id', 'An ephemeral session the caller owns in memory, on their own device.'),
+
+  // routes/members.ts
+  session('GET', '/api/members', 'The caller\'s org roster, readable by members because sharing needs a picker; creating a member needs an admin.'),
+  session('POST', '/api/members', 'The caller\'s org roster, readable by members because sharing needs a picker; creating a member needs an admin.', ['org-admin']),
+  session('POST', '/api/members/invites', 'Invites in the caller\'s org, managed by admins.', ['org-admin']),
+  session('GET', '/api/members/invites', 'Invites in the caller\'s org, managed by admins.', ['org-admin']),
+  session('DELETE', '/api/members/invites/:id', 'Invites in the caller\'s org, managed by admins.', ['org-admin']),
+  session('POST', '/api/members/:userId/password', 'A member of the caller\'s org, recovered through a single-use token that never becomes a session for the admin.', ['org-admin']),
+  session('POST', '/api/members/:userId/totp/reset', 'A member of the caller\'s org, recovered through a single-use token that never becomes a session for the admin.', ['org-admin']),
+  session('DELETE', '/api/members/:userId/totp', 'A member of the caller\'s org, recovered through a single-use token that never becomes a session for the admin.', ['org-admin']),
+  session('PATCH', '/api/members/:userId', 'A member of the caller\'s org, with the org always keeping an owner and offboarding cleaning up behind them.', ['org-admin']),
+  session('DELETE', '/api/members/:userId', 'A member of the caller\'s org, with the org always keeping an owner and offboarding cleaning up behind them.', ['org-admin']),
+
+  // routes/checkpoints.ts
+  session('GET', '/api/conversations/:id/checkpoints', 'Checkpoints of a conversation the caller created or was shared.'),
+  session('POST', '/api/conversations/:id/checkpoints/:checkpointId/rewind', 'A checkpoint in the caller\'s own conversation; rewind touches their device, so view-only sharees don\'t get it.'),
+
+  // routes/scheduled-tasks.ts
+  session('GET', '/api/scheduled-tasks', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+  session('POST', '/api/scheduled-tasks', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+  session('GET', '/api/scheduled-tasks/:id', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+  session('PATCH', '/api/scheduled-tasks/:id', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+  session('DELETE', '/api/scheduled-tasks/:id', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+  session('POST', '/api/scheduled-tasks/:id/run-now', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+  session('GET', '/api/scheduled-tasks/:id/runs', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
+
+  // routes/research.ts
+  session('GET', '/api/research', 'The caller\'s own research runs.'),
+  session('POST', '/api/research', 'The caller\'s own research runs.'),
+  session('GET', '/api/research/:id', 'The caller\'s own research runs.'),
+  session('POST', '/api/research/:id/cancel', 'The caller\'s own research runs.'),
+  session('DELETE', '/api/research/:id', 'The caller\'s own research runs.'),
+
+  // routes/activity.ts
+  session('GET', '/api/activity', 'The caller\'s own runs only, whatever their role.'),
+
+  // routes/notifications.ts
+  session('GET', '/api/notifications', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('POST', '/api/notifications/read-all', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('POST', '/api/notifications/:id/read', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('POST', '/api/notifications/:id/act', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('GET', '/api/notifications/preferences', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('PUT', '/api/notifications/preferences', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('GET', '/api/notifications/push/public-key', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('POST', '/api/notifications/push/subscriptions', 'The caller\'s own notifications, preferences and push subscriptions.'),
+  session('DELETE', '/api/notifications/push/subscriptions', 'The caller\'s own notifications, preferences and push subscriptions.'),
+
+  // routes/offline-queue.ts
+  session('GET', '/api/conversations/:id/queued-prompts', 'Queued prompts in a conversation the caller may see.'),
+  session('DELETE', '/api/conversations/:id/queued-prompts/:queueId', 'A queued prompt the caller queued, or a stuck one an org admin cancels without reading the conversation.'),
+
+  // routes/attachments.ts
+  session('POST', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
+  session('GET', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
+  session('GET', '/api/conversations/:id/attachments/:attachmentId', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
+  session('DELETE', '/api/conversations/:id/attachments/:attachmentId', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
+
+  // routes/providers.ts
+  session('GET', '/api/devices/:deviceId/providers', 'The caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:deviceId/health', 'The caller\'s own device through the device-use gate.'),
+  session('GET', '/api/providers/credentials', 'Which org provider credentials exist; only admins change them and no secret returns.'),
+  session('PUT', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
+  session('DELETE', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
+  session('POST', '/api/devices/:deviceId/providers/credentials/:provider/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
+  session('DELETE', '/api/devices/:deviceId/providers/credentials/:provider/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
+
+  // routes/local-providers.ts
+  session('GET', '/api/devices/:deviceId/local-providers', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.'),
+  session('PUT', '/api/devices/:deviceId/local-providers/:provider', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
+  session('DELETE', '/api/devices/:deviceId/local-providers/:provider', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
+  session('POST', '/api/devices/:deviceId/local-providers/:provider/deliver', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
+  session('DELETE', '/api/devices/:deviceId/local-providers/:provider/deliver', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
+  session('POST', '/api/devices/:deviceId/local-providers/:provider/discover', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
+  session('POST', '/api/devices/:deviceId/local-providers/scan', 'Button-triggered fixed-allowlist loopback model-server scan on the caller\'s own local device; audited, saves nothing.'),
+
+  // routes/mcp.ts
+  session('GET', '/api/mcp/servers', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.'),
+  session('PUT', '/api/mcp/servers/:name', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.', ['org-admin']),
+  session('DELETE', '/api/mcp/servers/:name', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.', ['org-admin']),
+  session('GET', '/api/devices/:deviceId/mcp', 'The caller\'s own device through the device-use gate.'),
+  session('PUT', '/api/devices/:deviceId/mcp/selection', 'The caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
+  session('DELETE', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
+  session('POST', '/api/devices/:deviceId/mcp/sync', 'The caller\'s own device through the device-use gate.'),
+  session('GET', '/api/account/mcp-credentials', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
+  session('PUT', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
+  session('DELETE', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
+
+  // routes/org-skills.ts
+  session('GET', '/api/account/org-skills-settings', 'The caller\'s own skill choices in their org.'),
+  session('PUT', '/api/account/org-skills-settings', 'The caller\'s own skill choices in their org.'),
+  session('GET', '/api/org/skills', 'The caller\'s org catalogue, readable by members and changed only by admins.'),
+  session('PUT', '/api/org/skills/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
+  session('DELETE', '/api/org/skills/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
+  session('POST', '/api/org/skills/import-bundle', 'A skill bundle imported into the caller\'s org catalogue by an admin.', ['org-admin']),
+  session('POST', '/api/devices/:deviceId/skills/sync', 'The caller\'s own device through the device-use gate.'),
+  session('GET', '/api/org/plugins', 'The caller\'s org catalogue, readable by members and changed only by admins.'),
+  session('PUT', '/api/org/plugins/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
+  session('DELETE', '/api/org/plugins/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
+
+  // routes/org-governance.ts
+  session('GET', '/api/org/governance', 'The caller\'s org policy; members see the fields that govern them and admins change the rest.'),
+  session('GET', '/api/org/governance/siem-delivery', 'SIEM delivery health for the caller\'s org, which describes its security plumbing.', ['org-admin']),
+  session('PUT', '/api/org/governance', 'The caller\'s org policy; members see the fields that govern them and admins change the rest.', ['org-admin']),
+  session('GET', '/api/org/governance/sso-readiness', 'The caller\'s org policy; members see the fields that govern them and admins change the rest.', ['org-admin']),
+  session('POST', '/api/org/governance/archive-retention', 'The caller\'s org policy; members see the fields that govern them and admins change the rest.', ['org-admin']),
+
+  // routes/legal.ts
+  publicRoute('GET', '/api/legal/documents', 'The licence and terms themselves, public because consent needs the text first.'),
+  session('GET', '/api/account/legal-acceptance', 'The caller\'s own terms acceptance.', ['legal-exempt']),
+  session('POST', '/api/account/legal-acceptance', 'The caller\'s own terms acceptance.', ['legal-exempt']),
+
+  // routes/scim.ts
+  session('GET', '/api/org/scim/tokens', 'SCIM token metadata for the caller\'s org; minting one needs fresh re-authentication and the secret shows once.', ['org-admin']),
+  session('POST', '/api/org/scim/tokens', 'SCIM token metadata for the caller\'s org; minting one needs fresh re-authentication and the secret shows once.', ['org-admin', 'fresh-reauth']),
+  session('DELETE', '/api/org/scim/tokens/:id', 'SCIM token metadata for the caller\'s org; minting one needs fresh re-authentication and the secret shows once.', ['org-admin']),
+  session('GET', '/api/org/scim/groups', 'SCIM groups in the caller\'s org and the roles admins map them to.', ['org-admin']),
+  session('PATCH', '/api/org/scim/groups/:id', 'SCIM groups in the caller\'s org and the roles admins map them to.', ['org-admin']),
+  scim('GET', '/api/scim/v2/ServiceProviderConfig', 'The SCIM surface description for the org whose token called.'),
+  scim('GET', '/api/scim/v2/ResourceTypes', 'The SCIM surface description for the org whose token called.'),
+  scim('GET', '/api/scim/v2/Schemas', 'The SCIM surface description for the org whose token called.'),
+  scim('GET', '/api/scim/v2/Users', 'People in the org whose token called, with owners and instance admins protected from deprovisioning.'),
+  scim('GET', '/api/scim/v2/Users/:id', 'People in the org whose token called, with owners and instance admins protected from deprovisioning.'),
+  scim('POST', '/api/scim/v2/Users', 'People in the org whose token called, with owners and instance admins protected from deprovisioning.'),
+  scim('PUT', '/api/scim/v2/Users/:id', 'People in the org whose token called, with owners and instance admins protected from deprovisioning.'),
+  scim('PATCH', '/api/scim/v2/Users/:id', 'People in the org whose token called, with owners and instance admins protected from deprovisioning.'),
+  scim('DELETE', '/api/scim/v2/Users/:id', 'People in the org whose token called, with owners and instance admins protected from deprovisioning.'),
+  scim('GET', '/api/scim/v2/Groups', 'Groups in the org whose token called; group touches never silently demote a manually appointed admin.'),
+  scim('GET', '/api/scim/v2/Groups/:id', 'Groups in the org whose token called; group touches never silently demote a manually appointed admin.'),
+  scim('POST', '/api/scim/v2/Groups', 'Groups in the org whose token called; group touches never silently demote a manually appointed admin.'),
+  scim('PUT', '/api/scim/v2/Groups/:id', 'Groups in the org whose token called; group touches never silently demote a manually appointed admin.'),
+  scim('PATCH', '/api/scim/v2/Groups/:id', 'Groups in the org whose token called; group touches never silently demote a manually appointed admin.'),
+  scim('DELETE', '/api/scim/v2/Groups/:id', 'Groups in the org whose token called; group touches never silently demote a manually appointed admin.'),
+
+  // routes/totp.ts
+  session('GET', '/api/account/totp', 'The caller\'s own second factor, changed only after proving the current credentials.'),
+  session('POST', '/api/account/totp/setup', 'The caller\'s own second factor, changed only after proving the current credentials.'),
+  session('POST', '/api/account/totp/enable', 'The caller\'s own second factor, changed only after proving the current credentials.'),
+  session('POST', '/api/account/totp/disable', 'The caller\'s own second factor, changed only after proving the current credentials.'),
+
+  // routes/diagnostics.ts
+  session('GET', '/api/org/diagnostics', 'Secret-free counts and posture for the caller\'s org, for org or instance admins.'),
+
+  // routes/terminal.ts
+  socket('GET', '/api/terminals/:deviceId', 'The caller\'s own device, re-authorized on a timer so logout, removal or disconnect closes an open terminal.'),
+
+  // routes/browser.ts
+  session('POST', '/api/devices/:id/browser/sessions', 'Browser tabs on the caller\'s own device.'),
+  session('DELETE', '/api/devices/:id/browser/sessions/:sessionId', 'Browser tabs on the caller\'s own device.'),
+
+  // routes/desktop.ts
+  session('GET', '/api/devices/:id/desktop/status', 'The caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/desktop/screenshot', 'The caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:id/desktop/actions', 'The caller\'s own device through the device-use gate.'),
+
+  // routes/computer-use.ts
+  route('DELETE', '/api/computer-use/mcp', 'computer-use-grant', 'The run-scoped grant the agent presents; every tool call re-checks the device gate for the grant\'s user.', ['legal-exempt']),
+  route('POST', '/api/computer-use/mcp', 'computer-use-grant', 'The run-scoped grant the agent presents; every tool call re-checks the device gate for the grant\'s user.', ['legal-exempt']),
+
+  // routes/desktop-stream.ts
+  socket('GET', '/api/devices/:id/desktop/stream', 'The caller\'s own device, re-authorized on a timer so logout, removal or disconnect closes an open stream.'),
+
+  // app.ts
+  session('GET', '/api/usage', 'Usage in the caller\'s org, narrowed to a conversation only when the caller may see that conversation.'),
+  session('GET', '/api/conversations/:id/context', 'The last recorded run\'s context reading in a conversation the caller created or was shared; a stranger gets the same 404 as for a missing one.'),
+  session('GET', '/api/conversations/:id/context/inspector', 'Named context-block snapshots and diff for a conversation the caller created or was shared; metadata and estimates only, no secrets.'),
+  session('POST', '/api/conversations/:id/context/preview', 'Preview assembled context blocks for the caller\'s own conversation without saving or starting a run.'),
+  session('PUT', '/api/conversations/:id/steering-note', 'Set or clear the pinned end-of-prompt steering note on the caller\'s own conversation.'),
+
+  // routes/activepieces.ts
+  session('GET', '/api/activepieces', 'Org Activepieces config (no secrets) and the caller\'s own connection status (tokens never return).'),
+  session('PUT', '/api/activepieces/config', 'Configure the workspace\'s self-hosted Activepieces base URL and enabled flag; org owners/admins only.', ['org-admin']),
+  session('PUT', '/api/activepieces/connection', 'Save the caller\'s own Activepieces MCP endpoint URL and sealed bearer token.'),
+  session('DELETE', '/api/activepieces/connection', 'Remove the caller\'s own Activepieces MCP connection and sealed token.'),
+  session('POST', '/api/activepieces/connection/probe', 'Probe the caller\'s own Activepieces MCP endpoint via JSON-RPC tools/list and classify tools read/write.'),
+
+  // routes/tool-search.ts
+  session('POST', '/api/conversations/:id/tools/search', 'Search and budget the caller\'s own Activepieces tools for a conversation; creator-only, Plan mode forces read-only.'),
+
+  // routes/mcp-import.ts
+  session('POST', '/api/mcp/import/preview', 'Validate pasted mcpServers JSON or .mcpb manifest without saving or executing; org owners/admins only.', ['org-admin']),
+
+  // routes/web-search.ts
+  session('GET', '/api/web-search/settings', 'Read which built-in web search provider is configured for the org; API keys never return.'),
+  session('PUT', '/api/web-search/settings', 'Configure SearXNG / Brave / Tavily web search for the org; owners/admins only, API key sealed.', ['org-admin']),
+  session('POST', '/api/web-search', 'Query the configured built-in web search provider; returns 503 when disabled, audited without raw query text.'),
+  route('DELETE', '/api/web-search/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s web-search MCP handle.'),
+  route('POST', '/api/web-search/mcp', 'computer-use-grant', 'Run-scoped bearer grant for agent web search; re-checks membership, enabled settings, and daily quota on every tool call.'),
+
+  // routes/oauth-connectors.ts
+  session('GET', '/api/oauth-connectors', 'List org-managed OAuth apps (no secrets) and the caller\'s own connection status.'),
+  session('POST', '/api/oauth-connectors/apps', 'Create an org-managed OAuth 2.1 + PKCE connector app; owners/admins only.', ['org-admin']),
+  session('PUT', '/api/oauth-connectors/apps/:id', 'Update an org-managed OAuth connector app; owners/admins only.', ['org-admin']),
+  session('DELETE', '/api/oauth-connectors/apps/:id', 'Delete an org-managed OAuth connector app; owners/admins only.', ['org-admin']),
+  session('POST', '/api/oauth-connectors/apps/:id/connect', 'Start a PKCE S256 OAuth authorization flow bound to the signed-in caller.'),
+  session('GET', '/api/oauth-connectors/callback', 'Session-bound OAuth callback exchanging an authorization code for sealed per-user tokens.'),
+  session('DELETE', '/api/oauth-connectors/apps/:id/connection', 'Disconnect and delete the caller\'s own sealed OAuth tokens for an app.'),
+  session('DELETE', '/api/oauth-connectors/apps/:id/connections/:userId', 'Disconnect and delete a member\'s sealed OAuth tokens for an org app; owners/admins only, disconnect-only (never reads tokens).', ['org-admin']),
+
+  // routes/pending-slices.ts
+  session('GET', '/api/projects/:projectId/knowledge', 'Triggered knowledge entries in an org project; org-scoped with project existence check.'),
+  session('POST', '/api/projects/:projectId/knowledge', 'Create a triggered knowledge entry in an org project; org owners/admins only, capped and audited.', ['org-admin']),
+  session('DELETE', '/api/projects/:projectId/knowledge/:entryId', 'Delete a triggered knowledge entry in an org project; org owners/admins only and audited.', ['org-admin']),
+  session('PUT', '/api/conversations/:id/messages/:messageId/hidden', 'Toggle hidden_from_context on a message in the caller\'s own conversation; creator-only and audited.'),
+  session('GET', '/api/memories/summaries', 'List the caller\'s own immutable rolling memory summary versions in their org.'),
+  session('POST', '/api/memories/summaries', 'Append a new immutable rolling memory summary version for the caller; refuses edits when latest version is frozen.'),
+  session('PUT', '/api/memories/summaries/:id/freeze', 'Freeze or unfreeze one of the caller\'s own rolling memory summary versions.'),
+  session('DELETE', '/api/memories/summaries/:id', 'Delete one of the caller\'s own rolling memory summary versions; strictly owner-scoped.'),
+  session('GET', '/api/assistants', 'List the caller\'s own saved assistants and org-shared assistants in their org.'),
+  session('POST', '/api/assistants', 'Create a saved assistant owned by the caller in their org.'),
+  session('GET', '/api/assistants/:id/export', 'Export a saved assistant the caller owns or that is org-shared, with private fields stripped.'),
+  session('POST', '/api/assistants/import/preview', 'Preview and sanitize a pasted assistant bundle JSON without saving or executing.'),
+  session('DELETE', '/api/assistants/:id', 'Delete a saved assistant owned by the caller; owner-only.'),
+
+  // routes/quota.ts
+  session('GET', '/api/usage/quota', 'The caller\'s org quota, readable by members and set by admins.'),
+  session('GET', '/api/usage/summary', 'The caller\'s own usage, widened to org aggregates only for admins.'),
+  session('PUT', '/api/usage/quota', 'The caller\'s org quota, readable by members and set by admins.', ['org-admin']),
+]

@@ -1,0 +1,1613 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    One-command Windows installer for an Overseeker hub or device node.
+
+.DESCRIPTION
+    Installs (or updates) Overseeker on Windows without administrator rights
+    wherever possible:
+
+      1. clones or updates the repository into %USERPROFILE%\.overseeker\src
+         using git (legacy src\overseeker checkouts remain supported);
+      2. ensures Node.js 24.9+ (an existing install, winget's OpenJS.NodeJS.LTS,
+         or the official per-user zip under %USERPROFILE%\.overseeker\node);
+      3. runs "npm ci" and builds the web bundle when this machine is a hub;
+      4. installs uv (a pinned release zip, SHA-256 verified against the
+         checksum Astral publishes with it) and the open-terminal tool, and
+         generates/reuses an API key;
+      5. for a fresh hub, generates/reuses 32-byte INSTANCE_SECRET_KEY and
+         OVERSEEKER_SETUP_TOKEN values in etc\hub.env (current-user-only ACL),
+         disables later public registration/local PTY by default, and shows the
+         setup token once; existing hub secrets are never rotated;
+      6. registers per-user Scheduled Tasks that start at logon and run
+         src\scripts\install\windows-task.ps1:
+           - hub:  "Overseeker Server" (HOST=127.0.0.1, PORT=8787, file-backed
+                   PGlite in %USERPROFILE%\.overseeker\data) and
+                   "Overseeker Open Terminal" (127.0.0.1:18080);
+           - node: "Overseeker Open Terminal" only.
+
+    Re-running the same command is safe: it briefly stops the tasks it manages
+    (Windows locks loaded executables and node_modules), updates the checkout
+    with a fast-forward-only git update, reinstalls dependencies, reuses all keys and
+    restarts the tasks. Services the installer does not own are left alone. For a
+    production update with database/config backup and rollback, use scripts\update\.
+
+    No administrator rights are needed for the source checkout, the Node zip,
+    uv, Open Terminal or per-user Scheduled Tasks. winget is only used when the
+    shell is already elevated (the Node.js MSI is machine-wide).
+
+.PARAMETER Source
+    Optional path to a local Overseeker checkout (repository root or legacy
+    overseeker\ subdirectory). When set, the installer skips git clone/fetch
+    and builds this checkout.
+
+.PARAMETER Mode
+    hub  - Overseeker server plus Open Terminal on this machine.
+    node - Open Terminal only; register it from the hub's Devices page.
+
+.PARAMETER DryRun
+    Print every action that would be taken and change nothing.
+
+.PARAMETER InstallRoot
+    State directory. Default: %USERPROFILE%\.overseeker.
+
+.PARAMETER Repo
+    GitHub repository to clone. Default: hzumbru1/overseeker.
+
+.PARAMETER Ref
+    Branch to check out and update. Default: main.
+
+.PARAMETER ServerPort
+    Hub server port (loopback only). Default: 8787.
+
+.PARAMETER TerminalPort
+    Open Terminal port (loopback only). Default: 18080.
+
+.PARAMETER TerminalBind
+    Open Terminal bind address. Node mode defaults to Tailscale IPv4 when
+    available; hub mode stays on loopback.
+
+.PARAMETER PublicUrl
+    Public HTTP(S) origin for the hub. Persisted in the protected hub.env,
+    never in Scheduled Task arguments. HTTPS on the loopback hub also sets
+    TRUST_PROXY=loopback. OVERSEEKER_PUBLIC_URL is an environment override.
+
+.PARAMETER Hub
+    Hub base URL for pairing (node mode, with -PairCode), e.g.
+    http://<hub-tailnet-ip>:8787.
+
+.PARAMETER PairCode
+    One-time pairing code from the hub's Devices panel (node mode). After
+    installing, this node registers itself with the hub and appears in
+    Devices - no form entry. Without it, the installer prints a pairing
+    string to paste into the Devices panel instead.
+
+.PARAMETER OpenTerminalApiKey
+    Use this Open Terminal API key instead of the stored/generated one. The
+    key is written to %USERPROFILE%\.overseeker\open-terminal.key.
+
+.PARAMETER NodeInstall
+    auto (default): reuse a suitable Node, otherwise the per-user zip when not
+    elevated and winget when elevated. winget / zip force one method.
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode hub
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode node -DryRun
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode hub -Source (Get-Location)
+
+.NOTES
+    Windows PowerShell 5.1 and PowerShell 7 are both supported. The script is
+    ASCII-only so Windows PowerShell parses it without a BOM.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('hub', 'node')]
+    [string]$Mode = 'hub',
+
+    [switch]$DryRun,
+
+    [string]$InstallRoot = '',
+
+    [string]$Repo = 'hzumbru1/overseeker',
+
+    [string]$Ref = 'main',
+
+    [string]$Source = '',
+
+    [ValidateRange(1, 65535)]
+    [int]$ServerPort = 8787,
+
+    [ValidateRange(1, 65535)]
+    [int]$TerminalPort = 18080,
+
+    [string]$TerminalBind = '',
+
+    [string]$PublicUrl = '',
+
+    [string]$Hub = '',
+
+    [string]$PairCode = '',
+
+    [string]$OpenTerminalApiKey = '',
+
+    [string]$OpenTerminalCorsOrigins = '',
+
+    [ValidateSet('auto', 'winget', 'zip')]
+    [string]$NodeInstall = 'auto'
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Task names and defaults shared with scripts\install\windows-task.ps1 (the
+# launcher the tasks run). Keep them in sync if they are ever renamed.
+$ServerTaskName = 'Overseeker Server'
+$TerminalTaskName = 'Overseeker Open Terminal'
+$MinimumNodeVersion = [version]'24.9.0'
+# Open Terminal is pinned: the device runtime holds a shell-equivalent token,
+# so installs must not float to whatever PyPI serves that day. Bump this one
+# variable (and the matching constant in install.sh) to move every install.
+$OpenTerminalVersion = '0.18.9'
+# uv is pinned and checksum-verified like the Node zip (D-7): the bootstrap
+# used to run Astral's unversioned installer script (or winget's floating
+# latest). Bump this one variable (and the matching constant in
+# install.sh) to move every install.
+$UvVersion = '0.13.15'
+
+# ---------------------------------------------------------------------------
+# Output helpers
+# ---------------------------------------------------------------------------
+
+function Write-Step([string]$Message) {
+    Write-Host ''
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Write-Detail([string]$Message) {
+    Write-Host "    $Message"
+}
+
+function Write-Plan([string]$Message) {
+    Write-Host "    [dry-run] $Message" -ForegroundColor Yellow
+}
+
+function Write-Warn([string]$Message) {
+    Write-Host "    warning: $Message" -ForegroundColor Yellow
+}
+
+function Assert-LastExit([string]$What, [string]$Hint = '') {
+    if ($LASTEXITCODE -ne 0) {
+        $message = "$What failed (exit code $LASTEXITCODE)."
+        if ($Hint -ne '') { $message = "$message $Hint" }
+        throw $message
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Environment helpers
+# ---------------------------------------------------------------------------
+
+function Test-IsAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object -TypeName System.Security.Principal.WindowsPrincipal -ArgumentList $identity
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-CommandPath([string]$Name) {
+    $command = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($command -and $command.Source) { return $command.Source }
+    return $null
+}
+
+# Re-read the machine and user PATH into this process so tools installed by
+# winget are usable without opening a new shell.
+function Update-ProcessPath {
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = @()
+    if ($machinePath) { $parts += $machinePath }
+    if ($userPath) { $parts += $userPath }
+    if ($parts.Count -gt 0) { $env:Path = ($parts -join ';') }
+}
+
+# Persist a directory on the *user* PATH (no administrator needed) and use it
+# in the current process. Existing entries are left alone.
+function Add-UserPathEntry([string]$Directory) {
+    if (-not $Directory) { return }
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $entries = @()
+    if ($userPath) {
+        $entries = @($userPath -split ';' | Where-Object { $_ -ne '' })
+    }
+    $alreadyThere = @($entries | Where-Object { $_ -ieq $Directory }).Count -gt 0
+    if (-not $alreadyThere) {
+        $newPath = (@($entries) + $Directory) -join ';'
+        try {
+            [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+            Write-Detail "added $Directory to the user PATH (applies to new terminals)"
+        } catch {
+            Write-Warn "could not persist $Directory on the user PATH ($($_.Exception.Message)); add it manually if needed"
+        }
+    }
+    $current = @($env:Path -split ';')
+    if (-not (@($current | Where-Object { $_ -ieq $Directory }).Count -gt 0)) {
+        $env:Path = "$Directory;$env:Path"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Node.js
+# ---------------------------------------------------------------------------
+
+function Get-NodeVersion([string]$Exe) {
+    if (-not $Exe) { return $null }
+    if (-not (Test-Path -LiteralPath $Exe)) { return $null }
+    try {
+        $raw = & $Exe -p "process.versions.node" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        if (-not $raw) { return $null }
+        $first = @($raw)[0]
+        if (-not $first) { return $null }
+        return [version]("$first".Trim())
+    } catch {
+        return $null
+    }
+}
+
+function Get-ExistingNodeInfo {
+    $exe = Get-CommandPath 'node.exe'
+    if (-not $exe) { return $null }
+    $version = Get-NodeVersion $exe
+    if (-not $version) { return $null }
+    return [pscustomobject]@{ Exe = $exe; Version = $version }
+}
+
+# Find a usable Node 24.9+ without installing anything. Checks (in order):
+# the path recorded by a previous install, the per-user zip, PATH, and the
+# common Program Files locations.
+function Find-NodeExe([string]$RootPath) {
+    $candidates = @()
+    $pointer = Join-Path $RootPath 'node-path.txt'
+    if (Test-Path -LiteralPath $pointer) {
+        $candidates += ("$(Get-Content -LiteralPath $pointer -TotalCount 1)").Trim()
+    }
+    $candidates += (Join-Path $RootPath 'node\node.exe')
+    $fromPath = Get-CommandPath 'node.exe'
+    if ($fromPath) { $candidates += $fromPath }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'nodejs\node.exe') }
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'nodejs\node.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe') }
+
+    foreach ($candidate in $candidates) {
+        if (-not $candidate) { continue }
+        $version = Get-NodeVersion $candidate
+        if (-not $version) { continue }
+        if ($version -lt $MinimumNodeVersion) {
+            Write-Warn "ignoring Node $version at $candidate (need 24.9 or newer)"
+            continue
+        }
+        $resolved = (Resolve-Path -LiteralPath $candidate).Path
+        return [pscustomobject]@{ Exe = $resolved; Version = $version }
+    }
+    return $null
+}
+
+function Install-NodeWithWinget {
+    $winget = Get-CommandPath 'winget.exe'
+    if (-not $winget) { throw 'winget is not available.' }
+    Write-Detail 'winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements'
+    & $winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements
+    Assert-LastExit 'winget install OpenJS.NodeJS.LTS'
+}
+
+# Download the official Node.js Windows zip into the user's install root. This
+# needs no administrator rights and no winget, so it is the default fallback.
+function Install-NodeFromZip([string]$RootPath) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+    $version = $null
+    try {
+        $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 60
+        $latestLts = $index |
+            Where-Object { $_.lts -and ([version]("$($_.version)".TrimStart('v'))) -ge $MinimumNodeVersion } |
+            Sort-Object { [version]("$($_.version)".TrimStart('v')) } -Descending |
+            Select-Object -First 1
+        if ($latestLts) { $version = "$($latestLts.version)" }
+    } catch {
+        Write-Warn "could not query nodejs.org: $($_.Exception.Message)"
+    }
+    if (-not $version) {
+        $version = 'v24.11.1'
+        Write-Warn "falling back to the pinned Node $version download"
+    }
+
+    $arch = 'x64'
+    if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') {
+        $arch = 'arm64'
+    }
+    $zipName = "node-$version-win-$arch.zip"
+    $zipUrl = "https://nodejs.org/dist/$version/$zipName"
+    $zipPath = Join-Path $env:TEMP $zipName
+
+    Write-Detail "downloading $zipUrl"
+    $previousProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 600
+    } finally {
+        $ProgressPreference = $previousProgress
+    }
+
+    # Verify the zip against the official SHASUMS256.txt before expanding it -
+    # the same gate install.sh applies to the Node tarball. Fail closed: a
+    # fetch failure, a missing entry, or a mismatch aborts the install.
+    $sumsUrl = "https://nodejs.org/dist/$version/SHASUMS256.txt"
+    Write-Detail "verifying $zipName against $sumsUrl"
+    try {
+        $sums = Invoke-RestMethod -Uri $sumsUrl -UseBasicParsing -TimeoutSec 60
+    } catch {
+        throw "Could not fetch SHASUMS256.txt for Node $version ($($_.Exception.Message)); refusing to install an unverified Node.js zip."
+    }
+    $expectedHash = $null
+    foreach ($sumsLine in ("$sums" -split "`n")) {
+        $sumsParts = $sumsLine.Trim() -split '\s+'
+        if ($sumsParts.Count -ge 2 -and $sumsParts[1] -eq $zipName) {
+            $expectedHash = $sumsParts[0].ToLowerInvariant()
+            break
+        }
+    }
+    if (-not $expectedHash) {
+        throw "No checksum entry for $zipName in SHASUMS256.txt; refusing to install an unverified Node.js zip."
+    }
+    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw "SHA-256 mismatch for ${zipName}: expected $expectedHash, got $actualHash. Delete $zipPath and re-run the installer."
+    }
+    Write-Detail "checksum verified: $zipName"
+
+    $extractDir = Join-Path $RootPath ("node-extract-" + "$version".TrimStart('v'))
+    if (Test-Path -LiteralPath $extractDir) {
+        Remove-Item -LiteralPath $extractDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+    Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+    $inner = Join-Path $extractDir ("node-{0}-win-{1}" -f $version, $arch)
+    if (-not (Test-Path -LiteralPath $inner)) {
+        throw "The Node archive did not contain '$inner'; delete $zipPath and re-run the installer."
+    }
+    $target = Join-Path $RootPath 'node'
+    if (Test-Path -LiteralPath $target) {
+        try {
+            Remove-Item -LiteralPath $target -Recurse -Force
+        } catch {
+            throw "Could not replace $target because its files are in use ($($_.Exception.Message)). " +
+                "Stop the Overseeker tasks, then re-run the installer."
+        }
+    }
+    Move-Item -LiteralPath $inner -Destination $target
+    Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+
+    $nodeExe = Join-Path $target 'node.exe'
+    if (-not (Test-Path -LiteralPath $nodeExe)) {
+        throw "The Node zip did not produce '$nodeExe'; delete $target and re-run the installer."
+    }
+    Set-Content -LiteralPath (Join-Path $RootPath 'node-path.txt') -Value $nodeExe -Encoding ASCII
+    Add-UserPathEntry $target
+    Write-Detail "Node $version installed at $target"
+}
+
+# Ensure a usable Node: reuse, then winget or zip according to -NodeInstall.
+function Install-Node([string]$RootPath, [string]$Preference) {
+    $elevated = Test-IsAdministrator
+    $winget = Get-CommandPath 'winget.exe'
+
+    $preferWinget = $false
+    if ($Preference -eq 'winget') {
+        $preferWinget = $true
+    } elseif ($Preference -eq 'auto' -and $elevated -and $winget) {
+        $preferWinget = $true
+    }
+
+    if ($preferWinget) {
+        if (-not $winget) {
+            throw 'winget is not available; re-run with -NodeInstall zip or install Node 24.9+ manually from https://nodejs.org.'
+        }
+        try {
+            Install-NodeWithWinget
+            Update-ProcessPath
+            $installed = Find-NodeExe -RootPath $RootPath
+            if ($installed) { return $installed }
+            Write-Warn 'winget finished but Node 24.9+ was not found; using the per-user zip instead.'
+        } catch {
+            if ($Preference -eq 'winget') { throw }
+            Write-Warn "winget could not install Node ($($_.Exception.Message)); using the per-user zip instead."
+        }
+    }
+
+    Install-NodeFromZip -RootPath $RootPath
+    $installed = Find-NodeExe -RootPath $RootPath
+    if (-not $installed) {
+        throw 'Node was installed but node.exe could not be found; delete the node folder under the install root and re-run the installer.'
+    }
+    return $installed
+}
+
+# ---------------------------------------------------------------------------
+# uv / Open Terminal / API key
+# ---------------------------------------------------------------------------
+
+function Find-UvExe {
+    $candidates = @()
+    $fromPath = Get-CommandPath 'uv.exe'
+    if ($fromPath) { $candidates += $fromPath }
+    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE '.local\bin\uv.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\uv.exe') }
+    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE '.cargo\bin\uv.exe') }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+function Install-Uv {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $arch = 'x86_64'
+    if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') {
+        $arch = 'aarch64'
+    }
+    $zipName = "uv-$arch-pc-windows-msvc.zip"
+    $zipUrl = "https://github.com/astral-sh/uv/releases/download/$UvVersion/$zipName"
+    $zipPath = Join-Path $env:TEMP $zipName
+
+    Write-Detail "downloading $zipUrl"
+    $previousProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 600
+    } finally {
+        $ProgressPreference = $previousProgress
+    }
+
+    # Verify the zip against the SHA-256 Astral publishes next to it before
+    # expanding it - the same fail-closed gate Install-NodeFromZip applies.
+    $sumsUrl = "$zipUrl.sha256"
+    Write-Detail "verifying $zipName against $sumsUrl"
+    try {
+        $sums = Invoke-RestMethod -Uri $sumsUrl -UseBasicParsing -TimeoutSec 60
+    } catch {
+        throw "Could not fetch the SHA-256 for uv $UvVersion ($($_.Exception.Message)); refusing to install an unverified uv zip."
+    }
+    $expectedHash = ("$sums" -split '\s+')[0].ToLowerInvariant()
+    if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+        throw "The checksum file for $zipName (uv $UvVersion) held no SHA-256; refusing to install an unverified uv zip."
+    }
+    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw "SHA-256 mismatch for ${zipName}: expected $expectedHash, got $actualHash. Delete $zipPath and re-run the installer."
+    }
+    Write-Detail "checksum verified: $zipName"
+
+    $binDir = Join-Path $env:USERPROFILE '.local\bin'
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    Expand-Archive -Path $zipPath -DestinationPath $binDir -Force
+    Write-Detail "installed uv $UvVersion into $binDir"
+}
+
+function Find-OpenTerminalExe([string]$UvExe) {
+    $candidates = @()
+    if ($UvExe) {
+        try {
+            $binDir = (& $UvExe tool dir --bin 2>$null | Select-Object -Last 1)
+            if ($binDir) {
+                $binDir = "$binDir".Trim()
+                if ($binDir) { $candidates += (Join-Path $binDir 'open-terminal.exe') }
+            }
+        } catch {
+            # Fall through to the well-known locations below.
+        }
+    }
+    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE '.local\bin\open-terminal.exe') }
+    $fromPath = Get-CommandPath 'open-terminal.exe'
+    if ($fromPath) { $candidates += $fromPath }
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+function New-RandomSecret {
+    $bytes = New-Object 'byte[]' 32
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+    } finally {
+        $rng.Dispose()
+    }
+    $base64 = [Convert]::ToBase64String($bytes)
+    return $base64.TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+function Read-ApiKey([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $value = ("$(Get-Content -LiteralPath $Path -TotalCount 1)").Trim()
+    if ($value.Length -lt 8) { return $null }
+    return $value
+}
+
+# Decode installer-style KEY=VALUE assignments without Invoke-Expression,
+# dot-sourcing, variable expansion, or command execution. This is deliberately
+# compatible with scripts\update\update.ps1 and windows-task.ps1.
+function ConvertFrom-EnvValue([string]$Raw) {
+    $single = [char]39
+    $double = [char]34
+    $backslash = [char]92
+    $quote = [char]0
+    $decoded = ''
+    for ($i = 0; $i -lt $Raw.Length; $i++) {
+        $ch = $Raw[$i]
+        if ($quote -eq $single) {
+            if ($ch -eq $single) { $quote = [char]0 } else { $decoded += $ch }
+        } elseif ($quote -eq $double) {
+            if ($ch -eq $double) {
+                $quote = [char]0
+            } elseif ($ch -eq $backslash) {
+                $i++
+                if ($i -ge $Raw.Length) { throw 'Invalid trailing escape in environment value.' }
+                $next = $Raw[$i]
+                if ($next -eq [char]36 -or $next -eq [char]96 -or $next -eq $double -or $next -eq $backslash) {
+                    $decoded += $next
+                } else {
+                    $decoded += $backslash
+                    $decoded += $next
+                }
+            } else {
+                $decoded += $ch
+            }
+        } else {
+            if ($ch -eq $single -or $ch -eq $double) {
+                $quote = $ch
+            } elseif ($ch -eq $backslash) {
+                $i++
+                if ($i -ge $Raw.Length) { throw 'Invalid trailing escape in environment value.' }
+                $decoded += $Raw[$i]
+            } elseif ([char]::IsWhiteSpace($ch)) {
+                throw 'Unquoted whitespace in environment value is not supported.'
+            } else {
+                $decoded += $ch
+            }
+        }
+    }
+    if ($quote -ne [char]0) { throw 'Unclosed quote in environment value.' }
+    $script:DecodedInstallerEnvValue = $decoded
+}
+
+function Read-EnvFile([string]$Path) {
+    $values = @{}
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $values }
+    foreach ($line in [IO.File]::ReadLines($Path)) {
+        $match = [regex]::Match($line, '^(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
+        if (-not $match.Success) { continue }
+        $key = $match.Groups[2].Value
+        try {
+            ConvertFrom-EnvValue $match.Groups[3].Value
+        } catch {
+            throw "Invalid quoting for $key in $Path. Fix that line without sharing its value, then re-run."
+        }
+        $values[$key] = $script:DecodedInstallerEnvValue
+    }
+    return $values
+}
+
+function ConvertTo-EnvValue([string]$Value) {
+    $single = [string][char]39
+    # Shell-compatible single-quote escape: close, quote a literal ', reopen.
+    return $single + $Value.Replace($single, "'\''") + $single
+}
+
+# Secrets must never remain on a broadly ACLed file. Disable inheritance and
+# remove every existing ACE before granting only the installing user access.
+function Protect-SecretFile([string]$Path) {
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($existingRule in @($acl.AccessRules)) {
+            $acl.RemoveAccessRuleAll($existingRule)
+        }
+        $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
+            [Security.Principal.WindowsIdentity]::GetCurrent().Name,
+            [Security.AccessControl.FileSystemRights]::FullControl,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.SetAccessRule($rule)
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    } catch {
+        throw "Could not restrict $Path to the current user; refusing to leave the secret unprotected. $($_.Exception.Message)"
+    }
+}
+
+# Write ASCII env/key files through an ACL-protected temporary file. Changed
+# files are backed up with the same current-user-only ACL; contents are never
+# included in installer output.
+function Write-ProtectedTextFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string[]]$Lines
+    )
+    $directory = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    $content = ($Lines -join [Environment]::NewLine) + [Environment]::NewLine
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $current = [IO.File]::ReadAllText($Path)
+        if ($current -eq $content) {
+            Protect-SecretFile $Path
+            Write-Detail "unchanged protected file: $Path"
+            return
+        }
+        $backup = "$Path.bak.$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        Copy-Item -LiteralPath $Path -Destination $backup -Force
+        Protect-SecretFile $backup
+        Write-Detail "backed up $Path -> $backup (current-user ACL)"
+    }
+
+    $temporary = Join-Path $directory (".{0}.tmp.{1}" -f [IO.Path]::GetFileName($Path), [Guid]::NewGuid().ToString('N'))
+    try {
+        [IO.File]::WriteAllText($temporary, $content, [Text.Encoding]::ASCII)
+        Protect-SecretFile $temporary
+        Move-Item -LiteralPath $temporary -Destination $Path -Force
+        Protect-SecretFile $Path
+    } finally {
+        if (Test-Path -LiteralPath $temporary) {
+            Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Detail "wrote protected file: $Path"
+}
+
+function Write-MergedEnvFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][System.Collections.Specialized.OrderedDictionary]$Values
+    )
+    $lines = @(
+        '# Overseeker hub environment. Keep this file private (current-user ACL).',
+        '# Secrets are reused, never rotated by re-running the installer.',
+        '# Unmanaged OIDC/auth/deployment settings and comments are preserved.'
+    )
+    $seen = @{}
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $lines = @()
+        foreach ($line in [IO.File]::ReadLines($Path)) {
+            $match = [regex]::Match($line, '^(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
+            $key = $match.Groups[2].Value
+            if ($match.Success -and $Values.Contains($key)) {
+                if (-not $seen.ContainsKey($key)) {
+                    $lines += "$key=$(ConvertTo-EnvValue ([string]$Values[$key]))"
+                    $seen[$key] = $true
+                }
+            } else {
+                $lines += $line
+            }
+        }
+    }
+    foreach ($key in $Values.Keys) {
+        if (-not $seen.ContainsKey($key)) {
+            $lines += "$key=$(ConvertTo-EnvValue ([string]$Values[$key]))"
+        }
+    }
+    Write-ProtectedTextFile -Path $Path -Lines $lines
+}
+
+# ---------------------------------------------------------------------------
+# Scheduled Tasks
+# ---------------------------------------------------------------------------
+
+function Get-TaskAccountName {
+    try {
+        $whoami = ((& whoami) | Out-String).Trim()
+        if ($whoami) { return $whoami }
+    } catch {
+        # Fall through to the environment variables.
+    }
+    return ("{0}\{1}" -f $env:USERDOMAIN, $env:USERNAME)
+}
+
+function Register-OverseekerTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskName,
+        [Parameter(Mandatory = $true)][string]$Description,
+        [Parameter(Mandatory = $true)][string]$Role,
+        [Parameter(Mandatory = $true)][string]$PowerShellExe,
+        [Parameter(Mandatory = $true)][string]$LauncherScript,
+        [Parameter(Mandatory = $true)][string]$RootPath,
+        [Parameter(Mandatory = $true)][string]$Account,
+        [int]$ServerPortArg = 8787,
+        [int]$TerminalPortArg = 18080,
+        [string]$TerminalBindArg = '127.0.0.1',
+        [switch]$PlanOnly
+    )
+
+    $arguments = @(
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden',
+        '-File', ('"{0}"' -f $LauncherScript),
+        '-Role', $Role,
+        '-Root', ('"{0}"' -f $RootPath),
+        '-ServerPort', "$ServerPortArg",
+        '-TerminalPort', "$TerminalPortArg",
+        '-TerminalBind', "$TerminalBindArg"
+    ) -join ' '
+
+    if ($PlanOnly) {
+        Write-Plan "register scheduled task '$TaskName' (start at logon, hidden, no elevation)"
+        Write-Plan "  action: $PowerShellExe $arguments"
+        Write-Plan "  trigger: at logon of $Account (interactive); unlimited runtime; restart 3 times at 1 min"
+        return
+    }
+
+    # Stop a running instance before replacing the definition so -Force never
+    # fails on a task that is still executing.
+    $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($existing -and $existing.State -eq 'Running') {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 1200
+    }
+
+    $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument $arguments -WorkingDirectory $RootPath
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $Account
+    $principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -MultipleInstances IgnoreNew `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1) `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -Hidden
+
+    try {
+        Register-ScheduledTask -TaskName $TaskName `
+            -Description $Description `
+            -Action $action `
+            -Trigger $trigger `
+            -Principal $principal `
+            -Settings $settings `
+            -Force | Out-Null
+    } catch {
+        throw "Could not register scheduled task '$TaskName': $($_.Exception.Message). " +
+            "Task Scheduler may be restricted by policy; register the task manually from an elevated " +
+            "prompt or as the same interactive user, then re-run the installer."
+    }
+    Write-Detail "registered scheduled task '$TaskName'"
+}
+
+# Stop a child process left behind when Task Scheduler terminated only the
+# PowerShell wrapper: windows-task.ps1 records the child pid in <root>\run, and
+# this falls back to the loopback listener if no pid file survived. Only
+# processes whose image name is one of $ProcessNames are touched, so an
+# unrelated service is never killed.
+function Stop-OrphanedService {
+    param(
+        [string]$PidPath,
+        [string[]]$ProcessNames,
+        [int]$Port
+    )
+    $stoppedAny = $false
+
+    if ($PidPath -and (Test-Path -LiteralPath $PidPath)) {
+        $raw = ("$(Get-Content -LiteralPath $PidPath -TotalCount 1)").Trim()
+        $childPid = 0
+        if ([int]::TryParse($raw, [ref]$childPid) -and $childPid -gt 0) {
+            $child = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+            if ($child -and ($ProcessNames -contains $child.ProcessName)) {
+                Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue
+                Write-Detail ("stopped orphaned {0} process (pid {1}) from a previous run" -f $child.ProcessName, $childPid)
+                $stoppedAny = $true
+            }
+        }
+        Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($Port -gt 0) {
+        try {
+            $listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+            foreach ($listener in $listeners) {
+                $owner = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+                if ($owner -and ($ProcessNames -contains $owner.ProcessName)) {
+                    Stop-Process -Id $owner.Id -Force -ErrorAction SilentlyContinue
+                    Write-Detail ("stopped orphaned {0} (pid {1}) still listening on port {2}" -f $owner.ProcessName, $owner.Id, $Port)
+                    $stoppedAny = $true
+                }
+            }
+        } catch {
+            # Get-NetTCPConnection is unavailable on very old builds; the pid
+            # file above is the primary cleanup path.
+        }
+    }
+
+    if ($stoppedAny) { Start-Sleep -Milliseconds 700 }
+}
+
+function Restart-OverseekerTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskName,
+        [string]$PidPath = '',
+        [string[]]$ProcessNames = @(),
+        [int]$Port = 0,
+        [switch]$PlanOnly
+    )
+    if ($PlanOnly) {
+        Write-Plan "stop any running instance of '$TaskName' and remove a stale child process, then start it again"
+        return
+    }
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) { throw "Scheduled task '$TaskName' was not registered." }
+
+    if ($task.State -eq 'Running') {
+        Write-Detail "stopping running task '$TaskName' to apply the update"
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            Start-Sleep -Milliseconds 500
+            $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+            if (-not $task -or $task.State -ne 'Running') { break }
+        }
+    }
+
+    Stop-OrphanedService -PidPath $PidPath -ProcessNames $ProcessNames -Port $Port
+
+    try {
+        Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    } catch {
+        throw "Could not start scheduled task '$TaskName': $($_.Exception.Message). " +
+            "Start it manually with: Start-ScheduledTask -TaskName '$TaskName'"
+    }
+    Write-Detail "started scheduled task '$TaskName'"
+}
+
+# ---------------------------------------------------------------------------
+# Verification helpers
+# ---------------------------------------------------------------------------
+
+function Wait-ForHttpOk([string]$Url, [int]$TimeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3
+            if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 400) { return $true }
+        } catch {
+            # Not up yet; keep waiting.
+        }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
+function Wait-ForTcp([string]$TargetHost, [int]$Port, [int]$TimeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $connect = $client.BeginConnect($TargetHost, $Port, $null, $null)
+            if ($connect.AsyncWaitHandle.WaitOne(500, $false)) {
+                $client.EndConnect($connect)
+                return $true
+            }
+        } catch {
+            # Not listening yet; keep waiting.
+        } finally {
+            $client.Close()
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Show-TaskFailure([string]$TaskName, [string]$LogPath) {
+    try {
+        $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
+        Write-Warn "scheduled task '$TaskName' last result: $($info.LastTaskResult)"
+    } catch {
+        Write-Warn "scheduled task '$TaskName' state could not be read"
+    }
+    $errorLogPath = $LogPath -replace '\.log$', '.error.log'
+    $launcherLogPath = $LogPath -replace '\.log$', '.launcher.log'
+    Write-Warn "log: $LogPath"
+    Write-Warn "stderr log: $errorLogPath"
+    Write-Warn "launcher log: $launcherLogPath"
+    Write-Warn "previous run: $LogPath.previous"
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+function Resolve-OverseekerAppDir([string]$BaseDir) {
+    if (Test-Path -LiteralPath (Join-Path $BaseDir 'apps\server\package.json')) {
+        return $BaseDir
+    }
+    $legacy = Join-Path $BaseDir 'overseeker'
+    if (Test-Path -LiteralPath (Join-Path $legacy 'apps\server\package.json')) {
+        return $legacy
+    }
+    return $BaseDir
+}
+
+function Invoke-Install {
+    $modeKey = $Mode.ToLowerInvariant()
+    $isHub = ($modeKey -eq 'hub')
+
+    if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
+        throw 'This installer targets Windows; run it in Windows PowerShell 5.1 or PowerShell 7 on Windows.'
+    }
+
+    $root = $InstallRoot
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        $root = Join-Path $env:USERPROFILE '.overseeker'
+    }
+    $root = [Environment]::ExpandEnvironmentVariables($root)
+    if (-not [IO.Path]::IsPathRooted($root)) {
+        $root = Join-Path (Get-Location).Path $root
+    }
+    $root = [IO.Path]::GetFullPath($root)
+
+    $sourceDir = Join-Path $root 'src'
+    # Primary layout is flattened (<root>\src); tolerate legacy src\overseeker.
+    $appDir = Resolve-OverseekerAppDir $sourceDir
+    $localSource = $false
+    if (-not [string]::IsNullOrWhiteSpace($Source)) {
+        $localSource = $true
+        $localPath = [Environment]::ExpandEnvironmentVariables($Source)
+        if (-not [IO.Path]::IsPathRooted($localPath)) {
+            $localPath = Join-Path (Get-Location).Path $localPath
+        }
+        $localPath = [IO.Path]::GetFullPath($localPath)
+        if (Test-Path -LiteralPath (Join-Path $localPath 'apps\server\package.json')) {
+            $sourceDir = $localPath
+            $appDir = $localPath
+        } elseif (Test-Path -LiteralPath (Join-Path $localPath 'overseeker\apps\server\package.json')) {
+            $sourceDir = $localPath
+            $appDir = Join-Path $localPath 'overseeker'
+        } else {
+            throw "-Source is not an Overseeker checkout (expected apps\server\package.json or legacy overseeker\apps\server\package.json under $localPath)."
+        }
+    }
+    $launcherScript = Join-Path $appDir 'scripts\install\windows-task.ps1'
+    $logDir = Join-Path $root 'logs'
+    $dataDir = Join-Path $root 'data'
+    $keyPath = Join-Path $root 'open-terminal.key'
+    $etcDir = Join-Path $root 'etc'
+    $hubEnvPath = Join-Path $etcDir 'hub.env'
+    $hubEnvExistedAtStart = Test-Path -LiteralPath $hubEnvPath -PathType Leaf
+    $hubDataExistedAtStart = Test-Path -LiteralPath $dataDir -PathType Container
+    $existingHubEnv = @{}
+    if ($isHub -and $hubEnvExistedAtStart) {
+        $existingHubEnv = Read-EnvFile $hubEnvPath
+    }
+
+    # PUBLIC_URL is deployment configuration, never a Scheduled Task argument.
+    # An explicit parameter wins, then the conventional environment override,
+    # then the value persisted by an earlier run, then loopback.
+    $configuredPublicUrl = $PublicUrl
+    if ([string]::IsNullOrWhiteSpace($configuredPublicUrl) -and -not [string]::IsNullOrWhiteSpace($env:OVERSEEKER_PUBLIC_URL)) {
+        $configuredPublicUrl = $env:OVERSEEKER_PUBLIC_URL
+    }
+    if ([string]::IsNullOrWhiteSpace($configuredPublicUrl) -and $existingHubEnv.ContainsKey('PUBLIC_URL')) {
+        $configuredPublicUrl = [string]$existingHubEnv['PUBLIC_URL']
+    }
+    $localServerUrl = "http://127.0.0.1:$ServerPort"
+    if ([string]::IsNullOrWhiteSpace($configuredPublicUrl)) {
+        $serverUrl = $localServerUrl
+    } else {
+        $serverUrl = $configuredPublicUrl.Trim().TrimEnd('/')
+        try {
+            $parsedPublicUrl = [Uri]$serverUrl
+        } catch {
+            throw '-PublicUrl must be an absolute HTTP(S) origin.'
+        }
+        if (-not $parsedPublicUrl.IsAbsoluteUri -or $parsedPublicUrl.Scheme -notin @('http', 'https')) {
+            throw '-PublicUrl must be an absolute HTTP(S) origin.'
+        }
+    }
+
+    # A node's Open Terminal must be reachable by the hub. Default node mode to
+    # the Tailscale IPv4 when available; the hub's own terminal stays loopback.
+    $terminalBindHost = $TerminalBind.Trim()
+    if ([string]::IsNullOrWhiteSpace($terminalBindHost)) {
+        $terminalBindHost = '127.0.0.1'
+        if (-not $isHub) {
+            $ts = Get-CommandPath 'tailscale.exe'
+            if (-not $ts) {
+                $candidate = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+                if (Test-Path -LiteralPath $candidate) { $ts = $candidate }
+            }
+            if ($ts) {
+                try {
+                    $ip = ((& $ts ip -4 2>$null) | Select-Object -First 1)
+                    if ($ip) { $terminalBindHost = ([string]$ip).Trim() }
+                } catch { }
+            }
+            if ($terminalBindHost -eq '127.0.0.1') {
+                Write-Warn 'Tailscale IPv4 not found; Open Terminal stays on 127.0.0.1 and the hub will not reach it. Install Tailscale or pass -TerminalBind <tailnet-ip>.'
+            } else {
+                Write-Detail "node mode: binding Open Terminal to the Tailscale address $terminalBindHost"
+            }
+        }
+    }
+    $terminalUrl = if ($terminalBindHost -in @('0.0.0.0', '::', '*')) { "http://127.0.0.1:$TerminalPort" } else { "http://$($terminalBindHost):$TerminalPort" }
+
+    # D-11: Open Terminal's own CORS default allows ANY origin (with
+    # credentials). No supported Overseeker flow calls Open Terminal
+    # cross-origin from a browser - the hub proxies device APIs - so the
+    # installer restricts it to the hub origin only. An explicit
+    # -OpenTerminalCorsOrigins (or the OVERSEEKER_OT_CORS_ORIGINS
+    # environment variable) overrides the default; in node mode the
+    # pairing hub (-Hub) is the default. The launcher
+    # (windows-task.ps1) reads the value from open-terminal.cors-origins
+    # next to the API key file and exports it to Open Terminal.
+    $otCorsOrigins = $OpenTerminalCorsOrigins
+    if ([string]::IsNullOrWhiteSpace($otCorsOrigins) -and -not [string]::IsNullOrWhiteSpace($env:OVERSEEKER_OT_CORS_ORIGINS)) {
+        $otCorsOrigins = $env:OVERSEEKER_OT_CORS_ORIGINS
+    }
+    if ([string]::IsNullOrWhiteSpace($otCorsOrigins)) {
+        if (-not $isHub -and -not [string]::IsNullOrWhiteSpace($Hub)) {
+            $otCorsOrigins = $Hub.Trim().TrimEnd('/')
+        } else {
+            $otCorsOrigins = $serverUrl
+        }
+    }
+    $otCorsPath = Join-Path $root 'open-terminal.cors-origins'
+
+    Write-Host ''
+    Write-Host 'Overseeker Windows installer' -ForegroundColor White
+    Write-Detail "mode:      $modeKey (hub = server + Open Terminal, node = Open Terminal only)"
+    Write-Detail "state dir: $root"
+    Write-Detail "source:    $sourceDir"
+    Write-Detail "app:       $appDir"
+    if ($DryRun) {
+        Write-Host '    dry run:  yes - no changes will be made' -ForegroundColor Yellow
+    }
+
+    # ------------------------------------------------------------------
+    # 1. Prerequisites: git, unless -Source points at a checkout the user
+    #    cloned themselves.
+    # ------------------------------------------------------------------
+    Write-Step 'Checking git'
+    $git = Get-CommandPath 'git.exe'
+    if ($localSource) {
+        Write-Detail "local source: $sourceDir (skipping git clone/fetch)"
+    } elseif (-not $git) {
+        $message = 'git not found. Install it with "winget install --id Git.Git --exact", open a new terminal, then re-run this installer.'
+        if ($DryRun) { Write-Warn $message } else { throw $message }
+    } else {
+        Write-Detail "git: $git"
+    }
+
+    # ------------------------------------------------------------------
+    # 2. Stop the tasks this installer manages. Windows locks loaded
+    #    executables and native modules, so an update must stop the node
+    #    server before replacing Node or node_modules; both tasks are
+    #    restarted at the end. Anything the installer did not start is left
+    #    alone (only the two named tasks are touched).
+    # ------------------------------------------------------------------
+    Write-Step 'Stopping running Overseeker tasks (if any)'
+    # Read-only state check: also used by the dry run and by the build/restart
+    # decisions below (a hub task on this machine means it needs the SPA).
+    $serverTaskExists = $false
+    $serverTaskWasRunning = $false
+    $terminalTaskWasRunning = $false
+    $existingServerTask = Get-ScheduledTask -TaskName $ServerTaskName -ErrorAction SilentlyContinue
+    if ($existingServerTask) {
+        $serverTaskExists = $true
+        if ($existingServerTask.State -eq 'Running') { $serverTaskWasRunning = $true }
+    }
+    $existingTerminalTask = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+    if ($existingTerminalTask -and $existingTerminalTask.State -eq 'Running') { $terminalTaskWasRunning = $true }
+
+    if ($DryRun) {
+        Write-Plan "stop '$ServerTaskName' and '$TerminalTaskName' if they are running and clean up child processes"
+        if (-not $isHub -and $serverTaskExists) {
+            Write-Plan "if the existing '$ServerTaskName' task was running, restart it after the update"
+        }
+    } else {
+        if ($serverTaskWasRunning) {
+            Write-Detail "stopping '$ServerTaskName'"
+            Stop-ScheduledTask -TaskName $ServerTaskName -ErrorAction SilentlyContinue
+        }
+        if ($terminalTaskWasRunning) {
+            Write-Detail "stopping '$TerminalTaskName'"
+            Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+        }
+        Stop-OrphanedService -PidPath (Join-Path $root 'run\server.pid') -ProcessNames @('node') -Port $ServerPort
+        Stop-OrphanedService -PidPath (Join-Path $root 'run\terminal.pid') -ProcessNames @('open-terminal') -Port $TerminalPort
+    }
+
+    # ------------------------------------------------------------------
+    # 3. Clone or update the source checkout.
+    # ------------------------------------------------------------------
+    Write-Step "Synchronizing source in $sourceDir"
+    if ($localSource) {
+        if (-not $DryRun -and -not (Test-Path -LiteralPath (Join-Path $appDir 'package-lock.json'))) {
+            throw "package-lock.json is missing from $appDir; -Source must point at a complete checkout."
+        }
+        Write-Detail "using local source checkout: $appDir"
+        if (-not $DryRun -and $git) {
+            $revision = ((& $git -C $appDir rev-parse --short HEAD 2>$null) | Out-String).Trim()
+            if ($revision) { Write-Detail "source revision: $revision" }
+        }
+    } else {
+    $repoUrl = "https://github.com/$Repo.git"
+    $isCheckout = Test-Path -LiteralPath (Join-Path $sourceDir '.git')
+    if ($DryRun) {
+        if ($isCheckout) {
+            Write-Plan ("git -C `"{0}`" checkout {1}" -f $sourceDir, $Ref)
+            Write-Plan ('git -C "' + $sourceDir + '" fetch --prune origin +refs/heads/' + $Ref + ':refs/remotes/origin/' + $Ref)
+            Write-Plan ("git -C `"{0}`" merge --ff-only origin/{1}" -f $sourceDir, $Ref)
+        } else {
+            Write-Plan ("git clone --branch {0} {1} `"{2}`"" -f $Ref, $repoUrl, $sourceDir)
+        }
+    } elseif ($isCheckout) {
+        & $git -C $sourceDir checkout $Ref
+        Assert-LastExit "git checkout $Ref" "Branch '$Ref' is not available in $sourceDir; pass -Ref <branch>."
+        $refspec = "+refs/heads/{0}:refs/remotes/origin/{0}" -f $Ref
+        & $git -C $sourceDir fetch --prune origin $refspec
+        Assert-LastExit 'git fetch' "The checkout in $sourceDir could not be fetched; check network access and git credentials."
+        & $git -C $sourceDir merge --ff-only "origin/$Ref"
+        Assert-LastExit 'git merge --ff-only' "Could not fast-forward $sourceDir; commit or stash local changes there (or delete it) and re-run."
+    } else {
+        if (Test-Path -LiteralPath $sourceDir) {
+            throw "The source directory $sourceDir exists but is not a git checkout. Move it away or delete it, then re-run the installer."
+        }
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        & $git clone --branch $Ref $repoUrl $sourceDir
+        Assert-LastExit 'git clone' "Check network access and that $repoUrl (branch $Ref) is reachable."
+    }
+
+    if (-not $DryRun) {
+        $appDir = Resolve-OverseekerAppDir $sourceDir
+        $launcherScript = Join-Path $appDir 'scripts\install\windows-task.ps1'
+        $revision = ((& $git -C $sourceDir rev-parse --short HEAD 2>$null) | Out-String).Trim()
+        if ($revision) { Write-Detail "source revision: $revision (ref $Ref)" }
+    }
+    }
+
+    # ------------------------------------------------------------------
+    # 4. Node.js 24.9+.
+    # ------------------------------------------------------------------
+    Write-Step 'Ensuring Node.js 24.9 or newer'
+    $node = $null
+    if ($DryRun) {
+        $existingNode = Get-ExistingNodeInfo
+        if ($existingNode -and $existingNode.Version -ge $MinimumNodeVersion) {
+            Write-Plan ("reuse Node {0} at {1}" -f $existingNode.Version, $existingNode.Exe)
+        } else {
+            Write-Plan "install Node 24 LTS >= 24.9 (winget OpenJS.NodeJS.LTS when elevated, otherwise the official zip under $root\node)"
+        }
+    } else {
+        $node = Find-NodeExe -RootPath $root
+        if ($node) {
+            Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
+        } else {
+            Write-Detail 'no suitable Node found; installing Node 24 LTS'
+            $node = Install-Node -RootPath $root -Preference $NodeInstall
+            Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
+        }
+        $env:Path = "$(Split-Path -Parent $node.Exe);$env:Path"
+        Set-Content -LiteralPath (Join-Path $root 'node-path.txt') -Value $node.Exe -Encoding ASCII
+    }
+
+    # ------------------------------------------------------------------
+    # 5. npm ci (+ web build for a hub).
+    # ------------------------------------------------------------------
+    Write-Step 'Installing npm dependencies (npm ci)'
+    if ($DryRun) {
+        Write-Plan "cd `"$appDir`"; npm ci --include=dev"
+    } else {
+        $npmExe = Join-Path (Split-Path -Parent $node.Exe) 'npm.cmd'
+        if (-not (Test-Path -LiteralPath $npmExe)) {
+            throw "npm.cmd was not found next to $($node.Exe); reinstall Node 24.9+ and re-run the installer."
+        }
+        Push-Location $appDir
+        try {
+            # --include=dev: the server runs through tsx and the build needs
+            # vite, so dev dependencies are required even if the caller's
+            # environment sets NODE_ENV=production.
+            & $npmExe ci --include=dev
+            Assert-LastExit 'npm ci' "Delete $appDir\node_modules and re-run; if node-pty fails to build, install Visual Studio Build Tools (Desktop development with C++) or rely on the win32 prebuilds."
+        } finally {
+            Pop-Location
+        }
+        Write-Detail 'dependencies installed'
+    }
+
+    # Build the SPA for a hub, and also for node mode when this machine already
+    # has the hub task (the updated server expects a matching bundle).
+    if ($isHub -or $serverTaskExists) {
+        Write-Step 'Building the web bundle (apps\web\dist)'
+        if ($DryRun) {
+            Write-Plan "cd `"$appDir`"; npm run build -w apps/web"
+        } else {
+            Push-Location $appDir
+            try {
+                & $npmExe run build -w apps/web
+                Assert-LastExit 'npm run build -w apps/web'
+            } finally {
+                Pop-Location
+            }
+            Write-Detail 'web bundle built'
+        }
+    } elseif (-not $DryRun) {
+        Write-Detail 'node mode: no hub task on this machine, so the web bundle build is skipped'
+    }
+
+    # ------------------------------------------------------------------
+    # 6. uv + Open Terminal.
+    # ------------------------------------------------------------------
+    Write-Step 'Installing uv and the open-terminal tool'
+    $uv = $null
+    if ($DryRun) {
+        Write-Plan "if uv is missing: download uv $UvVersion (pinned, SHA-256 verified) into ~\.local\bin"
+        Write-Plan "uv tool install open-terminal==$OpenTerminalVersion (skipped when `"uv tool list`" already contains it)"
+    } else {
+        $uv = Find-UvExe
+        if ($uv) {
+            Write-Detail ("using uv at {0}" -f $uv)
+        } else {
+            Write-Detail 'uv not found; installing it'
+            Install-Uv
+            Update-ProcessPath
+            $uv = Find-UvExe
+        }
+        if (-not $uv) {
+            throw 'uv was installed but uv.exe could not be found. Open a new terminal, check "uv --version", then re-run the installer.'
+        }
+        $uvVersion = ((& $uv --version) | Out-String).Trim()
+        if ($uvVersion) { Write-Detail $uvVersion }
+
+        $toolList = ((& $uv tool list 2>$null) | Out-String)
+        if ($toolList -notmatch '(?m)^\s*open-terminal\b') {
+            Write-Detail "uv tool install open-terminal==$OpenTerminalVersion"
+            & $uv tool install "open-terminal==$OpenTerminalVersion"
+            Assert-LastExit "uv tool install open-terminal==$OpenTerminalVersion" 'Check network access; re-run the installer once uv works.'
+        } else {
+            Write-Detail 'open-terminal is already installed (uv tool list)'
+        }
+    }
+
+    $openTerminalExe = $null
+    if ($DryRun) {
+        Write-Plan 'locate open-terminal.exe via "uv tool dir --bin" and record it in open-terminal-path.txt'
+    } else {
+        $openTerminalExe = Find-OpenTerminalExe -UvExe $uv
+        if (-not $openTerminalExe) {
+            throw 'open-terminal.exe was not found after "uv tool install". Check "uv tool dir --bin", then re-run the installer.'
+        }
+        Set-Content -LiteralPath (Join-Path $root 'open-terminal-path.txt') -Value $openTerminalExe -Encoding ASCII
+        Write-Detail ("Open Terminal executable: {0}" -f $openTerminalExe)
+    }
+
+    # ------------------------------------------------------------------
+    # 7. Open Terminal API key (generated once, then reused).
+    # ------------------------------------------------------------------
+    Write-Step 'Preparing the Open Terminal API key'
+    $apiKey = $null
+    if ($DryRun) {
+        if ($OpenTerminalApiKey -ne '') {
+            Write-Plan 'use the key supplied with -OpenTerminalApiKey'
+        } elseif (Test-Path -LiteralPath $keyPath) {
+            Write-Plan "reuse the key stored in $keyPath"
+        } else {
+            Write-Plan "generate a random key in $keyPath (ACL: current user only)"
+        }
+    } else {
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        if ($OpenTerminalApiKey -ne '') {
+            $apiKey = $OpenTerminalApiKey.Trim()
+            if ($apiKey -notmatch '^[A-Za-z0-9._~+/=-]{8,}$') {
+                throw 'The -OpenTerminalApiKey value is not a valid API key (use at least 8 URL-safe characters).'
+            }
+            Write-Detail 'using the key supplied with -OpenTerminalApiKey'
+        } else {
+            $apiKey = Read-ApiKey $keyPath
+            if ($apiKey) {
+                Write-Detail 'reusing the stored Open Terminal API key'
+            } else {
+                $apiKey = New-RandomSecret
+                Write-Detail 'generated a new Open Terminal API key'
+            }
+        }
+        Write-ProtectedTextFile -Path $keyPath -Lines @($apiKey)
+    }
+    if ($DryRun) {
+        Write-Plan "write the Open Terminal CORS origins ($otCorsOrigins) to $otCorsPath"
+    } else {
+        Write-ProtectedTextFile -Path $otCorsPath -Lines @($otCorsOrigins)
+        Write-Detail "Open Terminal CORS origins restricted to: $otCorsOrigins"
+    }
+
+    # ------------------------------------------------------------------
+    # 8. Hub auth secrets and protected environment (hub only).
+    # ------------------------------------------------------------------
+    $setupToken = ''
+    $showSetupToken = $false
+    if ($isHub) {
+        Write-Step 'Preparing hub authentication and protected configuration'
+        $hubInstallPreexisting = $serverTaskExists -or $hubEnvExistedAtStart -or $hubDataExistedAtStart
+        $instanceSecret = [string]$existingHubEnv['INSTANCE_SECRET_KEY']
+        if (-not [string]::IsNullOrWhiteSpace($instanceSecret)) {
+            Write-Detail 'reusing the stored INSTANCE_SECRET_KEY'
+        } elseif ($DryRun) {
+            $instanceSecret = '<generated-on-first-run>'
+            Write-Plan 'generate a random 32-byte INSTANCE_SECRET_KEY (current-user ACL env file)'
+        } else {
+            $instanceSecret = New-RandomSecret
+            Write-Detail 'generated a new 32-byte INSTANCE_SECRET_KEY'
+        }
+
+        $storedSetupToken = [string]$existingHubEnv['OVERSEEKER_SETUP_TOKEN']
+        if (-not [string]::IsNullOrWhiteSpace($storedSetupToken)) {
+            $setupToken = $storedSetupToken
+            Write-Detail 'reusing OVERSEEKER_SETUP_TOKEN (not printing it again)'
+        } elseif ($hubInstallPreexisting) {
+            # Existing users do not need a bootstrap token. Leave upgraded hubs
+            # unchanged; only a genuinely fresh configuration receives one.
+            Write-Detail 'existing hub has no setup token; leaving OVERSEEKER_SETUP_TOKEN unset'
+        } elseif ($DryRun) {
+            $setupToken = '<generated-on-first-run>'
+            $showSetupToken = $true
+            Write-Plan 'generate a random 32-byte first-run OVERSEEKER_SETUP_TOKEN (current-user ACL env file)'
+        } else {
+            $setupToken = New-RandomSecret
+            $showSetupToken = $true
+            Write-Detail 'generated a new 32-byte first-run setup token'
+        }
+
+        $allowRegistration = [string]$existingHubEnv['ALLOW_REGISTRATION']
+        if ([string]::IsNullOrWhiteSpace($allowRegistration)) { $allowRegistration = 'false' }
+        $allowLocalTerminal = [string]$existingHubEnv['OVERSEEKER_ALLOW_LOCAL_TERMINAL']
+        if ([string]::IsNullOrWhiteSpace($allowLocalTerminal)) { $allowLocalTerminal = '0' }
+        $databaseUrl = 'pglite:///' + ($dataDir -replace '\\', '/')
+        $hubValues = [ordered]@{
+            NODE_ENV = 'production'
+            HOST = '127.0.0.1'
+            PORT = "$ServerPort"
+            PUBLIC_URL = $serverUrl
+            DATABASE_URL = $databaseUrl
+            WEB_DIST = (Join-Path $appDir 'apps\web\dist')
+            INSTANCE_SECRET_KEY = $instanceSecret
+            ALLOW_REGISTRATION = $allowRegistration
+            OVERSEEKER_ALLOW_LOCAL_TERMINAL = $allowLocalTerminal
+        }
+        if (-not [string]::IsNullOrWhiteSpace($setupToken)) {
+            $hubValues['OVERSEEKER_SETUP_TOKEN'] = $setupToken
+        }
+        if ($serverUrl -match '(?i)^https://') {
+            # The hub itself stays on loopback; trust only the local HTTPS proxy.
+            $hubValues['TRUST_PROXY'] = 'loopback'
+        }
+
+        if ($DryRun) {
+            Write-Plan "write $hubEnvPath with a current-user-only ACL; preserve existing secrets and unmanaged settings"
+        } else {
+            Write-MergedEnvFile -Path $hubEnvPath -Values $hubValues
+        }
+    }
+
+    # ------------------------------------------------------------------
+    # 9. Logon Scheduled Tasks.
+    # ------------------------------------------------------------------
+    Write-Step 'Registering logon scheduled tasks'
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $windowsPowerShell)) {
+        $fallbackPowerShell = Get-CommandPath 'powershell.exe'
+        if (-not $fallbackPowerShell) {
+            throw 'Windows PowerShell (powershell.exe) was not found; it is required for the logon tasks.'
+        }
+        $windowsPowerShell = $fallbackPowerShell
+    }
+
+    if (-not $DryRun) {
+        if (-not (Test-Path -LiteralPath $launcherScript)) {
+            throw "The scheduled-task launcher was not found at $launcherScript. Delete $sourceDir and re-run the installer."
+        }
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    }
+
+    $account = Get-TaskAccountName
+    Write-Detail "task account: $account (interactive logon, limited rights)"
+
+    if ($isHub) {
+        Register-OverseekerTask -TaskName $ServerTaskName `
+            -Description 'Overseeker server (loopback 127.0.0.1, file-backed PGlite) started at logon.' `
+            -Role 'server' `
+            -PowerShellExe $windowsPowerShell `
+            -LauncherScript $launcherScript `
+            -RootPath $root `
+            -Account $account `
+            -ServerPortArg $ServerPort `
+            -TerminalPortArg $TerminalPort `
+            -TerminalBindArg $terminalBindHost `
+            -PlanOnly:$DryRun
+    }
+
+    Register-OverseekerTask -TaskName $TerminalTaskName `
+        -Description 'Open Terminal device server (loopback 127.0.0.1) started at logon.' `
+        -Role 'terminal' `
+        -PowerShellExe $windowsPowerShell `
+        -LauncherScript $launcherScript `
+        -RootPath $root `
+        -Account $account `
+        -ServerPortArg $ServerPort `
+        -TerminalPortArg $TerminalPort `
+        -TerminalBindArg $terminalBindHost `
+        -PlanOnly:$DryRun
+
+    # ------------------------------------------------------------------
+    # 10. Start / restart the tasks and verify they answer.
+    # ------------------------------------------------------------------
+    Write-Step 'Starting services'
+    if ($isHub) {
+        Restart-OverseekerTask -TaskName $ServerTaskName `
+            -PidPath (Join-Path $root 'run\server.pid') `
+            -ProcessNames @('node') `
+            -Port $ServerPort `
+            -PlanOnly:$DryRun
+    }
+    Restart-OverseekerTask -TaskName $TerminalTaskName `
+        -PidPath (Join-Path $root 'run\terminal.pid') `
+        -ProcessNames @('open-terminal') `
+        -Port $TerminalPort `
+        -PlanOnly:$DryRun
+
+    # Node mode never registers the hub task, but if this machine was already a
+    # hub the updater stopped it above; put it back so a device-host install
+    # does not take the hub down.
+    if (-not $isHub -and $serverTaskWasRunning) {
+        Write-Detail 'restarting the existing Overseeker Server task (it was running before this update)'
+        Restart-OverseekerTask -TaskName $ServerTaskName `
+            -PidPath (Join-Path $root 'run\server.pid') `
+            -ProcessNames @('node') `
+            -Port $ServerPort `
+            -PlanOnly:$DryRun
+    }
+
+    if (-not $DryRun) {
+        Write-Step 'Verifying services'
+        if ($isHub -or $serverTaskWasRunning) {
+            Write-Detail "waiting for $localServerUrl/health ..."
+            if (-not (Wait-ForHttpOk "$localServerUrl/health" 45)) {
+                Show-TaskFailure -TaskName $ServerTaskName -LogPath (Join-Path $logDir 'server.log')
+                throw "The Overseeker server did not answer on $localServerUrl/health. Check the log above and the task in Task Scheduler, then re-run the installer."
+            }
+            Write-Detail "server is healthy on $localServerUrl (public URL: $serverUrl)"
+        }
+        $terminalProbeHost = if ($terminalBindHost -in @('0.0.0.0', '::', '*')) { '127.0.0.1' } else { $terminalBindHost }
+        Write-Detail "waiting for Open Terminal on $($terminalProbeHost):$TerminalPort ..."
+        if (-not (Wait-ForTcp $terminalProbeHost $TerminalPort 45)) {
+            Show-TaskFailure -TaskName $TerminalTaskName -LogPath (Join-Path $logDir 'terminal.log')
+            throw "Open Terminal did not start listening on $($terminalProbeHost):$TerminalPort. Check the log above and the task in Task Scheduler, then re-run the installer."
+        }
+        Write-Detail 'Open Terminal is listening'
+    }
+
+    # ------------------------------------------------------------------
+    # 11. Summary.
+    # ------------------------------------------------------------------
+    Write-Step 'Done'
+    if ($isHub) {
+        Write-Host "  Overseeker:     $serverUrl" -ForegroundColor Green
+        Write-Detail '               sign in, or create the first account if none exists'
+        Write-Detail ("               database: pglite:///" + ($dataDir -replace '\\', '/'))
+        Write-Detail "                         ($dataDir, survives restarts)"
+        Write-Detail "               config: $hubEnvPath (current-user ACL)"
+        Write-Detail "               log:    $(Join-Path $logDir 'server.log')"
+        if ($showSetupToken) {
+            $setupTokenDisplay = $setupToken
+            if ($DryRun) { $setupTokenDisplay = '<generated-on-first-run>' }
+            Write-Host "  Setup token (shown once): $setupTokenDisplay" -ForegroundColor Green
+            Write-Detail '               choose Create account and paste this into Setup token'
+            Write-Detail '               the first account becomes owner; later public registration is disabled'
+        } else {
+            Write-Detail '  Setup tokens are not echoed on re-runs; read OVERSEEKER_SETUP_TOKEN from hub.env if prompted.'
+        }
+    }
+    Write-Host "  Open Terminal:  $terminalUrl"
+    Write-Detail "               log:   $(Join-Path $logDir 'terminal.log')"
+    # The key itself is never printed: installer output lands in scrollback,
+    # terminal logs, screenshots and bug reports. Name the protected file.
+    Write-Host "  API key:        stored in $keyPath (current-user ACL; not printed - it is a secret)" -ForegroundColor Green
+    Write-Host ''
+    Write-Host '  Tasks (per-user, start automatically at logon):'
+    if ($isHub) { Write-Detail "- $ServerTaskName" }
+    Write-Detail "- $TerminalTaskName"
+    if (-not $isHub -and $serverTaskExists) {
+        if ($serverTaskWasRunning) {
+            Write-Detail "- $ServerTaskName (existing hub task, restarted)"
+        } else {
+            Write-Detail "- $ServerTaskName (existing hub task, left stopped)"
+        }
+    }
+    Write-Host ''
+    Write-Host '  Manage:'
+    if ($isHub -or $serverTaskExists) { Write-Detail "Stop server:      Stop-ScheduledTask -TaskName '$ServerTaskName'" }
+    Write-Detail "Stop terminal:    Stop-ScheduledTask -TaskName '$TerminalTaskName'"
+    if ($isHub -or $serverTaskExists) { Write-Detail "Start server:     Start-ScheduledTask -TaskName '$ServerTaskName'" }
+    Write-Detail "Start terminal:   Start-ScheduledTask -TaskName '$TerminalTaskName'"
+    if ($isHub -or $serverTaskExists) {
+        $updateScript = Join-Path $appDir 'scripts\update\update.ps1'
+        Write-Detail "Safe update:      powershell -NoProfile -ExecutionPolicy Bypass -File `"$updateScript`""
+        Write-Detail "                  creates a private backup in $(Join-Path $root 'backups') and rolls back on failure"
+    }
+    Write-Detail 'Repair/config:    re-run the same installer command; existing secrets are reused'
+    Write-Host ''
+    if (-not $isHub -and -not $DryRun) {
+        $pairPayload = @{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey } | ConvertTo-Json -Compress
+        $pairingString = 'overseeker-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
+        Write-Host '  Pairing:'
+        Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
+        Write-Detail '  Paste it in the hub Devices panel (Pair a new node) to register without the form.'
+        if ($PairCode -and -not $Hub) {
+            Write-Warn '-PairCode needs -Hub <hub base URL>; skipping automatic pairing.'
+        } elseif ($PairCode) {
+            if ($Hub -match '^http://') {
+                try {
+                    if (-not ([Uri]$Hub).IsLoopback) {
+                        Write-Warn "Pairing with $Hub sends the pairing code and this device's API token over plain http:// to a non-local host, unencrypted. Use an https:// hub URL (for example a Tailscale Serve or Cloudflare Tunnel URL) unless this network is trusted."
+                    }
+                } catch { }
+            }
+            try {
+                $claimBody = @{ code = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey } | ConvertTo-Json -Compress
+                Invoke-RestMethod -Method Post -Uri ($Hub.TrimEnd('/') + '/api/pair/claim') -ContentType 'application/json' -Body $claimBody -MaximumRedirection 0 | Out-Null
+                Write-Host "  Paired with $Hub - this device now appears in the hub's Devices panel." -ForegroundColor Green
+            } catch {
+                Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). The install itself succeeded - use the pairing string above instead."
+            }
+        }
+        Write-Host ''
+    }
+    Write-Host '  Next steps:'
+    if ($isHub) {
+        Write-Detail "1. Open $serverUrl and sign in, or use the first-account instructions above."
+        Write-Detail '2. In the Devices panel (left sidebar), an owner/admin completes and saves the form:'
+        Write-Detail "   name 'This machine', kind 'open-terminal', base URL $terminalUrl, token = the API key stored in $keyPath."
+        Write-Detail '   Select that Open Terminal device for Terminal/Files/Browser/Desktop; local PTY is disabled.'
+        Write-Detail '3. For HTTPS on this loopback hub, re-run with -PublicUrl <the https origin> (a Tailscale Serve URL or your Cloudflare Tunnel hostname).'
+        Write-Detail '   The protected env stores PUBLIC_URL and TRUST_PROXY=loopback; no secret enters task arguments.'
+    } else {
+        Write-Detail '1. On the hub, an owner/admin completes and saves the new-device form in Devices:'
+        Write-Detail "   name '<this host>', kind 'open-terminal', base URL $terminalUrl, token = the API key stored in $keyPath."
+        Write-Detail '   Select this Open Terminal device to use Terminal/Files/Browser/Desktop.'
+        Write-Detail '2. Open Terminal binds loopback only by default; use Tailscale Serve/an SSH tunnel, or re-run'
+        Write-Detail '   with -TerminalBind <tailnet-ip> when deliberate tailnet exposure and firewall rules are in place.'
+        if ($serverTaskWasRunning) {
+            Write-Detail "3. The existing Overseeker server was restarted and answers on $serverUrl."
+        }
+    }
+    Write-Host ''
+    if ($DryRun) {
+        Write-Host 'Dry run complete: no files were written, no packages installed and no tasks registered.' -ForegroundColor Yellow
+    } else {
+        Write-Host 'Installation complete. Re-running this command is safe (it updates and restarts).' -ForegroundColor Green
+    }
+}
+
+try {
+    Invoke-Install
+    exit 0
+} catch {
+    Write-Host ''
+    Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host 'Installation stopped. Fix the problem above and re-run the same command.' -ForegroundColor Red
+    exit 1
+}

@@ -1,0 +1,368 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Logon-scheduled launcher for Overseeker (called by install.ps1).
+
+.DESCRIPTION
+    Registered by scripts\install\install.ps1 as the action of the per-user
+    Scheduled Tasks "Overseeker Server" and "Overseeker Open Terminal". It is
+    not meant to be run by hand (you can, though: -Role server|terminal).
+
+    For -Role server it parses <root>\etc\hub.env without executing it and
+    imports its values into the child process. The installer gives that file a
+    current-user-only ACL and persists INSTANCE_SECRET_KEY, the optional
+    first-run OVERSEEKER_SETUP_TOKEN, PUBLIC_URL, auth/local-terminal defaults,
+    database/web paths and any operator-added OIDC settings. Loopback defaults:
+
+        DATABASE_URL = pglite:///<root>/data   (file-backed embedded PGlite)
+        HOST         = 127.0.0.1
+        PORT         = -ServerPort (default 8787; hub.env takes precedence)
+        PUBLIC_URL   = http://127.0.0.1:<ServerPort>
+        WEB_DIST     = <root>\src\apps\web\dist
+
+    Secrets and PUBLIC_URL are never stored in Scheduled Task command lines;
+    launcher diagnostics never include env values or database URLs. For -Role
+    terminal it starts Open Terminal (default 127.0.0.1:18080) with the API key
+    from <root>\open-terminal.key, handed to the child process as the
+    OPEN_TERMINAL_API_KEY environment variable. That key is not in the task
+    definition, the process command line, or launcher logs.
+
+    Logs: <root>\logs\server.log / server.error.log (or terminal.*). On every
+    start the previous files are moved to *.previous, so a crash log survives
+    one restart. A <root>\run\<role>.pid file lets the installer stop a child
+    process if Task Scheduler terminates only this wrapper.
+
+    Exit codes mirror the child process so Task Scheduler can restart the task
+    on failure (the installer configures three one-minute retries).
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('server', 'terminal')]
+    [string]$Role,
+
+    [string]$Root = '',
+
+    [ValidateRange(1, 65535)]
+    [int]$ServerPort = 8787,
+
+    [ValidateRange(1, 65535)]
+    [int]$TerminalPort = 18080,
+
+    [string]$TerminalBind = '127.0.0.1'
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Node writes UTF-8; decode native output as UTF-8 so logs stay readable.
+try {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {
+    # No usable console (some service contexts); logging to files still works.
+}
+
+# Launcher diagnostics also go to <root>\logs\<role>.launcher.log: the task
+# window is hidden, so console output would otherwise be lost. Append-only.
+$script:launcherLogPath = ''
+
+function Write-TaskLog([string]$Message) {
+    $line = ("[{0}] {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message)
+    Write-Host $line
+    if ($script:launcherLogPath) {
+        Add-Content -LiteralPath $script:launcherLogPath -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    }
+}
+
+function Find-NodeExecutable([string]$RootPath) {
+    $candidates = @()
+    $pointer = Join-Path $RootPath 'node-path.txt'
+    if (Test-Path -LiteralPath $pointer) {
+        $candidates += ("$(Get-Content -LiteralPath $pointer -TotalCount 1)").Trim()
+    }
+    $candidates += (Join-Path $RootPath 'node\node.exe')
+    $fromPath = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($fromPath -and $fromPath.Source) { $candidates += $fromPath.Source }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'nodejs\node.exe') }
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'nodejs\node.exe') }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+function Find-OpenTerminalExecutable([string]$RootPath) {
+    $candidates = @()
+    $pointer = Join-Path $RootPath 'open-terminal-path.txt'
+    if (Test-Path -LiteralPath $pointer) {
+        $candidates += ("$(Get-Content -LiteralPath $pointer -TotalCount 1)").Trim()
+    }
+    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE '.local\bin\open-terminal.exe') }
+    $fromPath = Get-Command open-terminal.exe -ErrorAction SilentlyContinue
+    if ($fromPath -and $fromPath.Source) { $candidates += $fromPath.Source }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+# Parse the ACL-protected env file as data. Never dot-source it or invoke any
+# part of a value. No key or value is written to launcher diagnostics.
+function ConvertFrom-TaskEnvValue([string]$Raw) {
+    $single = [char]39
+    $double = [char]34
+    $backslash = [char]92
+    $quote = [char]0
+    $decoded = ''
+    for ($i = 0; $i -lt $Raw.Length; $i++) {
+        $ch = $Raw[$i]
+        if ($quote -eq $single) {
+            if ($ch -eq $single) { $quote = [char]0 } else { $decoded += $ch }
+        } elseif ($quote -eq $double) {
+            if ($ch -eq $double) {
+                $quote = [char]0
+            } elseif ($ch -eq $backslash) {
+                $i++
+                if ($i -ge $Raw.Length) { throw 'Invalid trailing escape in hub.env.' }
+                $next = $Raw[$i]
+                if ($next -eq [char]36 -or $next -eq [char]96 -or $next -eq $double -or $next -eq $backslash) {
+                    $decoded += $next
+                } else {
+                    $decoded += $backslash
+                    $decoded += $next
+                }
+            } else {
+                $decoded += $ch
+            }
+        } else {
+            if ($ch -eq $single -or $ch -eq $double) {
+                $quote = $ch
+            } elseif ($ch -eq $backslash) {
+                $i++
+                if ($i -ge $Raw.Length) { throw 'Invalid trailing escape in hub.env.' }
+                $decoded += $Raw[$i]
+            } elseif ([char]::IsWhiteSpace($ch)) {
+                throw 'Unquoted whitespace in hub.env is not supported.'
+            } else {
+                $decoded += $ch
+            }
+        }
+    }
+    if ($quote -ne [char]0) { throw 'Unclosed quote in hub.env.' }
+    $script:DecodedTaskEnvValue = $decoded
+}
+
+function Import-HubEnvironment([string]$RootPath) {
+    $path = Join-Path $RootPath 'etc\hub.env'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    foreach ($line in [IO.File]::ReadLines($path)) {
+        $match = [regex]::Match($line, '^(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
+        if (-not $match.Success) { continue }
+        $key = $match.Groups[2].Value
+        try {
+            ConvertFrom-TaskEnvValue $match.Groups[3].Value
+        } catch {
+            throw "Invalid quoting for $key in hub.env; the value was not logged."
+        }
+        [Environment]::SetEnvironmentVariable($key, $script:DecodedTaskEnvValue, 'Process')
+    }
+    Write-TaskLog "loaded hub environment from $path (values not logged)"
+}
+
+# Keep one previous log per stream: Start-Process truncates its redirect
+# targets, so preserve the last run before starting a new one.
+function Move-PreviousLog([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        Move-Item -LiteralPath $Path -Destination "$Path.previous" -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Start-LoggedProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [Parameter(Mandatory = $true)][string]$ArgumentLine,
+        [Parameter(Mandatory = $true)][string]$OutLog,
+        [Parameter(Mandatory = $true)][string]$ErrLog,
+        [Parameter(Mandatory = $true)][string]$PidPath,
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory
+    )
+    $process = Start-Process `
+        -FilePath $Executable `
+        -ArgumentList $ArgumentLine `
+        -WorkingDirectory $WorkingDirectory `
+        -NoNewWindow `
+        -PassThru `
+        -RedirectStandardOutput $OutLog `
+        -RedirectStandardError $ErrLog
+    try {
+        Set-Content -LiteralPath $PidPath -Value "$($process.Id)" -Encoding ASCII
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
+        if ($null -eq $exitCode) { $exitCode = 0 }
+        return [int]$exitCode
+    } finally {
+        Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [string]$ErrorLogPath, [string]$PidPath) {
+    # Primary layout is the flattened checkout at <root>\src; fall back to the
+    # legacy <root>\src\overseeker layout if present.
+    $sourceDir = Join-Path $RootPath 'src'
+    $legacyAppDir = Join-Path $sourceDir 'overseeker'
+    if (Test-Path -LiteralPath (Join-Path $sourceDir 'apps\server\src\index.ts')) {
+        $appDir = $sourceDir
+    } elseif (Test-Path -LiteralPath (Join-Path $legacyAppDir 'apps\server\src\index.ts')) {
+        $appDir = $legacyAppDir
+    } else {
+        $appDir = $sourceDir
+    }
+    $entryPoint = Join-Path $appDir 'apps\server\src\index.ts'
+    $tsxCli = Join-Path $appDir 'node_modules\tsx\dist\cli.mjs'
+
+    if (-not (Test-Path -LiteralPath $entryPoint)) {
+        throw "Overseeker source not found at $entryPoint. Re-run scripts\install\install.ps1."
+    }
+    if (-not (Test-Path -LiteralPath $tsxCli)) {
+        throw "tsx is not installed under $appDir\node_modules. Re-run scripts\install\install.ps1 (it runs npm ci)."
+    }
+    $nodeExe = Find-NodeExecutable $RootPath
+    if (-not $nodeExe) {
+        throw 'Node.js was not found. Re-run scripts\install\install.ps1.'
+    }
+
+    Import-HubEnvironment $RootPath
+    if ([string]::IsNullOrWhiteSpace($env:INSTANCE_SECRET_KEY)) {
+        throw 'INSTANCE_SECRET_KEY is missing. Re-run scripts\install\install.ps1 to create the protected hub.env.'
+    }
+
+    $dataDir = Join-Path $RootPath 'data'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    if ([string]::IsNullOrWhiteSpace($env:DATABASE_URL)) {
+        # Forward slashes keep Windows drive paths valid inside a URL:
+        # C:\Users\me\.overseeker\data -> pglite:///C:/Users/me/.overseeker/data
+        $env:DATABASE_URL = 'pglite:///' + ($dataDir -replace '\\', '/')
+    }
+    if ([string]::IsNullOrWhiteSpace($env:HOST)) { $env:HOST = '127.0.0.1' }
+    $configuredPort = $Port
+    if (-not [string]::IsNullOrWhiteSpace($env:PORT)) {
+        $parsedPort = 0
+        if (-not [int]::TryParse($env:PORT, [ref]$parsedPort) -or $parsedPort -lt 1 -or $parsedPort -gt 65535) {
+            throw 'PORT in hub.env must be between 1 and 65535.'
+        }
+        $configuredPort = $parsedPort
+    }
+    $env:PORT = "$configuredPort"
+    if ([string]::IsNullOrWhiteSpace($env:PUBLIC_URL)) {
+        $env:PUBLIC_URL = "http://127.0.0.1:$configuredPort"
+    }
+    if ([string]::IsNullOrWhiteSpace($env:NODE_ENV)) { $env:NODE_ENV = 'production' }
+    if ([string]::IsNullOrWhiteSpace($env:WEB_DIST)) {
+        $env:WEB_DIST = Join-Path $appDir 'apps\web\dist'
+    }
+    if ([string]::IsNullOrWhiteSpace($env:ALLOW_REGISTRATION)) { $env:ALLOW_REGISTRATION = 'false' }
+    if ([string]::IsNullOrWhiteSpace($env:OVERSEEKER_ALLOW_LOCAL_TERMINAL)) {
+        $env:OVERSEEKER_ALLOW_LOCAL_TERMINAL = '0'
+    }
+    $nodeDirectory = Split-Path -Parent $nodeExe
+    if (-not (@($env:Path -split ';') -contains $nodeDirectory)) {
+        $env:Path = "$nodeDirectory;$env:Path"
+    }
+
+    # Quote every path: %USERPROFILE% may contain spaces.
+    $argumentLine = '"{0}" "{1}"' -f $tsxCli, $entryPoint
+    Write-TaskLog ("starting Overseeker on http://{0}:{1}" -f $env:HOST, $configuredPort)
+    $exitCode = Start-LoggedProcess `
+        -Executable $nodeExe `
+        -ArgumentLine $argumentLine `
+        -OutLog $LogPath `
+        -ErrLog $ErrorLogPath `
+        -PidPath $PidPath `
+        -WorkingDirectory $appDir
+    Write-TaskLog ("Overseeker exited with code {0}" -f $exitCode)
+    return $exitCode
+}
+
+function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [string]$LogPath, [string]$ErrorLogPath, [string]$PidPath) {
+    $keyPath = Join-Path $RootPath 'open-terminal.key'
+    $apiKey = ''
+    if (Test-Path -LiteralPath $keyPath) {
+        $apiKey = ("$(Get-Content -LiteralPath $keyPath -TotalCount 1)").Trim()
+    }
+    if ($apiKey.Length -lt 8) {
+        throw "Open Terminal API key missing or invalid at $keyPath. Re-run scripts\install\install.ps1."
+    }
+    $openTerminalExe = Find-OpenTerminalExecutable $RootPath
+    if (-not $openTerminalExe) {
+        throw 'open-terminal.exe was not found. Re-run scripts\install\install.ps1.'
+    }
+
+    # The key goes to the child process through its environment, which Open
+    # Terminal reads itself (OPEN_TERMINAL_API_KEY) - never on the command
+    # line, where any local process could read it from the process list.
+    $env:OPEN_TERMINAL_API_KEY = $apiKey
+    # D-11: restrict Open Terminal's CORS to the hub origin the installer
+    # recorded next to the API key (Open Terminal's own default allows any
+    # origin). A missing file means an install from before the restriction
+    # existed; leave Open Terminal's default alone there.
+    $corsPath = Join-Path $RootPath 'open-terminal.cors-origins'
+    if (Test-Path -LiteralPath $corsPath) {
+        $corsOrigins = ("$(Get-Content -LiteralPath $corsPath -TotalCount 1)").Trim()
+        if ($corsOrigins.Length -gt 0) {
+            $env:OPEN_TERMINAL_CORS_ALLOWED_ORIGINS = $corsOrigins
+        }
+    }
+    $argumentLine = 'run --host {0} --port {1}' -f $BindHost, $Port
+    $workingDirectory = $env:USERPROFILE
+    if (-not $workingDirectory) { $workingDirectory = $RootPath }
+
+    Write-TaskLog ("starting Open Terminal on http://{0}:{1}" -f $BindHost, $Port)
+    $exitCode = Start-LoggedProcess `
+        -Executable $openTerminalExe `
+        -ArgumentLine $argumentLine `
+        -OutLog $LogPath `
+        -ErrLog $ErrorLogPath `
+        -PidPath $PidPath `
+        -WorkingDirectory $workingDirectory
+    Write-TaskLog ("Open Terminal exited with code {0}" -f $exitCode)
+    return $exitCode
+}
+
+try {
+    if ([string]::IsNullOrWhiteSpace($Root)) {
+        $Root = Join-Path $env:USERPROFILE '.overseeker'
+    }
+    $Root = [Environment]::ExpandEnvironmentVariables($Root)
+    $Root = [IO.Path]::GetFullPath($Root)
+
+    $logDirectory = Join-Path $Root 'logs'
+    $runDirectory = Join-Path $Root 'run'
+    New-Item -ItemType Directory -Force -Path $logDirectory | Out-Null
+    New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
+
+    $logPath = Join-Path $logDirectory ("{0}.log" -f $Role)
+    $errorLogPath = Join-Path $logDirectory ("{0}.error.log" -f $Role)
+    $pidPath = Join-Path $runDirectory ("{0}.pid" -f $Role)
+    $script:launcherLogPath = Join-Path $logDirectory ("{0}.launcher.log" -f $Role)
+    if ((Test-Path -LiteralPath $script:launcherLogPath) -and ((Get-Item -LiteralPath $script:launcherLogPath).Length -gt 1MB)) {
+        Move-Item -LiteralPath $script:launcherLogPath -Destination "$($script:launcherLogPath).previous" -Force -ErrorAction SilentlyContinue
+    }
+    Move-PreviousLog $logPath
+    Move-PreviousLog $errorLogPath
+
+    Write-TaskLog ("Overseeker task launcher: role '{0}', root {1}" -f $Role, $Root)
+
+    $exitCode = 0
+    if ($Role -eq 'server') {
+        $exitCode = Invoke-ServerRole -RootPath $Root -Port $ServerPort -LogPath $logPath -ErrorLogPath $errorLogPath -PidPath $pidPath
+    } else {
+        $exitCode = Invoke-TerminalRole -RootPath $Root -Port $TerminalPort -BindHost $TerminalBind -LogPath $logPath -ErrorLogPath $errorLogPath -PidPath $pidPath
+    }
+    exit $exitCode
+} catch {
+    Write-TaskLog ("ERROR: {0}" -f $_.Exception.Message)
+    exit 1
+}

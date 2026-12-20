@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Overseeker — Set up</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #161616;
+        --layer-01: #212124;
+        --layer-02: #2d2d32;
+        --field-bg: #26262a;
+        --border: #383840;
+        --border-strong: #6a6c78;
+        --text: #f4f4f4;
+        --muted: #c2c4cc;
+        --accent: #7c5cbf;
+        --accent-strong: #6b4bad;
+        --on-accent: #ffffff;
+        --accent-text: #c6abff;
+        --danger: #ff8585;
+        --danger-border: #7d3238;
+        --danger-bg: #2e1518;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        padding: 20px 16px;
+      }
+      main {
+        width: min(420px, 100%);
+        background: var(--layer-01);
+        border: 1px solid var(--border);
+        border-top: 3px solid var(--accent);
+        border-radius: 0;
+        padding: 28px 24px;
+      }
+      .logo {
+        display: block;
+        width: 48px;
+        height: 48px;
+        margin-bottom: 16px;
+      }
+      h1 {
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+        margin: 0 0 6px;
+      }
+      p {
+        color: var(--muted);
+        margin: 0 0 16px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+        margin: 14px 0 6px;
+      }
+      input {
+        width: 100%;
+        padding: 11px 14px;
+        border: 0;
+        border-bottom: 1px solid var(--border-strong);
+        border-radius: 0;
+        background: var(--field-bg);
+        color: var(--text);
+        font: inherit;
+        outline: none;
+      }
+      input:focus {
+        border-bottom-color: var(--accent-text);
+        outline: 2px solid var(--accent-text);
+        outline-offset: -2px;
+      }
+      button {
+        width: 100%;
+        margin-top: 18px;
+        padding: 10px 16px;
+        border: 1px solid var(--accent);
+        border-radius: 0;
+        background: var(--accent);
+        color: var(--on-accent);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: var(--accent-strong);
+        border-color: var(--accent-strong);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--accent-text);
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      .link {
+        display: block;
+        width: 100%;
+        margin-top: 10px;
+        padding: 9px 14px;
+        background: var(--layer-02);
+        border: 1px solid var(--border);
+        border-radius: 0;
+        color: var(--accent-text);
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .link:hover:not(:disabled) {
+        background: #36363c;
+        border-color: var(--border-strong);
+      }
+      #error {
+        display: none;
+        margin-top: 14px;
+        padding: 12px 14px;
+        border: 1px solid var(--danger-border);
+        border-left: 3px solid var(--danger);
+        background: var(--danger-bg);
+        border-radius: 0;
+        color: var(--danger);
+        font-size: 13px;
+        white-space: pre-wrap;
+      }
+      #status {
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 14px;
+      }
+      .hidden {
+        display: none !important;
+      }
+      .note {
+        font-size: 12px;
+        margin-top: 10px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--text);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img class="logo" src="./icon.svg" alt="" />
+      <h1>Overseeker</h1>
+      <p id="subtitle">Point the app at your hub and sign in.</p>
+
+      <div id="hub-section">
+        <label for="hub-url">Hub URL</label>
+        <input
+          id="hub-url"
+          type="url"
+          inputmode="url"
+          autocomplete="off"
+          placeholder="https://your-hub.example.com"
+          spellcheck="false"
+        />
+        <p class="note">
+          The hub address — your Tailscale URL, Cloudflare Tunnel hostname, or
+          <code>http://127.0.0.1:8787</code> when the hub runs on this machine.
+        </p>
+      </div>
+
+      <div id="login-section">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="username" placeholder="you@example.com" />
+        <label for="password">Password</label>
+        <input
+          id="password"
+          type="password"
+          autocomplete="current-password"
+          placeholder="Your Overseeker password"
+        />
+        <div id="totp-section" class="hidden">
+          <label for="totp-code">Authenticator or recovery code</label>
+          <input
+            id="totp-code"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            placeholder="6-digit code or recovery code"
+          />
+        </div>
+        <button id="signin" type="button">Sign in</button>
+        <button id="continue" class="link" type="button">Continue without signing in</button>
+        <p class="note">
+          If your hub uses single sign-on (OIDC), continue without signing in and use the hub login
+          page inside the app — the app keeps that session in its own cookie store.
+        </p>
+      </div>
+
+      <div id="error" role="alert"></div>
+      <div id="status"></div>
+    </main>
+    <script src="./setup.js"></script>
+  </body>
+</html>

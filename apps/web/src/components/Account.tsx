@@ -1,0 +1,639 @@
+import { useEffect, useState } from 'react'
+import type { FormEvent } from 'react'
+import type {
+  NotificationPreferences,
+  SavedPrompt,
+  SessionUser,
+  UserSession,
+} from '@overseeker/shared'
+import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  changePassword,
+  createUserPrompt,
+  deleteUserPrompt,
+  errorMessage,
+  getNotificationPreferences,
+  getPushBrowserState,
+  getPushPublicKey,
+  listAccountSessions,
+  listUserPrompts,
+  revokeAccountSession,
+  revokeOtherAccountSessions,
+  subscribeToPush,
+  unsubscribeFromPush,
+  updateNotificationPreferences,
+  updateUserPrompt,
+} from '../api.js'
+import type { PushBrowserState } from '../api.js'
+import {
+  applyTheme,
+  readStoredAccent,
+  readStoredSurfaceMode,
+  subscribeThemeChange,
+} from '../theme/themeEngine.js'
+import type { SurfaceMode } from '../theme/themeEngine.js'
+import {
+  AppearanceControls,
+  Banner,
+  ButtonGroup,
+  EmptyState,
+  SectionCard,
+  Switch,
+  Tag,
+} from '../ui/index.js'
+import { Hint } from './Hint.js'
+import { InstructionsManager } from './InstructionsManager.js'
+import { MemoryManager } from './MemoryManager.js'
+import { SavedPromptManager } from './SavedPrompts.js'
+import { TotpSettings } from './TotpSettings.js'
+import { SsoLinkSettings } from './SsoLinkSettings.js'
+import { UserMcpCredentials } from './UserMcpCredentials.js'
+
+interface AccountPanelProps {
+  session: SessionUser
+  onClose: () => void
+  /** Adopt the fresh SessionUser returned with the replacement session cookie. */
+  onSessionChanged: (session: SessionUser) => void
+  /** The current session was revoked from the sessions list: drop to signed-out. */
+  onSignedOut: () => void
+}
+
+/** Self-service account preferences, appearance, security, and prompt settings. */
+export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }: AccountPanelProps) {
+  const [themeState, setThemeState] = useState<{ mode: SurfaceMode; accent: string }>(() => ({
+    mode: readStoredSurfaceMode(),
+    accent: readStoredAccent(),
+  }))
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [totpRequired, setTotpRequired] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => subscribeThemeChange(setThemeState), [])
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+
+    if (!currentPassword) {
+      setError('Enter your current password.')
+      setNotice('')
+      return
+    }
+    if (!newPassword) {
+      setError('Enter a new password.')
+      setNotice('')
+      return
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
+      setError(`New password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`)
+      setNotice('')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setError('New password and confirmation do not match.')
+      setNotice('')
+      return
+    }
+
+    if (totpRequired && !totpCode.trim()) {
+      setError('Enter your 6-digit authenticator or recovery code.')
+      setNotice('')
+      return
+    }
+
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const nextSession = await changePassword(
+        currentPassword,
+        newPassword,
+        totpRequired || totpCode.trim() ? totpCode : undefined,
+      )
+      // Never retain or render the secrets after the server accepts the change.
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setTotpCode('')
+      setTotpRequired(false)
+      onSessionChanged(nextSession)
+      setNotice('Password changed. This browser is still signed in; all other sessions were revoked.')
+    } catch (err: unknown) {
+      const msg = errorMessage(err)
+      if (msg.toLowerCase().includes('two-factor')) {
+        setTotpRequired(true)
+      }
+      setError(msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="drawer settings-drawer account-drawer" aria-label="Account">
+      <div className="drawer-header view-header">
+        <strong>Account</strong>
+        <span className="muted small">
+          {session.user.name} · {session.user.email} · {session.role}
+        </span>
+        <span className="spacer" />
+        <button type="button" className="ghost" onClick={onClose}>
+          Close
+        </button>
+      </div>
+
+      <div className="settings-body">
+        <SectionCard
+          title="Appearance"
+          description="Choose your surface mode and dynamic accent color."
+        >
+          <AppearanceControls
+            mode={themeState.mode}
+            accent={themeState.accent}
+            onChange={(mode, accent) => {
+              applyTheme(mode, accent)
+            }}
+          />
+        </SectionCard>
+
+        <SectionCard
+          title="Change password"
+          description={`Use ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} characters. SSO-only accounts have no password to change and should continue through their identity provider.`}
+          actions={
+            <Hint text="The server verifies your current password, stores only a new scrypt hash, revokes every old session, and gives this browser a fresh HttpOnly session cookie." />
+          }
+        >
+          <form className="member-form account-form" onSubmit={handleSubmit} aria-label="Change password">
+            <div className="field">
+              <label htmlFor="account-current-password">Current password</label>
+              <input
+                id="account-current-password"
+                type="password"
+                value={currentPassword}
+                autoComplete="current-password"
+                spellCheck={false}
+                disabled={busy}
+                onChange={(event) => {
+                  setCurrentPassword(event.target.value)
+                  setError('')
+                  setNotice('')
+                }}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="account-new-password">New password</label>
+              <input
+                id="account-new-password"
+                type="password"
+                value={newPassword}
+                autoComplete="new-password"
+                spellCheck={false}
+                minLength={MIN_PASSWORD_LENGTH}
+                maxLength={MAX_PASSWORD_LENGTH}
+                disabled={busy}
+                aria-describedby="account-password-hint"
+                onChange={(event) => {
+                  setNewPassword(event.target.value)
+                  setError('')
+                  setNotice('')
+                }}
+              />
+              <span id="account-password-hint" className="muted small">
+                At least {MIN_PASSWORD_LENGTH} characters (maximum {MAX_PASSWORD_LENGTH}).
+              </span>
+            </div>
+
+            <div className="field">
+              <label htmlFor="account-confirm-password">Confirm new password</label>
+              <input
+                id="account-confirm-password"
+                type="password"
+                value={confirmPassword}
+                autoComplete="new-password"
+                spellCheck={false}
+                minLength={MIN_PASSWORD_LENGTH}
+                maxLength={MAX_PASSWORD_LENGTH}
+                disabled={busy}
+                onChange={(event) => {
+                  setConfirmPassword(event.target.value)
+                  setError('')
+                  setNotice('')
+                }}
+              />
+            </div>
+
+            {totpRequired ? (
+              <div className="field">
+                <label htmlFor="account-password-totp">Authenticator or recovery code</label>
+                <input
+                  id="account-password-totp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={totpCode}
+                  placeholder="6-digit code or recovery code"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setTotpCode(event.target.value)
+                    setError('')
+                    setNotice('')
+                  }}
+                />
+              </div>
+            ) : null}
+
+            {error ? <Banner tone="danger">{error}</Banner> : null}
+            {notice ? <Banner tone="ok">{notice}</Banner> : null}
+
+            <div className="member-form-actions">
+              <button
+                type="submit"
+                className="primary"
+                disabled={
+                  busy ||
+                  !currentPassword ||
+                  !newPassword ||
+                  !confirmPassword ||
+                  (totpRequired && !totpCode.trim())
+                }
+              >
+                {busy ? 'Changing…' : 'Change password'}
+              </button>
+              <span className="muted small">
+                All existing sessions are signed out; this browser receives a fresh session.
+              </span>
+            </div>
+          </form>
+        </SectionCard>
+
+        <TotpSettings />
+
+        <SsoLinkSettings />
+
+        <SessionsSettings onSignedOut={onSignedOut} />
+
+        <NotificationSettings />
+
+        <InstructionsManager />
+
+        <MemoryManager />
+
+        <UserMcpCredentials currentUserId={session.user.id} />
+
+        <UserPromptsSettings />
+      </div>
+    </section>
+  )
+}
+
+/**
+ * The signed-in user's own saved prompts (prompt library, user scope —
+ * see docs/prompt-library.md). Private to this user: no other member or
+ * org admin can see them.
+ */
+function UserPromptsSettings() {
+  const [prompts, setPrompts] = useState<SavedPrompt[]>([])
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    listUserPrompts()
+      .then((loaded) => {
+        if (!cancelled) setPrompts(loaded)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setLoadError(errorMessage(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  return (
+    <div className="settings-section">
+      {loadError ? <Banner tone="danger">{loadError}</Banner> : null}
+      <SavedPromptManager
+        title="My prompts"
+        prompts={prompts}
+        onCreate={async (input) => {
+          const created = await createUserPrompt({
+            name: input.name,
+            body: input.body,
+            ...(input.description ? { description: input.description } : {}),
+          })
+          setPrompts((current) => [...current, created].sort((a, b) => a.name.localeCompare(b.name)))
+        }}
+        onUpdate={async (id, input) => {
+          const updated = await updateUserPrompt(id, input)
+          setPrompts((current) => current.map((prompt) => (prompt.id === id ? updated : prompt)))
+        }}
+        onDelete={async (id) => {
+          await deleteUserPrompt(id)
+          setPrompts((current) => current.filter((prompt) => prompt.id !== id))
+        }}
+      />
+    </div>
+  )
+}
+
+/**
+ * Per-user notification preferences + this browser's Web Push opt-in.
+ * The three event toggles gate in-app notification creation (defaults: all
+ * on); `pushEnabled` is the master switch for push delivery, and the
+ * subscribe button stores this browser's push subscription with the hub.
+ */
+function NotificationSettings() {
+  const [preferences, setPreferences] = useState<NotificationPreferences | null>(null)
+  const [browserState, setBrowserState] = useState<PushBrowserState | null>(null)
+  const [pushAvailable, setPushAvailable] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    getNotificationPreferences()
+      .then((loaded) => {
+        if (!cancelled) setPreferences(loaded)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(errorMessage(err))
+      })
+    getPushBrowserState()
+      .then((state) => {
+        if (!cancelled) setBrowserState(state)
+      })
+      .catch(() => {
+        if (!cancelled) setBrowserState('unsupported')
+      })
+    getPushPublicKey()
+      .then((key) => {
+        if (!cancelled) setPushAvailable(key.enabled)
+      })
+      .catch(() => {
+        if (!cancelled) setPushAvailable(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function toggle(field: keyof NotificationPreferences, value: boolean) {
+    setError('')
+    setNotice('')
+    try {
+      setPreferences(await updateNotificationPreferences({ [field]: value }))
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    }
+  }
+
+  async function handleSubscribe() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await subscribeToPush()
+      if (result.status === 'subscribed') {
+        setBrowserState('subscribed')
+        // Subscribing is the opt-in: make sure the master switch is on too.
+        if (preferences && !preferences.pushEnabled) {
+          setPreferences(await updateNotificationPreferences({ pushEnabled: true }))
+        }
+        setNotice('This browser will now receive push notifications from the hub.')
+      } else if (result.status === 'denied') {
+        setError('The browser refused the notification permission. Allow notifications for this site in the browser settings, then try again.')
+      } else if (result.status === 'disabled') {
+        setError('This hub has Web Push disabled (no VAPID keypair is configured). In-app notifications still work.')
+      } else if (result.status === 'unsupported') {
+        setError('This browser does not support Web Push.')
+      } else {
+        setError(result.message)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleUnsubscribe() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await unsubscribeFromPush()
+      setBrowserState('unsubscribed')
+      setNotice('This browser will no longer receive push notifications.')
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <SectionCard
+      title="Notifications"
+      description="Choose which run events notify you. Changes apply to new events only and follow your account across workspaces."
+      actions={
+        <Hint text="Run events create notifications in the bell next to your name. Approval-needed notifications carry working Approve/Deny actions. Turning an event off stops both the in-app notification and its push." />
+      }
+    >
+      {preferences === null ? (
+        <p className="muted small settings-zero-margin">Loading notification preferences…</p>
+      ) : (
+        <div className="notification-toggles">
+          <Switch
+            checked={preferences.runFinished}
+            onCheckedChange={(checked) => void toggle('runFinished', checked)}
+            label="Run finished"
+          />
+          <Switch
+            checked={preferences.runFailed}
+            onCheckedChange={(checked) => void toggle('runFailed', checked)}
+            label="Run failed"
+          />
+          <Switch
+            checked={preferences.approvalNeeded}
+            onCheckedChange={(checked) => void toggle('approvalNeeded', checked)}
+            label="Approval needed"
+          />
+          <Switch
+            checked={preferences.pushEnabled}
+            onCheckedChange={(checked) => void toggle('pushEnabled', checked)}
+            label="Web Push delivery (master switch)"
+          />
+        </div>
+      )}
+
+      <div className="settings-subbox">
+        <div className="settings-inline-row">
+          <strong className="small">This browser</strong>
+          <Hint text="Push subscriptions are per browser: subscribe each browser or installed PWA you want notified. The hub stores the subscription against your account and drops it automatically when the push service reports it gone." />
+        </div>
+        <p className="muted small settings-zero-margin">
+          {browserState === null
+            ? 'Checking this browser…'
+            : browserState === 'unsupported'
+              ? 'This browser does not support Web Push, so it can only show in-app notifications.'
+              : pushAvailable === false
+                ? 'This hub has Web Push disabled (no VAPID keypair configured), so no browser can subscribe. In-app notifications still work.'
+                : browserState === 'subscribed'
+                  ? 'This browser is subscribed to push notifications.'
+                  : 'This browser is not subscribed to push notifications.'}
+        </p>
+        {browserState === 'unsubscribed' && pushAvailable ? (
+          <ButtonGroup>
+            <button type="button" className="primary" disabled={busy} onClick={() => void handleSubscribe()}>
+              {busy ? 'Subscribing…' : 'Subscribe this browser'}
+            </button>
+          </ButtonGroup>
+        ) : null}
+        {browserState === 'subscribed' ? (
+          <ButtonGroup>
+            <button type="button" className="ghost" disabled={busy} onClick={() => void handleUnsubscribe()}>
+              {busy ? 'Unsubscribing…' : 'Unsubscribe this browser'}
+            </button>
+          </ButtonGroup>
+        ) : null}
+      </div>
+
+      {error ? <Banner tone="danger">{error}</Banner> : null}
+      {notice ? <Banner tone="ok">{notice}</Banner> : null}
+    </SectionCard>
+  )
+}
+
+/**
+ * Signed-in sessions: every live session for this account, with per-session
+ * revoke and revoke-all-others. A revoked token stops working immediately —
+ * the session store is server-side.
+ */
+function SessionsSettings({ onSignedOut }: { onSignedOut: () => void }) {
+  const [sessions, setSessions] = useState<UserSession[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    listAccountSessions()
+      .then((result) => {
+        if (!cancelled) setSessions(result.sessions)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(errorMessage(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function handleRevoke(target: UserSession) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await revokeAccountSession(target.id)
+      if (result.current) {
+        // The server cleared this browser's cookie; drop to signed-out.
+        onSignedOut()
+        return
+      }
+      setSessions((current) => (current ?? []).filter((s) => s.id !== target.id))
+      setNotice('Session revoked — that sign-in no longer works.')
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRevokeOthers() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await revokeOtherAccountSessions()
+      setSessions((current) => (current ?? []).filter((s) => s.current))
+      setNotice(
+        result.revoked === 1
+          ? '1 other session revoked.'
+          : `${result.revoked} other sessions revoked.`,
+      )
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const others = (sessions ?? []).filter((s) => !s.current).length
+
+  return (
+    <SectionCard
+      title="Sessions"
+      description="Every browser or device currently signed in as you. Sessions expire after 30 days."
+      actions={
+        <Hint text="Every browser or device currently signed in as you. Revoking a session signs that sign-in out immediately; sessions also expire on their own after 30 days." />
+      }
+    >
+      {sessions === null ? (
+        <p className="muted small settings-zero-margin">Loading sessions…</p>
+      ) : sessions.length === 0 ? (
+        <EmptyState title="No active sessions" description="Sign-in sessions will appear here." />
+      ) : (
+        <ul className="list">
+          {sessions.map((s) => (
+            <li key={s.id} className="session-row">
+              <div className="settings-inline-row">
+                <span className="small">
+                  Signed in {new Date(s.createdAt).toLocaleString()} · expires{' '}
+                  {new Date(s.expiresAt).toLocaleString()}
+                </span>
+                {s.current ? <Tag tone="ok">This browser</Tag> : null}
+              </div>
+              <button
+                type="button"
+                className="danger small"
+                disabled={busy}
+                title={
+                  s.current
+                    ? 'Revoke this session — signs this browser out'
+                    : 'Revoke this session — that sign-in stops working immediately'
+                }
+                onClick={() => void handleRevoke(s)}
+              >
+                {s.current ? 'Revoke (signs you out)' : 'Revoke'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {others > 0 ? (
+        <ButtonGroup>
+          <button
+            type="button"
+            className="ghost danger"
+            disabled={busy}
+            onClick={() => void handleRevokeOthers()}
+          >
+            Revoke all other sessions ({others})
+          </button>
+        </ButtonGroup>
+      ) : null}
+      {error ? <Banner tone="danger">{error}</Banner> : null}
+      {notice ? <Banner tone="ok">{notice}</Banner> : null}
+    </SectionCard>
+  )
+}

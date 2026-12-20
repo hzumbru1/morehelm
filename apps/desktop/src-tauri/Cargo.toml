@@ -1,0 +1,33 @@
+[package]
+name = "overseeker-desktop"
+version = "0.2.0"
+description = "Overseeker desktop shell (Tauri v2) — wraps the Overseeker web UI and talks to an Overseeker hub."
+authors = ["Overseeker Contributors"]
+edition = "2021"
+rust-version = "1.94"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+keyring = "3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+url = "2"
+cookie = "0.18"
+tokio = { version = "1", features = ["time"] }
+http = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[profile.release]
+lto = true

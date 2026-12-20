@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
+    },
+    "windows": [],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "beforeBuildCommand": "cd ../.. && npm run build -w apps/web",
+    "beforeDevCommand": "cd ../.. && npm run dev -w apps/web",
+    "devUrl": "http://127.0.0.1:5173",
+    "frontendDist": "../src"
+  },
+  "bundle": {
+    "active": true,
+    "category": "DeveloperTool",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "msi",
+      "appimage",
+      "deb"
+    ]
+  },
+  "identifier": "dev.overseeker.desktop",
+  "plugins": {
+    "updater": {
+      "active": true,
+      "dangerousInsecureTransportProtocol": true,
+      "dialog": false,
+      "endpoints": [
+        "http://127.0.0.1:8787/updates/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1NEQ5M0YwOEVFMDYxODMKUldTRFllQ084Sk5OWlJaTkxyR1pxc3VKcGo4d2tPYmxZQ2RKdUhld3E5dVNDWXR2VGJ0RW1xcFoK",
+      "requireSignedVersion": true
+    }
+  },
+  "productName": "Overseeker",
+  "version": "0.2.0"
+}

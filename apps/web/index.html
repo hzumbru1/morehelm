@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover opts into the full screen so safe-area insets work on notched phones. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#161616" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="Overseeker: self-hosted, multiuser agent workspace for chats, devices, terminals, files, browsers and desktops."
+    />
+    <title>Overseeker</title>
+    <script>
+      // Apply saved surface mode and cached HCT accent tokens before first paint
+      // so reloads and secondary windows render with zero theme flash.
+      try {
+        var rawMode = window.localStorage.getItem('overseeker-theme')
+        var mode = rawMode === 'oled' || rawMode === 'light' || rawMode === 'dark' ? rawMode : 'dark'
+        document.documentElement.dataset.theme = mode
+        var themeColors = { dark: '#161616', oled: '#000000', light: '#ffffff' }
+        var metaTheme = document.querySelector('meta[name="theme-color"]')
+        if (metaTheme) metaTheme.setAttribute('content', themeColors[mode])
+        var metaScheme = document.querySelector('meta[name="color-scheme"]')
+        if (metaScheme) metaScheme.setAttribute('content', mode === 'light' ? 'light' : 'dark')
+        var rawCache = window.localStorage.getItem('overseeker-accent-cache')
+        if (rawCache) {
+          var parsed = JSON.parse(rawCache)
+          if (parsed && parsed.mode === mode && parsed.tokens && typeof parsed.tokens === 'object') {
+            var style = document.documentElement.style
+            var keys = Object.keys(parsed.tokens)
+            for (var i = 0; i < keys.length; i++) {
+              var key = keys[i]
+              var val = parsed.tokens[key]
+              if (key.indexOf('--') === 0 && typeof val === 'string' && /^#[0-9a-f]{6}$/i.test(val)) {
+                style.setProperty(key, val)
+              }
+            }
+          }
+        }
+      } catch {
+        // Private mode or corrupt cache: fall back to CSS defaults.
+      }
+    </script>
+
+    <!-- PWA -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Overseeker" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="format-detection" content="telephone=no" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

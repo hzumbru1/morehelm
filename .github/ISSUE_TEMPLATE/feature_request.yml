@@ -1,0 +1,45 @@
+name: Feature Request
+description: Propose a new capability, integration, or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Overseeker does this relate to?
+      options:
+        - Chat & Workspace
+        - Devices / Open Terminal / Computer Use
+        - Enterprise Identity (OIDC SSO / SCIM 2.0 / TOTP 2FA / Governance)
+        - MCPs / Skills / Plugins / Activepieces
+        - Desktop App (Tauri)
+        - Deployment (Docker / HexOS / Installers)
+        - UI / Accessibility / Design System
+        - Documentation / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow gap or challenge you are trying to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you like Overseeker to behave? Include API, UI, or config ideas if helpful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered & additional context
+      description: Any workarounds, design constraints, screenshots, or related issues.
+    validations:
+      required: false

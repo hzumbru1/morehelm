@@ -1,0 +1,73 @@
+# Overseeker — HexOS / TrueNAS SCALE Custom App (Single-Container Lite Edition)
+#
+# Uses Overseeker's built-in persistent embedded Postgres (PGlite) on a ZFS
+# dataset — zero separate database container needed. Ideal for personal NAS,
+# homelabs, and small teams (up to ~15 users). For larger teams, use
+# docker-compose.hexos.yml (Postgres 16).
+#
+# Full guide: docs/hexos.md
+
+name: overseeker
+
+x-portals:
+  - name: Overseeker Web UI
+    scheme: http
+    host: 0.0.0.0
+    port: 8787
+    path: /
+
+services:
+  app:
+    # HexOS / TrueNAS SCALE compose files default to the locally built
+    # `overseeker:local` image (`pull_policy: never` prevents the NAS from
+    # querying a remote registry for a local-only tag). Build it before
+    # installing this Custom App (see docs/hexos.md):
+    #   docker build -t overseeker:local <checkout>
+    #
+    # Tagged releases are published via `.github/workflows/docker-publish.yml`.
+    # To deploy a published release instead of building locally, replace both
+    # lines below with the digest-pinned image reference from the release job
+    # summary (avoid mutable tags such as `:latest`):
+    #   image: ghcr.io/<owner>/overseeker:X.Y.Z@sha256:<digest>
+    image: overseeker:local
+    pull_policy: never
+    # Container runs as UID 1000 (`node`). If your TrueNAS/HexOS ZFS dataset is
+    # owned by the built-in `apps` user (UID 568), uncomment the line below or
+    # chown the dataset to 1000:1000 to avoid EACCES on /var/lib/overseeker:
+    # user: "568:568"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    ports:
+      - "8787:8787"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8787
+      SHELL: /bin/bash
+      DATABASE_URL: "pglite:///var/lib/overseeker/db"
+      # Production mode requires an https:// PUBLIC_URL (e.g. HexOS Anywhere,
+      # Tailscale Serve, or reverse proxy) — or http://127.0.0.1:8787 for local-only
+      # testing. Non-loopback http:// PUBLIC_URL is refused in NODE_ENV=production.
+      PUBLIC_URL: "https://<YOUR_HEXOS_HTTPS_HOST>"
+      # Uncomment both lines when fronted by HexOS Anywhere, Tailscale Serve, or a reverse proxy:
+      # TRUST_PROXY: "1"
+      # TRUST_PROXY_ALLOW_ANYWHERE: "1"
+      # Generate with `openssl rand -hex 32` (required to seal provider/MCP/SIEM/TOTP secrets):
+      INSTANCE_SECRET_KEY: "<64_HEX_CHAR_SECRET>"
+      ALLOW_REGISTRATION: "false"
+      OVERSEEKER_ALLOW_LOCAL_TERMINAL: "0"
+    volumes:
+      - /mnt/<YOUR_POOL>/apps/overseeker/data:/var/lib/overseeker
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

@@ -1,0 +1,42 @@
+title = "Overseeker Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "overseeker-scim-bearer-token"
+description = "Overseeker SCIM 2.0 bearer token"
+regex = '''ovk_scim_[A-Za-z0-9_-]{24,}'''
+keywords = ["ovk_scim_"]
+
+[[rules]]
+id = "overseeker-tailscale-hex-tailnet"
+description = "Real Tailscale tailnet domain (hex suffix)"
+regex = '''(?i)\.tail[0-9a-f]{4,}\.ts\.net\b'''
+keywords = [".ts.net"]
+
+[[allowlists]]
+description = "Synthetic PEM stubs in crypto/SSRF unit tests"
+paths = ['''^apps/server/test/consensus-crypto-ssrf\.test\.ts$''']
+regexes = [
+  '''-{5}BEGIN PRIVATE KEY-{5}\\nMIIEvQIBADAN\\n-{5}END PRIVATE KEY-{5}''',
+  '''-{5}BEGIN PRIVATE KEY-{5}\\nLINE1\\nLINE2\\n-{5}END PRIVATE KEY-{5}''',
+]
+
+[[allowlists]]
+description = "UI placeholder text in MCP credential helper"
+paths = ['''^apps/web/src/components/UserMcpCredentials\.tsx$''']
+regexes = ['''ghp_your_personal_token''']
+
+[[allowlists]]
+description = "Explicit deterministic sequential hex keys in test configuration"
+paths = [
+  '''^apps/server/vitest\.config\.ts$''',
+  '''^scripts/capture-guide-screenshots\.mjs$''',
+  '''^tests/''',
+  '''^apps/server/test/''',
+]
+regexes = [
+  '''000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f''',
+  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
+]

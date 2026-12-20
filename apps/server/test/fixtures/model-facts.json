@@ -1,0 +1,267 @@
+{
+  "llamaCpp": {
+    "models": {
+      "data": [
+        {
+          "aliases": [
+            "sample-35b-gguf"
+          ],
+          "architecture": {
+            "input_modalities": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "id": "sample-35b-gguf",
+          "meta": {
+            "ftype": "Q3_K - Medium",
+            "n_ctx": 262144,
+            "n_ctx_train": 1048576,
+            "n_embd": 2048,
+            "n_vocab": 248320,
+            "vocab_type": 2
+          },
+          "object": "model",
+          "owned_by": "llamacpp",
+          "tags": []
+        }
+      ],
+      "object": "list"
+    },
+    "props": {
+      "chat_template": "SANITISED-CHAT-TEMPLATE",
+      "chat_template_caps": {
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "reasoning_effort_rejected": [
+          "minimal",
+          "medium",
+          "max"
+        ],
+        "supports_reasoning_effort": true
+      },
+      "default_generation_settings": {
+        "n_ctx": 262144,
+        "params": {
+          "sanitised": true
+        }
+      },
+      "modalities": {
+        "audio": false,
+        "video": true,
+        "vision": true
+      },
+      "model_alias": "sample-35b-gguf",
+      "model_ftype": "Q3_K - Medium",
+      "model_path": "SANITISED-MODEL-PATH",
+      "total_slots": 1
+    }
+  },
+  "lmStudioDocumented": {
+    "models": [
+      {
+        "architecture": "qwen4_moe",
+        "capabilities": {
+          "reasoning": {
+            "allowed_options": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": "medium"
+          },
+          "trained_for_tool_use": true,
+          "vision": true
+        },
+        "display_name": "Qwen4 35B A3B",
+        "key": "qwen/qwen4-35b-a3b",
+        "loaded_instances": [
+          {
+            "config": {
+              "context_length": 65536
+            },
+            "id": "qwen/qwen4-35b-a3b"
+          }
+        ],
+        "max_context_length": 262144,
+        "quantization": {
+          "bits_per_weight": 4.5,
+          "name": "Q4_K_M"
+        },
+        "type": "llm"
+      },
+      {
+        "capabilities": {
+          "vision": false
+        },
+        "display_name": "Small",
+        "key": "small/text-only",
+        "loaded_instances": [],
+        "max_context_length": 32768,
+        "type": "llm"
+      }
+    ]
+  },
+  "ollama": {
+    "ps": {
+      "models": []
+    },
+    "show": {
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "details": {
+        "families": [
+          "qwen3"
+        ],
+        "family": "qwen3",
+        "format": "gguf",
+        "parameter_size": "4.0B",
+        "parent_model": "",
+        "quantization_level": "Q4_K_M"
+      },
+      "model_info": {
+        "general.architecture": "qwen3",
+        "qwen3.context_length": 262144,
+        "qwen3.embedding_length": 2560
+      }
+    },
+    "tags": {
+      "models": [
+        {
+          "capabilities": [
+            "completion",
+            "tools",
+            "thinking"
+          ],
+          "details": {
+            "context_length": 262144,
+            "embedding_length": 2560,
+            "families": [
+              "qwen3"
+            ],
+            "family": "qwen3",
+            "format": "gguf",
+            "parameter_size": "4.0B",
+            "parent_model": "",
+            "quantization_level": "Q4_K_M"
+          },
+          "model": "qwen3:4b",
+          "name": "qwen3:4b",
+          "size": 2497293931
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "llamaCpp": "Representative llama.cpp server response fixture: GET /v1/models and GET /props, with template and path fields replaced by sentinel markers.",
+    "lmStudioDocumented": "Synthetic fixture matching LM Studio's documented /api/v1/models payload shape.",
+    "ollama": "Representative Ollama server response fixture: /api/tags, an empty /api/ps, and /api/show for qwen3:4b (model_info trimmed to probe-relevant keys plus a decoy).",
+    "studioModels": "Representative Unsloth Studio GET /v1/models response fixture covering loaded, unloaded, and namespaced rows.",
+    "studioProps": "Representative Unsloth Studio GET /props response fixture with chat template, media marker, and sampler defaults replaced by sentinel markers to verify they never leak across the probe boundary.",
+    "vllmDocumented": "Synthetic fixture matching vLLM's documented /v1/models payload shape."
+  },
+  "studioModels": {
+    "data": [
+      {
+        "context_length": 549120,
+        "id": "example/sample-35b-gguf",
+        "loaded": true,
+        "max_context_length": 8192,
+        "native_context_length": 1048576,
+        "object": "model",
+        "owned_by": "unsloth-studio",
+        "quant": "Sample-35B-Q4_K_M",
+        "status": {
+          "value": "loaded"
+        }
+      },
+      {
+        "display_name": "qwen3:4b (4.0B Q4_K_M)",
+        "id": "ollama/qwen3:4b",
+        "loaded": false,
+        "object": "model",
+        "owned_by": "unsloth-studio",
+        "status": {
+          "value": "unloaded"
+        }
+      },
+      {
+        "display_name": "Qwen3.5-4B-MTP-GGUF",
+        "id": "unsloth/Qwen3.5-4B-MTP-GGUF",
+        "loaded": false,
+        "max_context_length": 262144,
+        "native_context_length": 262144,
+        "object": "model",
+        "owned_by": "unsloth-studio",
+        "quant": "UD-Q4_K_XL",
+        "status": {
+          "value": "unloaded"
+        }
+      }
+    ],
+    "object": "list"
+  },
+  "studioProps": {
+    "chat_template": "SANITISED-CHAT-TEMPLATE",
+    "chat_template_caps": {
+      "reasoning_effort_levels": [
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "reasoning_effort_rejected": [
+        "minimal",
+        "medium",
+        "max"
+      ],
+      "supports_object_arguments": true,
+      "supports_parallel_tool_calls": true,
+      "supports_preserve_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_string_content": true,
+      "supports_system_role": true,
+      "supports_tool_calls": true,
+      "supports_tools": true,
+      "supports_typed_content": true
+    },
+    "default_generation_settings": {
+      "n_ctx": 549120,
+      "params": {
+        "sanitised": true
+      }
+    },
+    "media_marker": "SANITISED-MEDIA-MARKER",
+    "modalities": {
+      "audio": false,
+      "video": true,
+      "vision": true
+    },
+    "model_alias": "example/sample-35b-gguf",
+    "model_ftype": "Q4_K - Medium",
+    "model_path": "SANITISED-MODEL-PATH",
+    "total_slots": 4
+  },
+  "vllmDocumented": {
+    "data": [
+      {
+        "id": "qwen3-8b",
+        "max_model_len": 32768,
+        "object": "model",
+        "owned_by": "vllm",
+        "root": "SANITISED-MODEL-PATH"
+      }
+    ],
+    "object": "list"
+  }
+}

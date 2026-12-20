@@ -1,0 +1,205 @@
+# Overseeker + Postgres 16 (production-ish, single host).
+#
+# This is the primary install path — see docs/docker.md for the full guide
+# (first run, data volume, env file, updates, Tailscale).
+#
+#   cp .env.example .env   # set POSTGRES_PASSWORD + INSTANCE_SECRET_KEY
+#   docker compose up -d --build          # Docker Compose v2 plugin
+#   docker-compose up -d --build          # standalone docker-compose
+#   curl -fsS http://127.0.0.1:8787/health
+#
+# Update (preserves the pgdata volume): bash scripts/docker-update.sh
+#
+# The app image is built from ./Dockerfile and runs `apps/server/src/index.ts`
+# with tsx, serving the built SPA from apps/web/dist. Postgres data lives in the
+# named `pgdata` volume, so `docker compose down` (without -v) keeps it.
+#
+# Configuration comes from the host environment or an `.env` file next to this
+# file (see .env.example). POSTGRES_PASSWORD and INSTANCE_SECRET_KEY are required;
+# there are deliberately no known default credentials or encryption keys.
+#
+# Tailscale (user-managed; Overseeker never creates tunnels or ACLs):
+#   - Run Tailscale on the Docker host, not in this stack, and keep the app
+#     bound to the host's tailnet address:
+#         tailscale ip -4                          # e.g. 100.x.y.z
+#         OVERSEEKER_BIND=100.x.y.z docker compose up -d
+#     Phones/laptops on the tailnet then reach http://<host>.<tailnet>.ts.net:8787
+#     (MagicDNS) or http://100.x.y.z:8787.
+#   - For HTTPS (recommended; session cookies are not `Secure` behind plain
+#     HTTP), put `tailscale serve` in front and bind the app to 127.0.0.1:
+#         tailscale serve --bg 8787
+#         OVERSEEKER_BIND=127.0.0.1 docker compose up -d
+#     then use the https://<host>.<tailnet>.ts.net URL as PUBLIC_URL.
+#   - A user-managed Cloudflare Tunnel works the same way: run cloudflared
+#     on the host (or as a token sidecar), keep OVERSEEKER_BIND=127.0.0.1,
+#     set PUBLIC_URL to the tunnel's https:// hostname and TRUST_PROXY=1
+#     plus TRUST_PROXY_ALLOW_ANYWHERE=1 (the app binds 0.0.0.0 inside the
+#     container, so the loopback trust mode does not apply, and the hub
+#     requires the acknowledgement for full trust on a non-loopback bind;
+#     keep the published port on host loopback so only cloudflared can
+#     reach it). See docs/cloudflare-tunnel.md.
+#   - On a Linux host that must be on the tailnet itself, uncomment
+#     `network_mode: host` on `app`, drop its `ports:` mapping and set PORT=8787.
+#     Host networking is not available in Docker Desktop on macOS/Windows.
+#   - Restrict who may reach the app/device ports with Tailscale ACLs; see
+#     docs/cross-platform.md.
+
+name: overseeker
+
+services:
+  postgres:
+    # Pinned by digest so the database image cannot change under a
+    # running deployment between pulls. Bump procedure: resolve the
+    # current digest of postgres:16 (e.g.
+    # `docker buildx imagetools inspect postgres:16`) and update the
+    # digest below.
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-overseeker}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env before starting}
+      POSTGRES_DB: ${POSTGRES_DB:-overseeker}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U $${POSTGRES_USER:-overseeker} -d $${POSTGRES_DB:-overseeker}
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    # Not published by default: only the app container needs Postgres. For
+    # `psql` from the host, expose it on loopback instead of all interfaces:
+    # ports: ["127.0.0.1:5432:5432"]
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: overseeker:local
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Loopback by default. Set OVERSEEKER_BIND to the host's tailnet IP or
+      # 0.0.0.0 to reach it from other devices.
+      - "${OVERSEEKER_BIND:-127.0.0.1}:${OVERSEEKER_PORT:-8787}:8787"
+    extra_hosts:
+      # Lets the hub reach services running on the Docker host itself —
+      # notably the host's own Open Terminal when registering this machine
+      # as a device (base URL http://host.docker.internal:18080; see
+      # docs/add-computers.md). Docker Desktop resolves the name natively;
+      # this mapping makes it resolve on Linux Docker Engine too.
+      - "host.docker.internal:host-gateway"
+    environment:
+      NODE_ENV: production
+      # The server defaults to 127.0.0.1; in a container it must listen on all
+      # interfaces so the published port works.
+      HOST: 0.0.0.0
+      PORT: 8787
+      SHELL: /bin/bash
+      # The password is embedded in a URL: avoid special characters, or
+      # URL-encode them (e.g. p@ss -> p%40ss) in POSTGRES_PASSWORD.
+      DATABASE_URL: "postgres://${POSTGRES_USER:-overseeker}:${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-overseeker}"
+      # Externally visible origin; also builds the default OIDC redirect URI.
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8787}
+      # Optional OIDC SSO: set ISSUER + CLIENT_ID (and usually SECRET) to enable
+      # it. Empty values disable SSO. The IdP callback URL must match
+      # ${PUBLIC_URL}/api/auth/oidc/callback unless OIDC_REDIRECT_URI is set.
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
+      OIDC_DEFAULT_ORG_SLUG: ${OIDC_DEFAULT_ORG_SLUG:-}
+      OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-true}
+      OIDC_ROLE: ${OIDC_ROLE:-member}
+      # Outgoing email (optional; see docs/email.md). A provider saved in
+      # Settings → Instance → Email wins over these; with neither, invitations
+      # work via the copy/share link.
+      # SMTP_URL: ${SMTP_URL:-}
+      # SMTP_FROM: ${SMTP_FROM:-}
+      # Seal device/workspace/OIDC credentials. Generate with:
+      #   openssl rand -hex 32
+      INSTANCE_SECRET_KEY: ${INSTANCE_SECRET_KEY:?Set INSTANCE_SECRET_KEY in .env (openssl rand -hex 32)}
+      # First account setup is closed once a user exists. Keep false for normal
+      # operation; admins create later accounts in Settings → Members.
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      OVERSEEKER_SETUP_TOKEN: ${OVERSEEKER_SETUP_TOKEN:-}
+      # Never expose the control plane's own OS shell to org members.
+      OVERSEEKER_ALLOW_LOCAL_TERMINAL: ${OVERSEEKER_ALLOW_LOCAL_TERMINAL:-0}
+      # Desktop app update feed (optional): directory of signed release
+      # artifacts + latest.json, served at GET /updates/* (see
+      # docs/desktop-shell.md). Mount it read-only and point the server at
+      # the in-container path; unset = feed disabled.
+      OVERSEEKER_UPDATES_DIR: ${OVERSEEKER_UPDATES_DIR:-}
+      # Set only when a trusted proxy deployment is explicitly configured.
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # Acknowledges TRUST_PROXY=1 on the container's 0.0.0.0 bind (the hub
+      # refuses full trust on a non-loopback bind without it). Only set it
+      # together with TRUST_PROXY=1 when a host-local proxy/tunnel is the
+      # sole ingress, i.e. the published port stays on host loopback.
+      TRUST_PROXY_ALLOW_ANYWHERE: ${TRUST_PROXY_ALLOW_ANYWHERE:-}
+      # Built-in TLS (optional; off by default — see docs/tls-and-csrf.md).
+      # Leave unset behind `tailscale serve` or a reverse proxy (they
+      # terminate TLS in front of the hub). To serve HTTPS directly, mount
+      # the host certificate directory read-only (commented volume below),
+      # set these three, and set PUBLIC_URL above to the https:// origin.
+      # The healthcheck below is protocol-aware: with TLS on it probes
+      # HTTPS on loopback (verification disabled for the local probe only).
+      TLS_ENABLED: ${TLS_ENABLED:-}
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-}
+    # Protocol-aware GET /health probe (same logic as the image HEALTHCHECK).
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const tlsOn=v=>v==='1'||v==='true';const tls=tlsOn(process.env.TLS_ENABLED)||Boolean(process.env.TLS_CERT_FILE&&process.env.TLS_KEY_FILE);const lib=require(tls?'https':'http');lib.get({host:'127.0.0.1',port:process.env.PORT||8787,path:'/health',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    # Linux + tailnet-native containers can instead use host networking:
+    # network_mode: host
+    # (then remove the ports: mapping and set PORT/PUBLIC_URL accordingly)
+    # Desktop update feed (optional, see OVERSEEKER_UPDATES_DIR above):
+    # volumes:
+    #   - ./updates:/updates:ro
+    # Built-in TLS (optional, see TLS_* above): mount the host directory
+    # holding fullchain.pem + privkey.pem (generated with
+    # scripts/generate-local-cert.sh) read-only at /tls:
+    # volumes:
+    #   - ~/.overseeker/tls:/tls:ro
+
+  # Optional self-hosted Activepieces connector hub (MIT license, $0).
+  # Start with: docker compose --profile activepieces up -d
+  # Exposes 700+ apps (including Microsoft Outlook, Teams, SharePoint,
+  # OneDrive, Excel 365, and Word) as MCP tools on loopback only.
+  # See docs/activepieces.md for setup and Microsoft Entra ID instructions.
+  activepieces:
+    image: ghcr.io/activepieces/activepieces:latest
+    profiles: ["activepieces"]
+    restart: unless-stopped
+    ports:
+      - "${ACTIVEPIECES_BIND:-127.0.0.1}:${ACTIVEPIECES_PORT:-8080}:80"
+    environment:
+      AP_ENCRYPTION_KEY: ${AP_ENCRYPTION_KEY:?set AP_ENCRYPTION_KEY in .env}
+      AP_JWT_SECRET: ${AP_JWT_SECRET:?set AP_JWT_SECRET in .env}
+      AP_ENVIRONMENT: prod
+      AP_FRONTEND_URL: ${ACTIVEPIECES_FRONTEND_URL:-http://127.0.0.1:8080}
+      # WARNING: UNSANDBOXED runs user/flow code directly in the Activepieces
+      # container process without OS-level isolation. Only run on a trusted host
+      # behind loopback binding and do not expose this port publicly.
+      AP_EXECUTION_MODE: UNSANDBOXED
+      AP_DB_TYPE: SQLITE3
+    volumes:
+      - activepieces_data:/root/.activepieces
+
+volumes:
+  pgdata:
+  activepieces_data:

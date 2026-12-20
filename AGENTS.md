@@ -1,0 +1,32 @@
+# AGENTS.md — Overseeker Repository Guide for AI Coding Agents
+
+Welcome. Overseeker is a TypeScript and Rust monorepo (`packages/shared`, `apps/server`, `apps/web`, `apps/desktop`) rooted directly at the repository root.
+
+## Key Playbooks & Entry Points
+- **AI Setup, Security Analysis & Troubleshooting Playbook:** [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md) — secret-free diagnostic commands (`npm run doctor -- --json`, `GET /api/org/diagnostics`), security audit rubric, and troubleshooting decision trees for owners hooking up their own AI model.
+- **Illustrated Searchable How-To Guides (with UI screenshots):** [`docs/guides/README.md`](docs/guides/README.md) — step-by-step guides (`01`–`07`) covering deployment, chat, MCPs/skills/plugins, SSO/SCIM/2FA, the in-app AI Environment & Security Advisor, and testing playbooks.
+- **Internal Desktop Code Signing (zero paid certs):** [`docs/AGENT-INTERNAL-SIGNING.md`](docs/AGENT-INTERNAL-SIGNING.md) — step-by-step instructions for signing macOS/Windows/Linux Tauri desktop releases with a company's internal PKI/CA + MDM/GPO and hosting Tauri Ed25519 updates via `OVERSEEKER_UPDATES_DIR`.
+- **HexOS / TrueNAS SCALE Deployment:** [`docs/hexos.md`](docs/hexos.md) and [`deploy/hexos/`](deploy/hexos/).
+- **UI Design System & Layout Contract:** [`docs/DESIGN.md`](docs/DESIGN.md) — `0px` balanced-spacing contract, 3 surface modes (`dark`, `oled`, `light`), dynamic HCT single-accent engine, `apps/web/src/ui/` primitive catalog, z-index scale, and automated anti-regression guards.
+- **Deployment Health Check (`doctor`):** `npm run doctor -- --json` (checks `INSTANCE_SECRET_KEY`, `DATABASE_URL`, TLS/proxy safety, OIDC, updates feed, legal files, and optional `--url <hub-url>` probe).
+- **Legal & Licensing:** [`LICENSE`](LICENSE) (Apache-2.0), [`NOTICE`](NOTICE), [`TERMS.md`](TERMS.md), [`DISCLAIMER.md`](DISCLAIMER.md).
+
+## Common Commands (run from repository root)
+- Typecheck: `npm run typecheck`
+- Web build: `npm run build -w apps/web` (on Node 26+, pass `--configLoader native` to `vite`/`vitest` if config bundling stalls)
+- Server tests: `npm test -w apps/server` (or `cd apps/server && npx vitest run --configLoader native`)
+- Root & CSS tests: `node --test tests/*.test.ts` (includes `tests/web-layout-css.test.ts` anti-slop & undefined-class guards, `tests/theme-engine.test.ts`, `tests/ui-primitives-contract.test.ts`, and `tests/update-scripts.test.ts`)
+- Live Chrome UI layout & WCAG AA contrast audit (`101` views): `npm run test:ui:layout` (pass `-- --screenshots /tmp/ui-shots` to capture desktop, laptop, tablet, mobile, `dark`/`oled`/`light`, and alternate accent PNGs)
+- Enterprise UI E2E smoke: `npm run test:smoke:ui`
+- Desktop Rust tests: `cd apps/desktop/src-tauri && cargo test`
+
+## Frontend / UI Guardrails (mandatory for any `apps/web` change)
+- **Compose `apps/web/src/ui/` primitives (mandatory for all new UI):** Import typed primitives from `apps/web/src/ui/index.ts` (`Button`, `ButtonGroup`, `SectionCard`, `Field`/`FieldGrid`, `Input`/`Textarea`/`Select`, `Switch`, `Dialog`, `Tabs`, `Popover`, `DropdownMenu`, `Tooltip`, `Banner`, `Tag`, `DataTable`, `ListRow`, `EmptyState`, `AppearanceControls`, `ResizeHandle`). Never add raw `className="modal-backdrop"` or raw `role="dialog"` outside `apps/web/src/ui/Dialog.tsx`, and never hand-roll unportaled popovers/menus.
+- **Sharp `0px` balanced-spacing & single dynamic HCT accent:** Follow [`docs/DESIGN.md`](docs/DESIGN.md) for the `0px` structural grid (`9999px` pill reserved strictly for `<Tag>` and `<Switch>`), 3 surface modes (`dark` `#161616`, `oled` `#000000`, `light` `#ffffff`), single dynamic HCT accent engine (`apps/web/src/theme/themeEngine.ts`, `--accent-2` aliases `--accent`), modular CSS layers (`apps/web/src/styles/{tokens,base,primitives,shell,chat-workspace,settings-admin}.css`), and z-index tokens (`--z-sticky`, `--z-backdrop`, `--z-sidebar`, `--z-rail`, `--z-popover`, `--z-modal`).
+- **Static anti-slop & offline guards (CI-enforced by `tests/web-layout-css.test.ts`):** Every JSX `className` and `var(--*)` must be defined across `apps/web/src/styles/*.css`; hardcoded `#hex` color literals in JSX `style={{ ... }}` (outside `theme/` and `ui/AppearanceControls.tsx`), arbitrary inline `zIndex` / `borderRadius` overrides, and external font/CDN URLs (`fonts.googleapis.com`, `fonts.gstatic.com`, `cdn.jsdelivr.net`, `unpkg.com`) are forbidden.
+- **No blind UI merges & WCAG AA contrast:** `tsc` and `vite build` do not catch overlapping controls, clipped popovers, or low contrast. After modifying `apps/web`, build (`npm run build -w apps/web`), run `node --test tests/*.test.ts`, run the `101`-view Chrome audit (`npm run test:ui:layout`, enforcing WCAG AA `4.5:1` normal / `3.0:1` large text across `dark`, `oled`, `light`, and alternate accent seeds), and inspect rendered screenshots at desktop (`1440x900`), narrow desktop (`1024x768`), tablet (`820x1180`), and mobile (`390x844` & `375x667`) for every surface you touched.
+- **Defensive layout rules:** Put `min-width: 0` on flex/grid containers holding text or `<select>`, set `flex: none` on scrollable list rows, wrap dense action bars (`flex-wrap: wrap` with `>= 8px` gaps), keep mobile drawers clear of `.rail`, use opaque `--muted` text + `<Tag>` instead of `opacity < 1` on non-disabled dimmed states, and never place `text-transform: uppercase` on wrappers containing body copy or forms.
+
+## Security & Secret Hygiene
+- Never commit `.env`, `.p12`, `.pfx`, `.key`, `INSTANCE_SECRET_KEY`, `TAURI_SIGNING_PRIVATE_KEY`, SCIM bearer tokens, or provider API keys.
+- Never log secrets, credentials, raw user prompts, or private tokens into `audit_events`.

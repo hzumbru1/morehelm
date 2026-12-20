@@ -1,0 +1,61 @@
+# OS, editor & logs
+.DS_Store
+._*
+Thumbs.db
+*.log
+.vscode/
+.idea/
+tmp/
+*.tmp
+
+# Secrets, certificates & signing keys
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.csr
+*.jks
+*.keystore
+*.sig
+.secrets/
+.env
+.env.*
+!.env.example
+hub.env
+
+# Local compose & config overrides
+compose.override.yml
+compose.override.yaml
+docker-compose.override.yml
+docker-compose.override.yaml
+*.local.yml
+*.local.yaml
+*.local.json
+
+# Backups & local databases
+backups/
+*.dump
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.db
+*.bak
+
+# Dependencies & build output
+node_modules/
+.next/
+dist/
+
+# Local runtime & data
+repos/
+apps/server/data/
+.runtime/
+
+# Desktop shell (Tauri) build artifacts
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Published desktop update feed (scripts/make-update-feed.mjs output)
+/updates/

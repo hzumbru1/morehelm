@@ -1,0 +1,71 @@
+name: Bug Report
+description: Report a reproducible defect or regression in Overseeker
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug!
+        - **Security vulnerabilities:** Do not report them here. Use [GitHub Private Vulnerability Reporting](https://github.com/hzumbru1/overseeker/security/advisories/new) instead.
+        - **Secret hygiene:** Redact API keys, `INSTANCE_SECRET_KEY`, SCIM tokens, session cookies, and private hostnames before posting.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps needed to trigger the behavior.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment method
+      options:
+        - Docker Compose
+        - HexOS / TrueNAS SCALE
+        - Bundled Per-User Installer (macOS / Linux / Windows)
+        - Local development (`npm run dev`)
+        - Desktop App (Tauri)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment details
+      description: OS, Node.js version, Docker version (if applicable), and browser or desktop shell version.
+      placeholder: "e.g. Ubuntu 24.04, Node 24.x, Chrome 135"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics & relevant logs
+      description: Optional output from `npm run doctor -- --json` (secret-free), browser console errors, or server logs.
+      render: shell
+    validations:
+      required: false

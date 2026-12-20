@@ -1,0 +1,1 @@
+{"$schema":"../../../../node_modules/@tauri-apps/cli/config.schema.json","description":"Core IPC for the desktop shell's own windows (the first-run setup page). The hub SPA, loaded from a remote URL, does not call Tauri commands.","identifier":"default","permissions":["core:default"],"windows":["main"]}

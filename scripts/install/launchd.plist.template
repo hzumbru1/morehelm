@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Overseeker launchd user-agent template for macOS.
+
+  Rendered by scripts/install/install.sh and installed as
+  ~/Library/LaunchAgents/<label>.plist, then loaded with
+  `launchctl bootstrap gui/<uid> <plist>`. Do not edit the installed copy;
+  edit the installer or the template and re-run it instead. The installed
+  agent runs a generated launcher in <prefix>/bin, which reads the
+  environment from <prefix>/etc and appends its output to the log file.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>__LABEL__</string>
+
+  <key>ProgramArguments</key>
+  <array>
+__PROGRAM_ARGUMENTS__
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__WORKING_DIRECTORY__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+__ENVIRONMENT_VARIABLES__
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>__THROTTLE_INTERVAL__</integer>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_PATH__</string>
+
+  <key>StandardErrorPath</key>
+  <string>__LOG_PATH__</string>
+</dict>
+</plist>

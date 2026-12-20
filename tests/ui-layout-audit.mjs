@@ -1,0 +1,1744 @@
+#!/usr/bin/env node
+/**
+ * Real headless-Chrome layout, geometry, and visual regression audit for Overseeker.
+ *
+ * Boots an isolated in-memory Overseeker hub serving `apps/web/dist`, seeds realistic
+ * multi-entity stress data (long device/conversation/project names, assistants, OAuth apps),
+ * drives headless Chrome over CDP across Desktop (1440x900), Laptop (1280x720), and
+ * Mobile (390x844) viewports in both dark and light themes, and fails on:
+ *   - Document horizontal overflow
+ *   - Overlapping visible interactive controls
+ *   - Controls or dialogs/popovers clipping outside the viewport
+ *   - Occluded visible header/toolbar controls (elementFromPoint hit-test failure)
+ *   - Collapsed main/drawer pane bodies
+ *   - Console errors or uncaught page exceptions
+ *
+ * Usage:
+ *   node tests/ui-layout-audit.mjs
+ *   node tests/ui-layout-audit.mjs --screenshots /path/to/output-dir
+ *   node tests/ui-layout-audit.mjs --report-only   # exit 0 while listing all findings
+ */
+import { spawn } from 'node:child_process'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer } from 'node:net'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import WebSocket from 'ws'
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const SERVER_ENTRY = join(REPO_ROOT, 'apps/server/src/index.ts')
+const TSX_BIN = join(REPO_ROOT, 'node_modules/.bin/tsx')
+
+const args = process.argv.slice(2)
+let screenshotDir = process.env.UI_AUDIT_SCREENSHOTS || ''
+let reportOnly = false
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--screenshots' && args[i + 1]) {
+    screenshotDir = resolve(args[++i])
+  } else if (args[i] === '--report-only') {
+    reportOnly = true
+  }
+}
+
+function resolveChromeBin() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN
+  const candidates =
+    process.platform === 'darwin'
+      ? [
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+          '/Applications/Chromium.app/Contents/MacOS/Chromium',
+        ]
+      : process.platform === 'win32'
+        ? [
+            'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+            'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+            'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          ]
+        : [
+            '/usr/bin/google-chrome',
+            '/usr/bin/google-chrome-stable',
+            '/usr/bin/chromium',
+            '/usr/bin/chromium-browser',
+          ]
+  return candidates.find((p) => existsSync(p)) || candidates[0]
+}
+
+const CHROME_BIN = resolveChromeBin()
+
+// Valid 1x1 dark-slate PNG for the mock open-terminal desktop screenshot endpoint
+const MOCK_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/**
+ * Tiny in-process mock Open Terminal stub bound to an unused ephemeral loopback port.
+ * Lets the layout audit render FilesPanel, FolderPickerModal, and DesktopPanel with
+ * realistic responses and zero console/network errors, without touching any real device.
+ */
+function startMockOpenTerminalStub() {
+  const server = createHttpServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    const pathname = url.pathname
+    if (pathname === '/agents') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          agents: [
+            {
+              id: 'opencode',
+              name: 'OpenCode',
+              available: true,
+              models: [
+                { id: 'openai/gpt-5', name: 'GPT-5' },
+                { id: 'local/qwen-35b', name: 'Qwen 35B Local' },
+              ],
+            },
+          ],
+        }),
+      )
+      return
+    }
+    if (pathname === '/files/list') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      // Seed 65 entries (like a real home/repo directory) to catch flex-shrink row collapse!
+      const extraEntries = Array.from({ length: 60 }, (_, idx) => ({
+        name: idx < 15 ? `workspace-dir-${String(idx + 1).padStart(2, '0')}` : `module-${String(idx + 1).padStart(2, '0')}.ts`,
+        type: idx < 15 ? 'directory' : 'file',
+        ...(idx >= 15 ? { size: 512 + idx * 97 } : {}),
+      }))
+      res.end(
+        JSON.stringify({
+          dir: '/Users/dev/overseeker-demo',
+          writable: true,
+          entries: [
+            { name: 'src', type: 'directory' },
+            { name: 'docs', type: 'directory' },
+            { name: 'deploy', type: 'directory' },
+            { name: 'README.md', type: 'file', size: 2480 },
+            { name: 'package.json', type: 'file', size: 1120 },
+            ...extraEntries,
+          ],
+        }),
+      )
+      return
+    }
+    if (pathname === '/files/read') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end(
+        '# Overseeker Demo Project\n\nThis file is served by the isolated audit mock open-terminal stub.\n\n- Zero external network calls\n- Safe read-only fixture\n',
+      )
+      return
+    }
+    if (pathname === '/desktop') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ width: 1280, height: 800, platform: 'linux', transport: 'screenshot' }))
+      return
+    }
+    if (pathname === '/desktop/screenshot') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(MOCK_PNG_BYTES)
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  return new Promise((resolvePromise, rejectPromise) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      resolvePromise({ server, port: addr.port })
+    })
+    server.on('error', rejectPromise)
+  })
+}
+
+async function freePort() {
+  return new Promise((res, rej) => {
+    const s = createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const addr = s.address()
+      s.close(() => res(addr.port))
+    })
+    s.on('error', rej)
+  })
+}
+
+async function waitForHttp(url, timeoutMs = 15000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await fetch(url)
+      if (r.ok) return
+    } catch {}
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  throw new Error(`Timed out waiting for ${url}`)
+}
+
+const consoleErrors = []
+const pageErrors = []
+
+class CdpPage {
+  constructor(ws) {
+    this.ws = ws
+    this.seq = 0
+    this.pending = new Map()
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(String(raw))
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id)
+        this.pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        pageErrors.push(msg.params?.exceptionDetails?.text || 'uncaught exception')
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        const txt = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ')
+        consoleErrors.push(txt)
+      }
+    })
+  }
+  send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++this.seq
+      this.pending.set(id, { resolve, reject })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+  async eval(expr) {
+    const res = await this.send('Runtime.evaluate', {
+      expression: expr,
+      awaitPromise: true,
+      returnByValue: true,
+    })
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text)
+    }
+    return res.result?.value
+  }
+  async waitFor(expr, label, timeoutMs = 10000) {
+    const start = Date.now()
+    while (Date.now() - start < timeoutMs) {
+      if (await this.eval(expr)) return true
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    throw new Error(`Timed out waiting for: ${label}`)
+  }
+  async setViewport(width, height, mobile = false) {
+    this.expectedVw = width
+    this.expectedVh = height
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: mobile ? 2 : 1,
+      mobile,
+    })
+    await this.sleep(160)
+  }
+  async sleep(ms) {
+    await new Promise((r) => setTimeout(r, ms))
+  }
+  async clickText(selector, text) {
+    const clicked = await this.eval(`(() => {
+      const els = [...document.querySelectorAll(${JSON.stringify(selector)})]
+      const el = els.find(e => {
+        const s = getComputedStyle(e)
+        if (s.display === 'none' || s.visibility === 'hidden') return false
+        const r = e.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) return false
+        return (e.textContent || '').trim().includes(${JSON.stringify(text)})
+      })
+      if (!el) return false
+      el.click()
+      return true
+    })()`)
+    if (!clicked) throw new Error(`Could not find visible ${selector} containing "${text}"`)
+    await this.sleep(220)
+  }
+  async clickExactAriaOrTitle(label) {
+    const clicked = await this.eval(`(() => {
+      const els = [...document.querySelectorAll('button, [role="tab"]')]
+      const target = ${JSON.stringify(label)}
+      const el = els.find(e => {
+        const s = getComputedStyle(e)
+        if (s.display === 'none' || s.visibility === 'hidden') return false
+        const r = e.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) return false
+        const aria = (e.getAttribute('aria-label') || '').trim()
+        const text = (e.textContent || '').trim()
+        const title = (e.getAttribute('title') || '').trim()
+        return aria === target || text === target || title === target
+      })
+      if (!el) return false
+      el.click()
+      return true
+    })()`)
+    if (!clicked) throw new Error(`Could not find visible button/tab "${label}"`)
+    await this.sleep(240)
+  }
+  async pressEscape() {
+    await this.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    })
+    await this.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    })
+    await this.sleep(180)
+  }
+  async openAppearancePopover() {
+    await this.clickExactAriaOrTitle('Appearance')
+    await this.waitFor(
+      `!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`,
+      'Appearance popover open',
+    )
+    await this.sleep(160)
+  }
+  async closeAppearancePopover() {
+    const isOpen = await this.eval(`!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`)
+    if (!isOpen) return
+    await this.pressEscape()
+    const stillOpen = await this.eval(`!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`)
+    if (stillOpen) {
+      await this.clickExactAriaOrTitle('Appearance')
+    }
+    await this.waitFor(
+      `!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`,
+      'Appearance popover closed',
+    )
+  }
+  async setAppearance({ modeLabel, accentLabel } = {}) {
+    await this.openAppearancePopover()
+    if (modeLabel) {
+      await this.clickText('.ui-popover-content[aria-label="Appearance"] [role="radio"]', modeLabel)
+      await this.sleep(140)
+    }
+    if (accentLabel) {
+      const targetAria = `${accentLabel} accent`
+      const clicked = await this.eval(`(() => {
+        const pop = document.querySelector('.ui-popover-content[aria-label="Appearance"]')
+        if (!pop) return false
+        const btn = [...pop.querySelectorAll('button')].find(
+          (b) => (b.getAttribute('aria-label') || '') === ${JSON.stringify(targetAria)},
+        )
+        if (!btn) return false
+        btn.click()
+        return true
+      })()`)
+      if (!clicked) throw new Error('Could not find accent swatch "' + accentLabel + '"')
+      await this.sleep(140)
+    }
+    await this.closeAppearancePopover()
+  }
+  async screenshot(name) {
+    if (!screenshotDir) return
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png' })
+    await writeFile(join(screenshotDir, `${name}.png`), Buffer.from(data, 'base64'))
+  }
+}
+
+/**
+ * In-page geometric layout audit executed inside Chromium for every view/viewport.
+ */
+const GEOMETRY_AUDIT_EXPR = `(() => {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const issues = []
+
+  function describeEl(el) {
+    const tag = el.tagName.toLowerCase()
+    const cls = typeof el.className === 'string'
+      ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 3).join('.')
+      : ''
+    const aria = el.getAttribute('aria-label') || ''
+    const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40)
+    const label = aria || txt || el.getAttribute('placeholder') || ''
+    return tag + (cls ? '.' + cls : '') + (label ? '["' + label + '"]' : '')
+  }
+
+  function isVisible(el) {
+    if (!el || el.nodeType !== 1) return false
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      const st = getComputedStyle(cur)
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false
+      if (cur.classList.contains('sr-only')) return false
+      cur = cur.parentElement
+    }
+    const r = el.getBoundingClientRect()
+    return r.width > 1 && r.height > 1
+  }
+
+  function isInsideScrollableClippedAncestor(el, rect) {
+    let cur = el.parentElement
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = getComputedStyle(cur)
+      const ox = st.overflowX
+      const oy = st.overflowY
+      if (ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip' ||
+          oy === 'auto' || oy === 'scroll' || oy === 'hidden' || oy === 'clip') {
+        const cr = cur.getBoundingClientRect()
+        if (rect.bottom <= cr.top + 1 || rect.top >= cr.bottom - 1 ||
+            rect.right <= cr.left + 1 || rect.left >= cr.right - 1) {
+          return true
+        }
+      }
+      cur = cur.parentElement
+    }
+    return false
+  }
+
+  function hasHorizScrollAncestor(el) {
+    let cur = el.parentElement
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = getComputedStyle(cur)
+      if ((st.overflowX === 'auto' || st.overflowX === 'scroll') && cur.scrollWidth > cur.clientWidth + 2) {
+        return true
+      }
+      cur = cur.parentElement
+    }
+    return false
+  }
+
+  function effectiveRect(el) {
+    let r = el.getBoundingClientRect()
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom
+    let cur = el.parentElement
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = getComputedStyle(cur)
+      if (st.overflowX !== 'visible' || st.overflowY !== 'visible') {
+        const cr = cur.getBoundingClientRect()
+        if (st.overflowX !== 'visible') {
+          left = Math.max(left, cr.left)
+          right = Math.min(right, cr.right)
+        }
+        if (st.overflowY !== 'visible') {
+          top = Math.max(top, cr.top)
+          bottom = Math.min(bottom, cr.bottom)
+        }
+      }
+      cur = cur.parentElement
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
+  }
+
+  // 1. Document horizontal overflow & mobile zoom-out overflow
+  const expectedVw = window.__UI_AUDIT_EXPECTED_VW || 0
+  if (expectedVw && vw > expectedVw + 2) {
+    issues.push({
+      kind: 'mobile-zoom-overflow',
+      detail: 'viewport expanded to ' + vw + 'px (expected ' + expectedVw + 'px) due to wide overflowing element',
+    })
+  }
+  const docOverflow = document.documentElement.scrollWidth - vw
+  if (docOverflow > 1) {
+    // Identify offending widest elements
+    const offenders = []
+    for (const el of document.querySelectorAll('*')) {
+      if (!isVisible(el)) continue
+      const r = el.getBoundingClientRect()
+      if (r.right > vw + 2 && !hasHorizScrollAncestor(el)) {
+        offenders.push(describeEl(el) + '(right=' + Math.round(r.right) + ')')
+        if (offenders.length >= 4) break
+      }
+    }
+    issues.push({
+      kind: 'doc-overflow',
+      detail: 'document.scrollWidth=' + document.documentElement.scrollWidth + ' > viewport=' + vw + (offenders.length ? ' offenders: ' + offenders.join(', ') : ''),
+    })
+  }
+
+  // 1b. App shell must stay locked to the viewport vertically (no document-level scroll leak)
+  if (document.querySelector('.app')) {
+    const docVertOverflow = document.documentElement.scrollHeight - vh
+    if (docVertOverflow > 2) {
+      const vOffenders = []
+      for (const sel of ['html', 'body', '#root', '.app', '.shell', '.rail', '.layout', '.sidebar', '.main-col', '.chat', '.chat-scroll', '.drawer', '.settings-body', '.help-body']) {
+        const el = document.querySelector(sel)
+        if (!el) continue
+        const st = getComputedStyle(el)
+        vOffenders.push(sel + '(ch=' + el.clientHeight + ',sh=' + el.scrollHeight + ',ov=' + st.overflowY + ')')
+      }
+      issues.push({
+        kind: 'doc-vertical-overflow',
+        detail: 'document.scrollHeight=' + document.documentElement.scrollHeight + ' > viewport=' + vh + ' (scrollY=' + Math.round(window.scrollY) + ')' + (vOffenders.length ? ' offenders: ' + vOffenders.join(' -> ') : ''),
+      })
+    } else if (window.scrollY > 1) {
+      issues.push({
+        kind: 'doc-scroll-leak',
+        detail: 'window.scrollY=' + Math.round(window.scrollY) + ' while .app shell is mounted',
+      })
+    }
+  }
+
+  // 2. Visible interactive elements: check overlaps, viewport clipping, and occlusion
+  const activeDialog = [...document.querySelectorAll('[role="dialog"], .modal, .palette-backdrop, .shortcuts-backdrop')]
+    .filter(isVisible)
+    .pop() || null
+
+  const scopeRoot = activeDialog || document.body
+  const rawControls = [...scopeRoot.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea, [role="tab"], [role="menuitem"]')]
+  const controls = []
+
+  for (const el of rawControls) {
+    if (!isVisible(el)) continue
+    const raw = el.getBoundingClientRect()
+    if (isInsideScrollableClippedAncestor(el, raw)) {
+      // Distinguish intentional scroll containers (overflow: auto/scroll) from accidental overflow: hidden clipping
+      let clippedByHidden = false
+      let cur = el.parentElement
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const st = getComputedStyle(cur)
+        const cr = cur.getBoundingClientRect()
+        if ((st.overflowX === 'hidden' || st.overflowX === 'clip') && (raw.right > cr.right + 2 || raw.left < cr.left - 2)) {
+          // Ignore the closed off-canvas mobile sidebar translated off-screen
+          if (!cur.classList.contains('sidebar') && !el.closest('.sidebar:not(.open)')) {
+            clippedByHidden = true
+          }
+          break
+        }
+        if (st.overflowX === 'auto' || st.overflowX === 'scroll') break
+        cur = cur.parentElement
+      }
+      if (clippedByHidden && raw.bottom > 0 && raw.top < vh) {
+        issues.push({
+          kind: 'clipped-by-overflow-hidden',
+          detail: describeEl(el) + ' horizontally clipped by an overflow:hidden ancestor',
+        })
+      }
+      continue
+    }
+    const eff = effectiveRect(el)
+    if (eff.width < 2 || eff.height < 2) continue
+    // Only check elements currently intersecting the visible viewport vertically
+    if (eff.bottom < 0 || eff.top > vh) continue
+    controls.push({ el, raw, eff, desc: describeEl(el) })
+  }
+
+  // 2a. Check interactive control horizontal clipping outside viewport
+  for (const c of controls) {
+    if (hasHorizScrollAncestor(c.el)) continue
+    if (c.raw.left < -2 || c.raw.right > vw + 2) {
+      issues.push({
+        kind: 'viewport-clip',
+        detail: c.desc + ' rect=[' + Math.round(c.raw.left) + '..' + Math.round(c.raw.right) + '] outside [0..' + vw + ']',
+      })
+    }
+  }
+
+  // 2b. Check buttons/tabs with raw un-ellipsized text overflow inside their own box
+  for (const c of controls) {
+    const tag = c.el.tagName
+    if (tag !== 'BUTTON' && c.el.getAttribute('role') !== 'tab') continue
+    if (c.el.classList.contains('icon-button') || c.el.classList.contains('rail-button')) continue
+    const st = getComputedStyle(c.el)
+    if (st.overflowX === 'hidden' && st.textOverflow !== 'ellipsis' && c.el.scrollWidth > c.el.clientWidth + 4) {
+      issues.push({
+        kind: 'clipped-button-text',
+        detail: c.desc + ' scrollW=' + c.el.scrollWidth + ' > clientW=' + c.el.clientWidth,
+      })
+    }
+  }
+
+  // 2c. Pairwise overlap between visible interactive controls (excluding ancestor/descendant)
+  const reportedPairs = new Set()
+  for (let i = 0; i < controls.length; i++) {
+    const a = controls[i]
+    for (let j = i + 1; j < controls.length; j++) {
+      const b = controls[j]
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue
+      // Skip mobile sidebar backdrop button intentionally covering background
+      if (a.el.classList.contains('sidebar-backdrop') || b.el.classList.contains('sidebar-backdrop')) continue
+      // Skip items hidden behind an open mobile sidebar or popover layer
+      const ix = Math.min(a.eff.right, b.eff.right) - Math.max(a.eff.left, b.eff.left)
+      const iy = Math.min(a.eff.bottom, b.eff.bottom) - Math.max(a.eff.top, b.eff.top)
+      if (ix > 3 && iy > 3) {
+        // Verify neither is behind a modal/sidebar overlay on purpose
+        const aInSidebar = !!a.el.closest('.sidebar.open')
+        const bInSidebar = !!b.el.closest('.sidebar.open')
+        if (aInSidebar !== bInSidebar) continue
+        const aInPopover = !!a.el.closest('[role="dialog"], .ui-popover-content, .ui-menu-content, .popover, .notif-popover, .assistant-popover, .prompt-popover, .slash-menu, .tool-search-popover, .hint-popover')
+        const bInPopover = !!b.el.closest('[role="dialog"], .ui-popover-content, .ui-menu-content, .popover, .notif-popover, .assistant-popover, .prompt-popover, .slash-menu, .tool-search-popover, .hint-popover')
+        if (aInPopover !== bInPopover) continue
+        const key = a.desc + '|' + b.desc
+        if (!reportedPairs.has(key)) {
+          reportedPairs.add(key)
+          issues.push({
+            kind: 'control-overlap',
+            detail: a.desc + ' overlaps ' + b.desc + ' by ' + Math.round(ix) + 'x' + Math.round(iy) + 'px',
+          })
+        }
+      }
+    }
+  }
+
+  // 2d. Header / tabbar / toolbar hit-test occlusion check
+  const headerControls = controls.filter(c =>
+    c.el.closest('.view-header, .drawer-header, .chat-header, .tabs, .rail, .composer-actions, .composer-toolbar')
+  )
+  for (const c of headerControls) {
+    if (c.eff.width < 8 || c.eff.height < 8) continue
+    // Skip if mobile sidebar is currently open over the main column
+    if (document.querySelector('.sidebar.open') && !c.el.closest('.sidebar.open') && !c.el.closest('.rail')) continue
+    if (document.querySelector('[role="dialog"]') && !c.el.closest('[role="dialog"]')) continue
+    const cx = Math.min(vw - 2, Math.max(2, (c.eff.left + c.eff.right) / 2))
+    const cy = Math.min(vh - 2, Math.max(2, (c.eff.top + c.eff.bottom) / 2))
+    const hit = document.elementFromPoint(cx, cy)
+    if (hit && hit !== c.el && !c.el.contains(hit) && !hit.contains(c.el)) {
+      issues.push({
+        kind: 'occluded-control',
+        detail: c.desc + ' occluded at center by ' + describeEl(hit),
+      })
+    }
+  }
+
+  // 3. Open dialogs / popovers must stay inside the viewport, and modal dialogs must be fixed overlays
+  const overlays = [...document.querySelectorAll('[role="dialog"], .ui-dialog-content, .ui-popover-content, .ui-menu-content, .modal, .popover, .notif-popover, .assistant-popover, .prompt-popover, .hint-popover')]
+  for (const ov of overlays) {
+    if (!isVisible(ov)) continue
+    if (ov.getAttribute('aria-modal') === 'true') {
+      const ovStyle = getComputedStyle(ov)
+      if (ovStyle.position !== 'fixed') {
+        issues.push({
+          kind: 'unpositioned-modal',
+          detail: describeEl(ov) + ' has position=' + ovStyle.position + ' (expected fixed overlay)',
+        })
+      }
+    }
+    // If it's a full-screen backdrop, inspect its inner card instead
+    const target = (ov.classList.contains('modal-backdrop') || ov.classList.contains('palette-backdrop'))
+      ? (ov.firstElementChild || ov)
+      : ov
+    if (!isVisible(target)) continue
+    const r = target.getBoundingClientRect()
+    if (r.left < -2 || r.right > vw + 2 || r.top < -2 || r.bottom > vh + 2) {
+      issues.push({
+        kind: 'overlay-clip',
+        detail: describeEl(target) + ' rect=[' + Math.round(r.left) + ',' + Math.round(r.top) + '..' + Math.round(r.right) + ',' + Math.round(r.bottom) + '] outside ' + vw + 'x' + vh,
+      })
+    }
+  }
+
+  // 4. Primary visible pane body must not collapse to zero height
+  for (const sel of ['.drawer', '.settings-body', '.workspace-body', '.chat-panel', '.search-body', '.scheduled-body', '.activity-body', '.audit-body']) {
+    const el = document.querySelector(sel)
+    if (el && isVisible(el)) {
+      const r = el.getBoundingClientRect()
+      if (r.height < 80) {
+        issues.push({
+          kind: 'collapsed-pane',
+          detail: sel + ' height=' + Math.round(r.height) + 'px',
+        })
+      }
+    }
+  }
+
+  // 4b. File list rows must never collapse to ~1px tall under flex shrinking
+  for (const row of document.querySelectorAll('.file-list .file-entry')) {
+    if (!isVisible(row)) continue
+    const r = row.getBoundingClientRect()
+    if (r.height < 16) {
+      issues.push({
+        kind: 'collapsed-list-row',
+        detail: describeEl(row) + ' height=' + Math.round(r.height) + 'px (expected >=16px)',
+      })
+      break
+    }
+  }
+
+  // 5. Dense single-row headers wrapping into > 2 rows or overflowing their header box
+  for (const hdr of document.querySelectorAll('.view-header, .drawer-header, .chat-header')) {
+    if (!isVisible(hdr)) continue
+    const r = hdr.getBoundingClientRect()
+    if (hdr.scrollWidth > hdr.clientWidth + 4 && getComputedStyle(hdr).overflowX !== 'auto') {
+      issues.push({
+        kind: 'header-overflow',
+        detail: describeEl(hdr) + ' scrollW=' + hdr.scrollWidth + ' > clientW=' + hdr.clientWidth,
+      })
+    }
+    // Flag headers that blow up past 140px tall on desktop (>900px wide)
+    if (vw >= 1024 && r.height > 140) {
+      issues.push({
+        kind: 'bloated-header',
+        detail: describeEl(hdr) + ' height=' + Math.round(r.height) + 'px at ' + vw + 'px width',
+      })
+    }
+  }
+
+  // 6. Contrast readability check (catches dark text on dark modal/card in light theme or invisible chips)
+  function parseRgba(str) {
+    const m = /rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/.exec(str || '')
+    if (!m) return null
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) }
+  }
+  function blendOver(fg, bg) {
+    const a = fg.a
+    return {
+      r: fg.r * a + bg.r * (1 - a),
+      g: fg.g * a + bg.g * (1 - a),
+      b: fg.b * a + bg.b * (1 - a),
+      a: 1,
+    }
+  }
+  function effectiveBg(el) {
+    const chain = []
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      const c = parseRgba(getComputedStyle(cur).backgroundColor)
+      if (c && c.a > 0) chain.push(c)
+      if (c && c.a >= 0.999) break
+      cur = cur.parentElement
+    }
+    // Base fallback from root theme
+    const theme = document.documentElement.dataset.theme
+    let acc =
+      theme === 'light'
+        ? { r: 255, g: 255, b: 255, a: 1 }
+        : theme === 'oled'
+          ? { r: 0, g: 0, b: 0, a: 1 }
+          : { r: 22, g: 22, b: 22, a: 1 }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      acc = blendOver(chain[i], acc)
+    }
+    return acc
+  }
+  function relLum(c) {
+    const ch = [c.r, c.g, c.b].map((v) => {
+      const s = v / 255
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+    })
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+  }
+  function contrastRatio(c1, c2) {
+    const l1 = relLum(c1)
+    const l2 = relLum(c2)
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+  }
+
+  const contrastCandidates = scopeRoot.querySelectorAll(
+    'h1, h2, h3, h4, strong, button, a, pre, p, td, th, label, span, small, code, li, .muted, .badge, .ui-tag, .ui-banner, .error, .notice, .notice-banner, .error-banner'
+  )
+  let contrastIssues = 0
+  for (const el of contrastCandidates) {
+    if (contrastIssues >= 8) break
+    if (!isVisible(el)) continue
+    if (el.disabled || el.closest(':disabled, [aria-disabled="true"], [data-disabled]')) continue
+    // Only evaluate leaf/direct-text elements so container text isn't double-counted
+    const directText = [...el.childNodes]
+      .filter((n) => n.nodeType === 3)
+      .map((n) => n.textContent || '')
+      .join('')
+      .trim()
+    if (directText.length < 2) continue
+    const r = el.getBoundingClientRect()
+    if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue
+    if (isInsideScrollableClippedAncestor(el, r)) continue
+    // Skip elements visually behind an open sidebar/dialog
+    if (document.querySelector('.sidebar.open') && !el.closest('.sidebar.open') && !el.closest('.rail')) continue
+    if (document.querySelector('[role="dialog"]') && !el.closest('[role="dialog"]')) continue
+
+    const st = getComputedStyle(el)
+    const fg = parseRgba(st.color)
+    if (!fg || fg.a < 0.2) continue
+    const bg = effectiveBg(el)
+    let accOpacity = 1
+    let opCur = el
+    while (opCur && opCur.nodeType === 1) {
+      accOpacity *= Number(getComputedStyle(opCur).opacity)
+      opCur = opCur.parentElement
+    }
+    const fgWithOpacity = { r: fg.r, g: fg.g, b: fg.b, a: fg.a * accOpacity }
+    const effectiveFg = fgWithOpacity.a < 0.999 ? blendOver(fgWithOpacity, bg) : fgWithOpacity
+    const ratio = contrastRatio(effectiveFg, bg)
+    const fontSize = parseFloat(st.fontSize) || 14
+    const fontWeight = parseInt(st.fontWeight, 10) || 400
+    const isLargeText = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700)
+    const minRatio = isLargeText ? 3.0 : 4.5
+    if (ratio < minRatio) {
+      contrastIssues++
+      issues.push({
+        kind: 'low-contrast',
+        detail:
+          describeEl(el) +
+          ' contrast=' +
+          ratio.toFixed(2) +
+          ':1 (min ' +
+          minRatio +
+          ':1, fg=' +
+          st.color +
+          ', bg=rgb(' +
+          Math.round(bg.r) +
+          ',' +
+          Math.round(bg.g) +
+          ',' +
+          Math.round(bg.b) +
+          '))',
+      })
+    }
+  }
+
+  return {
+    vw,
+    vh,
+    controlCount: controls.length,
+    issues,
+  }
+})()`
+
+async function auditView(page, name, results) {
+  await page.sleep(200)
+  await page.eval(`window.__UI_AUDIT_EXPECTED_VW = ${page.expectedVw || 0}`)
+  const report = await page.eval(GEOMETRY_AUDIT_EXPR)
+  await page.screenshot(name)
+  results.push({ name, ...report })
+  const status = report.issues.length === 0 ? '✓' : '✗'
+  console.log(`  ${status} ${name} (${report.vw}x${report.vh}, ${report.controlCount} controls, ${report.issues.length} issues)`)
+  for (const iss of report.issues) {
+    console.log(`      [${iss.kind}] ${iss.detail}`)
+  }
+}
+
+async function main() {
+  if (!existsSync(CHROME_BIN)) {
+    throw new Error(`Chrome not found at ${CHROME_BIN}`)
+  }
+  if (screenshotDir) {
+    await mkdir(screenshotDir, { recursive: true })
+  }
+
+  const hubPort = await freePort()
+  const cdpPort = await freePort()
+  const mockOt = await startMockOpenTerminalStub()
+  const dummyPort1 = mockOt.port
+  const dummyPort2 = await freePort()
+  const baseUrl = `http://127.0.0.1:${hubPort}`
+  const userDataDir = await mkdtemp(join(tmpdir(), 'overseeker-ui-audit-'))
+
+  const serverProc = spawn(TSX_BIN, [SERVER_ENTRY], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
+      PORT: String(hubPort),
+      PUBLIC_URL: baseUrl,
+      DATABASE_URL: ':memory:',
+      WEB_DIST: join(REPO_ROOT, 'apps/web/dist'),
+      INSTANCE_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      OVERSEEKER_ALLOW_LOCAL_TERMINAL: '0',
+      OVERSEEKER_ALLOW_MOCK_HARNESS: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+
+  let chromeProc
+  let ws
+  const results = []
+  try {
+    await waitForHttp(`${baseUrl}/health`)
+    console.log(`Audit hub booted at ${baseUrl}`)
+
+    chromeProc = spawn(
+      CHROME_BIN,
+      [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--window-size=1440,900',
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${userDataDir}`,
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`)
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()
+    const target = targets.find((t) => t.type === 'page')
+    ws = new WebSocket(target.webSocketDebuggerUrl)
+    await new Promise((r) => ws.once('open', r))
+    const page = new CdpPage(ws)
+    await page.send('Page.enable')
+    await page.send('Runtime.enable')
+    await page.send('Network.enable')
+
+    // --- Pre-login surfaces (Desktop 1440x900) ---
+    await page.setViewport(1440, 900)
+    await page.send('Page.navigate', { url: baseUrl })
+    await page.waitFor(`document.body.textContent.includes('Overseeker')`, 'login screen')
+    await auditView(page, '01-login-desktop', results)
+
+    await page.clickText('button', 'License, Terms of Use')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'legal modal')
+    await auditView(page, '02-legal-modal-desktop', results)
+    await page.clickText('[role="dialog"] button', 'Close')
+
+    // Mobile login check
+    await page.setViewport(390, 844, true)
+    await auditView(page, '03-login-mobile', results)
+    await page.setViewport(1440, 900, false)
+
+    // --- Register owner + seed realistic stress data ---
+    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'alex.engineering-lead@acmecorp.example.com',
+        password: 'audit-owner-password-1234',
+        name: 'Alexandra Richardson-Kowalski',
+      }),
+    })
+    if (!regRes.ok) throw new Error(`Register failed: ${regRes.status}`)
+    const setCookies = typeof regRes.headers.getSetCookie === 'function'
+      ? regRes.headers.getSetCookie()
+      : [regRes.headers.get('set-cookie') || '']
+    const joinedCookies = setCookies.join('; ')
+    const sessMatch = /wb_session=([^;]+)/.exec(joinedCookies)
+    const csrfMatch = /wb_csrf=([^;]+)/.exec(joinedCookies)
+    if (!sessMatch) throw new Error('Missing wb_session cookie')
+    // Fetch CSRF token via GET /api/auth/csrf (overseeker_csrf cookie + x-csrf-token header)
+    const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`, {
+      headers: { cookie: `wb_session=${sessMatch[1]}` },
+    })
+    const csrfJson = csrfRes.ok ? await csrfRes.json() : {}
+    const csrfToken = csrfJson.csrfToken || ''
+    const cookieHeader = csrfToken
+      ? `wb_session=${sessMatch[1]}; overseeker_csrf=${csrfToken}`
+      : `wb_session=${sessMatch[1]}`
+    const apiHeaders = {
+      'content-type': 'application/json',
+      cookie: cookieHeader,
+      origin: baseUrl,
+      ...(csrfToken ? { 'x-csrf-token': csrfToken } : {}),
+    }
+
+    // Accept legal terms via API so we enter the main workspace directly
+    const legalAcceptRes = await fetch(`${baseUrl}/api/account/legal-acceptance`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ accepted: true, termsVersion: '2026-12-16' }),
+    })
+    if (!legalAcceptRes.ok) {
+      console.log('legal-acceptance seed status:', legalAcceptRes.status, await legalAcceptRes.text())
+    }
+
+    // Seed 2 devices (using unused ephemeral ports, never touching real devices), 2 projects, 2 conversations, 2 assistants, 1 OAuth app
+    const dev1Res = await fetch(`${baseUrl}/api/devices`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Primary Engineering Workstation (Tailscale)',
+        kind: 'open-terminal',
+        baseUrl: `http://127.0.0.1:${dummyPort1}`,
+        token: 'dummy-test-key',
+      }),
+    })
+    const dev1 = dev1Res.ok ? await dev1Res.json() : null
+    if (!dev1Res.ok) console.log('dev1 seed status:', dev1Res.status, await dev1Res.text())
+    await fetch(`${baseUrl}/api/devices`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Linux Build Node 02 — Staging Cluster',
+        kind: 'open-terminal',
+        baseUrl: `http://127.0.0.1:${dummyPort2}`,
+        token: 'dummy-test-key-2',
+      }),
+    })
+    const proj1Res = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Q4 Security & Infrastructure Rollout',
+        description: 'Cross-team rollout checklist, runbooks, and release verification.',
+        instructions: 'Always verify rollback steps and call out breaking config changes.',
+      }),
+    })
+    const proj1 = proj1Res.ok ? await proj1Res.json() : null
+    if (!proj1Res.ok) console.log('proj1 seed status:', proj1Res.status, await proj1Res.text())
+    await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Customer Onboarding & Support Playbooks',
+        description: 'Standard operating procedures and customer troubleshooting templates.',
+      }),
+    })
+    if (dev1?.id) {
+      const c1 = await fetch(`${baseUrl}/api/conversations`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          title: 'Quarterly Security & Infrastructure Architecture Review — Q4 Rollout Plan',
+          deviceId: dev1.id,
+          harness: 'mock',
+          projectId: proj1?.id ?? undefined,
+        }),
+      })
+      if (!c1.ok) console.log('conv1 seed status:', c1.status, await c1.text())
+      await fetch(`${baseUrl}/api/conversations`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          title: 'Investigate elevated P99 latency on EU-West ingestion pipeline',
+          deviceId: dev1.id,
+          harness: 'opencode',
+        }),
+      })
+    }
+    await fetch(`${baseUrl}/api/assistants`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Security Architecture Reviewer',
+        description: 'Audits PRs for tenancy, auth, and SSRF regressions.',
+        instructions: 'Review code carefully for authorization, AAD binding, and SSRF edge cases.',
+        isOrgShared: true,
+      }),
+    })
+    await fetch(`${baseUrl}/api/assistants`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Release Notes Drafter',
+        description: 'Summarizes commits into crisp changelog entries.',
+        instructions: 'Group changes into Features, Fixes, and Security.',
+        isOrgShared: false,
+      }),
+    })
+    await fetch(`${baseUrl}/api/oauth-connectors/apps`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        slug: 'microsoft-365',
+        name: 'Microsoft 365 (Entra ID)',
+        provider: 'entra',
+        authorizationUrl: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+        tokenUrl: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+        clientId: 'example-client-id-1234',
+        scopes: ['openid', 'profile', 'Mail.Read'],
+        mcpUrl: 'https://graph.microsoft.com/mcp',
+        enabled: true,
+      }),
+    })
+
+    // Phase 2 rich fixtures: teammate, pending invite, workspace card, scheduled task,
+    // saved prompt, custom instructions, memory items, and 4 rich artifacts (doc/sheet/slides/app).
+    await fetch(`${baseUrl}/api/members`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        email: 'jordan.ops@acmecorp.example.com',
+        name: 'Jordan Patel-Martinez',
+        role: 'member',
+        password: 'member-temp-password-9876',
+      }),
+    })
+    await fetch(`${baseUrl}/api/members/invites`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        email: 'sam.security@acmecorp.example.com',
+        role: 'admin',
+      }),
+    })
+    await fetch(`${baseUrl}/api/workspaces`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'OpenChamber Primary Engineering',
+        url: 'https://openchamber.internal.example.com',
+        kind: 'openchamber',
+        description: 'Shared team workspace for architecture review and release automation.',
+      }),
+    })
+    if (dev1?.id) {
+      await fetch(`${baseUrl}/api/scheduled-tasks`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          name: 'Morning Security & Latency Digest',
+          deviceId: dev1.id,
+          harness: 'mock',
+          prompt: 'Summarize open incidents, P99 latency trends, and failed audit checks.',
+          schedule: '0 9 * * 1-5',
+          enabled: true,
+        }),
+      })
+    }
+    await fetch(`${baseUrl}/api/prompts`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        name: 'Security PR Audit Checklist',
+        description: 'Check auth boundaries, SSRF guards, and schema migrations.',
+        body: 'Review the diff for authorization bypasses, SSRF, and missing tests.',
+      }),
+    })
+    await fetch(`${baseUrl}/api/account/instructions`, {
+      method: 'PUT',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        instructions: 'Prefer concise diffs with explicit verification numbers and zero unverified claims.',
+      }),
+    })
+    await fetch(`${baseUrl}/api/memories`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        content: 'Primary deployment target is macOS ARM64 with Tailscale Serve TLS termination.',
+        category: 'environment',
+      }),
+    })
+    await fetch(`${baseUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        kind: 'document',
+        title: 'Q4 Security & Infrastructure Rollout Runbook',
+        content: [
+          '# Q4 Security & Infrastructure Rollout Runbook',
+          '',
+          'Summary of regional checks, rollback triggers, and verification commands.',
+          '',
+          '| Region | Service | P99 Latency (ms) | Error Budget | Owner | Status |',
+          '| --- | --- | ---: | ---: | --- | --- |',
+          '| us-east-1 | Ingestion API Gateway | 42.5 | 99.98% | Platform Core | Healthy |',
+          '| eu-west-1 | Telemetry Collector | 118.2 | 99.41% | Observability | Degraded |',
+          '| ap-northeast-1 | Artifact Sync Worker | 31.0 | 100.00% | Storage Team | Healthy |',
+          '',
+          '```bash',
+          'npm run doctor -- --url https://overseeker-hub.example.ts.net/api/health/very-long-diagnostic-path-without-spaces-0123456789abcdef',
+          '```',
+          '',
+          'Reference: https://status.internal.acmecorp.example.com/incidents/2026-12-20/very-long-unbroken-reference-token-0123456789abcdef0123456789abcdef',
+        ].join('\n'),
+      }),
+    })
+    await fetch(`${baseUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        kind: 'sheet',
+        title: 'Quarterly Token Usage & Service Latency Breakdown',
+        content: [
+          'Service,Region,Requests,Input Tokens,Output Tokens,P50 ms,P99 ms,Availability',
+          'Chat Hub,us-east-1,"142,880","18,450,000","4,120,000",18.4,74.2,99.99%',
+          'Open Terminal Proxy,eu-west-1,"64,210","6,120,000","1,980,000",24.1,118.9,99.92%',
+          'Artifact Renderer,ap-northeast-1,"29,405","2,340,000","890,000",11.2,45.6,100.00%',
+          'SCIM Sync,us-west-2,"8,120","410,000","95,000",9.8,31.4,99.97%',
+        ].join('\n'),
+      }),
+    })
+    await fetch(`${baseUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        kind: 'slides',
+        title: 'Overseeker Architecture & Zero-Trust Review Deck',
+        content: [
+          '# Zero-Trust Device Isolation',
+          '',
+          '- Every device belongs strictly to the user who registered it',
+          '- Org admins can sever compromised devices, never impersonate',
+          '---',
+          '# Sandboxed Interactive Artifacts',
+          '',
+          '- Isolated opaque-origin iframe (`allow-scripts` only)',
+          '- Click-to-run preview gate + CSP blocking external network loads',
+          '---',
+          '# Rollout Next Steps',
+          '',
+          '1. Enable OIDC SSO + SCIM 2.0 group mapping',
+          '2. Run `npm run test:ui:layout` on every frontend change',
+        ].join('\n'),
+      }),
+    })
+    await fetch(`${baseUrl}/api/artifacts`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        kind: 'app',
+        title: 'Latency Budget Interactive Calculator',
+        content:
+          '<!doctype html><html><head><title>Budget</title><style>body{font-family:system-ui;padding:16px;background:#111;color:#eee}</style></head><body><h2>Latency Budget</h2><p>Target SLO: 99.95% (21.6m / month)</p></body></html>',
+      }),
+    })
+
+    // Inject cookies into Chrome and navigate to authenticated app
+    await page.send('Network.setCookie', {
+      name: 'wb_session',
+      value: sessMatch[1],
+      url: baseUrl,
+      path: '/',
+      httpOnly: true,
+    })
+    if (csrfToken) {
+      await page.send('Network.setCookie', {
+        name: 'overseeker_csrf',
+        value: csrfToken,
+        url: baseUrl,
+        path: '/',
+      })
+    }
+
+    await page.send('Page.navigate', { url: baseUrl })
+    await page.waitFor(
+      `document.body.textContent.includes('+ Temporary chat') || document.body.textContent.includes('Accept & continue')`,
+      'authenticated workspace or legal gate',
+    )
+    const needsLegalGate = await page.eval(`document.body.textContent.includes('Accept & continue')`)
+    if (needsLegalGate) {
+      await page.eval(`document.querySelector('[role="dialog"] input[type="checkbox"]')?.click()`)
+      await page.clickText('[role="dialog"] button', 'Accept & continue')
+      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('+ Temporary chat')`, 'legal gate dismissed')
+    }
+    // Open the first seeded conversation so Chat header, pane tabs, composer & popovers render live
+    await page.waitFor(`document.body.textContent.includes('Quarterly Security')`, 'seeded conversation visible')
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(250)
+
+    // --- Desktop (1440x900) full sweep ---
+    console.log('\n=== Desktop 1440x900 ===')
+    await auditView(page, '04-chat-desktop', results)
+
+    // Trigger a live MockHarness chat turn with rich markdown (wide table + code + long URL)
+    // so we audit live permission approval card, notifications bell, and rendered rich reply.
+    const richPrompt = [
+      'Audit this release summary:',
+      '',
+      '| Service | Region | P99 (ms) | Error Rate | Owner | Notes |',
+      '| --- | --- | ---: | ---: | --- | --- |',
+      '| Gateway | us-east-1 | 44.2 | 0.02% | Core Infra | Healthy after rollout |',
+      '| Collector | eu-west-1 | 129.8 | 0.41% | Observability | Investigating queue spikes |',
+      '',
+      'Link: https://logs.internal.acmecorp.example.com/traces/2026-12-20/super-long-unbroken-trace-id-0123456789abcdef0123456789abcdef',
+    ].join('\n')
+    await page.eval(`(() => {
+      const ta = document.querySelector('.composer textarea')
+      if (!ta) throw new Error('Composer textarea not found')
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+      setter.call(ta, ${JSON.stringify(richPrompt)})
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await page.sleep(120)
+    await page.clickText('.composer button', 'Send')
+    await page.waitFor(`document.body.textContent.includes('Allow once')`, 'live permission request card')
+    await auditView(page, '04b-chat-live-permission-desktop', results)
+
+    // Open NotificationsBell while permission notification is live
+    await page.eval(`(() => {
+      const bell = document.querySelector('.bell-button')
+      if (bell) bell.click()
+    })()`)
+    await page.waitFor(`!!document.querySelector('.bell-dropdown')`, 'notifications dropdown')
+    await auditView(page, '04c-notifications-bell-desktop', results)
+    // Close notifications dropdown via Escape
+    await page.pressEscape()
+    await page.sleep(150)
+
+    // Approve the mock tool call and wait for assistant reply to complete
+    await page.clickText('button', 'Allow once')
+    await page.waitFor(`document.body.textContent.includes('(mock harness)')`, 'mock harness assistant reply')
+    await auditView(page, '04d-chat-rich-messages-desktop', results)
+
+    // Open rail Appearance Popover on desktop (verifies Radix portal positioning & contrast)
+    await page.openAppearancePopover()
+    await auditView(page, '04e-appearance-popover-desktop', results)
+    await page.closeAppearancePopover()
+
+    // Scroll sidebar down to verify Usage + Breakdown headers and 7d/30d/90d controls never overlap
+    await page.eval(`(() => {
+      const sb = document.querySelector('.sidebar')
+      if (sb) sb.scrollTop = sb.scrollHeight
+    })()`)
+    await page.sleep(120)
+    await auditView(page, '04f-sidebar-usage-scrolled-desktop', results)
+    await page.eval(`(() => {
+      const sb = document.querySelector('.sidebar')
+      if (sb) sb.scrollTop = 0
+    })()`)
+    await page.sleep(80)
+
+    // Open Assistant popover if visible
+    const hasAssistBtn = await page.eval(`[...document.querySelectorAll('button')].some(b => (b.textContent || '').includes('Use assistant'))`)
+    if (hasAssistBtn) {
+      await page.clickText('button', 'Use assistant')
+      await auditView(page, '05-chat-assistants-popover-desktop', results)
+      await page.pressEscape()
+      await page.sleep(150)
+    }
+
+    // Switch to the opencode conversation so the full production Chat header
+    // (Directory + Browse…, Plan toggle, Context bar + Inspect context, ConversationFiles, Artifacts drawer) renders!
+    await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
+    await page.sleep(250)
+    await auditView(page, '05a-chat-opencode-header-desktop', results)
+
+    // Open Context Inspector modal + Preview next prompt
+    await page.clickText('button', 'Inspect context')
+    await page.waitFor(`!!document.querySelector('[aria-label="Context inspector"]')`, 'context inspector modal')
+    await page.clickText('[aria-label="Context inspector"] button', 'Preview next prompt')
+    await page.sleep(250)
+    await auditView(page, '05b-context-inspector-desktop', results)
+    await page.clickText('[aria-label="Context inspector"] button', 'Close')
+    await page.sleep(150)
+
+    // Open Folder Picker Modal (Browse…)
+    await page.clickText('.chat-header button', 'Browse')
+    await page.waitFor(`!!document.querySelector('[aria-label="Choose working directory"]')`, 'folder picker modal')
+    await page.sleep(250)
+    await auditView(page, '05c-folder-picker-desktop', results)
+    await page.clickText('[aria-label="Choose working directory"] button', 'Cancel')
+    await page.sleep(150)
+
+    // Open in-chat ConversationFiles split pane + Artifacts split pane
+    await page.clickText('.chat-header button', 'Files')
+    await page.sleep(250)
+    await auditView(page, '05c2-chat-files-split-desktop', results)
+    await page.clickText('.chat-header button', 'Files')
+    await page.sleep(150)
+
+    await page.clickText('.chat-header button', 'Artifacts')
+    await page.sleep(200)
+    await auditView(page, '05c3-chat-artifacts-split-desktop', results)
+    await page.clickText('.chat-header button', 'Artifacts')
+    await page.sleep(150)
+
+    // Sidebar deep states: Device Pair Wizard, Manual Form, Device Edit, Device Sharing
+    await page.clickText('.sidebar button', 'Add device')
+    await page.sleep(200)
+    await auditView(page, '05d-device-pair-wizard-desktop', results)
+    const hasManualBtn = await page.eval(`[...document.querySelectorAll('.sidebar button')].some(b => (b.textContent || '').includes('Add manually'))`)
+    if (hasManualBtn) {
+      await page.clickText('.sidebar button', 'Add manually')
+      await auditView(page, '05e-device-manual-form-desktop', results)
+    }
+    const hasCloseAdd = await page.eval(`[...document.querySelectorAll('.sidebar button')].some(b => (b.textContent || '').trim() === 'Cancel')`)
+    if (hasCloseAdd) await page.clickText('.sidebar button', 'Cancel')
+    await page.sleep(150)
+
+    await page.clickText('.sidebar .device-card-actions button', 'Edit')
+    await auditView(page, '05f-device-edit-desktop', results)
+    await page.clickText('.sidebar button', 'Cancel')
+    await page.sleep(150)
+
+    await page.clickText('.sidebar .device-card-actions button', 'Sharing')
+    await page.waitFor(`!!document.querySelector('.device-sharing-panel')`, 'device sharing panel')
+    await auditView(page, '05g-device-sharing-desktop', results)
+    await page.clickText('.device-sharing-panel button', 'Close')
+    await page.sleep(150)
+
+    // Sidebar Project expanded + Conversation actions strip & Share panel
+    await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
+    await page.sleep(250)
+    await auditView(page, '05h-project-expanded-desktop', results)
+    await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
+    await page.sleep(150)
+
+    await page.eval(`document.querySelector('.conversation-actions-toggle')?.click()`)
+    await page.waitFor(`!!document.querySelector('.conversation-actions')`, 'conversation actions')
+    const hasShareConv = await page.eval(`[...document.querySelectorAll('.conversation-actions button')].some(b => (b.textContent || '').trim() === 'Share')`)
+    if (hasShareConv) {
+      await page.clickText('.conversation-actions button', 'Share')
+      await page.sleep(200)
+    }
+    await auditView(page, '05i-conversation-share-desktop', results)
+    await page.eval(`document.querySelector('.conversation-actions-toggle')?.click()`)
+    await page.sleep(150)
+
+    // Temporary chat banner & controls
+    await page.clickText('.sidebar button', '+ Temporary chat')
+    await page.waitFor(`document.body.textContent.includes('Close & discard')`, 'temporary chat')
+    await auditView(page, '05j-temporary-chat-desktop', results)
+    await page.clickText('button', 'Close & discard')
+    await page.sleep(200)
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(200)
+
+    // Select dev1 (mock open-terminal stub) so top Files/Browser/Desktop tabs have live stub data
+    await page.clickText('.sidebar .device-card-main button', 'Primary Engineering Workstation')
+    await page.sleep(150)
+
+    // Top workspace tabs: Files (with real file preview), Browser, Desktop
+    await page.clickText('[role="tab"]', 'Files')
+    await page.waitFor(`document.body.textContent.includes('README.md')`, 'files listing')
+    await page.clickText('.files-drawer button', 'README.md')
+    await page.waitFor(`document.body.textContent.includes('Overseeker Demo Project')`, 'file preview')
+    await auditView(page, '05k-files-tab-desktop', results)
+
+    await page.clickText('[role="tab"]', 'Browser')
+    await page.sleep(200)
+    await auditView(page, '05l-browser-tab-desktop', results)
+
+    await page.clickText('[role="tab"]', 'Desktop')
+    await page.sleep(300)
+    await auditView(page, '05m-desktop-tab-desktop', results)
+
+    await page.clickText('[role="tab"]', 'Chat')
+    await page.sleep(150)
+
+    // Open Command Palette (Meta+K / Ctrl+K) and verify Escape closes it cleanly
+    await page.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`)
+    await page.waitFor(`!!document.querySelector('[aria-label="Command palette"]')`, 'Command palette open')
+    await page.sleep(150)
+    await auditView(page, '06-command-palette-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'Command palette closed via Escape')
+
+    // Open Keyboard Shortcuts modal (?)
+    await page.eval(`document.body.focus(); window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true }))`)
+    await page.waitFor(`!!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts open')
+    await page.sleep(150)
+    await auditView(page, '07-shortcuts-modal-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed via Escape')
+
+    // Rail panes
+    for (const [slug, label] of [
+      ['08-workspaces-desktop', 'Workspaces'],
+      ['09-mission-control-desktop', 'Mission Control'],
+      ['10-scheduled-desktop', 'Scheduled'],
+      ['11-research-desktop', 'Research'],
+    ]) {
+      await page.clickExactAriaOrTitle(label)
+      await auditView(page, slug, results)
+    }
+
+    // Artifact Library: list + Document + Sheet + Slides + Interactive App (paused & running) + New form
+    await page.clickExactAriaOrTitle('Artifacts')
+    await page.waitFor(`document.body.textContent.includes('Q4 Security & Infrastructure Rollout Runbook')`, 'seeded artifacts')
+    await auditView(page, '12-artifacts-desktop', results)
+
+    await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
+    await page.sleep(250)
+    await auditView(page, '12b-artifact-document-desktop', results)
+
+    await page.clickText('.library-list button', 'Quarterly Token Usage')
+    await page.sleep(250)
+    await auditView(page, '12c-artifact-sheet-desktop', results)
+
+    await page.clickText('.library-list button', 'Zero-Trust Review Deck')
+    await page.sleep(250)
+    await auditView(page, '12d-artifact-slides-desktop', results)
+
+    await page.clickText('.library-list button', 'Latency Budget Interactive Calculator')
+    await page.sleep(250)
+    await auditView(page, '12e-artifact-app-paused-desktop', results)
+    await page.clickText('.library-detail button', 'Run interactive preview')
+    await page.sleep(250)
+    await auditView(page, '12f-artifact-app-running-desktop', results)
+
+    await page.clickText('.library-drawer button', 'New artifact')
+    await page.sleep(150)
+    await auditView(page, '12g-artifact-create-desktop', results)
+
+    // Search with a real query matching our mock chat exchange
+    await page.clickExactAriaOrTitle('Search')
+    await auditView(page, '13-search-desktop', results)
+    await page.eval(`(() => {
+      const inp = document.querySelector('.search-drawer input[type="search"], .search-drawer input[type="text"], .drawer input[type="search"]')
+      if (inp) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+        setter.call(inp, 'Collector')
+        inp.dispatchEvent(new Event('input', { bubbles: true }))
+        inp.form?.requestSubmit?.()
+      }
+    })()`)
+    await page.sleep(450)
+    await auditView(page, '13b-search-results-desktop', results)
+
+    // Account: top + middle (Sessions/Notifications/Instructions) + bottom (Memory/MCP Creds/My Prompts)
+    await page.clickExactAriaOrTitle('Account')
+    await auditView(page, '14-account-desktop', results)
+    await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = Math.round(b.scrollHeight * 0.45); })()`)
+    await auditView(page, '14b-account-mid-desktop', results)
+    await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = b.scrollHeight; })()`)
+    await auditView(page, '14c-account-bottom-desktop', results)
+    await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
+
+    // Settings + all tabs & subtabs
+    await page.clickExactAriaOrTitle('Settings')
+    await page.waitFor(`!!document.querySelector('section[aria-label="Settings"]')`, 'Settings drawer')
+    await auditView(page, '15-settings-people-desktop', results)
+
+    await page.clickText('[role="tab"]', 'Providers & models')
+    await auditView(page, '16-settings-providers-desktop', results)
+    await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = b.scrollHeight; })()`)
+    await auditView(page, '16b-settings-providers-bottom-desktop', results)
+    await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
+
+    await page.clickText('[role="tab"]', 'Skills & plugins')
+    await auditView(page, '17-settings-skills-desktop', results)
+
+    await page.clickText('[role="tab"]', 'Workspace')
+    await auditView(page, '18-settings-workspace-quota-desktop', results)
+
+    for (const [slug, subtab] of [
+      ['19-settings-workspace-governance-desktop', 'Governance'],
+      ['20-settings-workspace-sso-desktop', 'Single sign-on'],
+      ['21-settings-workspace-scim-desktop', 'SCIM 2.0'],
+      ['22-settings-workspace-audit-desktop', 'Audit log'],
+    ]) {
+      await page.clickText('[role="tab"]', subtab)
+      await auditView(page, slug, results)
+    }
+
+    await page.clickText('[role="tab"]', 'Instance')
+    await auditView(page, '23-settings-instance-desktop', results)
+
+    // Setup & help: top + expanded guide accordion + AI Security Advisor
+    await page.clickText('button', 'Setup & help')
+    await auditView(page, '24-help-desktop', results)
+    await page.eval(`document.querySelector('#help-guides details summary')?.click()`)
+    await page.sleep(150)
+    await auditView(page, '24b-help-guide-expanded-desktop', results)
+    await page.eval(`document.getElementById('help-ai-advisor')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '24c-help-advisor-desktop', results)
+
+    // --- Cramped Laptop 1280x720 ---
+    console.log('\n=== Laptop 1280x720 ===')
+    await page.setViewport(1280, 720, false)
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '25-chat-laptop', results)
+
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '26-settings-people-laptop', results)
+    await page.clickText('[role="tab"]', 'Providers & models')
+    await auditView(page, '27-settings-providers-laptop', results)
+    await page.clickText('[role="tab"]', 'Workspace')
+    await page.clickText('[role="tab"]', 'Governance')
+    await auditView(page, '28-settings-governance-laptop', results)
+    await page.clickText('[role="tab"]', 'Instance')
+    await auditView(page, '29-settings-instance-laptop', results)
+
+    await page.clickExactAriaOrTitle('Account')
+    await auditView(page, '30-account-laptop', results)
+
+    // --- Narrow Desktop / Tablet 1024x768 ---
+    console.log('\n=== Tablet / Narrow Desktop 1024x768 ===')
+    await page.setViewport(1024, 768, false)
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '31-chat-1024', results)
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '32-settings-1024', results)
+
+    // --- Mid-width Tablet 820x1180 (right above 760px mobile breakpoint) ---
+    console.log('\n=== Mid-width Tablet 820x1180 ===')
+    await page.setViewport(820, 1180, false)
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '32b-chat-820', results)
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '32c-settings-820', results)
+    await page.clickExactAriaOrTitle('Artifacts')
+    await auditView(page, '32d-artifacts-820', results)
+
+    // --- Mobile 390x844 ---
+    console.log('\n=== Mobile 390x844 ===')
+    await page.setViewport(390, 844, true)
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '33-chat-mobile', results)
+
+    // Open rail Appearance Popover on Mobile 390x844 (verifies collision positioning)
+    await page.openAppearancePopover()
+    await auditView(page, '33b-appearance-popover-mobile', results)
+    await page.closeAppearancePopover()
+
+    // Open mobile sidebar menu
+    await page.clickExactAriaOrTitle('Open workspace menu')
+    await auditView(page, '34-sidebar-mobile', results)
+    await page.clickExactAriaOrTitle('Close workspace menu')
+
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '35-settings-mobile', results)
+
+    await page.clickExactAriaOrTitle('Account')
+    await auditView(page, '36-account-mobile', results)
+
+    await page.clickExactAriaOrTitle('Workspaces')
+    await auditView(page, '37-workspaces-mobile', results)
+
+    await page.clickExactAriaOrTitle('Artifacts')
+    await auditView(page, '37b-artifacts-mobile', results)
+
+    // --- Small Mobile 375x667 (iPhone SE tight height & width) ---
+    console.log('\n=== Small Mobile 375x667 ===')
+    await page.setViewport(375, 667, true)
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '37c-chat-375', results)
+    await page.clickExactAriaOrTitle('Open workspace menu')
+    await page.clickText('.sidebar button', 'License & terms')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'legal modal on 375px')
+    await auditView(page, '37d-legal-modal-375', results)
+    await page.clickText('[role="dialog"] button', 'Close')
+    await page.clickExactAriaOrTitle('Close workspace menu')
+
+    // Open rail Appearance Popover on Small Mobile 375x667 (verifies tight viewport collision bounds)
+    await page.openAppearancePopover()
+    await auditView(page, '37e-appearance-popover-375', results)
+    await page.closeAppearancePopover()
+
+    // --- Light Theme Deep Sweep 1440x900 ---
+    console.log('\n=== Light Theme 1440x900 ===')
+    await page.setViewport(1440, 900, false)
+    await page.setAppearance({ modeLabel: 'Light' })
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '38-chat-light', results)
+
+    // Light Theme Legal Modal Viewer (catches dark modal card on light theme!)
+    await page.clickText('.sidebar button', 'License & terms')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'legal modal in light theme')
+    await auditView(page, '38b-legal-modal-light', results)
+    await page.clickText('[role="dialog"] button', 'Close')
+    await page.sleep(150)
+
+    // Light Theme Context Inspector (select opencode conversation so Inspect context is visible)
+    await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
+    await page.sleep(200)
+    await page.clickText('button', 'Inspect context')
+    await page.waitFor(`!!document.querySelector('[aria-label="Context inspector"]')`, 'context inspector in light theme')
+    await auditView(page, '38c-context-inspector-light', results)
+    await page.clickText('[aria-label="Context inspector"] button', 'Close')
+    await page.sleep(150)
+
+    // Light Theme Keyboard Shortcuts
+    await page.eval(`document.body.focus(); window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true }))`)
+    await page.waitFor(`!!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts in light theme')
+    await page.sleep(150)
+    await auditView(page, '38d-shortcuts-light', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed in light theme')
+
+    // Light Theme Settings (Providers, Governance, SCIM)
+    await page.clickExactAriaOrTitle('Settings')
+    await page.clickText('[role="tab"]', 'Providers & models')
+    await auditView(page, '39-settings-providers-light', results)
+    await page.clickText('[role="tab"]', 'Workspace')
+    await page.clickText('[role="tab"]', 'Governance')
+    await auditView(page, '39b-settings-governance-light', results)
+    await page.clickText('[role="tab"]', 'SCIM 2.0')
+    await auditView(page, '39c-settings-scim-light', results)
+
+    // Light Theme Account + Setup & Help (Guides & Advisor) + Artifacts
+    await page.clickExactAriaOrTitle('Account')
+    await auditView(page, '39d-account-light', results)
+    await page.clickText('button', 'Setup & help')
+    await auditView(page, '39e-help-light', results)
+    await page.clickExactAriaOrTitle('Artifacts')
+    await auditView(page, '39f-artifacts-light', results)
+
+    // --- Alternate Dynamic Accent Seeds in Light Mode (Blue #2563eb & Amber #c87d28) ---
+    console.log('\n=== Alternate Dynamic Accents (Light) 1440x900 ===')
+    await page.setAppearance({ modeLabel: 'Light', accentLabel: 'Blue' })
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '39g-chat-light-blue', results)
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '39h-settings-light-blue', results)
+
+    await page.setAppearance({ modeLabel: 'Light', accentLabel: 'Amber' })
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '39i-chat-light-amber', results)
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '39j-settings-light-amber', results)
+
+    // --- Alternate Dynamic Accent Seeds in Dark Mode (Blue #2563eb & Amber #c87d28) ---
+    console.log('\n=== Alternate Dynamic Accents (Dark) 1440x900 ===')
+    await page.setAppearance({ modeLabel: 'Dark', accentLabel: 'Blue' })
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '39k-chat-dark-blue', results)
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '39l-settings-dark-blue', results)
+
+    await page.setAppearance({ modeLabel: 'Dark', accentLabel: 'Amber' })
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '39m-chat-dark-amber', results)
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '39n-settings-dark-amber', results)
+
+    // --- OLED True-Black Dark Mode Sweep (Violet default accent) ---
+    console.log('\n=== OLED Dark Mode 1440x900 ===')
+    await page.setAppearance({ modeLabel: 'OLED', accentLabel: 'Violet' })
+    await page.clickExactAriaOrTitle('Chat')
+    await auditView(page, '40a-chat-oled-desktop', results)
+
+    await page.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`)
+    await page.waitFor(`!!document.querySelector('[aria-label="Command palette"]')`, 'Command palette open in OLED')
+    await page.sleep(150)
+    await auditView(page, '40b-command-palette-oled-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'Command palette closed in OLED')
+
+    await page.clickExactAriaOrTitle('Settings')
+    await auditView(page, '40c-settings-oled-desktop', results)
+
+    // Switch back to Light for Quick Entry check
+    await page.setAppearance({ modeLabel: 'Light', accentLabel: 'Violet' })
+
+    // Desktop Quick Entry window (?quick=1 at 640x360)
+    console.log('\n=== Quick Entry 640x360 ===')
+    await page.setViewport(640, 360, false)
+    await page.send('Page.navigate', { url: `${baseUrl}/?quick=1` })
+    await page.waitFor(`!!document.querySelector('textarea')`, 'quick entry window')
+    await auditView(page, '40-quick-entry-light', results)
+
+    // OLED Login screen (unauthenticated)
+    console.log('\n=== OLED Login & Closed-Registration Login 1440x900 ===')
+    await page.setViewport(1440, 900, false)
+    await page.send('Network.clearBrowserCookies')
+    await page.eval(`try { localStorage.setItem('overseeker-theme', 'oled'); localStorage.removeItem('overseeker-accent-cache') } catch {}`)
+    await page.send('Page.navigate', { url: baseUrl })
+    await page.waitFor(`document.body.textContent.includes('Registration is closed')`, 'OLED login screen')
+    await auditView(page, '40d-login-oled-desktop', results)
+
+    // Closed-registration Sign-in screen (default dark): must show only ONE "Sign in" button
+    await page.eval(`try { localStorage.removeItem('overseeker-theme'); localStorage.removeItem('overseeker-accent'); localStorage.removeItem('overseeker-accent-cache') } catch {}`)
+    await page.send('Page.navigate', { url: baseUrl })
+    await page.waitFor(`document.body.textContent.includes('Registration is closed')`, 'closed-registration login screen')
+    const signInBtnCount = await page.eval(
+      `[...document.querySelectorAll('button')].filter((b) => (b.textContent || '').trim() === 'Sign in').length`,
+    )
+    if (signInBtnCount !== 1) {
+      throw new Error(`Expected exactly 1 "Sign in" button when registration is closed, found ${signInBtnCount}`)
+    }
+    await auditView(page, '41-login-closed-registration-desktop', results)
+
+    // Summary
+    const totalIssues = results.reduce((sum, r) => sum + r.issues.length, 0)
+    const failingViews = results.filter((r) => r.issues.length > 0).length
+    console.log('\n=== UI Layout Audit Summary ===')
+    console.log(`Views audited: ${results.length}`)
+    console.log(`Views clean:   ${results.length - failingViews}/${results.length}`)
+    console.log(`Layout issues: ${totalIssues}`)
+    console.log(`Console errs:  ${consoleErrors.length}`)
+    console.log(`Page errs:     ${pageErrors.length}`)
+    if (consoleErrors.length) console.log('Console errors:', consoleErrors)
+    if (pageErrors.length) console.log('Page errors:', pageErrors)
+
+    if (!reportOnly && (totalIssues > 0 || consoleErrors.length > 0 || pageErrors.length > 0)) {
+      process.exitCode = 1
+    }
+  } finally {
+    try { ws?.close() } catch {}
+    try { chromeProc?.kill('SIGTERM') } catch {}
+    try { serverProc?.kill('SIGTERM') } catch {}
+    try { mockOt?.server?.closeAllConnections?.() } catch {}
+    try { mockOt?.server?.close() } catch {}
+    await rm(userDataDir, { recursive: true, force: true }).catch(() => {})
+  }
+  process.exit(process.exitCode ?? 0)
+}
+
+main().catch((err) => {
+  console.error('UI LAYOUT AUDIT FAILED:', err)
+  process.exit(1)
+})

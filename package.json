@@ -1,0 +1,30 @@
+{
+  "name": "overseeker",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w apps/server",
+    "dev:web": "npm run dev -w apps/web",
+    "typecheck": "npm run typecheck -w apps/server && npm run typecheck -w apps/web",
+    "test": "npm test -w apps/server",
+    "test:smoke:ui": "node tests/enterprise-ui-smoke.mjs",
+    "test:ui:layout": "node tests/ui-layout-audit.mjs",
+    "build": "npm run build -w apps/web",
+    "dev": "concurrently -k -n server,web -c blue,green \"npm run dev:server\" \"npm run dev:web\"",
+    "doctor": "node scripts/doctor.mjs",
+    "fix:pty": "node scripts/fix-node-pty.mjs",
+    "postinstall": "node scripts/fix-node-pty.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "typescript": "^5.9.3"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true,
+    "esbuild@0.28.2": true
+  },
+  "version": "0.2.0"
+}
