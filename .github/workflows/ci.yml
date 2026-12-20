@@ -155,6 +155,7 @@ jobs:
           - os: macos-latest
             bundle-dir: apps/desktop/src-tauri/target/release/bundle
             artifacts: |
+              apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
               apps/desktop/src-tauri/target/release/bundle/macos/*.dmg
               apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz
               apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
@@ -228,3 +229,67 @@ jobs:
           name: overseeker-desktop-${{ matrix.os }}
           path: ${{ matrix.artifacts }}
           if-no-files-found: error
+
+  github-release:
+    # Publish a GitHub Release with all native desktop installers and SHA-256
+    # checksums whenever a semver release tag (`vX.Y.Z`) is pushed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish GitHub Release
+    needs:
+      - install-typecheck-build
+      - root-tests
+      - server-tests
+      - desktop-rust-tests
+      - desktop-bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download all desktop bundles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: overseeker-desktop-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Flatten release assets & compute SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          find release-assets -type f -exec mv -t release-dist {} +
+          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-dist
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          ## Overseeker ${TAG}
+
+          ### Container Image (Multi-Arch \`linux/amd64\` + \`linux/arm64\`)
+          \`\`\`sh
+          docker pull ghcr.io/${GITHUB_REPOSITORY_OWNER}/overseeker:${VER}
+          \`\`\`
+
+          ### Desktop Installers (Tauri v2)
+          Attached below for macOS (\`.dmg\`), Windows (\`.exe\` / \`.msi\`), and Linux (\`.AppImage\` / \`.deb\`), along with \`SHA256SUMS.txt\`.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-dist/* --clobber
+          else
+            gh release create "$TAG" release-dist/* \
+              --title "Overseeker ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --generate-notes
+          fi

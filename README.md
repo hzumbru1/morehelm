@@ -14,7 +14,7 @@
 
 ## Feature Highlights
 
-- **OpenCode Agent Harness Across Local & Remote Devices:** SSE streaming ACP chat on local or remote Open Terminal machines with automatic session re-attach, per-device working directory picker, tool permissions, cross-chat memory, custom instructions & response styles, inline edit/regenerate, clipboard/drag-and-drop uploads, composer dictation, zero-DB temporary chats, multi-source Research Mode, scheduled tasks, and per-conversation Markdown export.
+- **OpenCode Agent Harness & Local Model Discovery (Unsloth Studio, Ollama, LM Studio, vLLM):** SSE streaming ACP chat on local or remote Open Terminal machines with native first-class **Unsloth Studio** discovery (preserving namespaced model IDs, live context windows, optional sealed Bearer keys, and strict device-side tool execution), automatic session re-attach, per-device working directory picker, tool permissions, cross-chat memory, custom instructions & response styles, inline edit/regenerate, clipboard/drag-and-drop uploads, composer dictation, zero-DB temporary chats, multi-source Research Mode, scheduled tasks, and per-conversation Markdown export.
 - **Integrated Terminal, Files, Diff, Browser & Desktop Panes:** Live interactive terminals (`xterm.js` + `node-pty` / Open Terminal), remote file browser, Diff / PR git pane, embedded browser pane, live JPEG WebSocket remote desktop streaming, native screenshot-to-chat (`Cmd/Ctrl+Shift+S`), and agent Computer Use MCP tools (`desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_key`, `desktop_scroll`).
 - **Rich Artifacts & Team Sharing:** Sandboxed Interactive HTML App, code, and Markdown artifacts with version history, Artifacts Library, and org-internal share links.
 - **Precision Operations UI:** Three first-class surface modes (**Dark**, **OLED True Black**, and **Light**) paired with a WCAG-AA dynamic HCT single-accent palette engine (6 curated presets + custom hex picker), sharp `0px` balanced-spacing layout, offline-bundled typography (`Roboto Variable` / `Roboto Mono`), persistent draggable pane resizing (`ResizeHandle`), accessible Radix UI primitive kit (`apps/web/src/ui/`), Command Palette, and an installable mobile-ready PWA.
@@ -88,6 +88,23 @@ By default, local development uses an embedded in-memory **PGlite** database (ze
 
 ---
 
+## Connecting Local Models (Unsloth Studio, Ollama, LM Studio & vLLM)
+
+Overseeker supports cloud providers **and** local inference servers — with **Unsloth Studio** built in as a first-class local provider alongside **Ollama**, **LM Studio**, **vLLM**, and any custom OpenAI-compatible endpoint.
+
+### Connecting Unsloth Studio
+1. Start **Unsloth Studio** on the machine hosting your local models (default address: `http://127.0.0.1:8888`, or your LAN/Tailscale host URL if Studio runs on another computer).
+2. In Overseeker, open **Settings → Providers → Local providers** and click **Add local provider** (or **Scan this device** to auto-detect running local servers).
+3. Choose **Unsloth Studio** (`kind: unsloth`), enter the base URL (e.g. `http://127.0.0.1:8888`), and optionally paste your Studio Bearer API key (`sk-unsloth-...` — sealed at rest under `INSTANCE_SECRET_KEY`).
+4. Click **Save** (and **Probe** to verify connectivity):
+   - **Live model & context discovery:** On local devices, Overseeker queries `<origin>/v1/models` live (preserving namespaced IDs such as `unsloth/gemma-3-27b-it-GGUF` and forwarded IDs such as `ollama/qwen3:8b`) plus a soft-fail `<origin>/api/capabilities` handshake, and passes each loaded model's actual context window to OpenCode automatically.
+   - **Remote devices:** To let a paired remote Open Terminal device use an Unsloth Studio endpoint, click **Deliver** on the provider row to merge the endpoint into that device's OpenCode config (add the model IDs you want to expose when Studio is on the remote machine's loopback).
+   - **Security boundary:** Overseeker never delegates tool execution to the model server (`enable_tools` is never sent) — all shell, file, browser, and desktop actions always run on your paired device under your permissions and audit log.
+
+See [`docs/providers-models.md#unsloth-studio`](docs/providers-models.md#unsloth-studio) for full details on Unsloth Studio, Ollama, LM Studio, vLLM, and OpenAI-compatible endpoints.
+
+---
+
 ## Repository Layout
 
 ```text
@@ -109,7 +126,7 @@ tests/             Root CSS/theme/primitive/script guards, headless-Chrome WCAG 
 - **AI Setup, Security & Troubleshooting Playbook:** [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md) — secret-free diagnostic commands (`npm run doctor -- --json`, `GET /api/org/diagnostics`) and troubleshooting rubric for any AI coding/ops assistant
 - **Internal Desktop Code Signing Playbook:** [`docs/AGENT-INTERNAL-SIGNING.md`](docs/AGENT-INTERNAL-SIGNING.md) — zero-paid-certificate corporate signing (macOS MDM / Windows GPO / Linux GPG) and Tauri Ed25519 self-hosted updates
 - **UI Design System & Layout Contract:** [`docs/DESIGN.md`](docs/DESIGN.md) — `0px` balanced-spacing contract, Dark/OLED/Light modes, HCT accent engine, and `apps/web/src/ui/` primitive catalog
-- **Operations & Feature Docs:** [`docs/docker.md`](docs/docker.md) · [`docs/hexos.md`](docs/hexos.md) · [`docs/desktop-shell.md`](docs/desktop-shell.md) · [`docs/retention.md`](docs/retention.md) · [`docs/activepieces.md`](docs/activepieces.md) · [`docs/artifacts.md`](docs/artifacts.md) · [`docs/architecture.md`](docs/architecture.md)
+- **Operations & Feature Docs:** [`docs/providers-models.md`](docs/providers-models.md) · [`docs/docker.md`](docs/docker.md) · [`docs/hexos.md`](docs/hexos.md) · [`docs/desktop-shell.md`](docs/desktop-shell.md) · [`docs/retention.md`](docs/retention.md) · [`docs/activepieces.md`](docs/activepieces.md) · [`docs/artifacts.md`](docs/artifacts.md) · [`docs/architecture.md`](docs/architecture.md)
 - **Repository Guide for AI Agents:** [`AGENTS.md`](AGENTS.md)
 
 ---
