@@ -38,6 +38,8 @@ export function ProjectsPanel({
   onProjectsChanged,
   onConversationsChanged,
 }: ProjectsPanelProps) {
+  const [sectionOpen, setSectionOpen] = useState(false)
+  const [creatingOpen, setCreatingOpen] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [createName, setCreateName] = useState('')
   const [createDescription, setCreateDescription] = useState('')
@@ -120,6 +122,8 @@ export function ProjectsPanel({
       await createProject({ name, ...(description ? { description } : {}) })
       setCreateName('')
       setCreateDescription('')
+      setCreatingOpen(false)
+      setSectionOpen(true)
       onProjectsChanged()
     } catch (err) {
       setCreateError(errorMessage(err))
@@ -231,12 +235,61 @@ export function ProjectsPanel({
     : []
 
   return (
-    <section className="panel">
-      <h2>Projects</h2>
-      <p className="muted small">
-        Group conversations with shared instructions and files. The instructions apply to every
-        run in the project.
-      </p>
+    <section className="sidebar-section" aria-label="Projects">
+      <div className="sidebar-section-head">
+        <button
+          type="button"
+          className="sidebar-section-toggle"
+          aria-expanded={sectionOpen}
+          onClick={() => setSectionOpen((open) => !open)}
+        >
+          <span aria-hidden="true">{sectionOpen ? '▾' : '▸'}</span>
+          <span className="sidebar-section-title">
+            Projects{projects.length > 0 ? ` (${projects.length})` : ''}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="sidebar-filter-btn"
+          aria-label="New project"
+          title="Create a project with shared instructions and files"
+          onClick={() => {
+            setSectionOpen(true)
+            setCreatingOpen((open) => !open)
+          }}
+        >
+          {creatingOpen ? 'Close' : '+ New'}
+        </button>
+      </div>
+
+      {sectionOpen ? (
+      <div className="sidebar-projects-body">
+      {creatingOpen ? (
+      <form className="stack sidebar-project-form" onSubmit={handleCreate}>
+        <div className="field">
+          <label htmlFor="project-new-name">New project</label>
+          <input
+            id="project-new-name"
+            value={createName}
+            placeholder="Project name"
+            onChange={(event) => setCreateName(event.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="project-new-description">Description (optional)</label>
+          <input
+            id="project-new-description"
+            value={createDescription}
+            placeholder="What is this project about?"
+            onChange={(event) => setCreateDescription(event.target.value)}
+          />
+        </div>
+        {createError ? <Banner tone="danger">{createError}</Banner> : null}
+        <button type="submit" className="primary" disabled={createBusy || !createName.trim()}>
+          {createBusy ? 'Creating…' : 'Create project'}
+        </button>
+      </form>
+      ) : null}
 
       {projects.length === 0 ? (
         <EmptyState title="No projects yet" className="compact-empty" />
@@ -454,31 +507,8 @@ export function ProjectsPanel({
           })}
         </ul>
       )}
-
-      <form className="stack sidebar-section-form" onSubmit={handleCreate}>
-        <div className="field">
-          <label htmlFor="project-new-name">New project</label>
-          <input
-            id="project-new-name"
-            value={createName}
-            placeholder="Project name"
-            onChange={(event) => setCreateName(event.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="project-new-description">Description (optional)</label>
-          <input
-            id="project-new-description"
-            value={createDescription}
-            placeholder="What is this project about?"
-            onChange={(event) => setCreateDescription(event.target.value)}
-          />
-        </div>
-        {createError ? <Banner tone="danger">{createError}</Banner> : null}
-        <button type="submit" className="primary" disabled={createBusy || !createName.trim()}>
-          {createBusy ? 'Creating…' : 'New project'}
-        </button>
-      </form>
+      </div>
+      ) : null}
     </section>
   )
 }

@@ -66,17 +66,47 @@ import type { SavedAssistant } from '../api.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
+import { BrowserPanel } from './Browser.js'
+import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
+import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ContextInspector } from './ContextInspector.js'
+import { TerminalPanel } from './Terminal.js'
 import { extractArtifactsFromMessages } from '@overseeker/shared'
-import { Banner, Button, Dialog, Popover, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  Dialog,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  Popover,
+  ResizeHandle,
+  Tag,
+  Tooltip,
+  useResizablePane,
+} from '../ui/index.js'
+
+export type WorkspaceRightTab =
+  | 'overview'
+  | 'terminal'
+  | 'files'
+  | 'diff'
+  | 'browser'
+  | 'desktop'
+  | 'artifacts'
+
+export interface InitialChatDraft {
+  text: string
+  files: File[]
+}
 
 interface ChatProps {
   conversation: Conversation
   device: Device | null
-  /** Projects for the header assignment picker. */
+  /** Projects for the conversation assignment picker. */
   projects: Project[]
   onRunFinished: () => void
   /** The conversation's model changed; the parent keeps its copy in step. */
@@ -89,15 +119,13 @@ interface ChatProps {
   onComputerUseChanged?: (computerUse: boolean) => void
   /** Per-conversation enabled MCP servers changed (#13). */
   onEnabledMcpServersChanged?: (servers: string[] | null) => void
-  /** Open the device's Desktop pane so the user can watch GUI computer-use runs. */
-  onOpenDesktop?: () => void
   /** The conversation's project changed; the parent keeps its copy in step. */
   onProjectChanged?: (projectId: string | null) => void
   /** Restore an archived conversation (the archived banner's button). */
   onRestoreConversation?: (id: string) => Promise<void>
   /** Signed-in user id, used to filter fork target devices to runnable ones. */
   currentUserId?: string
-  /** The signed-in user's runnable devices (fork targets for a shared conversation). */
+  /** The signed-in user's runnable devices (fork targets and quick device switch). */
   ownDevices?: Device[]
   /** A fork completed; the parent selects the new conversation. */
   onForked?: (conversation: Conversation) => void
@@ -111,6 +139,23 @@ interface ChatProps {
   highlightMessageId?: string | null
   /** Called once the highlighted message has been scrolled into view. */
   onHighlightConsumed?: () => void
+  /** Prompt/files handed off from NewChatCanvas to auto-send immediately on mount. */
+  initialDraft?: InitialChatDraft | null
+  /** Called once initialDraft has been consumed. */
+  onInitialDraftConsumed?: () => void
+  /** True when the desktop left sidebar is collapsed. */
+  sidebarCollapsed?: boolean
+  /** Open or expand the left sidebar. */
+  onOpenSidebar?: () => void
+  /** Start a brand new conversation pre-targeted at another device. */
+  onStartNewChatOnDevice?: (deviceId: string) => void
+  /** Open the Devices management view. */
+  onOpenDevices?: () => void
+  /** Device tool availability flags for the right-side Workspace Panel. */
+  terminalAvailable?: boolean
+  filesAvailable?: boolean
+  browserAvailable?: boolean
+  desktopAvailable?: boolean
 }
 
 interface ToolCallState {
@@ -171,7 +216,6 @@ export function Chat({
   onPlanModeChanged,
   onComputerUseChanged,
   onEnabledMcpServersChanged,
-  onOpenDesktop,
   onProjectChanged,
   onRestoreConversation,
   currentUserId,
@@ -182,6 +226,16 @@ export function Chat({
   onPendingScreenshotConsumed,
   highlightMessageId,
   onHighlightConsumed,
+  initialDraft = null,
+  onInitialDraftConsumed,
+  sidebarCollapsed = false,
+  onOpenSidebar,
+  onStartNewChatOnDevice,
+  onOpenDevices,
+  terminalAvailable = false,
+  filesAvailable = false,
+  browserAvailable = false,
+  desktopAvailable = false,
 }: ChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [streamText, setStreamText] = useState('')
@@ -381,17 +435,23 @@ export function Chat({
   const [skillsBusy, setSkillsBusy] = useState(false)
   const [projectId, setProjectId] = useState<string | null>(conversation.projectId ?? null)
   const [projectBusy, setProjectBusy] = useState(false)
-  const [filesOpen, setFilesOpen] = useState(false)
-  const [gitOpen, setGitOpen] = useState(false)
-  const [artifactsOpen, setArtifactsOpen] = useState(false)
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false)
+  const [devicePopoverOpen, setDevicePopoverOpen] = useState(false)
+  const [workspaceOpen, setWorkspaceOpen] = useState(false)
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
+  const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
   const sidePane = useResizablePane({
     storageKey: 'overseeker-pane-chat-side',
-    defaultWidth: 384,
-    minWidth: 260,
-    maxWidth: 680,
+    defaultWidth: 476,
+    minWidth: 320,
+    maxWidth: 760,
     direction: 'right',
-    maxViewportRatio: 0.55,
+    maxViewportRatio: 0.58,
   })
+  function openWorkspaceTab(tab: WorkspaceRightTab) {
+    setWorkspaceTab(tab)
+    setWorkspaceOpen(true)
+  }
   /** Message currently flashed by a search deep link. */
   const [highlightedId, setHighlightedId] = useState<string | null>(null)
   /** Prompts queued for an offline device (server-side; see docs/offline-queue.md). */
@@ -472,8 +532,8 @@ export function Chat({
     setPlanMode(conversation.planMode ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
     setMcpPickerOpen(false)
-    setFilesOpen(false)
-    setArtifactsOpen(false)
+    setWorkspaceOpen(false)
+    setWorkspaceExpanded(false)
     streamTextRef.current = ''
     runningRef.current = false
     setRunning(false)
@@ -805,7 +865,7 @@ export function Chat({
       const enabled = updated.computerUse ?? false
       setComputerUse(enabled)
       onComputerUseChanged?.(enabled)
-      if (enabled) onOpenDesktop?.()
+      if (enabled && desktopAvailable) openWorkspaceTab('desktop')
     } catch (err) {
       setComputerUse(previous)
       setError(errorMessage(err))
@@ -1156,6 +1216,51 @@ export function Chat({
     }
     setPendingAttachments((current) => current.filter((entry) => entry.id !== attachment.id))
   }
+
+  // Auto-send prompt + files handed off from NewChatCanvas on first mount.
+  const consumedDraftRef = useRef<InitialChatDraft | null>(null)
+  const onInitialDraftConsumedRef = useRef(onInitialDraftConsumed)
+  onInitialDraftConsumedRef.current = onInitialDraftConsumed
+  useEffect(() => {
+    if (!initialDraft || consumedDraftRef.current === initialDraft) return
+    consumedDraftRef.current = initialDraft
+    let cancelled = false
+    void (async () => {
+      try {
+        const uploaded: ChatAttachment[] = []
+        if (!conversation.ephemeral && initialDraft.files.length > 0) {
+          setAttaching(true)
+          for (const file of initialDraft.files) {
+            const att = await uploadAttachment(conversation.id, file)
+            if (!cancelled) uploaded.push(att)
+          }
+          if (!cancelled) setAttaching(false)
+        }
+        if (!cancelled && (initialDraft.text.trim() || uploaded.length > 0)) {
+          await submitPromptText(initialDraft.text.trim(), uploaded)
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setAttaching(false)
+          setError(errorMessage(err))
+        }
+      } finally {
+        onInitialDraftConsumedRef.current?.()
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDraft, conversation.id])
+
+  // Auto-size textarea smoothly up to 180px.
+  useEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`
+  }, [input])
 
   // Consume a desktop screenshot-to-chat handoff (`?screenshot=<id>` or
   // `overseeker:screenshot` CustomEvent) straight into composer attachments (NEW-23).
@@ -1601,123 +1706,217 @@ export function Chat({
       })
 
 
+  const activeProjectName = projectId
+    ? (projects.find((project) => project.id === projectId)?.name ?? null)
+    : null
+  const activeMode: 'standard' | 'plan' | 'computer_use' = planMode
+    ? 'plan'
+    : computerUse
+      ? 'computer_use'
+      : 'standard'
+  const activeModeLabel =
+    activeMode === 'plan'
+      ? 'Plan'
+      : activeMode === 'computer_use'
+        ? 'Computer use'
+        : 'Standard'
+  const canPickFolder =
+    conversation.harness === 'opencode' &&
+    (device?.kind === 'open-terminal' || device?.kind === 'local')
+  const canShowFilesTab = Boolean(device && (filesAvailable || device.kind === 'open-terminal'))
+  const canShowDiffTab = Boolean(device && (device.kind === 'open-terminal' || device.kind === 'local'))
+
+  async function handleSelectMode(nextMode: 'standard' | 'plan' | 'computer_use') {
+    if (nextMode === activeMode) return
+    if (nextMode === 'plan') {
+      if (computerUse) await handleComputerUseChange(false)
+      await handlePlanModeChange(true)
+    } else if (nextMode === 'computer_use') {
+      if (planMode) await handlePlanModeChange(false)
+      await handleComputerUseChange(true)
+    } else {
+      if (planMode) await handlePlanModeChange(false)
+      if (computerUse) await handleComputerUseChange(false)
+    }
+  }
+
+  function triggerMarkdownExport() {
+    const anchor = document.createElement('a')
+    anchor.href = conversationExportUrl(conversation.id)
+    anchor.download = ''
+    document.body.appendChild(anchor)
+    anchor.click()
+    document.body.removeChild(anchor)
+  }
+
   return (
     <div className="chat">
-      {mcpPickerOpen && !conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
-        <div className="archived-banner chat-picker-strip">
-          <strong className="small">Active MCPs (opt-in):</strong>
-          {planMode ? (
-            <span className="muted small" role="note">
-              Plan mode is on, so the hub attaches no MCP server of its own, and it stops the run
-              if the agent reaches for a tool that isn&apos;t a read or search tool. It can&apos;t
-              promise more than that on a device: OpenCode there may still start a server from its
-              own config, and if that device lets tools run without asking, a call can begin
-              before the hub hears about it. Take a server off the device&apos;s selection if it
-              shouldn&apos;t start there at all.
-            </span>
-          ) : mcpRemoteDevice ? (
-            <span className="muted small" role="note">
-              This chat runs on {device?.name ?? 'a device'}, so it uses the MCP servers synced to
-              that device rather than these checkboxes. Choose them in Settings → Org MCP Servers,
-              where each device has its own selection.
+      <header className="chat-topbar">
+        <div className="chat-topbar-left">
+          {onOpenSidebar ? (
+            <Tooltip content="Open sidebar" side="bottom">
+              <button
+                type="button"
+                className={
+                  sidebarCollapsed
+                    ? 'chat-topbar-btn'
+                    : 'chat-topbar-btn mobile-only-btn'
+                }
+                aria-label="Open workspace menu"
+                onClick={onOpenSidebar}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="4" width="18" height="16" />
+                  <path d="M9 4v16" />
+                </svg>
+              </button>
+            </Tooltip>
+          ) : null}
+          <span className="chat-topbar-breadcrumb">
+            <span className="chat-topbar-device">{device?.name ?? 'Unknown device'}</span>
+            <span className="chat-topbar-sep" aria-hidden="true">/</span>
+            <h1 className="chat-topbar-title">{conversation.title}</h1>
+          </span>
+          {running ? (
+            <span className="chat-status" title="Agent run in progress">
+              <span className="dot online" aria-hidden="true" />
+              <span className="muted small">running</span>
             </span>
           ) : null}
-          {visibleMcps.map((srv) => {
-            const active = (enabledMcps ?? []).includes(srv.name)
-            const target =
-              srv.type === 'local'
-                ? (srv.command ?? []).join(' ')
-                : (srv.url ?? '')
-            // The hub's policy only governs hub-local runs; on a device
-            // the note above already explains where the choice lives.
-            const unavailable = mcpRemoteDevice ? undefined : srv.hubLocalUnavailableReason
-            return (
-              <label
-                key={srv.name}
-                className="plan-toggle"
-                title={unavailable ?? `${srv.type}${target ? `: ${target}` : ''}`}
+          {conversation.ephemeral ? <Tag tone="accent">Temporary</Tag> : null}
+          {conversation.sharedWithMe ? <Tag tone="neutral">Shared</Tag> : null}
+          {conversation.archivedAt ? <Tag tone="warn">Archived</Tag> : null}
+        </div>
+
+        <div className="chat-topbar-right">
+          <DropdownMenu
+            align="end"
+            side="bottom"
+            ariaLabel="Conversation options"
+            trigger={
+              <button
+                type="button"
+                className="chat-topbar-btn"
+                aria-label="Conversation options"
+                title="Conversation options (context, folder, project, MCPs, export)"
               >
-                <input
-                  type="checkbox"
-                  checked={active}
-                  disabled={
-                    mcpBusy ||
-                    running ||
-                    mcpRemoteDevice ||
-                    conversation.harness !== 'opencode' ||
-                    (Boolean(unavailable) && !active)
-                  }
-                  onChange={() => void handleToggleMcpServer(srv.name)}
-                />
-                <span>
-                  {srv.name}{' '}
-                  <span className="muted small">
-                    ({srv.type}
-                    {target ? ` · ${target.length > 36 ? `${target.slice(0, 36)}…` : target}` : ''})
-                  </span>
-                  {unavailable ? (
-                    <Tag tone="warn" className="chat-inline-tag">
-                      unavailable — {unavailable}
-                      {active ? '; switch it off to run this chat' : ''}
-                    </Tag>
-                  ) : null}
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <circle cx="5" cy="12" r="1.7" />
+                  <circle cx="12" cy="12" r="1.7" />
+                  <circle cx="19" cy="12" r="1.7" />
+                </svg>
+              </button>
+            }
+          >
+            {conversation.harness === 'opencode' ? (
+              <DropdownMenuItem onSelect={() => setInspectorOpen(true)}>
+                Inspect context ({meter.text})
+              </DropdownMenuItem>
+            ) : null}
+            {canPickFolder && device && !conversation.ephemeral ? (
+              <DropdownMenuItem
+                disabled={cwdBusy || running}
+                onSelect={() => setFolderPickerOpen(true)}
+              >
+                Working folder…
+              </DropdownMenuItem>
+            ) : null}
+            {!conversation.ephemeral && !conversation.sharedWithMe ? (
+              <DropdownMenuItem
+                disabled={projectBusy || running}
+                onSelect={() => setProjectDialogOpen(true)}
+              >
+                Project{activeProjectName ? `: ${activeProjectName}` : '…'}
+              </DropdownMenuItem>
+            ) : null}
+            {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
+              <DropdownMenuItem
+                disabled={running || mcpBusy}
+                onSelect={() => setMcpPickerOpen(true)}
+              >
+                MCP servers ({planMode ? 'off in plan' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
+              </DropdownMenuItem>
+            ) : null}
+            {orgSkillItems.length > 0 && skillSettings ? (
+              <DropdownMenuItem
+                disabled={running || skillsBusy}
+                onSelect={() => setSkillsPickerOpen(true)}
+              >
+                Org skills (
+                {skillSettings.enabled
+                  ? `${orgSkillItems.filter((s) => !skillSettings.disabledSlugs.includes(s.slug)).length}/${orgSkillItems.length}`
+                  : 'off'}
+                )
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuSeparator />
+            {!conversation.ephemeral ? (
+              <DropdownMenuItem onSelect={triggerMarkdownExport}>
+                Export (.md)
+              </DropdownMenuItem>
+            ) : null}
+            {conversation.ephemeral && onCloseEphemeral ? (
+              <DropdownMenuItem danger onSelect={onCloseEphemeral}>
+                Close &amp; discard
+              </DropdownMenuItem>
+            ) : null}
+          </DropdownMenu>
+
+          <Tooltip
+            content={
+              workspaceOpen
+                ? 'Hide workspace panel'
+                : 'Open workspace panel (Overview, Terminal, Files, Diff, Browser, Desktop, Artifacts)'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className={workspaceOpen ? 'chat-topbar-btn active' : 'chat-topbar-btn'}
+              aria-label="Toggle workspace panel"
+              aria-pressed={workspaceOpen}
+              onClick={() => setWorkspaceOpen((open) => !open)}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="4" width="18" height="16" />
+                <path d="M15 4v16" />
+              </svg>
+              {artifacts.length > 0 ? (
+                <span className="chat-topbar-count" aria-hidden="true">
+                  {artifacts.length}
                 </span>
-              </label>
-            )
-          })}
-          {deletedMcps.map((name) => (
-            <label key={name} className="plan-toggle" title="This server's definition was deleted">
-              <input
-                type="checkbox"
-                checked
-                disabled={mcpBusy || running || conversation.harness !== 'opencode'}
-                onChange={() => void handleToggleMcpServer(name)}
-              />
-              <span>
-                {name}
-                <Tag tone="warn" className="chat-inline-tag">
-                  definition deleted; switch it off to run this chat
-                </Tag>
-              </span>
-            </label>
-          ))}
+              ) : null}
+            </button>
+          </Tooltip>
         </div>
-      ) : null}
-      {skillsPickerOpen && orgSkillItems.length > 0 && skillSettings ? (
-        <div className="archived-banner chat-picker-strip">
-          <label className="plan-toggle">
-            <input
-              type="checkbox"
-              checked={skillSettings.enabled}
-              disabled={skillsBusy || running}
-              onChange={() => void handleToggleOrgSkillsAll()}
-            />
-            <strong className="small">Org skills &amp; plugin rules active</strong>
-          </label>
-          {orgSkillItems.map((item) => {
-            const checked =
-              skillSettings.enabled && !skillSettings.disabledSlugs.includes(item.slug)
-            return (
-              <label key={item.slug} className="plan-toggle" title={item.title}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={skillsBusy || running || !skillSettings.enabled}
-                  onChange={() => void handleToggleOrgSkillSlug(item.slug)}
-                />
-                <span>
-                  {item.label} <span className="muted small">({item.kind})</span>
-                </span>
-              </label>
-            )
-          })}
-          <span className="muted small">
-            Opting out also reaches your devices: the next MCP &amp; skills sync removes the skill
-            files it delivered there, unless you edited one by hand on the device — the hub
-            won&apos;t delete your version without a forced sync.
-          </span>
-        </div>
-      ) : null}
+      </header>
+
       {conversation.ephemeral ? (
         <Banner
           tone="accent"
@@ -1732,8 +1931,7 @@ export function Chat({
           }
         >
           <strong>Temporary chat</strong> — the transcript isn&apos;t saved, searchable, or in
-          Mission Control, and it&apos;s gone when closed. Only token usage counts persist, so
-          quotas still apply; they carry none of the text.
+          Mission Control, and it&apos;s gone when closed. Only token usage counts persist.
         </Banner>
       ) : null}
       {conversation.archivedAt ? (
@@ -1757,266 +1955,12 @@ export function Chat({
           refused until it is restored.
         </Banner>
       ) : null}
-      <div className="chat-header">
-        <h1>{conversation.title}</h1>
-        <span className="badge">{conversation.harness}</span>
-        <span className="muted small">{device?.name ?? 'unknown device'}</span>
-        {conversation.harness === 'opencode' ? (
-          <label className="chat-model" title="Model for the next run (applies when the next prompt starts)">
-            <span className="muted small">Model</span>
-            <select
-              aria-label="Model for this conversation"
-              value={model ?? ''}
-              disabled={modelBusy || running || modelsLoading}
-              onChange={(event) => void handleModelChange(event.target.value)}
-            >
-              <option value="">
-                {modelsLoading
-                  ? 'Loading models…'
-                  : `Device default${providers?.defaultModel ? ` (${providers.defaultModel})` : ''}`}
-              </option>
-              {(providers?.providers ?? []).map((provider) => (
-                <optgroup key={provider.id} label={provider.name}>
-                  {provider.models.map((candidate) => (
-                    <option key={candidate.id} value={candidate.id}>
-                      {candidate.name}
-                      {modelOptionSuffix(candidate)}
-                      {providers?.defaultModel === candidate.id ? ' (default)' : ''}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-              {model !== null &&
-              !(providers?.providers ?? []).some((provider) =>
-                provider.models.some((candidate) => candidate.id === model),
-              ) ? (
-                <option value={model}>{model} (no longer offered)</option>
-              ) : null}
-            </select>
-            {(providers?.providers ?? [])
-              .filter((provider) => !provider.available && provider.error)
-              .map((provider) => (
-                <span key={provider.id} className="muted small">
-                  {provider.name}: {provider.error}
-                </span>
-              ))}
-          </label>
-        ) : null}
-        <label
-          className="chat-model"
-          title="Project for this conversation: the project's instructions and files apply to the next run. Applies from the next run."
-        >
-          <span className="muted small">Project</span>
-          <select
-            aria-label="Project for this conversation"
-            value={projectId ?? ''}
-            disabled={projectBusy || running}
-            onChange={(event) => void handleProjectChange(event.target.value)}
-          >
-            <option value="">No project</option>
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {conversation.harness === 'opencode' &&
-        (device?.kind === 'open-terminal' || device?.kind === 'local') ? (
-          <label
-            className="chat-model"
-            title={
-              device?.kind === 'local'
-                ? 'Working directory on this machine for the next run (applies when the next prompt starts)'
-                : 'Working directory on the device for the next run (applies when the next prompt starts)'
-            }
-          >
-            <span className="muted small">Directory</span>
-            <input
-              aria-label="Working directory for this conversation"
-              value={cwd}
-              placeholder="Default workspace folder"
-              autoComplete="off"
-              spellCheck={false}
-              disabled={cwdBusy || running}
-              onChange={(event) => setCwd(event.target.value)}
-              onBlur={() => void handleCwdCommit()}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  void handleCwdCommit()
-                }
-              }}
-            />
-            {device && !conversation.ephemeral ? (
-              <button
-                type="button"
-                className="ghost small"
-                disabled={cwdBusy || running}
-                onClick={() => setFolderPickerOpen(true)}
-                title="Browse folders on this device"
-              >
-                Browse…
-              </button>
-            ) : null}
-          </label>
-        ) : null}
-        {conversation.harness === 'opencode' ? (
-          <label
-            className="plan-toggle"
-            title="Plan mode: the agent researches and proposes a plan without editing files, running terminal commands, or using any MCP server. Applies to the next run."
-          >
-            <input
-              type="checkbox"
-              aria-label="Plan mode for this conversation"
-              checked={planMode}
-              disabled={planBusy || running}
-              onChange={(event) => void handlePlanModeChange(event.target.checked)}
-            />
-            <span>Plan</span>
-          </label>
-        ) : null}
-        {device?.kind === 'open-terminal' ? (
-          <label
-            className="plan-toggle"
-            title={
-              running && computerUse
-                ? 'Computer use is on for this run. Switching it off stops desktop access immediately, including an approval card still waiting; switching it back on applies to the next run.'
-                : 'Computer use: let the agent look at this device\'s desktop, and ask you before its first click, key press, typing or scrolling in each run. Watch live in the Desktop pane.'
-            }
-          >
-            <input
-              type="checkbox"
-              aria-label="Computer use for this conversation"
-              checked={computerUse}
-              disabled={computerUseBusy || (running && !computerUse)}
-              onChange={(event) => void handleComputerUseChange(event.target.checked)}
-            />
-            <span>Computer use</span>
-          </label>
-        ) : null}
-        {device?.kind === 'open-terminal' && computerUse && onOpenDesktop ? (
-          <button
-            type="button"
-            className="ghost"
-            onClick={onOpenDesktop}
-            title="Open the Desktop pane to watch the agent operate GUI apps"
-          >
-            View Desktop
-          </button>
-        ) : null}
-        {device?.kind === 'open-terminal' ? (
-          <button
-            type="button"
-            className="ghost"
-            aria-pressed={filesOpen}
-            onClick={() => setFilesOpen((value) => !value)}
-            title="Browse the workspace files for this conversation"
-          >
-            Files
-          </button>
-        ) : null}
-        {device && (device.kind === 'open-terminal' || device.kind === 'local') ? (
-          <button
-            type="button"
-            className="ghost"
-            aria-pressed={gitOpen}
-            onClick={() => setGitOpen((value) => !value)}
-            title="Inspect working git diff, commit changes, or open a pull request"
-          >
-            Diff / PR
-          </button>
-        ) : null}
-        {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
-          <button
-            type="button"
-            className="ghost"
-            aria-pressed={mcpPickerOpen}
-            disabled={running || mcpBusy}
-            onClick={() => setMcpPickerOpen((v) => !v)}
-            title="Choose which org-approved MCP servers are active for this conversation (opt-in)"
-          >
-            MCPs ({planMode ? 'off in plan mode' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
-          </button>
-        ) : null}
-        {orgSkillItems.length > 0 && skillSettings ? (
-          <button
-            type="button"
-            className="ghost"
-            aria-pressed={skillsPickerOpen}
-            disabled={running || skillsBusy}
-            onClick={() => setSkillsPickerOpen((v) => !v)}
-            title="View or opt out of org skills & plugin prompt rules for your chats"
-          >
-            Org skills (
-            {skillSettings.enabled
-              ? `${orgSkillItems.filter((s) => !skillSettings.disabledSlugs.includes(s.slug)).length}/${orgSkillItems.length}`
-              : 'off'}
-            )
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="ghost"
-          aria-pressed={artifactsOpen}
-          onClick={() => setArtifactsOpen((value) => !value)}
-          title="Preview artifacts (HTML, Markdown, SVG, code) from this conversation"
-        >
-          Artifacts{artifacts.length > 0 ? ` (${artifacts.length})` : ''}
-        </button>
-        {!conversation.ephemeral ? (
-          <a
-            className="button ghost"
-            href={conversationExportUrl(conversation.id)}
-            download
-            title="Download this conversation as a Markdown (.md) file"
-          >
-            Export (.md)
-          </a>
-        ) : null}
-        <span className="spacer" />
-        <span className="chat-status">
-          <span className={`dot ${running ? 'online' : 'unknown'}`} />
-          <span className="muted small">{running ? 'running' : 'idle'}</span>
-        </span>
-      </div>
-
-      {conversation.harness === 'opencode' ? (
-        <div className="context-bar">
-          <span
-            className="context-meter"
-            title="Every run starts a fresh agent session and the hub doesn't replay this conversation into it, so this is the size of a run, not how full the conversation is. Unknown means the agent didn't report it — the hub never estimates from text length."
-          >
-            {meter.percent !== null ? (
-              <span className="context-track" aria-hidden="true">
-                <span
-                  className="context-fill"
-                  style={{ width: `${Math.min(100, Math.max(0, meter.percent))}%` }}
-                />
-              </span>
-            ) : null}
-            <span>{meter.text}</span>
-          </span>
-          {compacting ? (
-            <span className="context-compacting" role="status">
-              Compacting this run's context…
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className="ghost small"
-            onClick={() => setInspectorOpen(true)}
-          >
-            Inspect context
-          </button>
-          {chosenModel ? (
-            <span className="muted small">
-              {modelFactsLine(chosenModel) ||
-                "The server didn't report facts for this model"}
-            </span>
-          ) : null}
-        </div>
+      {compacting ? (
+        <Banner tone="accent" role="status" className="chat-banner">
+          Compacting this run&apos;s context…
+        </Banner>
       ) : null}
+
       <Dialog
         open={Boolean(pendingSwitch)}
         onOpenChange={(open) => {
@@ -2047,11 +1991,20 @@ export function Chat({
       >
         <p className="small chat-dialog-copy">{pendingSwitch?.warning.message}</p>
       </Dialog>
+
       <div
-        className="chat-main"
+        className={
+          workspaceOpen && workspaceExpanded
+            ? 'chat-main workspace-expanded'
+            : workspaceOpen
+              ? 'chat-main sidepanel-open'
+              : 'chat-main'
+        }
         style={{ '--chat-side-width': `${sidePane.width}px` } as CSSProperties}
       >
+      <div className="chat-column">
       <div className="chat-scroll">
+        <div className="chat-scroll-inner">
         {messages.map((message, messageIndex) => {
           const isHidden = (message as ChatMessage & { hiddenFromContext?: boolean }).hiddenFromContext === true
           const canBranch =
@@ -2401,42 +2354,12 @@ export function Chat({
         {error ? <div className="error">{error}</div> : null}
 
         <div ref={bottomRef} />
-      </div>
-        {(filesOpen && device) || (gitOpen && device) || artifactsOpen ? (
-          <ResizeHandle
-            label="Resize chat side pane"
-            handleProps={sidePane.handleProps}
-          />
-        ) : null}
-        {filesOpen && device ? (
-          <ConversationFiles
-            device={device}
-            rootPath={conversation.cwd}
-            refreshKey={filesRefreshKey}
-            onClose={() => setFilesOpen(false)}
-          />
-        ) : null}
-        {gitOpen && device ? (
-          <GitDiffPane
-            device={device}
-            rootPath={conversation.cwd}
-            refreshKey={filesRefreshKey}
-            onClose={() => setGitOpen(false)}
-          />
-        ) : null}
-        {artifactsOpen ? (
-          <ArtifactsPanel
-            artifacts={artifacts}
-            device={device}
-            rootPath={conversation.cwd}
-            refreshKey={filesRefreshKey}
-            onClose={() => setArtifactsOpen(false)}
-          />
-        ) : null}
+        </div>
       </div>
 
       {conversation.sharedWithMe ? (
-        <div className="composer fork-bar">
+        <div className="composer-shell">
+        <div className="composer composer-card fork-bar">
           <p className="small chat-dialog-copy">
             Shared with you — read-only. Fork it onto your own device to continue it; the
             original stays with its owner.
@@ -2452,9 +2375,9 @@ export function Chat({
                 {runnableForkDevices.length === 0 ? (
                   <option value="">No runnable device</option>
                 ) : null}
-                {runnableForkDevices.map((device) => (
-                  <option key={device.id} value={device.id}>
-                    {device.name}
+                {runnableForkDevices.map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.name}
                   </option>
                 ))}
               </select>
@@ -2470,16 +2393,50 @@ export function Chat({
           </div>
           {forkError ? <div className="error">{forkError}</div> : null}
         </div>
+        </div>
       ) : (
+      <div className="composer-shell">
       <form
-        className={dragOver ? 'composer drag-over' : 'composer'}
+        className={dragOver ? 'composer composer-card drag-over' : 'composer composer-card'}
         onSubmit={handleSend}
         onDragOver={handleComposerDragOver}
         onDragLeave={handleComposerDragLeave}
         onDrop={handleComposerDrop}
       >
-        {pendingAttachments.length > 0 ? (
-          <div className="pending-attachments" aria-label="Attachments for the next message">
+        {pendingAttachments.length > 0 || cwd.trim() || activeProjectName || computerUse ? (
+          <div className="composer-chips" aria-label="Active prompt context">
+            {cwd.trim() ? (
+              <button
+                type="button"
+                className="pending-attachment composer-chip-link"
+                title={`Working folder: ${cwd}`}
+                disabled={cwdBusy || running || conversation.ephemeral}
+                onClick={() => setFolderPickerOpen(true)}
+              >
+                Folder: {shortChatPath(cwd)}
+              </button>
+            ) : null}
+            {activeProjectName ? (
+              <button
+                type="button"
+                className="pending-attachment composer-chip-link"
+                title="Change conversation project"
+                disabled={projectBusy || running}
+                onClick={() => setProjectDialogOpen(true)}
+              >
+                Project: {activeProjectName}
+              </button>
+            ) : null}
+            {computerUse && desktopAvailable ? (
+              <button
+                type="button"
+                className="pending-attachment composer-chip-link"
+                title="Open Desktop in the Workspace panel"
+                onClick={() => openWorkspaceTab('desktop')}
+              >
+                Computer use · View Desktop
+              </button>
+            ) : null}
             {pendingAttachments.map((attachment) => (
               <span key={attachment.id} className="pending-attachment">
                 {attachment.filename} · {formatAttachmentSize(attachment.sizeBytes)}
@@ -2553,13 +2510,14 @@ export function Chat({
 
         <textarea
           ref={composerRef}
+          className="composer-textarea"
           aria-label="Message"
           placeholder={
             conversation.archivedAt
               ? 'Restore this conversation to send new messages'
               : planMode
                 ? 'Plan with the agent… (plan mode: no file edits or terminal commands)'
-                : `Message the ${conversation.harness} harness… (Enter sends, Shift+Enter adds a line)`
+                : 'Message Overseeker… (Enter sends, Shift+Enter adds a line)'
           }
           disabled={Boolean(conversation.archivedAt)}
           value={input}
@@ -2568,198 +2526,889 @@ export function Chat({
           onKeyDown={handleKeyDown}
           onPaste={handleComposerPaste}
         />
-        <div className="composer-actions">
-          {!conversation.ephemeral ? (
-            <Popover
-              open={assistantPickerOpen}
-              onOpenChange={(next) => void handleAssistantPickerOpenChange(next)}
+
+        <div className="composer-bar">
+          <div className="composer-bar-left">
+            <DropdownMenu
               side="top"
               align="start"
-              ariaLabel="Use saved assistant"
-              className="assistant-popover"
+              ariaLabel="Add attachment or prompt option"
               trigger={
                 <button
                   type="button"
-                  className="ghost"
-                  disabled={running || Boolean(conversation.archivedAt)}
-                  title="Insert a saved assistant's instructions or starter prompt"
+                  className="composer-icon-btn ghost"
+                  aria-label="Add attachment or option"
+                  title="Attach file, screenshot, working folder, saved assistant, or MCPs"
+                  disabled={running || attaching || Boolean(conversation.archivedAt)}
                 >
-                  Use assistant
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
                 </button>
               }
             >
-              <div className="assistant-popover-body">
-                <div className="assistant-popover-head">
-                  <strong className="small">Saved assistants</strong>
-                  <span className="spacer" />
+              <DropdownMenuItem
+                disabled={running || attaching || Boolean(conversation.ephemeral)}
+                onSelect={() => fileInputRef.current?.click()}
+              >
+                {attaching ? 'Attaching…' : 'Attach file…'}
+              </DropdownMenuItem>
+              {!conversation.ephemeral ? (
+                <DropdownMenuItem
+                  disabled={running || attaching || Boolean(conversation.archivedAt)}
+                  onSelect={() => void handleCaptureScreen()}
+                >
+                  Capture screenshot
+                </DropdownMenuItem>
+              ) : null}
+              {canPickFolder && device && !conversation.ephemeral ? (
+                <DropdownMenuItem
+                  disabled={cwdBusy || running}
+                  onSelect={() => setFolderPickerOpen(true)}
+                >
+                  Working folder…
+                </DropdownMenuItem>
+              ) : null}
+              {!conversation.ephemeral ? (
+                <DropdownMenuItem
+                  disabled={running || Boolean(conversation.archivedAt)}
+                  onSelect={() => void handleAssistantPickerOpenChange(true)}
+                >
+                  Use saved assistant…
+                </DropdownMenuItem>
+              ) : null}
+              {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={running || mcpBusy}
+                    onSelect={() => setMcpPickerOpen(true)}
+                  >
+                    MCP servers ({planMode ? 'off in plan' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenu>
+
+            <Popover
+              open={devicePopoverOpen}
+              onOpenChange={setDevicePopoverOpen}
+              side="top"
+              align="start"
+              ariaLabel="Conversation computer"
+              className="composer-popover"
+              trigger={
+                <button
+                  type="button"
+                  className="composer-chip-btn"
+                  aria-label={`Computer: ${device?.name ?? 'Unknown device'}`}
+                  title="Active computer for this conversation (click to start or fork on another computer)"
+                >
+                  <span className={`dot ${device?.status ?? 'unknown'}`} aria-hidden="true" />
+                  <span className="composer-chip-label">{device?.name ?? 'Unknown device'}</span>
+                  <span className="composer-caret" aria-hidden="true">▾</span>
+                </button>
+              }
+            >
+              <div className="composer-popover-body">
+                <div className="composer-popover-title">Active computer</div>
+                <p className="muted small composer-popover-note">
+                  This conversation runs on <strong>{device?.name ?? 'Unknown device'}</strong>.
+                  Start a new chat on another computer below:
+                </p>
+                {runnableForkDevices.length > 0 ? (
+                  <ul className="composer-popover-list">
+                    {runnableForkDevices.map((candidate) => {
+                      const isCurrent = candidate.id === conversation.deviceId
+                      return (
+                        <li key={candidate.id}>
+                          <button
+                            type="button"
+                            className={
+                              isCurrent
+                                ? 'composer-popover-item selected'
+                                : 'composer-popover-item'
+                            }
+                            onClick={() => {
+                              setDevicePopoverOpen(false)
+                              if (!isCurrent) onStartNewChatOnDevice?.(candidate.id)
+                            }}
+                          >
+                            <span className={`dot ${candidate.status}`} aria-hidden="true" />
+                            <span className="composer-popover-item-name">{candidate.name}</span>
+                            <span className="muted small">
+                              {isCurrent ? 'Current' : 'New chat'}
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : null}
+                {onOpenDevices ? (
+                  <div className="composer-popover-foot">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setDevicePopoverOpen(false)
+                        onOpenDevices()
+                      }}
+                    >
+                      Manage devices…
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </Popover>
+
+            {conversation.harness === 'opencode' ? (
+              <select
+                className="composer-select"
+                aria-label="Model for this conversation"
+                title={
+                  chosenModel
+                    ? modelFactsLine(chosenModel) || `Model: ${chosenModel.name}`
+                    : 'Model for the next run'
+                }
+                value={model ?? ''}
+                disabled={modelBusy || running || modelsLoading || Boolean(conversation.archivedAt)}
+                onChange={(event) => void handleModelChange(event.target.value)}
+              >
+                <option value="">
+                  {modelsLoading
+                    ? 'Loading models…'
+                    : `Default${providers?.defaultModel ? ` (${shortChatModel(providers.defaultModel)})` : ''}`}
+                </option>
+                {(providers?.providers ?? []).map((provider) => (
+                  <optgroup key={provider.id} label={provider.name}>
+                    {provider.models.map((candidate) => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {candidate.name}
+                        {modelOptionSuffix(candidate)}
+                        {providers?.defaultModel === candidate.id ? ' (default)' : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+                {model !== null &&
+                !(providers?.providers ?? []).some((provider) =>
+                  provider.models.some((candidate) => candidate.id === model),
+                ) ? (
+                  <option value={model}>{model} (no longer offered)</option>
+                ) : null}
+              </select>
+            ) : null}
+          </div>
+
+          <div className="composer-bar-right">
+            {conversation.harness === 'opencode' ? (
+              <DropdownMenu
+                side="top"
+                align="end"
+                ariaLabel="Run mode"
+                trigger={
                   <button
                     type="button"
-                    className="ghost small"
-                    disabled={creatingAssistant}
-                    onClick={() => {
-                      setAssistantCreateOpen((open) => !open)
-                      setCreateAssistantError('')
-                    }}
+                    className={
+                      activeMode !== 'standard'
+                        ? 'composer-chip-btn active'
+                        : 'composer-chip-btn'
+                    }
+                    aria-label={`Mode: ${activeModeLabel}`}
+                    title="Choose agent execution mode"
+                    disabled={planBusy || computerUseBusy || Boolean(conversation.archivedAt) || (running && !computerUse)}
                   >
-                    {assistantCreateOpen ? 'Cancel' : '+ New'}
+                    <span className="composer-chip-label">{activeModeLabel}</span>
+                    <span className="composer-caret" aria-hidden="true">▾</span>
                   </button>
-                </div>
-                <div className="muted small assistant-popover-desc">
-                  Picking an assistant inserts its instructions into the draft composer.
-                </div>
-                {assistantCreateOpen ? (
-                  <div className="assistant-create-box">
-                    <input
-                      type="text"
-                      placeholder="Assistant name (e.g. Code Reviewer)"
-                      aria-label="New assistant name"
-                      value={newAssistantName}
-                      disabled={creatingAssistant}
-                      onChange={(event) => {
-                        setNewAssistantName(event.target.value)
-                        setCreateAssistantError('')
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                        }
-                      }}
-                    />
-                    <textarea
-                      rows={3}
-                      placeholder="Instructions to insert into the draft composer…"
-                      aria-label="New assistant instructions"
-                      value={newAssistantInstructions}
-                      disabled={creatingAssistant}
-                      onChange={(event) => {
-                        setNewAssistantInstructions(event.target.value)
-                        setCreateAssistantError('')
-                      }}
-                    />
-                    {createAssistantError ? (
-                      <div className="error small" role="alert">
-                        {createAssistantError}
-                      </div>
+                }
+              >
+                <DropdownMenuItem
+                  disabled={running && !computerUse}
+                  onSelect={() => void handleSelectMode('standard')}
+                >
+                  {activeMode === 'standard' ? '✓ ' : ''}Standard — full coding &amp; tools
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={running}
+                  onSelect={() => void handleSelectMode('plan')}
+                >
+                  {activeMode === 'plan' ? '✓ ' : ''}Plan — read-only planning
+                </DropdownMenuItem>
+                {device?.kind === 'open-terminal' ? (
+                  <DropdownMenuItem
+                    disabled={running && !computerUse}
+                    onSelect={() => void handleSelectMode('computer_use')}
+                  >
+                    {activeMode === 'computer_use' ? '✓ ' : ''}Computer use — desktop GUI
+                  </DropdownMenuItem>
+                ) : null}
+              </DropdownMenu>
+            ) : null}
+
+            <DictationButton
+              compact
+              disabled={Boolean(conversation.archivedAt) || running}
+              onTranscript={(spoken) =>
+                setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')} ${spoken}` : spoken))
+              }
+              onError={(msg) => setAttachError(msg)}
+            />
+
+            {running ? (
+              <button
+                type="button"
+                className="composer-send-btn danger"
+                aria-label="Stop"
+                title="Stop current run"
+                onClick={() => void handleStop()}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" />
+                </svg>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="composer-send-btn primary"
+                aria-label="Send"
+                title="Send message"
+                disabled={
+                  Boolean(conversation.archivedAt) ||
+                  (!input.trim() && pendingAttachments.length === 0)
+                }
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19V5M5 12l7-7 7 7" />
+                </svg>
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
+      </div>
+      )}
+      </div>
+
+      {workspaceOpen && !workspaceExpanded ? (
+        <ResizeHandle
+          label="Resize workspace panel"
+          handleProps={sidePane.handleProps}
+        />
+      ) : null}
+
+      {workspaceOpen ? (
+        <aside
+          className="workspace-sidepanel"
+          aria-label="Workspace panel"
+        >
+          <div className="workspace-sidepanel-head">
+            <div className="workspace-sidepanel-tabs" role="tablist" aria-label="Workspace tools">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'overview'}
+                className={workspaceTab === 'overview' ? 'workspace-tab active' : 'workspace-tab'}
+                onClick={() => setWorkspaceTab('overview')}
+              >
+                Overview
+              </button>
+              {terminalAvailable && device ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'terminal'}
+                  className={workspaceTab === 'terminal' ? 'workspace-tab active' : 'workspace-tab'}
+                  onClick={() => setWorkspaceTab('terminal')}
+                >
+                  Terminal
+                </button>
+              ) : null}
+              {canShowFilesTab ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'files'}
+                  className={workspaceTab === 'files' ? 'workspace-tab active' : 'workspace-tab'}
+                  onClick={() => setWorkspaceTab('files')}
+                >
+                  Files
+                </button>
+              ) : null}
+              {canShowDiffTab ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'diff'}
+                  className={workspaceTab === 'diff' ? 'workspace-tab active' : 'workspace-tab'}
+                  onClick={() => setWorkspaceTab('diff')}
+                >
+                  Diff
+                </button>
+              ) : null}
+              {browserAvailable && device ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'browser'}
+                  className={workspaceTab === 'browser' ? 'workspace-tab active' : 'workspace-tab'}
+                  onClick={() => setWorkspaceTab('browser')}
+                >
+                  Browser
+                </button>
+              ) : null}
+              {desktopAvailable && device ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'desktop'}
+                  className={workspaceTab === 'desktop' ? 'workspace-tab active' : 'workspace-tab'}
+                  onClick={() => setWorkspaceTab('desktop')}
+                >
+                  Desktop
+                </button>
+              ) : null}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'artifacts'}
+                className={workspaceTab === 'artifacts' ? 'workspace-tab active' : 'workspace-tab'}
+                onClick={() => setWorkspaceTab('artifacts')}
+              >
+                Artifacts{artifacts.length > 0 ? ` (${artifacts.length})` : ''}
+              </button>
+            </div>
+            <div className="workspace-sidepanel-controls">
+              <Tooltip
+                content={workspaceExpanded ? 'Restore split view' : 'Expand workspace panel'}
+                side="bottom"
+              >
+                <button
+                  type="button"
+                  className="chat-topbar-btn"
+                  aria-label={workspaceExpanded ? 'Restore split view' : 'Expand workspace panel'}
+                  onClick={() => setWorkspaceExpanded((v) => !v)}
+                >
+                  {workspaceExpanded ? '⇥' : '⇤'}
+                </button>
+              </Tooltip>
+              <button
+                type="button"
+                className="chat-topbar-btn"
+                aria-label="Close workspace panel"
+                title="Close workspace panel"
+                onClick={() => {
+                  setWorkspaceOpen(false)
+                  setWorkspaceExpanded(false)
+                }}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          <div className="workspace-sidepanel-body">
+            {workspaceTab === 'overview' ? (
+              <div className="workspace-overview">
+                {conversation.harness === 'opencode' ? (
+                  <div className="workspace-overview-card">
+                    <div className="workspace-overview-row">
+                      <strong className="small">Run context</strong>
+                      <Button variant="ghost" size="sm" onClick={() => setInspectorOpen(true)}>
+                        Inspect context
+                      </Button>
+                    </div>
+                    <div className="context-meter">
+                      {meter.percent !== null ? (
+                        <span className="context-track" aria-hidden="true">
+                          <span
+                            className="context-fill"
+                            style={{ width: `${Math.min(100, Math.max(0, meter.percent))}%` }}
+                          />
+                        </span>
+                      ) : null}
+                      <span className="muted small">{meter.text}</span>
+                    </div>
+                    {chosenModel ? (
+                      <p className="muted small workspace-overview-note">
+                        {modelFactsLine(chosenModel) || "The server didn't report facts for this model"}
+                      </p>
                     ) : null}
-                    <div className="assistant-create-actions">
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={creatingAssistant}
-                        onClick={() => void handleCreateAssistant(false)}
-                      >
-                        {creatingAssistant ? 'Saving…' : 'Save'}
-                      </button>
-                      <button
-                        type="button"
-                        className="primary small"
-                        disabled={creatingAssistant}
-                        onClick={() => void handleCreateAssistant(true)}
-                      >
-                        {creatingAssistant ? 'Saving…' : 'Save & use'}
-                      </button>
+                  </div>
+                ) : null}
+
+                {canPickFolder ? (
+                  <div className="workspace-overview-card">
+                    <strong className="small">Working folder</strong>
+                    <div className="workspace-overview-inline">
+                      <input
+                        aria-label="Working directory for this conversation"
+                        value={cwd}
+                        placeholder="Default workspace folder"
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={cwdBusy || running}
+                        onChange={(event) => setCwd(event.target.value)}
+                        onBlur={() => void handleCwdCommit()}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            void handleCwdCommit()
+                          }
+                        }}
+                      />
+                      {device && !conversation.ephemeral ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={cwdBusy || running}
+                          onClick={() => setFolderPickerOpen(true)}
+                        >
+                          Browse…
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}
-                {assistantsLoading ? (
-                  <div className="muted small assistant-popover-status">
-                    Loading assistants…
-                  </div>
-                ) : assistantsError ? (
-                  <div className="error small assistant-popover-status">
-                    {assistantsError}
-                  </div>
-                ) : assistants.length === 0 ? (
-                  <div className="muted small assistant-popover-status">
-                    No saved assistants yet. Click + New to create one.
-                  </div>
-                ) : (
-                  assistants.map((assistant) => {
-                    const instructionPreview = assistant.instructions.trim()
-                    return (
-                      <button
-                        key={assistant.id}
-                        type="button"
-                        className="slash-item assistant-item"
-                        onClick={() => handleApplyAssistant(assistant)}
+
+                {!conversation.ephemeral && !conversation.sharedWithMe ? (
+                  <div className="workspace-overview-card">
+                    <label className="field">
+                      <span>Project</span>
+                      <select
+                        aria-label="Project for this conversation"
+                        value={projectId ?? ''}
+                        disabled={projectBusy || running}
+                        onChange={(event) => void handleProjectChange(event.target.value)}
                       >
-                        <span className="slash-name assistant-item-name">
-                          <span>{assistant.name}</span>
-                          {assistant.isOrgShared ? (
-                            <Tag
-                              tone="accent"
-                              title="Shared with everyone in this workspace"
-                            >
-                              Org
-                            </Tag>
-                          ) : null}
-                        </span>
-                        {assistant.description ? (
-                          <span className="muted small">{assistant.description}</span>
-                        ) : null}
-                        {instructionPreview && (assistant.isOrgShared || !assistant.description) ? (
-                          <span className="muted small assistant-item-preview">
-                            {instructionPreview.length > 160
-                              ? `${instructionPreview.slice(0, 157)}…`
-                              : instructionPreview}
-                          </span>
-                        ) : !assistant.description && assistant.starterPrompts[0] ? (
-                          <span className="muted small">{assistant.starterPrompts[0]}</span>
-                        ) : null}
-                      </button>
-                    )
-                  })
-                )}
+                        <option value="">No project</option>
+                        {projects.map((project) => (
+                          <option key={project.id} value={project.id}>
+                            {project.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                ) : null}
+
+                {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
+                  <div className="workspace-overview-card">
+                    <div className="workspace-overview-row">
+                      <strong className="small">MCP servers</strong>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={running || mcpBusy}
+                        onClick={() => setMcpPickerOpen(true)}
+                      >
+                        Configure ({planMode ? 'off' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {orgSkillItems.length > 0 && skillSettings ? (
+                  <div className="workspace-overview-card">
+                    <div className="workspace-overview-row">
+                      <strong className="small">Org skills</strong>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={running || skillsBusy}
+                        onClick={() => setSkillsPickerOpen(true)}
+                      >
+                        Configure (
+                        {skillSettings.enabled
+                          ? `${orgSkillItems.filter((s) => !skillSettings.disabledSlugs.includes(s.slug)).length}/${orgSkillItems.length}`
+                          : 'off'}
+                        )
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="workspace-overview-card">
+                  <div className="workspace-overview-row">
+                    <strong className="small">Artifacts ({artifacts.length})</strong>
+                    {artifacts.length > 0 ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setWorkspaceTab('artifacts')}
+                      >
+                        Preview all
+                      </Button>
+                    ) : null}
+                  </div>
+                  {artifacts.length === 0 ? (
+                    <p className="muted small workspace-overview-note">
+                      Documents, code blocks, SVG, or HTML generated in this chat appear here.
+                    </p>
+                  ) : (
+                    <ul className="workspace-artifact-list">
+                      {artifacts.map((artifact) => (
+                        <li key={artifact.id}>
+                          <button
+                            type="button"
+                            className="workspace-artifact-item"
+                            onClick={() => setWorkspaceTab('artifacts')}
+                          >
+                            <span className="workspace-artifact-title">{artifact.title}</span>
+                            <Tag tone="neutral">{artifact.kind}</Tag>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
-            </Popover>
-          ) : null}
-          <button
-            type="button"
-            className="ghost"
-            disabled={running || attaching || Boolean(conversation.ephemeral)}
-            title="Attach an image or file (png, jpeg, gif, webp, txt, md, csv, pdf; up to 5 MB each)"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {attaching ? 'Attaching…' : 'Attach'}
-          </button>
-          {!conversation.ephemeral ? (
-            <button
-              type="button"
-              className="ghost"
-              disabled={running || attaching || Boolean(conversation.archivedAt)}
-              title="Capture a window or screen region straight into this prompt (desktop app: Cmd/Ctrl+Shift+S)"
-              onClick={() => void handleCaptureScreen()}
+            ) : workspaceTab === 'terminal' && device && terminalAvailable ? (
+              <TerminalPanel device={device} onClose={() => setWorkspaceOpen(false)} />
+            ) : workspaceTab === 'files' && device && canShowFilesTab ? (
+              workspaceExpanded ? (
+                <FilesPanel device={device} onClose={() => setWorkspaceOpen(false)} />
+              ) : (
+                <ConversationFiles
+                  device={device}
+                  rootPath={conversation.cwd}
+                  refreshKey={filesRefreshKey}
+                  onClose={() => setWorkspaceOpen(false)}
+                />
+              )
+            ) : workspaceTab === 'diff' && device && canShowDiffTab ? (
+              <GitDiffPane
+                device={device}
+                rootPath={conversation.cwd}
+                refreshKey={filesRefreshKey}
+                onClose={() => setWorkspaceOpen(false)}
+              />
+            ) : workspaceTab === 'browser' && device && browserAvailable ? (
+              <BrowserPanel
+                key={`browser-${device.id}`}
+                device={device}
+                onClose={() => setWorkspaceOpen(false)}
+              />
+            ) : workspaceTab === 'desktop' && device && desktopAvailable ? (
+              <DesktopPanel
+                key={`desktop-${device.id}`}
+                device={device}
+                onClose={() => setWorkspaceOpen(false)}
+              />
+            ) : (
+              <ArtifactsPanel
+                artifacts={artifacts}
+                device={device}
+                rootPath={conversation.cwd}
+                refreshKey={filesRefreshKey}
+                onClose={() => setWorkspaceOpen(false)}
+              />
+            )}
+          </div>
+        </aside>
+      ) : null}
+      </div>
+
+      <Dialog
+        open={assistantPickerOpen}
+        onOpenChange={(next) => void handleAssistantPickerOpenChange(next)}
+        title="Saved assistants"
+        description="Picking an assistant inserts its instructions into the draft composer."
+        ariaLabel="Use saved assistant"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={creatingAssistant}
+              onClick={() => {
+                setAssistantCreateOpen((open) => !open)
+                setCreateAssistantError('')
+              }}
             >
-              Screenshot
-            </button>
+              {assistantCreateOpen ? 'Cancel new' : '+ New assistant'}
+            </Button>
+            <Button variant="secondary" onClick={() => setAssistantPickerOpen(false)}>
+              Close
+            </Button>
+          </>
+        }
+      >
+        <div className="assistant-popover-body">
+          {assistantCreateOpen ? (
+            <div className="assistant-create-box">
+              <input
+                type="text"
+                placeholder="Assistant name (e.g. Code Reviewer)"
+                aria-label="New assistant name"
+                value={newAssistantName}
+                disabled={creatingAssistant}
+                onChange={(event) => {
+                  setNewAssistantName(event.target.value)
+                  setCreateAssistantError('')
+                }}
+              />
+              <textarea
+                rows={3}
+                placeholder="Instructions to insert into the draft composer…"
+                aria-label="New assistant instructions"
+                value={newAssistantInstructions}
+                disabled={creatingAssistant}
+                onChange={(event) => {
+                  setNewAssistantInstructions(event.target.value)
+                  setCreateAssistantError('')
+                }}
+              />
+              {createAssistantError ? (
+                <div className="error small" role="alert">
+                  {createAssistantError}
+                </div>
+              ) : null}
+              <div className="assistant-create-actions">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={creatingAssistant}
+                  onClick={() => void handleCreateAssistant(false)}
+                >
+                  {creatingAssistant ? 'Saving…' : 'Save'}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={creatingAssistant}
+                  onClick={() => void handleCreateAssistant(true)}
+                >
+                  {creatingAssistant ? 'Saving…' : 'Save & use'}
+                </Button>
+              </div>
+            </div>
           ) : null}
-          <DictationButton
-            disabled={Boolean(conversation.archivedAt) || running}
-            onTranscript={(spoken) =>
-              setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')} ${spoken}` : spoken))
-            }
-            onError={(msg) => setAttachError(msg)}
-          />
-          {running ? (
-            <button type="button" className="danger" onClick={() => void handleStop()}>
-              Stop
-            </button>
-          ) : null}
-          <button
-            type="submit"
-            className="primary"
-            disabled={
-              Boolean(conversation.archivedAt) ||
-              running ||
-              (!input.trim() && pendingAttachments.length === 0)
-            }
-          >
-            {running ? 'Running…' : 'Send'}
-          </button>
+          {assistantsLoading ? (
+            <div className="muted small assistant-popover-status">Loading assistants…</div>
+          ) : assistantsError ? (
+            <div className="error small assistant-popover-status">{assistantsError}</div>
+          ) : assistants.length === 0 ? (
+            <div className="muted small assistant-popover-status">
+              No saved assistants yet. Click + New assistant to create one.
+            </div>
+          ) : (
+            assistants.map((assistant) => {
+              const instructionPreview = assistant.instructions.trim()
+              return (
+                <button
+                  key={assistant.id}
+                  type="button"
+                  className="slash-item assistant-item"
+                  onClick={() => handleApplyAssistant(assistant)}
+                >
+                  <span className="slash-name assistant-item-name">
+                    <span>{assistant.name}</span>
+                    {assistant.isOrgShared ? (
+                      <Tag tone="accent" title="Shared with everyone in this workspace">
+                        Org
+                      </Tag>
+                    ) : null}
+                  </span>
+                  {assistant.description ? (
+                    <span className="muted small">{assistant.description}</span>
+                  ) : null}
+                  {instructionPreview && (assistant.isOrgShared || !assistant.description) ? (
+                    <span className="muted small assistant-item-preview">
+                      {instructionPreview.length > 160
+                        ? `${instructionPreview.slice(0, 157)}…`
+                        : instructionPreview}
+                    </span>
+                  ) : !assistant.description && assistant.starterPrompts[0] ? (
+                    <span className="muted small">{assistant.starterPrompts[0]}</span>
+                  ) : null}
+                </button>
+              )
+            })
+          )}
         </div>
-      </form>
-      )}
+      </Dialog>
+
+      <Dialog
+        open={projectDialogOpen}
+        onOpenChange={setProjectDialogOpen}
+        title="Conversation project"
+        description="The project's instructions and files apply starting from the next run."
+        ariaLabel="Assign project"
+        size="sm"
+        footer={
+          <Button variant="primary" onClick={() => setProjectDialogOpen(false)}>
+            Done
+          </Button>
+        }
+      >
+        <div className="field">
+          <label htmlFor="chat-project-dialog-select">Project</label>
+          <select
+            id="chat-project-dialog-select"
+            aria-label="Project for this conversation"
+            value={projectId ?? ''}
+            disabled={projectBusy || running}
+            onChange={(event) => void handleProjectChange(event.target.value)}
+          >
+            <option value="">No project</option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={mcpPickerOpen && !conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0}
+        onOpenChange={setMcpPickerOpen}
+        title="Active MCP servers"
+        description="Opt in to org-approved MCP servers for this conversation."
+        ariaLabel="MCP servers"
+        size="md"
+        footer={
+          <Button variant="primary" onClick={() => setMcpPickerOpen(false)}>
+            Done
+          </Button>
+        }
+      >
+        <div className="stack">
+          {planMode ? (
+            <Banner tone="warn" role="status">
+              Plan mode is on, so the hub attaches no MCP server of its own and stops non-read tools.
+            </Banner>
+          ) : mcpRemoteDevice ? (
+            <Banner tone="accent" role="status">
+              This chat runs on {device?.name ?? 'a device'}, so it uses the MCP servers synced to
+              that device in Settings → Org MCP Servers.
+            </Banner>
+          ) : null}
+          {visibleMcps.map((srv) => {
+            const active = (enabledMcps ?? []).includes(srv.name)
+            const target = srv.type === 'local' ? (srv.command ?? []).join(' ') : (srv.url ?? '')
+            const unavailable = mcpRemoteDevice ? undefined : srv.hubLocalUnavailableReason
+            return (
+              <label
+                key={srv.name}
+                className="plan-toggle"
+                title={unavailable ?? `${srv.type}${target ? `: ${target}` : ''}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={active}
+                  disabled={
+                    mcpBusy ||
+                    running ||
+                    mcpRemoteDevice ||
+                    conversation.harness !== 'opencode' ||
+                    (Boolean(unavailable) && !active)
+                  }
+                  onChange={() => void handleToggleMcpServer(srv.name)}
+                />
+                <span>
+                  {srv.name}{' '}
+                  <span className="muted small">
+                    ({srv.type}
+                    {target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''})
+                  </span>
+                  {unavailable ? (
+                    <Tag tone="warn" className="chat-inline-tag">
+                      unavailable — {unavailable}
+                    </Tag>
+                  ) : null}
+                </span>
+              </label>
+            )
+          })}
+          {deletedMcps.map((name) => (
+            <label key={name} className="plan-toggle">
+              <input
+                type="checkbox"
+                checked
+                disabled={mcpBusy || running || conversation.harness !== 'opencode'}
+                onChange={() => void handleToggleMcpServer(name)}
+              />
+              <span>
+                {name}
+                <Tag tone="warn" className="chat-inline-tag">
+                  definition deleted; switch off to run
+                </Tag>
+              </span>
+            </label>
+          ))}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={skillsPickerOpen && orgSkillItems.length > 0 && skillSettings !== null}
+        onOpenChange={setSkillsPickerOpen}
+        title="Org skills & plugin rules"
+        description="Toggle org-managed skills and plugin prompt rules for your chats."
+        ariaLabel="Org skills"
+        size="md"
+        footer={
+          <Button variant="primary" onClick={() => setSkillsPickerOpen(false)}>
+            Done
+          </Button>
+        }
+      >
+        {skillSettings ? (
+          <div className="stack">
+            <label className="plan-toggle">
+              <input
+                type="checkbox"
+                checked={skillSettings.enabled}
+                disabled={skillsBusy || running}
+                onChange={() => void handleToggleOrgSkillsAll()}
+              />
+              <strong className="small">Org skills &amp; plugin rules active</strong>
+            </label>
+            {orgSkillItems.map((item) => {
+              const checked =
+                skillSettings.enabled && !skillSettings.disabledSlugs.includes(item.slug)
+              return (
+                <label key={item.slug} className="plan-toggle" title={item.title}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={skillsBusy || running || !skillSettings.enabled}
+                    onChange={() => void handleToggleOrgSkillSlug(item.slug)}
+                  />
+                  <span>
+                    {item.label} <span className="muted small">({item.kind})</span>
+                  </span>
+                </label>
+              )
+            })}
+            <span className="muted small">
+              Opting out also updates your devices on the next MCP &amp; skills sync.
+            </span>
+          </div>
+        ) : null}
+      </Dialog>
+
       {folderPickerOpen && device ? (
         <FolderPickerModal
           deviceId={device.id}
@@ -2778,6 +3427,17 @@ export function Chat({
       ) : null}
     </div>
   )
+}
+
+function shortChatPath(path: string): string {
+  const parts = path.replace(/\/+$/, '').split('/').filter(Boolean)
+  if (parts.length <= 2) return path
+  return `…/${parts.slice(-2).join('/')}`
+}
+
+function shortChatModel(modelId: string): string {
+  const idx = modelId.lastIndexOf('/')
+  return idx >= 0 ? modelId.slice(idx + 1) : modelId
 }
 
 type PermissionOption = { id: string; label: string }

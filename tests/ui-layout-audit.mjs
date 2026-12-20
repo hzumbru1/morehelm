@@ -296,7 +296,79 @@ class CdpPage {
     })
     await this.sleep(180)
   }
+  async ensureSidebarVisible() {
+    const needsOpen = await this.eval(`(() => {
+      const sb = document.querySelector('#workspace-sidebar')
+      if (!sb) return false
+      const s = getComputedStyle(sb)
+      if (s.display === 'none' || s.visibility === 'hidden') return true
+      const r = sb.getBoundingClientRect()
+      return r.right <= 10 || r.width < 40
+    })()`)
+    if (!needsOpen) return false
+    await this.clickExactAriaOrTitle('Open workspace menu')
+    await this.sleep(260)
+    return true
+  }
+  async realClickAriaOrSelector(target, isSelector = false) {
+    const pt = await this.eval(`(() => {
+      let el = null
+      if (${JSON.stringify(isSelector)}) {
+        el = document.querySelector(${JSON.stringify(target)})
+      } else {
+        const els = [...document.querySelectorAll('button, [role="tab"]')]
+        el = els.find(e => {
+          const s = getComputedStyle(e)
+          if (s.display === 'none' || s.visibility === 'hidden') return false
+          const r = e.getBoundingClientRect()
+          if (r.width === 0 || r.height === 0) return false
+          const aria = (e.getAttribute('aria-label') || '').trim()
+          const text = (e.textContent || '').trim()
+          const title = (e.getAttribute('title') || '').trim()
+          return aria === ${JSON.stringify(target)} || text === ${JSON.stringify(target)} || title === ${JSON.stringify(target)}
+        })
+      }
+      if (!el) return null
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = el.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    if (!pt) throw new Error(`Could not find visible target "${target}" for pointer click`)
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await this.sleep(220)
+  }
+  async openHelpMenuItem(text) {
+    await this.ensureSidebarVisible()
+    await this.realClickAriaOrSelector('Help and legal')
+    await this.waitFor(`!!document.querySelector('[role="menu"]')`, 'Help and legal menu')
+    await this.clickText('[role="menuitem"]', text)
+    await this.sleep(200)
+  }
+  async openNavPane(label) {
+    await this.ensureSidebarVisible()
+    const inMore = ['Research', 'Mission Control', 'Workspaces', 'Usage & quotas'].includes(label)
+    if (inMore) {
+      const visible = await this.eval(`[...document.querySelectorAll('.sidebar button')].some(b => {
+        const s = getComputedStyle(b); const r = b.getBoundingClientRect()
+        return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && (b.textContent || '').trim().startsWith(${JSON.stringify(label)})
+      })`)
+      if (!visible) {
+        await this.clickText('.sidebar button', 'More')
+        await this.sleep(160)
+      }
+    }
+    if (label === 'Account' || label === 'Settings' || label === 'Search') {
+      await this.clickExactAriaOrTitle(label)
+    } else if (label === 'Chat') {
+      await this.clickExactAriaOrTitle('Overseeker — back to chat')
+    } else {
+      await this.clickText('.sidebar button', label)
+    }
+    await this.sleep(220)
+  }
   async openAppearancePopover() {
+    await this.ensureSidebarVisible()
     await this.clickExactAriaOrTitle('Appearance')
     await this.waitFor(
       `!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`,
@@ -1193,22 +1265,32 @@ async function main() {
 
     await page.send('Page.navigate', { url: baseUrl })
     await page.waitFor(
-      `document.body.textContent.includes('+ Temporary chat') || document.body.textContent.includes('Accept & continue')`,
+      `document.body.textContent.includes('New conversation') || document.body.textContent.includes('Accept & continue')`,
       'authenticated workspace or legal gate',
     )
     const needsLegalGate = await page.eval(`document.body.textContent.includes('Accept & continue')`)
     if (needsLegalGate) {
       await page.eval(`document.querySelector('[role="dialog"] input[type="checkbox"]')?.click()`)
       await page.clickText('[role="dialog"] button', 'Accept & continue')
-      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('+ Temporary chat')`, 'legal gate dismissed')
+      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('New conversation')`, 'legal gate dismissed')
     }
-    // Open the first seeded conversation so Chat header, pane tabs, composer & popovers render live
-    await page.waitFor(`document.body.textContent.includes('Quarterly Security')`, 'seeded conversation visible')
-    await page.clickText('.sidebar button', 'Quarterly Security')
-    await page.sleep(250)
 
     // --- Desktop (1440x900) full sweep ---
     console.log('\n=== Desktop 1440x900 ===')
+    await page.waitFor(`document.body.textContent.includes('What are we working on?')`, 'New Chat landing canvas')
+    await auditView(page, '03b-new-chat-desktop', results)
+
+    // Open in-composer Computer selector popover on New Chat canvas
+    await page.eval(`document.querySelector('button[aria-label^="Computer:"]')?.click()`)
+    await page.waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Choose computer"]')`, 'New Chat computer popover')
+    await auditView(page, '03c-new-chat-computer-popover-desktop', results)
+    await page.pressEscape()
+    await page.sleep(150)
+
+    // Open the first seeded conversation so Chat topbar, stream, and floating composer render live
+    await page.waitFor(`document.body.textContent.includes('Quarterly Security')`, 'seeded conversation visible')
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(250)
     await auditView(page, '04-chat-desktop', results)
 
     // Trigger a live MockHarness chat turn with rich markdown (wide table + code + long URL)
@@ -1231,7 +1313,7 @@ async function main() {
       ta.dispatchEvent(new Event('input', { bubbles: true }))
     })()`)
     await page.sleep(120)
-    await page.clickText('.composer button', 'Send')
+    await page.clickExactAriaOrTitle('Send')
     await page.waitFor(`document.body.textContent.includes('Allow once')`, 'live permission request card')
     await auditView(page, '04b-chat-live-permission-desktop', results)
 
@@ -1242,7 +1324,6 @@ async function main() {
     })()`)
     await page.waitFor(`!!document.querySelector('.bell-dropdown')`, 'notifications dropdown')
     await auditView(page, '04c-notifications-bell-desktop', results)
-    // Close notifications dropdown via Escape
     await page.pressEscape()
     await page.sleep(150)
 
@@ -1251,41 +1332,39 @@ async function main() {
     await page.waitFor(`document.body.textContent.includes('(mock harness)')`, 'mock harness assistant reply')
     await auditView(page, '04d-chat-rich-messages-desktop', results)
 
-    // Open rail Appearance Popover on desktop (verifies Radix portal positioning & contrast)
+    // Open Appearance Popover on desktop (verifies Radix portal positioning & contrast)
     await page.openAppearancePopover()
     await auditView(page, '04e-appearance-popover-desktop', results)
     await page.closeAppearancePopover()
 
-    // Scroll sidebar down to verify Usage + Breakdown headers and 7d/30d/90d controls never overlap
-    await page.eval(`(() => {
-      const sb = document.querySelector('.sidebar')
-      if (sb) sb.scrollTop = sb.scrollHeight
-    })()`)
-    await page.sleep(120)
-    await auditView(page, '04f-sidebar-usage-scrolled-desktop', results)
-    await page.eval(`(() => {
-      const sb = document.querySelector('.sidebar')
-      if (sb) sb.scrollTop = 0
-    })()`)
-    await page.sleep(80)
+    // Dedicated Usage & quotas view (moved out of chat sidebar)
+    await page.openNavPane('Usage & quotas')
+    await auditView(page, '04f-usage-view-desktop', results)
 
-    // Open Assistant popover if visible
-    const hasAssistBtn = await page.eval(`[...document.querySelectorAll('button')].some(b => (b.textContent || '').includes('Use assistant'))`)
-    if (hasAssistBtn) {
-      await page.clickText('button', 'Use assistant')
-      await auditView(page, '05-chat-assistants-popover-desktop', results)
-      await page.pressEscape()
-      await page.sleep(150)
-    }
+    // Return to active chat and open Saved Assistants dialog via in-composer `+` menu
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(200)
+    await page.realClickAriaOrSelector('Add attachment or option')
+    await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'composer plus menu')
+    await page.clickText('[role="menuitem"]', 'Use saved assistant')
+    await page.waitFor(`!!document.querySelector('[aria-label="Use saved assistant"]')`, 'saved assistants dialog')
+    await auditView(page, '05-chat-assistants-dialog-desktop', results)
+    await page.pressEscape()
+    await page.sleep(150)
 
-    // Switch to the opencode conversation so the full production Chat header
-    // (Directory + Browse…, Plan toggle, Context bar + Inspect context, ConversationFiles, Artifacts drawer) renders!
+    // Switch to the opencode conversation so the full production Chat topbar + Right Workspace Panel render
     await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
     await page.sleep(250)
-    await auditView(page, '05a-chat-opencode-header-desktop', results)
+    await auditView(page, '05a-chat-opencode-desktop', results)
 
-    // Open Context Inspector modal + Preview next prompt
-    await page.clickText('button', 'Inspect context')
+    // Open Right-Side Workspace Panel (Overview tab)
+    await page.clickExactAriaOrTitle('Toggle workspace panel')
+    await page.waitFor(`!!document.querySelector('aside[aria-label="Workspace panel"]')`, 'workspace side panel open')
+    await page.sleep(200)
+    await auditView(page, '05a2-workspace-overview-desktop', results)
+
+    // Open Context Inspector modal + Preview next prompt from Overview
+    await page.clickText('.workspace-sidepanel button', 'Inspect context')
     await page.waitFor(`!!document.querySelector('[aria-label="Context inspector"]')`, 'context inspector modal')
     await page.clickText('[aria-label="Context inspector"] button', 'Preview next prompt')
     await page.sleep(250)
@@ -1293,99 +1372,93 @@ async function main() {
     await page.clickText('[aria-label="Context inspector"] button', 'Close')
     await page.sleep(150)
 
-    // Open Folder Picker Modal (Browse…)
-    await page.clickText('.chat-header button', 'Browse')
+    // Open Folder Picker Modal (Browse…) from Overview
+    await page.clickText('.workspace-overview button', 'Browse')
     await page.waitFor(`!!document.querySelector('[aria-label="Choose working directory"]')`, 'folder picker modal')
     await page.sleep(250)
     await auditView(page, '05c-folder-picker-desktop', results)
     await page.clickText('[aria-label="Choose working directory"] button', 'Cancel')
     await page.sleep(150)
 
-    // Open in-chat ConversationFiles split pane + Artifacts split pane
-    await page.clickText('.chat-header button', 'Files')
+    // Right Workspace Panel tabs: Files, Diff, Browser, Desktop, Artifacts
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Files')
     await page.sleep(250)
-    await auditView(page, '05c2-chat-files-split-desktop', results)
-    await page.clickText('.chat-header button', 'Files')
-    await page.sleep(150)
+    await auditView(page, '05c2-workspace-files-desktop', results)
 
-    await page.clickText('.chat-header button', 'Artifacts')
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Diff')
     await page.sleep(200)
-    await auditView(page, '05c3-chat-artifacts-split-desktop', results)
-    await page.clickText('.chat-header button', 'Artifacts')
+    await auditView(page, '05c2b-workspace-diff-desktop', results)
+
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Browser')
+    await page.sleep(200)
+    await auditView(page, '05l-workspace-browser-desktop', results)
+
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Desktop')
+    await page.sleep(300)
+    await auditView(page, '05m-workspace-desktop-desktop', results)
+
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Artifacts')
+    await page.sleep(200)
+    await auditView(page, '05c3-workspace-artifacts-desktop', results)
+
+    // Close Workspace Panel
+    await page.clickExactAriaOrTitle('Close workspace panel')
     await page.sleep(150)
 
-    // Sidebar deep states: Device Pair Wizard, Manual Form, Device Edit, Device Sharing
-    await page.clickText('.sidebar button', 'Add device')
+    // Dedicated Devices view: list, Pair Wizard, Manual Form, Device Edit, Device Sharing
+    await page.openNavPane('Devices')
+    await auditView(page, '05d0-devices-view-desktop', results)
+    await page.clickText('.devices-body button', 'Add device')
     await page.sleep(200)
     await auditView(page, '05d-device-pair-wizard-desktop', results)
-    const hasManualBtn = await page.eval(`[...document.querySelectorAll('.sidebar button')].some(b => (b.textContent || '').includes('Add manually'))`)
+    const hasManualBtn = await page.eval(`[...document.querySelectorAll('.devices-body button')].some(b => (b.textContent || '').includes('Add manually'))`)
     if (hasManualBtn) {
-      await page.clickText('.sidebar button', 'Add manually')
+      await page.clickText('.devices-body button', 'Add manually')
       await auditView(page, '05e-device-manual-form-desktop', results)
     }
-    const hasCloseAdd = await page.eval(`[...document.querySelectorAll('.sidebar button')].some(b => (b.textContent || '').trim() === 'Cancel')`)
-    if (hasCloseAdd) await page.clickText('.sidebar button', 'Cancel')
+    const hasCloseAdd = await page.eval(`[...document.querySelectorAll('.devices-body button')].some(b => (b.textContent || '').trim() === 'Cancel')`)
+    if (hasCloseAdd) await page.clickText('.devices-body button', 'Cancel')
     await page.sleep(150)
 
-    await page.clickText('.sidebar .device-card-actions button', 'Edit')
+    await page.clickText('.devices-body .device-card-actions button', 'Edit')
     await auditView(page, '05f-device-edit-desktop', results)
-    await page.clickText('.sidebar button', 'Cancel')
+    await page.clickText('.devices-body button', 'Cancel')
     await page.sleep(150)
 
-    await page.clickText('.sidebar .device-card-actions button', 'Sharing')
+    await page.clickText('.devices-body .device-card-actions button', 'Sharing')
     await page.waitFor(`!!document.querySelector('.device-sharing-panel')`, 'device sharing panel')
     await auditView(page, '05g-device-sharing-desktop', results)
     await page.clickText('.device-sharing-panel button', 'Close')
     await page.sleep(150)
 
-    // Sidebar Project expanded + Conversation actions strip & Share panel
+    // Return to Chat, expand sidebar Projects section, and test Conversation Share Dialog
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(200)
+    await page.clickText('.sidebar .sidebar-section-toggle', 'Projects')
+    await page.sleep(180)
     await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
     await page.sleep(250)
     await auditView(page, '05h-project-expanded-desktop', results)
-    await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
+    await page.clickText('.sidebar .sidebar-section-toggle', 'Projects')
     await page.sleep(150)
 
-    await page.eval(`document.querySelector('.conversation-actions-toggle')?.click()`)
-    await page.waitFor(`!!document.querySelector('.conversation-actions')`, 'conversation actions')
-    const hasShareConv = await page.eval(`[...document.querySelectorAll('.conversation-actions button')].some(b => (b.textContent || '').trim() === 'Share')`)
-    if (hasShareConv) {
-      await page.clickText('.conversation-actions button', 'Share')
-      await page.sleep(200)
-    }
+    await page.realClickAriaOrSelector('.sidebar-conv-more', true)
+    await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'conversation row menu')
+    await page.clickText('[role="menuitem"]', 'Share')
+    await page.waitFor(`!!document.querySelector('[aria-label="Share conversation"]')`, 'conversation share dialog')
+    await page.sleep(200)
     await auditView(page, '05i-conversation-share-desktop', results)
-    await page.eval(`document.querySelector('.conversation-actions-toggle')?.click()`)
+    await page.clickText('[aria-label="Share conversation"] button', 'Done')
     await page.sleep(150)
 
     // Temporary chat banner & controls
-    await page.clickText('.sidebar button', '+ Temporary chat')
+    await page.clickExactAriaOrTitle('Temporary chat')
     await page.waitFor(`document.body.textContent.includes('Close & discard')`, 'temporary chat')
     await auditView(page, '05j-temporary-chat-desktop', results)
     await page.clickText('button', 'Close & discard')
     await page.sleep(200)
     await page.clickText('.sidebar button', 'Quarterly Security')
     await page.sleep(200)
-
-    // Select dev1 (mock open-terminal stub) so top Files/Browser/Desktop tabs have live stub data
-    await page.clickText('.sidebar .device-card-main button', 'Primary Engineering Workstation')
-    await page.sleep(150)
-
-    // Top workspace tabs: Files (with real file preview), Browser, Desktop
-    await page.clickText('[role="tab"]', 'Files')
-    await page.waitFor(`document.body.textContent.includes('README.md')`, 'files listing')
-    await page.clickText('.files-drawer button', 'README.md')
-    await page.waitFor(`document.body.textContent.includes('Overseeker Demo Project')`, 'file preview')
-    await auditView(page, '05k-files-tab-desktop', results)
-
-    await page.clickText('[role="tab"]', 'Browser')
-    await page.sleep(200)
-    await auditView(page, '05l-browser-tab-desktop', results)
-
-    await page.clickText('[role="tab"]', 'Desktop')
-    await page.sleep(300)
-    await auditView(page, '05m-desktop-tab-desktop', results)
-
-    await page.clickText('[role="tab"]', 'Chat')
-    await page.sleep(150)
 
     // Open Command Palette (Meta+K / Ctrl+K) and verify Escape closes it cleanly
     await page.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`)
@@ -1403,19 +1476,19 @@ async function main() {
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed via Escape')
 
-    // Rail panes
+    // Secondary & primary navigation panes
     for (const [slug, label] of [
       ['08-workspaces-desktop', 'Workspaces'],
       ['09-mission-control-desktop', 'Mission Control'],
-      ['10-scheduled-desktop', 'Scheduled'],
+      ['10-scheduled-desktop', 'Automations'],
       ['11-research-desktop', 'Research'],
     ]) {
-      await page.clickExactAriaOrTitle(label)
+      await page.openNavPane(label)
       await auditView(page, slug, results)
     }
 
     // Artifact Library: list + Document + Sheet + Slides + Interactive App (paused & running) + New form
-    await page.clickExactAriaOrTitle('Artifacts')
+    await page.openNavPane('Artifacts')
     await page.waitFor(`document.body.textContent.includes('Q4 Security & Infrastructure Rollout Runbook')`, 'seeded artifacts')
     await auditView(page, '12-artifacts-desktop', results)
 
@@ -1443,7 +1516,7 @@ async function main() {
     await auditView(page, '12g-artifact-create-desktop', results)
 
     // Search with a real query matching our mock chat exchange
-    await page.clickExactAriaOrTitle('Search')
+    await page.openNavPane('Search')
     await auditView(page, '13-search-desktop', results)
     await page.eval(`(() => {
       const inp = document.querySelector('.search-drawer input[type="search"], .search-drawer input[type="text"], .drawer input[type="search"]')
@@ -1457,8 +1530,8 @@ async function main() {
     await page.sleep(450)
     await auditView(page, '13b-search-results-desktop', results)
 
-    // Account: top + middle (Sessions/Notifications/Instructions) + bottom (Memory/MCP Creds/My Prompts)
-    await page.clickExactAriaOrTitle('Account')
+    // Account: top + middle + bottom
+    await page.openNavPane('Account')
     await auditView(page, '14-account-desktop', results)
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = Math.round(b.scrollHeight * 0.45); })()`)
     await auditView(page, '14b-account-mid-desktop', results)
@@ -1467,7 +1540,7 @@ async function main() {
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
 
     // Settings + all tabs & subtabs
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await page.waitFor(`!!document.querySelector('section[aria-label="Settings"]')`, 'Settings drawer')
     await auditView(page, '15-settings-people-desktop', results)
 
@@ -1497,7 +1570,7 @@ async function main() {
     await auditView(page, '23-settings-instance-desktop', results)
 
     // Setup & help: top + expanded guide accordion + AI Security Advisor
-    await page.clickText('button', 'Setup & help')
+    await page.openHelpMenuItem('Setup & help')
     await auditView(page, '24-help-desktop', results)
     await page.eval(`document.querySelector('#help-guides details summary')?.click()`)
     await page.sleep(150)
@@ -1509,10 +1582,10 @@ async function main() {
     // --- Cramped Laptop 1280x720 ---
     console.log('\n=== Laptop 1280x720 ===')
     await page.setViewport(1280, 720, false)
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '25-chat-laptop', results)
 
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '26-settings-people-laptop', results)
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '27-settings-providers-laptop', results)
@@ -1522,90 +1595,95 @@ async function main() {
     await page.clickText('[role="tab"]', 'Instance')
     await auditView(page, '29-settings-instance-laptop', results)
 
-    await page.clickExactAriaOrTitle('Account')
+    await page.openNavPane('Account')
     await auditView(page, '30-account-laptop', results)
 
     // --- Narrow Desktop / Tablet 1024x768 ---
     console.log('\n=== Tablet / Narrow Desktop 1024x768 ===')
     await page.setViewport(1024, 768, false)
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '31-chat-1024', results)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '32-settings-1024', results)
 
     // --- Mid-width Tablet 820x1180 (right above 760px mobile breakpoint) ---
     console.log('\n=== Mid-width Tablet 820x1180 ===')
     await page.setViewport(820, 1180, false)
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '32b-chat-820', results)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '32c-settings-820', results)
-    await page.clickExactAriaOrTitle('Artifacts')
+    await page.openNavPane('Artifacts')
     await auditView(page, '32d-artifacts-820', results)
 
     // --- Mobile 390x844 ---
     console.log('\n=== Mobile 390x844 ===')
     await page.setViewport(390, 844, true)
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '33-chat-mobile', results)
 
-    // Open rail Appearance Popover on Mobile 390x844 (verifies collision positioning)
+    // Open mobile sidebar drawer
+    await page.clickExactAriaOrTitle('Open workspace menu')
+    await page.sleep(280)
+    await auditView(page, '34-sidebar-mobile', results)
+
+    // Open Appearance Popover inside mobile sidebar (verifies collision positioning)
     await page.openAppearancePopover()
     await auditView(page, '33b-appearance-popover-mobile', results)
     await page.closeAppearancePopover()
-
-    // Open mobile sidebar menu
-    await page.clickExactAriaOrTitle('Open workspace menu')
-    await auditView(page, '34-sidebar-mobile', results)
     await page.clickExactAriaOrTitle('Close workspace menu')
+    await page.sleep(240)
 
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '35-settings-mobile', results)
 
-    await page.clickExactAriaOrTitle('Account')
+    await page.openNavPane('Account')
     await auditView(page, '36-account-mobile', results)
 
-    await page.clickExactAriaOrTitle('Workspaces')
-    await auditView(page, '37-workspaces-mobile', results)
+    await page.openNavPane('Devices')
+    await auditView(page, '37-devices-mobile', results)
 
-    await page.clickExactAriaOrTitle('Artifacts')
+    await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)
 
     // --- Small Mobile 375x667 (iPhone SE tight height & width) ---
     console.log('\n=== Small Mobile 375x667 ===')
     await page.setViewport(375, 667, true)
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '37c-chat-375', results)
-    await page.clickExactAriaOrTitle('Open workspace menu')
-    await page.clickText('.sidebar button', 'License & terms')
+    await page.openHelpMenuItem('License & terms')
     await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'legal modal on 375px')
     await auditView(page, '37d-legal-modal-375', results)
     await page.clickText('[role="dialog"] button', 'Close')
-    await page.clickExactAriaOrTitle('Close workspace menu')
+    await page.sleep(150)
 
-    // Open rail Appearance Popover on Small Mobile 375x667 (verifies tight viewport collision bounds)
+    // Open Appearance Popover on Small Mobile 375x667
     await page.openAppearancePopover()
     await auditView(page, '37e-appearance-popover-375', results)
     await page.closeAppearancePopover()
+    await page.clickExactAriaOrTitle('Close workspace menu')
+    await page.sleep(220)
 
     // --- Light Theme Deep Sweep 1440x900 ---
     console.log('\n=== Light Theme 1440x900 ===')
     await page.setViewport(1440, 900, false)
     await page.setAppearance({ modeLabel: 'Light' })
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '38-chat-light', results)
 
-    // Light Theme Legal Modal Viewer (catches dark modal card on light theme!)
-    await page.clickText('.sidebar button', 'License & terms')
+    // Light Theme Legal Modal Viewer
+    await page.openHelpMenuItem('License & terms')
     await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'legal modal in light theme')
     await auditView(page, '38b-legal-modal-light', results)
     await page.clickText('[role="dialog"] button', 'Close')
     await page.sleep(150)
 
-    // Light Theme Context Inspector (select opencode conversation so Inspect context is visible)
+    // Light Theme Context Inspector (select opencode conversation and open via conversation options menu)
     await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
     await page.sleep(200)
-    await page.clickText('button', 'Inspect context')
+    await page.realClickAriaOrSelector('Conversation options')
+    await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'conversation options menu')
+    await page.clickText('[role="menuitem"]', 'Inspect context')
     await page.waitFor(`!!document.querySelector('[aria-label="Context inspector"]')`, 'context inspector in light theme')
     await auditView(page, '38c-context-inspector-light', results)
     await page.clickText('[aria-label="Context inspector"] button', 'Close')
@@ -1620,7 +1698,7 @@ async function main() {
     await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed in light theme')
 
     // Light Theme Settings (Providers, Governance, SCIM)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '39-settings-providers-light', results)
     await page.clickText('[role="tab"]', 'Workspace')
@@ -1629,46 +1707,46 @@ async function main() {
     await page.clickText('[role="tab"]', 'SCIM 2.0')
     await auditView(page, '39c-settings-scim-light', results)
 
-    // Light Theme Account + Setup & Help (Guides & Advisor) + Artifacts
-    await page.clickExactAriaOrTitle('Account')
+    // Light Theme Account + Setup & Help + Artifacts
+    await page.openNavPane('Account')
     await auditView(page, '39d-account-light', results)
-    await page.clickText('button', 'Setup & help')
+    await page.openHelpMenuItem('Setup & help')
     await auditView(page, '39e-help-light', results)
-    await page.clickExactAriaOrTitle('Artifacts')
+    await page.openNavPane('Artifacts')
     await auditView(page, '39f-artifacts-light', results)
 
     // --- Alternate Dynamic Accent Seeds in Light Mode (Blue #2563eb & Amber #c87d28) ---
     console.log('\n=== Alternate Dynamic Accents (Light) 1440x900 ===')
     await page.setAppearance({ modeLabel: 'Light', accentLabel: 'Blue' })
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '39g-chat-light-blue', results)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '39h-settings-light-blue', results)
 
     await page.setAppearance({ modeLabel: 'Light', accentLabel: 'Amber' })
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '39i-chat-light-amber', results)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '39j-settings-light-amber', results)
 
     // --- Alternate Dynamic Accent Seeds in Dark Mode (Blue #2563eb & Amber #c87d28) ---
     console.log('\n=== Alternate Dynamic Accents (Dark) 1440x900 ===')
     await page.setAppearance({ modeLabel: 'Dark', accentLabel: 'Blue' })
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '39k-chat-dark-blue', results)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '39l-settings-dark-blue', results)
 
     await page.setAppearance({ modeLabel: 'Dark', accentLabel: 'Amber' })
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '39m-chat-dark-amber', results)
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '39n-settings-dark-amber', results)
 
     // --- OLED True-Black Dark Mode Sweep (Violet default accent) ---
     console.log('\n=== OLED Dark Mode 1440x900 ===')
     await page.setAppearance({ modeLabel: 'OLED', accentLabel: 'Violet' })
-    await page.clickExactAriaOrTitle('Chat')
+    await page.openNavPane('Chat')
     await auditView(page, '40a-chat-oled-desktop', results)
 
     await page.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`)
@@ -1678,7 +1756,7 @@ async function main() {
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'Command palette closed in OLED')
 
-    await page.clickExactAriaOrTitle('Settings')
+    await page.openNavPane('Settings')
     await auditView(page, '40c-settings-oled-desktop', results)
 
     // Switch back to Light for Quick Entry check

@@ -25,6 +25,7 @@ import {
   listProjects,
   logout,
   restoreConversation,
+  updateConversation,
 } from './api.js'
 import type { CreateDeviceInput } from './api.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
@@ -33,9 +34,9 @@ import { Devices } from './components/Devices.js'
 import { ProjectsPanel } from './components/Projects.js'
 import { ConversationList } from './components/ConversationList.js'
 import { Chat } from './components/Chat.js'
-import { TerminalPanel } from './components/Terminal.js'
-import { FilesPanel } from './components/Files.js'
-import { BrowserPanel } from './components/Browser.js'
+import type { InitialChatDraft } from './components/Chat.js'
+import { NewChatCanvas } from './components/NewChatCanvas.js'
+import type { StartChatPayload } from './components/NewChatCanvas.js'
 import { DesktopPanel } from './components/Desktop.js'
 import { UsagePanel } from './components/Usage.js'
 import { MissionControl } from './components/MissionControl.js'
@@ -59,6 +60,9 @@ import {
   Banner,
   Button,
   Dialog,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   Popover,
   ResizeHandle,
   Tooltip,
@@ -72,9 +76,8 @@ type SessionState =
   | { status: 'authenticated'; session: SessionUser }
 
 type PaneTab =
-  | 'terminal'
-  | 'files'
-  | 'browser'
+  | 'devices'
+  | 'usage'
   | 'desktop'
   | 'workspaces'
   | 'activity'
@@ -86,14 +89,13 @@ type PaneTab =
   | 'settings'
   | 'help'
 
-
-/** Stroke icon used by the rail buttons (24x24, currentColor). */
-function RailIcon({ paths }: { paths: string[] }) {
+/** Compact 18x18 stroke icon for unified sidebar navigation items. */
+function NavIcon({ paths }: { paths: string[] }) {
   return (
     <svg
       viewBox="0 0 24 24"
-      width="22"
-      height="22"
+      width="17"
+      height="17"
       fill="none"
       stroke="currentColor"
       strokeWidth="1.8"
@@ -108,60 +110,18 @@ function RailIcon({ paths }: { paths: string[] }) {
   )
 }
 
-/** One rail tile: icon-only, name shown immediately in a right-side tooltip and for screen readers. */
-function RailButton({
-  label,
-  title,
-  active,
-  disabled,
-  onClick,
-  paths,
-}: {
-  label: string
-  title: string
-  active?: boolean
-  disabled?: boolean
-  onClick: () => void
-  paths: string[]
-}) {
-  return (
-    <Tooltip content={label} side="right" sideOffset={8}>
-      <button
-        type="button"
-        className={active ? 'rail-button active' : 'rail-button'}
-        aria-label={label}
-        aria-description={title !== label ? title : undefined}
-        aria-pressed={active}
-        disabled={disabled}
-        onClick={onClick}
-      >
-        <RailIcon paths={paths} />
-        <span className="sr-only">{label}</span>
-      </button>
-    </Tooltip>
-  )
-}
-
 const ICON = {
-  chat: ['M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4z'],
-  terminal: [
-    'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
-    'M7 9l4 3-4 3',
-    'M13 15h4',
-  ],
-  files: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
-  browser: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M3 12h18', 'M12 3a15 15 0 0 1 0 18', 'M12 3a15 15 0 0 0 0 18'],
-  desktop: ['M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z', 'M9 20h6', 'M12 16v4'],
-  workspaces: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z'],
-  audit: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3.5 6h.5', 'M3.5 12h.5', 'M3.5 18h.5'],
-  activity: ['M3 12h4l3 8 4-16 3 8h4'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  devices: ['M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z', 'M9 20h6', 'M12 16v4'],
+  library: ['M12 3l9 5-9 5-9-5z', 'M3 13l9 5 9-5', 'M3 18l9 5 9-5'],
   scheduled: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
   research: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z'],
-  library: ['M12 3l9 5-9 5-9-5z', 'M3 13l9 5 9-5', 'M3 18l9 5 9-5'],
+  activity: ['M3 12h4l3 8 4-16 3 8h4'],
+  workspaces: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z'],
+  usage: ['M4 19V9', 'M10 19V5', 'M16 19v-7', 'M22 19v-4'],
   search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20.5 20.5L16.7 16.7'],
+  sidebar: ['M3 4h18v16H3z', 'M9 4v16'],
   help: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M9.5 9.3A2.6 2.6 0 1 1 12 12.4v1.1', 'M12 17h.01'],
-  account: ['M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4.5 20.5c1.4-3.8 4.4-5.2 7.5-5.2s6.1 1.4 7.5 5.2'],
-  settings: ['M4 7h16', 'M4 12h16', 'M4 17h16'],
   appearance: [
     'M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A3.6 3.6 0 0 0 21 12.8 9 9 0 0 0 12 3z',
     'M7.5 11.5h.01',
@@ -172,13 +132,13 @@ const ICON = {
   logout: ['M14 4H7a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7', 'M10 12h11', 'M17 8l4 4-4 4'],
 }
 
-/** Settings sliders need their knobs; drawn separately from the line paths. */
+/** Settings sliders icon. */
 function SettingsIcon() {
   return (
     <svg
       viewBox="0 0 24 24"
-      width="22"
-      height="22"
+      width="17"
+      height="17"
       fill="none"
       stroke="currentColor"
       strokeWidth="1.8"
@@ -186,9 +146,9 @@ function SettingsIcon() {
       aria-hidden="true"
     >
       <path d="M4 7h16M4 12h16M4 17h16" />
-      <circle cx="9" cy="7" r="2.2" fill="var(--bg-alt)" />
-      <circle cx="15" cy="12" r="2.2" fill="var(--bg-alt)" />
-      <circle cx="7" cy="17" r="2.2" fill="var(--bg-alt)" />
+      <circle cx="9" cy="7" r="2.2" fill="var(--layer-01)" />
+      <circle cx="15" cy="12" r="2.2" fill="var(--layer-01)" />
+      <circle cx="7" cy="17" r="2.2" fill="var(--layer-01)" />
     </svg>
   )
 }
@@ -232,6 +192,12 @@ export function App() {
   const [settingsInitialWorkspaceTab, setSettingsInitialWorkspaceTab] =
     useState<WorkspaceTab>('quota')
   const [navOpen, setNavOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [moreNavOpen, setMoreNavOpen] = useState(false)
+  const [newChatEphemeral, setNewChatEphemeral] = useState(false)
+  const [pendingDraft, setPendingDraft] = useState<
+    ({ conversationId: string } & InitialChatDraft) | null
+  >(null)
   const [loadingData, setLoadingData] = useState(false)
   const [dataError, setDataError] = useState('')
   const [legalAcceptance, setLegalAcceptance] = useState<LegalAcceptanceStatus | null>(null)
@@ -247,11 +213,11 @@ export function App() {
   )
   const sidebarPane = useResizablePane({
     storageKey: 'overseeker-pane-sidebar',
-    defaultWidth: 268,
+    defaultWidth: 256,
     minWidth: 220,
-    maxWidth: 480,
+    maxWidth: 420,
     direction: 'left',
-    maxViewportRatio: 0.45,
+    maxViewportRatio: 0.4,
   })
 
   useEffect(() => subscribeThemeChange(setThemeState), [])
@@ -387,7 +353,6 @@ export function App() {
           loadedDevices.find((device) => !device.disconnectedAt && device.accessLevel === 'read') ??
           null
         setSelectedDeviceId((current) => current ?? defaultDevice?.id ?? null)
-        setSelectedConversationId((current) => current ?? loadedConversations[0]?.id ?? null)
       })
       .catch((err: unknown) => {
         if (!cancelled) setDataError(errorMessage(err))
@@ -402,39 +367,41 @@ export function App() {
 
   const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
-  const selectedDeviceRunnable =
-    selectedDevice !== null && isRunnableDevice(selectedDevice, session?.user.id)
-  const selectedDeviceReadable =
-    selectedDevice !== null &&
-    !selectedDevice.disconnectedAt &&
-    (selectedDeviceRunnable || selectedDevice.accessLevel === 'read')
   const selectedConversation =
     ephemeralConversation ??
     conversations.find((conversation) => conversation.id === selectedConversationId) ??
     null
 
-  // Terminal and Files are available per selected device; Files is remote-only.
-  const terminalAvailable = selectedDeviceRunnable && selectedDevice?.capabilities.terminal === true
-  const filesAvailable = selectedDeviceReadable && selectedDevice?.kind === 'open-terminal'
-  // Browser and Desktop are proxied through a configured open-terminal device.
-  // The server still reports these capability flags as false for now, so fall
-  // back to "configured open-terminal" (base URL or stored token).
-  const remoteConfigured =
-    selectedDevice?.kind === 'open-terminal' &&
-    (selectedDevice.hasToken === true || Boolean(selectedDevice.config?.baseUrl))
-  const browserAvailable =
-    selectedDeviceRunnable && (selectedDevice?.capabilities.browser === true || remoteConfigured)
-  const desktopAvailable =
-    selectedDeviceRunnable && (selectedDevice?.capabilities.desktop === true || remoteConfigured)
+  const activeChatDevice = selectedConversation
+    ? devices.find((device) => device.id === selectedConversation.deviceId) ?? null
+    : selectedDevice
+  const activeChatDeviceRunnable =
+    activeChatDevice !== null && isRunnableDevice(activeChatDevice, session?.user.id)
+  const activeChatDeviceReadable =
+    activeChatDevice !== null &&
+    !activeChatDevice.disconnectedAt &&
+    (activeChatDeviceRunnable || activeChatDevice.accessLevel === 'read')
 
-  // Close the pane if the selected device stops supporting the active tab.
+  // Terminal and Files are available per active device; Files is remote-only.
+  const terminalAvailable =
+    activeChatDeviceRunnable && activeChatDevice?.capabilities.terminal === true
+  const filesAvailable = activeChatDeviceReadable && activeChatDevice?.kind === 'open-terminal'
+  // Browser and Desktop are proxied through a configured open-terminal device.
+  const remoteConfigured =
+    activeChatDevice?.kind === 'open-terminal' &&
+    (activeChatDevice.hasToken === true || Boolean(activeChatDevice.config?.baseUrl))
+  const browserAvailable =
+    activeChatDeviceRunnable &&
+    (activeChatDevice?.capabilities.browser === true || remoteConfigured)
+  const desktopAvailable =
+    activeChatDeviceRunnable &&
+    (activeChatDevice?.capabilities.desktop === true || remoteConfigured)
+
+  // Close the pane if permissions or device capabilities change.
   useEffect(() => {
-    if (pane === 'terminal' && !terminalAvailable) setPane(null)
-    if (pane === 'files' && !filesAvailable) setPane(null)
-    if (pane === 'browser' && !browserAvailable) setPane(null)
     if (pane === 'desktop' && !desktopAvailable) setPane(null)
     if (pane === 'settings' && !canViewSettings) setPane(null)
-  }, [pane, terminalAvailable, filesAvailable, browserAvailable, desktopAvailable, canViewAudit, canViewSettings])
+  }, [pane, desktopAvailable, canViewSettings])
 
   // On phones the sidebar is an off-canvas drawer; Escape closes it.
   useEffect(() => {
@@ -488,7 +455,36 @@ export function App() {
   }, [])
 
   function togglePane(tab: PaneTab) {
+    setNavOpen(false)
     setPane((current) => (current === tab ? null : tab))
+  }
+
+  function handleOpenNewChat(deviceId?: string, ephemeralMode = false) {
+    if (ephemeralConversation) {
+      void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
+      setEphemeralConversation(null)
+    }
+    if (deviceId) setSelectedDeviceId(deviceId)
+    setNewChatEphemeral(ephemeralMode)
+    setSelectedConversationId(null)
+    setPane(null)
+    setNavOpen(false)
+  }
+
+  function handleOpenSidebar() {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches) {
+      setNavOpen(true)
+    } else {
+      setSidebarCollapsed(false)
+    }
+  }
+
+  function handleCollapseSidebar() {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches) {
+      setNavOpen(false)
+    } else {
+      setSidebarCollapsed(true)
+    }
   }
 
   function handleSelectDevice(id: string) {
@@ -584,14 +580,10 @@ export function App() {
     if (selectedConversationId === id) setSelectedConversationId(null)
   }
 
-  /**
-   * Reveal the sidebar and put the cursor in the Devices form: it is always on
-   * screen on a desktop but is an off-canvas drawer on a phone, and "Add a
-   * device" from the help pane or the empty-chat callout should land on the form
-   * rather than silently opening a menu.
-   */
+  /** Open the dedicated Devices view and reveal the add/pair workflow. */
   function handleShowDevices() {
-    setNavOpen(true)
+    setNavOpen(false)
+    setPane('devices')
     setFocusDevicesTick((tick) => tick + 1)
   }
 
@@ -673,43 +665,62 @@ export function App() {
     }
   }
 
-  async function handleCreateConversation(input: {
-    deviceId: string
-    harness: HarnessId
-    title?: string
-    model?: string
-    cwd?: string
-    projectId?: string
-  }) {
+  /** Create a conversation (or temporary chat) from NewChatCanvas and immediately run the first turn. */
+  async function handleStartChat(payload: StartChatPayload) {
     if (ephemeralConversation) {
       void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
       setEphemeralConversation(null)
     }
-    const conversation = await createConversation(input)
-    setConversations((current) => [conversation, ...current])
-    setSelectedDeviceId(conversation.deviceId)
-    setSelectedConversationId(conversation.id)
+    setDataError('')
+    if (payload.ephemeral) {
+      const created = await createEphemeralConversation({
+        deviceId: payload.deviceId,
+        harness: payload.harness,
+        ...(payload.model ? { model: payload.model } : {}),
+        ...(payload.cwd ? { cwd: payload.cwd } : {}),
+      })
+      setEphemeralConversation(created)
+      setSelectedDeviceId(created.deviceId)
+      setSelectedConversationId(null)
+      setNewChatEphemeral(false)
+      setPendingDraft({ conversationId: created.id, text: payload.prompt, files: [] })
+      setPane(null)
+      setNavOpen(false)
+      return
+    }
+
+    let created = await createConversation({
+      deviceId: payload.deviceId,
+      harness: payload.harness,
+      ...(payload.model ? { model: payload.model } : {}),
+      ...(payload.cwd ? { cwd: payload.cwd } : {}),
+      ...(payload.projectId ? { projectId: payload.projectId } : {}),
+    })
+    if (payload.planMode || payload.computerUse) {
+      try {
+        created = await updateConversation(created.id, {
+          ...(payload.planMode ? { planMode: true } : {}),
+          ...(payload.computerUse ? { computerUse: true } : {}),
+        })
+      } catch {
+        /* conversation still created cleanly; user can toggle mode inside chat */
+      }
+    }
+    setConversations((current) => [created, ...current])
+    setSelectedDeviceId(created.deviceId)
+    setSelectedConversationId(created.id)
     setUsageKey((key) => key + 1)
+    setPendingDraft({ conversationId: created.id, text: payload.prompt, files: payload.files })
+    setPane(null)
+    setNavOpen(false)
   }
 
-  async function handleNewConversationFromPalette() {
-    const targetDevice =
-      runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
-    if (!targetDevice) {
+  function handleNewConversationFromPalette() {
+    if (runnableDevices.length === 0) {
       handleShowDevices()
       return
     }
-    const harness: HarnessId = targetDevice.capabilities.harnesses.includes('opencode')
-      ? 'opencode'
-      : targetDevice.capabilities.harnesses[0] ?? 'opencode'
-    try {
-      setDataError('')
-      await handleCreateConversation({ deviceId: targetDevice.id, harness })
-      setPane(null)
-      setNavOpen(false)
-    } catch (err) {
-      setDataError(errorMessage(err))
-    }
+    handleOpenNewChat()
   }
 
   async function handleStartEphemeralChat() {
@@ -843,6 +854,7 @@ export function App() {
         : current,
     )
     setSelectedConversationId(id)
+    setPane(null)
     setUsageKey((key) => key + 1)
     setNavOpen(false)
   }
@@ -887,81 +899,6 @@ export function App() {
     setPane(null)
   }
 
-  const paneTabs = (
-    <div className="tabs" role="tablist" aria-label="Conversation workspace">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={pane === null}
-        className={pane === null ? 'tab active' : 'tab'}
-        title="Back to the conversation"
-        onClick={() => setPane(null)}
-      >
-        Chat
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={pane === 'terminal'}
-        className={pane === 'terminal' ? 'tab active' : 'tab'}
-        disabled={!terminalAvailable}
-        title={
-          terminalAvailable
-            ? 'Open a shell on the selected device'
-            : 'Select a device with terminal capability'
-        }
-        onClick={() => setPane('terminal')}
-      >
-        Terminal
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={pane === 'files'}
-        className={pane === 'files' ? 'tab active' : 'tab'}
-        disabled={!filesAvailable}
-        title={
-          filesAvailable
-            ? 'Browse files on the selected open-terminal device'
-            : 'Files are available for open-terminal devices'
-        }
-        onClick={() => setPane('files')}
-      >
-        Files
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={pane === 'browser'}
-        className={pane === 'browser' ? 'tab active' : 'tab'}
-        disabled={!browserAvailable}
-        title={
-          browserAvailable
-            ? 'Open a remote browser on the selected device'
-            : 'Browser is available for configured open-terminal devices'
-        }
-        onClick={() => setPane('browser')}
-      >
-        Browser
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={pane === 'desktop'}
-        className={pane === 'desktop' ? 'tab active' : 'tab'}
-        disabled={!desktopAvailable}
-        title={
-          desktopAvailable
-            ? 'View and control the desktop of the selected device'
-            : 'Desktop is available for configured open-terminal devices'
-        }
-        onClick={() => setPane('desktop')}
-      >
-        Desktop
-      </button>
-    </div>
-  )
-
   if (authState.status === 'loading') {
     return (
       <TooltipProvider>
@@ -982,6 +919,9 @@ export function App() {
     )
   }
 
+  const secondaryPaneActive =
+    pane === 'research' || pane === 'activity' || pane === 'workspaces' || pane === 'usage'
+
   return (
     <TooltipProvider delayDuration={150} skipDelayDuration={300}>
       <div className="app">
@@ -989,155 +929,8 @@ export function App() {
       <UpdateBanner />
       <SsoLinkBanner />
       <div className="shell">
-        <nav className="rail" aria-label="Primary">
-          <Tooltip
-            content={navOpen ? 'Close workspace menu' : 'Open workspace menu'}
-            side="right"
-            sideOffset={8}
-          >
-            <button
-              type="button"
-              className="icon-button nav-toggle"
-              aria-label={navOpen ? 'Close workspace menu' : 'Open workspace menu'}
-              aria-expanded={navOpen}
-              aria-controls="workspace-sidebar"
-              onClick={() => setNavOpen((open) => !open)}
-            >
-              <span aria-hidden="true">{navOpen ? '\u2715' : '\u2630'}</span>
-            </button>
-          </Tooltip>
-          <Tooltip content="Overseeker (Chat)" side="right" sideOffset={8}>
-            <button
-              type="button"
-              className="rail-logo"
-              aria-label="Overseeker — back to chat"
-              onClick={() => setPane(null)}
-            >
-              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"
-                />
-                <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
-              </svg>
-            </button>
-          </Tooltip>
-          <RailButton
-            label="Chat"
-            title="Chat"
-            active={pane === null}
-            onClick={() => setPane(null)}
-            paths={ICON.chat}
-          />
-          <RailButton
-            label="Workspaces"
-            title={
-              pane === 'workspaces'
-                ? 'Hide the workspace links panel'
-                : 'OpenChamber and Open Terminal links for this workspace'
-            }
-            active={pane === 'workspaces'}
-            onClick={() => togglePane('workspaces')}
-            paths={ICON.workspaces}
-          />
-          <RailButton
-            label="Mission Control"
-            title="Mission Control: live agent runs on every device in your workspaces"
-            active={pane === 'activity'}
-            onClick={() => togglePane('activity')}
-            paths={ICON.activity}
-          />
-          <RailButton
-            label="Scheduled"
-            title="Scheduled tasks: prompts the hub runs for you on a schedule"
-            active={pane === 'scheduled'}
-            onClick={() => togglePane('scheduled')}
-            paths={ICON.scheduled}
-          />
-          <RailButton
-            label="Research"
-            title="Research mode: long-running multi-source investigations ending in a report artifact"
-            active={pane === 'research'}
-            onClick={() => togglePane('research')}
-            paths={ICON.research}
-          />
-          <RailButton
-            label="Artifacts"
-            title="Artifacts library: documents, sheets and slides from your conversations"
-            active={pane === 'library'}
-            onClick={() => togglePane('library')}
-            paths={ICON.library}
-          />
-          <RailButton
-            label="Search"
-            title="Search conversations, messages and projects across your workspaces"
-            active={pane === 'search'}
-            onClick={() => togglePane('search')}
-            paths={ICON.search}
-          />
-          <span className="rail-spacer" />
-          {termsAccepted ? <NotificationsBell onOpenConversation={handleOpenConversation} /> : null}
-          <RailButton
-            label="Account"
-            title={
-              pane === 'account'
-                ? 'Hide account'
-                : 'Your account: password and notification preferences'
-            }
-            active={pane === 'account'}
-            onClick={() => togglePane('account')}
-            paths={ICON.account}
-          />
-          {canViewSettings ? (
-            <Tooltip content="Settings" side="right" sideOffset={8}>
-              <button
-                type="button"
-                className={pane === 'settings' ? 'rail-button active' : 'rail-button'}
-                aria-label="Settings"
-                aria-pressed={pane === 'settings'}
-                onClick={() => togglePane('settings')}
-              >
-                <SettingsIcon />
-                <span className="sr-only">Settings</span>
-              </button>
-            </Tooltip>
-          ) : null}
-          <Popover
-            trigger={
-              <button
-                type="button"
-                className="rail-button"
-                aria-label="Appearance"
-              >
-                <RailIcon paths={ICON.appearance} />
-                <span className="sr-only">Appearance</span>
-              </button>
-            }
-            side="right"
-            align="end"
-            ariaLabel="Appearance"
-            tooltip="Appearance"
-            tooltipSide="right"
-            className="popover"
-          >
-            <AppearanceControls
-              mode={themeState.mode}
-              accent={themeState.accent}
-              onChange={(m, a) => applyTheme(m, a)}
-              compact
-            />
-          </Popover>
-          <RailButton
-            label="Log out"
-            title="Log out"
-            onClick={() => void handleLogout()}
-            paths={ICON.logout}
-          />
-        </nav>
-
-
       <div
-        className="layout"
+        className={sidebarCollapsed ? 'layout sidebar-collapsed' : 'layout'}
         style={{ '--sidebar-width': `${sidebarPane.width}px` } as CSSProperties}
       >
         {navOpen ? (
@@ -1148,112 +941,347 @@ export function App() {
             onClick={() => setNavOpen(false)}
           />
         ) : null}
-        <aside id="workspace-sidebar" className={navOpen ? 'sidebar open' : 'sidebar'}>
-          {dataError ? <Banner tone="danger" role="alert">{dataError}</Banner> : null}
-          {loadingData ? <div className="muted small">Loading workspace…</div> : null}
-          <Devices
-            devices={devices}
-            revealTick={focusDevicesTick}
-            selectedId={selectedDeviceId}
-            onSelect={handleSelectDevice}
-            onCreate={handleAddDevice}
-            canManage={canManageDevices}
-            currentUserId={session.user.id}
-            onChanged={() => void refreshDevices()}
-          />
-          <div className="sidebar-cta-block">
-            <Button
-              variant="secondary"
-              className="sidebar-ephemeral-btn"
-              title="Start a temporary chat whose transcript is never saved or searchable and is discarded on close; only token usage counts persist"
-              onClick={() => void handleStartEphemeralChat()}
+
+        <aside
+          id="workspace-sidebar"
+          className={navOpen ? 'sidebar open' : 'sidebar'}
+          aria-label="Workspace navigation"
+        >
+          <div className="sidebar-head">
+            <button
+              type="button"
+              className="sidebar-brand"
+              aria-label="Overseeker — back to chat"
+              onClick={() => {
+                setPane(null)
+                setNavOpen(false)
+              }}
             >
-              + Temporary chat
-            </Button>
-          </div>
-          <ConversationList
-            conversations={conversations}
-            devices={runnableDevices}
-            projects={projects}
-            selectedId={selectedConversationId}
-            onSelect={handleSelectConversation}
-            onCreate={handleCreateConversation}
-            archivedView={archivedView}
-            onShowArchivedChange={handleShowArchivedChange}
-            onArchive={handleArchiveConversation}
-            onRestore={handleRestoreConversation}
-            onDelete={handleDeleteConversation}
-            currentUserId={session.user.id}
-            canDeleteAny={canViewAudit}
-          />
-          <ProjectsPanel
-            projects={projects}
-            conversations={conversations}
-            selectedConversationId={selectedConversationId}
-            onSelectConversation={handleSelectConversation}
-            onProjectsChanged={() => void refreshProjects()}
-            onConversationsChanged={() => void refreshConversations()}
-          />
-          {termsAccepted ? (
-            <UsagePanel
-              conversationId={selectedConversationId}
-              refreshKey={usageKey}
-              canManageQuota={canViewAudit}
-            />
-          ) : null}
-          <button
-            type="button"
-            className={pane === 'help' ? 'sidebar-help-link active' : 'sidebar-help-link'}
-            title="Setup checklist, remote-computer quickstart and troubleshooting"
-            onClick={() => togglePane('help')}
-          >
-            Setup &amp; help
-          </button>
-          <button
-            type="button"
-            className="sidebar-help-link"
-            title="Apache-2.0 License, Terms of Use, and AI Agent Liability Disclaimer"
-            onClick={() => setLegalViewerOpen(true)}
-          >
-            License &amp; terms
-          </button>
-          <button
-            type="button"
-            className="profile-row"
-            title="Account"
-            onClick={() => setPane('account')}
-          >
-            <span className="profile-avatar" aria-hidden="true">
-              {session.user.name
-                .split(/\s+/)
-                .map((word) => word[0])
-                .slice(0, 2)
-                .join('')
-                .toUpperCase()}
-            </span>
-            <span className="profile-meta">
-              <span className="profile-name">{session.user.name}</span>
-              <span className="profile-sub">
-                {session.org.name} · {session.role}
+              <span className="sidebar-brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18">
+                  <path
+                    fill="currentColor"
+                    d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"
+                  />
+                  <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
+                </svg>
               </span>
-            </span>
-            <span className="profile-chevron" aria-hidden="true">
-              ›
-            </span>
-          </button>
+              <span className="sidebar-brand-name">Overseeker</span>
+            </button>
+            <div className="sidebar-head-actions">
+              <Tooltip content="Search (⌘K)" side="bottom">
+                <button
+                  type="button"
+                  className={pane === 'search' ? 'sidebar-util-btn active' : 'sidebar-util-btn'}
+                  aria-label="Search"
+                  aria-pressed={pane === 'search'}
+                  onClick={() => togglePane('search')}
+                >
+                  <NavIcon paths={ICON.search} />
+                </button>
+              </Tooltip>
+              {termsAccepted ? (
+                <NotificationsBell compact onOpenConversation={handleOpenConversation} />
+              ) : null}
+              <Tooltip content="Collapse sidebar" side="bottom">
+                <button
+                  type="button"
+                  className="sidebar-util-btn"
+                  aria-label="Close workspace menu"
+                  onClick={handleCollapseSidebar}
+                >
+                  <NavIcon paths={ICON.sidebar} />
+                </button>
+              </Tooltip>
+            </div>
+          </div>
+
+          {dataError ? <Banner tone="danger" role="alert">{dataError}</Banner> : null}
+          {loadingData ? <div className="muted small sidebar-loading">Loading workspace…</div> : null}
+
+          <nav className="sidebar-nav" aria-label="Primary">
+            <div className="sidebar-new-row">
+              <button
+                type="button"
+                className={
+                  pane === null && selectedConversation === null
+                    ? 'sidebar-nav-btn primary-nav active'
+                    : 'sidebar-nav-btn primary-nav'
+                }
+                onClick={() => handleOpenNewChat()}
+              >
+                <NavIcon paths={ICON.plus} />
+                <span>New conversation</span>
+              </button>
+              <Tooltip content="Start temporary chat (not saved)" side="right">
+                <button
+                  type="button"
+                  className="sidebar-temp-btn"
+                  aria-label="Temporary chat"
+                  title="Start a temporary chat whose transcript is never saved"
+                  onClick={() => void handleStartEphemeralChat()}
+                >
+                  Temp
+                </button>
+              </Tooltip>
+            </div>
+
+            <button
+              type="button"
+              className={pane === 'devices' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+              aria-pressed={pane === 'devices'}
+              onClick={() => togglePane('devices')}
+            >
+              <NavIcon paths={ICON.devices} />
+              <span>Devices</span>
+              {devices.length > 0 ? (
+                <span className="sidebar-nav-count">{devices.length}</span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              className={pane === 'library' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+              aria-pressed={pane === 'library'}
+              onClick={() => togglePane('library')}
+            >
+              <NavIcon paths={ICON.library} />
+              <span>Artifacts</span>
+            </button>
+
+            <button
+              type="button"
+              className={pane === 'scheduled' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+              aria-pressed={pane === 'scheduled'}
+              onClick={() => togglePane('scheduled')}
+            >
+              <NavIcon paths={ICON.scheduled} />
+              <span>Automations</span>
+            </button>
+
+            <button
+              type="button"
+              className={
+                secondaryPaneActive && !moreNavOpen
+                  ? 'sidebar-nav-btn sidebar-more-btn active'
+                  : 'sidebar-nav-btn sidebar-more-btn'
+              }
+              aria-expanded={moreNavOpen}
+              onClick={() => setMoreNavOpen((open) => !open)}
+            >
+              <span className="sidebar-more-caret" aria-hidden="true">
+                {moreNavOpen ? '▾' : '▸'}
+              </span>
+              <span>More</span>
+            </button>
+
+            {moreNavOpen ? (
+              <div className="sidebar-more-group">
+                <button
+                  type="button"
+                  className={pane === 'research' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+                  aria-pressed={pane === 'research'}
+                  onClick={() => togglePane('research')}
+                >
+                  <NavIcon paths={ICON.research} />
+                  <span>Research</span>
+                </button>
+                <button
+                  type="button"
+                  className={pane === 'activity' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+                  aria-pressed={pane === 'activity'}
+                  onClick={() => togglePane('activity')}
+                >
+                  <NavIcon paths={ICON.activity} />
+                  <span>Mission Control</span>
+                </button>
+                <button
+                  type="button"
+                  className={pane === 'workspaces' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+                  aria-pressed={pane === 'workspaces'}
+                  onClick={() => togglePane('workspaces')}
+                >
+                  <NavIcon paths={ICON.workspaces} />
+                  <span>Workspaces</span>
+                </button>
+                {termsAccepted ? (
+                  <button
+                    type="button"
+                    className={pane === 'usage' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+                    aria-pressed={pane === 'usage'}
+                    onClick={() => togglePane('usage')}
+                  >
+                    <NavIcon paths={ICON.usage} />
+                    <span>Usage &amp; quotas</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </nav>
+
+          <div className="sidebar-scroll">
+            <ConversationList
+              conversations={conversations}
+              devices={devices}
+              projects={projects}
+              selectedId={pane === null ? selectedConversationId : null}
+              onSelect={handleSelectConversation}
+              archivedView={archivedView}
+              onShowArchivedChange={handleShowArchivedChange}
+              onArchive={handleArchiveConversation}
+              onRestore={handleRestoreConversation}
+              onDelete={handleDeleteConversation}
+              currentUserId={session.user.id}
+              canDeleteAny={canViewAudit}
+            />
+            <ProjectsPanel
+              projects={projects}
+              conversations={conversations}
+              selectedConversationId={selectedConversationId}
+              onSelectConversation={handleSelectConversation}
+              onProjectsChanged={() => void refreshProjects()}
+              onConversationsChanged={() => void refreshConversations()}
+            />
+          </div>
+
+          <div className="sidebar-footer">
+            <div className="sidebar-footer-tools">
+              {canViewSettings ? (
+                <button
+                  type="button"
+                  className={pane === 'settings' ? 'sidebar-footer-btn active' : 'sidebar-footer-btn'}
+                  aria-label="Settings"
+                  aria-pressed={pane === 'settings'}
+                  onClick={() => togglePane('settings')}
+                >
+                  <SettingsIcon />
+                  <span>Settings</span>
+                </button>
+              ) : null}
+
+              <Popover
+                trigger={
+                  <button
+                    type="button"
+                    className="sidebar-util-btn"
+                    aria-label="Appearance"
+                  >
+                    <NavIcon paths={ICON.appearance} />
+                  </button>
+                }
+                side="top"
+                align="start"
+                ariaLabel="Appearance"
+                tooltip="Appearance"
+                tooltipSide="top"
+                className="popover"
+              >
+                <AppearanceControls
+                  mode={themeState.mode}
+                  accent={themeState.accent}
+                  onChange={(m, a) => applyTheme(m, a)}
+                  compact
+                />
+              </Popover>
+
+              <DropdownMenu
+                side="top"
+                align="end"
+                ariaLabel="Help and legal"
+                trigger={
+                  <button
+                    type="button"
+                    className={pane === 'help' ? 'sidebar-util-btn active' : 'sidebar-util-btn'}
+                    aria-label="Help and legal"
+                    title="Setup & help, license & terms, keyboard shortcuts"
+                  >
+                    <NavIcon paths={ICON.help} />
+                  </button>
+                }
+              >
+                <DropdownMenuItem onSelect={() => togglePane('help')}>
+                  Setup &amp; help
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setLegalViewerOpen(true)}>
+                  License &amp; terms
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setShortcutsOpen(true)}>
+                  Keyboard shortcuts (?)
+                </DropdownMenuItem>
+              </DropdownMenu>
+            </div>
+
+            <div className="sidebar-account-row">
+              <button
+                type="button"
+                className={pane === 'account' ? 'profile-row active' : 'profile-row'}
+                aria-label="Account"
+                onClick={() => togglePane('account')}
+              >
+                <span className="profile-avatar" aria-hidden="true">
+                  {session.user.name
+                    .split(/\s+/)
+                    .map((word) => word[0])
+                    .slice(0, 2)
+                    .join('')
+                    .toUpperCase()}
+                </span>
+                <span className="profile-meta">
+                  <span className="profile-name">{session.user.name}</span>
+                  <span className="profile-sub">
+                    {session.org.name} · {session.role}
+                  </span>
+                </span>
+              </button>
+              <Tooltip content="Log out" side="top">
+                <button
+                  type="button"
+                  className="sidebar-util-btn"
+                  aria-label="Log out"
+                  onClick={() => void handleLogout()}
+                >
+                  <NavIcon paths={ICON.logout} />
+                </button>
+              </Tooltip>
+            </div>
+          </div>
         </aside>
-        <ResizeHandle
-          label="Resize workspace sidebar"
-          handleProps={sidebarPane.handleProps}
-        />
+
+        {!sidebarCollapsed ? (
+          <ResizeHandle
+            label="Resize workspace sidebar"
+            handleProps={sidebarPane.handleProps}
+          />
+        ) : null}
 
         <div className="main-col">
-          {pane === null && selectedConversation ? (
-            <div className="workspace-tabbar">{paneTabs}</div>
+          {pane !== null ? (
+            <div
+              className={
+                sidebarCollapsed ? 'pane-nav-bar visible-always' : 'pane-nav-bar'
+              }
+            >
+              <button
+                type="button"
+                className="chat-topbar-btn"
+                aria-label="Open workspace menu"
+                onClick={handleOpenSidebar}
+              >
+                <NavIcon paths={ICON.sidebar} />
+              </button>
+              <button
+                type="button"
+                className="ghost small"
+                onClick={() => setPane(null)}
+              >
+                ← Chat
+              </button>
+            </div>
           ) : null}
+
           <div className={pane === null ? 'chat-slot' : 'chat-slot chat-slot-hidden'}>
-            <>
-              {selectedConversation ? (
+            {selectedConversation ? (
               <Chat
                 key={selectedConversation.id}
                 conversation={selectedConversation}
@@ -1277,14 +1305,6 @@ export function App() {
                 onEnabledMcpServersChanged={(servers) =>
                   handleConversationEnabledMcpsChanged(selectedConversation.id, servers)
                 }
-                onOpenDesktop={
-                  desktopAvailable
-                    ? () => {
-                        setSelectedDeviceId(selectedConversation.deviceId)
-                        setPane('desktop')
-                      }
-                    : undefined
-                }
                 onProjectChanged={(projectId) =>
                   handleConversationProjectChanged(selectedConversation.id, projectId)
                 }
@@ -1299,82 +1319,90 @@ export function App() {
                 onPendingScreenshotConsumed={handlePendingScreenshotConsumed}
                 highlightMessageId={highlightMessageId}
                 onHighlightConsumed={() => setHighlightMessageId(null)}
+                initialDraft={
+                  pendingDraft?.conversationId === selectedConversation.id
+                    ? { text: pendingDraft.text, files: pendingDraft.files }
+                    : null
+                }
+                onInitialDraftConsumed={() => setPendingDraft(null)}
+                sidebarCollapsed={sidebarCollapsed}
+                onOpenSidebar={handleOpenSidebar}
+                onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
+                onOpenDevices={() => setPane('devices')}
+                terminalAvailable={terminalAvailable}
+                filesAvailable={filesAvailable}
+                browserAvailable={browserAvailable}
+                desktopAvailable={desktopAvailable}
               />
             ) : (
-              <div className="chat-empty">
-                <div className="welcome-card">
-                  <h2>Welcome to Overseeker</h2>
-                  <p>
-                    Chat with coding agents on registered computers. Start a conversation against a
-                    machine — its available terminal, files, browser and desktop panes are one click
-                    away.
-                  </p>
-                  <div className="welcome-actions" role="group" aria-label="Get started">
-                    {canManageDevices ? (
-                      <button
-                        type="button"
-                        className="primary"
-                        title="Register an Open Terminal device in the sidebar: on a phone, tap ☰ to open it; on a desktop it is the Devices form on the left"
-                        onClick={handleShowDevices}
-                      >
-                        Add a device
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="secondary"
-                      title="OpenChamber links for this workspace — provision one or add an existing URL"
-                      onClick={() => togglePane('workspaces')}
-                    >
-                      Workspaces
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      title="Setup checklist, remote-computer quickstart, SSO and provider hints, troubleshooting"
-                      onClick={() => togglePane('help')}
-                    >
-                      Setup &amp; help
-                    </button>
-                  </div>
-                  <p className="muted small welcome-note">
-                    {canManageDevices
-                      ? `The device form lives in the sidebar${runnableDevices.length === 0 ? ' — register the hub’s Open Terminal or a remote computer first' : ''}.`
-                      : 'Only workspace owners and admins can add devices.'}{' '}
-                    No conversation selected yet.
-                  </p>
-                </div>
-              </div>
-              )}
-            </>
+              <NewChatCanvas
+                devices={runnableDevices}
+                selectedDeviceId={selectedDeviceId}
+                onSelectDevice={handleSelectDevice}
+                projects={projects}
+                orgName={session.org.name}
+                canManageDevices={canManageDevices}
+                onOpenDevices={handleShowDevices}
+                onOpenHelp={() => setPane('help')}
+                onStartChat={handleStartChat}
+                sidebarCollapsed={sidebarCollapsed}
+                onOpenSidebar={handleOpenSidebar}
+                pendingScreenshotId={pendingScreenshotId}
+                onPendingScreenshotConsumed={handlePendingScreenshotConsumed}
+                initialEphemeral={newChatEphemeral}
+              />
+            )}
           </div>
 
-          {pane === 'terminal' && selectedDevice && terminalAvailable ? (
-            <TerminalPanel
-              device={selectedDevice}
-              tabs={paneTabs}
-              onClose={() => setPane(null)}
-            />
+          {pane === 'devices' ? (
+            <section className="drawer devices-drawer" aria-label="Devices">
+              <div className="drawer-header view-header">
+                <h2>Devices</h2>
+                <div className="drawer-header-actions">
+                  <Button variant="ghost" size="sm" onClick={() => setPane(null)}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+              <div className="devices-body">
+                <Devices
+                  devices={devices}
+                  revealTick={focusDevicesTick}
+                  selectedId={selectedDeviceId}
+                  onSelect={handleSelectDevice}
+                  onCreate={handleAddDevice}
+                  canManage={canManageDevices}
+                  currentUserId={session.user.id}
+                  onChanged={() => void refreshDevices()}
+                />
+              </div>
+            </section>
           ) : null}
 
-          {pane === 'files' && selectedDevice && filesAvailable ? (
-            <FilesPanel device={selectedDevice} tabs={paneTabs} onClose={() => setPane(null)} />
-          ) : null}
-
-          {pane === 'browser' && selectedDevice && browserAvailable ? (
-            <BrowserPanel
-              key={`browser-${selectedDevice.id}`}
-              device={selectedDevice}
-              tabs={paneTabs}
-              onClose={() => setPane(null)}
-            />
+          {pane === 'usage' && termsAccepted ? (
+            <section className="drawer usage-drawer" aria-label="Usage and quotas">
+              <div className="drawer-header view-header">
+                <h2>Usage &amp; quotas</h2>
+                <div className="drawer-header-actions">
+                  <Button variant="ghost" size="sm" onClick={() => setPane(null)}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+              <div className="usage-body">
+                <UsagePanel
+                  conversationId={selectedConversationId}
+                  refreshKey={usageKey}
+                  canManageQuota={canViewAudit}
+                />
+              </div>
+            </section>
           ) : null}
 
           {pane === 'desktop' && selectedDevice && desktopAvailable ? (
             <DesktopPanel
               key={`desktop-${selectedDevice.id}`}
               device={selectedDevice}
-              tabs={paneTabs}
               onClose={() => setPane(null)}
             />
           ) : null}
