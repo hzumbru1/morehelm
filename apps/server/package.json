@@ -30,7 +30,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
+    "@types/node": "^26.6.12",
     "@types/nodemailer": "^7.0.12",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
