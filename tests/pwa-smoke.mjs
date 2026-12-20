@@ -127,7 +127,7 @@ test('cache version and precache entries change with assets and package version'
 })
 
 /** Minimal service-worker harness: no browser or real cache/network involved. */
-function workerHarness(source) {
+function workerHarness(source, customFetch) {
   const listeners = new Map()
   const stores = new Map()
   const failedCore = new Set()
@@ -176,6 +176,10 @@ function workerHarness(source) {
     async put(request, response) {
       this.entries.set(pathname(request), response)
     }
+
+    async delete(request) {
+      return this.entries.delete(pathname(request))
+    }
   }
 
   const caches = {
@@ -222,8 +226,9 @@ function workerHarness(source) {
       }
     },
     URL,
-    async fetch() {
+    async fetch(request) {
       fetchCalls += 1
+      if (customFetch) return customFetch(request)
       throw new Error('unexpected fetch in service-worker harness')
     },
   }
@@ -321,4 +326,57 @@ test('activation removes only old Overseeker caches and API requests bypass cach
     assert.equal(responded, false, `${path} must bypass respondWith and CacheStorage`)
   }
   assert.equal(worker.fetchCalls, 0, 'the worker leaves API networking to the browser')
+})
+
+test('cacheFirst refuses to cache text/html for static assets and evicts poisoned HTML entries', async (t) => {
+  const paths = await fixture(t)
+  const { result, source } = await stampFixture(paths)
+  const makeResp = (body, contentType) => ({
+    ok: true,
+    type: 'basic',
+    body,
+    headers: { get: (k) => (k.toLowerCase() === 'content-type' ? contentType : null) },
+    clone() {
+      return makeResp(body, contentType)
+    },
+  })
+
+  let nextNetworkResp = makeResp('<!doctype html><title>Oops</title>', 'text/html; charset=utf-8')
+  const worker = workerHarness(source, async () => nextNetworkResp)
+  await worker.dispatch('install')
+
+  const staleAssetReq = {
+    method: 'GET',
+    url: `${ORIGIN}/assets/stale-hash.js`,
+    mode: 'cors',
+    destination: 'script',
+  }
+
+  // 1. Network returns 200 text/html for a missing script -> must NOT be stored in runtime cache.
+  let respPromise
+  await worker.dispatch('fetch', {
+    request: staleAssetReq,
+    respondWith(p) {
+      respPromise = p
+    },
+  })
+  await respPromise
+  const runtimeCache = worker.stores.get(`${result.version}-runtime`)
+  assert.equal(runtimeCache?.entries.has('/assets/stale-hash.js') ?? false, false)
+
+  // 2. If a poisoned text/html entry already sits in cache, cacheFirst evicts it and refetches real JS.
+  const openedRuntime = await worker.caches.open(`${result.version}-runtime`)
+  await openedRuntime.put(staleAssetReq, makeResp('<!doctype html>', 'text/html; charset=utf-8'))
+  nextNetworkResp = makeResp('console.log("real js")', 'application/javascript; charset=utf-8')
+
+  let healedPromise
+  await worker.dispatch('fetch', {
+    request: staleAssetReq,
+    respondWith(p) {
+      healedPromise = p
+    },
+  })
+  const healed = await healedPromise
+  assert.equal(healed.body, 'console.log("real js")')
+  assert.equal(openedRuntime.entries.get('/assets/stale-hash.js')?.body, 'console.log("real js")')
 })

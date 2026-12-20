@@ -488,7 +488,15 @@ describe('the hub serves the install assets', () => {
       const template = await app.inject({ method: 'GET', url: '/install/systemd.service.template' })
       expect(template.statusCode).toBe(200)
       expect(template.body).toBe(readRepo('scripts/install/systemd.service.template'))
-      for (const url of ['/install/windows-task.ps1', '/install/nope.template']) {
+      for (const url of [
+        '/install/windows-task.ps1',
+        '/install/nope.template',
+        '/assets/index-stale-hash.js',
+        '/assets/index-stale-hash.css',
+        '/icons/missing-icon.png',
+        '/sw.js',
+        '/manifest.webmanifest',
+      ]) {
         const response = await app.inject({ method: 'GET', url })
         expect(response.statusCode, url).toBe(404)
         expect(response.body, url).not.toContain('<title>')
