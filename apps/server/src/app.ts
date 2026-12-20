@@ -720,9 +720,15 @@ function registerErrorHandlers(app: FastifyInstance, serveSpa = false): void {
   })
 }
 
+const STATIC_ASSET_EXT_RE =
+  /\.(?:js|mjs|cjs|css|map|json|webmanifest|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|wasm)$/i
+
 /**
  * True for a client-side route the SPA should render: a GET outside `/api`
- * (`/api` itself included). Query strings and hashes are not part of the path.
+ * (`/api` itself included) and outside static asset paths/extensions so a
+ * missing hashed Vite bundle returns 404 instead of `200 text/html` (which
+ * would poison browser/SW caches and leave clients on a blank screen).
+ * Query strings and hashes are not part of the path.
  */
 function isSpaRoute(request: FastifyRequest): boolean {
   if (request.method !== 'GET') return false
@@ -736,7 +742,12 @@ function isSpaRoute(request: FastifyRequest): boolean {
   } catch {
     /* compared as written */
   }
-  return pathname !== '/api' && !pathname.startsWith('/api/')
+  if (pathname === '/api' || pathname.startsWith('/api/')) return false
+  if (pathname === '/assets' || pathname.startsWith('/assets/')) return false
+  if (pathname === '/icons' || pathname.startsWith('/icons/')) return false
+  if (pathname === '/updates' || pathname.startsWith('/updates/')) return false
+  if (STATIC_ASSET_EXT_RE.test(pathname)) return false
+  return true
 }
 
 /**

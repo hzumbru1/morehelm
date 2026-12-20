@@ -263,12 +263,34 @@ async function networkFirstNavigation(request) {
   }
 }
 
-/** Cache-first for static assets; only successful same-origin replies are kept. */
+function isHtmlResponse(response) {
+  const ct = response && response.headers && typeof response.headers.get === 'function'
+    ? response.headers.get('content-type') || ''
+    : ''
+  return ct.toLowerCase().includes('text/html')
+}
+
+/**
+ * Cache-first for static assets; only successful non-HTML same-origin replies
+ * are kept so an SPA HTML fallback can never poison a JS/CSS asset entry.
+ */
 async function cacheFirst(request) {
   const cached = await caches.match(request)
-  if (cached) return cached
-  const response = await fetch(request)
-  if (response && response.ok && response.type === 'basic') {
+  if (cached && !isHtmlResponse(cached)) return cached
+  if (cached) {
+    // Evict a previously poisoned HTML entry across all Overseeker caches.
+    const keys = await caches.keys()
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith(SHELL_PREFIX))
+        .map(async (key) => {
+          const cache = await caches.open(key)
+          if (typeof cache.delete === 'function') await cache.delete(request)
+        }),
+    )
+  }
+  const response = await fetch(cached ? new Request(request.url, { cache: 'reload' }) : request)
+  if (response && response.ok && response.type === 'basic' && !isHtmlResponse(response)) {
     const cache = await caches.open(RUNTIME_CACHE)
     void cache.put(request, response.clone()).catch(() => undefined)
   }
