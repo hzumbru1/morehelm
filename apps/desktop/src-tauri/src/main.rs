@@ -11,6 +11,7 @@
 //! own copy of the UI and never forks it — see `docs/desktop-shell.md`.
 
 mod config;
+mod local_agent;
 mod menu;
 mod notify;
 mod quick_entry;
@@ -53,10 +54,18 @@ fn main() {
             session::desktop_logout,
             session::continue_without_sign_in,
             updater::check_for_updates,
+            local_agent::check_local_agent_status,
+            local_agent::start_local_agent,
+            local_agent::detect_local_model_servers,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let hub_url = config::resolve_hub_url(&handle);
+            if let Some(hub) = &hub_url {
+                if let Err(e) = local_agent::grant_hub_local_agent_capability(&handle, hub) {
+                    eprintln!("[overseeker-desktop] {e}");
+                }
+            }
 
             // The main window: the hub itself when configured, the first-run
             // setup page (a local asset) when it is not.

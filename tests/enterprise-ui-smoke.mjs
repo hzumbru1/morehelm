@@ -260,7 +260,18 @@ async function main() {
     check('First-run Legal Acceptance Gate modal appears on sign-in', gateAppeared)
     await page.eval(`document.querySelector('[role="dialog"] input[type="checkbox"]').click()`)
     await page.clickText('[role="dialog"] button', 'Accept & continue')
-    const gateDismissed = await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'legal modal dismissed')
+    const gateDismissed = await page.waitFor(
+      `!document.body.textContent.includes('Review & accept Overseeker Terms of Use')`,
+      'legal modal dismissed',
+    )
+    // First-run setup wizard opens automatically once when the user has 0 devices.
+    const wizardOpened = await page.waitFor(
+      `!!document.querySelector('[aria-label="First-run setup wizard"]')`,
+      'first-run setup wizard auto-open',
+    )
+    check('First-run setup wizard opens automatically once for 0-device users', wizardOpened)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Skip for now')
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'first-run wizard dismissed')
     const acceptCheckRes = await fetch(`${baseUrl}/api/account/legal-acceptance`, {
       headers: { cookie: `wb_session=${match[1]}` },
     })

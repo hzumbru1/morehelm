@@ -18,6 +18,10 @@
   var statusBox = $('status')
   var loginSection = $('login-section')
   var subtitle = $('subtitle')
+  var localAgentCard = $('local-agent-card')
+  var localAgentPill = $('local-agent-pill')
+  var localAgentMeta = $('local-agent-meta')
+  var startLocalAgentButton = $('start-local-agent')
 
   function invoke(cmd, args) {
     if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.core.invoke) {
@@ -115,6 +119,66 @@
       })
   })
 
+  function renderLocalAgentStatus(info) {
+    if (!localAgentCard || !localAgentPill || !localAgentMeta || !startLocalAgentButton) return
+    localAgentCard.classList.remove('hidden')
+    localAgentPill.classList.remove('ok', 'warn')
+    if (info.running && info.healthy) {
+      localAgentPill.textContent = 'Running'
+      localAgentPill.classList.add('ok')
+      localAgentMeta.textContent =
+        'Open Terminal is running silently at ' +
+        info.baseUrl +
+        '. After signing in, the first-run wizard pairs this computer in one click.'
+      startLocalAgentButton.classList.add('hidden')
+    } else if (info.openTerminal && info.openTerminal.installed) {
+      localAgentPill.textContent = 'Ready'
+      localAgentPill.classList.add('ok')
+      localAgentMeta.textContent =
+        'Open Terminal is installed on ' +
+        (info.hostname || 'this computer') +
+        '. Start it silently now or pair automatically after signing in.'
+      startLocalAgentButton.classList.remove('hidden')
+    } else {
+      localAgentPill.textContent = 'Not installed'
+      localAgentPill.classList.add('warn')
+      localAgentMeta.textContent =
+        'After signing in, the first-run wizard shows a one-line installer to connect this computer.'
+      startLocalAgentButton.classList.add('hidden')
+    }
+  }
+
+  function refreshLocalAgentStatus() {
+    invoke('check_local_agent_status')
+      .then(renderLocalAgentStatus)
+      .catch(function () {
+        // Non-fatal: keep setup screen focused on hub sign-in.
+      })
+  }
+
+  if (startLocalAgentButton) {
+    startLocalAgentButton.addEventListener('click', function () {
+      clearError()
+      startLocalAgentButton.disabled = true
+      startLocalAgentButton.textContent = 'Starting silently…'
+      invoke('start_local_agent')
+        .then(function (result) {
+          if (result && result.ok) {
+            refreshLocalAgentStatus()
+          } else {
+            showError((result && result.error) || 'Could not start local Open Terminal agent.')
+          }
+        })
+        .catch(function (err) {
+          showError(err && err.message ? err.message : String(err))
+        })
+        .then(function () {
+          startLocalAgentButton.disabled = false
+          startLocalAgentButton.textContent = 'Start local agent silently'
+        })
+    })
+  }
+
   // Initial state: prefill the hub URL if one is already stored (e.g. the
   // session expired and the user is back here to sign in again).
   invoke('get_desktop_status')
@@ -130,4 +194,6 @@
     .catch(function (err) {
       showError(err && err.message ? err.message : String(err))
     })
+
+  refreshLocalAgentStatus()
 })()
