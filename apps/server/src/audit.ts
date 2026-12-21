@@ -87,6 +87,8 @@ export const AUDIT_ACTIONS = {
   conversationFork: 'conversation.fork',
   conversationExport: 'conversation.export',
   conversationMessageTruncate: 'conversation.message_truncate',
+  conversationMessageBranch: 'conversation.message_branch',
+  conversationBranchSelect: 'conversation.branch_select',
   conversationMessageHidden: 'conversation.message_hidden',
   conversationCreate: 'conversation.create',
   conversationUpdate: 'conversation.update',

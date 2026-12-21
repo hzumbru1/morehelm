@@ -74,6 +74,7 @@ export class MockHarness implements HarnessRun {
       id: MOCK_PERMISSION_ID,
       tool: 'read_file',
       options: MOCK_PERMISSION_OPTIONS,
+      toolNameVerified: true,
     })
 
     const optionId = await new Promise<string | null>((resolve) => {

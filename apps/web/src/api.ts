@@ -16,6 +16,8 @@ import type {
   WebSearchResponse,
   WebSearchSettingsView,
   AppNotification,
+  BranchPromptResult,
+  BranchSelectResult,
   ChatAttachment,
   ChatMessage,
   Conversation,
@@ -2499,10 +2501,11 @@ export function respondPermission(
   conversationId: string,
   requestId: string,
   optionId: string,
+  options?: { allowForChat?: boolean },
 ): Promise<unknown> {
   return post<unknown>(
     `/api/conversations/${encodeURIComponent(conversationId)}/permissions/${encodeURIComponent(requestId)}`,
-    { optionId },
+    options?.allowForChat ? { optionId, allowForChat: true } : { optionId },
   )
 }
 
@@ -5746,6 +5749,38 @@ export function regenerateConversationMessage(
 }> {
   return post(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+  )
+}
+
+/**
+ * Non-destructively edit a user message into a sibling branch and start a run
+ * on the new branch while preserving the original turn and its descendants.
+ */
+export function branchConversationMessage(
+  conversationId: string,
+  messageId: string,
+  text: string,
+  attachmentIds?: string[],
+): Promise<BranchPromptResult> {
+  const body: Record<string, unknown> = { text }
+  if (attachmentIds && attachmentIds.length > 0) body.attachmentIds = attachmentIds
+  return post<BranchPromptResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/branch`,
+    body,
+  )
+}
+
+/**
+ * Switch a conversation's active branch to the selected sibling message's
+ * latest leaf and return the updated active branch messages.
+ */
+export function selectConversationBranch(
+  conversationId: string,
+  messageId: string,
+): Promise<BranchSelectResult> {
+  return post<BranchSelectResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/branches/select`,
+    { messageId },
   )
 }
 

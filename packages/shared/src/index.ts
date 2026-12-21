@@ -712,7 +712,39 @@ export interface ChatMessage {
    * struck/inactive; new prompts continue from the rewound point.
    */
   rewound?: boolean
+  /** Parent message id in the conversation branch tree (absent on root messages). */
+  parentMessageId?: string
+  /** 0-based index of this message among its siblings (present only when `branchCount > 1`). */
+  branchIndex?: number
+  /** Total sibling branch count at this turn (present only when `> 1`). */
+  branchCount?: number
+  /** Ordered sibling message ids sharing the same parent (present only when `branchCount > 1`). */
+  siblingMessageIds?: string[]
   createdAt: string
+}
+
+/**
+ * Synthetic permission option id accepted by `POST /api/conversations/:id/permissions/:requestId`
+ * (or paired with `{ optionId, allowForChat: true }`) to allow a safe, non-destructive
+ * tool for the remainder of the conversation.
+ */
+export const ALLOW_FOR_CHAT_OPTION_ID = 'allow_for_chat'
+
+/** Result of `POST /api/conversations/:id/messages/:messageId/branch`. */
+export interface BranchPromptResult {
+  ok: boolean
+  queued: boolean
+  conversationId: string
+  messageId: string
+  parentMessageId: string | null
+}
+
+/** Result of `POST /api/conversations/:id/branches/select`. */
+export interface BranchSelectResult {
+  ok: boolean
+  conversationId: string
+  activeLeafMessageId: string
+  messages: ChatMessage[]
 }
 
 /* ------------------------------------------------------- offline queue -- */
@@ -875,6 +907,19 @@ export type StreamEvent =
        */
       toolCallId?: string
       args?: unknown
+      /**
+       * True only when `tool` came from a structured `toolCall.name` (or the
+       * deterministic mock harness), never from agent-controlled prose
+       * `toolCall.title`. Server-side chat-allowlist checks fail closed unless
+       * this is explicitly `true`.
+       */
+      toolNameVerified?: boolean
+      /**
+       * True when the server permits adding this non-destructive tool to the
+       * conversation's in-memory allowlist (`allowForChat: true`). Never set
+       * for mutating, connector write, computer-use, or plan-mode permissions.
+       */
+      allowForChatEligible?: boolean
     }
   | {
       /**

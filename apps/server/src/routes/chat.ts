@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { GitStatus, HarnessId, RunOutcome, StreamEvent, Usage } from '@overseeker/shared'
 import {
+  ALLOW_FOR_CHAT_OPTION_ID,
   STEERING_NOTE_DEFAULT_BUDGET_TOKENS,
   assemblePromptContext,
   evaluateTriggeredKnowledge,
@@ -28,7 +29,19 @@ import { saveContextSnapshot } from '../context-blocks.js'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
-import { createHarness, type CreateHarnessOptions, type HarnessRun, type PromptAttachment } from '../harness.js'
+import {
+  computeAcpConfigFingerprint,
+  computeEnvSignature,
+  computeMcpSignature,
+  createHarness,
+  type AcpSession,
+  type AcpSessionPool,
+  type AcpSessionPoolKey,
+  type CreateHarnessOptions,
+  type HarnessRun,
+  type PromptAttachment,
+} from '../harness.js'
+import { hubDesktopTool, isPlanModeMutatingTool } from '../acp/acp.js'
 import {
   createRunRegistry,
   recordFinishedRun,
@@ -150,15 +163,20 @@ import type { OAuthConnectorAppRow } from '../oauth-connectors.js'
 import { buildUserInstructionsPromptBlock } from '../user-instructions.js'
 import {
   applyMessageTruncation,
+  collectAncestorMessages,
   conversationIdParam,
   findVisibleConversationRow,
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitleFromPrompt,
   insertMessage,
+  listMessageRows,
+  materializeLegacyChainIfNeeded,
   planMessageTruncation,
   requireCreatorConversationRow,
   requireVisibleConversationRow,
+  resolveMessageTree,
   type ConversationRow,
+  type MessageRow,
 } from './conversations.js'
 
 /** Live state for one in-flight prompt turn of one conversation. */
@@ -183,6 +201,31 @@ interface RunState {
   pendingPermissions: Set<string>
   /** Details of the pending permissions, keyed by request id (Mission Control / notifications). */
   pendingDetails: Map<string, PendingApproval>
+  /** Pending permission metadata for fail-closed chat-scoped allowlist checks. */
+  pendingMeta: Map<
+    string,
+    {
+      tool: string
+      options: Array<{ id: string; label: string }>
+      isConnectorApproval: boolean
+      isComputerUse: boolean
+      toolNameVerified: boolean
+    }
+  >
+  /** Request ids originating from hub connector approval gates (never chat-allowlistable). */
+  connectorApprovalIds: Set<string>
+  /** Whether this run executes in plan mode. */
+  planMode: boolean
+  /** Current leaf message id for chaining assistant/system segments onto the active branch. */
+  activeLeafMessageId: string
+  /** Original prompt text & first attachment filename for first-turn smart title refinement. */
+  userPromptText: string
+  firstAttachmentFilename: string | undefined
+  /**
+   * Expected auto-generated title to match via CAS when refining after the
+   * first assistant reply; null when the conversation was not auto-titled.
+   */
+  autoTitleInitial: string | null
   finished: boolean
   /** Who/where this run is, for the run registry, history and notifications. */
   userId: string
@@ -330,6 +373,8 @@ export interface ChatRouteDeps {
   isRestoring?: () => boolean
   /** Optional periodic SSE re-auth interval override (ms, for tests; default 5000). */
   sseReauthIntervalMs?: number
+  /** Optional warm ACP session pool shared across turns of the same conversation. */
+  acpSessionPool?: AcpSessionPool<AcpSession>
 }
 
 /** Who a run is started for: the session user, or a scheduled task's owner. */
@@ -384,6 +429,20 @@ export interface StartConversationRunInput {
    * either leaves the conversation exactly as it was.
    */
   withUserMessage?: (tx: Db) => Promise<void>
+  /** Explicit parent message id for the stored user message (null = root). */
+  parentMessageId?: string | null
+  /** Non-destructive branch target: create a sibling sharing this message's parent. */
+  branchFromMessageId?: string
+  /** Formatted prior branch transcript injected before the user message on branch runs. */
+  branchTranscriptContext?: string
+  /** Dispose any warm pooled ACP session for this conversation before starting. */
+  forceColdSession?: boolean
+}
+
+/** Identifiers returned when a conversation run starts. */
+export interface StartConversationRunResult {
+  userMessageId: string
+  parentMessageId: string | null
 }
 
 /** The programmatic handle {@link registerChatRoutes} returns. */
@@ -404,8 +463,294 @@ export interface ChatRoutesHandle {
   disconnectOrgUser(orgId: string, userId: string): number
   /** Immediately disconnect every open SSE stream across all conversations (backup restore / close). */
   disconnectAllSubscribers(): number
+  /** Clear chat-scoped permission allowlist for one conversation (delete/archive/plan-mode). */
+  clearConversationAllowlist(orgId: string, conversationId: string): void
+  /** Clear chat-scoped permission allowlists for one user in an org (offboarding/recovery). */
+  clearOrgUserAllowlists(orgId: string, userId: string): void
+  /** Clear every in-memory chat-scoped permission allowlist (backup restore / shutdown). */
+  clearAllAllowlists(): void
   /** Clear all finished-run replay buffers (backup restore). */
   clearRecent(): void
+}
+
+/**
+ * Strict fail-closed allowlist of actual built-in OpenCode non-network
+ * read/search tools eligible for per-chat "Allow for this chat" approval.
+ *
+ * Intentionally excludes file write/edit, shell/terminal execution, outbound
+ * network tools (`webfetch`, `websearch`), desktop control, hub connectors,
+ * MCP tools, and guessed/unshipped free tool names that a device's custom
+ * OpenCode tool file could claim (see `PLAN_MODE_READ_ONLY_TOOLS` in
+ * `src/acp/acp.ts`). The deterministic `mock` harness's `read_file` tool is
+ * permitted only when `harness === 'mock'`.
+ */
+export const CHAT_ALLOWLIST_SAFE_TOOLS: ReadonlySet<string> = new Set([
+  'read',
+  'grep',
+  'glob',
+  'list',
+  'lsp',
+  'todoread',
+  'codesearch',
+])
+
+/**
+ * Fail-closed check for whether a permission request may offer or be added to
+ * the per-chat "Allow for this chat" allowlist. Requires `toolNameVerified === true`
+ * (sourced from a structured `toolCall.name`, never prose `toolCall.title`).
+ */
+export function isChatAllowlistEligibleTool(
+  toolName: string,
+  context: {
+    isConnectorApproval?: boolean
+    isComputerUse?: boolean
+    planMode?: boolean
+    harness?: string
+    toolNameVerified?: boolean
+  } = {},
+): boolean {
+  if (context.toolNameVerified !== true) return false
+  if (context.planMode || context.isConnectorApproval || context.isComputerUse) return false
+  const normalized = toolName.trim().toLowerCase()
+  if (!normalized) return false
+  if (isPlanModeMutatingTool(normalized)) return false
+  if (hubDesktopTool(normalized) !== null) return false
+  if (context.harness === 'mock' && normalized === 'read_file') return true
+  return CHAT_ALLOWLIST_SAFE_TOOLS.has(normalized)
+}
+
+/**
+ * Select the single-use allow option from a permission request's option list.
+ * Never returns an "always" or deny/reject option.
+ */
+export function pickAllowOnceOptionId(
+  options: readonly { id: string; label: string }[],
+): string | null {
+  const exactAllowOnce = options.find((opt) => {
+    const id = opt.id.trim().toLowerCase()
+    return id === 'allow_once' || id === 'allow-once' || id === 'once' || id === 'allow'
+  })
+  if (exactAllowOnce) return exactAllowOnce.id
+  const fallback = options.find((opt) => {
+    const id = opt.id.trim().toLowerCase()
+    const label = opt.label.trim().toLowerCase()
+    const combined = `${id} ${label}`
+    if (/(?:always|deny|reject|cancel|never|for_chat|for-chat|all)/.test(combined)) return false
+    return /(?:allow|approve|accept|once)/.test(combined)
+  })
+  return fallback?.id ?? null
+}
+
+function isSingleUseAllowOption(
+  optionId: string,
+  options: readonly { id: string; label: string }[],
+): boolean {
+  const match = options.find((opt) => opt.id === optionId)
+  if (!match) return false
+  const id = match.id.trim().toLowerCase()
+  const label = match.label.trim().toLowerCase()
+  if (/(?:always|deny|reject|cancel|never)/.test(`${id} ${label}`)) return false
+  return /(?:allow|approve|accept|once)/.test(`${id} ${label}`)
+}
+
+const GENERIC_HEADING_RE =
+  /^(?:overview|summary|introduction|intro|answer|response|reply|result|results|solution|explanation|plan|steps|notes|details|conclusion|tldr|tl;dr|next steps|background|context)$/i
+
+const GENERIC_PROMPT_TITLE_RE =
+  /^(?:hi|hello|hey|help|please help|can you help|could you help|check this|look at this|fix this|explain this|what is this|summarize this|review this|question|quick question|test|please look at the attached)\b/i
+
+const ECHO_OR_BOILERPLATE_REPLY_RE =
+  /(?:\(mock harness\)|\(fake acp agent\)|^here is the file\.\s*you said:|^you said:\s*"|^the tool call was rejected|^(?:i'?m sorry|sorry|i cannot|i can't|as an ai)\b)/i
+
+function truncateConversationTitle(raw: string, maxLen = 60): string | null {
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (!collapsed) return null
+  if (collapsed.length <= maxLen) return collapsed.replace(/[.,;:!?-]+$/, '').trim() || collapsed
+  const slice = collapsed.slice(0, maxLen - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= 24 ? slice.slice(0, lastSpace) : slice
+  return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
+}
+
+const MAX_SMART_TITLE_REPLY_CHARS = 4_096
+const MAX_SMART_TITLE_LINE_CHARS = 512
+const MAX_SMART_TITLE_LINES = 24
+
+const SINGLE_FILLER_PREFIX_RE =
+  /^(?:sure|certainly|absolutely|of course|happy to help|great question|good question|here(?:'s| is| are)|below is|let(?:'s| me)|i(?:'ve| have| can| will|'ll)|to answer your question|in short|basically|overall|yes|no|okay|ok)(?=[,!:\s—-]|$)/i
+
+function stripMarkdownLinksLinear(raw: string): string {
+  let out = ''
+  let i = 0
+  while (i < raw.length) {
+    if (raw[i] === '[') {
+      const closeBracket = raw.indexOf(']', i + 1)
+      if (closeBracket > i + 1 && raw[closeBracket + 1] === '(') {
+        const closeParen = raw.indexOf(')', closeBracket + 2)
+        if (closeParen > closeBracket + 2) {
+          out += raw.slice(i + 1, closeBracket)
+          i = closeParen + 1
+          continue
+        }
+      }
+    }
+    out += raw[i]
+    i += 1
+  }
+  return out
+}
+
+function stripTrailingAtxHashesLinear(raw: string): string {
+  const trimmed = raw.trimEnd()
+  let end = trimmed.length
+  while (end > 0 && trimmed[end - 1] === '#') {
+    end -= 1
+  }
+  if (end < trimmed.length && end > 0 && /\s/.test(trimmed[end - 1]!)) {
+    return trimmed.slice(0, end).trimEnd()
+  }
+  return trimmed
+}
+
+function cleanInlineMarkdown(raw: string): string {
+  const bounded = raw.slice(0, MAX_SMART_TITLE_LINE_CHARS)
+  const withoutLinks = stripMarkdownLinksLinear(bounded)
+  const withoutMarks = withoutLinks.replace(/[*_`~]+/g, '')
+  const withoutTrailingHashes = stripTrailingAtxHashesLinear(withoutMarks)
+  return withoutTrailingHashes.replace(/\s+/g, ' ').trim()
+}
+
+function stripLeadingFillersLinear(raw: string): string {
+  let current = raw
+  for (let pass = 0; pass < 6; pass += 1) {
+    const match = SINGLE_FILLER_PREFIX_RE.exec(current)
+    if (!match) break
+    let nextIdx = match[0].length
+    while (nextIdx < current.length && /[,!:\s—-]/.test(current[nextIdx]!)) {
+      nextIdx += 1
+    }
+    if (nextIdx === match[0].length && nextIdx < current.length) break
+    current = current.slice(nextIdx)
+  }
+  return current.trim()
+}
+
+function extractBoundedNonFencedLines(assistantReply: string): string[] {
+  const bounded = assistantReply.slice(0, MAX_SMART_TITLE_REPLY_CHARS).replace(/\r\n?/g, '\n')
+  const rawLines = bounded.split('\n')
+  const lines: string[] = []
+  let inFence = false
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim()
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence || trimmed.length === 0) continue
+    lines.push(trimmed.slice(0, MAX_SMART_TITLE_LINE_CHARS))
+    if (lines.length >= MAX_SMART_TITLE_LINES) break
+  }
+  return lines
+}
+
+/**
+ * Refine a conversation's auto-generated title using both the opening user
+ * prompt and the first assistant reply's leading heading or topic sentence,
+ * with zero outbound network calls and strictly linear-time parsing.
+ *
+ * Returns null when neither input yields a clean title. Skips test/mock echo
+ * and apology boilerplate so automated fixtures keep deterministic titles.
+ */
+export function deriveSmartConversationTitle(
+  userPrompt: string,
+  assistantReply: string,
+  fallbackFilename?: string,
+): string | null {
+  const promptTitle = deriveConversationTitleFromPrompt(userPrompt, fallbackFilename)
+  const lines = extractBoundedNonFencedLines(assistantReply)
+  if (lines.length === 0) {
+    return promptTitle
+  }
+  const leadingSample = lines.slice(0, 4).join('\n').slice(0, MAX_SMART_TITLE_LINE_CHARS)
+  if (ECHO_OR_BOILERPLATE_REPLY_RE.test(leadingSample)) {
+    return promptTitle
+  }
+
+  // 1. Prefer a crisp leading Markdown heading (H1–H3) in the first few lines.
+  let headingCandidate: string | null = null
+  for (const line of lines.slice(0, 6)) {
+    const match = /^#{1,3}\s+(.+)$/.exec(line)
+    if (!match) continue
+    const cleaned = cleanInlineMarkdown(match[1] ?? '')
+    if (cleaned.length < 6 || GENERIC_HEADING_RE.test(cleaned)) continue
+    headingCandidate = truncateConversationTitle(cleaned)
+    if (headingCandidate) break
+  }
+  if (headingCandidate) return headingCandidate
+
+  // 2. Otherwise extract the first non-filler topic sentence and use it when
+  //    the prompt title is missing, generic, very short, or truncated.
+  const firstProseLine = lines.find((line) => !/^#{1,6}\s/.test(line) && !/^[-=_*]{3,}$/.test(line))
+  let topicCandidate: string | null = null
+  if (firstProseLine) {
+    const strippedBullet = firstProseLine.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '')
+    const cleaned = stripLeadingFillersLinear(cleanInlineMarkdown(strippedBullet))
+    const sentenceMatch = /^(.+?)(?:[.!?](?:\s|$)|$)/.exec(cleaned)
+    const sentence = (sentenceMatch?.[1] ?? cleaned).trim()
+    if (sentence.length >= 8 && !ECHO_OR_BOILERPLATE_REPLY_RE.test(sentence)) {
+      const capitalized = sentence.charAt(0).toUpperCase() + sentence.slice(1)
+      topicCandidate = truncateConversationTitle(capitalized)
+    }
+  }
+
+  if (!promptTitle) return topicCandidate
+  const promptLooksWeak =
+    promptTitle.length < 18 ||
+    promptTitle.endsWith('…') ||
+    GENERIC_PROMPT_TITLE_RE.test(promptTitle)
+  if (promptLooksWeak && topicCandidate) return topicCandidate
+  return promptTitle
+}
+
+const MAX_BRANCH_CONTEXT_CHARS = 24_000
+
+/**
+ * Format prior branch ancestor messages into a bounded context block for a
+ * newly branched turn so the fresh ACP session sees the conversation up to the
+ * branch point without altering normal linear prompt assembly.
+ */
+function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string | undefined {
+  const usable = ancestors.filter(
+    (row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1 && row.content.trim().length > 0,
+  )
+  if (usable.length === 0) return undefined
+  const neutralise = (value: string) =>
+    value.replace(/\[End of prior branch history\]/gi, '[End of prior branch history (escaped)]')
+  const entries = usable.map((row) => {
+    const speaker =
+      row.role === 'user' ? 'User' : row.role === 'assistant' ? 'Assistant' : 'System'
+    return `${speaker}: ${neutralise(row.content.trim())}`
+  })
+  // Keep the most recent turns if total exceeds the bounded char budget.
+  const kept: string[] = []
+  let totalChars = 0
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!
+    const nextLen = totalChars + entry.length + (kept.length > 0 ? 2 : 0)
+    if (nextLen > MAX_BRANCH_CONTEXT_CHARS && kept.length > 0) break
+    kept.push(
+      entry.length > MAX_BRANCH_CONTEXT_CHARS
+        ? `${entry.slice(0, MAX_BRANCH_CONTEXT_CHARS - 1)}…`
+        : entry,
+    )
+    totalChars = nextLen
+  }
+  kept.reverse()
+  return (
+    '[Prior conversation history on this branch (context for the edited message below):]\n' +
+    kept.join('\n\n') +
+    '\n[End of prior branch history]'
+  )
 }
 
 
@@ -459,7 +804,41 @@ export function registerChatRoutes(
   const activeUserRuns = deps.activeUserRuns ?? new Map<string, number>()
   const recent = new Map<string, StreamEvent[]>()
   const subscribers = new Map<string, Set<Subscriber>>()
+  /**
+   * In-memory per-conversation allowlist for non-destructive read/search tools,
+   * keyed strictly by `(orgId, userId, conversationId)`. Cleared on delete,
+   * archive, plan-mode activation, offboarding, recovery hold, backup restore,
+   * and server shutdown.
+   */
+  const chatPermissionAllowlist = new Map<string, Set<string>>()
   const sseReauthIntervalMs = deps.sseReauthIntervalMs ?? CHAT_SSE_REAUTH_INTERVAL_MS
+
+  function allowlistScopeKey(orgId: string, userId: string, conversationId: string): string {
+    return `${orgId}\0${userId}\0${conversationId}`
+  }
+
+  function clearConversationAllowlist(orgId: string, conversationId: string): void {
+    const prefix = `${orgId}\0`
+    const suffix = `\0${conversationId}`
+    for (const key of [...chatPermissionAllowlist.keys()]) {
+      if (key.startsWith(prefix) && key.endsWith(suffix)) {
+        chatPermissionAllowlist.delete(key)
+      }
+    }
+  }
+
+  function clearOrgUserAllowlists(orgId: string, userId: string): void {
+    const prefix = `${orgId}\0${userId}\0`
+    for (const key of [...chatPermissionAllowlist.keys()]) {
+      if (key.startsWith(prefix)) {
+        chatPermissionAllowlist.delete(key)
+      }
+    }
+  }
+
+  function clearAllAllowlists(): void {
+    chatPermissionAllowlist.clear()
+  }
 
   function broadcast(conversationId: string, event: StreamEvent): void {
     const set = subscribers.get(conversationId)
@@ -504,6 +883,10 @@ export function registerChatRoutes(
 
   function disconnectConversation(conversationId: string): number {
     recent.delete(conversationId)
+    const suffix = `\0${conversationId}`
+    for (const key of [...chatPermissionAllowlist.keys()]) {
+      if (key.endsWith(suffix)) chatPermissionAllowlist.delete(key)
+    }
     const set = subscribers.get(conversationId)
     if (!set) return 0
     let count = 0
@@ -519,6 +902,7 @@ export function registerChatRoutes(
   }
 
   function disconnectOrgUser(orgId: string, userId: string): number {
+    clearOrgUserAllowlists(orgId, userId)
     let count = 0
     for (const set of [...subscribers.values()]) {
       for (const subscriber of [...set]) {
@@ -535,6 +919,7 @@ export function registerChatRoutes(
   }
 
   function disconnectAllSubscribers(): number {
+    clearAllAllowlists()
     let count = 0
     for (const set of [...subscribers.values()]) {
       for (const subscriber of [...set]) {
@@ -554,6 +939,7 @@ export function registerChatRoutes(
   }
 
   app.addHook('onClose', () => {
+    clearAllAllowlists()
     disconnectAllSubscribers()
   })
 
@@ -600,6 +986,8 @@ export function registerChatRoutes(
     runs.delete(state.conversationId)
     state.pendingPermissions.clear()
     state.pendingDetails.clear()
+    state.pendingMeta.clear()
+    state.connectorApprovalIds.clear()
 
     let assistantMessageId: string | null = state.lastAssistantMessageId
     try {
@@ -609,27 +997,67 @@ export function registerChatRoutes(
       // Persist the assistant turn (only when it produced text), followed
       // by any compaction notes that were deferred while an artifact fence
       // stayed open until run end.
+      let leafAdvanced = false
       if (state.assistantText.length > 0) {
         const assistantMsg = await insertMessage(db, {
           conversationId: state.conversationId,
           role: 'assistant',
           content: state.assistantText,
+          parentMessageId: state.activeLeafMessageId,
         })
         assistantMessageId = assistantMsg.id
-        await db.run('UPDATE conversations SET updated_at = $1 WHERE id = $2 AND org_id = $3', [
-          nowIso(),
-          state.conversationId,
-          state.orgId,
-        ])
+        state.activeLeafMessageId = assistantMsg.id
+        leafAdvanced = true
       }
       if (state.deferredCompactionNotes.length > 0) {
         const remaining = state.deferredCompactionNotes.splice(0)
         for (const note of remaining) {
-          await insertMessage(db, {
+          const noteMsg = await insertMessage(db, {
             conversationId: state.conversationId,
             role: 'system',
             content: note,
+            parentMessageId: state.activeLeafMessageId,
           })
+          state.activeLeafMessageId = noteMsg.id
+          leafAdvanced = true
+        }
+      }
+      if (leafAdvanced) {
+        await db.run(
+          'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
+          [state.activeLeafMessageId, nowIso(), state.conversationId, state.orgId, state.userId],
+        )
+      }
+      // Refine auto-generated conversation title after the first assistant reply
+      // using an atomic compare-and-set on the initial auto-title so a manual
+      // rename by the user (before or during the run) is never overwritten.
+      if (
+        state.autoTitleInitial !== null &&
+        state.outcome !== 'cancelled' &&
+        state.outcome !== 'failed' &&
+        state.assistantText.trim().length > 0
+      ) {
+        const refinedTitle = deriveSmartConversationTitle(
+          state.userPromptText,
+          state.assistantText,
+          state.firstAttachmentFilename,
+        )
+        if (refinedTitle && refinedTitle !== state.autoTitleInitial) {
+          const renamed = await db.run(
+            'UPDATE conversations SET title = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5 AND title = $6',
+            [
+              refinedTitle,
+              nowIso(),
+              state.conversationId,
+              state.orgId,
+              state.userId,
+              state.autoTitleInitial,
+            ],
+          )
+          if (renamed > 0) {
+            state.conversationTitle = refinedTitle
+            if (state.registryEntry) state.registryEntry.conversationTitle = refinedTitle
+          }
         }
       }
     } catch (err) {
@@ -766,20 +1194,33 @@ export function registerChatRoutes(
     state.assistantText = ''
     state.writes = state.writes
       .then(async () => {
+        let leafChanged = false
         if (segment.length > 0) {
           const message = await insertMessage(db, {
             conversationId: state.conversationId,
             role: 'assistant',
             content: segment,
+            parentMessageId: state.activeLeafMessageId,
           })
           state.lastAssistantMessageId = message.id
+          state.activeLeafMessageId = message.id
+          leafChanged = true
         }
         for (const note of notes) {
-          await insertMessage(db, {
+          const noteMsg = await insertMessage(db, {
             conversationId: state.conversationId,
             role: 'system',
             content: note,
+            parentMessageId: state.activeLeafMessageId,
           })
+          state.activeLeafMessageId = noteMsg.id
+          leafChanged = true
+        }
+        if (leafChanged) {
+          await db.run(
+            'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
+            [state.activeLeafMessageId, nowIso(), state.conversationId, state.orgId, state.userId],
+          )
         }
       })
       .catch((err: unknown) => {
@@ -789,30 +1230,53 @@ export function registerChatRoutes(
 
   function emitInto(state: RunState, event: StreamEvent): void {
     if (state.finished) return
-    state.events.push(event)
-    if (event.type === 'message.delta') {
-      state.assistantText += event.text
-      if (state.deferredCompactionNotes.length > 0 && !hasOpenMarkdownFence(state.assistantText)) {
-        const notes = state.deferredCompactionNotes.splice(0)
-        flushCompactionSegment(state, notes)
-      }
-    } else if (event.type === 'tool.call') {
-      // Hand the call to the checkpoint tracker; its pre-image comes
-      // from the run-start snapshot first (see checkpoints.ts for why
-      // an observation-time read alone cannot be trusted).
-      queueCheckpointObserve(state, event.name, event.args)
-    } else if (event.type === 'usage') {
-      const usage = event.usage
-      state.writes = state.writes.then(() => persistUsage(state, usage)).catch((err: unknown) => {
-        app.log.error({ err }, 'failed to persist chat usage')
-      })
-    } else if (event.type === 'permission.request') {
+    let eventToEmit: StreamEvent = event
+    if (event.type === 'permission.request') {
       // A permission request also precedes execution (the agent waits
       // for the answer), so it is a second capture point for the same
       // edit; the tracker dedupes by path, first observation wins.
       queueCheckpointObserve(state, event.tool, event.args ?? {})
+      const isConnectorApproval = state.connectorApprovalIds.has(event.id)
+      const toolNameVerified = event.toolNameVerified === true
+      const eligible = isChatAllowlistEligibleTool(event.tool, {
+        isConnectorApproval,
+        isComputerUse: false,
+        planMode: state.planMode,
+        harness: state.harness,
+        toolNameVerified,
+      })
+      const allowOnceId = eligible ? pickAllowOnceOptionId(event.options) : null
+      const scopeKey = allowlistScopeKey(state.orgId, state.userId, state.conversationId)
+      const normalizedTool = event.tool.trim().toLowerCase()
+      if (
+        toolNameVerified &&
+        eligible &&
+        allowOnceId &&
+        state.outcome !== 'cancelled' &&
+        chatPermissionAllowlist.get(scopeKey)?.has(normalizedTool)
+      ) {
+        // Auto-approve safe, previously chat-allowlisted read/search tools on a
+        // microtask so harnesses that register their pending waiter right after
+        // calling emit() (e.g. MockHarness) always receive the response cleanly.
+        queueMicrotask(() => {
+          if (!state.finished && state.outcome !== 'cancelled') {
+            state.run.respondPermission(event.id, allowOnceId)
+          }
+        })
+        return
+      }
+      if (eligible && allowOnceId) {
+        eventToEmit = { ...event, allowForChatEligible: true }
+      }
       if (state.outcome !== 'cancelled') {
         state.pendingPermissions.add(event.id)
+        state.pendingMeta.set(event.id, {
+          tool: event.tool,
+          options: event.options,
+          isConnectorApproval,
+          isComputerUse: false,
+          toolNameVerified,
+        })
         state.pendingDetails.set(event.id, {
           requestId: event.id,
           tool: event.tool,
@@ -844,6 +1308,25 @@ export function registerChatRoutes(
             app.log.error({ err }, 'failed to create the approval notification')
           })
       }
+    }
+
+    state.events.push(eventToEmit)
+    if (event.type === 'message.delta') {
+      state.assistantText += event.text
+      if (state.deferredCompactionNotes.length > 0 && !hasOpenMarkdownFence(state.assistantText)) {
+        const notes = state.deferredCompactionNotes.splice(0)
+        flushCompactionSegment(state, notes)
+      }
+    } else if (event.type === 'tool.call') {
+      // Hand the call to the checkpoint tracker; its pre-image comes
+      // from the run-start snapshot first (see checkpoints.ts for why
+      // an observation-time read alone cannot be trusted).
+      queueCheckpointObserve(state, event.name, event.args)
+    } else if (event.type === 'usage') {
+      const usage = event.usage
+      state.writes = state.writes.then(() => persistUsage(state, usage)).catch((err: unknown) => {
+        app.log.error({ err }, 'failed to persist chat usage')
+      })
     } else if (event.type === 'computer_use.approval_request') {
       // The hub's own card joins the same pending set the harness's
       // permissions use, so Mission Control shows the run waiting, the
@@ -854,6 +1337,13 @@ export function registerChatRoutes(
       // already reads correctly.
       const label = `desktop actions on ${state.deviceName}`
       state.pendingPermissions.add(event.id)
+      state.pendingMeta.set(event.id, {
+        tool: event.tool,
+        options: event.options,
+        isConnectorApproval: false,
+        isComputerUse: true,
+        toolNameVerified: false,
+      })
       state.pendingDetails.set(event.id, {
         requestId: event.id,
         tool: label,
@@ -889,6 +1379,7 @@ export function registerChatRoutes(
       // event itself clears the card in every tab, including one that
       // replays the buffer later.
       state.pendingPermissions.delete(event.id)
+      state.pendingMeta.delete(event.id)
       state.pendingDetails.delete(event.id)
       state.writes = state.writes
         .then(() => resolveApprovalNotifications(db, state.conversationId, event.id))
@@ -920,7 +1411,7 @@ export function registerChatRoutes(
       state.lastError = event.message
     }
 
-    broadcast(state.conversationId, event)
+    broadcast(state.conversationId, eventToEmit)
 
     if (event.type === 'error') {
       // Always terminate the stream so a client is never left waiting.
@@ -940,9 +1431,47 @@ export function registerChatRoutes(
    * the approval notification so its actions disappear everywhere. False
    * when the request is not pending.
    */
-  function answerRunPermission(state: RunState, requestId: string, optionId: string): boolean {
+  function answerRunPermission(
+    state: RunState,
+    requestId: string,
+    optionId: string,
+    options: { allowForChat?: boolean } = {},
+  ): boolean {
     if (state.finished || state.outcome === 'cancelled') return false
     if (!state.pendingPermissions.has(requestId)) return false
+    const meta = state.pendingMeta.get(requestId)
+    const wantsAllowForChat =
+      options.allowForChat === true || optionId === ALLOW_FOR_CHAT_OPTION_ID
+    let effectiveOptionId = optionId
+    if (wantsAllowForChat) {
+      if (
+        !meta ||
+        !isChatAllowlistEligibleTool(meta.tool, {
+          isConnectorApproval: meta.isConnectorApproval,
+          isComputerUse: meta.isComputerUse,
+          planMode: state.planMode,
+          harness: state.harness,
+          toolNameVerified: meta.toolNameVerified,
+        })
+      ) {
+        throw new BadRequestError(
+          'this action cannot be allowlisted for the whole chat; approve it once or deny it',
+        )
+      }
+      if (optionId === ALLOW_FOR_CHAT_OPTION_ID) {
+        const resolved = pickAllowOnceOptionId(meta.options)
+        if (!resolved) {
+          throw new BadRequestError(
+            'no single-use allow option is available on this permission request',
+          )
+        }
+        effectiveOptionId = resolved
+      } else if (!isSingleUseAllowOption(optionId, meta.options)) {
+        throw new BadRequestError(
+          'allowForChat can only be used with a single-use allow option',
+        )
+      }
+    }
     // The computer-use registry goes first, because it owns the wait and
     // the harness has never heard of this request id. Null means the
     // card isn't the hub's; false means it is, but the option wasn't one
@@ -953,7 +1482,7 @@ export function registerChatRoutes(
       conversationId: state.conversationId,
       runId: state.runId,
       requestId,
-      optionId,
+      optionId: effectiveOptionId,
     })
     if (computerUse === false) {
       throw new BadRequestError(
@@ -966,7 +1495,7 @@ export function registerChatRoutes(
       conversationId: state.conversationId,
       runId: state.runId,
       requestId,
-      optionId,
+      optionId: effectiveOptionId,
     })
     if (connectorAnswer === false) {
       throw new BadRequestError(
@@ -975,7 +1504,9 @@ export function registerChatRoutes(
     }
     if (connectorAnswer) {
       state.pendingPermissions.delete(requestId)
+      state.pendingMeta.delete(requestId)
       state.pendingDetails.delete(requestId)
+      state.connectorApprovalIds.delete(requestId)
       state.writes = state.writes
         .then(() => resolveApprovalNotifications(db, state.conversationId, requestId))
         .catch((err: unknown) => {
@@ -983,9 +1514,19 @@ export function registerChatRoutes(
         })
       return true
     }
+    if (wantsAllowForChat && meta) {
+      const scopeKey = allowlistScopeKey(state.orgId, state.userId, state.conversationId)
+      let allowed = chatPermissionAllowlist.get(scopeKey)
+      if (!allowed) {
+        allowed = new Set()
+        chatPermissionAllowlist.set(scopeKey, allowed)
+      }
+      allowed.add(meta.tool.trim().toLowerCase())
+    }
     state.pendingPermissions.delete(requestId)
+    state.pendingMeta.delete(requestId)
     state.pendingDetails.delete(requestId)
-    state.run.respondPermission(requestId, optionId)
+    state.run.respondPermission(requestId, effectiveOptionId)
     state.writes = state.writes
       .then(() => resolveApprovalNotifications(db, state.conversationId, requestId))
       .catch((err: unknown) => {
@@ -1014,7 +1555,12 @@ export function registerChatRoutes(
     // cancel so a cancelled run can never accept permission responses during
     // its shutdown grace window.
     state.pendingPermissions.clear()
+    state.pendingMeta.clear()
     state.pendingDetails.clear()
+    state.connectorApprovalIds.clear()
+    // Dispose any warm pooled ACP session for this conversation immediately so
+    // cancelled work never leaves a dirty or half-cancelled session pooled.
+    void deps.acpSessionPool?.disposeForConversation(state.orgId, state.conversationId)
     // Revoke the computer-use grant synchronously, BEFORE asking the
     // harness to cancel (#69). Cancel is a request to a possibly
     // wedged harness; the grant is the hub's own capability, and the
@@ -1102,7 +1648,7 @@ export function registerChatRoutes(
         }
       }
 
-      await startRun({
+      await startRunInternal({
         actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
         conversation,
         text,
@@ -1126,6 +1672,10 @@ export function registerChatRoutes(
    * events, exactly like an interactive prompt).
    */
   async function startRun(input: StartConversationRunInput): Promise<void> {
+    await startRunInternal(input)
+  }
+
+  async function startRunInternal(input: StartConversationRunInput): Promise<StartConversationRunResult> {
     const { actor, conversation } = input
     const text = input.text
     const attachmentIds = input.attachmentIds ?? []
@@ -1805,6 +2355,16 @@ export function registerChatRoutes(
               meta: `${projectRagChunkCount} cited passage(s) from ${projectRagAttachmentCount} of ${projectRagTotalFiles} indexed file(s)`,
             }]
           : []),
+        ...(input.branchTranscriptContext
+          ? [{
+              id: 'branch-history',
+              label: 'Prior branch history',
+              kind: 'sources' as const,
+              placement: 'body' as const,
+              order: 18,
+              content: input.branchTranscriptContext,
+            }]
+          : []),
         {
           id: 'user-message',
           label: 'Message',
@@ -1883,6 +2443,48 @@ export function registerChatRoutes(
           runCwd = realWorkspaceRoot ?? process.cwd()
         }
       }
+      if (input.forceColdSession) {
+        await deps.acpSessionPool?.disposeForConversation(actor.orgId, conversation.id)
+      }
+      if (conversation.harness === 'opencode' && deps.acpSessionPool) {
+        const mcpSignature = computeMcpSignature(runMcpServers)
+        const envSignature = computeEnvSignature(effectiveHarnessOptions.extraEnv)
+        const sharedModelSlug = parseSharedModelRef(effectiveModel)?.slug ?? null
+        const effectivePoolCwd = harnessOptions.remote
+          ? (conversation.cwd ?? null)
+          : (runCwd ?? conversation.cwd ?? null)
+        const configFingerprint = computeAcpConfigFingerprint({
+          model: effectiveModel,
+          cwd: effectivePoolCwd,
+          planMode: conversation.plan_mode === 1,
+          computerUse: computerUseEnabled,
+          mcpSignature,
+          sharedModelSlug,
+          ...(envSignature ? { envSignature } : {}),
+        })
+        const sessionPoolKey: AcpSessionPoolKey = {
+          orgId: actor.orgId,
+          userId: actor.userId,
+          conversationId: conversation.id,
+          deviceId: conversation.device_id,
+          configFingerprint,
+        }
+        // Per-run bearer tokens (computer-use, web-search, hub connectors,
+        // shared-model proxy) are revoked at turn end, so sessions carrying
+        // those short-lived grants must not be parked warm for later turns.
+        const hasRunScopedRevokedGrant = Boolean(
+          revokeComputerUse ||
+            revokeWebSearch ||
+            issuedConnectorGrants.length > 0 ||
+            revokeSharedModel,
+        )
+        effectiveHarnessOptions = {
+          ...effectiveHarnessOptions,
+          sessionPool: deps.acpSessionPool,
+          sessionPoolKey,
+          allowPoolReturn: !hasRunScopedRevokedGrant,
+        }
+      }
       const harnessInput = {
         conversationId: conversation.id,
         text: promptText,
@@ -1906,41 +2508,64 @@ export function registerChatRoutes(
         }
       }
       const now = nowIso()
+      const wasDefaultTitle = conversation.title === DEFAULT_CONVERSATION_TITLE
+      let autoTitleInitial: string | null = null
+      let storedParentMessageId: string | null = null
       const storeUserMessage = async (handle: Db) => {
+        let parentId: string | null
+        if (input.branchFromMessageId) {
+          const { rows } = await materializeLegacyChainIfNeeded(handle, actor.orgId, conversation.id)
+          const branchTarget = rows.find((row) => row.id === input.branchFromMessageId)
+          if (!branchTarget) throw new NotFoundError('message not found')
+          parentId = branchTarget.parent_message_id ?? null
+        } else if (input.parentMessageId !== undefined) {
+          parentId = input.parentMessageId
+        } else {
+          const { activeLeafMessageId } = await materializeLegacyChainIfNeeded(
+            handle,
+            actor.orgId,
+            conversation.id,
+          )
+          parentId = activeLeafMessageId
+        }
+        storedParentMessageId = parentId
         const stored = await insertMessage(handle, {
           conversationId: conversation.id,
           role: 'user',
           content: text,
           attachments:
             attachmentRows.length > 0 ? attachmentRows.map(rowToChatAttachment) : undefined,
+          parentMessageId: parentId,
           createdAt: now,
         })
-        const autoTitle =
-          conversation.title === DEFAULT_CONVERSATION_TITLE
-            ? deriveConversationTitleFromPrompt(text, attachmentRows[0]?.filename)
-            : null
+        const autoTitle = wasDefaultTitle
+          ? deriveConversationTitleFromPrompt(text, attachmentRows[0]?.filename)
+          : null
         if (autoTitle) {
           await handle.run(
-            'UPDATE conversations SET title = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
-            [autoTitle, now, conversation.id, actor.orgId, actor.userId],
+            'UPDATE conversations SET title = $1, active_leaf_message_id = $2, updated_at = $3 WHERE id = $4 AND org_id = $5 AND user_id = $6',
+            [autoTitle, stored.id, now, conversation.id, actor.orgId, actor.userId],
           )
           conversation.title = autoTitle
+          autoTitleInitial = autoTitle
         } else {
-          await handle.run('UPDATE conversations SET updated_at = $1 WHERE id = $2 AND org_id = $3', [
-            now,
-            conversation.id,
-            actor.orgId,
-          ])
+          await handle.run(
+            'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
+            [stored.id, now, conversation.id, actor.orgId, actor.userId],
+          )
+          if (wasDefaultTitle) autoTitleInitial = DEFAULT_CONVERSATION_TITLE
         }
+        conversation.active_leaf_message_id = stored.id
         return stored
       }
       const withUserMessage = input.withUserMessage
-      const userMessage = withUserMessage
-        ? await withTransaction(db, async (tx) => {
-            await withUserMessage(tx)
-            return storeUserMessage(tx)
-          })
-        : await storeUserMessage(db)
+      const userMessage =
+        withUserMessage || input.branchFromMessageId
+          ? await withTransaction(db, async (tx) => {
+              if (withUserMessage) await withUserMessage(tx)
+              return storeUserMessage(tx)
+            })
+          : await storeUserMessage(db)
       await writeAudit(db, {
         orgId: actor.orgId,
         actorUserId: actor.userId,
@@ -2035,6 +2660,13 @@ export function registerChatRoutes(
         lastAssistantMessageId: null,
         pendingPermissions: new Set(),
         pendingDetails: new Map(),
+        pendingMeta: new Map(),
+        connectorApprovalIds: new Set(),
+        planMode: conversation.plan_mode === 1,
+        activeLeafMessageId: userMessage.id,
+        userPromptText: text,
+        firstAttachmentFilename: attachmentRows[0]?.filename,
+        autoTitleInitial,
         finished: false,
         userId: actor.userId,
         userName: actor.userName,
@@ -2062,6 +2694,7 @@ export function registerChatRoutes(
         writes: Promise.resolve(),
         checkpointWrites: Promise.resolve(),
       }
+      recent.delete(conversation.id)
       runs.set(conversation.id, state)
       // Now that the run state exists, the grant can reach the person who
       // answers its card. Until this binding the gate fails closed, which
@@ -2073,10 +2706,17 @@ export function registerChatRoutes(
       })
       for (const connectorGrant of issuedConnectorGrants) {
         connectorGrant.bindHost({
-          onPermissionRequest: (event) => emitInto(state, event),
+          onPermissionRequest: (event) => {
+            if (event.type === 'permission.request') {
+              state.connectorApprovalIds.add(event.id)
+            }
+            emitInto(state, event)
+          },
           onPermissionCleared: (requestId) => {
             state.pendingPermissions.delete(requestId)
+            state.pendingMeta.delete(requestId)
             state.pendingDetails.delete(requestId)
+            state.connectorApprovalIds.delete(requestId)
           },
         })
       }
@@ -2134,6 +2774,7 @@ export function registerChatRoutes(
           state.harnessSettled = true
         }
       })()
+      return { userMessageId: userMessage.id, parentMessageId: storedParentMessageId }
     } finally {
       if (!handedOff) {
         // Failed quota checks and persistence must never leave a phantom run
@@ -2220,6 +2861,8 @@ export function registerChatRoutes(
           attachmentIds: plan.restoredAttachments.map((attachment) => attachment.id),
           ip: clientIp(request),
           hubOrigin: resolveHubOrigin(),
+          parentMessageId: plan.parentMessageId,
+          forceColdSession: true,
           withUserMessage: (tx) =>
             applyMessageTruncation(tx, session.org.id, conversation.id, plan),
         })
@@ -2240,6 +2883,99 @@ export function registerChatRoutes(
           ...(plan.restoredAttachments.length > 0
             ? { restoredAttachments: plan.restoredAttachments }
             : {}),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  /**
+   * Non-destructive message edit & conversation branching (schema v55).
+   *
+   * Keeps the original user message and all of its descendants intact, creates
+   * a sibling user message sharing the same `parent_message_id`, switches
+   * `active_leaf_message_id` to the new branch, disposes any warm pooled ACP
+   * session for this conversation, and starts a run with prior branch
+   * transcript context. Creator-only; refuses with 409 while a run is active.
+   */
+  app.post(
+    '/api/conversations/:id/messages/:messageId/branch',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        if (deps.isRestoring?.()) {
+          throw new HttpError(503, 'backup restore is in progress; try again shortly')
+        }
+        if (conversation.archived_at) {
+          throw new ConflictError(
+            'this conversation is archived; restore it before sending new prompts',
+          )
+        }
+        if (runs.has(conversation.id) || registry.isStartReserved(conversation.id)) {
+          throw new ConflictError('cannot branch while a run is active for this conversation')
+        }
+        const messageId = paramValue(request.params, 'messageId')
+        if (!messageId) throw new BadRequestError('messageId is required')
+
+        const body = asRecord(request.body)
+        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        const attachmentIds = parsePromptAttachmentIds(body.attachmentIds)
+        if (!text && attachmentIds.length === 0) {
+          throw new BadRequestError('text is required (or attach a file)')
+        }
+
+        const existingRows = await listMessageRows(db, conversation.id)
+        const tree = resolveMessageTree(existingRows, conversation.active_leaf_message_id ?? null)
+        const target = tree.byId.get(messageId)
+        if (!target) throw new NotFoundError('message not found')
+        if (target.role !== 'user' || target.rewound === 1) {
+          throw new BadRequestError(
+            'branching starts from a user message that is still in the conversation',
+          )
+        }
+        const targetParentId = tree.parentById.get(target.id) ?? null
+        const ancestors = collectAncestorMessages(tree, targetParentId)
+        const branchTranscriptContext = formatBranchTranscriptContext(ancestors)
+
+        const started = await startRunInternal({
+          actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
+          conversation,
+          text,
+          attachmentIds,
+          ip: clientIp(request),
+          hubOrigin: resolveHubOrigin(),
+          branchFromMessageId: target.id,
+          ...(branchTranscriptContext ? { branchTranscriptContext } : {}),
+          forceColdSession: true,
+        })
+
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.conversationMessageBranch,
+          targetType: 'conversation',
+          targetId: conversation.id,
+          metadata: {
+            sourceMessageId: target.id,
+            newMessageId: started.userMessageId,
+            parentMessageId: started.parentMessageId,
+          },
+          ip: clientIp(request),
+        })
+
+        return reply.code(202).send({
+          ok: true,
+          queued: false,
+          conversationId: conversation.id,
+          messageId: started.userMessageId,
+          parentMessageId: started.parentMessageId,
         })
       } catch (err) {
         return sendError(reply, err)
@@ -2474,6 +3210,10 @@ export function registerChatRoutes(
         const body = asRecord(request.body)
         const optionId = typeof body.optionId === 'string' ? body.optionId.trim() : ''
         if (!optionId) throw new BadRequestError('optionId is required')
+        if (body.allowForChat !== undefined && typeof body.allowForChat !== 'boolean') {
+          throw new BadRequestError('allowForChat must be a boolean')
+        }
+        const allowForChat = body.allowForChat === true || optionId === ALLOW_FOR_CHAT_OPTION_ID
 
         await loadDeviceForUse(db, session.org.id, session.user.id, conversation.device_id, 'full')
 
@@ -2484,10 +3224,10 @@ export function registerChatRoutes(
         if (currentState.finished || currentState.outcome === 'cancelled') {
           throw new ConflictError('this run has already been cancelled')
         }
-        if (!answerRunPermission(currentState, requestId, optionId)) {
+        if (!answerRunPermission(currentState, requestId, optionId, { allowForChat })) {
           throw new NotFoundError('permission request is not pending')
         }
-        return reply.send({ ok: true, requestId, optionId })
+        return reply.send({ ok: true, requestId, optionId, ...(allowForChat ? { allowForChat: true } : {}) })
       } catch (err) {
         return sendError(reply, err)
       }
@@ -2518,6 +3258,9 @@ export function registerChatRoutes(
     disconnectConversation,
     disconnectOrgUser,
     disconnectAllSubscribers,
+    clearConversationAllowlist,
+    clearOrgUserAllowlists,
+    clearAllAllowlists,
     clearRecent,
   }
 }

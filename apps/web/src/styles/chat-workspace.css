@@ -598,6 +598,61 @@
   margin: 0;
 }
 
+/* Inline non-destructive message edit & branch switcher bar */
+.msg-branch-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  margin-top: var(--space-1);
+}
+
+.msg-branch-textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.msg-branch-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--btn-gap);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.msg-branch-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--layer-01);
+  padding: 2px 4px;
+  min-width: 0;
+}
+
+.msg-branch-btn {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.msg-branch-counter {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
 .msg-content.msg-markdown h1,
 .msg-content.msg-markdown h2,
 .msg-content.msg-markdown h3,

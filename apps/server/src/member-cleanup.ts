@@ -50,6 +50,7 @@ import {
   parseOpenTerminalConfig,
 } from './device/open-terminal.js'
 import type { MemberWorkCancelReason, RunRegistry } from './runs.js'
+import type { AcpSessionPool } from './acp/session-pool.js'
 import { deleteOidcTotpChallenges } from './totp.js'
 
 /** An ended active grant on a device owned by a removed member, for post-commit teardown. */
@@ -463,6 +464,10 @@ export interface EphemeralSessionDisposer {
 export interface MemberOffboardingDeps {
   runs?: RunRegistry
   ephemeral?: EphemeralSessionDisposer
+  /** Warm ACP session pool to dispose immediately on member removal / recovery hold. */
+  acpSessionPool?: Pick<AcpSessionPool, 'disposeForUser' | 'disposeForUserOnDevice' | 'disposeForDevice'>
+  /** Clears in-memory per-chat permission allowlists for the offboarded/held member. */
+  clearUserAllowlists?: (orgId: string, userId: string) => void
   /** Bound on waiting for cancelled runs' device teardown (tests shorten it). */
   cancelGraceMs?: number
   /** Best-effort browser tab closer used post-commit when removing a member. */
@@ -515,6 +520,7 @@ export async function offboardLiveMemberWork(
 ): Promise<LiveWorkOffboardingSummary> {
   revokeConnectorGrantsForUser(orgId, userId)
   revokeSharedModelGrantsForUser(orgId, userId)
+  deps.clearUserAllowlists?.(orgId, userId)
   const [runResult, ephemeralSessionsDisposed] = await Promise.all([
     deps.runs
       ? deps.runs.cancelForUser(
@@ -525,6 +531,9 @@ export async function offboardLiveMemberWork(
         )
       : Promise.resolve({ cancelled: 0, startsCancelled: 0 }),
     deps.ephemeral ? deps.ephemeral.disposeSessionsForUser(orgId, userId) : Promise.resolve(0),
+    deps.acpSessionPool
+      ? deps.acpSessionPool.disposeForUser(orgId, userId).catch(() => 0)
+      : Promise.resolve(0),
   ])
   return {
     runsCancelled: runResult.cancelled,
@@ -557,6 +566,11 @@ export async function teardownOffboardedOwnedDeviceWork(
       await deps.ephemeral
         .disposeSessionsForUserOnDevice(orgId, target.granteeUserId, target.deviceId)
         .catch(() => {})
+    }
+    if (deps.acpSessionPool) {
+      await deps.acpSessionPool
+        .disposeForUserOnDevice(orgId, target.granteeUserId, target.deviceId)
+        .catch(() => 0)
     }
     await createNotification(db, {
       userId: target.granteeUserId,

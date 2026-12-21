@@ -176,6 +176,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/conversations', 'The caller\'s own conversations plus the ones shared with them, never the whole org\'s; a new one runs on their own device.'),
   session('POST', '/api/conversations', 'The caller\'s own conversations plus the ones shared with them, never the whole org\'s; a new one runs on their own device.'),
   session('POST', '/api/conversations/:id/messages/:messageId/truncate', 'Messages in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/branches/select', 'Active branch leaf in the caller\'s own conversation.'),
   session('GET', '/api/conversations/:id/export', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
   session('GET', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
   session('PATCH', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
@@ -261,6 +262,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/chat.ts
   session('POST', '/api/conversations/:id/prompt', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
   session('POST', '/api/conversations/:id/messages/:messageId/regenerate', 'Messages in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/messages/:messageId/branch', 'Non-destructive branch off a user message in the caller\'s own conversation.'),
   session('GET', '/api/conversations/:id/events', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
   session('POST', '/api/conversations/:id/permissions/:requestId', 'The live run in the caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/cancel', 'The live run in the caller\'s own conversation.'),

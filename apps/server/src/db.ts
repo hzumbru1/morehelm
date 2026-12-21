@@ -1880,7 +1880,7 @@ CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
 
--- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks, collaborative artifacts & comments).
+-- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks, collaborative artifacts & comments, message branching).
 ALTER TABLE oauth_connector_apps
   DROP CONSTRAINT IF EXISTS oauth_connector_apps_provider_check;
 ALTER TABLE oauth_connector_apps
@@ -1934,6 +1934,11 @@ CREATE INDEX IF NOT EXISTS idx_artifact_comments_org_artifact
   ON artifact_comments (org_id, artifact_id);
 CREATE INDEX IF NOT EXISTS idx_artifact_comments_parent
   ON artifact_comments (parent_id);
+
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_parent
+  ON messages (conversation_id, parent_message_id);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS active_leaf_message_id TEXT;
 -- END schema v55.
 `
 
