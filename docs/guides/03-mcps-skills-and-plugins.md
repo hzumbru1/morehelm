@@ -9,7 +9,7 @@
 Overseeker lets workspace **Owners** and **Admins** standardize **Model Context Protocol (MCP)** servers across the entire company while keeping every user's personal OAuth/API credentials strictly isolated and encrypted.
 
 ### Defining an Org MCP Server (Owner / Admin)
-1. Click **Settings** (sliders icon, bottom-left rail) → **Providers & models** (or **Skills & plugins** for bundled MCP definitions).
+1. Click **Settings** in the bottom-left sidebar footer → **Providers & models** (or **Skills & plugins** for bundled MCP definitions).
 2. Add an org MCP server entry with:
    - **Transport & Endpoint / Command:** Remote HTTP/SSE MCP server URL or standard local stdio command (`npx`, `uvx`, internal binary).
    - **Required Credential Fields:** Declare which environment variables or headers each member must supply (e.g., `GITHUB_TOKEN`, `LINEAR_API_KEY`, `JIRA_TOKEN`).
@@ -42,7 +42,7 @@ Beyond raw tools, teams rely on reusable SOPs, coding conventions, and domain pr
 ## 3. Member Self-Sync & Per-Chat Overrides
 
 - **One-Click Member Sync:** Members open **Account → Your MCP credentials & device sync** to choose which approved org MCPs, skills (`~/.config/opencode/skills/<slug>/SKILL.md`), and plugin bundles to sync to each Open Terminal workstation (unchecked or admin-disabled servers are cleanly removed with their secrets; local devices attach MCP servers per conversation without syncing).
-- **Per-Chat MCP Toggle:** Inside any chat header, click **MCPs** to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
+- **Per-Chat MCP Toggle:** Inside any conversation, click **`+` → MCP servers** in the composer bottom bar (or **`⋯` → MCP servers** in the top header / **Overview** in the right Workspace Panel) to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
 - **Governance Enforcement:** Any tool or MCP pattern blocked by **Settings → Workspace → Governance** takes precedence over individual chat toggles.
 
 ---

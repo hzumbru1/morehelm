@@ -8,7 +8,7 @@
 
 You don't need to leave Overseeker to look up how a feature works:
 
-1. Click **Setup & help** in the sidebar footer (or press `Cmd/Ctrl+K` → **Open Setup & help**).
+1. Click **Help & legal (?)** in the sidebar footer → **Setup & help** (or press `Cmd/Ctrl+K` → **Open Setup & help**).
 2. Use the top jump chips (**Searchable guides**, **AI security advisor**, **Setup checklist**, **Remote computers**, **Workspaces & SSO**, **Troubleshooting**) to navigate straight to any section.
 3. Type any keyword (e.g. `HexOS`, `SCIM`, `TOTP`, `MCP`, `folder picker`, `signing`, `SIEM`) or click a category chip (**Setup**, **Chat & Tools**, **MCP & Skills**, **Enterprise Security**, **AI Troubleshooting**) to filter the built-in step-by-step guides instantly.
 

@@ -23,7 +23,7 @@ org parameter to get wrong):
   outcome (`completed` / `failed` / `cancelled`) and names joined at read
   time. Rows are pruned opportunistically after 7 days.
 
-The web view (topbar → **Mission Control**) groups live runs by device,
+The web view (left sidebar → **More → Mission Control**) groups live runs by device,
 polls every 5 s, highlights waiting-on-approval rows, and deep-links each
 row into its conversation. Live runs do not survive a hub restart (they are
 in-flight process state); finished history does.

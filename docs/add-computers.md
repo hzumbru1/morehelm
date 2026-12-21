@@ -17,8 +17,9 @@ runs an Open Terminal on this machine, so do not install `node` mode on the same
 machine — just register the local Open Terminal once (see
 [The hub's own Open Terminal](#the-hubs-own-open-terminal)).
 
-The same steps are in the app: the **Setup & help** pane (sidebar) has a
-setup checklist and links back to this guide.
+The same steps are in the app: open **Help & legal (?) → Setup & help** in the
+sidebar footer (or press `Cmd/Ctrl+K` → **Open Setup & help**) for a setup
+checklist and links back to this guide.
 
 Prerequisites on every PC: a route to the hub, and a route from the hub
 back to the PC's Open Terminal. The usual answer is Tailscale installed

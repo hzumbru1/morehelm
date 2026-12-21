@@ -98,12 +98,12 @@ When you visit a brand-new Overseeker hub, the **Create owner account** / **Sign
 
 Overseeker itself is a lightweight hub; your actual AI coding agents (OpenCode, Ollama, local tools, and project folders) run on **paired computers** (your Mac, Linux workstation, Windows PC, or a remote dev box).
 
-1. In the left sidebar under **DEVICES**, click **Add device**.
+1. Click **Devices** in the left sidebar (or **Add your first device** on the empty New Conversation canvas), then click **Add device**.
 
-![Add device modal for pairing local or remote workstations](images/03-add-device.png)
+![Dedicated Devices view with the Add device pairing wizard for local or remote workstations](images/03-add-device.png)
 
 2. Choose **Pair a new node** for a one-line installer command (macOS, Linux, or Windows) that registers the machine automatically, **or** click **Add manually instead** to enter a friendly **Name**, **Kind** (`open-terminal` or `local`), **Base URL**, and **Token** (stored encrypted at rest with AES-256-GCM using `INSTANCE_SECRET_KEY`).
-3. Click **Add Open Terminal device** (or **Add local**) — the device appears in the sidebar and surfaces its available backends and models right in the **Conversations** model selector.
+3. Click **Add Open Terminal device** (or **Add local**) — return to **New conversation**, and your computer + discovered models (including local **Unsloth Studio** or **Ollama** providers configured under **Settings → Providers & models**) appear directly in the bottom bar of the chat composer.
 
 > **Security tip:** On shared or multi-user servers, keep `OVERSEEKER_ALLOW_LOCAL_TERMINAL` unset (`0`) so no user can execute commands on the hub server itself—always pair individual workstations instead.
 

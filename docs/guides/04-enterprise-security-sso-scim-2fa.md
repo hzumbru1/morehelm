@@ -11,7 +11,7 @@ Overseeker enforces three workspace roles:
 - **Admin:** Manage devices, org MCPs/skills/plugins, invites, diagnostics, and governance.
 - **Member:** Use paired devices, chats, projects, research, artifacts, and approved org tools.
 
-1. Open **Settings** (bottom-left rail) → **People**.
+1. Open **Settings** (bottom-left sidebar footer) → **People**.
 
 ![Settings People panel for managing workspace members, roles, and invitations](images/09-settings-people.png)
 
@@ -78,7 +78,7 @@ Workspace owners and instance admins are the exception SCIM can't touch. An IdP 
 
 Every password-authenticated user can protect their account with standard **RFC 6238 TOTP 2FA** (1Password, Google Authenticator, Authy, Apple Passwords) plus single-use recovery codes.
 
-1. Click **Account** (person icon, bottom-left rail).
+1. Click your **Account** profile row at the bottom-left of the sidebar.
 2. Under **Two-factor authentication (TOTP)**, enter your **Current password** and click **Set up two-factor authentication**.
 
 ![Account security panel showing Change Password, TOTP 2FA setup key/URI, and active sessions](images/13-account-totp-security.png)

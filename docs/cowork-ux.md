@@ -7,7 +7,7 @@ permission requests, usage).
 ## 1. File tree for the conversation's workspace
 
 `apps/web/src/components/ConversationFiles.tsx` renders a lazy file tree
-beside the transcript (the **Files** button in the chat header), rooted at
+in the right Workspace Panel (**Workspace** toggle in the top-right chat bar → **Files** tab), rooted at
 the conversation's `cwd` on its device — or the device user's home when no
 cwd is set — and only ever expanding downwards from there. It cannot browse
 above the workspace the agent works in.
@@ -92,8 +92,8 @@ choice.
 
 A per-conversation flag (`conversations.plan_mode`, schema version 5;
 `Conversation.planMode` in the shared types), set at creation or by
-PATCH, toggled from a **Plan** checkbox in the chat header next to the
-model picker. It applies from the next run, like the model picker.
+PATCH, toggled from the **Mode** selector (**Build** / **Plan**) in the chat
+composer's bottom bar. It applies from the next run, like the model picker.
 
 ### The mechanism (real, not a prompt hack)
 

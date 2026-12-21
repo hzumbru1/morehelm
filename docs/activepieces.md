@@ -16,7 +16,7 @@ Overseeker includes a **foundation integration** for **Activepieces** (MIT licen
    docker compose --profile activepieces up -d
    ```
 3. Complete Activepieces' own initial setup at `http://127.0.0.1:8080`. Activepieces maintains a **separate platform admin and user accounts** from Overseeker — there is no automatic SSO or SCIM sync between the two.
-4. In Overseeker, open **Settings → Providers → Activepieces (Self-Hosted Connector Hub)**:
+4. In Overseeker, open **Settings → Providers & models → Activepieces (Self-Hosted Connector Hub)**:
    - **Workspace admins:** Enable Activepieces and set your workspace's Activepieces base URL (e.g., `http://127.0.0.1:8080`).
    - **Each user:** Paste your own Activepieces MCP endpoint URL and optional Bearer token (write-only, sealed under `INSTANCE_SECRET_KEY`), then click **Test & discover tools**.
 

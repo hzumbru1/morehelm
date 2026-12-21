@@ -4,8 +4,8 @@ import { Hint } from './Hint.js'
 import { GuidesAndAdvisor } from './GuidesAndAdvisor.js'
 
 /**
- * Panes the help pane may switch the shell to. Every target exists in the
- * rail; `audit`/`settings` are owner/admin-gated by the caller.
+ * Panes the help pane may switch the shell to. `audit`/`settings` are
+ * owner/admin-gated by the caller.
  */
 export type HelpPane = 'workspaces' | 'audit' | 'settings'
 
@@ -13,10 +13,7 @@ export interface HelpPanelProps {
   onClose: () => void
   /** Switch the shell to another pane ("Open Workspaces", "Open Settings"). */
   onOpenPane?: (pane: HelpPane) => void
-  /**
-   * Reveal the sidebar so the Devices list (and, for owners/admins, its form)
-   * is in view. On phones the sidebar is an off-canvas drawer, so this opens it.
-   */
+  /** Open the dedicated Devices view (and reveal the add/pair workflow). */
   onShowDevices?: () => void
   /**
    * Whether the signed-in member may open Audit/Settings. Help itself is always
@@ -51,9 +48,9 @@ type ChecklistState = Record<string, boolean>
  * copy-paste quickstart for adding a remote computer (macOS/Linux and Windows),
  * hints about workspaces, SSO and model providers, and troubleshooting.
  *
- * The pane is always reachable from the rail and is not role-gated: a member
- * can read every step, while actions that need owner/admin privileges render as
- * a note instead of a button (the server enforces the same rules anyway).
+ * Always reachable from Help & legal (?) in the sidebar footer (or Cmd/Ctrl+K)
+ * and not role-gated: every member can read every step, while actions that need
+ * owner/admin privileges render as a note instead of a button.
  */
 export function HelpPanel({
   onClose,
@@ -123,10 +120,11 @@ export function HelpPanel({
         </nav>
 
         <p className="help-intro">
-          Overseeker has no separate admin console: owners and admins add, edit and delete devices
-          in the sidebar, workspace links and member settings live in the rail on the left, and the apps that
-          actually run your agents (OpenChamber) configure their own models. Work down the checklist
-          once, then come back here when something does not connect.
+          Overseeker has no separate admin console: open <strong>Devices</strong> in the left
+          sidebar to pair and manage computers, open <strong>Settings</strong> or{' '}
+          <strong>Account</strong> in the sidebar footer for providers, members, and security, and
+          pick your computer, model, and mode directly in the bottom bar of the chat composer. Work
+          down the checklist once, then come back here when something does not connect.
         </p>
 
         <GuidesAndAdvisor canViewAdmin={canViewAdmin} />
@@ -188,10 +186,10 @@ export function HelpPanel({
                   <button
                     type="button"
                     className="ghost small"
-                    title="Devices live in the left sidebar — on a phone the ☰ button opens it"
+                    title="Open the Devices view"
                     onClick={onShowDevices}
                   >
-                    Show Devices
+                    Open Devices
                   </button>
                 </div>
               ) : null}
@@ -259,11 +257,10 @@ export function HelpPanel({
                 <span className="help-check-title">Invite members</span>
               </label>
               <p className="help-step-body">
-                Settings → Members (owners and admins) adds a teammate with a temporary password.
-                Share it directly — it is never shown again. The device registry is{' '}
-                <strong>org-scoped</strong>: every member sees the same devices, not a personal list.
-                Members get chats and can use the shared devices; only owners and admins can add,
-                edit or delete those devices, and manage members, workspace links and audit.
+                Settings → <strong>People</strong> (owners and admins) adds a teammate with a
+                temporary password or invite link. Share it directly — it is never shown again. Each
+                member registers and owns their own devices, and can explicitly share read-only or
+                full-use access with teammates when needed.
               </p>
               <div className="help-step-actions">{adminAction('settings', 'Open Settings')}</div>
             </li>
@@ -303,11 +300,11 @@ export function HelpPanel({
                 <span className="help-check-title">Configure model providers</span>
               </label>
               <p className="help-step-body">
-                Owners and admins can store sealed provider API keys or local OpenAI-compatible
-                endpoints under <strong>Settings → Providers &amp; models</strong> (or configure
-                providers directly inside <strong>OpenChamber → Settings → Providers</strong>).
-                Overseeker&apos;s Usage panel reports token totals and timing per conversation and
-                workspace.
+                Owners and admins can store sealed cloud API keys or connect local OpenAI-compatible
+                model servers (<strong>Unsloth Studio</strong>, Ollama, LM Studio, vLLM) under{' '}
+                <strong>Settings → Providers &amp; models</strong>, then choose models right inside
+                the chat composer&apos;s bottom bar. External OpenChamber workspaces still manage
+                their own providers separately.
               </p>
             </li>
 
@@ -321,10 +318,11 @@ export function HelpPanel({
                 <span className="help-check-title">Review audit and usage</span>
               </label>
               <p className="help-step-body">
-                <strong>Usage</strong> (sidebar) shows tokens and timing for the selected
-                conversation plus the org's monthly token quota; <strong>Audit</strong> (owners and
-                admins) lists sign-ins, device/conversation creation, chat prompts, quota changes
-                and exports, and can download the log as CSV.
+                <strong>Usage &amp; quotas</strong> (<strong>Sidebar → More → Usage &amp; quotas</strong>)
+                shows token totals, breakdowns, and the workspace monthly token quota;{' '}
+                <strong>Audit log</strong> (<strong>Settings → Workspace → Audit log</strong>, owners
+                and admins) lists sign-ins, device/conversation creation, chat prompts, quota changes,
+                and exports as CSV.
               </p>
               <div className="help-step-actions">{adminAction('audit', 'Open Audit')}</div>
             </li>
@@ -352,14 +350,37 @@ export function HelpPanel({
               </thead>
               <tbody>
                 <tr>
+                  <th scope="row">Chats &amp; Composer</th>
+                  <td data-label="What lives there">
+                    Just-type <strong>New conversation</strong> canvas and active chat stream. Pick
+                    your <strong>Computer</strong>, <strong>Model</strong>, <strong>Mode</strong>{' '}
+                    (Standard, Plan, Computer use), attachments, working folder, and saved
+                    assistants directly in the composer bottom bar.
+                  </td>
+                  <td data-label="Where to find it">
+                    Left sidebar → <strong>New conversation</strong> (plus <strong>Temp</strong> for
+                    temporary chats) and recent conversations list
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Workspace Panel</th>
+                  <td data-label="What lives there">
+                    Collapsible right-side split pane with <strong>Overview</strong> (context meter,
+                    folder, project, MCPs, skills), <strong>Terminal</strong>, <strong>Files</strong>,{' '}
+                    <strong>Diff</strong>, <strong>Browser</strong>, <strong>Desktop</strong>, and{' '}
+                    <strong>Artifacts</strong> — closed by default until you need it.
+                  </td>
+                  <td data-label="Where to find it">
+                    Top-right panel icon in the chat header (expandable to full width)
+                  </td>
+                </tr>
+                <tr>
                   <th scope="row">Devices</th>
                   <td data-label="What lives there">
-                    One registered machine: the hub or a remote host running Open Terminal. The
-                    registry is org-scoped — every member sees the same devices, but only owners and
-                    admins can add, edit or delete them. The Terminal, Files, Browser and Desktop
-                    panes act on the selected device.
+                    Registered machines running Open Terminal (hub or remote hosts), plus pairing
+                    wizard, health checks, and device sharing.
                   </td>
-                  <td data-label="Where to find it">Sidebar, always visible (☰ on phones)</td>
+                  <td data-label="Where to find it">Left sidebar → <strong>Devices</strong></td>
                 </tr>
                 <tr>
                   <th scope="row">Workspaces</th>
@@ -367,46 +388,45 @@ export function HelpPanel({
                     Links to the apps beside Overseeker: managed OpenChamber instances and external
                     URLs. They keep their own login and are not proxied by Overseeker.
                   </td>
-                  <td data-label="Where to find it">Topbar → Workspaces</td>
+                  <td data-label="Where to find it">
+                    Left sidebar → <strong>More → Workspaces</strong>
+                  </td>
                 </tr>
                 <tr>
-                  <th scope="row">Usage</th>
+                  <th scope="row">Usage &amp; quotas</th>
                   <td data-label="What lives there">
-                    Token/timing summary for the selected conversation and the org monthly{' '}
+                    Token/timing summary, 7d/30d/90d breakdowns, and the org monthly{' '}
                     <Hint text="A workspace-wide cap on total tokens per month. Owners and admins can set or clear it; an empty limit means no cap.">
                       token quota
                     </Hint>
                     .
                   </td>
-                  <td data-label="Where to find it">Sidebar, under the conversations</td>
+                  <td data-label="Where to find it">
+                    Left sidebar → <strong>More → Usage &amp; quotas</strong>
+                  </td>
                 </tr>
                 <tr>
-                  <th scope="row">Audit</th>
+                  <th scope="row">Audit log</th>
                   <td data-label="What lives there">
                     Owner/admin event log plus a CSV download of the same org-scoped log (the
                     export caps at 10 000 rows).
                   </td>
-                  <td data-label="Where to find it">Topbar → Audit (owners and admins)</td>
+                  <td data-label="Where to find it">
+                    Sidebar footer → <strong>Settings → Workspace → Audit log</strong>
+                  </td>
                 </tr>
                 <tr>
-                  <th scope="row">Settings</th>
+                  <th scope="row">Settings &amp; Account</th>
                   <td data-label="What lives there">
-                    Owners and admins get the pane: Members, roles and temporary passwords in the
-                    Members tab. Its Instance tab is a separate server seat — SSO, audit retention,
-                    the OpenChamber image and updates — held by the first account that registered,
-                    who need not be an org owner.
+                    <strong>Settings</strong> (owners/admins) manages People, Providers &amp; models,
+                    Skills &amp; plugins, Governance, SSO/SCIM, and Instance settings.{' '}
+                    <strong>Account</strong> manages your password, 2FA, custom instructions,
+                    memory, and personal MCP credentials.
                   </td>
                   <td data-label="Where to find it">
-                    Topbar → Settings (owners/admins; Instance tab: instance admin only)
+                    Sidebar footer → <strong>Settings</strong>, <strong>Appearance</strong>,{' '}
+                    <strong>Help &amp; legal (?)</strong>, and your profile row
                   </td>
-                </tr>
-                <tr>
-                  <th scope="row">Chats</th>
-                  <td data-label="What lives there">
-                    A conversation is bound to one device and one harness; its transcript and runs
-                    stay scoped to it, which is what the Usage panel summarizes.
-                  </td>
-                  <td data-label="Where to find it">Sidebar conversation list</td>
                 </tr>
               </tbody>
             </table>
@@ -576,9 +596,12 @@ export function HelpPanel({
               instance.
             </p>
             <p>
-              <strong>Providers.</strong> Model keys, OAuth, custom OpenAI-compatible providers and
-              the per-session model picker live inside OpenChamber (Settings → Providers). Overseeker
-              has no provider panel and never stores model credentials.
+              <strong>Providers.</strong> Cloud provider API keys and local OpenAI-compatible model
+              servers (<strong>Unsloth Studio</strong>, Ollama, LM Studio, vLLM) live under{' '}
+              <strong>Settings → Providers &amp; models</strong>, with sealed storage under{' '}
+              <code>INSTANCE_SECRET_KEY</code>, live Probe/Scan discovery, and optional delivery to
+              paired Open Terminal devices. External OpenChamber workspaces continue to manage their
+              own provider configuration independently.
             </p>
             <p>
               <strong>Docs.</strong>{' '}

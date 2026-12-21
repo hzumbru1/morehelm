@@ -16,7 +16,7 @@ All commands run from the **repository root** unless noted.
 | **Single server test file** | `cd apps/server && npx vitest run test/<name>.test.ts` | Always run Vitest from `apps/server/` (tests live in `test/`, not `src/`) |
 | **Root Node test suite (UI primitives, theme, CSS guards, scripts)** | `node --test tests/*.test.ts` | Covers `tests/theme-engine.test.ts` (HCT WCAG AA invariants across `dark`/`oled`/`light` + 6 presets + extreme seeds), `tests/ui-primitives-contract.test.ts` (`apps/web/src/ui/` exports, Radix portals, `ResizeHandle` & `clampPaneWidth`), `tests/web-layout-css.test.ts` (undefined class/var, raw modal/inline hex/zIndex/radius/CDN anti-slop guards), and `tests/update-scripts.test.ts` |
 | **Web production build (Vite)** | `npm run build -w apps/web` | Runs `tsc --noEmit`, `vite build`, and `stamp-service-worker.mjs`. On Node 26+, pass `-- --configLoader native` to `vite build` if bundling stalls |
-| **Live Chrome 101-view UI layout & WCAG AA contrast audit** | `npm run test:ui:layout` | Audits **101 views** across Desktop (`1440x900`), Laptop (`1280x720`), Narrow (`1024x768`), Tablet (`820x1180`), Mobile (`390x844` & `375x667`), Quick Entry (`640x360`), `dark` / `oled` / `light` modes, alternate HCT accents (`Blue`, `Amber`), and open Radix portals at strict WCAG AA (`4.5:1` normal / `3.0:1` large text). Pass `-- --screenshots /tmp/ui-shots` to save PNGs |
+| **Live Chrome 105-view UI layout & WCAG AA contrast audit** | `npm run test:ui:layout` | Audits **105 views** across Desktop (`1440x900`), Laptop (`1280x720`), Narrow (`1024x768`), Tablet (`820x1180`), Mobile (`390x844` & `375x667`), Quick Entry (`640x360`), `dark` / `oled` / `light` modes, alternate HCT accents (`Blue`, `Amber`), and open Radix portals at strict WCAG AA (`4.5:1` normal / `3.0:1` large text). Pass `-- --screenshots /tmp/ui-shots` to save PNGs |
 | **Desktop Rust tests** | `cd apps/desktop/src-tauri && cargo test` | Only needed when touching `apps/desktop/` |
 | **Deployment health check (offline)** | `npm run doctor -- --json` | Secret-free JSON check of env, DB, TLS/proxy, OIDC, updates feed, legal files |
 | **Deployment health check (live URL)** | `npm run doctor -- --json --url https://<hub-url>` | Adds reachability/TLS/header probes against the running hub |
@@ -33,7 +33,7 @@ cd apps/web && npx vite build --configLoader native
 Any change under `apps/web/` must compose the typed primitive kit in `apps/web/src/ui/index.ts` (`Button`, `ButtonGroup`, `SectionCard`, `Field`/`FieldGrid`, `Input`/`Textarea`/`Select`, `Switch`, `Dialog`, `Tabs`, `Popover`, `DropdownMenu`, `Tooltip`, `Banner`, `Tag`, `DataTable`, `ListRow`, `EmptyState`, `AppearanceControls`, `ResizeHandle`) and pass:
 1. `npm run typecheck && npm run build -w apps/web`
 2. `node --test tests/*.test.ts` (enforces `theme-engine`, `ui-primitives-contract`, and `web-layout-css` guards)
-3. `npm run test:ui:layout` (101-view WCAG AA `4.5:1`/`3.0:1` headless Chrome audit; inspect screenshots across desktop, narrow desktop, tablet, and mobile in `dark`, `oled`, and `light` modes; see [`../DESIGN.md`](../DESIGN.md)).
+3. `npm run test:ui:layout` (105-view WCAG AA `4.5:1`/`3.0:1` headless Chrome audit; inspect screenshots across desktop, narrow desktop, tablet, and mobile in `dark`, `oled`, and `light` modes; see [`../DESIGN.md`](../DESIGN.md)).
 
 ---
 
