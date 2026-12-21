@@ -83,6 +83,11 @@ import { registerUserInstructionRoutes } from './routes/user-instructions.js'
 import { registerScreenshotHandoffRoutes } from './routes/screenshot-handoff.js'
 import { registerTranscribeRoutes } from './routes/transcribe.js'
 import { registerArtifactRoutes } from './routes/artifacts.js'
+import {
+  registerArtifactCollabRoutes,
+  type ArtifactAskAiRunner,
+} from './routes/artifact-collab.js'
+import { createArtifactCollabHub, type ArtifactCollabHub } from './artifact-collab.js'
 import { registerChatRoutes } from './routes/chat.js'
 import { registerContextInspectorRoutes } from './routes/context-inspector.js'
 import { registerActivepiecesRoutes } from './routes/activepieces.js'
@@ -215,6 +220,12 @@ export interface BuildAppOptions {
   sharedModelProxy?: SharedModelProxyRegistry
   /** Optional injectable fetch for org-shared model proxy tests. */
   sharedModelFetchFn?: typeof fetch
+  /** Optional real-time collaborative artifact hub override (tests). */
+  artifactCollab?: ArtifactCollabHub
+  /** Optional injectable `@ai` patch runner for collaborative artifact comment tests. */
+  artifactAskAiRunner?: ArtifactAskAiRunner
+  /** Optional WebSocket re-authorization cadence override for artifact collab tests (ms). */
+  artifactCollabReauthMs?: number
   /**
    * Enforce server-side Terms of Use acceptance gate on authenticated `/api/*`
    * routes (#5). Defaults to `true` in production/dev and `false` in Vitest
@@ -313,6 +324,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // does not leak the runs' device-side agent sessions. The schedulers
   // stop first so no new run can start while the live ones are cancelled.
   let cancelLiveRuns: (() => Promise<CancelAllResult>) | null = null
+  let stopArtifactCollab: (() => void) | null = null
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
   void resumeSiemDelivery(db)
@@ -321,6 +333,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopOfflineQueue?.()
     stopConversationRetention?.()
     stopDeviceGrantSweeper?.()
+    stopArtifactCollab?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
       const { cancelled, settled } = await cancelLiveRuns()
@@ -425,6 +438,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const computerUse = options.computerUse ?? createComputerUseRegistry()
     const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
     const sharedModelProxy = options.sharedModelProxy ?? createSharedModelProxyRegistry()
+    const artifactCollab = options.artifactCollab ?? createArtifactCollabHub()
+    stopArtifactCollab = () => artifactCollab.disconnectAll()
     // Shared restore guard flipped by backup restore before draining live
     // work so no new chat/ephemeral runs or SSE streams can slip in mid-restore.
     let restoringBackup = false
@@ -443,7 +458,19 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerUserInstructionRoutes(instance, db)
     registerScreenshotHandoffRoutes(instance, db)
     registerTranscribeRoutes(instance, db)
-    registerArtifactRoutes(instance, db)
+    registerArtifactRoutes(instance, db, { collabHub: artifactCollab })
+    registerArtifactCollabRoutes(instance, db, {
+      collabHub: artifactCollab,
+      activeOrgRuns,
+      activeUserRuns,
+      sharedModelProxy,
+      isRestoring: isRestoringBackup,
+      ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
+      ...(options.artifactAskAiRunner ? { askAiRunner: options.artifactAskAiRunner } : {}),
+      ...(options.artifactCollabReauthMs !== undefined
+        ? { reauthIntervalMs: options.artifactCollabReauthMs }
+        : {}),
+    })
     registerSearchRoutes(instance, db)
     cancelLiveRuns = () => runs.cancelAll()
     const chatHandle = registerChatRoutes(instance, db, {
@@ -486,6 +513,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         invalidateInFlightOAuthRefreshes()
         chatHandle.disconnectAllSubscribers()
         chatHandle.clearRecent()
+        artifactCollab.disconnectAll()
         await Promise.allSettled([runs.cancelAll(), ephemeral.disposeAllSessions()])
         // Runs finishing during drain may re-populate recent buffers; clear again.
         computerUse.revokeAll('revoked')
@@ -511,6 +539,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       ephemeral: {
         disposeSessionsForUser: async (orgId: string, userId: string) => {
           chatHandle.disconnectOrgUser(orgId, userId)
+          artifactCollab.disconnectOrgUser(orgId, userId)
           return ephemeral.disposeSessionsForUser(orgId, userId)
         },
         disposeSessionsForUserOnDevice: ephemeral.disposeSessionsForUserOnDevice,

@@ -1404,6 +1404,8 @@ export interface RichArtifactSummary {
   orgSharedAt?: string
   /** ISO timestamp when org-internal link sharing expires (#14). */
   orgShareExpiresAt?: string
+  /** True when the creator enabled real-time workspace teammate co-editing. */
+  orgEditable?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -1664,3 +1666,4 @@ export * from './inspectable-memory.js'
 export * from './assistants.js'
 export * from './chat-ergonomics.js'
 export * from './safe-url.js'
+export * from './artifact-collab.js'

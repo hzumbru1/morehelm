@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '54'
+export const SCHEMA_VERSION = '55'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1879,6 +1879,34 @@ CREATE TABLE IF NOT EXISTS org_shared_models (
 CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
+
+-- BEGIN schema v55: real-time collaborative rich artifacts and anchored comments.
+ALTER TABLE rich_artifacts ADD COLUMN IF NOT EXISTS org_editable INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS artifact_comments (
+  id                  TEXT PRIMARY KEY,
+  org_id              TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  artifact_id         TEXT NOT NULL REFERENCES rich_artifacts(id) ON DELETE CASCADE,
+  parent_id           TEXT REFERENCES artifact_comments(id) ON DELETE CASCADE,
+  author_user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  anchor_kind         TEXT NOT NULL CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'general')),
+  anchor_ref          TEXT,
+  anchor_quote        TEXT,
+  body                TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  ai_proposed_content TEXT,
+  ai_summary          TEXT,
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  resolved_at         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_artifact
+  ON artifact_comments (artifact_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_org_artifact
+  ON artifact_comments (org_id, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_parent
+  ON artifact_comments (parent_id);
+-- END schema v55.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

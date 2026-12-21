@@ -506,12 +506,20 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     cold: 'archived',
   }),
   parent('rich_artifact_versions', 'rich_artifacts', 'artifact_id', undefined, {
-    access: 'Whoever may see the artifact, whether as creator, sharee, project member, or holder of an org share link.',
+    access: 'Whoever may see the artifact, whether as creator, sharee, project member, workspace co-editor, or holder of an org share link.',
     retention: 'With the artifact; versions are the history, so they are not pruned individually.',
     offboarding: kept('Versions follow their artifact.'),
     nullOwner: 'created_by is NULL for versions an agent run produced without a person to name.',
     explainedColumns: {
       created_by: 'Version author attribution only; visibility is inherited from the parent rich_artifacts row.',
+    },
+  }),
+  parent('artifact_comments', 'rich_artifacts', 'artifact_id', 'org_id', {
+    access: 'Whoever may see the parent artifact may list and add comments; deleting is restricted to the comment author or artifact creator, and applying an AI patch requires edit permission.',
+    retention: 'With the parent artifact (ON DELETE CASCADE) or until deleted by its author or the artifact creator.',
+    offboarding: kept('Comments follow their parent collaborative artifact; author attribution stays intact until the user or artifact is deleted.'),
+    explainedColumns: {
+      author_user_id: 'Comment author attribution and author-only edit/delete gate; visibility is inherited from the parent rich_artifacts row.',
     },
   }),
   parent('conversation_shares', 'conversations', 'conversation_id', 'org_id', {
@@ -651,7 +659,7 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     nullOwner: 'A NULL user_id with a project_id is a project prompt, and a NULL project_id is a private one.',
   }),
   mixed('rich_artifacts', { org: 'org_id', user: 'created_by', conversation: 'conversation_id', project: 'project_id' }, {
-    access: 'The creator, people the source conversation is shared with, org members for standalone project artifacts, and signed-in holders of an unexpired org share link.',
+    access: 'The creator, people the source conversation is shared with, org members for standalone project artifacts or org_editable = 1 artifacts, and signed-in holders of an unexpired org share link.',
     retention: 'Until the creator deletes the artifact; deleting a conversation unlinks artifacts rather than deleting them.',
     offboarding: kept('Artifacts outlive a membership the way files an agent wrote outlive a chat; private ones stay unreachable.'),
     nullOwner: 'created_by is NULL for run artifacts with no person to name, conversation_id is NULL for standalone or unlinked artifacts, and project_id is NULL outside a project.',

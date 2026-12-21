@@ -77,6 +77,9 @@ import type {
   ResearchRun,
   ResponseStyle,
   RewindResult,
+  ArtifactComment,
+  ArtifactCommentAnchorKind,
+  ArtifactCommentStatus,
   RichArtifact,
   RichArtifactKind,
   RichArtifactSummary,
@@ -1962,12 +1965,99 @@ export function addRichArtifactVersion(
   })
 }
 
-/** `PATCH /api/artifacts/:id` — rename. */
-export function renameRichArtifact(id: string, title: string): Promise<RichArtifactSummary> {
+/** `PATCH /api/artifacts/:id` — rename and/or toggle workspace co-editing (`orgEditable`, creator-only). */
+export function updateRichArtifact(
+  id: string,
+  input: { title?: string; orgEditable?: boolean },
+): Promise<RichArtifactSummary> {
   return request<RichArtifactSummary>(`/api/artifacts/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(input),
   })
+}
+
+/** `PATCH /api/artifacts/:id` — rename. */
+export function renameRichArtifact(id: string, title: string): Promise<RichArtifactSummary> {
+  return updateRichArtifact(id, { title })
+}
+
+/** `GET /api/artifacts/:id/comments` — anchored inline comments on a visible artifact. */
+export function listArtifactComments(id: string): Promise<ArtifactComment[]> {
+  return request<ArtifactComment[]>(`/api/artifacts/${encodeURIComponent(id)}/comments`)
+}
+
+/** `POST /api/artifacts/:id/comments` — add an anchored comment or reply. */
+export function createArtifactComment(
+  id: string,
+  input: {
+    anchorKind?: ArtifactCommentAnchorKind
+    anchorRef?: string
+    anchorQuote?: string
+    body: string
+    parentId?: string
+  },
+): Promise<ArtifactComment> {
+  return post<ArtifactComment>(`/api/artifacts/${encodeURIComponent(id)}/comments`, input)
+}
+
+/** `PATCH /api/artifacts/:id/comments/:commentId` — resolve/reopen, edit text, or dismiss AI proposal. */
+export function updateArtifactComment(
+  id: string,
+  commentId: string,
+  input: { status?: ArtifactCommentStatus; body?: string; dismissAiProposal?: boolean },
+): Promise<ArtifactComment> {
+  return request<ArtifactComment>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+/** `DELETE /api/artifacts/:id/comments/:commentId` — delete a comment (author or artifact creator). */
+export function deleteArtifactComment(id: string, commentId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export interface AskAiArtifactCommentResult {
+  comment: ArtifactComment
+  currentContent: string
+  proposedContent: string
+}
+
+/** `POST /api/artifacts/:id/comments/:commentId/ask-ai` — generate a targeted AI patch proposal. */
+export function askAiOnArtifactComment(
+  id: string,
+  commentId: string,
+  input: { deviceId?: string; model?: string; instruction?: string; harness?: 'opencode' | 'mock' } = {},
+): Promise<AskAiArtifactCommentResult> {
+  return post<AskAiArtifactCommentResult>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/ask-ai`,
+    input,
+  )
+}
+
+/** `POST /api/artifacts/:id/comments/:commentId/apply` — apply the stored AI proposal as a new version. */
+export function applyAiArtifactCommentPatch(
+  id: string,
+  commentId: string,
+): Promise<{ artifact: RichArtifact; comment?: ArtifactComment }> {
+  return post<{ artifact: RichArtifact; comment?: ArtifactComment }>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/apply`,
+    {},
+  )
+}
+
+/** Same-origin WebSocket URL for real-time artifact co-editing (`GET /api/artifacts/:id/collab`). */
+export function artifactCollabSocketUrl(artifactId: string): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const token = getCachedCsrfToken()
+  const query = token ? `?csrfToken=${encodeURIComponent(token)}` : ''
+  return `${protocol}//${window.location.host}/api/artifacts/${encodeURIComponent(artifactId)}/collab${query}`
 }
 
 /** `DELETE /api/artifacts/:id`. */
