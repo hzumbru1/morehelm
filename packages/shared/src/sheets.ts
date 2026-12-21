@@ -623,3 +623,6 @@ export function evaluateSheetGrid(
     }),
   )
 }
+
+/** Alias of {@link evaluateSheetGrid} for convenience. */
+export const evaluateSheet = evaluateSheetGrid

@@ -2,6 +2,7 @@ import type { RichArtifactKind } from './artifacts.js'
 
 export * from './artifacts.js'
 export * from './sheets.js'
+export * from './xlsx-core.js'
 export * from './prompts.js'
 export * from './model-facts.js'
 export * from './mcp-catalog.js'
@@ -650,7 +651,32 @@ export interface ChatAttachment {
   filename: string
   mimeType: string
   sizeBytes: number
+  /** Number of indexed RAG text chunks for project attachments (omitted for chat attachments). */
+  chunkCount?: number
   createdAt: string
+}
+
+/** One ranked citation hit from `POST /api/projects/:id/search`. */
+export interface ProjectSearchHit {
+  id: string
+  attachmentId: string
+  filename: string
+  location: string
+  citation: string
+  chunkIndex: number
+  content: string
+  excerpt: string
+  score: number
+  tokenEstimate: number
+}
+
+/** Response of `POST /api/projects/:id/search`. */
+export interface ProjectSearchResponse {
+  projectId: string
+  query: string
+  totalIndexedFiles: number
+  totalChunks: number
+  results: ProjectSearchHit[]
 }
 
 export interface ChatMessage {

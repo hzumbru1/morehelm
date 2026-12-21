@@ -3823,7 +3823,7 @@ button.search-hit:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .sheet-grid-wrap {
@@ -3997,6 +3997,63 @@ button.search-hit:hover {
 .project-dropzone.drag-over {
   border-color: var(--accent);
   background: var(--layer-02);
+}
+
+.project-search-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.project-search-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.project-search-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.project-search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--layer-01);
+  border: 1px solid var(--border);
+  flex: none;
+  min-width: 0;
+}
+
+.project-search-hit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.project-search-excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  word-break: break-word;
 }
 
 @media (max-width: 960px) {

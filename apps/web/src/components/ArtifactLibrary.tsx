@@ -970,7 +970,7 @@ function ArtifactDetail({
             ) : null}
             {editMode !== 'source' ? (
               <div className="artifact-edit-preview">
-                <KindView kind={detail.kind} content={editText} />
+                <KindView kind={detail.kind} content={editText} title={detail.title} />
               </div>
             ) : null}
           </div>
@@ -980,7 +980,9 @@ function ArtifactDetail({
           <KindView
             kind={detail.kind}
             content={viewContent}
+            title={detail.title}
             editableSheet={detail.kind === 'sheet' && isCreator && !viewingOld}
+            onExportXlsx={detail.kind === 'sheet' ? () => handleExport('xlsx') : undefined}
             onSaveSheet={
               detail.kind === 'sheet' && isCreator && !viewingOld
                 ? async (nextCsv) => {
@@ -1027,18 +1029,30 @@ function ArtifactDetail({
 function KindView({
   kind,
   content,
+  title,
   editableSheet = false,
   onSaveSheet,
+  onExportXlsx,
 }: {
   kind: RichArtifactKind
   content: string
+  title?: string
   editableSheet?: boolean
   onSaveSheet?: (nextCsv: string) => Promise<void>
+  onExportXlsx?: () => Promise<void>
 }) {
   if (kind === 'document') return <DocumentView content={content} />
   if (kind === 'sheet') {
-    return <SheetGrid content={content} editable={editableSheet} onSave={onSaveSheet} />
+    return (
+      <SheetGrid
+        content={content}
+        title={title}
+        editable={editableSheet}
+        onSave={onSaveSheet}
+        onExportXlsx={onExportXlsx}
+      />
+    )
   }
-  if (kind === 'app') return <InteractiveAppView content={content} />
+  if (kind === 'app') return <InteractiveAppView content={content} title={title} />
   return <SlidesView content={content} />
 }

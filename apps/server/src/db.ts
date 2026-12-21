@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '54'
+export const SCHEMA_VERSION = '55'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1879,6 +1879,29 @@ CREATE TABLE IF NOT EXISTS org_shared_models (
 CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
+
+-- BEGIN schema v55: chunked project RAG index (full-text search + citations across 50+ project files).
+CREATE TABLE IF NOT EXISTS project_attachment_chunks (
+  id             TEXT PRIMARY KEY,
+  org_id         TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  attachment_id  TEXT NOT NULL REFERENCES chat_attachments(id) ON DELETE CASCADE,
+  chunk_index    INTEGER NOT NULL,
+  filename       TEXT NOT NULL,
+  location       TEXT NOT NULL,
+  content        TEXT NOT NULL,
+  search_vector  TSVECTOR GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(filename, '') || ' ' || coalesce(location, '') || ' ' || coalesce(content, ''))
+  ) STORED,
+  token_estimate INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  UNIQUE (attachment_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_search
+  ON project_attachment_chunks USING GIN (search_vector);
+CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_scope
+  ON project_attachment_chunks (org_id, project_id, attachment_id);
+-- END schema v55.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

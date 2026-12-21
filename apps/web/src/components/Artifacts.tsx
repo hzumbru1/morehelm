@@ -253,7 +253,7 @@ function ArtifactView({ artifact }: { artifact: Artifact }) {
           <DocumentView content={artifact.content} />
         </div>
       ) : artifact.kind === 'sheet' ? (
-        <SheetGrid content={artifact.content} />
+        <SheetGrid content={artifact.content} title={artifact.title} />
       ) : artifact.kind === 'slides' ? (
         <SlidesView content={artifact.content} />
       ) : artifact.kind === 'app' ? (

@@ -68,6 +68,7 @@ import type {
   OrgPlugin,
   OrgSkill,
   Project,
+  ProjectSearchResponse,
   PromptResult,
   SavedPrompt,
   ProviderCredential,
@@ -1873,11 +1874,24 @@ export async function uploadProjectAttachment(
   file: File,
 ): Promise<ChatAttachment> {
   const dataBase64 = await readFileAsBase64(file)
+  const mimeType = inferAttachmentMimeType(file)
   const data = await post<unknown>(
     `/api/projects/${encodeURIComponent(projectId)}/attachments`,
-    { filename: file.name, mimeType: file.type, dataBase64 },
+    { filename: file.name, mimeType, dataBase64 },
   )
   return unwrapItem<ChatAttachment>(data, 'attachment')
+}
+
+/** `POST /api/projects/:id/search` — ranked RAG search across all indexed project files. */
+export function searchProjectKnowledge(
+  projectId: string,
+  query: string,
+  limit = 10,
+): Promise<ProjectSearchResponse> {
+  return post<ProjectSearchResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/search`,
+    { query, limit },
+  )
 }
 
 /** `GET /api/projects/:id/attachments` — metadata for the project. */
@@ -1975,7 +1989,7 @@ export function deleteRichArtifact(id: string): Promise<void> {
   return request<void>(`/api/artifacts/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-export type RichArtifactExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'html'
+export type RichArtifactExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'xlsx' | 'html'
 
 /** A fetched artifact export: the bytes plus the server-suggested filename. */
 export interface RichArtifactExport {
@@ -2293,7 +2307,34 @@ export function cancelQueuedPrompt(
 /* ------------------------------------------------------- attachments ---- */
 
 /** Accepted attachment types, mirrored from the server allowlist. */
-export const ATTACHMENT_ACCEPT = '.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.pdf'
+export const ATTACHMENT_ACCEPT =
+  '.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.tsv,.json,.pdf,.docx,.xlsx,.pptx'
+
+const ATTACHMENT_EXT_MIME: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  json: 'application/json',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+/** Infer an allowlisted MIME type when the OS/browser reports an empty or generic type. */
+function inferAttachmentMimeType(file: File): string {
+  const declared = (file.type || '').split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (declared && declared !== 'application/octet-stream') return declared
+  const ext = file.name.toLowerCase().split('.').pop() ?? ''
+  return ATTACHMENT_EXT_MIME[ext] ?? declared
+}
 
 /**
  * `POST /api/conversations/:id/attachments` — upload one file (JSON base64).
@@ -2304,9 +2345,10 @@ export async function uploadAttachment(
   file: File,
 ): Promise<ChatAttachment> {
   const dataBase64 = await readFileAsBase64(file)
+  const mimeType = inferAttachmentMimeType(file)
   const data = await post<unknown>(
     `/api/conversations/${encodeURIComponent(conversationId)}/attachments`,
-    { filename: file.name, mimeType: file.type, dataBase64 },
+    { filename: file.name, mimeType, dataBase64 },
   )
   return unwrapItem<ChatAttachment>(data, 'attachment')
 }

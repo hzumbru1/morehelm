@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent, FormEvent } from 'react'
-import type { ChatAttachment, Conversation, Project, SavedPrompt } from '@overseeker/shared'
+import type {
+  ChatAttachment,
+  Conversation,
+  Project,
+  ProjectSearchResponse,
+  SavedPrompt,
+} from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
   createProject,
@@ -12,6 +18,7 @@ import {
   getProjectAttachment,
   listProjectAttachments,
   listProjectPrompts,
+  searchProjectKnowledge,
   updateProject,
   updateProjectPrompt,
   uploadProjectAttachment,
@@ -206,6 +213,10 @@ export function ProjectWorkspace({
   const [promptsError, setPromptsError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchBusy, setSearchBusy] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [searchResult, setSearchResult] = useState<ProjectSearchResponse | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -217,6 +228,9 @@ export function ProjectWorkspace({
     setAttachError('')
     setPromptsError('')
     setConfirmDelete(false)
+    setSearchQuery('')
+    setSearchError('')
+    setSearchResult(null)
     setAttachmentsLoading(true)
     let cancelled = false
     Promise.all([
@@ -234,7 +248,30 @@ export function ProjectWorkspace({
       .finally(() => {
         if (!cancelled) setAttachmentsLoading(false)
       })
-    return () => {
+    async function handleSearchKnowledge(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const query = searchQuery.trim()
+    if (!query || searchBusy) return
+    setSearchBusy(true)
+    setSearchError('')
+    try {
+      const response = await searchProjectKnowledge(project.id, query, 10)
+      setSearchResult(response)
+      // Refresh attachment list in case lazy-indexing populated legacy files' chunk counts.
+      setAttachments(await listProjectAttachments(project.id))
+    } catch (err) {
+      setSearchError(errorMessage(err))
+    } finally {
+      setSearchBusy(false)
+    }
+  }
+
+  const totalIndexedChunks = attachments.reduce(
+    (sum, item) => sum + (item.chunkCount ?? 0),
+    0,
+  )
+
+  return () => {
       cancelled = true
     }
     // Only reset draft inputs when switching to another project id.
@@ -351,6 +388,29 @@ export function ProjectWorkspace({
     }
   }
 
+  async function handleSearchKnowledge(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const query = searchQuery.trim()
+    if (!query || searchBusy) return
+    setSearchBusy(true)
+    setSearchError('')
+    try {
+      const response = await searchProjectKnowledge(project.id, query, 10)
+      setSearchResult(response)
+      // Refresh attachment list in case lazy-indexing populated legacy files' chunk counts.
+      setAttachments(await listProjectAttachments(project.id))
+    } catch (err) {
+      setSearchError(errorMessage(err))
+    } finally {
+      setSearchBusy(false)
+    }
+  }
+
+  const totalIndexedChunks = attachments.reduce(
+    (sum, item) => sum + (item.chunkCount ?? 0),
+    0,
+  )
+
   return (
     <section className="drawer project-workspace" aria-label={`Project: ${project.name}`}>
       <div className="drawer-header view-header">
@@ -379,7 +439,7 @@ export function ProjectWorkspace({
           <div className="project-workspace-main">
             <SectionCard
               title={`Project files (${attachments.length}/50)`}
-              description="Files attached here are shared as project knowledge across every conversation in this project (up to 8 oldest files are automatically included in each run; PDF, TXT, MD, CSV, PNG/JPEG/GIF/WEBP up to 5 MB each)."
+              description="Files attached here are automatically indexed into searchable passages across all 50 files and cited inline during project conversations (DOCX, XLSX, PPTX, PDF, CSV, TSV, JSON, MD, TXT, and images up to 5 MB each)."
               actions={
                 canManageProjects ? (
                   <>
@@ -427,7 +487,7 @@ export function ProjectWorkspace({
                 >
                   <strong>Drop files here or click to upload</strong>
                   <span className="muted small">
-                    PDF, Markdown, plain text, CSV, and images (up to 5 MB each)
+                    DOCX, XLSX, PPTX, PDF, CSV, TSV, JSON, Markdown, plain text, and images (up to 5 MB each)
                   </span>
                 </div>
               ) : null}
@@ -437,46 +497,138 @@ export function ProjectWorkspace({
               ) : attachments.length === 0 ? (
                 <EmptyState
                   title="No project files yet"
-                  description="Add reference PDFs, docs, specs, or CSVs so every conversation in this project automatically shares the same knowledge base."
+                  description="Add Word docs, spreadsheets, slide decks, PDFs, or text files so every conversation in this project can search and cite them automatically."
                   className="compact-empty"
                 />
               ) : (
                 <ul className="list settings-list-flush">
-                  {attachments.map((attachment, idx) => (
-                    <li key={attachment.id} className="settings-item-row">
-                      <div className="settings-item-main">
-                        <div className="settings-item-title-row">
-                          <strong>{attachment.filename}</strong>
-                          <Tag tone={idx < 8 ? 'ok' : 'neutral'}>
-                            {idx < 8 ? 'In run context' : 'Stored'}
-                          </Tag>
+                  {attachments.map((attachment) => {
+                    const chunks = attachment.chunkCount ?? 0
+                    const isImage = attachment.mimeType.startsWith('image/')
+                    return (
+                      <li key={attachment.id} className="settings-item-row">
+                        <div className="settings-item-main">
+                          <div className="settings-item-title-row">
+                            <strong>{attachment.filename}</strong>
+                            {chunks > 0 ? (
+                              <Tag tone="ok">
+                                {chunks} {chunks === 1 ? 'chunk' : 'chunks'}
+                              </Tag>
+                            ) : isImage ? (
+                              <Tag tone="accent">Image context</Tag>
+                            ) : (
+                              <Tag tone="neutral">Stored</Tag>
+                            )}
+                          </div>
+                          <span className="muted small" title={attachment.mimeType}>
+                            {formatBytes(attachment.sizeBytes)} · {formatAttachmentMimeLabel(attachment.mimeType)}
+                          </span>
                         </div>
-                        <span className="muted small">
-                          {formatBytes(attachment.sizeBytes)} · {attachment.mimeType}
-                        </span>
-                      </div>
-                      <ButtonGroup>
-                        <button
-                          type="button"
-                          className="ghost small"
-                          onClick={() => void handleDownload(attachment)}
-                        >
-                          Download
-                        </button>
-                        {canManageProjects ? (
+                        <ButtonGroup>
                           <button
                             type="button"
-                            className="ghost danger small"
-                            onClick={() => void handleDeleteAttachment(attachment)}
+                            className="ghost small"
+                            onClick={() => void handleDownload(attachment)}
                           >
-                            Remove
+                            Download
                           </button>
-                        ) : null}
-                      </ButtonGroup>
-                    </li>
-                  ))}
+                          {canManageProjects ? (
+                            <button
+                              type="button"
+                              className="ghost danger small"
+                              onClick={() => void handleDeleteAttachment(attachment)}
+                            >
+                              Remove
+                            </button>
+                          ) : null}
+                        </ButtonGroup>
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
+            </SectionCard>
+
+            <SectionCard
+              title="Search project knowledge"
+              description={
+                totalIndexedChunks > 0
+                  ? `Search ${totalIndexedChunks} indexed ${totalIndexedChunks === 1 ? 'passage' : 'passages'} across all project files with location citations.`
+                  : 'Test hybrid full-text retrieval and citations across every document uploaded to this project.'
+              }
+              actions={
+                totalIndexedChunks > 0 ? (
+                  <Tag tone="ok">
+                    {totalIndexedChunks} {totalIndexedChunks === 1 ? 'chunk indexed' : 'chunks indexed'}
+                  </Tag>
+                ) : undefined
+              }
+            >
+              <form className="project-search-form" onSubmit={(e) => void handleSearchKnowledge(e)}>
+                <input
+                  type="search"
+                  className="project-search-input"
+                  aria-label="Search project knowledge"
+                  value={searchQuery}
+                  placeholder="Search across all project docs, sheets, slides, and PDFs…"
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <ButtonGroup>
+                  <button
+                    type="submit"
+                    className="primary small"
+                    disabled={searchBusy || !searchQuery.trim()}
+                  >
+                    {searchBusy ? 'Searching…' : 'Search'}
+                  </button>
+                  {searchResult || searchQuery ? (
+                    <button
+                      type="button"
+                      className="ghost small"
+                      onClick={() => {
+                        setSearchQuery('')
+                        setSearchError('')
+                        setSearchResult(null)
+                      }}
+                    >
+                      Clear
+                    </button>
+                  ) : null}
+                </ButtonGroup>
+              </form>
+              {searchError ? <Banner tone="danger">{searchError}</Banner> : null}
+              {searchResult ? (
+                <div className="stack">
+                  <div className="project-search-meta">
+                    <span className="muted small">
+                      {searchResult.results.length}{' '}
+                      {searchResult.results.length === 1 ? 'matching passage' : 'matching passages'}{' '}
+                      across {searchResult.totalIndexedFiles}{' '}
+                      {searchResult.totalIndexedFiles === 1 ? 'indexed file' : 'indexed files'} (
+                      {searchResult.totalChunks} total chunks)
+                    </span>
+                  </div>
+                  {searchResult.results.length === 0 ? (
+                    <EmptyState
+                      title="No matching passages"
+                      description="Try different keywords or upload additional reference files to this project."
+                      className="compact-empty"
+                    />
+                  ) : (
+                    <ul className="project-search-results">
+                      {searchResult.results.map((hit) => (
+                        <li key={hit.id} className="project-search-hit">
+                          <div className="project-search-hit-head">
+                            <Tag tone="ok">{hit.citation}</Tag>
+                            <span className="muted small">~{hit.tokenEstimate} tokens</span>
+                          </div>
+                          <p className="project-search-excerpt">{hit.excerpt}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : null}
             </SectionCard>
 
             <SectionCard
@@ -627,6 +779,31 @@ function formatBytes(sizeBytes: number): string {
   if (sizeBytes < 1024) return `${sizeBytes} B`
   if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
   return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatAttachmentMimeLabel(mimeType: string): string {
+  switch (mimeType) {
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      return 'Word (.docx)'
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+      return 'Excel (.xlsx)'
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+      return 'PowerPoint (.pptx)'
+    case 'application/pdf':
+      return 'PDF'
+    case 'text/csv':
+      return 'CSV'
+    case 'text/tab-separated-values':
+      return 'TSV'
+    case 'application/json':
+      return 'JSON'
+    case 'text/markdown':
+      return 'Markdown'
+    case 'text/plain':
+      return 'Plain text'
+    default:
+      return mimeType
+  }
 }
 
 /** Base64 (standard or URL-safe) to bytes, for the download blob. */

@@ -49,6 +49,7 @@ import {
 } from '@agentclientprotocol/sdk'
 import type { HarnessId, StreamEvent, Usage } from '@overseeker/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
+import { OFFICE_MIME_TYPES } from '../office-extract.js'
 
 export interface AcpHarnessOptions {
   /** Which shared HarnessId this run represents (informational). */
@@ -360,7 +361,7 @@ export function buildPromptBlocks(
           `[Attached image "${attachment.filename}" (${attachment.mimeType}, ${formatAttachmentBytes(attachment.dataBase64)}): the image was not sent to the agent because this agent does not advertise image support.]`,
         )
       }
-    } else if (attachment.mimeType.startsWith('text/')) {
+    } else if (attachment.mimeType.startsWith('text/') || attachment.mimeType === 'application/json') {
       const content = Buffer.from(attachment.dataBase64, 'base64').toString('utf8')
       if (capabilities.embeddedContext) {
         blocks.push({
@@ -398,6 +399,26 @@ export function buildPromptBlocks(
             : content
         references.push(
           `[Attached PDF "${attachment.filename}" (${attachment.mimeType}):\n${truncated}\n]`,
+        )
+      }
+    } else if (OFFICE_MIME_TYPES.has(attachment.mimeType)) {
+      const content = attachment.extractedText ?? ''
+      if (content.trim().length === 0) {
+        references.push(
+          `[Attached document "${attachment.filename}" (${formatAttachmentBytes(attachment.dataBase64)}): no readable text was found inside this Office document.]`,
+        )
+      } else if (capabilities.embeddedContext) {
+        blocks.push({
+          type: 'resource',
+          resource: { uri, mimeType: 'text/plain', text: content },
+        })
+      } else {
+        const truncated =
+          content.length > MAX_INLINE_TEXT_ATTACHMENT_CHARS
+            ? `${content.slice(0, MAX_INLINE_TEXT_ATTACHMENT_CHARS)}\n… (truncated, ${content.length.toLocaleString('en-US')} characters total)`
+            : content
+        references.push(
+          `[Attached document "${attachment.filename}" (${attachment.mimeType}):\n${truncated}\n]`,
         )
       }
     } else {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
+  buildSheetXlsxBytes,
   columnIndexToLabel,
   evaluateSheetGrid,
   parseCsv,
@@ -42,17 +43,28 @@ const NUMERIC_CELL_RE = /^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?$/
 
 export interface SheetGridProps {
   content: string
+  /** Optional sheet title used for Excel (.xlsx) tab name and filename. */
+  title?: string
   /** When true (and `onSave` is provided), cells can be edited directly with formulas and saved as a new version. */
   editable?: boolean
   onSave?: (nextCsv: string) => Promise<void>
+  /** Optional server-backed `.xlsx` exporter (used for stored/shared library artifacts). */
+  onExportXlsx?: () => Promise<void> | void
 }
 
 /**
  * Interactive spreadsheet view with Excel-style column/row headers, a safe
  * built-in formula engine (`=SUM`, `=AVERAGE`, `=IF`, `=MIN`, `=MAX`, cell
- * references & ranges), formula bar, sorting/filtering, and inline cell editing.
+ * references & ranges), formula bar, sorting/filtering, inline cell editing,
+ * and real `.xlsx` formula export.
  */
-export function SheetGrid({ content, editable = false, onSave }: SheetGridProps) {
+export function SheetGrid({
+  content,
+  title,
+  editable = false,
+  onSave,
+  onExportXlsx,
+}: SheetGridProps) {
   const parsed = useMemo(() => {
     try {
       return { rows: parseCsv(content), error: '' }
@@ -68,6 +80,7 @@ export function SheetGrid({ content, editable = false, onSave }: SheetGridProps)
   const [sortState, setSortState] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [exportingXlsx, setExportingXlsx] = useState(false)
 
   useEffect(() => {
     setDraftRows(null)
@@ -172,6 +185,41 @@ export function SheetGrid({ content, editable = false, onSave }: SheetGridProps)
     }
   }
 
+  async function handleExportXlsx() {
+    if (exportingXlsx) return
+    setExportingXlsx(true)
+    setSaveError('')
+    try {
+      if (onExportXlsx && !dirty) {
+        await onExportXlsx()
+        return
+      }
+      const csvSource = dirty ? serializeCsv(activeRows) : content
+      const bytes = buildSheetXlsxBytes(csvSource, title)
+      const blobBytes = new Uint8Array(bytes.byteLength)
+      blobBytes.set(bytes)
+      const blob = new Blob([blobBytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      })
+      const slug =
+        (title ?? 'sheet')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 40) || 'sheet'
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `${slug}.xlsx`
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to export Excel workbook')
+    } finally {
+      setExportingXlsx(false)
+    }
+  }
+
   function toggleSort(col: number) {
     setSortState((prev) => {
       if (!prev || prev.col !== col) return { col, dir: 'asc' }
@@ -244,61 +292,71 @@ export function SheetGrid({ content, editable = false, onSave }: SheetGridProps)
           value={filterText}
           onChange={(e) => setFilterText(e.target.value)}
         />
-        {canEdit ? (
-          <div className="sheet-toolbar-actions">
-            <button type="button" className="ghost small" onClick={handleAddRow}>
-              + Row
-            </button>
-            <button
-              type="button"
-              className="ghost small"
-              disabled={colCount >= SHEET_RENDER_COLUMN_CAP}
-              onClick={handleAddColumn}
-            >
-              + Col
-            </button>
-            <button
-              type="button"
-              className="ghost small"
-              disabled={activeRows.length <= 1}
-              onClick={handleDeleteRow}
-            >
-              Del row
-            </button>
-            <button
-              type="button"
-              className="ghost small"
-              disabled={colCount <= 1}
-              onClick={handleDeleteColumn}
-            >
-              Del col
-            </button>
-            {dirty ? (
-              <>
-                <button
-                  type="button"
-                  className="primary small"
-                  disabled={saving}
-                  onClick={() => void handleSaveSheet()}
-                >
-                  {saving ? 'Saving…' : 'Save version'}
-                </button>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={saving}
-                  onClick={() => {
-                    setDraftRows(null)
-                    setEditingCell(null)
-                    setSaveError('')
-                  }}
-                >
-                  Discard
-                </button>
-              </>
-            ) : null}
-          </div>
-        ) : null}
+        <div className="sheet-toolbar-actions">
+          {canEdit ? (
+            <>
+              <button type="button" className="ghost small" onClick={handleAddRow}>
+                + Row
+              </button>
+              <button
+                type="button"
+                className="ghost small"
+                disabled={colCount >= SHEET_RENDER_COLUMN_CAP}
+                onClick={handleAddColumn}
+              >
+                + Col
+              </button>
+              <button
+                type="button"
+                className="ghost small"
+                disabled={activeRows.length <= 1}
+                onClick={handleDeleteRow}
+              >
+                Del row
+              </button>
+              <button
+                type="button"
+                className="ghost small"
+                disabled={colCount <= 1}
+                onClick={handleDeleteColumn}
+              >
+                Del col
+              </button>
+              {dirty ? (
+                <>
+                  <button
+                    type="button"
+                    className="primary small"
+                    disabled={saving}
+                    onClick={() => void handleSaveSheet()}
+                  >
+                    {saving ? 'Saving…' : 'Save version'}
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost small"
+                    disabled={saving}
+                    onClick={() => {
+                      setDraftRows(null)
+                      setEditingCell(null)
+                      setSaveError('')
+                    }}
+                  >
+                    Discard
+                  </button>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          <button
+            type="button"
+            className="ghost small"
+            disabled={exportingXlsx}
+            onClick={() => void handleExportXlsx()}
+          >
+            {exportingXlsx ? 'Exporting…' : 'Export Excel (.xlsx)'}
+          </button>
+        </div>
       </div>
 
       {saveError ? <Banner tone="danger">{saveError}</Banner> : null}
@@ -415,7 +473,7 @@ export function SheetGrid({ content, editable = false, onSave }: SheetGridProps)
             {windowInfo.columnsTruncated
               ? ` and ${colCount} of ${windowInfo.totalColumns} columns`
               : ''}{' '}
-            — download the CSV for the full sheet.
+            — download CSV or Excel (.xlsx) for the full sheet.
           </p>
         ) : null}
       </div>

@@ -65,6 +65,12 @@ import {
   requireCreatorConversationRow,
   requireVisibleConversationRow,
 } from './conversations.js'
+import {
+  DOCX_MIME_TYPE,
+  OFFICE_MIME_TYPES,
+  PPTX_MIME_TYPE,
+  XLSX_MIME_TYPE,
+} from '../office-extract.js'
 
 /** Longest accepted attachment filename (after sanitising). */
 export const MAX_ATTACHMENT_FILENAME_LENGTH = 255
@@ -93,7 +99,12 @@ export const ALLOWED_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
   'text/plain',
   'text/markdown',
   'text/csv',
+  'text/tab-separated-values',
+  'application/json',
   'application/pdf',
+  DOCX_MIME_TYPE,
+  XLSX_MIME_TYPE,
+  PPTX_MIME_TYPE,
 ])
 
 /** MIME types sent to the agent as `image` content blocks. */
@@ -109,7 +120,12 @@ export const TEXT_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
   'text/plain',
   'text/markdown',
   'text/csv',
+  'text/tab-separated-values',
+  'application/json',
 ])
+
+/** Office Open XML MIME types whose text is extracted on the server. */
+export const OFFICE_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = OFFICE_MIME_TYPES
 
 /** How much of a text file is inlined into the prompt when the agent has no embedded-resource support. */
 export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
@@ -390,6 +406,17 @@ export function attachmentMagicMatches(bytes: Buffer, mimeType: string): boolean
   }
   if (mimeType === 'application/pdf') {
     return bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === '%PDF'
+  }
+  if (OFFICE_MIME_TYPES.has(mimeType)) {
+    // OOXML (.docx, .xlsx, .pptx) files are PKZIP archives starting with PK\x03\x04 (or empty PK\x05\x06).
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+        (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+        (bytes[2] === 0x07 && bytes[3] === 0x08))
+    )
   }
   return true
 }

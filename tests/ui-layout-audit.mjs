@@ -1037,6 +1037,32 @@ async function main() {
     })
     const proj1 = proj1Res.ok ? await proj1Res.json() : null
     if (!proj1Res.ok) console.log('proj1 seed status:', proj1Res.status, await proj1Res.text())
+    if (proj1?.id) {
+      await fetch(`${baseUrl}/api/projects/${proj1.id}/attachments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          filename: 'q4-rollback-runbook.md',
+          mimeType: 'text/markdown',
+          dataBase64: Buffer.from(
+            '# Rollback Procedure\nVerify replica lag is under 50ms before failing over.\n\n## Failover Verification\nProduction clusters guarantee 99.99% uptime SLA with 15-minute incident response.',
+            'utf8',
+          ).toString('base64'),
+        }),
+      })
+      await fetch(`${baseUrl}/api/projects/${proj1.id}/attachments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          filename: 'q4-sla-targets.csv',
+          mimeType: 'text/csv',
+          dataBase64: Buffer.from(
+            'Region,UptimeSLA,RollbackWindow\nUS-East,99.99%,15m\nEU-West,99.99%,15m\n',
+            'utf8',
+          ).toString('base64'),
+        }),
+      })
+    }
     await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
       headers: apiHeaders,
@@ -1439,6 +1465,22 @@ async function main() {
     await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
     await page.sleep(250)
     await auditView(page, '05h-project-expanded-desktop', results)
+    // Open Project Workspace, verify indexed chunk badges and live Project RAG search citations
+    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace search input')
+    await page.eval(`(() => {
+      const inp = document.querySelector('.project-search-input')
+      if (!inp) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(inp, 'rollback uptime SLA')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      setTimeout(() => inp.form?.requestSubmit?.(), 60)
+    })()`)
+    await page.waitFor(`document.querySelectorAll('.project-search-hit').length > 0`, 'project knowledge search hits')
+    await page.sleep(200)
+    await auditView(page, '05h2-project-workspace-desktop', results)
+    await page.clickText('.project-workspace button', 'Close')
+    await page.sleep(200)
     await page.clickText('.sidebar .sidebar-section-toggle', 'Projects')
     await page.sleep(150)
 
@@ -1646,6 +1688,22 @@ async function main() {
     await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)
 
+    // Open Project Workspace on Mobile 390x844
+    await page.clickExactAriaOrTitle('Open workspace menu')
+    await page.sleep(240)
+    await page.eval(`(() => {
+      const sec = document.querySelector('section[aria-label="Projects"]')
+      const toggle = sec?.querySelector('.sidebar-section-toggle')
+      if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+    })()`)
+    await page.sleep(200)
+    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace mobile')
+    await page.sleep(220)
+    await auditView(page, '37b2-project-workspace-mobile', results)
+    await page.clickText('.project-workspace button', 'Close')
+    await page.sleep(180)
+
     // --- Small Mobile 375x667 (iPhone SE tight height & width) ---
     console.log('\n=== Small Mobile 375x667 ===')
     await page.setViewport(375, 667, true)
@@ -1714,6 +1772,29 @@ async function main() {
     await auditView(page, '39e-help-light', results)
     await page.openNavPane('Artifacts')
     await auditView(page, '39f-artifacts-light', results)
+
+    // Light Theme Project Workspace with indexed chunk badges + live RAG citations
+    await page.eval(`(() => {
+      const sec = document.querySelector('section[aria-label="Projects"]')
+      const toggle = sec?.querySelector('.sidebar-section-toggle')
+      if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+    })()`)
+    await page.sleep(200)
+    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace light')
+    await page.eval(`(() => {
+      const inp = document.querySelector('.project-search-input')
+      if (!inp) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(inp, 'rollback uptime SLA')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      setTimeout(() => inp.form?.requestSubmit?.(), 60)
+    })()`)
+    await page.waitFor(`document.querySelectorAll('.project-search-hit').length > 0`, 'project knowledge search hits light')
+    await page.sleep(200)
+    await auditView(page, '39f2-project-workspace-light', results)
+    await page.clickText('.project-workspace button', 'Close')
+    await page.sleep(180)
 
     // --- Alternate Dynamic Accent Seeds in Light Mode (Blue #2563eb & Amber #c87d28) ---
     console.log('\n=== Alternate Dynamic Accents (Light) 1440x900 ===')
