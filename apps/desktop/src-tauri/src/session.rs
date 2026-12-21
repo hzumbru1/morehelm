@@ -407,6 +407,9 @@ pub async fn set_hub_url(app: AppHandle, url: String) -> Result<String, String> 
         }
     }
     save_config(&app, &DesktopConfig { hub_url: Some(normalized.to_string()) })?;
+    if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &normalized) {
+        eprintln!("[overseeker-desktop] {e}");
+    }
     Ok(normalized.to_string())
 }
 

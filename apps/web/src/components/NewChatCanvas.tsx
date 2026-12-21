@@ -70,6 +70,12 @@ export interface NewChatCanvasProps {
   canManageDevices: boolean
   onOpenDevices: () => void
   onOpenHelp: () => void
+  onOpenFirstRunWizard?: () => void
+  /** Preselect a model handed off by the first-run setup wizard. */
+  initialModel?: string | null
+  onInitialModelConsumed?: () => void
+  /** Incremented after setup wizard completes so provider models refresh cleanly. */
+  providersRefreshKey?: number
   onStartChat: (payload: StartChatPayload) => Promise<void>
   sidebarCollapsed?: boolean
   onOpenSidebar?: () => void
@@ -92,6 +98,10 @@ export function NewChatCanvas({
   canManageDevices,
   onOpenDevices,
   onOpenHelp,
+  onOpenFirstRunWizard,
+  initialModel = null,
+  onInitialModelConsumed,
+  providersRefreshKey = 0,
   onStartChat,
   sidebarCollapsed = false,
   onOpenSidebar,
@@ -151,19 +161,26 @@ export function NewChatCanvas({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`
   }, [input])
 
+  const prevDeviceIdRef = useRef<string | null>(activeDevice?.id ?? null)
+
   // Load models for the selected computer.
   useEffect(() => {
     if (!activeDevice) {
       setProviders(null)
       setModelsError('')
       setModelsLoading(false)
+      prevDeviceIdRef.current = null
       return
     }
     let cancelled = false
+    const deviceChanged = prevDeviceIdRef.current !== activeDevice.id
+    prevDeviceIdRef.current = activeDevice.id
     setModelsLoading(true)
     setModelsError('')
-    setModel('')
-    setCwd('')
+    if (deviceChanged) {
+      setModel(initialModel ?? '')
+      setCwd('')
+    }
     if (activeDevice.kind !== 'open-terminal' && mode === 'computer_use') {
       setMode('standard')
     }
@@ -184,7 +201,13 @@ export function NewChatCanvas({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDevice?.id])
+  }, [activeDevice?.id, providersRefreshKey])
+
+  useEffect(() => {
+    if (!initialModel) return
+    setModel(initialModel)
+    onInitialModelConsumed?.()
+  }, [initialModel, onInitialModelConsumed])
 
   // Load saved prompts, org skills, plugins, and MCP servers for `/` and `@` autocomplete.
   useEffect(() => {
@@ -581,7 +604,15 @@ export function NewChatCanvas({
                   commands in {orgName}.
                 </p>
                 <div className="new-chat-empty-actions">
-                  <Button variant="primary" onClick={onOpenDevices}>
+                  {onOpenFirstRunWizard ? (
+                    <Button variant="primary" onClick={onOpenFirstRunWizard}>
+                      Set up this computer
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant={onOpenFirstRunWizard ? 'secondary' : 'primary'}
+                    onClick={onOpenDevices}
+                  >
                     {canManageDevices ? 'Add your first device' : 'View devices'}
                   </Button>
                   <Button variant="secondary" onClick={onOpenHelp}>
@@ -873,6 +904,18 @@ export function NewChatCanvas({
                           ))}
                         </ul>
                         <div className="composer-popover-foot">
+                          {onOpenFirstRunWizard ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setDevicePopoverOpen(false)
+                                onOpenFirstRunWizard()
+                              }}
+                            >
+                              Set up this computer
+                            </Button>
+                          ) : null}
                           <Button
                             variant="ghost"
                             size="sm"
@@ -904,6 +947,12 @@ export function NewChatCanvas({
                           ? 'Loading models…'
                           : `Default${providers?.defaultModel ? ` (${shortModel(providers.defaultModel)})` : ''}`}
                       </option>
+                      {model &&
+                      !(providers?.providers ?? []).some((p) =>
+                        p.models.some((candidate) => candidate.id === model),
+                      ) ? (
+                        <option value={model}>{shortModel(model)}</option>
+                      ) : null}
                       {(providers?.providers ?? []).map((provider) => (
                         <optgroup key={provider.id} label={provider.name}>
                           {provider.models.map((candidate) => (

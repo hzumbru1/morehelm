@@ -1405,9 +1405,21 @@ async function main() {
     await page.clickExactAriaOrTitle('Close workspace panel')
     await page.sleep(150)
 
-    // Dedicated Devices view: list, Pair Wizard, Manual Form, Device Edit, Device Sharing
+    // Dedicated Devices view: list, First-Run Setup Wizard, Pair Wizard, Manual Form, Device Edit, Device Sharing
     await page.openNavPane('Devices')
     await auditView(page, '05d0-devices-view-desktop', results)
+    await page.clickText('.devices-body button', 'Set up this computer')
+    await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard desktop')
+    await page.sleep(200)
+    await auditView(page, '05d0b-first-run-wizard-step1-desktop', results)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Next: Discover models')
+    await page.sleep(350)
+    await auditView(page, '05d0c-first-run-wizard-step2-desktop', results)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Continue')
+    await page.sleep(200)
+    await auditView(page, '05d0d-first-run-wizard-step3-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed desktop')
     await page.clickText('.devices-body button', 'Add device')
     await page.sleep(200)
     await auditView(page, '05d-device-pair-wizard-desktop', results)
@@ -1642,6 +1654,12 @@ async function main() {
 
     await page.openNavPane('Devices')
     await auditView(page, '37-devices-mobile', results)
+    await page.clickText('.devices-body button', 'Set up this computer')
+    await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard mobile')
+    await page.sleep(200)
+    await auditView(page, '37a-first-run-wizard-mobile', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed mobile')
 
     await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)
@@ -1714,6 +1732,13 @@ async function main() {
     await auditView(page, '39e-help-light', results)
     await page.openNavPane('Artifacts')
     await auditView(page, '39f-artifacts-light', results)
+    await page.openNavPane('Devices')
+    await page.clickText('.devices-body button', 'Set up this computer')
+    await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard light')
+    await page.sleep(200)
+    await auditView(page, '39f2-first-run-wizard-light', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed light')
 
     // --- Alternate Dynamic Accent Seeds in Light Mode (Blue #2563eb & Amber #c87d28) ---
     console.log('\n=== Alternate Dynamic Accents (Light) 1440x900 ===')

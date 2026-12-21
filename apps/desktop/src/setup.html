@@ -22,6 +22,12 @@
         --danger: #ff8585;
         --danger-border: #7d3238;
         --danger-bg: #2e1518;
+        --ok: #4be39a;
+        --ok-border: #1e6b48;
+        --ok-bg: #102a1f;
+        --warn: #f5c14d;
+        --warn-border: #755b1e;
+        --warn-bg: #2b2310;
       }
       * {
         box-sizing: border-box;
@@ -153,6 +159,55 @@
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         color: var(--text);
       }
+      .local-agent-card {
+        margin-top: 18px;
+        padding: 14px 16px;
+        border: 1px solid var(--border);
+        border-radius: 0;
+        background: var(--layer-02);
+      }
+      .local-agent-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-bottom: 6px;
+      }
+      .local-agent-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .local-agent-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 9px;
+        border-radius: 9999px;
+        border: 1px solid var(--border);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+        background: var(--layer-01);
+      }
+      .local-agent-pill.ok {
+        color: var(--ok);
+        border-color: var(--ok-border);
+        background: var(--ok-bg);
+      }
+      .local-agent-pill.warn {
+        color: var(--warn);
+        border-color: var(--warn-border);
+        background: var(--warn-bg);
+      }
+      .local-agent-meta {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .local-agent-btn {
+        margin-top: 10px;
+      }
     </style>
   </head>
   <body>
@@ -203,6 +258,17 @@
           If your hub uses single sign-on (OIDC), continue without signing in and use the hub login
           page inside the app — the app keeps that session in its own cookie store.
         </p>
+      </div>
+
+      <div id="local-agent-card" class="local-agent-card hidden" aria-live="polite">
+        <div class="local-agent-head">
+          <span class="local-agent-title">This computer&apos;s local agent</span>
+          <span id="local-agent-pill" class="local-agent-pill">Checking…</span>
+        </div>
+        <p id="local-agent-meta" class="local-agent-meta"></p>
+        <button id="start-local-agent" class="link local-agent-btn hidden" type="button">
+          Start local agent silently
+        </button>
       </div>
 
       <div id="error" role="alert"></div>

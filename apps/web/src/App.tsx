@@ -55,6 +55,11 @@ import { AccountPanel } from './components/Account.js'
 import { HelpPanel } from './components/Help.js'
 import { LegalModal } from './components/LegalModal.js'
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal.js'
+import {
+  FirstRunWizard,
+  isFirstRunWizardDismissed,
+  markFirstRunWizardDismissed,
+} from './components/FirstRunWizard.js'
 import { applyTheme, initTheme, subscribeThemeChange } from './theme/themeEngine.js'
 import type { SurfaceMode } from './theme/themeEngine.js'
 import {
@@ -208,6 +213,10 @@ export function App() {
     ({ conversationId: string } & InitialChatDraft) | null
   >(null)
   const [loadingData, setLoadingData] = useState(false)
+  const [devicesLoaded, setDevicesLoaded] = useState(false)
+  const [firstRunWizardOpen, setFirstRunWizardOpen] = useState(false)
+  const [newChatInitialModel, setNewChatInitialModel] = useState<string | null>(null)
+  const [newChatProvidersRefreshKey, setNewChatProvidersRefreshKey] = useState(0)
   const [dataError, setDataError] = useState('')
   const [legalAcceptance, setLegalAcceptance] = useState<LegalAcceptanceStatus | null>(null)
   const [legalCheckError, setLegalCheckError] = useState('')
@@ -337,6 +346,8 @@ export function App() {
   useEffect(() => {
     if (!session) {
       setDevices([])
+      setDevicesLoaded(false)
+      setFirstRunWizardOpen(false)
       setConversations([])
       setProjects([])
       setSelectedDeviceId(null)
@@ -358,6 +369,7 @@ export function App() {
       .then(([loadedDevices, loadedConversations, loadedProjects]) => {
         if (cancelled) return
         setDevices(loadedDevices)
+        setDevicesLoaded(true)
         setConversations(loadedConversations)
         setProjects(loadedProjects)
         const defaultDevice =
@@ -376,6 +388,17 @@ export function App() {
       cancelled = true
     }
   }, [session?.user.id, authState.status, termsAccepted])
+
+  // Open the first-run setup wizard automatically once per user when they have
+  // 0 paired devices (dismissible and persisted in localStorage, reopenable
+  // from Devices or New Chat).
+  useEffect(() => {
+    if (!session || !termsAccepted || !devicesLoaded) return
+    if (devices.length > 0) return
+    if (isFirstRunWizardDismissed(session.user.id)) return
+    markFirstRunWizardDismissed(session.user.id)
+    setFirstRunWizardOpen(true)
+  }, [session?.user.id, termsAccepted, devicesLoaded, devices.length])
 
   const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
@@ -1488,6 +1511,10 @@ export function App() {
                 canManageDevices={canManageDevices}
                 onOpenDevices={handleShowDevices}
                 onOpenHelp={() => setPane('help')}
+                onOpenFirstRunWizard={() => setFirstRunWizardOpen(true)}
+                initialModel={newChatInitialModel}
+                onInitialModelConsumed={() => setNewChatInitialModel(null)}
+                providersRefreshKey={newChatProvidersRefreshKey}
                 onStartChat={handleStartChat}
                 sidebarCollapsed={sidebarCollapsed}
                 onOpenSidebar={handleOpenSidebar}
@@ -1519,6 +1546,7 @@ export function App() {
                   canManage={canManageDevices}
                   currentUserId={session.user.id}
                   onChanged={() => void refreshDevices()}
+                  onOpenFirstRunWizard={() => setFirstRunWizardOpen(true)}
                 />
               </div>
             </section>
@@ -1733,6 +1761,27 @@ export function App() {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
+      {termsAccepted ? (
+        <FirstRunWizard
+          open={firstRunWizardOpen}
+          onClose={() => setFirstRunWizardOpen(false)}
+          devices={devices}
+          orgName={session.org.name}
+          canManageOrg={canViewAudit}
+          currentUserId={session.user.id}
+          onDeviceCreated={(created) => {
+            setDevices((current) => [created, ...current.filter((d) => d.id !== created.id)])
+            setSelectedDeviceId(created.id)
+          }}
+          onDevicesChanged={refreshDevices}
+          onComplete={({ deviceId, modelId }) => {
+            setFirstRunWizardOpen(false)
+            if (modelId) setNewChatInitialModel(modelId)
+            setNewChatProvidersRefreshKey((k) => k + 1)
+            handleOpenNewChat(deviceId)
+          }}
+        />
+      ) : null}
       </div>
     </TooltipProvider>
   )
