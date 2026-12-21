@@ -203,7 +203,7 @@ describe('postgres dialect', () => {
   it('records the current schema version once across repeated migrations', async () => {
     const db = await createDb(':memory:')
     try {
-      expect(SCHEMA_VERSION).toBe('53')
+      expect(SCHEMA_VERSION).toBe('54')
       const initial = await migrationRows(db)
       // The v42 legacy-repair marker rides beside the current version:
       // the repair gates on its literal, so a later bump keeps both rows.
@@ -243,7 +243,7 @@ describe('postgres dialect', () => {
       await migrate(db)
       await migrate(db)
 
-      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['1', '42', '53'])
+      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['1', '42', '54'])
       expect(await db.get('SELECT id FROM users WHERE id = $1', ['legacy-user'])).toBeDefined()
       const columns = await db.all<{ column_name: string }>(
         `SELECT column_name FROM information_schema.columns

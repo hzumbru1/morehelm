@@ -487,4 +487,17 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('PUT', '/api/usage/quota', 'The caller\'s org quota, readable by members and set by admins.', ['org-admin']),
   session('GET', '/api/usage/member-quotas', 'List per-member monthly token quota overrides and current-month usage for the caller\'s org; owners/admins only.', ['org-admin']),
   session('PUT', '/api/usage/member-quotas/:userId', 'Set or clear an individual member\'s monthly token quota override in the caller\'s org; owners/admins only.', ['org-admin']),
+
+  // routes/shared-models.ts
+  session('GET', '/api/shared-models', 'List workspace-shared model endpoints (admins see all with config; members see only enabled endpoints authorized for all members or their groups, with upstream URL redacted).'),
+  session('PUT', '/api/shared-models/:slug', 'Create or update an org-shared model endpoint and visibility/group rules; org owners/admins only, upstream API key sealed.', ['org-admin']),
+  session('DELETE', '/api/shared-models/:slug', 'Delete an org-shared model endpoint and revoke its live proxy grants; org owners/admins only.', ['org-admin']),
+  session('POST', '/api/shared-models/:slug/discover', 'Probe models on a configured org-shared model endpoint; org owners/admins only.', ['org-admin']),
+  session('GET', '/api/org/groups', 'List workspace groups (manual and SCIM-synced) and their members; org owners/admins only.', ['org-admin']),
+  session('POST', '/api/org/groups', 'Create a manual workspace group for shared model scoping; org owners/admins only.', ['org-admin']),
+  session('PUT', '/api/org/groups/:id/members', 'Replace membership of a manual workspace group and revoke removed users\' shared-model grants; org owners/admins only.', ['org-admin']),
+  session('DELETE', '/api/org/groups/:id', 'Delete a manual workspace group and scrub it from shared-model visibility lists; org owners/admins only.', ['org-admin']),
+  route('GET', '/api/shared-models/:slug/v1/models', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model listing; live re-checks membership, recovery, terms, enabled state, and group visibility.'),
+  route('POST', '/api/shared-models/:slug/v1/chat/completions', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model chat completions; upstream API key stays sealed in hub memory.'),
+  route('POST', '/api/shared-models/:slug/v1/responses', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model responses; upstream API key stays sealed in hub memory.'),
 ]

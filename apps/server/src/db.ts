@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '53'
+export const SCHEMA_VERSION = '54'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1857,6 +1857,28 @@ CREATE INDEX IF NOT EXISTS idx_user_monthly_token_quotas_org
 
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS enabled_connectors_json TEXT;
 -- END schema v53.
+
+-- BEGIN schema v54: org-shared models (all members or group-scoped, hub-proxied across devices).
+CREATE TABLE IF NOT EXISTS org_shared_models (
+  id                     TEXT PRIMARY KEY,
+  org_id                 TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  slug                   TEXT NOT NULL,
+  name                   TEXT NOT NULL,
+  kind                   TEXT NOT NULL CHECK (kind IN ('ollama', 'lmstudio', 'vllm', 'unsloth', 'custom')),
+  base_url               TEXT NOT NULL,
+  models_json            TEXT NOT NULL DEFAULT '[]',
+  api_key_ciphertext     TEXT,
+  visibility             TEXT NOT NULL DEFAULT 'all' CHECK (visibility IN ('all', 'groups')),
+  allowed_group_ids_json TEXT NOT NULL DEFAULT '[]',
+  enabled                INTEGER NOT NULL DEFAULT 1,
+  created_by             TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL,
+  UNIQUE (org_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
+  ON org_shared_models (org_id);
+-- END schema v54.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

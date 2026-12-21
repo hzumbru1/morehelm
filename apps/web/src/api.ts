@@ -49,6 +49,9 @@ import type {
   LocalProviderKind,
   LocalProviderProbe,
   ModelServerScanResult,
+  OrgGroup,
+  OrgSharedModel,
+  SharedModelVisibility,
   McpDelivery,
   McpDeviceSyncSummary,
   McpServer,
@@ -5797,4 +5800,74 @@ export function listOAuthConnectors(): Promise<OAuthConnectorsListResponse> {
 
 export function getOrgDiagnostics(): Promise<OrgDiagnosticsReport> {
   return request<OrgDiagnosticsReport>('/api/org/diagnostics')
+}
+
+/* ------------------------------------------- org-shared models & groups -- */
+
+export function listSharedModels(): Promise<{ models: OrgSharedModel[]; canManage: boolean }> {
+  return request<{ models: OrgSharedModel[]; canManage: boolean }>('/api/shared-models')
+}
+
+export interface SaveSharedModelInput {
+  name: string
+  kind: LocalProviderKind
+  baseUrl: string
+  models: string[]
+  apiKey?: string | null
+  visibility: SharedModelVisibility
+  allowedGroupIds?: string[]
+  enabled?: boolean
+}
+
+export function saveSharedModel(
+  slug: string,
+  input: SaveSharedModelInput,
+): Promise<{ model: OrgSharedModel }> {
+  return request<{ model: OrgSharedModel }>(`/api/shared-models/${encodeURIComponent(slug)}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+}
+
+export function deleteSharedModel(slug: string): Promise<{ ok: boolean; slug: string }> {
+  return request<{ ok: boolean; slug: string }>(`/api/shared-models/${encodeURIComponent(slug)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function discoverSharedModel(
+  slug: string,
+  save = true,
+): Promise<{ slug: string; models: string[]; error?: string }> {
+  return post<{ slug: string; models: string[]; error?: string }>(
+    `/api/shared-models/${encodeURIComponent(slug)}/discover`,
+    { save },
+  )
+}
+
+export function listOrgGroups(): Promise<{ groups: OrgGroup[] }> {
+  return request<{ groups: OrgGroup[] }>('/api/org/groups')
+}
+
+export function createOrgGroup(input: {
+  displayName: string
+  memberUserIds?: string[]
+}): Promise<{ group: OrgGroup }> {
+  return post<{ group: OrgGroup }>('/api/org/groups', input)
+}
+
+export function setOrgGroupMembers(
+  groupId: string,
+  memberUserIds: string[],
+): Promise<{ group: OrgGroup }> {
+  return request<{ group: OrgGroup }>(`/api/org/groups/${encodeURIComponent(groupId)}/members`, {
+    method: 'PUT',
+    body: JSON.stringify({ memberUserIds }),
+  })
+}
+
+export function deleteOrgGroup(groupId: string): Promise<{ ok: boolean; id: string }> {
+  return request<{ ok: boolean; id: string }>(`/api/org/groups/${encodeURIComponent(groupId)}`, {
+    method: 'DELETE',
+  })
 }
