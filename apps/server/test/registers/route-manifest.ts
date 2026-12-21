@@ -422,6 +422,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   route('DELETE', '/api/computer-use/mcp', 'computer-use-grant', 'The run-scoped grant the agent presents; every tool call re-checks the device gate for the grant\'s user.', ['legal-exempt']),
   route('POST', '/api/computer-use/mcp', 'computer-use-grant', 'The run-scoped grant the agent presents; every tool call re-checks the device gate for the grant\'s user.', ['legal-exempt']),
 
+  // routes/connector-mcp-proxy.ts
+  route('DELETE', '/api/connectors/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the hub-terminated Activepieces / OAuth connector MCP handle.'),
+  route('POST', '/api/connectors/mcp', 'computer-use-grant', 'Run-scoped bearer grant for hub-terminated Activepieces / OAuth connectors; raw tokens stay sealed on the hub and write actions require live chat approval.'),
+
   // routes/desktop-stream.ts
   socket('GET', '/api/devices/:id/desktop/stream', 'The caller\'s own device, re-authorized on a timer so logout, removal or disconnect closes an open stream.'),
 
@@ -481,4 +485,6 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/usage/quota', 'The caller\'s org quota, readable by members and set by admins.'),
   session('GET', '/api/usage/summary', 'The caller\'s own usage, widened to org aggregates only for admins.'),
   session('PUT', '/api/usage/quota', 'The caller\'s org quota, readable by members and set by admins.', ['org-admin']),
+  session('GET', '/api/usage/member-quotas', 'List per-member monthly token quota overrides and current-month usage for the caller\'s org; owners/admins only.', ['org-admin']),
+  session('PUT', '/api/usage/member-quotas/:userId', 'Set or clear an individual member\'s monthly token quota override in the caller\'s org; owners/admins only.', ['org-admin']),
 ]

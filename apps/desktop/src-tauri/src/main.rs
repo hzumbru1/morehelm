@@ -1,3 +1,7 @@
+// Suppress the console window on Windows release builds so launching Overseeker
+// does not open a blank Windows Terminal window behind the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Overseeker desktop shell (Tauri v2, macOS first).
 //!
 //! A thin native shell around the existing React SPA: the main window loads

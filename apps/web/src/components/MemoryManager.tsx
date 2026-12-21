@@ -164,6 +164,31 @@ export function MemoryManager() {
     }
   }
 
+  async function handleApproveAllPending() {
+    if (!data || busy) return
+    const pending = data.memories.filter((m) => m.source === 'assistant' && !m.enabled)
+    if (pending.length === 0) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const updatedList = await Promise.all(
+        pending.map((m) => updateMemory(m.id, { enabled: true })),
+      )
+      const byId = new Map(updatedList.map((m) => [m.id, m]))
+      setData((prev) =>
+        prev
+          ? { ...prev, memories: prev.memories.map((m) => byId.get(m.id) ?? m) }
+          : prev,
+      )
+      setNotice(`Approved ${updatedList.length} suggested ${updatedList.length === 1 ? 'memory' : 'memories'}.`)
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function handleClearAll() {
     if (busy) return
     if (!confirmClear) {
@@ -210,14 +235,33 @@ export function MemoryManager() {
               checked={data.enabled && data.autoExtract}
               disabled={busy || !data.enabled}
               onCheckedChange={(checked) => void handleToggleSetting('autoExtract', checked)}
-              label="Save assistant memory notes for review (off by default; requires approval)"
+              label="Automatically suggest memories from chats (you approve before use)"
               description={
                 data.enabled
-                  ? 'Assistant-extracted notes start paused until you review and approve them.'
-                  : 'Turn on cross-chat memory above to allow saving assistant memory notes.'
+                  ? 'Overseeker asks the assistant to emit durable preferences and facts at the end of chats. Suggested items appear in chat and here for 1-click approval.'
+                  : 'Turn on cross-chat memory above to allow automatic memory suggestions.'
               }
             />
           </div>
+
+          {data.memories.some((m) => m.source === 'assistant' && !m.enabled) ? (
+            <Banner
+              tone="accent"
+              action={
+                <button
+                  type="button"
+                  className="primary small"
+                  disabled={busy}
+                  onClick={() => void handleApproveAllPending()}
+                >
+                  Approve all pending (
+                  {data.memories.filter((m) => m.source === 'assistant' && !m.enabled).length})
+                </button>
+              }
+            >
+              Suggested memories are waiting for your review before being injected into future chats.
+            </Banner>
+          ) : null}
 
           <form className="member-form account-form" onSubmit={handleAdd}>
             <div className="field field-wide">

@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { parseCsv, sheetGridWindow, splitSlides } from '@overseeker/shared'
+import {
+  columnIndexToLabel,
+  evaluateSheetGrid,
+  parseCsv,
+  serializeCsv,
+  sheetGridWindow,
+  splitSlides,
+} from '@overseeker/shared'
 import { buildSandboxedArtifactDocument } from '../sandboxed-html.js'
 import { MarkdownView } from './MarkdownView.js'
 import { Banner, EmptyState } from '../ui/index.js'
@@ -31,11 +38,21 @@ export function DocumentView({ content }: { content: string }) {
 export const SHEET_RENDER_ROW_CAP = 500
 export const SHEET_RENDER_COLUMN_CAP = 50
 
-const NUMERIC_CELL_RE = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?$/
+const NUMERIC_CELL_RE = /^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?$/
 
+export interface SheetGridProps {
+  content: string
+  /** When true (and `onSave` is provided), cells can be edited directly with formulas and saved as a new version. */
+  editable?: boolean
+  onSave?: (nextCsv: string) => Promise<void>
+}
 
-/** Sheet: CSV parsed into a real grid — header row, numeric cells right-aligned. */
-export function SheetGrid({ content }: { content: string }) {
+/**
+ * Interactive spreadsheet view with Excel-style column/row headers, a safe
+ * built-in formula engine (`=SUM`, `=AVERAGE`, `=IF`, `=MIN`, `=MAX`, cell
+ * references & ranges), formula bar, sorting/filtering, and inline cell editing.
+ */
+export function SheetGrid({ content, editable = false, onSave }: SheetGridProps) {
   const parsed = useMemo(() => {
     try {
       return { rows: parseCsv(content), error: '' }
@@ -44,7 +61,37 @@ export function SheetGrid({ content }: { content: string }) {
     }
   }, [content])
 
-  if (parsed.error) {
+  const [draftRows, setDraftRows] = useState<string[][] | null>(null)
+  const [selected, setSelected] = useState<{ row: number; col: number }>({ row: 0, col: 0 })
+  const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null)
+  const [filterText, setFilterText] = useState('')
+  const [sortState, setSortState] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+
+  useEffect(() => {
+    setDraftRows(null)
+    setEditingCell(null)
+    setSaveError('')
+    setSortState(null)
+    setSelected({ row: 0, col: 0 })
+  }, [content])
+
+  const activeRows = draftRows ?? parsed.rows
+  const dirty = draftRows !== null
+
+  const windowInfo = useMemo(
+    () => sheetGridWindow(activeRows, SHEET_RENDER_COLUMN_CAP),
+    [activeRows],
+  )
+  const colCount = Math.max(windowInfo.columnCount, activeRows.length > 0 ? 1 : 0)
+
+  const evaluated = useMemo(
+    () => evaluateSheetGrid(activeRows, colCount),
+    [activeRows, colCount],
+  )
+
+  if (parsed.error && !draftRows) {
     return (
       <div className="sheet-grid-wrap">
         <Banner tone="danger">{parsed.error}</Banner>
@@ -52,53 +99,326 @@ export function SheetGrid({ content }: { content: string }) {
       </div>
     )
   }
-  const rows = parsed.rows
-  if (rows.length === 0) return <EmptyState title="Empty sheet" description="This sheet is empty." />
-  // The widest row governs both the rendered window and the note
-  // below: this once capped rendering by the widest row but compared
-  // the header's length for the note, so a ragged sheet (a body row
-  // wider than its header) dropped columns with no note at all.
-  const { columnCount, totalColumns, columnsTruncated } = sheetGridWindow(
-    rows,
-    SHEET_RENDER_COLUMN_CAP,
-  )
-  const header = rows[0]!
-  const body = rows.slice(1)
-  const shownBody = body.slice(0, SHEET_RENDER_ROW_CAP)
-  const truncated = body.length > shownBody.length || columnsTruncated
+
+  if (activeRows.length === 0) {
+    return <EmptyState title="Empty sheet" description="This sheet is empty." />
+  }
+
+  const canEdit = Boolean(editable && onSave)
+
+  function cloneGrid(): string[][] {
+    return activeRows.map((row) =>
+      Array.from({ length: colCount }, (_, c) => row[c] ?? ''),
+    )
+  }
+
+  function updateCell(r: number, c: number, value: string) {
+    if (!canEdit) return
+    const next = cloneGrid()
+    if (!next[r]) return
+    next[r]![c] = value
+    setDraftRows(next)
+    setSaveError('')
+  }
+
+  function handleAddRow() {
+    if (!canEdit) return
+    const next = cloneGrid()
+    next.push(Array.from({ length: Math.max(colCount, 1) }, () => ''))
+    setDraftRows(next)
+    setSelected({ row: next.length - 1, col: 0 })
+  }
+
+  function handleAddColumn() {
+    if (!canEdit || colCount >= SHEET_RENDER_COLUMN_CAP) return
+    const next = cloneGrid().map((row, idx) => [
+      ...row,
+      idx === 0 ? `Column ${columnIndexToLabel(colCount)}` : '',
+    ])
+    setDraftRows(next)
+    setSelected({ row: 0, col: colCount })
+  }
+
+  function handleDeleteRow() {
+    if (!canEdit || activeRows.length <= 1) return
+    const targetRow = Math.min(selected.row, activeRows.length - 1)
+    const next = cloneGrid().filter((_, idx) => idx !== targetRow)
+    setDraftRows(next)
+    setSelected({ row: Math.max(0, targetRow - 1), col: selected.col })
+    setEditingCell(null)
+  }
+
+  function handleDeleteColumn() {
+    if (!canEdit || colCount <= 1) return
+    const targetCol = Math.min(selected.col, colCount - 1)
+    const next = cloneGrid().map((row) => row.filter((_, idx) => idx !== targetCol))
+    setDraftRows(next)
+    setSelected({ row: selected.row, col: Math.max(0, targetCol - 1) })
+    setEditingCell(null)
+  }
+
+  async function handleSaveSheet() {
+    if (!onSave || !draftRows || saving) return
+    setSaving(true)
+    setSaveError('')
+    try {
+      await onSave(serializeCsv(draftRows))
+      setDraftRows(null)
+      setEditingCell(null)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save sheet')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function toggleSort(col: number) {
+    setSortState((prev) => {
+      if (!prev || prev.col !== col) return { col, dir: 'asc' }
+      if (prev.dir === 'asc') return { col, dir: 'desc' }
+      return null
+    })
+  }
+
+  const normalizedFilter = filterText.trim().toLowerCase()
+  const rowIndices = activeRows.map((_, idx) => idx)
+  const headerIdx = rowIndices[0]
+  let bodyIndices = rowIndices.slice(1)
+  if (normalizedFilter) {
+    bodyIndices = bodyIndices.filter((r) =>
+      (evaluated[r] ?? []).some(
+        (cell) =>
+          cell.display.toLowerCase().includes(normalizedFilter) ||
+          cell.raw.toLowerCase().includes(normalizedFilter),
+      ),
+    )
+  }
+  if (sortState) {
+    const { col, dir } = sortState
+    const sign = dir === 'asc' ? 1 : -1
+    bodyIndices = [...bodyIndices].sort((a, b) => {
+      const ca = evaluated[a]?.[col]
+      const cb = evaluated[b]?.[col]
+      if (ca?.numeric !== null && ca?.numeric !== undefined && cb?.numeric !== null && cb?.numeric !== undefined) {
+        return (ca.numeric - cb.numeric) * sign
+      }
+      return (ca?.display ?? '').localeCompare(cb?.display ?? '') * sign
+    })
+  }
+  const shownBodyIndices = bodyIndices.slice(0, SHEET_RENDER_ROW_CAP)
+  const displayIndices =
+    headerIdx !== undefined ? [headerIdx, ...shownBodyIndices] : shownBodyIndices
+  const truncated =
+    bodyIndices.length > shownBodyIndices.length || windowInfo.columnsTruncated
+
+  const clampedRow = Math.min(selected.row, activeRows.length - 1)
+  const clampedCol = Math.min(selected.col, Math.max(colCount - 1, 0))
+  const selectedCell = evaluated[clampedRow]?.[clampedCol]
+  const selectedRef = `${columnIndexToLabel(clampedCol)}${clampedRow + 1}`
 
   return (
-    <div className="sheet-grid-wrap">
-      <table className="sheet-grid">
-        <thead>
-          <tr>
-            {Array.from({ length: columnCount }, (_, c) => (
-              <th key={c}>{header[c] ?? ''}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {shownBody.map((row, r) => (
-            <tr key={r}>
-              {Array.from({ length: columnCount }, (_, c) => {
-                const value = row[c] ?? ''
+    <div className="sheet-shell">
+      <div className="sheet-toolbar">
+        <span className="sheet-cell-ref" aria-label="Selected cell">
+          {selectedRef}
+        </span>
+        <input
+          type="text"
+          className="sheet-formula-input"
+          aria-label={`Formula or value for ${selectedRef}`}
+          value={selectedCell?.raw ?? ''}
+          readOnly={!canEdit}
+          placeholder="Value or formula (e.g. =SUM(B2:B10))"
+          onChange={(e) => updateCell(clampedRow, clampedCol, e.target.value)}
+        />
+        {selectedCell?.isFormula ? (
+          <span className="muted small sheet-eval-badge" title="Evaluated formula result">
+            = {selectedCell.display}
+          </span>
+        ) : null}
+        <input
+          type="search"
+          className="sheet-filter-input"
+          aria-label="Filter sheet rows"
+          placeholder="Filter rows…"
+          value={filterText}
+          onChange={(e) => setFilterText(e.target.value)}
+        />
+        {canEdit ? (
+          <div className="sheet-toolbar-actions">
+            <button type="button" className="ghost small" onClick={handleAddRow}>
+              + Row
+            </button>
+            <button
+              type="button"
+              className="ghost small"
+              disabled={colCount >= SHEET_RENDER_COLUMN_CAP}
+              onClick={handleAddColumn}
+            >
+              + Col
+            </button>
+            <button
+              type="button"
+              className="ghost small"
+              disabled={activeRows.length <= 1}
+              onClick={handleDeleteRow}
+            >
+              Del row
+            </button>
+            <button
+              type="button"
+              className="ghost small"
+              disabled={colCount <= 1}
+              onClick={handleDeleteColumn}
+            >
+              Del col
+            </button>
+            {dirty ? (
+              <>
+                <button
+                  type="button"
+                  className="primary small"
+                  disabled={saving}
+                  onClick={() => void handleSaveSheet()}
+                >
+                  {saving ? 'Saving…' : 'Save version'}
+                </button>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={saving}
+                  onClick={() => {
+                    setDraftRows(null)
+                    setEditingCell(null)
+                    setSaveError('')
+                  }}
+                >
+                  Discard
+                </button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {saveError ? <Banner tone="danger">{saveError}</Banner> : null}
+
+      <div className="sheet-grid-wrap">
+        <table className="sheet-grid">
+          <thead>
+            <tr>
+              <th className="sheet-corner" aria-label="Row number">
+                #
+              </th>
+              {Array.from({ length: colCount }, (_, c) => {
+                const label = columnIndexToLabel(c)
+                const sortMark =
+                  sortState?.col === c ? (sortState.dir === 'asc' ? ' ↑' : ' ↓') : ''
                 return (
-                  <td key={c} className={NUMERIC_CELL_RE.test(value.trim()) ? 'num' : undefined}>
-                    {value}
-                  </td>
+                  <th key={c} className="sheet-col-head">
+                    <button
+                      type="button"
+                      className="sheet-col-sort"
+                      onClick={() => toggleSort(c)}
+                      title={`Sort by column ${label}`}
+                    >
+                      {label}
+                      {sortMark}
+                    </button>
+                  </th>
                 )
               })}
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {truncated ? (
-        <p className="muted small sheet-note">
-          Showing the first {shownBody.length} of {body.length} rows
-          {columnsTruncated ? ` and ${columnCount} of ${totalColumns} columns` : ''} — download
-          the CSV for the full sheet.
-        </p>
-      ) : null}
+          </thead>
+          <tbody>
+            {displayIndices.map((r) => {
+              const evalRow = evaluated[r] ?? []
+              const isHeaderRow = r === 0
+              return (
+                <tr key={r} className={isHeaderRow ? 'sheet-header-row' : undefined}>
+                  <th scope="row" className="sheet-row-num">
+                    {r + 1}
+                  </th>
+                  {Array.from({ length: colCount }, (_, c) => {
+                    const cell = evalRow[c]
+                    const isSelected = clampedRow === r && clampedCol === c
+                    const isEditing =
+                      canEdit && editingCell?.row === r && editingCell?.col === c
+                    const display = cell?.display ?? ''
+                    const isNumeric =
+                      cell?.numeric !== null && cell?.numeric !== undefined
+                        ? true
+                        : NUMERIC_CELL_RE.test(display.trim())
+                    const classes = [
+                      isNumeric ? 'num' : '',
+                      isSelected ? 'sheet-cell-selected' : '',
+                      cell?.error ? 'sheet-cell-error' : '',
+                      cell?.isFormula ? 'sheet-cell-formula' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
+                    return (
+                      <td
+                        key={c}
+                        className={classes || undefined}
+                        title={cell?.isFormula ? `${cell.raw} → ${display}` : undefined}
+                        onClick={() => setSelected({ row: r, col: c })}
+                        onDoubleClick={() => {
+                          if (!canEdit) return
+                          setSelected({ row: r, col: c })
+                          setEditingCell({ row: r, col: c })
+                        }}
+                      >
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            className="sheet-cell-input"
+                            autoFocus
+                            value={cell?.raw ?? ''}
+                            onChange={(e) => updateCell(r, c, e.target.value)}
+                            onBlur={() => setEditingCell(null)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                setEditingCell(null)
+                                setSelected({
+                                  row: Math.min(r + 1, activeRows.length - 1),
+                                  col: c,
+                                })
+                              } else if (e.key === 'Tab') {
+                                e.preventDefault()
+                                setEditingCell(null)
+                                setSelected({
+                                  row: r,
+                                  col: Math.min(c + 1, colCount - 1),
+                                })
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault()
+                                setEditingCell(null)
+                              }
+                            }}
+                          />
+                        ) : (
+                          display
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        {truncated ? (
+          <p className="muted small sheet-note">
+            Showing the first {shownBodyIndices.length} of {bodyIndices.length} rows
+            {windowInfo.columnsTruncated
+              ? ` and ${colCount} of ${windowInfo.totalColumns} columns`
+              : ''}{' '}
+            — download the CSV for the full sheet.
+          </p>
+        ) : null}
+      </div>
     </div>
   )
 }

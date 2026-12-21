@@ -517,3 +517,25 @@ test('update.ps1 extracts the Open Terminal pin with a single-quoted pattern (C1
   assert.ok(shellPin, 'the install.sh pin must be readable')
   assert.equal(pinMatch[1], shellPin[1])
 })
+
+test('Windows & macOS installers guard PowerShell stderr, hide console windows, and expose OpenCode PATH', () => {
+  const installPs1 = readFileSync(join(PROJECT_ROOT, 'scripts/install/install.ps1'), 'utf8')
+  const windowsTaskPs1 = readFileSync(join(PROJECT_ROOT, 'scripts/install/windows-task.ps1'), 'utf8')
+  const installSh = readFileSync(join(PROJECT_ROOT, 'scripts/install/install.sh'), 'utf8')
+  const desktopMainRs = readFileSync(
+    join(PROJECT_ROOT, 'apps/desktop/src-tauri/src/main.rs'),
+    'utf8',
+  )
+
+  assert.match(installPs1, /function Invoke-NativeCapture/, 'install.ps1 must wrap native tools with Invoke-NativeCapture')
+  assert.match(installPs1, /Invoke-NativeCapture\s+\$uv\s+@\('tool',\s*'list'\)/, 'uv tool list must not terminate on PowerShell 5.1 stderr')
+  assert.match(installPs1, /Install-StartupFallback/, 'install.ps1 must include non-admin Startup-folder fallback')
+  assert.match(installPs1, /wscript\.exe/, 'install.ps1 must launch background tasks via wscript.exe so Windows Terminal stays hidden')
+  assert.match(windowsTaskPs1, /\.opencode\\bin/, 'windows-task.ps1 must add ~/.opencode/bin to Open Terminal PATH')
+  assert.match(installSh, /\$HOME\/\.opencode\/bin/, 'install.sh must add $HOME/.opencode/bin to service PATH')
+  assert.match(
+    desktopMainRs,
+    /windows_subsystem = "windows"/,
+    'Tauri desktop main.rs must suppress console window on Windows release builds',
+  )
+})

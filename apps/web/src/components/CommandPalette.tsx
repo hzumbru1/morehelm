@@ -14,6 +14,7 @@ export interface CommandPaletteProps {
   canViewSettings: boolean
   canViewAudit: boolean
   canViewInstance?: boolean
+  workspacesEnabled?: boolean
   onOpenConversation: (conversationId: string) => void
   onSelectDevice: (deviceId: string) => void
   onOpenPane: (
@@ -58,6 +59,7 @@ export function CommandPalette({
   canViewSettings,
   canViewAudit,
   canViewInstance = false,
+  workspacesEnabled = false,
   onOpenConversation,
   onSelectDevice,
   onOpenPane,
@@ -154,16 +156,20 @@ export function CommandPalette({
           onClose()
         },
       },
-      {
-        id: 'action:workspaces',
-        group: 'Actions',
-        label: 'Open Workspaces',
-        keywords: 'workspaces openchamber open terminal',
-        run: () => {
-          onOpenPane('workspaces')
-          onClose()
-        },
-      },
+      ...(workspacesEnabled
+        ? [
+            {
+              id: 'action:workspaces',
+              group: 'Actions' as const,
+              label: 'Open Workspaces',
+              keywords: 'workspaces openchamber open terminal',
+              run: () => {
+                onOpenPane('workspaces')
+                onClose()
+              },
+            },
+          ]
+        : []),
       {
         id: 'action:scheduled',
         group: 'Actions',

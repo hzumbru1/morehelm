@@ -53,6 +53,11 @@ import {
   revokeComputerUseGrantsForConversation,
 } from '../computer-use.js'
 import {
+  parseConversationEnabledConnectors,
+  parseStoredEnabledConnectors,
+  revokeConnectorGrantsForConversation,
+} from '../connector-mcp-proxy.js'
+import {
   acquireConversationWorkHold,
   hasConversationWorkHold,
   isColdArchiving,
@@ -84,6 +89,8 @@ export interface ConversationRow {
   computer_use?: number
   /** Optional JSON array of target-bound MCP consents (#42); NULL = no choice stored. */
   enabled_mcp_servers_json?: string | null
+  /** Optional JSON array of opted-in hub connector keys (`activepieces`, `oauth:<appId>`). */
+  enabled_connectors_json?: string | null
   /** Project the conversation belongs to, or null when ungrouped (see docs/projects.md). */
   project_id: string | null
   title: string
@@ -110,7 +117,7 @@ export interface ConversationRow {
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens`
 
 export interface MessageRow {
   id: string
@@ -144,6 +151,8 @@ export function rowToConversation(row: ConversationRow): Conversation {
   if (row.computer_use === 1) conversation.computerUse = true
   const enabledMcps = parseStoredEnabledMcpServers(row.enabled_mcp_servers_json)
   if (enabledMcps !== null) conversation.enabledMcpServers = enabledMcps
+  const enabledConnectors = parseStoredEnabledConnectors(row.enabled_connectors_json)
+  if (enabledConnectors.length > 0) conversation.enabledConnectors = enabledConnectors
   if (row.project_id) conversation.projectId = row.project_id
   if (row.archived_at) conversation.archivedAt = row.archived_at
   if (row.cold_archived_at) conversation.coldArchivedAt = row.cold_archived_at
@@ -1051,10 +1060,11 @@ export function registerConversationRoutes(
       const hasEnabledMcps =
         Object.prototype.hasOwnProperty.call(body, 'enabledMcpServers') ||
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
+      const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasProjectId) {
+      if (!hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'model, cwd, planMode, computerUse, enabledMcpServers or projectId is required',
+          'model, cwd, planMode, computerUse, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
 
@@ -1163,6 +1173,14 @@ export function registerConversationRoutes(
           ? null
           : JSON.stringify(boundMcps)
         : (row.enabled_mcp_servers_json ?? null)
+      const parsedConnectors = hasEnabledConnectors
+        ? parseConversationEnabledConnectors(body.enabledConnectors)
+        : undefined
+      const enabledConnectorsJson = hasEnabledConnectors
+        ? parsedConnectors && parsedConnectors.length > 0
+          ? JSON.stringify(parsedConnectors)
+          : null
+        : (row.enabled_connectors_json ?? null)
 
       if (
         model === row.model &&
@@ -1170,6 +1188,7 @@ export function registerConversationRoutes(
         planMode === (row.plan_mode === 1) &&
         computerUse === (row.computer_use === 1) &&
         enabledMcpServersJson === (row.enabled_mcp_servers_json ?? null) &&
+        enabledConnectorsJson === (row.enabled_connectors_json ?? null) &&
         projectId === row.project_id
       ) {
         return reply.send(rowToConversation(row))
@@ -1177,19 +1196,27 @@ export function registerConversationRoutes(
 
       const now = nowIso()
       await db.run(
-        'UPDATE conversations SET model = $1, cwd = $2, plan_mode = $3, computer_use = $4, enabled_mcp_servers_json = $5, project_id = $6, updated_at = $7 WHERE id = $8 AND org_id = $9',
+        'UPDATE conversations SET model = $1, cwd = $2, plan_mode = $3, computer_use = $4, enabled_mcp_servers_json = $5, enabled_connectors_json = $6, project_id = $7, updated_at = $8 WHERE id = $9 AND org_id = $10',
         [
           model,
           cwd,
           planMode ? 1 : 0,
           computerUse ? 1 : 0,
           enabledMcpServersJson,
+          enabledConnectorsJson,
           projectId,
           now,
           row.id,
           session.org.id,
         ],
       )
+      if (hasEnabledConnectors && enabledConnectorsJson !== (row.enabled_connectors_json ?? null)) {
+        const previous = parseStoredEnabledConnectors(row.enabled_connectors_json)
+        const nextSet = new Set(parseStoredEnabledConnectors(enabledConnectorsJson))
+        if (previous.some((key) => !nextSet.has(key))) {
+          revokeConnectorGrantsForConversation(session.org.id, row.id)
+        }
+      }
       // The two toggles a running agent has to feel immediately, not at
       // its next tool call. Switching computer use off revokes the run's
       // grant outright, which answers any approval card still waiting

@@ -213,9 +213,23 @@ function truncateText(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars - suffix.length)}${suffix}`
 }
 
+/** Extract explicit `/slug` or `@slug` invocations from a user prompt (lowercased). */
+export function extractExplicitSkillOrPluginSlugs(promptText: string | undefined): Set<string> {
+  const slugs = new Set<string>()
+  if (!promptText) return slugs
+  const re = /(?:^|[\s([{"'])([/@])([a-z0-9][a-z0-9-]{0,63})(?=$|[\s.,:;!?)\]}"'])/gi
+  let match: RegExpExecArray | null
+  while ((match = re.exec(promptText)) !== null) {
+    if (match[2]) slugs.add(match[2].toLowerCase())
+  }
+  return slugs
+}
+
 /**
  * Build a bounded prompt block describing active org skills and enabled plugin
  * rules. When `userId` is provided, respects the member's opt-out settings (#11).
+ * When `promptText` explicitly invokes `/slug` or `@slug`, matching enabled
+ * skills/plugins are prioritized first in the budget so they are never truncated.
  * Individual entries are truncated to budget instead of breaking and dropping
  * subsequent plugins/skills (NEW-27). Returns `null` when nothing applies so
  * default prompts remain byte-for-byte identical.
@@ -224,6 +238,7 @@ export async function buildOrgSkillsAndPluginsPromptBlock(
   db: Db,
   orgId: string,
   userId?: string,
+  promptText?: string,
 ): Promise<string | null> {
   let disabledSlugs: Set<string> | null = null
   if (userId) {
@@ -251,11 +266,25 @@ export async function buildOrgSkillsAndPluginsPromptBlock(
     ),
   ])
 
-  const skills = disabledSlugs
-    ? allSkills.filter((s) => !disabledSlugs.has(s.slug))
-    : allSkills
-  const pluginsWithRules = allPlugins.filter(
-    (p) => p.rules_markdown.trim().length > 0 && (!disabledSlugs || !disabledSlugs.has(p.slug)),
+  const mentionedSlugs = extractExplicitSkillOrPluginSlugs(promptText)
+  const prioritizeMentioned = <T extends { slug: string }>(items: T[]): T[] => {
+    if (mentionedSlugs.size === 0) return items
+    const mentioned: T[] = []
+    const rest: T[] = []
+    for (const item of items) {
+      if (mentionedSlugs.has(item.slug.toLowerCase())) mentioned.push(item)
+      else rest.push(item)
+    }
+    return mentioned.length > 0 ? [...mentioned, ...rest] : items
+  }
+
+  const skills = prioritizeMentioned(
+    disabledSlugs ? allSkills.filter((s) => !disabledSlugs.has(s.slug)) : allSkills,
+  )
+  const pluginsWithRules = prioritizeMentioned(
+    allPlugins.filter(
+      (p) => p.rules_markdown.trim().length > 0 && (!disabledSlugs || !disabledSlugs.has(p.slug)),
+    ),
   )
   if (skills.length === 0 && pluginsWithRules.length === 0) return null
 

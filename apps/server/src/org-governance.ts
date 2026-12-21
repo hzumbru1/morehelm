@@ -138,8 +138,44 @@ export async function buildMandatoryOrgInstructionsBlock(
   return `[Organization policy instructions — mandatory for all replies:]\n${text}\n[End of organization policy instructions]`
 }
 
+function toNonNegativeNullableNumber(value: string | number | null): number | null {
+  if (value === null || value === undefined) return null
+  const num = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : null
+}
+
 /**
- * Enforce the org's per-user monthly token quota (if configured). Throws 429
+ * Resolve the effective monthly token limit for a specific member:
+ * an explicit per-member override in `user_monthly_token_quotas` wins (including `0`),
+ * otherwise falls back to `org_governance_policies.per_user_monthly_token_limit`.
+ */
+export async function resolveEffectiveUserMonthlyTokenLimit(
+  db: Db,
+  orgId: string,
+  userId: string,
+): Promise<{ customLimit: number | null; defaultLimit: number | null; effectiveLimit: number | null }> {
+  const [overrideRow, policyRow] = await Promise.all([
+    db.get<{ monthly_token_limit: string | number | null }>(
+      'SELECT monthly_token_limit FROM user_monthly_token_quotas WHERE org_id = $1 AND user_id = $2',
+      [orgId, userId],
+    ),
+    db.get<{ per_user_monthly_token_limit: string | number | null }>(
+      'SELECT per_user_monthly_token_limit FROM org_governance_policies WHERE org_id = $1',
+      [orgId],
+    ),
+  ])
+  const customLimit = toNonNegativeNullableNumber(overrideRow?.monthly_token_limit ?? null)
+  const defaultLimit = toNullableNumber(policyRow?.per_user_monthly_token_limit ?? null)
+  return {
+    customLimit,
+    defaultLimit,
+    effectiveLimit: customLimit !== null ? customLimit : defaultLimit,
+  }
+}
+
+/**
+ * Enforce the caller's effective per-user monthly token quota (individual
+ * member override if set, otherwise the org-wide per-user default). Throws 429
  * when the caller's usage in the current UTC month has reached or exceeded the cap.
  */
 export async function enforceUserMonthlyQuota(
@@ -148,11 +184,7 @@ export async function enforceUserMonthlyQuota(
   userId: string,
   now: Date = new Date(),
 ): Promise<number | null> {
-  const row = await db.get<{ per_user_monthly_token_limit: string | number | null }>(
-    'SELECT per_user_monthly_token_limit FROM org_governance_policies WHERE org_id = $1',
-    [orgId],
-  )
-  const limit = toNullableNumber(row?.per_user_monthly_token_limit ?? null)
+  const { effectiveLimit: limit } = await resolveEffectiveUserMonthlyTokenLimit(db, orgId, userId)
   if (limit === null) return null
 
   const instant = now instanceof Date ? now : new Date(now)

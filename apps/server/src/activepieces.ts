@@ -26,7 +26,14 @@ import {
   type DnsLookupFn,
   type OutboundAddressPolicy,
 } from './ssrf.js'
-import { BadRequestError } from './tenancy.js'
+import {
+  InstanceSecretKeyMissingError,
+  SECRET_CIPHERTEXT_VERSION_AAD,
+  decryptInstanceSecret,
+  resolveInstanceSecretKey,
+  sealedSecretVersion,
+} from './settings.js'
+import { BadRequestError, ConflictError } from './tenancy.js'
 
 export const ACTIVEPIECES_PROBE_TIMEOUT_MS = 8_000
 export const ACTIVEPIECES_MAX_TOOLS = 500
@@ -123,6 +130,35 @@ export async function loadActivepiecesOrgConfig(
     [orgId],
   )
   return rowToOrgConfig(row)
+}
+
+export function activepiecesTokenAad(orgId: string, userId: string): string {
+  return `activepieces:${orgId}:${userId}`
+}
+
+/** Decrypt a caller's sealed Activepieces bearer token in memory (AAD-verified, legacy v1 fallback). */
+export function openScopedActivepiecesToken(
+  ciphertext: string | null,
+  orgId: string,
+  userId: string,
+): string | null {
+  if (!ciphertext) return null
+  const key = resolveInstanceSecretKey(process.env)
+  if (!key) {
+    throw new InstanceSecretKeyMissingError(
+      'INSTANCE_SECRET_KEY is required to decrypt the stored Activepieces bearer token',
+    )
+  }
+  try {
+    if (sealedSecretVersion(ciphertext) === SECRET_CIPHERTEXT_VERSION_AAD) {
+      return decryptInstanceSecret(ciphertext, key, activepiecesTokenAad(orgId, userId))
+    }
+    return decryptInstanceSecret(ciphertext, key)
+  } catch {
+    throw new ConflictError(
+      'stored Activepieces bearer token could not be decrypted; please re-save your connection token',
+    )
+  }
 }
 
 export async function loadUserActivepiecesConnectionRow(

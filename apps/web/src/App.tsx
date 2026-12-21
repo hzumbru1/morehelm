@@ -6,6 +6,8 @@ import type {
   HarnessId,
   LegalAcceptanceStatus,
   Project,
+  RichArtifact,
+  RichArtifactKind,
   SessionUser,
 } from '@overseeker/shared'
 import {
@@ -31,7 +33,7 @@ import type { CreateDeviceInput } from './api.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
-import { ProjectsPanel } from './components/Projects.js'
+import { ProjectsPanel, ProjectWorkspace } from './components/Projects.js'
 import { ConversationList } from './components/ConversationList.js'
 import { Chat } from './components/Chat.js'
 import type { InitialChatDraft } from './components/Chat.js'
@@ -77,6 +79,7 @@ type SessionState =
 
 type PaneTab =
   | 'devices'
+  | 'project'
   | 'usage'
   | 'desktop'
   | 'workspaces'
@@ -161,6 +164,12 @@ export function App() {
   /** Whether the conversation list shows archived conversations instead of active ones. */
   const [archivedView, setArchivedView] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const [newChatProjectId, setNewChatProjectId] = useState<string | null>(null)
+  const [pendingWorkspaceTab, setPendingWorkspaceTab] = useState<{
+    conversationId: string
+    tab: 'artifacts'
+  } | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [usageKey, setUsageKey] = useState(0)
@@ -311,6 +320,9 @@ export function App() {
   // manage every entry (personal entries stay editable by their owner) or
   // provision an Overseeker-managed OpenChamber.
   const canManageWorkspaces = canViewAudit
+  const showWorkspacesNav = Boolean(
+    session?.workspacesEnabled || openErrorCode !== null || pane === 'workspaces',
+  )
   // Settings is open to workspace owners/admins *and* the deployment's
   // instance admin (a server seat independent of the org role). Only
   // owners/admins get the Members tab; an instance-admin-only account lands on
@@ -459,14 +471,101 @@ export function App() {
     setPane((current) => (current === tab ? null : tab))
   }
 
-  function handleOpenNewChat(deviceId?: string, ephemeralMode = false) {
+  function handleOpenNewChat(
+    deviceId?: string,
+    ephemeralMode = false,
+    projectId: string | null = null,
+  ) {
     if (ephemeralConversation) {
       void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
       setEphemeralConversation(null)
     }
     if (deviceId) setSelectedDeviceId(deviceId)
     setNewChatEphemeral(ephemeralMode)
+    setNewChatProjectId(projectId)
     setSelectedConversationId(null)
+    setPane(null)
+    setNavOpen(false)
+  }
+
+  function handleOpenProject(id: string) {
+    setSelectedProjectId(id)
+    setPane('project')
+    setNavOpen(false)
+  }
+
+  async function handleCreateArtifactWithAi(input: {
+    kind: RichArtifactKind
+    title?: string
+    prompt: string
+  }) {
+    const targetDevice =
+      runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
+    if (!targetDevice) {
+      throw new Error('Connect a device first under Devices so the AI agent can build this artifact.')
+    }
+    const harness: HarnessId = targetDevice.capabilities.harnesses.includes('opencode')
+      ? 'opencode'
+      : targetDevice.capabilities.harnesses[0] ?? 'opencode'
+    const created = await createConversation({
+      deviceId: targetDevice.id,
+      harness,
+    })
+    const fenceTag = input.kind
+    const titleHint = input.title ? ` titled "${input.title}"` : ''
+    const formatNote =
+      input.kind === 'sheet'
+        ? 'Format the spreadsheet inside a fenced ```sheet CSV block. You may use standard spreadsheet formulas like =SUM(B2:B10), =AVERAGE(...), =IF(...), and cell references.'
+        : input.kind === 'slides'
+          ? 'Format the deck inside a fenced ```slides Markdown block using --- between slides.'
+          : input.kind === 'app'
+            ? 'Format the interactive app as a self-contained HTML/CSS/JS document inside a fenced ```app block.'
+            : 'Format the document in rich Markdown inside a fenced ```document block.'
+    const fullPrompt = `Create a ${fenceTag} artifact${titleHint}.\n\n${formatNote}\n\nRequest:\n${input.prompt}`
+    setConversations((current) => [created, ...current])
+    setSelectedDeviceId(created.deviceId)
+    setSelectedConversationId(created.id)
+    setUsageKey((key) => key + 1)
+    setPendingWorkspaceTab({ conversationId: created.id, tab: 'artifacts' })
+    setPendingDraft({ conversationId: created.id, text: fullPrompt, files: [] })
+    setPane(null)
+    setNavOpen(false)
+  }
+
+  async function handleEditArtifactWithAi(artifact: RichArtifact) {
+    if (artifact.conversationId && conversations.some((c) => c.id === artifact.conversationId)) {
+      setPendingWorkspaceTab({ conversationId: artifact.conversationId, tab: 'artifacts' })
+      handleOpenConversation(artifact.conversationId)
+      return
+    }
+    const targetDevice =
+      runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
+    if (!targetDevice) {
+      setDataError('Connect a device first under Devices to edit this artifact with AI.')
+      return
+    }
+    const harness: HarnessId = targetDevice.capabilities.harnesses.includes('opencode')
+      ? 'opencode'
+      : targetDevice.capabilities.harnesses[0] ?? 'opencode'
+    const created = await createConversation({
+      deviceId: targetDevice.id,
+      harness,
+      ...(artifact.projectId ? { projectId: artifact.projectId } : {}),
+    })
+    const snippet =
+      artifact.content.length > 12_000
+        ? `${artifact.content.slice(0, 12_000)}\n...(truncated)`
+        : artifact.content
+    const editPrompt =
+      `I want to improve this existing ${artifact.kind} artifact ("${artifact.title}").\n` +
+      `Please review it, summarize key improvements you can make, and wait for my instructions (or propose an updated \`\`\`${artifact.kind} block when I ask).\n\n` +
+      `\`\`\`${artifact.kind}\n${snippet}\n\`\`\``
+    setConversations((current) => [created, ...current])
+    setSelectedDeviceId(created.deviceId)
+    setSelectedConversationId(created.id)
+    setUsageKey((key) => key + 1)
+    setPendingWorkspaceTab({ conversationId: created.id, tab: 'artifacts' })
+    setPendingDraft({ conversationId: created.id, text: editPrompt, files: [] })
     setPane(null)
     setNavOpen(false)
   }
@@ -709,6 +808,7 @@ export function App() {
     setConversations((current) => [created, ...current])
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
+    setNewChatProjectId(null)
     setUsageKey((key) => key + 1)
     setPendingDraft({ conversationId: created.id, text: payload.prompt, files: payload.files })
     setPane(null)
@@ -805,6 +905,18 @@ export function App() {
         const next = { ...conversation }
         if (servers !== null) next.enabledMcpServers = servers
         else delete next.enabledMcpServers
+        return next
+      }),
+    )
+  }
+
+  function handleConversationEnabledConnectorsChanged(id: string, connectors: string[]) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (connectors.length > 0) next.enabledConnectors = connectors
+        else delete next.enabledConnectors
         return next
       }),
     )
@@ -1096,15 +1208,17 @@ export function App() {
                   <NavIcon paths={ICON.activity} />
                   <span>Mission Control</span>
                 </button>
-                <button
-                  type="button"
-                  className={pane === 'workspaces' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
-                  aria-pressed={pane === 'workspaces'}
-                  onClick={() => togglePane('workspaces')}
-                >
-                  <NavIcon paths={ICON.workspaces} />
-                  <span>Workspaces</span>
-                </button>
+                {showWorkspacesNav ? (
+                  <button
+                    type="button"
+                    className={pane === 'workspaces' ? 'sidebar-nav-btn active' : 'sidebar-nav-btn'}
+                    aria-pressed={pane === 'workspaces'}
+                    onClick={() => togglePane('workspaces')}
+                  >
+                    <NavIcon paths={ICON.workspaces} />
+                    <span>Workspaces</span>
+                  </button>
+                ) : null}
                 {termsAccepted ? (
                   <button
                     type="button"
@@ -1137,11 +1251,10 @@ export function App() {
             />
             <ProjectsPanel
               projects={projects}
-              conversations={conversations}
-              selectedConversationId={selectedConversationId}
-              onSelectConversation={handleSelectConversation}
+              activeProjectId={pane === 'project' ? selectedProjectId : null}
+              canManageProjects={canViewAudit}
+              onOpenProject={handleOpenProject}
               onProjectsChanged={() => void refreshProjects()}
-              onConversationsChanged={() => void refreshConversations()}
             />
           </div>
 
@@ -1306,6 +1419,9 @@ export function App() {
                 onEnabledMcpServersChanged={(servers) =>
                   handleConversationEnabledMcpsChanged(selectedConversation.id, servers)
                 }
+                onEnabledConnectorsChanged={(connectors) =>
+                  handleConversationEnabledConnectorsChanged(selectedConversation.id, connectors)
+                }
                 onProjectChanged={(projectId) =>
                   handleConversationProjectChanged(selectedConversation.id, projectId)
                 }
@@ -1326,6 +1442,12 @@ export function App() {
                     : null
                 }
                 onInitialDraftConsumed={() => setPendingDraft(null)}
+                initialWorkspaceTab={
+                  pendingWorkspaceTab?.conversationId === selectedConversation.id
+                    ? pendingWorkspaceTab.tab
+                    : null
+                }
+                onInitialWorkspaceTabConsumed={() => setPendingWorkspaceTab(null)}
                 sidebarCollapsed={sidebarCollapsed}
                 onOpenSidebar={handleOpenSidebar}
                 onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
@@ -1337,6 +1459,7 @@ export function App() {
               />
             ) : (
               <NewChatCanvas
+                key={newChatProjectId ?? 'default'}
                 devices={runnableDevices}
                 selectedDeviceId={selectedDeviceId}
                 onSelectDevice={handleSelectDevice}
@@ -1351,6 +1474,7 @@ export function App() {
                 pendingScreenshotId={pendingScreenshotId}
                 onPendingScreenshotConsumed={handlePendingScreenshotConsumed}
                 initialEphemeral={newChatEphemeral}
+                initialProjectId={newChatProjectId}
               />
             )}
           </div>
@@ -1449,10 +1573,32 @@ export function App() {
             />
           ) : null}
 
+          {pane === 'project' && selectedProjectId
+            ? (() => {
+                const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null
+                if (!activeProject) return null
+                return (
+                  <ProjectWorkspace
+                    project={activeProject}
+                    conversations={conversations}
+                    selectedConversationId={selectedConversationId}
+                    canManageProjects={canViewAudit}
+                    onSelectConversation={handleSelectConversation}
+                    onStartNewChatInProject={(projId) => handleOpenNewChat(undefined, false, projId)}
+                    onProjectsChanged={() => void refreshProjects()}
+                    onConversationsChanged={() => void refreshConversations()}
+                    onClose={() => setPane(null)}
+                  />
+                )
+              })()
+            : null}
+
           {pane === 'library' ? (
             <ArtifactLibrary
               onClose={() => setPane(null)}
               onOpenConversation={handleOpenConversation}
+              onCreateWithAi={handleCreateArtifactWithAi}
+              onEditWithAi={handleEditArtifactWithAi}
               currentUserId={session.user.id}
               initialSharedToken={pendingArtifactToken}
               onSharedTokenConsumed={() => setPendingArtifactToken(null)}
@@ -1553,6 +1699,7 @@ export function App() {
         canViewSettings={canViewSettings}
         canViewAudit={canViewAudit}
         canViewInstance={session.instanceAdmin === true}
+        workspacesEnabled={showWorkspacesNav}
         onNewConversation={() => void handleNewConversationFromPalette()}
         onOpenConversation={handleOpenConversation}
         onSelectDevice={handleSelectDevice}

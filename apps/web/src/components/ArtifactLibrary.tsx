@@ -45,6 +45,10 @@ const KIND_FILTERS: { id: RichArtifactKind | 'all'; label: string }[] = [
 interface ArtifactLibraryProps {
   onClose: () => void
   onOpenConversation: (conversationId: string) => void
+  /** Start a new chat with the AI agent pre-seeded to create an artifact (auto-opens Artifacts pane). */
+  onCreateWithAi?: (input: { kind: RichArtifactKind; title?: string; prompt: string }) => Promise<void>
+  /** Open a chat seeded with an existing artifact so the AI agent can iterate on it. */
+  onEditWithAi?: (artifact: RichArtifact) => Promise<void>
   currentUserId?: string
   initialSharedToken?: string | null
   onSharedTokenConsumed?: () => void
@@ -53,6 +57,8 @@ interface ArtifactLibraryProps {
 export function ArtifactLibrary({
   onClose,
   onOpenConversation,
+  onCreateWithAi,
+  onEditWithAi,
   currentUserId,
   initialSharedToken,
   onSharedTokenConsumed,
@@ -231,6 +237,7 @@ export function ArtifactLibrary({
           {creating ? (
             <CreateArtifactForm
               onCancel={() => setCreating(false)}
+              onCreateWithAi={onCreateWithAi}
               onCreated={(artifact) => {
                 setCreating(false)
                 setSelectedId(artifact.id)
@@ -245,6 +252,7 @@ export function ArtifactLibrary({
               shareToken={sharedDetail?.id === selectedId ? (sharedToken ?? undefined) : undefined}
               currentUserId={currentUserId}
               onOpenConversation={onOpenConversation}
+              onEditWithAi={onEditWithAi}
               onChanged={() => void reload()}
               onDeleted={() => {
                 setSelectedId(null)
@@ -270,20 +278,43 @@ export function ArtifactLibrary({
 /* Create form                                                         */
 /* ------------------------------------------------------------------ */
 
+const AI_CREATE_EXAMPLES: Record<RichArtifactKind, string[]> = {
+  document: [
+    'Draft a one-page technical RFC with goals, architecture, risks, and rollout plan',
+    'Write a clear onboarding checklist for new team members',
+  ],
+  sheet: [
+    'Build a Q4 budget tracker with columns for Category, Planned, Actual, Variance (=C2-B2), and a Total row using =SUM()',
+    'Create a project milestone & effort estimator with =SUM() and =AVERAGE() formulas',
+  ],
+  slides: [
+    'Create an 8-slide executive product update with problem, metrics, roadmap, and asks',
+    'Draft a 6-slide security review deck summarizing controls and next milestones',
+  ],
+  app: [
+    'Build an interactive mortgage & payoff calculator with sliders and a summary table',
+    'Create a clean interactive Kanban board with add/move/delete cards',
+  ],
+}
+
 function CreateArtifactForm({
   onCancel,
+  onCreateWithAi,
   onCreated,
 }: {
   onCancel: () => void
+  onCreateWithAi?: (input: { kind: RichArtifactKind; title?: string; prompt: string }) => Promise<void>
   onCreated: (artifact: RichArtifact) => void
 }) {
+  const [mode, setMode] = useState<'ai' | 'manual'>(onCreateWithAi ? 'ai' : 'manual')
   const [kind, setKind] = useState<RichArtifactKind>('document')
   const [title, setTitle] = useState('')
+  const [prompt, setPrompt] = useState('')
   const [content, setContent] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  async function handleCreate() {
+  async function handleCreateManual() {
     setBusy(true)
     setError('')
     try {
@@ -300,21 +331,59 @@ function CreateArtifactForm({
     }
   }
 
+  async function handleCreateAi() {
+    if (!onCreateWithAi || !prompt.trim() || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onCreateWithAi({
+        kind,
+        title: title.trim() || undefined,
+        prompt: prompt.trim(),
+      })
+    } catch (err) {
+      setError(errorMessage(err))
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="artifact-create">
-      <h2>New artifact</h2>
+      <div className="artifact-create-head">
+        <h2>New artifact</h2>
+        {onCreateWithAi ? (
+          <div className="artifact-create-modes" role="group" aria-label="Creation mode">
+            <button
+              type="button"
+              className={`ghost small library-chip${mode === 'ai' ? ' active' : ''}`}
+              aria-pressed={mode === 'ai'}
+              onClick={() => setMode('ai')}
+            >
+              Create with AI
+            </button>
+            <button
+              type="button"
+              className={`ghost small library-chip${mode === 'manual' ? ' active' : ''}`}
+              aria-pressed={mode === 'manual'}
+              onClick={() => setMode('manual')}
+            >
+              Create manually
+            </button>
+          </div>
+        ) : null}
+      </div>
       {error ? <Banner tone="danger">{error}</Banner> : null}
       <label className="field">
         <span>Kind</span>
         <select value={kind} onChange={(event) => setKind(event.target.value as RichArtifactKind)}>
-          <option value="document">Document (markdown)</option>
-          <option value="sheet">Sheet (CSV)</option>
-          <option value="slides">Slides (markdown, --- between slides)</option>
-          <option value="app">Interactive app (HTML/CSS/JS)</option>
+          <option value="document">Document (formatted Markdown / PDF / DOCX)</option>
+          <option value="sheet">Sheet (interactive formula spreadsheet)</option>
+          <option value="slides">Slides (presentation deck / PDF)</option>
+          <option value="app">Interactive app (sandboxed HTML/CSS/JS)</option>
         </select>
       </label>
       <label className="field">
-        <span>Title (optional — derived from the content when blank)</span>
+        <span>Title (optional — derived automatically when blank)</span>
         <input
           type="text"
           value={title}
@@ -322,38 +391,85 @@ function CreateArtifactForm({
           placeholder="Artifact title"
         />
       </label>
-      <label className="field">
-        <span>
-          {kind === 'sheet'
-            ? 'CSV content'
-            : kind === 'app'
-              ? 'HTML content'
-              : 'Markdown content'}
-        </span>
-        <textarea
-          className="artifact-editor"
-          rows={14}
-          value={content}
-          onChange={(event) => setContent(event.target.value)}
-          placeholder={
-            kind === 'sheet'
-              ? 'name,score\nada,10'
-              : kind === 'slides'
-                ? '# Slide one\n---\n# Slide two'
+      {mode === 'ai' && onCreateWithAi ? (
+        <>
+          <label className="field">
+            <span>What should the AI build?</span>
+            <textarea
+              className="artifact-editor"
+              rows={6}
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="Describe the document, spreadsheet (including formulas), slide deck, or interactive app you want. Clicking Create in chat opens a chat with the Artifacts panel ready so you can iterate live."
+            />
+          </label>
+          <div className="artifact-prompt-chips">
+            {AI_CREATE_EXAMPLES[kind].map((example) => (
+              <button
+                key={example}
+                type="button"
+                className="ghost small"
+                onClick={() => setPrompt(example)}
+              >
+                {example}
+              </button>
+            ))}
+          </div>
+          <div className="artifact-actions-row">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void handleCreateAi()}
+              disabled={busy || !prompt.trim()}
+            >
+              {busy ? 'Opening chat…' : 'Create in chat'}
+            </button>
+            <button type="button" className="ghost" onClick={onCancel} disabled={busy}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <label className="field">
+            <span>
+              {kind === 'sheet'
+                ? 'Spreadsheet data (CSV, supports =SUM(), =AVERAGE(), =IF(), cell refs)'
                 : kind === 'app'
-                  ? '<!doctype html>\n<html><head><title>My App</title></head><body><h1>Hello</h1></body></html>'
-                  : '# Title\n\nWrite the document…'
-          }
-        />
-      </label>
-      <div className="artifact-actions-row">
-        <button type="button" onClick={() => void handleCreate()} disabled={busy || !content.trim()}>
-          {busy ? 'Creating…' : 'Create artifact'}
-        </button>
-        <button type="button" className="ghost" onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
-      </div>
+                  ? 'HTML content'
+                  : 'Markdown content'}
+            </span>
+            <textarea
+              className="artifact-editor"
+              rows={14}
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+              placeholder={
+                kind === 'sheet'
+                  ? 'Item,Budget,Actual,Variance\nHosting,1200,980,=B2-C2\nTools,450,510,=B3-C3\nTotal,=SUM(B2:B3),=SUM(C2:C3),=SUM(D2:D3)'
+                  : kind === 'slides'
+                    ? '# Slide one\n---\n# Slide two'
+                    : kind === 'app'
+                      ? '<!doctype html>\n<html><head><title>My App</title></head><body><h1>Hello</h1></body></html>'
+                      : '# Title\n\nWrite the document…'
+              }
+            />
+          </label>
+          <div className="artifact-actions-row">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void handleCreateManual()}
+              disabled={busy || !content.trim()}
+            >
+              {busy ? 'Creating…' : 'Create artifact'}
+            </button>
+            <button type="button" className="ghost" onClick={onCancel} disabled={busy}>
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -370,6 +486,7 @@ function ArtifactDetail({
   shareToken,
   currentUserId,
   onOpenConversation,
+  onEditWithAi,
   onChanged,
   onDeleted,
 }: {
@@ -378,6 +495,7 @@ function ArtifactDetail({
   shareToken?: string
   currentUserId?: string
   onOpenConversation: (conversationId: string) => void
+  onEditWithAi?: (artifact: RichArtifact) => Promise<void>
   onChanged: () => void
   onDeleted: () => void
 }) {
@@ -722,6 +840,16 @@ function ArtifactDetail({
       {error ? <Banner tone="danger">{error}</Banner> : null}
 
       <div className="artifact-actions-row">
+        {onEditWithAi && !editing ? (
+          <button
+            type="button"
+            className="primary small"
+            disabled={busy}
+            onClick={() => void onEditWithAi(detail)}
+          >
+            Edit with AI
+          </button>
+        ) : null}
         {isCreator && !editing ? (
           <button
             type="button"
@@ -849,7 +977,26 @@ function ArtifactDetail({
         </div>
       ) : (
         <div className="artifact-body">
-          <KindView kind={detail.kind} content={viewContent} />
+          <KindView
+            kind={detail.kind}
+            content={viewContent}
+            editableSheet={detail.kind === 'sheet' && isCreator && !viewingOld}
+            onSaveSheet={
+              detail.kind === 'sheet' && isCreator && !viewingOld
+                ? async (nextCsv) => {
+                    const updated = await addRichArtifactVersion(
+                      artifactId,
+                      nextCsv,
+                      detail.currentVersion,
+                    )
+                    setDetail(updated)
+                    setViewVersion(null)
+                    setViewContent(updated.content)
+                    onChanged()
+                  }
+                : undefined
+            }
+          />
         </div>
       )}
 
@@ -877,9 +1024,21 @@ function ArtifactDetail({
 }
 
 /** Render content by kind — the same views the chat panel uses. */
-function KindView({ kind, content }: { kind: RichArtifactKind; content: string }) {
+function KindView({
+  kind,
+  content,
+  editableSheet = false,
+  onSaveSheet,
+}: {
+  kind: RichArtifactKind
+  content: string
+  editableSheet?: boolean
+  onSaveSheet?: (nextCsv: string) => Promise<void>
+}) {
   if (kind === 'document') return <DocumentView content={content} />
-  if (kind === 'sheet') return <SheetGrid content={content} />
+  if (kind === 'sheet') {
+    return <SheetGrid content={content} editable={editableSheet} onSave={onSaveSheet} />
+  }
   if (kind === 'app') return <InteractiveAppView content={content} />
   return <SlidesView content={content} />
 }

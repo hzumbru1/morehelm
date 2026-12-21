@@ -190,6 +190,33 @@ function Assert-LastExit([string]$What, [string]$Hint = '') {
     }
 }
 
+# Windows PowerShell 5.1 treats any native stderr line as a terminating
+# NativeCommandError when $ErrorActionPreference is 'Stop' and stderr is
+# redirected or piped (for example, `uv tool list` writes "No tools installed"
+# to stderr while exiting 0). Run native tools under 'Continue' and check
+# $LASTEXITCODE explicitly instead.
+function Invoke-NativeCapture([string]$Exe, [string[]]$Arguments) {
+    $previousPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        return ((& $Exe @Arguments 2>$null) | Out-String)
+    } finally {
+        $ErrorActionPreference = $previousPref
+    }
+}
+
+function Invoke-NativeCommand([string]$Exe, [string[]]$Arguments) {
+    $previousPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        & $Exe @Arguments
+    } finally {
+        $ErrorActionPreference = $previousPref
+    }
+}
+
 # ---------------------------------------------------------------------------
 # Environment helpers
 # ---------------------------------------------------------------------------
@@ -250,12 +277,12 @@ function Get-NodeVersion([string]$Exe) {
     if (-not $Exe) { return $null }
     if (-not (Test-Path -LiteralPath $Exe)) { return $null }
     try {
-        $raw = & $Exe -p "process.versions.node" 2>$null
+        $raw = (Invoke-NativeCapture $Exe @('-p', 'process.versions.node')).Trim()
         if ($LASTEXITCODE -ne 0) { return $null }
         if (-not $raw) { return $null }
-        $first = @($raw)[0]
+        $first = ($raw -split "`r?`n")[0].Trim()
         if (-not $first) { return $null }
-        return [version]("$first".Trim())
+        return [version]$first
     } catch {
         return $null
     }
@@ -303,7 +330,7 @@ function Install-NodeWithWinget {
     $winget = Get-CommandPath 'winget.exe'
     if (-not $winget) { throw 'winget is not available.' }
     Write-Detail 'winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements'
-    & $winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements
+    Invoke-NativeCommand $winget @('install', '--id', 'OpenJS.NodeJS.LTS', '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements')
     Assert-LastExit 'winget install OpenJS.NodeJS.LTS'
 }
 
@@ -508,10 +535,13 @@ function Find-OpenTerminalExe([string]$UvExe) {
     $candidates = @()
     if ($UvExe) {
         try {
-            $binDir = (& $UvExe tool dir --bin 2>$null | Select-Object -Last 1)
-            if ($binDir) {
-                $binDir = "$binDir".Trim()
-                if ($binDir) { $candidates += (Join-Path $binDir 'open-terminal.exe') }
+            $rawBin = (Invoke-NativeCapture $UvExe @('tool', 'dir', '--bin')).Trim()
+            if ($LASTEXITCODE -eq 0 -and $rawBin) {
+                $binDir = (($rawBin -split "`r?`n") | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 1)
+                if ($binDir) {
+                    $binDir = "$binDir".Trim()
+                    if ($binDir) { $candidates += (Join-Path $binDir 'open-terminal.exe') }
+                }
             }
         } catch {
             # Fall through to the well-known locations below.
@@ -725,6 +755,40 @@ function Get-TaskAccountName {
     return ("{0}\{1}" -f $env:USERDOMAIN, $env:USERNAME)
 }
 
+$script:StartupFallbacks = @{}
+
+function Install-StartupFallback {
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskName,
+        [Parameter(Mandatory = $true)][string]$PowerShellExe,
+        [Parameter(Mandatory = $true)][string]$Arguments,
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory
+    )
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    if (-not $startupDir) {
+        throw "Could not resolve the current user's Startup folder for fallback autostart."
+    }
+    New-Item -ItemType Directory -Force -Path $startupDir | Out-Null
+    $safeName = ($TaskName -replace '[\\/:*?"<>|]', '_')
+    $vbsPath = Join-Path $startupDir ("{0}.vbs" -f $safeName)
+    $cmd = ('"{0}" {1}' -f $PowerShellExe, $Arguments) -replace '[\r\n]', ' '
+    $vbsCmd = $cmd.Replace('"', '""')
+    $vbs = @(
+        'Option Explicit',
+        'Dim sh',
+        'Set sh = CreateObject("WScript.Shell")',
+        ('sh.Run "{0}", 0, False' -f $vbsCmd)
+    )
+    Set-Content -LiteralPath $vbsPath -Value ($vbs -join [Environment]::NewLine) -Encoding ASCII
+    $script:StartupFallbacks[$TaskName] = @{
+        Exe = $PowerShellExe
+        Arguments = $Arguments
+        WorkingDirectory = $WorkingDirectory
+        VbsPath = $vbsPath
+    }
+    Write-Detail "registered per-user Startup launcher '$vbsPath' (no administrator rights required)"
+}
+
 function Register-OverseekerTask {
     param(
         [Parameter(Mandatory = $true)][string]$TaskName,
@@ -754,12 +818,35 @@ function Register-OverseekerTask {
         '-TerminalBind', "$TerminalBindArg"
     ) -join ' '
 
+    $runDir = Join-Path $RootPath 'run'
+    if (-not $PlanOnly) {
+        New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    }
+    $vbsPath = Join-Path $runDir ("task-{0}.vbs" -f $Role)
+    $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $wscriptArgs = ('//B //Nologo "{0}"' -f $vbsPath)
+
     if ($PlanOnly) {
-        Write-Plan "register scheduled task '$TaskName' (start at logon, hidden, no elevation)"
-        Write-Plan "  action: $PowerShellExe $arguments"
+        Write-Plan "register scheduled task '$TaskName' (start at logon, hidden via wscript, no elevation; falls back to per-user Startup folder if restricted)"
+        Write-Plan "  action: $wscriptExe $wscriptArgs -> $PowerShellExe $arguments"
         Write-Plan "  trigger: at logon of $Account (interactive); unlimited runtime; restart 3 times at 1 min"
         return
     }
+
+    # Wrap powershell.exe through wscript.exe (SW_HIDE = 0, wait = True) so
+    # Windows 11 with Windows Terminal as the default console host does not open
+    # a blank terminal window in the background while still propagating the exit
+    # code to Task Scheduler for restart-on-failure.
+    $cmd = ('"{0}" {1}' -f $PowerShellExe, $Arguments) -replace '[\r\n]', ' '
+    $vbsCmd = $cmd.Replace('"', '""')
+    $vbs = @(
+        'Option Explicit',
+        'Dim sh, rc',
+        'Set sh = CreateObject("WScript.Shell")',
+        ('rc = sh.Run("{0}", 0, True)' -f $vbsCmd),
+        'WScript.Quit rc'
+    )
+    Set-Content -LiteralPath $vbsPath -Value ($vbs -join [Environment]::NewLine) -Encoding ASCII
 
     # Stop a running instance before replacing the definition so -Force never
     # fails on a task that is still executing.
@@ -769,7 +856,7 @@ function Register-OverseekerTask {
         Start-Sleep -Milliseconds 1200
     }
 
-    $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument $arguments -WorkingDirectory $RootPath
+    $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument $wscriptArgs -WorkingDirectory $RootPath
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $Account
     $principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet `
@@ -790,12 +877,12 @@ function Register-OverseekerTask {
             -Principal $principal `
             -Settings $settings `
             -Force | Out-Null
+        $script:StartupFallbacks.Remove($TaskName)
+        Write-Detail "registered scheduled task '$TaskName'"
     } catch {
-        throw "Could not register scheduled task '$TaskName': $($_.Exception.Message). " +
-            "Task Scheduler may be restricted by policy; register the task manually from an elevated " +
-            "prompt or as the same interactive user, then re-run the installer."
+        Write-Warn "Task Scheduler could not register '$TaskName' ($($_.Exception.Message)); falling back to per-user Startup folder."
+        Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
     }
-    Write-Detail "registered scheduled task '$TaskName'"
 }
 
 # Stop a child process left behind when Task Scheduler terminated only the
@@ -855,6 +942,18 @@ function Restart-OverseekerTask {
     )
     if ($PlanOnly) {
         Write-Plan "stop any running instance of '$TaskName' and remove a stale child process, then start it again"
+        return
+    }
+    if ($script:StartupFallbacks.ContainsKey($TaskName)) {
+        Stop-OrphanedService -PidPath $PidPath -ProcessNames $ProcessNames -Port $Port
+        $fallback = $script:StartupFallbacks[$TaskName]
+        $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        if ($fallback.VbsPath -and (Test-Path -LiteralPath $wscriptExe)) {
+            Start-Process -FilePath $wscriptExe -ArgumentList ('//B //Nologo "{0}"' -f $fallback.VbsPath) -WorkingDirectory $fallback.WorkingDirectory -WindowStyle Hidden
+        } else {
+            Start-Process -FilePath $fallback.Exe -ArgumentList $fallback.Arguments -WorkingDirectory $fallback.WorkingDirectory -WindowStyle Hidden
+        }
+        Write-Detail "started '$TaskName' in the background (Startup folder mode)"
         return
     }
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -1039,8 +1138,9 @@ function Invoke-Install {
             }
             if ($ts) {
                 try {
-                    $ip = ((& $ts ip -4 2>$null) | Select-Object -First 1)
-                    if ($ip) { $terminalBindHost = ([string]$ip).Trim() }
+                    $rawIp = (Invoke-NativeCapture $ts @('ip', '-4')).Trim()
+                    $ip = ($rawIp -split "`r?`n")[0].Trim()
+                    if ($ip) { $terminalBindHost = $ip }
                 } catch { }
             }
             if ($terminalBindHost -eq '127.0.0.1') {
@@ -1148,7 +1248,7 @@ function Invoke-Install {
         }
         Write-Detail "using local source checkout: $appDir"
         if (-not $DryRun -and $git) {
-            $revision = ((& $git -C $appDir rev-parse --short HEAD 2>$null) | Out-String).Trim()
+            $revision = (Invoke-NativeCapture $git @('-C', $appDir, 'rev-parse', '--short', 'HEAD')).Trim()
             if ($revision) { Write-Detail "source revision: $revision" }
         }
     } else {
@@ -1163,89 +1263,87 @@ function Invoke-Install {
             Write-Plan ("git clone --branch {0} {1} `"{2}`"" -f $Ref, $repoUrl, $sourceDir)
         }
     } elseif ($isCheckout) {
-        & $git -C $sourceDir checkout $Ref
+        Invoke-NativeCommand $git @('-C', $sourceDir, 'checkout', $Ref)
         Assert-LastExit "git checkout $Ref" "Branch '$Ref' is not available in $sourceDir; pass -Ref <branch>."
         $refspec = "+refs/heads/{0}:refs/remotes/origin/{0}" -f $Ref
-        & $git -C $sourceDir fetch --prune origin $refspec
+        Invoke-NativeCommand $git @('-C', $sourceDir, 'fetch', '--prune', 'origin', $refspec)
         Assert-LastExit 'git fetch' "The checkout in $sourceDir could not be fetched; check network access and git credentials."
-        & $git -C $sourceDir merge --ff-only "origin/$Ref"
+        Invoke-NativeCommand $git @('-C', $sourceDir, 'merge', '--ff-only', "origin/$Ref")
         Assert-LastExit 'git merge --ff-only' "Could not fast-forward $sourceDir; commit or stash local changes there (or delete it) and re-run."
     } else {
         if (Test-Path -LiteralPath $sourceDir) {
             throw "The source directory $sourceDir exists but is not a git checkout. Move it away or delete it, then re-run the installer."
         }
         New-Item -ItemType Directory -Force -Path $root | Out-Null
-        & $git clone --branch $Ref $repoUrl $sourceDir
+        Invoke-NativeCommand $git @('clone', '--branch', $Ref, $repoUrl, $sourceDir)
         Assert-LastExit 'git clone' "Check network access and that $repoUrl (branch $Ref) is reachable."
     }
 
     if (-not $DryRun) {
         $appDir = Resolve-OverseekerAppDir $sourceDir
         $launcherScript = Join-Path $appDir 'scripts\install\windows-task.ps1'
-        $revision = ((& $git -C $sourceDir rev-parse --short HEAD 2>$null) | Out-String).Trim()
+        $revision = (Invoke-NativeCapture $git @('-C', $sourceDir, 'rev-parse', '--short', 'HEAD')).Trim()
         if ($revision) { Write-Detail "source revision: $revision (ref $Ref)" }
     }
     }
 
     # ------------------------------------------------------------------
-    # 4. Node.js 24.9+.
+    # 4 & 5. Node.js 24.9+, npm ci, and web build (hub machines only).
+    # Pure device nodes only run Open Terminal via PowerShell + uv, so
+    # skipping Node and npm ci avoids unnecessary build tools and saves
+    # minutes on non-admin workstations.
     # ------------------------------------------------------------------
-    Write-Step 'Ensuring Node.js 24.9 or newer'
     $node = $null
-    if ($DryRun) {
-        $existingNode = Get-ExistingNodeInfo
-        if ($existingNode -and $existingNode.Version -ge $MinimumNodeVersion) {
-            Write-Plan ("reuse Node {0} at {1}" -f $existingNode.Version, $existingNode.Exe)
-        } else {
-            Write-Plan "install Node 24 LTS >= 24.9 (winget OpenJS.NodeJS.LTS when elevated, otherwise the official zip under $root\node)"
-        }
-    } else {
-        $node = Find-NodeExe -RootPath $root
-        if ($node) {
-            Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
-        } else {
-            Write-Detail 'no suitable Node found; installing Node 24 LTS'
-            $node = Install-Node -RootPath $root -Preference $NodeInstall
-            Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
-        }
-        $env:Path = "$(Split-Path -Parent $node.Exe);$env:Path"
-        Set-Content -LiteralPath (Join-Path $root 'node-path.txt') -Value $node.Exe -Encoding ASCII
-    }
-
-    # ------------------------------------------------------------------
-    # 5. npm ci (+ web build for a hub).
-    # ------------------------------------------------------------------
-    Write-Step 'Installing npm dependencies (npm ci)'
-    if ($DryRun) {
-        Write-Plan "cd `"$appDir`"; npm ci --include=dev"
-    } else {
-        $npmExe = Join-Path (Split-Path -Parent $node.Exe) 'npm.cmd'
-        if (-not (Test-Path -LiteralPath $npmExe)) {
-            throw "npm.cmd was not found next to $($node.Exe); reinstall Node 24.9+ and re-run the installer."
-        }
-        Push-Location $appDir
-        try {
-            # --include=dev: the server runs through tsx and the build needs
-            # vite, so dev dependencies are required even if the caller's
-            # environment sets NODE_ENV=production.
-            & $npmExe ci --include=dev
-            Assert-LastExit 'npm ci' "Delete $appDir\node_modules and re-run; if node-pty fails to build, install Visual Studio Build Tools (Desktop development with C++) or rely on the win32 prebuilds."
-        } finally {
-            Pop-Location
-        }
-        Write-Detail 'dependencies installed'
-    }
-
-    # Build the SPA for a hub, and also for node mode when this machine already
-    # has the hub task (the updated server expects a matching bundle).
     if ($isHub -or $serverTaskExists) {
+        Write-Step 'Ensuring Node.js 24.9 or newer'
+        if ($DryRun) {
+            $existingNode = Get-ExistingNodeInfo
+            if ($existingNode -and $existingNode.Version -ge $MinimumNodeVersion) {
+                Write-Plan ("reuse Node {0} at {1}" -f $existingNode.Version, $existingNode.Exe)
+            } else {
+                Write-Plan "install Node 24 LTS >= 24.9 (winget OpenJS.NodeJS.LTS when elevated, otherwise the official zip under $root\node)"
+            }
+        } else {
+            $node = Find-NodeExe -RootPath $root
+            if ($node) {
+                Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
+            } else {
+                Write-Detail 'no suitable Node found; installing Node 24 LTS'
+                $node = Install-Node -RootPath $root -Preference $NodeInstall
+                Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
+            }
+            $env:Path = "$(Split-Path -Parent $node.Exe);$env:Path"
+            Set-Content -LiteralPath (Join-Path $root 'node-path.txt') -Value $node.Exe -Encoding ASCII
+        }
+
+        Write-Step 'Installing npm dependencies (npm ci)'
+        if ($DryRun) {
+            Write-Plan "cd `"$appDir`"; npm ci --include=dev"
+        } else {
+            $npmExe = Join-Path (Split-Path -Parent $node.Exe) 'npm.cmd'
+            if (-not (Test-Path -LiteralPath $npmExe)) {
+                throw "npm.cmd was not found next to $($node.Exe); reinstall Node 24.9+ and re-run the installer."
+            }
+            Push-Location $appDir
+            try {
+                # --include=dev: the server runs through tsx and the build needs
+                # vite, so dev dependencies are required even if the caller's
+                # environment sets NODE_ENV=production.
+                Invoke-NativeCommand $npmExe @('ci', '--include=dev')
+                Assert-LastExit 'npm ci' "Delete $appDir\node_modules and re-run; if node-pty fails to build, install Visual Studio Build Tools (Desktop development with C++) or rely on the win32 prebuilds."
+            } finally {
+                Pop-Location
+            }
+            Write-Detail 'dependencies installed'
+        }
+
         Write-Step 'Building the web bundle (apps\web\dist)'
         if ($DryRun) {
             Write-Plan "cd `"$appDir`"; npm run build -w apps/web"
         } else {
             Push-Location $appDir
             try {
-                & $npmExe run build -w apps/web
+                Invoke-NativeCommand $npmExe @('run', 'build', '-w', 'apps/web')
                 Assert-LastExit 'npm run build -w apps/web'
             } finally {
                 Pop-Location
@@ -1253,7 +1351,7 @@ function Invoke-Install {
             Write-Detail 'web bundle built'
         }
     } elseif (-not $DryRun) {
-        Write-Detail 'node mode: no hub task on this machine, so the web bundle build is skipped'
+        Write-Detail 'node mode: skipping Node.js, npm ci, and web bundle build (Open Terminal only)'
     }
 
     # ------------------------------------------------------------------
@@ -1277,13 +1375,13 @@ function Invoke-Install {
         if (-not $uv) {
             throw 'uv was installed but uv.exe could not be found. Open a new terminal, check "uv --version", then re-run the installer.'
         }
-        $uvVersion = ((& $uv --version) | Out-String).Trim()
+        $uvVersion = (Invoke-NativeCapture $uv @('--version')).Trim()
         if ($uvVersion) { Write-Detail $uvVersion }
 
-        $toolList = ((& $uv tool list 2>$null) | Out-String)
+        $toolList = Invoke-NativeCapture $uv @('tool', 'list')
         if ($toolList -notmatch '(?m)^\s*open-terminal\b') {
             Write-Detail "uv tool install open-terminal==$OpenTerminalVersion"
-            & $uv tool install "open-terminal==$OpenTerminalVersion"
+            Invoke-NativeCommand $uv @('tool', 'install', "open-terminal==$OpenTerminalVersion")
             Assert-LastExit "uv tool install open-terminal==$OpenTerminalVersion" 'Check network access; re-run the installer once uv works.'
         } else {
             Write-Detail 'open-terminal is already installed (uv tool list)'
@@ -1605,17 +1703,17 @@ function Invoke-Install {
     Write-Host '  Next steps:'
     if ($isHub) {
         Write-Detail "1. Open $serverUrl and sign in, or use the first-account instructions above."
-        Write-Detail '2. In the Devices panel (left sidebar), an owner/admin completes and saves the form:'
+        Write-Detail '2. In the Devices panel (left sidebar), click Connect this hub or add the device:'
         Write-Detail "   name 'This machine', kind 'open-terminal', base URL $terminalUrl, token = the API key stored in $keyPath."
         Write-Detail '   Select that Open Terminal device for Terminal/Files/Browser/Desktop; local PTY is disabled.'
         Write-Detail '3. For HTTPS on this loopback hub, re-run with -PublicUrl <the https origin> (a Tailscale Serve URL or your Cloudflare Tunnel hostname).'
         Write-Detail '   The protected env stores PUBLIC_URL and TRUST_PROXY=loopback; no secret enters task arguments.'
     } else {
-        Write-Detail '1. On the hub, an owner/admin completes and saves the new-device form in Devices:'
-        Write-Detail "   name '<this host>', kind 'open-terminal', base URL $terminalUrl, token = the API key stored in $keyPath."
-        Write-Detail '   Select this Open Terminal device to use Terminal/Files/Browser/Desktop.'
-        Write-Detail '2. Open Terminal binds loopback only by default; use Tailscale Serve/an SSH tunnel, or re-run'
-        Write-Detail '   with -TerminalBind <tailnet-ip> when deliberate tailnet exposure and firewall rules are in place.'
+        Write-Detail '1. If automatic pairing did not run, open Devices in your Overseeker account and paste the pairing string above (or enter the URL and key manually).'
+        Write-Detail "   base URL: $terminalUrl, token file: $keyPath"
+        Write-Detail '   Select this Open Terminal device to use Chat, Terminal, Files, Browser, and Desktop.'
+        Write-Detail '2. Open Terminal binds to your Tailscale IP in node mode when detected, or loopback otherwise;'
+        Write-Detail '   pass -TerminalBind <ip> if you need a specific interface.'
         if ($serverTaskWasRunning) {
             Write-Detail "3. The existing Overseeker server was restarted and answers on $serverUrl."
         }

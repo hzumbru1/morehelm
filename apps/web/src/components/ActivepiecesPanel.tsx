@@ -151,6 +151,7 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
   const writeTools = (conn?.tools ?? []).filter((t) => t.access === 'write')
 
   return (
+    <div id="activepieces-section">
     <SectionCard
       title="Activepieces (Self-Hosted Connector Hub)"
       description="Self-hosted MIT connector hub exposing 700+ apps (including Microsoft Outlook, Teams, SharePoint, OneDrive, Excel 365, and Word Documents) via MCP. Start it with docker compose --profile activepieces up -d."
@@ -163,13 +164,12 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
       }
     >
       <p className="muted small settings-zero-margin">
-        <strong>Current scope:</strong> Connection &amp; tool-discovery foundation (runs{' '}
-        <code>tools/list</code> and classifies read vs. write/action; chat tool execution is not
-        wired yet). Activepieces uses a <strong>separate platform admin and accounts</strong>{' '}
-        (no SSO/SCIM sync). Microsoft 365 OAuth requires your own Entra ID app registration, and
-        some features/pieces depend on the Activepieces edition. Removing a member from Overseeker
-        deletes their saved connection here, but does <strong>not</strong> remove their
-        Activepieces account, OAuth grants, or flows.
+        <strong>Hub-terminated MCP proxy active:</strong> Enable Activepieces per conversation from
+        the chat Tools menu (or mention <code>@activepieces</code>). Your bearer token stays sealed
+        on the hub; write/action tools always prompt for in-chat approval and are blocked in Plan
+        mode. Activepieces still uses its own separate platform accounts (no SSO/SCIM sync), and
+        removing a member deletes their connection here without deleting their external Activepieces
+        account.
       </p>
 
       {error ? <Banner tone="danger">{error}</Banner> : null}
@@ -280,5 +280,6 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
         </>
       )}
     </SectionCard>
+    </div>
   )
 }

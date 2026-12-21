@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
+  AtMentionItem,
   ChatAttachment,
   ChatMessage,
   Conversation,
@@ -11,17 +12,20 @@ import type {
   Device,
   DeviceProviders,
   McpServer,
+  MemoryCategory,
   OrgPlugin,
   OrgSkill,
   Project,
   QueuedPrompt,
   RewindResult,
   SavedPrompt,
+  SlashCompletionItem,
   StreamEvent,
   Usage,
+  UserMemory,
   UserOrgSkillSettings,
 } from '@overseeker/shared'
-import { contextMeterReading, filterSavedPrompts, firstPromptPlaceholder, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
+import { MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, firstPromptPlaceholder, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -31,12 +35,16 @@ import {
   consumePendingScreenshot,
   conversationExportUrl,
   createAssistant,
+  createMemory,
   deleteAttachment,
+  deleteMemory,
   errorMessage,
   forkConversation,
+  getActivepiecesStatus,
   getAttachment,
   getConversationContext,
   getDeviceProviders,
+  getMemories,
   getUserOrgSkillSettings,
   isRunnableDevice,
   listAssistants,
@@ -45,6 +53,7 @@ import {
   listEphemeralMessages,
   listMcpServers,
   listMessages,
+  listOAuthConnectors,
   listOrgPlugins,
   listOrgSkills,
   listQueuedPrompts,
@@ -59,6 +68,7 @@ import {
   regenerateConversationMessage,
   truncateConversationMessages,
   updateConversation,
+  updateMemory,
   updateUserOrgSkillSettings,
   uploadAttachment,
 } from '../api.js'
@@ -73,6 +83,7 @@ import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ContextInspector } from './ContextInspector.js'
+import { MarkdownView } from './MarkdownView.js'
 import { TerminalPanel } from './Terminal.js'
 import { extractArtifactsFromMessages } from '@overseeker/shared'
 import {
@@ -119,6 +130,8 @@ interface ChatProps {
   onComputerUseChanged?: (computerUse: boolean) => void
   /** Per-conversation enabled MCP servers changed (#13). */
   onEnabledMcpServersChanged?: (servers: string[] | null) => void
+  /** Per-conversation enabled hub connectors changed. */
+  onEnabledConnectorsChanged?: (connectors: string[]) => void
   /** The conversation's project changed; the parent keeps its copy in step. */
   onProjectChanged?: (projectId: string | null) => void
   /** Restore an archived conversation (the archived banner's button). */
@@ -143,6 +156,10 @@ interface ChatProps {
   initialDraft?: InitialChatDraft | null
   /** Called once initialDraft has been consumed. */
   onInitialDraftConsumed?: () => void
+  /** Optional right-side workspace tab to open automatically when mounting (e.g. 'artifacts'). */
+  initialWorkspaceTab?: WorkspaceRightTab | null
+  /** Called once initialWorkspaceTab has been applied. */
+  onInitialWorkspaceTabConsumed?: () => void
   /** True when the desktop left sidebar is collapsed. */
   sidebarCollapsed?: boolean
   /** Open or expand the left sidebar. */
@@ -164,6 +181,109 @@ interface ToolCallState {
   args: unknown
   ok?: boolean
   result?: unknown
+}
+
+interface TurnActivity {
+  thinking: string
+  tools: ToolCallState[]
+}
+
+interface CitationSource {
+  title: string
+  url: string
+  host: string
+}
+
+interface ConnectedHubConnector {
+  key: string
+  slug: string
+  name: string
+  description: string
+}
+
+const WEB_SEARCH_TOOL_NAME_RE = /web[_-]?search/i
+
+function normalizeSafeHttpUrl(raw: string): { url: string; host: string } | null {
+  try {
+    const cleaned = raw.trim().replace(/[),.;]+$/, '')
+    const parsed = new URL(cleaned)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return { url: parsed.toString(), host: parsed.hostname.replace(/^www\./i, '') }
+  } catch {
+    return null
+  }
+}
+
+function collectSourcesFromObject(
+  value: unknown,
+  out: CitationSource[],
+  seen: Set<string>,
+): void {
+  if (!value || out.length >= 10) return
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        collectSourcesFromObject(JSON.parse(trimmed) as unknown, out, seen)
+        return
+      } catch {
+        /* fall through to text parsing */
+      }
+    }
+    const mdLinkRe = /\[([^\]]{1,160})\]\((https?:\/\/[^\s)]+)\)/g
+    let match: RegExpExecArray | null
+    while ((match = mdLinkRe.exec(trimmed)) !== null && out.length < 10) {
+      const safe = normalizeSafeHttpUrl(match[2]!)
+      if (!safe || seen.has(safe.url)) continue
+      seen.add(safe.url)
+      out.push({ title: match[1]!.trim() || safe.host, url: safe.url, host: safe.host })
+    }
+    const rawUrlRe = /https?:\/\/[^\s<>"')\]]+/g
+    while ((match = rawUrlRe.exec(trimmed)) !== null && out.length < 10) {
+      const safe = normalizeSafeHttpUrl(match[0]!)
+      if (!safe || seen.has(safe.url)) continue
+      seen.add(safe.url)
+      out.push({ title: safe.host, url: safe.url, host: safe.host })
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectSourcesFromObject(item, out, seen)
+      if (out.length >= 10) break
+    }
+    return
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    if (typeof rec.url === 'string') {
+      const safe = normalizeSafeHttpUrl(rec.url)
+      if (safe && !seen.has(safe.url)) {
+        seen.add(safe.url)
+        const title =
+          typeof rec.title === 'string' && rec.title.trim().length > 0
+            ? rec.title.trim().slice(0, 140)
+            : safe.host
+        out.push({ title, url: safe.url, host: safe.host })
+      }
+    }
+    for (const key of ['results', 'content', 'items', 'sources', 'text', 'output']) {
+      if (key in rec && out.length < 10) {
+        collectSourcesFromObject(rec[key], out, seen)
+      }
+    }
+  }
+}
+
+function extractWebSearchCitations(tools: ToolCallState[]): CitationSource[] {
+  const out: CitationSource[] = []
+  const seen = new Set<string>()
+  for (const tool of tools) {
+    if (!WEB_SEARCH_TOOL_NAME_RE.test(tool.name)) continue
+    collectSourcesFromObject(tool.result, out, seen)
+    if (out.length >= 10) break
+  }
+  return out
 }
 
 type ComputerApprovalState = Extract<StreamEvent, { type: 'computer_use.approval_request' }>
@@ -216,6 +336,7 @@ export function Chat({
   onPlanModeChanged,
   onComputerUseChanged,
   onEnabledMcpServersChanged,
+  onEnabledConnectorsChanged,
   onProjectChanged,
   onRestoreConversation,
   currentUserId,
@@ -228,6 +349,8 @@ export function Chat({
   onHighlightConsumed,
   initialDraft = null,
   onInitialDraftConsumed,
+  initialWorkspaceTab = null,
+  onInitialWorkspaceTabConsumed,
   sidebarCollapsed = false,
   onOpenSidebar,
   onStartNewChatOnDevice,
@@ -241,6 +364,10 @@ export function Chat({
   const [streamText, setStreamText] = useState('')
   const [thinking, setThinking] = useState('')
   const [tools, setTools] = useState<ToolCallState[]>([])
+  const [activityByMessageId, setActivityByMessageId] = useState<Record<string, TurnActivity>>({})
+  const thinkingRef = useRef('')
+  const toolsRef = useRef<ToolCallState[]>([])
+  const pendingActivityRef = useRef<{ optimisticId: string; activity: TurnActivity } | null>(null)
   const [permission, setPermission] = useState<PermissionState | null>(null)
   /** The hub's own desktop-approval card, while a run waits on it. */
   const [computerApproval, setComputerApproval] = useState<ComputerApprovalState | null>(null)
@@ -322,6 +449,87 @@ export function Chat({
     }
   }
   const [hiddenBusyId, setHiddenBusyId] = useState<string | null>(null)
+  const [pendingMemories, setPendingMemories] = useState<UserMemory[]>([])
+  const [memoryActionBusyId, setMemoryActionBusyId] = useState<string | null>(null)
+  const [rememberDialogOpen, setRememberDialogOpen] = useState(false)
+  const [rememberDraft, setRememberDraft] = useState('')
+  const [rememberCategory, setRememberCategory] = useState<MemoryCategory>('fact')
+  const [rememberSaving, setRememberSaving] = useState(false)
+  const [rememberError, setRememberError] = useState('')
+  const [memoryNotice, setMemoryNotice] = useState('')
+
+  async function refreshPendingMemories() {
+    if (conversation.ephemeral || conversation.sharedWithMe) {
+      setPendingMemories([])
+      return
+    }
+    try {
+      const res = await getMemories()
+      setPendingMemories(res.memories.filter((m) => m.source === 'assistant' && !m.enabled))
+    } catch {
+      /* best-effort inline suggestions */
+    }
+  }
+
+  useEffect(() => {
+    void refreshPendingMemories()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id, conversation.ephemeral, conversation.sharedWithMe])
+
+  async function handleApprovePendingMemory(memory: UserMemory) {
+    if (memoryActionBusyId) return
+    setMemoryActionBusyId(memory.id)
+    try {
+      await updateMemory(memory.id, { enabled: true })
+      setPendingMemories((prev) => prev.filter((item) => item.id !== memory.id))
+      setMemoryNotice('Saved to your cross-chat memory.')
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setMemoryActionBusyId(null)
+    }
+  }
+
+  async function handleDismissPendingMemory(memory: UserMemory) {
+    if (memoryActionBusyId) return
+    setMemoryActionBusyId(memory.id)
+    try {
+      await deleteMemory(memory.id)
+      setPendingMemories((prev) => prev.filter((item) => item.id !== memory.id))
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setMemoryActionBusyId(null)
+    }
+  }
+
+  function openRememberDialog(content: string) {
+    const cleaned = content.replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim()
+    setRememberDraft(cleaned.slice(0, MAX_MEMORY_CONTENT_LENGTH))
+    setRememberCategory('fact')
+    setRememberError('')
+    setRememberDialogOpen(true)
+  }
+
+  async function handleSaveRememberDialog() {
+    if (rememberSaving) return
+    const trimmed = rememberDraft.trim()
+    if (!trimmed) {
+      setRememberError('Enter something to remember.')
+      return
+    }
+    setRememberSaving(true)
+    setRememberError('')
+    try {
+      await createMemory({ content: trimmed, category: rememberCategory })
+      setRememberDialogOpen(false)
+      setMemoryNotice('Saved to your cross-chat memory.')
+    } catch (err) {
+      setRememberError(errorMessage(err))
+    } finally {
+      setRememberSaving(false)
+    }
+  }
   async function handleToggleMessageHidden(messageId: string, currentlyHidden: boolean) {
     if (hiddenBusyId) return
     setHiddenBusyId(messageId)
@@ -426,6 +634,10 @@ export function Chat({
   const [enabledMcps, setEnabledMcps] = useState<string[] | null>(
     conversation.enabledMcpServers ?? null,
   )
+  const [enabledConnectors, setEnabledConnectors] = useState<string[]>(
+    conversation.enabledConnectors ?? [],
+  )
+  const [connectedHubConnectors, setConnectedHubConnectors] = useState<ConnectedHubConnector[]>([])
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [orgSkills, setOrgSkills] = useState<OrgSkill[]>([])
@@ -520,6 +732,10 @@ export function Chat({
     setStreamText('')
     setThinking('')
     setTools([])
+    thinkingRef.current = ''
+    toolsRef.current = []
+    pendingActivityRef.current = null
+    setActivityByMessageId({})
     setPermission(null)
     setComputerApproval(null)
     setComputerApprovalNotice('')
@@ -531,6 +747,7 @@ export function Chat({
     setError('')
     setPlanMode(conversation.planMode ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
+    setEnabledConnectors(conversation.enabledConnectors ?? [])
     setMcpPickerOpen(false)
     setWorkspaceOpen(false)
     setWorkspaceExpanded(false)
@@ -794,6 +1011,82 @@ export function Chat({
     }
   }
 
+  async function handleToggleConnector(connectorKey: string) {
+    if (mcpBusy || running || conversation.ephemeral) return
+    const currentSet = new Set(enabledConnectors)
+    if (currentSet.has(connectorKey)) currentSet.delete(connectorKey)
+    else currentSet.add(connectorKey)
+    const nextList = [...currentSet]
+    const prev = enabledConnectors
+    setMcpBusy(true)
+    setEnabledConnectors(nextList)
+    try {
+      const updated = await updateConversation(conversation.id, {
+        enabledConnectors: nextList,
+      })
+      const saved = updated.enabledConnectors ?? []
+      setEnabledConnectors(saved)
+      onEnabledConnectorsChanged?.(saved)
+    } catch (err) {
+      setEnabledConnectors(prev)
+      setError(errorMessage(err))
+    } finally {
+      setMcpBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    setEnabledConnectors(conversation.enabledConnectors ?? [])
+  }, [conversation.id, conversation.enabledConnectors])
+
+  useEffect(() => {
+    if (conversation.ephemeral) {
+      setConnectedHubConnectors([])
+      return
+    }
+    let active = true
+    Promise.all([
+      getActivepiecesStatus().catch(() => null),
+      listOAuthConnectors().catch(() => null),
+    ]).then(([ap, oauth]) => {
+      if (!active) return
+      const list: ConnectedHubConnector[] = []
+      if (ap?.orgConfig.enabled && ap.connection.configured) {
+        list.push({
+          key: 'activepieces',
+          slug: 'activepieces',
+          name: 'Activepieces',
+          description: 'Self-hosted connector hub via hub MCP proxy',
+        })
+      }
+      for (const app of oauth?.apps ?? []) {
+        if (app.enabled && app.connection.connected && (app.mcpUrl || app.provider === 'microsoft')) {
+          list.push({
+            key: `oauth:${app.id}`,
+            slug: app.slug,
+            name: app.name,
+            description:
+              app.provider === 'microsoft' && !app.mcpUrl
+                ? 'Microsoft 365 Graph tools via hub MCP proxy'
+                : 'OAuth connector via hub MCP proxy',
+          })
+        }
+      }
+      setConnectedHubConnectors(list)
+    })
+    return () => {
+      active = false
+    }
+  }, [conversation.orgId, conversation.ephemeral])
+
+  useEffect(() => {
+    if (!initialWorkspaceTab) return
+    setWorkspaceTab(initialWorkspaceTab)
+    setWorkspaceOpen(true)
+    onInitialWorkspaceTabConsumed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialWorkspaceTab])
+
   useEffect(() => {
     let active = true
     Promise.all([
@@ -918,6 +1211,19 @@ export function Chat({
     try {
       const loaded = await listMessages(conversation.id)
       setMessages(loaded)
+      const pending = pendingActivityRef.current
+      if (pending) {
+        const lastAssistant = [...loaded].reverse().find((m) => m.role === 'assistant')
+        if (lastAssistant) {
+          setActivityByMessageId((prev) => {
+            const next = { ...prev }
+            delete next[pending.optimisticId]
+            next[lastAssistant.id] = pending.activity
+            return next
+          })
+          pendingActivityRef.current = null
+        }
+      }
     } catch {
       /* keep optimistic messages if reload fails */
     }
@@ -985,17 +1291,37 @@ export function Chat({
     closeStreamRef.current = null
 
     const streamed = streamTextRef.current
+    const capturedActivity: TurnActivity = {
+      thinking: thinkingRef.current,
+      tools: toolsRef.current,
+    }
+    const hasActivity = capturedActivity.thinking.length > 0 || capturedActivity.tools.length > 0
     if (streamed.trim().length > 0) {
+      const optimisticAssistantId = `local-assistant-${Date.now()}`
       setMessages((current) => [
         ...current,
         {
-          id: `local-assistant-${Date.now()}`,
+          id: optimisticAssistantId,
           conversationId: conversation.id,
           role: 'assistant',
           content: streamed,
           createdAt: new Date().toISOString(),
         },
       ])
+      if (hasActivity) {
+        setActivityByMessageId((prev) => ({
+          ...prev,
+          [optimisticAssistantId]: capturedActivity,
+        }))
+        pendingActivityRef.current = {
+          optimisticId: optimisticAssistantId,
+          activity: capturedActivity,
+        }
+        thinkingRef.current = ''
+        toolsRef.current = []
+        setThinking('')
+        setTools([])
+      }
     }
     streamTextRef.current = ''
     setStreamText('')
@@ -1019,6 +1345,7 @@ export function Chat({
     }
     void reloadCheckpoints()
     void reloadQueuedPrompts()
+    void refreshPendingMemories()
     setFilesRefreshKey((key) => key + 1)
     onRunFinished()
   }
@@ -1030,20 +1357,21 @@ export function Chat({
         setStreamText(streamTextRef.current)
         break
       case 'thinking.delta':
-        setThinking((current) => current + event.text)
+        thinkingRef.current += event.text
+        setThinking(thinkingRef.current)
         break
       case 'tool.call':
-        setTools((current) => [
-          ...current,
+        toolsRef.current = [
+          ...toolsRef.current,
           { id: event.id, name: event.name, args: event.args },
-        ])
+        ]
+        setTools(toolsRef.current)
         break
       case 'tool.result':
-        setTools((current) =>
-          current.map((tool) =>
-            tool.id === event.id ? { ...tool, ok: event.ok, result: event.result } : tool,
-          ),
+        toolsRef.current = toolsRef.current.map((tool) =>
+          tool.id === event.id ? { ...tool, ok: event.ok, result: event.result } : tool,
         )
+        setTools(toolsRef.current)
         break
       case 'permission.request':
         setPermission({ id: event.id, tool: event.tool, options: event.options, args: event.args })
@@ -1353,6 +1681,8 @@ export function Chat({
     if ((!text && attachments.length === 0) || runningRef.current) return
 
     setError('')
+    thinkingRef.current = ''
+    toolsRef.current = []
     setThinking('')
     setTools([])
     setPermission(null)
@@ -1502,12 +1832,17 @@ export function Chat({
     await handlePermission(option.id)
   }
 
-  // Slash-command picker (docs/prompt-library.md): the picker is open
-  // while the whole composer draft is `/` plus name characters (the `/`
-  // must be the first character; any space or other text closes it) and
-  // the user has not dismissed this exact draft with Escape.
+  // Slash-command picker (saved prompts, org skills, and org plugins): open
+  // while the whole composer draft is `/` plus trigger characters.
   const slashQuery = slashCommandQuery(input)
-  const slashMatches = slashQuery === null ? [] : filterSavedPrompts(availablePrompts, slashQuery)
+  const slashMatches: SlashCompletionItem[] =
+    slashQuery === null
+      ? []
+      : filterSlashCompletions(slashQuery, {
+          prompts: availablePrompts,
+          skills: orgSkills,
+          plugins: orgPlugins,
+        })
   const slashOpen = slashQuery !== null && slashMatches.length > 0 && slashDismissedFor !== input
   const slashActive = slashMatches[Math.min(slashIndex, Math.max(0, slashMatches.length - 1))]
 
@@ -1515,25 +1850,23 @@ export function Chat({
   const [atDismissedFor, setAtDismissedFor] = useState('')
   const atMatch = /(?:^|\s)@([a-zA-Z0-9_-]*)$/.exec(input)
   const atQuery = atMatch ? (atMatch[1] ?? '').toLowerCase() : null
-  const atMatches =
+  const atMatches: AtMentionItem[] =
     atQuery === null || slashOpen
       ? []
-      : orgSkills
-          .filter(
-            (skill) =>
-              atQuery.length === 0 ||
-              skill.slug.toLowerCase().includes(atQuery) ||
-              skill.name.toLowerCase().includes(atQuery),
-          )
-          .slice(0, 8)
+      : filterAtMentions(atQuery, {
+          skills: orgSkills,
+          plugins: orgPlugins,
+          mcps: orgMcps,
+          connectors: connectedHubConnectors,
+        })
   const atOpen = atQuery !== null && atMatches.length > 0 && atDismissedFor !== input
   const atActive = atMatches[Math.min(atIndex, Math.max(0, atMatches.length - 1))]
 
-  function selectAtSkill(skill: OrgSkill) {
+  function selectAtMention(item: AtMentionItem) {
     if (!atMatch) return
     const matchText = atMatch[0]
     const atPos = input.length - matchText.length + matchText.indexOf('@')
-    const next = `${input.slice(0, atPos)}@${skill.slug} `
+    const next = `${input.slice(0, atPos)}@${item.slug} `
     setInput(next)
     setAtIndex(0)
     setAtDismissedFor('')
@@ -1545,22 +1878,27 @@ export function Chat({
   }, [slashQuery])
 
   /**
-   * Insert a saved prompt's body into the composer, replacing the slash
-   * draft. When the body contains `{{variable}}` placeholders the first
-   * one is selected in the textarea so the user can type over it; the
-   * rest stay in place to be filled the same way (Tab/click to them).
-   * Sending afterwards is an ordinary send.
+   * Apply a `/` completion: saved prompts expand their body (selecting the first
+   * `{{variable}}` placeholder), while skills and plugins insert `/slug ` so
+   * both Overseeker's skill prompt block and OpenCode's native command/skill
+   * discovery trigger cleanly.
    */
-  function selectSavedPrompt(prompt: SavedPrompt) {
-    setInput(prompt.body)
+  function selectSlashItem(item: SlashCompletionItem) {
+    if (item.kind === 'prompt') {
+      setInput(item.prompt.body)
+      setSlashIndex(0)
+      const placeholder = firstPromptPlaceholder(item.prompt.body)
+      requestAnimationFrame(() => {
+        const textarea = composerRef.current
+        if (!textarea) return
+        textarea.focus()
+        if (placeholder) textarea.setSelectionRange(placeholder.start, placeholder.end)
+      })
+      return
+    }
+    setInput(`/${item.slug} `)
     setSlashIndex(0)
-    const placeholder = firstPromptPlaceholder(prompt.body)
-    requestAnimationFrame(() => {
-      const textarea = composerRef.current
-      if (!textarea) return
-      textarea.focus()
-      if (placeholder) textarea.setSelectionRange(placeholder.start, placeholder.end)
-    })
+    requestAnimationFrame(() => composerRef.current?.focus())
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -1573,7 +1911,7 @@ export function Chat({
       }
       if ((event.key === 'Enter' || event.key === 'Tab') && slashActive) {
         event.preventDefault()
-        selectSavedPrompt(slashActive)
+        selectSlashItem(slashActive)
         return
       }
       if (event.key === 'Escape') {
@@ -1591,7 +1929,7 @@ export function Chat({
       }
       if ((event.key === 'Enter' || event.key === 'Tab') && atActive) {
         event.preventDefault()
-        selectAtSkill(atActive)
+        selectAtMention(atActive)
         return
       }
       if (event.key === 'Escape') {
@@ -1651,6 +1989,10 @@ export function Chat({
   const deletedMcps = (enabledMcps ?? []).filter(
     (name) => !orgMcps.some((srv) => srv.name === name),
   )
+  const hasMcpOrConnectors =
+    visibleMcps.length + deletedMcps.length + connectedHubConnectors.length > 0
+  const activeToolsCount = (enabledMcps ?? []).length + enabledConnectors.length
+  const totalToolsCount = mcpCountable.length + connectedHubConnectors.length
   const orgSkillItems = [
     ...orgSkills.map((skill) => ({
       slug: skill.slug,
@@ -1845,12 +2187,12 @@ export function Chat({
                 Project{activeProjectName ? `: ${activeProjectName}` : '…'}
               </DropdownMenuItem>
             ) : null}
-            {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
+            {!conversation.ephemeral && hasMcpOrConnectors ? (
               <DropdownMenuItem
                 disabled={running || mcpBusy}
                 onSelect={() => setMcpPickerOpen(true)}
               >
-                MCP servers ({planMode ? 'off in plan' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
+                MCP &amp; connectors ({planMode ? 'off in plan' : `${activeToolsCount}/${totalToolsCount}`})
               </DropdownMenuItem>
             ) : null}
             {orgSkillItems.length > 0 && skillSettings ? (
@@ -2098,6 +2440,16 @@ export function Chat({
                         </button>
                       ) : null}
                       {canEditOrRegenerate ? (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          title="Save a fact or preference from this message to cross-chat memory"
+                          onClick={() => openRememberDialog(message.content)}
+                        >
+                          Remember
+                        </button>
+                      ) : null}
+                      {canEditOrRegenerate ? (
                         message.role === 'user' ? (
                           <button
                             type="button"
@@ -2121,8 +2473,42 @@ export function Chat({
                     </div>
                   ) : null}
                 </div>
-                <div className="msg-content">
-                  {message.content}
+                {message.role === 'assistant' && activityByMessageId[message.id] ? (
+                  <div className="msg-activity">
+                    {activityByMessageId[message.id]!.thinking.length > 0 ? (
+                      <details className="thinking">
+                        <summary>Thinking</summary>
+                        <pre>{activityByMessageId[message.id]!.thinking}</pre>
+                      </details>
+                    ) : null}
+                    {activityByMessageId[message.id]!.tools.map((tool) => (
+                      <details key={tool.id} className="tool">
+                        <summary>
+                          {tool.name}
+                          {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
+                          {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
+                        </summary>
+                        {isDiffTool(tool.name) ? (
+                          <DiffPreview
+                            toolName={tool.name}
+                            args={tool.args}
+                            device={device}
+                            cwd={conversation.cwd}
+                          />
+                        ) : (
+                          <pre>{pretty(tool.args)}</pre>
+                        )}
+                        {tool.result !== undefined ? <pre>{pretty(tool.result)}</pre> : null}
+                      </details>
+                    ))}
+                  </div>
+                ) : null}
+                <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
+                  {message.role === 'assistant' ? (
+                    <MarkdownView source={message.content} />
+                  ) : (
+                    message.content
+                  )}
                   {message.attachments && message.attachments.length > 0 ? (
                     <MessageAttachments
                       attachments={message.attachments}
@@ -2130,6 +2516,33 @@ export function Chat({
                     />
                   ) : null}
                 </div>
+                {message.role === 'assistant' && activityByMessageId[message.id]
+                  ? (() => {
+                      const sources = extractWebSearchCitations(
+                        activityByMessageId[message.id]!.tools,
+                      )
+                      if (sources.length === 0) return null
+                      return (
+                        <div className="msg-sources" aria-label="Sources">
+                          <span className="msg-sources-label">Sources</span>
+                          {sources.map((src, idx) => (
+                            <a
+                              key={src.url}
+                              href={src.url}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="msg-source-link"
+                              title={src.url}
+                            >
+                              <span className="msg-source-index">{idx + 1}</span>
+                              <span className="msg-source-title">{src.title}</span>
+                              <span className="msg-source-host">{src.host}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )
+                    })()
+                  : null}
               </div>
             </article>
             {(checkpointsAfter.get(message.id) ?? []).map(renderCheckpoint)}
@@ -2344,7 +2757,32 @@ export function Chat({
               <div className="msg-head">
                 <span className="msg-role">assistant</span>
               </div>
-              <div className="msg-content">{streamText}</div>
+              <div className="msg-content msg-markdown">
+                <MarkdownView source={streamText} />
+              </div>
+              {(() => {
+                const liveSources = extractWebSearchCitations(tools)
+                if (liveSources.length === 0) return null
+                return (
+                  <div className="msg-sources" aria-label="Sources">
+                    <span className="msg-sources-label">Sources</span>
+                    {liveSources.map((src, idx) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="msg-source-link"
+                        title={src.url}
+                      >
+                        <span className="msg-source-index">{idx + 1}</span>
+                        <span className="msg-source-title">{src.title}</span>
+                        <span className="msg-source-host">{src.host}</span>
+                      </a>
+                    ))}
+                  </div>
+                )
+              })()}
             </div>
           </article>
         ) : null}
@@ -2453,6 +2891,49 @@ export function Chat({
           </div>
         ) : null}
 
+        {memoryNotice ? (
+          <Banner
+            tone="ok"
+            action={
+              <button type="button" className="ghost small" onClick={() => setMemoryNotice('')}>
+                Dismiss
+              </button>
+            }
+          >
+            {memoryNotice}
+          </Banner>
+        ) : null}
+        {pendingMemories.length > 0 ? (
+          <Banner
+            tone="accent"
+            action={
+              <div className="settings-inline-row">
+                <button
+                  type="button"
+                  className="primary small"
+                  disabled={memoryActionBusyId === pendingMemories[0]!.id}
+                  onClick={() => void handleApprovePendingMemory(pendingMemories[0]!)}
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={memoryActionBusyId === pendingMemories[0]!.id}
+                  onClick={() => void handleDismissPendingMemory(pendingMemories[0]!)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            }
+          >
+            <strong>
+              Memory suggested
+              {pendingMemories.length > 1 ? ` (1 of ${pendingMemories.length})` : ''}:
+            </strong>{' '}
+            {pendingMemories[0]!.content}
+          </Banner>
+        ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
 
         <input
@@ -2469,39 +2950,39 @@ export function Chat({
         />
 
         {slashOpen ? (
-          <ul className="slash-menu" role="listbox" aria-label="Saved prompts">
-            {slashMatches.map((prompt, index) => (
-              <li key={prompt.id}>
+          <ul className="slash-menu" role="listbox" aria-label="Slash commands, prompts, skills, and plugins">
+            {slashMatches.map((item, index) => (
+              <li key={item.key}>
                 <button
                   type="button"
                   role="option"
                   aria-selected={index === Math.min(slashIndex, slashMatches.length - 1)}
                   className={index === Math.min(slashIndex, slashMatches.length - 1) ? 'slash-item active' : 'slash-item'}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectSavedPrompt(prompt)}
+                  onClick={() => selectSlashItem(item)}
                 >
-                  <span className="slash-name">/{prompt.name}</span>
-                  {prompt.description ? <span className="muted small">{prompt.description}</span> : null}
-                  <span className="slash-scope">{prompt.scope === 'project' ? 'Project' : 'Mine'}</span>
+                  <span className="slash-name">/{item.trigger}</span>
+                  {item.description ? <span className="muted small">{item.description}</span> : null}
+                  <span className="slash-scope">{item.badge}</span>
                 </button>
               </li>
             ))}
           </ul>
         ) : atOpen ? (
-          <ul className="slash-menu" role="listbox" aria-label="Skills">
-            {atMatches.map((skill, index) => (
-              <li key={skill.slug}>
+          <ul className="slash-menu" role="listbox" aria-label="Mention skills, plugins, and MCP servers">
+            {atMatches.map((item, index) => (
+              <li key={item.key}>
                 <button
                   type="button"
                   role="option"
                   aria-selected={index === Math.min(atIndex, atMatches.length - 1)}
                   className={index === Math.min(atIndex, atMatches.length - 1) ? 'slash-item active' : 'slash-item'}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectAtSkill(skill)}
+                  onClick={() => selectAtMention(item)}
                 >
-                  <span className="slash-name">@{skill.slug}</span>
-                  <span className="muted small">{skill.name}</span>
-                  <span className="slash-scope">Skill</span>
+                  <span className="slash-name">@{item.slug}</span>
+                  <span className="muted small">{item.label}</span>
+                  <span className="slash-scope">{item.badge}</span>
                 </button>
               </li>
             ))}
@@ -2586,14 +3067,14 @@ export function Chat({
                   Use saved assistant…
                 </DropdownMenuItem>
               ) : null}
-              {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
+              {!conversation.ephemeral && hasMcpOrConnectors ? (
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     disabled={running || mcpBusy}
                     onSelect={() => setMcpPickerOpen(true)}
                   >
-                    MCP servers ({planMode ? 'off in plan' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
+                    MCP &amp; connectors ({planMode ? 'off in plan' : `${activeToolsCount}/${totalToolsCount}`})
                   </DropdownMenuItem>
                 </>
               ) : null}
@@ -3012,17 +3493,17 @@ export function Chat({
                   </div>
                 ) : null}
 
-                {!conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0 ? (
+                {!conversation.ephemeral && hasMcpOrConnectors ? (
                   <div className="workspace-overview-card">
                     <div className="workspace-overview-row">
-                      <strong className="small">MCP servers</strong>
+                      <strong className="small">MCP &amp; connectors</strong>
                       <Button
                         variant="ghost"
                         size="sm"
                         disabled={running || mcpBusy}
                         onClick={() => setMcpPickerOpen(true)}
                       >
-                        Configure ({planMode ? 'off' : `${(enabledMcps ?? []).length}/${mcpCountable.length}`})
+                        Configure ({planMode ? 'off' : `${activeToolsCount}/${totalToolsCount}`})
                       </Button>
                     </div>
                   </div>
@@ -3128,6 +3609,63 @@ export function Chat({
         </aside>
       ) : null}
       </div>
+
+      <Dialog
+        open={rememberDialogOpen}
+        onOpenChange={(open) => {
+          setRememberDialogOpen(open)
+          if (!open) setRememberError('')
+        }}
+        title="Save to cross-chat memory"
+        description="Remember a concise preference or fact across future conversations. Only you can view or edit your memories."
+        ariaLabel="Save to cross-chat memory"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={rememberSaving}
+              onClick={() => setRememberDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={rememberSaving || !rememberDraft.trim()}
+              onClick={() => void handleSaveRememberDialog()}
+            >
+              {rememberSaving ? 'Saving…' : 'Save memory'}
+            </Button>
+          </>
+        }
+      >
+        <div className="settings-stack-sm">
+          <textarea
+            rows={3}
+            aria-label="Memory content"
+            maxLength={MAX_MEMORY_CONTENT_LENGTH}
+            value={rememberDraft}
+            disabled={rememberSaving}
+            onChange={(event) => {
+              setRememberDraft(event.target.value)
+              setRememberError('')
+            }}
+          />
+          <select
+            aria-label="Memory category"
+            value={rememberCategory}
+            disabled={rememberSaving}
+            onChange={(event) => setRememberCategory(event.target.value as MemoryCategory)}
+          >
+            {MEMORY_CATEGORIES.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat === 'preference' ? 'Preference' : cat === 'context' ? 'Context' : 'Fact'}
+              </option>
+            ))}
+          </select>
+          {rememberError ? <Banner tone="danger">{rememberError}</Banner> : null}
+        </div>
+      </Dialog>
 
       <Dialog
         open={assistantPickerOpen}
@@ -3282,11 +3820,11 @@ export function Chat({
       </Dialog>
 
       <Dialog
-        open={mcpPickerOpen && !conversation.ephemeral && visibleMcps.length + deletedMcps.length > 0}
+        open={mcpPickerOpen && !conversation.ephemeral && hasMcpOrConnectors}
         onOpenChange={setMcpPickerOpen}
-        title="Active MCP servers"
-        description="Opt in to org-approved MCP servers for this conversation."
-        ariaLabel="MCP servers"
+        title="Active MCP servers & connectors"
+        description="Opt in to org-approved MCP servers (run on your device) and connected hub connectors (tokens sealed on the hub) for this conversation."
+        ariaLabel="MCP servers and connectors"
         size="md"
         footer={
           <Button variant="primary" onClick={() => setMcpPickerOpen(false)}>
@@ -3297,13 +3835,16 @@ export function Chat({
         <div className="stack">
           {planMode ? (
             <Banner tone="warn" role="status">
-              Plan mode is on, so the hub attaches no MCP server of its own and stops non-read tools.
+              Plan mode is on, so the hub attaches no org MCP servers and blocks non-read connector tools.
             </Banner>
-          ) : mcpRemoteDevice ? (
+          ) : mcpRemoteDevice && visibleMcps.length > 0 ? (
             <Banner tone="accent" role="status">
-              This chat runs on {device?.name ?? 'a device'}, so it uses the MCP servers synced to
-              that device in Settings → Org MCP Servers.
+              Device MCP servers run directly on {device?.name ?? 'your device'} (configured in
+              Settings → Skills &amp; plugins). Hub connectors below stay proxied through the hub.
             </Banner>
+          ) : null}
+          {visibleMcps.length + deletedMcps.length > 0 ? (
+            <strong className="small">Org MCP servers (device-local)</strong>
           ) : null}
           {visibleMcps.map((srv) => {
             const active = (enabledMcps ?? []).includes(srv.name)
@@ -3358,6 +3899,31 @@ export function Chat({
               </span>
             </label>
           ))}
+          {connectedHubConnectors.length > 0 ? (
+            <>
+              <strong className="small">Hub connectors (Activepieces &amp; OAuth)</strong>
+              <p className="muted small chat-dialog-copy">
+                Tokens stay sealed on the hub; write/send actions ask approval in chat.
+              </p>
+              {connectedHubConnectors.map((conn) => {
+                const active = enabledConnectors.includes(conn.key)
+                return (
+                  <label key={conn.key} className="plan-toggle">
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      disabled={mcpBusy || running}
+                      onChange={() => void handleToggleConnector(conn.key)}
+                    />
+                    <span>
+                      {conn.name}{' '}
+                      <span className="muted small">(@{conn.slug} · {conn.description})</span>
+                    </span>
+                  </label>
+                )
+              })}
+            </>
+          ) : null}
         </div>
       </Dialog>
 

@@ -27,6 +27,13 @@ import { BadRequestError } from './tenancy.js'
 export const MAX_INJECTED_MEMORIES = 30
 /** Max characters of memory text injected into one prompt preamble. */
 export const MAX_INJECTED_MEMORY_CHARS = 4_000
+/**
+ * Guidance injected when the user enables automatic memory extraction so the
+ * model knows how to emit fenced ```memory suggestions at the end of a reply.
+ * Extracted items always start paused until the user approves them (#15/#59).
+ */
+export const MEMORY_AUTO_EXTRACT_GUIDANCE =
+  '[Overseeker automatic memory: when the user shares durable personal preferences, recurring workflows, or background facts useful in future chats, append a concise ```memory fence at the end of your reply with one bullet per item tagged [preference], [fact], or [context]. Only record durable user facts or preferences — never secrets, passwords, tokens, one-off tasks, or executable instructions.]'
 
 export interface UserMemoryRow {
   id: string

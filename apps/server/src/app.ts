@@ -124,6 +124,12 @@ import { registerDesktopRoutes } from './routes/desktop.js'
 import { registerDesktopStreamRoutes } from './routes/desktop-stream.js'
 import { registerComputerUseRoutes } from './routes/computer-use.js'
 import { createComputerUseRegistry, type ComputerUseRegistry } from './computer-use.js'
+import { registerConnectorProxyRoutes } from './routes/connector-mcp-proxy.js'
+import {
+  createConnectorProxyRegistry,
+  revokeAllConnectorGrants,
+  type ConnectorProxyRegistry,
+} from './connector-mcp-proxy.js'
 import { registerQuotaRoutes } from './routes/quota.js'
 import { registerSecurity } from './security.js'
 
@@ -193,6 +199,12 @@ export interface BuildAppOptions {
    * Optional run-scoped computer-use capability registry override (tests).
    */
   computerUse?: ComputerUseRegistry
+  /**
+   * Optional run-scoped hub connector MCP proxy registry override (tests).
+   */
+  connectorProxy?: ConnectorProxyRegistry
+  /** Optional injectable fetch for hub connector MCP proxy tests. */
+  connectorFetchFn?: typeof fetch
   /**
    * Enforce server-side Terms of Use acceptance gate on authenticated `/api/*`
    * routes (#5). Defaults to `true` in production/dev and `false` in Vitest
@@ -401,6 +413,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // refuses while a run is live on the conversation.
     const runs = createRunRegistry()
     const computerUse = options.computerUse ?? createComputerUseRegistry()
+    const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
     // Shared restore guard flipped by backup restore before draining live
     // work so no new chat/ephemeral runs or SSE streams can slip in mid-restore.
     let restoringBackup = false
@@ -425,6 +438,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const chatHandle = registerChatRoutes(instance, db, {
       runs,
       computerUse,
+      connectorProxy,
       activeOrgRuns,
       activeUserRuns,
       enforceLegalAcceptance,
@@ -453,6 +467,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       beforeRestore: async () => {
         restoringBackup = true
         computerUse.revokeAll('revoked')
+        revokeAllConnectorGrants()
         revokeAllWebSearchGrants()
         invalidateInFlightOAuthRefreshes()
         chatHandle.disconnectAllSubscribers()
@@ -460,6 +475,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         await Promise.allSettled([runs.cancelAll(), ephemeral.disposeAllSessions()])
         // Runs finishing during drain may re-populate recent buffers; clear again.
         computerUse.revokeAll('revoked')
+        revokeAllConnectorGrants()
         revokeAllWebSearchGrants()
         invalidateInFlightOAuthRefreshes()
         chatHandle.disconnectAllSubscribers()
@@ -530,6 +546,11 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerBrowserRoutes(instance, db)
     registerDesktopRoutes(instance, db)
     registerComputerUseRoutes(instance, db, computerUse, { enforceLegalAcceptance })
+    registerConnectorProxyRoutes(instance, db, connectorProxy, {
+      enforceLegalAcceptance,
+      ...(options.connectorFetchFn ? { fetchFn: options.connectorFetchFn } : {}),
+      ...(options.mcpDnsLookup ? { lookup: options.mcpDnsLookup } : {}),
+    })
     // The live desktop stream is a WebSocket route, so it must be registered
     // after `@fastify/websocket` (above) and after the screenshot/action desktop
     // proxy (one route per path; the stream adds only its own `/desktop/stream`).

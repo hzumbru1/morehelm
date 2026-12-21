@@ -100,7 +100,11 @@ import {
 } from './web-search.js'
 import { LOCAL_EXECUTION_DISABLED, isLocalExecutionAllowed } from '../device/local.js'
 import { isInstanceAdmin } from '../settings.js'
-import { buildMemoryPromptBlock } from '../memories.js'
+import {
+  MEMORY_AUTO_EXTRACT_GUIDANCE,
+  buildMemoryPromptBlock,
+  getMemorySettings,
+} from '../memories.js'
 import { buildOrgSkillsAndPluginsPromptBlock } from '../org-skills.js'
 import {
   buildMandatoryOrgInstructionsBlock,
@@ -116,6 +120,14 @@ import {
   type ComputerUseRevocationReason,
   type IssuedComputerUseGrant,
 } from '../computer-use.js'
+import {
+  CONNECTOR_MCP_PATH,
+  parseStoredEnabledConnectors,
+  type ConnectorProxyRegistry,
+  type IssuedConnectorProxyGrant,
+} from '../connector-mcp-proxy.js'
+import { loadActivepiecesOrgConfig, loadUserActivepiecesConnectionRow } from '../activepieces.js'
+import type { OAuthConnectorAppRow } from '../oauth-connectors.js'
 import { buildUserInstructionsPromptBlock } from '../user-instructions.js'
 import {
   applyMessageTruncation,
@@ -200,6 +212,8 @@ interface RunState {
   revokeComputerUse?: (reason?: ComputerUseRevocationReason) => void
   /** Revokes the run-scoped web-search MCP grant when active. */
   revokeWebSearch?: () => void
+  /** Revokes any run-scoped hub connector MCP grants when active. */
+  revokeConnectors?: () => void
   /**
    * Checkpoint for this run (see src/checkpoints.ts): the row id and the
    * tracker accumulating pre-images from observed tool calls. Both null
@@ -269,6 +283,10 @@ export interface ChatRouteDeps {
    * Run-scoped capability registry for agent computer use.
    */
   computerUse?: ComputerUseRegistry
+  /**
+   * Run-scoped hub connector MCP proxy registry (Activepieces & OAuth 2.1).
+   */
+  connectorProxy?: ConnectorProxyRegistry
   /** Shared in-process active org run counts (shared with ephemeral routes). */
   activeOrgRuns?: Map<string, number>
   /** Shared in-process active per-user run counts (shared with ephemeral routes). */
@@ -549,6 +567,7 @@ export function registerChatRoutes(
     // The whole span is synchronous, so no second finish can slip in.
     state.revokeComputerUse?.('run_finished')
     state.revokeWebSearch?.()
+    state.revokeConnectors?.()
     state.finished = true
     runs.delete(state.conversationId)
     state.pendingPermissions.clear()
@@ -914,6 +933,28 @@ export function registerChatRoutes(
       )
     }
     if (computerUse) return true
+    const connectorAnswer = deps.connectorProxy?.answerApproval({
+      orgId: state.orgId,
+      conversationId: state.conversationId,
+      runId: state.runId,
+      requestId,
+      optionId,
+    })
+    if (connectorAnswer === false) {
+      throw new BadRequestError(
+        'that option is not on the connector approval card; answer "allow-once" or "deny". The card is still waiting.',
+      )
+    }
+    if (connectorAnswer) {
+      state.pendingPermissions.delete(requestId)
+      state.pendingDetails.delete(requestId)
+      state.writes = state.writes
+        .then(() => resolveApprovalNotifications(db, state.conversationId, requestId))
+        .catch((err: unknown) => {
+          app.log.error({ err }, 'failed to resolve the connector approval notification')
+        })
+      return true
+    }
     state.pendingPermissions.delete(requestId)
     state.pendingDetails.delete(requestId)
     state.run.respondPermission(requestId, optionId)
@@ -958,6 +999,7 @@ export function registerChatRoutes(
     // that window as small as the device call itself.
     state.revokeComputerUse?.('cancelled')
     state.revokeWebSearch?.()
+    state.revokeConnectors?.()
     state.run.cancel()
   }
 
@@ -1113,6 +1155,10 @@ export function registerChatRoutes(
     let releaseUserQuota: (() => void) | undefined
     let revokeComputerUse: ((reason?: ComputerUseRevocationReason) => void) | undefined
     let revokeWebSearch: (() => void) | undefined
+    const issuedConnectorGrants: IssuedConnectorProxyGrant[] = []
+    const revokeConnectors = () => {
+      for (const grant of issuedConnectorGrants) grant.revoke()
+    }
     let computerUseGrant: IssuedComputerUseGrant | undefined
     let handedOff = false
     let preparedRun: HarnessRun | null = null
@@ -1298,10 +1344,11 @@ export function registerChatRoutes(
       }
       const basePromptText =
         text.length > 0 ? text : 'Please look at the attached file(s) and help with them.'
-      const [memoryBlock, userInstructionsBlock, orgSkillsBlock, orgPolicyBlock] = await Promise.all([
+      const [memoryBlock, memorySettings, userInstructionsBlock, orgSkillsBlock, orgPolicyBlock] = await Promise.all([
         buildMemoryPromptBlock(db, actor.orgId, actor.userId),
+        getMemorySettings(db, actor.orgId, actor.userId),
         buildUserInstructionsPromptBlock(db, actor.orgId, actor.userId),
-        buildOrgSkillsAndPluginsPromptBlock(db, actor.orgId, actor.userId),
+        buildOrgSkillsAndPluginsPromptBlock(db, actor.orgId, actor.userId, basePromptText),
         buildMandatoryOrgInstructionsBlock(db, actor.orgId),
       ])
       // Slice 37: evaluate triggered project knowledge entries against the prompt.
@@ -1419,10 +1466,10 @@ export function registerChatRoutes(
             ...(deps.mcpDnsLookup ? { lookup: deps.mcpDnsLookup } : {}),
           })),
         )
-        // NOTE (#108/#109/#110): Raw OAuth connector bearer tokens are intentionally
-        // NOT handed directly to OpenCode. They stay sealed in oauth_user_connections
-        // until a hub-terminated MCP proxy with per-conversation opt-in, SSRF pinning,
-        // and approval cards is wired in.
+        // Raw OAuth connector bearer tokens are never handed to device
+        // processes; opted-in connectors are exposed below through the
+        // hub-terminated MCP proxy (`POST /api/connectors/mcp`) with SSRF
+        // pinning and fail-closed write-action approvals.
       }
       // The desktop server is the one MCP server plan mode keeps, and
       // only because it isn't an org definition: the hub implements it,
@@ -1488,6 +1535,88 @@ export function registerChatRoutes(
           headers: [{ name: 'Authorization', value: `Bearer ${wsGrant.token}` }],
         })
       }
+
+      // Hub-terminated MCP proxy for per-conversation opted-in Activepieces and
+      // OAuth 2.1 Connectors (e.g. Microsoft 365 / Entra ID). Raw OAuth/API tokens
+      // remain sealed on the hub and never reach device processes; write/action
+      // tools require explicit per-call approval in the live chat stream.
+      const optedInConnectors = parseStoredEnabledConnectors(conversation.enabled_connectors_json)
+      if (optedInConnectors.length > 0 && deps.connectorProxy && !input.scheduledTaskFire) {
+        const connectorOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+        if (
+          isLoopbackOrUnspecifiedOrigin(connectorOrigin) &&
+          harnessOptions.remote &&
+          !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote.config.baseUrl)
+        ) {
+          throw new BadRequestError(
+            'hub connectors on a remote device require PUBLIC_URL to be configured to a non-loopback hub origin',
+          )
+        }
+        for (const connectorKey of optedInConnectors) {
+          if (connectorKey === 'activepieces') {
+            const orgConfig = await loadActivepiecesOrgConfig(db, actor.orgId)
+            const conn = orgConfig.enabled
+              ? await loadUserActivepiecesConnectionRow(db, actor.orgId, actor.userId)
+              : undefined
+            if (!conn) continue
+            const grant = deps.connectorProxy.issueGrant({
+              orgId: actor.orgId,
+              userId: actor.userId,
+              conversationId: conversation.id,
+              runId,
+              connectorKey,
+              targetKind: 'activepieces',
+              slug: 'activepieces',
+              label: 'Activepieces',
+              planMode: conversation.plan_mode === 1,
+              ip: input.ip ?? null,
+            })
+            issuedConnectorGrants.push(grant)
+            runMcpServers.push({
+              type: 'http',
+              name: 'connector-activepieces',
+              url: `${connectorOrigin}${CONNECTOR_MCP_PATH}`,
+              headers: [{ name: 'Authorization', value: `Bearer ${grant.token}` }],
+            })
+          } else if (connectorKey.startsWith('oauth:')) {
+            const appId = connectorKey.slice('oauth:'.length)
+            const appRow = await db.get<OAuthConnectorAppRow>(
+              `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+                      client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
+                 FROM oauth_connector_apps
+                WHERE id = $1 AND org_id = $2 AND enabled = 1`,
+              [appId, actor.orgId],
+            )
+            if (!appRow || (!appRow.mcp_url && appRow.provider !== 'microsoft')) continue
+            const connRow = await db.get<{ app_id: string }>(
+              `SELECT app_id FROM oauth_user_connections
+                WHERE org_id = $1 AND app_id = $2 AND user_id = $3`,
+              [actor.orgId, appRow.id, actor.userId],
+            )
+            if (!connRow) continue
+            const grant = deps.connectorProxy.issueGrant({
+              orgId: actor.orgId,
+              userId: actor.userId,
+              conversationId: conversation.id,
+              runId,
+              connectorKey,
+              targetKind: 'oauth',
+              appId: appRow.id,
+              slug: appRow.slug,
+              label: appRow.name,
+              planMode: conversation.plan_mode === 1,
+              ip: input.ip ?? null,
+            })
+            issuedConnectorGrants.push(grant)
+            runMcpServers.push({
+              type: 'http',
+              name: `connector-${appRow.slug}`,
+              url: `${connectorOrigin}${CONNECTOR_MCP_PATH}`,
+              headers: [{ name: 'Authorization', value: `Bearer ${grant.token}` }],
+            })
+          }
+        }
+      }
       // Project files are context, not turn attachments: they travel to
       // the agent first, and are never stored on the user message or in
       // the audit log (filenames only ever appear in the project panel).
@@ -1545,6 +1674,16 @@ export function registerChatRoutes(
               content: memoryBlock,
             }]
           : []),
+        ...(memorySettings.enabled && memorySettings.autoExtract && !input.scheduledTaskFire
+          ? [{
+              id: 'memory-auto-extract-guidance',
+              label: 'Automatic memory guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 45,
+              content: MEMORY_AUTO_EXTRACT_GUIDANCE,
+            }]
+          : []),
         ...(computerUseEnabled
           ? [{
               id: 'computer-use-guidance',
@@ -1553,6 +1692,17 @@ export function registerChatRoutes(
               placement: 'preamble' as const,
               order: 50,
               content: COMPUTER_USE_PROMPT_GUIDANCE,
+            }]
+          : []),
+        ...(revokeWebSearch
+          ? [{
+              id: 'web-search-citation-guidance',
+              label: 'Web search citation guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 55,
+              content:
+                'When you answer using web search results, cite your sources inline with standard Markdown links like [Source Title](https://example.com) next to the claims they support.',
             }]
           : []),
         ...(project?.instructions && !input.scheduledTaskFire
@@ -1811,6 +1961,7 @@ export function registerChatRoutes(
         releaseUserQuota,
         revokeComputerUse,
         revokeWebSearch,
+        revokeConnectors,
         checkpointId,
         tracker,
         gitBefore,
@@ -1826,6 +1977,15 @@ export function registerChatRoutes(
         onRequest: (event) => emitInto(state, event),
         onResolve: (event) => emitInto(state, event),
       })
+      for (const connectorGrant of issuedConnectorGrants) {
+        connectorGrant.bindHost({
+          onPermissionRequest: (event) => emitInto(state, event),
+          onPermissionCleared: (requestId) => {
+            state.pendingPermissions.delete(requestId)
+            state.pendingDetails.delete(requestId)
+          },
+        })
+      }
       // Mission Control + notification actions read/answer this run
       // through the registry; its accessors close over the live state.
       // The descriptor is kept on the state so finishRun can remove
@@ -1889,6 +2049,7 @@ export function registerChatRoutes(
         releaseQuota?.()
         revokeComputerUse?.()
         revokeWebSearch?.()
+        revokeConnectors()
         if (preparedRun?.dispose) void preparedRun.dispose()
       }
     }

@@ -680,7 +680,7 @@ describe('[F-C5] & [F-C10.3] OAuth state identity binding, races, disabled-app c
     await app.ready()
 
     try {
-      expect(SCHEMA_VERSION).toBe('52')
+      expect(SCHEMA_VERSION).toBe('53')
       const orgId = await seedOrg(db)
       const admin = await seedUser(db, orgId, 'owner', 'oa-adm')
       const member = await seedUser(db, orgId, 'member', 'oa-mem')

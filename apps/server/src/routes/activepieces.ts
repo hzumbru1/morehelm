@@ -25,19 +25,19 @@ import {
 } from '../tenancy.js'
 import {
   ACTIVEPIECES_MAX_TOKEN_LENGTH,
+  activepiecesTokenAad,
   loadActivepiecesOrgConfig,
   loadUserActivepiecesConnectionRow,
+  openScopedActivepiecesToken,
   probeActivepiecesMcp,
   rowToUserConnection,
   validateActivepiecesUrl,
 } from '../activepieces.js'
+import { revokeConnectorGrantsForUser } from '../connector-mcp-proxy.js'
 import {
   InstanceSecretKeyMissingError,
-  SECRET_CIPHERTEXT_VERSION_AAD,
-  decryptInstanceSecret,
   encryptInstanceSecret,
   resolveInstanceSecretKey,
-  sealedSecretVersion,
 } from '../settings.js'
 import { enforceUserRateLimit } from '../rate-limit.js'
 import { validateOutboundUrl, type OutboundAddressPolicy } from '../ssrf.js'
@@ -66,10 +66,6 @@ const TOKEN_QUERY_PARAMS = new Set([
   'jwt',
   'pat',
 ])
-
-function activepiecesTokenAad(orgId: string, userId: string): string {
-  return `activepieces:${orgId}:${userId}`
-}
 
 function normalizeQueryParamName(paramName: string): string {
   return paramName.toLowerCase().replace(/[_-]/g, '')
@@ -143,31 +139,6 @@ function sealScopedActivepiecesToken(secret: string, orgId: string, userId: stri
     )
   }
   return encryptInstanceSecret(secret, key, activepiecesTokenAad(orgId, userId))
-}
-
-function openScopedActivepiecesToken(
-  ciphertext: string | null,
-  orgId: string,
-  userId: string,
-): string | null {
-  if (!ciphertext) return null
-  const key = resolveInstanceSecretKey(process.env)
-  if (!key) {
-    throw new InstanceSecretKeyMissingError(
-      'INSTANCE_SECRET_KEY is required to decrypt the stored Activepieces bearer token',
-    )
-  }
-  try {
-    if (sealedSecretVersion(ciphertext) === SECRET_CIPHERTEXT_VERSION_AAD) {
-      return decryptInstanceSecret(ciphertext, key, activepiecesTokenAad(orgId, userId))
-    }
-    // Legacy v1 (unbound) ciphertext fallback for pre-AAD rows.
-    return decryptInstanceSecret(ciphertext, key)
-  } catch {
-    throw new ConflictError(
-      'stored Activepieces bearer token could not be decrypted; please re-save your connection token',
-    )
-  }
 }
 
 export interface ActivepiecesRouteOptions {
@@ -339,6 +310,7 @@ export function registerActivepiecesRoutes(
           WHERE org_id = $1 AND user_id = $2`,
         [session.org.id, session.user.id],
       )
+      revokeConnectorGrantsForUser(session.org.id, session.user.id)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
