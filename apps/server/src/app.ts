@@ -130,6 +130,12 @@ import {
   revokeAllConnectorGrants,
   type ConnectorProxyRegistry,
 } from './connector-mcp-proxy.js'
+import { registerSharedModelRoutes } from './routes/shared-models.js'
+import {
+  createSharedModelProxyRegistry,
+  revokeAllSharedModelGrants,
+  type SharedModelProxyRegistry,
+} from './shared-models.js'
 import { registerQuotaRoutes } from './routes/quota.js'
 import { registerSecurity } from './security.js'
 
@@ -205,6 +211,10 @@ export interface BuildAppOptions {
   connectorProxy?: ConnectorProxyRegistry
   /** Optional injectable fetch for hub connector MCP proxy tests. */
   connectorFetchFn?: typeof fetch
+  /** Optional run-scoped org-shared model proxy registry override (tests). */
+  sharedModelProxy?: SharedModelProxyRegistry
+  /** Optional injectable fetch for org-shared model proxy tests. */
+  sharedModelFetchFn?: typeof fetch
   /**
    * Enforce server-side Terms of Use acceptance gate on authenticated `/api/*`
    * routes (#5). Defaults to `true` in production/dev and `false` in Vitest
@@ -414,6 +424,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const runs = createRunRegistry()
     const computerUse = options.computerUse ?? createComputerUseRegistry()
     const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
+    const sharedModelProxy = options.sharedModelProxy ?? createSharedModelProxyRegistry()
     // Shared restore guard flipped by backup restore before draining live
     // work so no new chat/ephemeral runs or SSE streams can slip in mid-restore.
     let restoringBackup = false
@@ -439,6 +450,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       runs,
       computerUse,
       connectorProxy,
+      sharedModelProxy,
       activeOrgRuns,
       activeUserRuns,
       enforceLegalAcceptance,
@@ -450,6 +462,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const ephemeral = registerEphemeralRoutes(instance, db, {
       activeOrgRuns,
       activeUserRuns,
+      sharedModelProxy,
       isRestoring: isRestoringBackup,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
@@ -468,6 +481,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         restoringBackup = true
         computerUse.revokeAll('revoked')
         revokeAllConnectorGrants()
+        revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
         invalidateInFlightOAuthRefreshes()
         chatHandle.disconnectAllSubscribers()
@@ -476,6 +490,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         // Runs finishing during drain may re-populate recent buffers; clear again.
         computerUse.revokeAll('revoked')
         revokeAllConnectorGrants()
+        revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
         invalidateInFlightOAuthRefreshes()
         chatHandle.disconnectAllSubscribers()
@@ -532,6 +547,11 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerAttachmentRoutes(instance, db)
     registerProviderRoutes(instance, db)
     registerLocalProviderRoutes(instance, db)
+    registerSharedModelRoutes(instance, db, sharedModelProxy, {
+      enforceLegalAcceptance,
+      ...(options.sharedModelFetchFn ? { fetchFn: options.sharedModelFetchFn } : {}),
+      ...(options.mcpDnsLookup ? { lookup: options.mcpDnsLookup } : {}),
+    })
     registerMcpRoutes(instance, db, options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {})
     registerOrgSkillRoutes(instance, db)
     registerOrgGovernanceRoutes(instance, db, { runs })

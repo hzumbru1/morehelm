@@ -98,6 +98,7 @@ import {
   loadDeviceLocalProviders,
   mergeLocalProvidersIntoDiscovery,
 } from '../local-providers.js'
+import { listAuthorizedSharedModelProviders } from '../shared-models.js'
 import {
   MAX_CREDENTIAL_SECRET_LENGTH,
   defaultEnvVarForProvider,
@@ -190,6 +191,26 @@ async function withLocalProviders(
   }
 }
 
+/**
+ * Append workspace-shared model endpoints authorized for `userId` (all members
+ * or matching workspace/SCIM groups). A load failure never fails device discovery.
+ */
+async function withSharedModelProviders(
+  db: Db,
+  orgId: string,
+  userId: string,
+  providers: DeviceProvider[],
+): Promise<DeviceProvider[]> {
+  try {
+    const shared = await listAuthorizedSharedModelProviders(db, orgId, userId)
+    if (shared.length === 0) return providers
+    const existingIds = new Set(providers.map((p) => p.id))
+    return [...providers, ...shared.filter((p) => !existingIds.has(p.id))]
+  } catch {
+    return providers
+  }
+}
+
 /** Attach credential statuses to a discovery body; a status failure never fails discovery. */
 async function withCredentialStatuses<T extends { deviceId: string }>(
   db: Db,
@@ -234,12 +255,18 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
           const annotated = integrations
             ? applyDeviceAuth(discovered.providers, integrations)
             : discovered.providers
-          const providers = await withLocalProviders(
+          const localMerged = await withLocalProviders(
             db,
             session.org.id,
             device.id,
             annotated,
             true,
+          )
+          const providers = await withSharedModelProviders(
+            db,
+            session.org.id,
+            session.user.id,
+            localMerged,
           )
           const modelIds = providers.flatMap((provider) =>
             provider.models.map((model) => model.id),
@@ -261,7 +288,13 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
           )
         } catch (err) {
           const integrations = await authPromise
-          const providers = await withLocalProviders(db, session.org.id, device.id, [], true)
+          const localMerged = await withLocalProviders(db, session.org.id, device.id, [], true)
+          const providers = await withSharedModelProviders(
+            db,
+            session.org.id,
+            session.user.id,
+            localMerged,
+          )
           const modelIds = providers.flatMap((provider) =>
             provider.models.map((model) => model.id),
           )
@@ -292,7 +325,7 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
             provider: 'opencode',
             owner: session.org.id,
           })
-          const providers = await withLocalProviders(
+          const localMerged = await withLocalProviders(
             db,
             session.org.id,
             device.id,
@@ -304,6 +337,12 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
               models: agent.models,
             })),
             false,
+          )
+          const providers = await withSharedModelProviders(
+            db,
+            session.org.id,
+            session.user.id,
+            localMerged,
           )
           const modelIds = providers.flatMap((provider) =>
             provider.models.map((model) => model.id),
@@ -333,7 +372,13 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
               : err instanceof Error
                 ? err.message
                 : 'model discovery failed'
-          const providers = await withLocalProviders(db, session.org.id, device.id, [], false)
+          const localMerged = await withLocalProviders(db, session.org.id, device.id, [], false)
+          const providers = await withSharedModelProviders(
+            db,
+            session.org.id,
+            session.user.id,
+            localMerged,
+          )
           const modelIds = providers.flatMap((provider) =>
             provider.models.map((model) => model.id),
           )

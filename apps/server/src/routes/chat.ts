@@ -55,6 +55,7 @@ import {
   loadProjectAttachmentRows,
 } from './projects.js'
 import { OPEN_TERMINAL_NOT_IMPLEMENTED, parseOpenTerminalConfig } from '../device/open-terminal.js'
+import { deliverLocalProviderToDevice } from '../device/local-providers.js'
 import { extractPdfText } from '../pdf.js'
 import { loadProviderCredentialEnv } from '../providers.js'
 import { loadLocalProviderConfigContent } from '../local-providers.js'
@@ -126,6 +127,16 @@ import {
   type ConnectorProxyRegistry,
   type IssuedConnectorProxyGrant,
 } from '../connector-mcp-proxy.js'
+import {
+  SHARED_MODEL_PROXY_BASE_PATH,
+  buildSharedModelOpencodeProviderEntry,
+  isUserAuthorizedForSharedModel,
+  listUserGroupIds,
+  loadOrgSharedModelBySlug,
+  parseSharedModelRef,
+  parseStoredSharedModels,
+  type SharedModelProxyRegistry,
+} from '../shared-models.js'
 import { loadActivepiecesOrgConfig, loadUserActivepiecesConnectionRow } from '../activepieces.js'
 import type { OAuthConnectorAppRow } from '../oauth-connectors.js'
 import { buildUserInstructionsPromptBlock } from '../user-instructions.js'
@@ -216,6 +227,8 @@ interface RunState {
   revokeWebSearch?: () => void
   /** Revokes any run-scoped hub connector MCP grants when active. */
   revokeConnectors?: () => void
+  /** Revokes the run-scoped org-shared model proxy grant when active. */
+  revokeSharedModel?: () => void
   /**
    * Checkpoint for this run (see src/checkpoints.ts): the row id and the
    * tracker accumulating pre-images from observed tool calls. Both null
@@ -289,6 +302,10 @@ export interface ChatRouteDeps {
    * Run-scoped hub connector MCP proxy registry (Activepieces & OAuth 2.1).
    */
   connectorProxy?: ConnectorProxyRegistry
+  /**
+   * Run-scoped org-shared model proxy registry (cross-device shared models).
+   */
+  sharedModelProxy?: SharedModelProxyRegistry
   /** Shared in-process active org run counts (shared with ephemeral routes). */
   activeOrgRuns?: Map<string, number>
   /** Shared in-process active per-user run counts (shared with ephemeral routes). */
@@ -570,6 +587,7 @@ export function registerChatRoutes(
     state.revokeComputerUse?.('run_finished')
     state.revokeWebSearch?.()
     state.revokeConnectors?.()
+    state.revokeSharedModel?.()
     state.finished = true
     runs.delete(state.conversationId)
     state.pendingPermissions.clear()
@@ -1002,6 +1020,7 @@ export function registerChatRoutes(
     state.revokeComputerUse?.('cancelled')
     state.revokeWebSearch?.()
     state.revokeConnectors?.()
+    state.revokeSharedModel?.()
     state.run.cancel()
   }
 
@@ -1157,6 +1176,7 @@ export function registerChatRoutes(
     let releaseUserQuota: (() => void) | undefined
     let revokeComputerUse: ((reason?: ComputerUseRevocationReason) => void) | undefined
     let revokeWebSearch: (() => void) | undefined
+    let revokeSharedModel: (() => void) | undefined
     const issuedConnectorGrants: IssuedConnectorProxyGrant[] = []
     const revokeConnectors = () => {
       for (const grant of issuedConnectorGrants) grant.revoke()
@@ -1428,10 +1448,26 @@ export function registerChatRoutes(
       const effectiveModel =
         conversation.model ??
         (allowedModels && allowedModels.length > 0 ? (allowedModels[0] ?? null) : null)
-      const effectiveHarnessOptions: CreateHarnessOptions =
+      let effectiveHarnessOptions: CreateHarnessOptions =
         allowedModels && allowedModels.length > 0
           ? { ...harnessOptions, allowedModels }
           : harnessOptions
+      const sharedAttachment = await attachSharedModelForRun(db, {
+        orgId: actor.orgId,
+        userId: actor.userId,
+        conversationId: conversation.id,
+        runId,
+        harness: conversation.harness,
+        effectiveModel,
+        harnessOptions: effectiveHarnessOptions,
+        registry: deps.sharedModelProxy,
+        hubOrigin: input.hubOrigin,
+        ip: input.ip ?? null,
+      })
+      if (sharedAttachment) {
+        effectiveHarnessOptions = sharedAttachment.harnessOptions
+        revokeSharedModel = sharedAttachment.revoke
+      }
       if (conversation.computer_use === 1 && !input.scheduledTaskFire && !governance.allowComputerUse) {
         throw new ForbiddenError('computer use is disabled by workspace governance policy')
       }
@@ -1976,6 +2012,7 @@ export function registerChatRoutes(
         revokeComputerUse,
         revokeWebSearch,
         revokeConnectors,
+        revokeSharedModel,
         checkpointId,
         tracker,
         gitBefore,
@@ -2064,6 +2101,7 @@ export function registerChatRoutes(
         revokeComputerUse?.()
         revokeWebSearch?.()
         revokeConnectors()
+        revokeSharedModel?.()
         if (preparedRun?.dispose) void preparedRun.dispose()
       }
     }
@@ -2668,6 +2706,112 @@ function computerUseActionKind(tool: string): string {
  */
 export function isLoopbackOrUnspecifiedOrigin(rawUrl: string): boolean {
   return isLoopbackOrUnspecifiedHost(rawUrl)
+}
+
+/**
+ * When `effectiveModel` selects an org-shared model (`shared-<slug>/<model>`),
+ * verify live visibility/group membership, mint a short-lived run-scoped hub
+ * proxy grant, and attach the hub-proxied OpenAI-compatible provider entry to
+ * either `extraEnv.OPENCODE_CONFIG_CONTENT` (local run) or the remote device's
+ * `opencode.json` (carrying ONLY the temporary grant, never the upstream API key).
+ */
+export async function attachSharedModelForRun(
+  db: Db,
+  input: {
+    orgId: string
+    userId: string
+    conversationId: string
+    runId: string
+    harness: string
+    effectiveModel: string | null
+    harnessOptions: CreateHarnessOptions
+    registry?: SharedModelProxyRegistry
+    hubOrigin?: string
+    ip?: string | null
+  },
+): Promise<{ harnessOptions: CreateHarnessOptions; revoke: () => void } | null> {
+  const ref = parseSharedModelRef(input.effectiveModel)
+  if (!ref) return null
+  if (!input.registry) {
+    throw new BadRequestError('shared workspace models are not enabled on this hub')
+  }
+  const sharedRow = await loadOrgSharedModelBySlug(db, input.orgId, ref.slug)
+  const userGroupIds = sharedRow
+    ? await listUserGroupIds(db, input.orgId, input.userId)
+    : new Set<string>()
+  if (!sharedRow || !isUserAuthorizedForSharedModel(sharedRow, userGroupIds)) {
+    throw new ForbiddenError(`shared model "${input.effectiveModel}" is not available to your account`)
+  }
+  const storedModels = parseStoredSharedModels(sharedRow.models_json)
+  if (storedModels.length > 0 && !storedModels.includes(ref.modelId)) {
+    throw new ForbiddenError(
+      `model "${ref.modelId}" is not enabled on shared endpoint "${sharedRow.name}"`,
+    )
+  }
+  const hubOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+  if (
+    input.harnessOptions.remote &&
+    isLoopbackOrUnspecifiedOrigin(hubOrigin) &&
+    !isLoopbackOrUnspecifiedOrigin(input.harnessOptions.remote.config.baseUrl)
+  ) {
+    throw new BadRequestError(
+      'using a shared workspace model from a remote device requires PUBLIC_URL to be configured to a non-loopback hub origin',
+    )
+  }
+  const grant = input.registry.issueGrant({
+    orgId: input.orgId,
+    userId: input.userId,
+    conversationId: input.conversationId,
+    runId: input.runId,
+    slug: sharedRow.slug,
+    modelId: ref.modelId,
+    ip: input.ip ?? null,
+  })
+  try {
+    const proxyBaseUrl = `${hubOrigin}${SHARED_MODEL_PROXY_BASE_PATH}/${encodeURIComponent(sharedRow.slug)}/v1`
+    const providerEntry = buildSharedModelOpencodeProviderEntry(
+      sharedRow,
+      proxyBaseUrl,
+      grant.token,
+      ref.modelId,
+    )
+    if (!input.harnessOptions.remote && input.harness === 'opencode') {
+      const existingEnv = { ...(input.harnessOptions.extraEnv ?? {}) }
+      let mergedConfig: { providers?: Record<string, unknown>; [key: string]: unknown } = {}
+      if (existingEnv.OPENCODE_CONFIG_CONTENT) {
+        try {
+          const parsed = JSON.parse(existingEnv.OPENCODE_CONFIG_CONTENT) as unknown
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            mergedConfig = parsed as { providers?: Record<string, unknown> }
+          }
+        } catch {
+          /* start fresh */
+        }
+      }
+      mergedConfig.providers = {
+        ...(mergedConfig.providers ?? {}),
+        [ref.providerId]: providerEntry,
+      }
+      existingEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(mergedConfig)
+      return {
+        harnessOptions: { ...input.harnessOptions, extraEnv: existingEnv },
+        revoke: grant.revoke,
+      }
+    }
+    if (input.harnessOptions.remote && input.harness === 'opencode') {
+      await deliverLocalProviderToDevice(
+        input.harnessOptions.remote.config,
+        ref.providerId,
+        providerEntry,
+        null,
+        { force: true },
+      )
+    }
+    return { harnessOptions: input.harnessOptions, revoke: grant.revoke }
+  } catch (err) {
+    grant.revoke()
+    throw err
+  }
 }
 
 /**

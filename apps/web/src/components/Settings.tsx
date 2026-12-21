@@ -123,6 +123,7 @@ import { OrgGovernancePanel } from './OrgGovernancePanel.js'
 import { OrgSkillsPlugins } from './OrgSkillsPlugins.js'
 import { ActivepiecesPanel } from './ActivepiecesPanel.js'
 import { OAuthConnectorsPanel } from './OAuthConnectorsPanel.js'
+import { SharedModelsPanel, type SharedModelDraft } from './SharedModelsPanel.js'
 import { McpImportPanel } from './McpImportPanel.js'
 import { WebSearchPanel } from './WebSearchPanel.js'
 import { ScimProvisioningPanel } from './ScimProvisioningPanel.js'
@@ -1472,6 +1473,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   const [confirmingLpRemove, setConfirmingLpRemove] = useState<string | null>(null)
   const [hubTerminal, setHubTerminal] = useState<HubOpenTerminalStatus | null>(null)
   const [hubConnectBusy, setHubConnectBusy] = useState(false)
+  const [sharedModelPrefill, setSharedModelPrefill] = useState<SharedModelDraft | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -2328,6 +2330,13 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
         </>
       ) : null}
 
+      <SharedModelsPanel
+        refreshKey={refreshKey}
+        prefill={sharedModelPrefill}
+        onPrefillConsumed={() => setSharedModelPrefill(null)}
+        onChanged={() => setProvidersRefresh((key) => key + 1)}
+      />
+
       {!providersLoading && providers ? (
         <>
           <div className="instance-section">
@@ -2684,20 +2693,42 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
                         </div>
                       ) : null}
                     </div>
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={lpBusy !== null || alreadyAdded}
-                      onClick={() => void handleLpAddScanned(server)}
-                    >
-                      {alreadyAdded
-                        ? 'Already added'
-                        : lpBusy === busyKey
-                          ? 'Adding…'
-                          : existingSameProvider
-                            ? 'Use this URL'
-                            : 'Add'}
-                    </button>
+                    <ButtonGroup>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={lpBusy !== null || alreadyAdded}
+                        onClick={() => void handleLpAddScanned(server)}
+                      >
+                        {alreadyAdded
+                          ? 'Already added'
+                          : lpBusy === busyKey
+                            ? 'Adding…'
+                            : existingSameProvider
+                              ? 'Use this URL'
+                              : 'Add'}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost small"
+                        onClick={() => {
+                          const prefix = `${server.provider}/`
+                          setSharedModelPrefill({
+                            slug: server.provider,
+                            name: server.hostLabel
+                              ? `${server.label} (${server.hostLabel})`
+                              : server.label,
+                            kind: server.kind,
+                            baseUrl: server.baseUrl,
+                            models: server.models.map((m) =>
+                              m.id.startsWith(prefix) ? m.id.slice(prefix.length) : m.id,
+                            ),
+                          })
+                        }}
+                      >
+                        Share across workspace
+                      </button>
+                    </ButtonGroup>
                   </div>
                 )
               })}
@@ -2753,6 +2784,21 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
                 onClick={() => handleLpEdit(row)}
               >
                 Edit
+              </button>
+              <button
+                type="button"
+                className="ghost small"
+                onClick={() =>
+                  setSharedModelPrefill({
+                    slug: row.provider,
+                    name: row.provider,
+                    kind: row.kind,
+                    baseUrl: row.baseUrl,
+                    models: row.models,
+                  })
+                }
+              >
+                Share across workspace
               </button>
               {!isRemote ? (
                 <button

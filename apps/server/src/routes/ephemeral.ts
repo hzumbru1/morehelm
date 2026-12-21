@@ -69,10 +69,13 @@ import {
 import type { DnsLookupFn } from '../ssrf.js'
 import {
   assertLocalRunCwd,
+  attachSharedModelForRun,
   compactionNote,
   hasOpenMarkdownFence,
   resolveHarnessOptions,
+  resolveHubOrigin,
 } from './chat.js'
+import type { SharedModelProxyRegistry } from '../shared-models.js'
 
 export const EPHEMERAL_IDLE_TTL_MS = 2 * 60 * 60_000
 /** Longest a disposal waits for a cancelled run's usage before giving up (#54). */
@@ -173,6 +176,8 @@ export interface EphemeralRouteDeps {
   activeUserRuns?: Map<string, number>
   /** DNS resolver for the stale-MCP retry a run start performs (tests). */
   mcpDnsLookup?: DnsLookupFn
+  /** Run-scoped org-shared model proxy registry (cross-device shared models). */
+  sharedModelProxy?: SharedModelProxyRegistry
   /** Returns true while a backup restore is in progress (refuses new sessions/runs with 503). */
   isRestoring?: () => boolean
   /** Optional bounds overrides (for unit tests). */
@@ -215,6 +220,7 @@ interface EphemeralRun {
   discarding: boolean
   releaseOrgQuota: () => void
   releaseUserQuota: () => void
+  revokeSharedModel?: () => void
 }
 
 interface EphemeralSession {
@@ -408,6 +414,7 @@ export function registerEphemeralRoutes(
 
   async function finishEphemeralRun(entry: EphemeralSession, runState: EphemeralRun): Promise<void> {
     if (runState.finished) return
+    runState.revokeSharedModel?.()
     runState.finished = true
     runState.pendingPermissions.clear()
     if (entry.activeRun === runState) {
@@ -679,6 +686,7 @@ export function registerEphemeralRoutes(
     async (request: FastifyRequest, reply: FastifyReply) => {
       let releaseOrgQuota: (() => void) | undefined
       let releaseUserQuota: (() => void) | undefined
+      let revokeSharedModel: (() => void) | undefined
       let reservedEntry: EphemeralSession | null = null
       let handedOff = false
       try {
@@ -773,10 +781,26 @@ export function registerEphemeralRoutes(
         entry.conversation.updatedAt = now
         entry.lastTouchedAt = Date.now()
 
-        const effectiveHarnessOptions: CreateHarnessOptions =
+        let effectiveHarnessOptions: CreateHarnessOptions =
           allowedModels && allowedModels.length > 0
             ? { ...harnessOptions, allowedModels }
             : harnessOptions
+        const sharedAttachment = await attachSharedModelForRun(db, {
+          orgId: session.org.id,
+          userId: session.user.id,
+          conversationId: entry.conversation.id,
+          runId: newId(),
+          harness: entry.row.harness,
+          effectiveModel,
+          harnessOptions: effectiveHarnessOptions,
+          registry: deps.sharedModelProxy,
+          hubOrigin: resolveHubOrigin(),
+          ip: request.ip ?? null,
+        })
+        if (sharedAttachment) {
+          effectiveHarnessOptions = sharedAttachment.harnessOptions
+          revokeSharedModel = sharedAttachment.revoke
+        }
 
         let settleRun: () => void = () => undefined
         const settled = new Promise<void>((resolve) => {
@@ -798,6 +822,7 @@ export function registerEphemeralRoutes(
           discarding: false,
           releaseOrgQuota,
           releaseUserQuota,
+          revokeSharedModel,
         }
         entry.activeRun = runState
         entry.starting = false
@@ -933,6 +958,7 @@ export function registerEphemeralRoutes(
           if (reservedEntry) reservedEntry.starting = false
           releaseUserQuota?.()
           releaseOrgQuota?.()
+          revokeSharedModel?.()
         }
         return sendError(reply, err)
       }

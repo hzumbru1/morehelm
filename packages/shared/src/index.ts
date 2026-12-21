@@ -317,6 +317,44 @@ export interface DeviceLocalProviders {
   providers: DeviceLocalProvider[]
 }
 
+/** Who in the workspace may see and run an org-shared model endpoint. */
+export type SharedModelVisibility = 'all' | 'groups'
+
+/**
+ * A workspace-shared model endpoint (Ollama, LM Studio, vLLM, Unsloth Studio,
+ * or OpenAI-compatible API) proxied through the hub so authorized users can
+ * run its models from any paired device without receiving upstream API keys.
+ */
+export interface OrgSharedModel {
+  id: string
+  orgId: string
+  slug: string
+  name: string
+  kind: LocalProviderKind
+  /** Upstream base URL (redacted to empty string for non-admin members). */
+  baseUrl: string
+  models: string[]
+  hasApiKey: boolean
+  visibility: SharedModelVisibility
+  /** Group IDs allowed when `visibility === 'groups'` (empty for non-admins). */
+  allowedGroupIds: string[]
+  enabled: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+/** A workspace group (manual or SCIM-synced) used for shared model access and role mapping. */
+export interface OrgGroup {
+  id: string
+  orgId: string
+  displayName: string
+  externalId: string | null
+  mappedRole: Role | null
+  memberUserIds: string[]
+  createdAt: string
+  updatedAt: string
+}
+
 /** A local endpoint probed on demand (`POST .../local-providers/:provider/discover`). */
 export interface LocalProviderProbe {
   provider: string
