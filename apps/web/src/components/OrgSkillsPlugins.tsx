@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import type { OrgPlugin, OrgSkill } from '@overseeker/shared'
 import {
   deleteOrgPlugin,
   deleteOrgSkill,
   errorMessage,
+  importOrgSkillBundle,
   listOrgPlugins,
   listOrgSkills,
   saveOrgPlugin,
@@ -19,10 +20,44 @@ function parseCsvList(raw: string): string[] {
     .filter(Boolean)
 }
 
+function parseSkillMarkdownFile(fileName: string, raw: string): {
+  slug: string
+  name: string
+  description: string
+  content: string
+} {
+  let fmName = ''
+  let fmDesc = ''
+  const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+  if (fm && fm[1]) {
+    const nameMatch = fm[1].match(/^name:\s*(.+)$/m)
+    const descMatch = fm[1].match(/^description:\s*(.+)$/m)
+    if (nameMatch?.[1]) fmName = nameMatch[1].trim().replace(/^["']|["']$/g, '')
+    if (descMatch?.[1]) fmDesc = descMatch[1].trim().replace(/^["']|["']$/g, '')
+  }
+  const headingMatch = raw.match(/^#\s+(.+)$/m)
+  const baseName = fileName.replace(/\.(md|markdown|txt)$/i, '')
+  const derivedName = fmName || headingMatch?.[1]?.trim() || baseName
+  const slugSource = fmName || (baseName.toLowerCase() === 'skill' ? derivedName : baseName)
+  const slug =
+    slugSource
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64) || 'org-skill'
+  return {
+    slug,
+    name: derivedName.slice(0, 120),
+    description: fmDesc.slice(0, 500),
+    content: raw,
+  }
+}
+
 /**
  * Org-managed Skills (`SKILL.md`) & Plugin Bundles admin surface.
  */
 export function OrgSkillsPlugins() {
+  const skillFileInputRef = useRef<HTMLInputElement | null>(null)
   const [skills, setSkills] = useState<OrgSkill[]>([])
   const [plugins, setPlugins] = useState<OrgPlugin[]>([])
   const [error, setError] = useState('')
@@ -112,6 +147,29 @@ export function OrgSkillsPlugins() {
     }
   }
 
+  async function handleUploadSkills(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    if (files.length === 0 || busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const parsed = await Promise.all(
+        files.map(async (file) => parseSkillMarkdownFile(file.name, await file.text())),
+      )
+      const res = await importOrgSkillBundle({ skills: parsed })
+      setNotice(
+        `Imported ${res.imported} org skill${res.imported === 1 ? '' : 's'} into the workspace allowlist.`,
+      )
+      await reload()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function handleSavePlugin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
@@ -178,8 +236,29 @@ export function OrgSkillsPlugins() {
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
       <SectionCard
-        title="Org Skills (SKILL.md)"
-        description="Versioned instruction packs injected into workspace runs and synced to members' devices under ~/.config/opencode/skills/<slug>/SKILL.md."
+        title="Org Skills (SKILL.md) — admins only"
+        description="Versioned instruction packs approved by workspace owners/admins, injected into workspace runs, and synced to members' devices under ~/.config/opencode/skills/<slug>/SKILL.md."
+        actions={
+          <>
+            <input
+              ref={skillFileInputRef}
+              type="file"
+              multiple
+              accept=".md,.markdown,.txt"
+              aria-label="Upload SKILL.md files"
+              hidden
+              onChange={(e) => void handleUploadSkills(e)}
+            />
+            <button
+              type="button"
+              className="secondary small"
+              disabled={busy}
+              onClick={() => skillFileInputRef.current?.click()}
+            >
+              Upload .md / SKILL.md files
+            </button>
+          </>
+        }
       >
         {skills.length === 0 ? (
           <EmptyState

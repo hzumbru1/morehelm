@@ -6,6 +6,7 @@ import type {
   DeviceMcpStatus,
   DeviceProviders,
   DiscoveredModelServer,
+  HubOpenTerminalStatus,
   LocalProviderKind,
   McpServer,
   ProviderCredential,
@@ -21,6 +22,7 @@ import {
   MEMBER_INVITE_ROLES,
   MEMBER_ROLES,
   MEMBER_ROLE_LABELS,
+  connectHubOpenTerminal,
   createMember,
   createOrgInvite,
   deleteDeviceLocalProvider,
@@ -35,6 +37,7 @@ import {
   discoverDeviceLocalProvider,
   scanDeviceLocalProviders,
   getDeviceProviders,
+  getHubOpenTerminalStatus,
   downloadBackup,
   getTotpStatus,
   getInstanceSettings,
@@ -1288,7 +1291,9 @@ export function SettingsPanel({
             <ActivepiecesPanel canManageOrg={Boolean(canManageMembers)} />
             <OAuthConnectorsPanel canManageOrg={Boolean(canManageMembers)} />
             <WebSearchPanel canManageOrg={Boolean(canManageMembers)} />
-            {canManageMembers ? <McpImportPanel /> : null}
+            {canManageMembers ? (
+              <McpImportPanel onImported={() => setProvidersKey((k) => k + 1)} />
+            ) : null}
           </>
         ) : tab === 'skills' ? (
           <OrgSkillsPlugins />
@@ -1461,6 +1466,44 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   const [editingLp, setEditingLp] = useState<string | null>(null)
   const [confirmingLpDelete, setConfirmingLpDelete] = useState<string | null>(null)
   const [confirmingLpRemove, setConfirmingLpRemove] = useState<string | null>(null)
+  const [hubTerminal, setHubTerminal] = useState<HubOpenTerminalStatus | null>(null)
+  const [hubConnectBusy, setHubConnectBusy] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void getHubOpenTerminalStatus()
+      .then((status) => {
+        if (!cancelled) setHubTerminal(status)
+      })
+      .catch(() => {
+        if (!cancelled) setHubTerminal(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [refreshKey, providersRefresh])
+
+  async function handleConnectHubFromProviders() {
+    if (hubConnectBusy) return
+    setHubConnectBusy(true)
+    setActionError('')
+    try {
+      const created = await connectHubOpenTerminal()
+      setHubTerminal((prev) =>
+        prev
+          ? { ...prev, connected: true, deviceId: created.id }
+          : { configured: true, connected: true, deviceId: created.id },
+      )
+      setDevices((prev) => (prev ? [created, ...prev.filter((d) => d.id !== created.id)] : [created]))
+      setDeviceId(created.id)
+      setNotice(`Connected ${created.name} (open-terminal). You can now scan for model servers below.`)
+      setProvidersRefresh((key) => key + 1)
+    } catch (err: unknown) {
+      setActionError(errorMessage(err))
+    } finally {
+      setHubConnectBusy(false)
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -1472,7 +1515,10 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
         setDevices(owned)
         setDeviceId((current) => {
           if (current && owned.some((device) => device.id === current)) return current
-          return owned[0]?.id ?? ''
+          const preferred =
+            owned.find((device) => device.kind === 'open-terminal' && !device.disconnectedAt) ??
+            owned[0]
+          return preferred?.id ?? ''
         })
       })
       .catch((err: unknown) => {
@@ -2166,6 +2212,26 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
       </div>
 
       {devicesError ? <Banner tone="danger">{devicesError}</Banner> : null}
+
+      {hubTerminal?.configured && !hubTerminal.connected ? (
+        <Banner
+          tone="accent"
+          action={
+            <button
+              type="button"
+              className="primary small"
+              disabled={hubConnectBusy}
+              onClick={() => void handleConnectHubFromProviders()}
+            >
+              {hubConnectBusy ? 'Connecting…' : 'Connect this hub'}
+            </button>
+          }
+        >
+          This hub&apos;s Open Terminal ({hubTerminal.name} · <code>{hubTerminal.baseUrl}</code>) is
+          running and ready to connect — connect it to scan for Unsloth Studio / Ollama models and
+          avoid the disabled local device gate.
+        </Banner>
+      ) : null}
 
       <div className="field">
         <label htmlFor="providers-device">Device</label>

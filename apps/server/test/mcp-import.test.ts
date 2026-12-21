@@ -1,9 +1,11 @@
 /**
  * `.mcpb` manifest & `mcpServers` JSON per-entry import tests (Slice 44).
  */
+import { deflateRawSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { parseMcpServersJson, parseMcpbManifest } from '@overseeker/shared'
 import { buildApp } from '../src/app.js'
+import { extractMcpbManifestFromZip } from '../src/mcpb-archive.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { createTestDb } from './helpers/db.js'
@@ -136,11 +138,102 @@ describe('POST /api/mcp/import/preview', () => {
       })
       expect(ok.statusCode).toBe(200)
       expect((ok.json() as { manifest: { name: string } }).manifest.name).toBe('demo-mcpb')
+
+      // .mcpb ZIP archive preview: deflated archive works for admin, 403 for member
+      const zipBuf = makeSingleFileZip(
+        'bundle-root/manifest.json',
+        JSON.stringify({
+          manifest_version: '0.1',
+          name: 'zipped-bundle',
+          version: '2.0.0',
+          server: {
+            type: 'node',
+            entry_point: 'dist/index.js',
+            mcp_config: { command: 'node', args: ['dist/index.js'] },
+          },
+        }),
+        true,
+      )
+      const memZip = await app.inject({
+        method: 'POST',
+        url: '/api/mcp/import/preview',
+        headers: { cookie: memCookie, 'content-type': 'application/json' },
+        payload: { format: 'mcpb-archive', archiveBase64: zipBuf.toString('base64') },
+      })
+      expect(memZip.statusCode).toBe(403)
+
+      const adminZip = await app.inject({
+        method: 'POST',
+        url: '/api/mcp/import/preview',
+        headers: { cookie: adminCookie, 'content-type': 'application/json' },
+        payload: { format: 'mcpb-archive', archiveBase64: zipBuf.toString('base64') },
+      })
+      expect(adminZip.statusCode).toBe(200)
+      expect((adminZip.json() as { manifest: { name: string } }).manifest.name).toBe('zipped-bundle')
     } finally {
       await app.close()
       await db.close()
       if (prevReg === undefined) delete process.env[ALLOW_REGISTRATION_ENV]
       else process.env[ALLOW_REGISTRATION_ENV] = prevReg
     }
+  })
+})
+
+function makeSingleFileZip(
+  fileName: string,
+  content: string,
+  deflate = false,
+  flags = 0,
+): Buffer {
+  const nameBuf = Buffer.from(fileName, 'utf8')
+  const rawBuf = Buffer.from(content, 'utf8')
+  const compBuf = deflate ? deflateRawSync(rawBuf) : rawBuf
+  const method = deflate ? 8 : 0
+
+  const lfh = Buffer.alloc(30)
+  lfh.writeUInt32LE(0x04034b50, 0)
+  lfh.writeUInt16LE(20, 4)
+  lfh.writeUInt16LE(flags, 6)
+  lfh.writeUInt16LE(method, 8)
+  lfh.writeUInt32LE(compBuf.length, 18)
+  lfh.writeUInt32LE(rawBuf.length, 22)
+  lfh.writeUInt16LE(nameBuf.length, 26)
+
+  const cdOffset = lfh.length + nameBuf.length + compBuf.length
+  const cd = Buffer.alloc(46)
+  cd.writeUInt32LE(0x02014b50, 0)
+  cd.writeUInt16LE(20, 4)
+  cd.writeUInt16LE(20, 6)
+  cd.writeUInt16LE(flags, 8)
+  cd.writeUInt16LE(method, 10)
+  cd.writeUInt32LE(compBuf.length, 20)
+  cd.writeUInt32LE(rawBuf.length, 24)
+  cd.writeUInt16LE(nameBuf.length, 28)
+  cd.writeUInt32LE(0, 42)
+
+  const cdSize = cd.length + nameBuf.length
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(1, 8)
+  eocd.writeUInt16LE(1, 10)
+  eocd.writeUInt32LE(cdSize, 12)
+  eocd.writeUInt32LE(cdOffset, 16)
+
+  return Buffer.concat([lfh, nameBuf, compBuf, cd, nameBuf, eocd])
+}
+
+describe('extractMcpbManifestFromZip', () => {
+  it('extracts stored and deflated manifest.json and rejects traversal or encryption', () => {
+    const stored = makeSingleFileZip('manifest.json', '{"name":"ok"}', false)
+    expect(extractMcpbManifestFromZip(stored)).toBe('{"name":"ok"}')
+
+    const deflated = makeSingleFileZip('pkg/manifest.json', '{"name":"nested"}', true)
+    expect(extractMcpbManifestFromZip(deflated)).toBe('{"name":"nested"}')
+
+    const traversal = makeSingleFileZip('../manifest.json', '{"name":"evil"}', false)
+    expect(() => extractMcpbManifestFromZip(traversal)).toThrow(/manifest\.json/)
+
+    const encrypted = makeSingleFileZip('manifest.json', '{"name":"enc"}', false, 0x1)
+    expect(() => extractMcpbManifestFromZip(encrypted)).toThrow(/encrypted/i)
   })
 })
