@@ -201,6 +201,7 @@ interface RunState {
       options: Array<{ id: string; label: string }>
       isConnectorApproval: boolean
       isComputerUse: boolean
+      toolNameVerified: boolean
     }
   >
   /** Request ids originating from hub connector approval gates (never chat-allowlistable). */
@@ -465,38 +466,30 @@ export interface ChatRoutesHandle {
 }
 
 /**
- * Strict fail-closed allowlist of non-destructive read/search tools eligible
- * for per-chat "Allow for this chat" approval. Never includes file write/edit,
- * shell/terminal execution, desktop control, hub connectors, or arbitrary MCP tools.
+ * Strict fail-closed allowlist of actual built-in OpenCode non-network
+ * read/search tools eligible for per-chat "Allow for this chat" approval.
+ *
+ * Intentionally excludes file write/edit, shell/terminal execution, outbound
+ * network tools (`webfetch`, `websearch`), desktop control, hub connectors,
+ * MCP tools, and guessed/unshipped free tool names that a device's custom
+ * OpenCode tool file could claim (see `PLAN_MODE_READ_ONLY_TOOLS` in
+ * `src/acp/acp.ts`). The deterministic `mock` harness's `read_file` tool is
+ * permitted only when `harness === 'mock'`.
  */
 export const CHAT_ALLOWLIST_SAFE_TOOLS: ReadonlySet<string> = new Set([
   'read',
-  'read_file',
   'grep',
   'glob',
   'list',
-  'list_files',
-  'list_dir',
-  'find',
-  'search',
-  'search_files',
   'lsp',
-  'skill',
   'todoread',
-  'todowrite',
-  'webfetch',
-  'websearch',
   'codesearch',
-  'view',
-  'stat',
-  'git_status',
-  'git_diff',
-  'git_log',
 ])
 
 /**
  * Fail-closed check for whether a permission request may offer or be added to
- * the per-chat "Allow for this chat" allowlist.
+ * the per-chat "Allow for this chat" allowlist. Requires `toolNameVerified === true`
+ * (sourced from a structured `toolCall.name`, never prose `toolCall.title`).
  */
 export function isChatAllowlistEligibleTool(
   toolName: string,
@@ -504,13 +497,17 @@ export function isChatAllowlistEligibleTool(
     isConnectorApproval?: boolean
     isComputerUse?: boolean
     planMode?: boolean
+    harness?: string
+    toolNameVerified?: boolean
   } = {},
 ): boolean {
+  if (context.toolNameVerified !== true) return false
   if (context.planMode || context.isConnectorApproval || context.isComputerUse) return false
   const normalized = toolName.trim().toLowerCase()
   if (!normalized) return false
   if (isPlanModeMutatingTool(normalized)) return false
   if (hubDesktopTool(normalized) !== null) return false
+  if (context.harness === 'mock' && normalized === 'read_file') return true
   return CHAT_ALLOWLIST_SAFE_TOOLS.has(normalized)
 }
 
@@ -567,19 +564,91 @@ function truncateConversationTitle(raw: string, maxLen = 60): string | null {
   return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
 }
 
+const MAX_SMART_TITLE_REPLY_CHARS = 4_096
+const MAX_SMART_TITLE_LINE_CHARS = 512
+const MAX_SMART_TITLE_LINES = 24
+
+const SINGLE_FILLER_PREFIX_RE =
+  /^(?:sure|certainly|absolutely|of course|happy to help|great question|good question|here(?:'s| is| are)|below is|let(?:'s| me)|i(?:'ve| have| can| will|'ll)|to answer your question|in short|basically|overall|yes|no|okay|ok)(?=[,!:\s—-]|$)/i
+
+function stripMarkdownLinksLinear(raw: string): string {
+  let out = ''
+  let i = 0
+  while (i < raw.length) {
+    if (raw[i] === '[') {
+      const closeBracket = raw.indexOf(']', i + 1)
+      if (closeBracket > i + 1 && raw[closeBracket + 1] === '(') {
+        const closeParen = raw.indexOf(')', closeBracket + 2)
+        if (closeParen > closeBracket + 2) {
+          out += raw.slice(i + 1, closeBracket)
+          i = closeParen + 1
+          continue
+        }
+      }
+    }
+    out += raw[i]
+    i += 1
+  }
+  return out
+}
+
+function stripTrailingAtxHashesLinear(raw: string): string {
+  const trimmed = raw.trimEnd()
+  let end = trimmed.length
+  while (end > 0 && trimmed[end - 1] === '#') {
+    end -= 1
+  }
+  if (end < trimmed.length && end > 0 && /\s/.test(trimmed[end - 1]!)) {
+    return trimmed.slice(0, end).trimEnd()
+  }
+  return trimmed
+}
+
 function cleanInlineMarkdown(raw: string): string {
-  return raw
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`~]+/g, '')
-    .replace(/\s+#+\s*$/, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const bounded = raw.slice(0, MAX_SMART_TITLE_LINE_CHARS)
+  const withoutLinks = stripMarkdownLinksLinear(bounded)
+  const withoutMarks = withoutLinks.replace(/[*_`~]+/g, '')
+  const withoutTrailingHashes = stripTrailingAtxHashesLinear(withoutMarks)
+  return withoutTrailingHashes.replace(/\s+/g, ' ').trim()
+}
+
+function stripLeadingFillersLinear(raw: string): string {
+  let current = raw
+  for (let pass = 0; pass < 6; pass += 1) {
+    const match = SINGLE_FILLER_PREFIX_RE.exec(current)
+    if (!match) break
+    let nextIdx = match[0].length
+    while (nextIdx < current.length && /[,!:\s—-]/.test(current[nextIdx]!)) {
+      nextIdx += 1
+    }
+    if (nextIdx === match[0].length && nextIdx < current.length) break
+    current = current.slice(nextIdx)
+  }
+  return current.trim()
+}
+
+function extractBoundedNonFencedLines(assistantReply: string): string[] {
+  const bounded = assistantReply.slice(0, MAX_SMART_TITLE_REPLY_CHARS).replace(/\r\n?/g, '\n')
+  const rawLines = bounded.split('\n')
+  const lines: string[] = []
+  let inFence = false
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim()
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence || trimmed.length === 0) continue
+    lines.push(trimmed.slice(0, MAX_SMART_TITLE_LINE_CHARS))
+    if (lines.length >= MAX_SMART_TITLE_LINES) break
+  }
+  return lines
 }
 
 /**
  * Refine a conversation's auto-generated title using both the opening user
  * prompt and the first assistant reply's leading heading or topic sentence,
- * with zero outbound network calls.
+ * with zero outbound network calls and strictly linear-time parsing.
  *
  * Returns null when neither input yields a clean title. Skips test/mock echo
  * and apology boilerplate so automated fixtures keep deterministic titles.
@@ -590,19 +659,14 @@ export function deriveSmartConversationTitle(
   fallbackFilename?: string,
 ): string | null {
   const promptTitle = deriveConversationTitleFromPrompt(userPrompt, fallbackFilename)
-  const strippedReply = assistantReply
-    .replace(/\r\n?/g, '\n')
-    .replace(/```[\s\S]*?```/g, '\n')
-    .trim()
-
-  if (!strippedReply || ECHO_OR_BOILERPLATE_REPLY_RE.test(strippedReply)) {
+  const lines = extractBoundedNonFencedLines(assistantReply)
+  if (lines.length === 0) {
     return promptTitle
   }
-
-  const lines = strippedReply
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
+  const leadingSample = lines.slice(0, 4).join('\n').slice(0, MAX_SMART_TITLE_LINE_CHARS)
+  if (ECHO_OR_BOILERPLATE_REPLY_RE.test(leadingSample)) {
+    return promptTitle
+  }
 
   // 1. Prefer a crisp leading Markdown heading (H1–H3) in the first few lines.
   let headingCandidate: string | null = null
@@ -621,15 +685,8 @@ export function deriveSmartConversationTitle(
   const firstProseLine = lines.find((line) => !/^#{1,6}\s/.test(line) && !/^[-=_*]{3,}$/.test(line))
   let topicCandidate: string | null = null
   if (firstProseLine) {
-    let cleaned = cleanInlineMarkdown(
-      firstProseLine.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, ''),
-    )
-    cleaned = cleaned
-      .replace(
-        /^(?:(?:sure|certainly|absolutely|of course|happy to help|great question|good question|here(?:'s| is| are)|below is|let(?:'s| me)|i(?:'ve| have| can| will|'ll)|to answer your question|in short|basically|overall|yes|no|okay|ok)[,!:\s—-]+)+/i,
-        '',
-      )
-      .trim()
+    const strippedBullet = firstProseLine.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '')
+    const cleaned = stripLeadingFillersLinear(cleanInlineMarkdown(strippedBullet))
     const sentenceMatch = /^(.+?)(?:[.!?](?:\s|$)|$)/.exec(cleaned)
     const sentence = (sentenceMatch?.[1] ?? cleaned).trim()
     if (sentence.length >= 8 && !ECHO_OR_BOILERPLATE_REPLY_RE.test(sentence)) {
@@ -1172,15 +1229,19 @@ export function registerChatRoutes(
       // edit; the tracker dedupes by path, first observation wins.
       queueCheckpointObserve(state, event.tool, event.args ?? {})
       const isConnectorApproval = state.connectorApprovalIds.has(event.id)
+      const toolNameVerified = event.toolNameVerified === true
       const eligible = isChatAllowlistEligibleTool(event.tool, {
         isConnectorApproval,
         isComputerUse: false,
         planMode: state.planMode,
+        harness: state.harness,
+        toolNameVerified,
       })
       const allowOnceId = eligible ? pickAllowOnceOptionId(event.options) : null
       const scopeKey = allowlistScopeKey(state.orgId, state.userId, state.conversationId)
       const normalizedTool = event.tool.trim().toLowerCase()
       if (
+        toolNameVerified &&
         eligible &&
         allowOnceId &&
         state.outcome !== 'cancelled' &&
@@ -1206,6 +1267,7 @@ export function registerChatRoutes(
           options: event.options,
           isConnectorApproval,
           isComputerUse: false,
+          toolNameVerified,
         })
         state.pendingDetails.set(event.id, {
           requestId: event.id,
@@ -1272,6 +1334,7 @@ export function registerChatRoutes(
         options: event.options,
         isConnectorApproval: false,
         isComputerUse: true,
+        toolNameVerified: false,
       })
       state.pendingDetails.set(event.id, {
         requestId: event.id,
@@ -1379,6 +1442,8 @@ export function registerChatRoutes(
           isConnectorApproval: meta.isConnectorApproval,
           isComputerUse: meta.isComputerUse,
           planMode: state.planMode,
+          harness: state.harness,
+          toolNameVerified: meta.toolNameVerified,
         })
       ) {
         throw new BadRequestError(

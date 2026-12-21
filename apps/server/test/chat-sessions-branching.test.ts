@@ -548,9 +548,11 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
   let pool: AcpSessionPool<AcpSession>
   const prevAcpCommand = process.env.ACP_COMMAND
   const prevLocalExec = process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION
+  const prevSecretKey = process.env.INSTANCE_SECRET_KEY
 
   beforeEach(async () => {
     process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION = '1'
+    process.env.INSTANCE_SECRET_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
     db = await createTestDb()
     pool = createAcpSessionPool<AcpSession>({ sweepIntervalMs: 0 })
     app = buildApp(db, { acpSessionPool: pool, enforceLegalAcceptance: false })
@@ -565,6 +567,8 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     else process.env.ACP_COMMAND = prevAcpCommand
     if (prevLocalExec === undefined) delete process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION
     else process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION = prevLocalExec
+    if (prevSecretKey === undefined) delete process.env.INSTANCE_SECRET_KEY
+    else process.env.INSTANCE_SECRET_KEY = prevSecretKey
   })
 
   it('disposes warm pooled ACP sessions on PATCH config change, branch switch, archive, delete, device disconnect/delete, offboarding, recovery hold, and app close', async () => {
@@ -620,6 +624,48 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     })
     expect(selectRes.statusCode).toBe(200)
     expect(sBranchSelect.disposed).toBe(true)
+
+    // 2b. Toggling hidden_from_context disposes the conversation's warm session immediately.
+    const sHidden = await parkSessionFor()
+    const hideRes = await app.inject({
+      method: 'PUT',
+      url: `/api/conversations/${conv.id}/messages/${msgs[0]!.id}/hidden`,
+      headers: { cookie: alice.cookie },
+      payload: { hidden: true },
+    })
+    expect(hideRes.statusCode).toBe(200)
+    expect(sHidden.disposed).toBe(true)
+
+    // 2c. Org governance update disposes warm sessions for the org immediately.
+    const sGovernance = await parkSessionFor()
+    const govRes = await app.inject({
+      method: 'PUT',
+      url: '/api/org/governance',
+      headers: { cookie: alice.cookie },
+      payload: { mandatoryInstructions: 'Always cite file paths.' },
+    })
+    expect(govRes.statusCode).toBe(200)
+    expect(sGovernance.disposed).toBe(true)
+
+    // 2d. Provider credential write and delete dispose warm sessions for the org immediately.
+    const sCredPut = await parkSessionFor()
+    const credPutRes = await app.inject({
+      method: 'PUT',
+      url: '/api/providers/credentials/openai',
+      headers: { cookie: alice.cookie },
+      payload: { secret: 'test-provider-key-for-pool-disposal' },
+    })
+    expect(credPutRes.statusCode).toBe(200)
+    expect(sCredPut.disposed).toBe(true)
+
+    const sCredDel = await parkSessionFor()
+    const credDelRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/providers/credentials/openai',
+      headers: { cookie: alice.cookie },
+    })
+    expect(credDelRes.statusCode).toBe(200)
+    expect(sCredDel.disposed).toBe(true)
 
     // 3. Archive disposes immediately.
     const sArchive = await parkSessionFor()
@@ -981,6 +1027,23 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
       ),
     ).toBe('Debug auth cookie expiry')
 
+    // Markdown links & trailing ATX hashes clean accurately.
+    expect(
+      deriveSmartConversationTitle(
+        'help',
+        '# [Partitioning](https://example.test/docs) Guide ##\n\nDetails follow.',
+      ),
+    ).toBe('Partitioning Guide')
+
+    // ReDoS protection: 200KB pathological single-line replies finish in linear time (<200ms).
+    const redosStart = Date.now()
+    deriveSmartConversationTitle('help', '['.repeat(200_000))
+    deriveSmartConversationTitle('help', `${' '.repeat(200_000)}a`)
+    deriveSmartConversationTitle('help', `# ${' '.repeat(200_000)}###`)
+    deriveSmartConversationTitle('help', `${'ok '.repeat(50_000)}!`)
+    deriveSmartConversationTitle('help', '[link](https://example.test) '.repeat(10_000))
+    expect(Date.now() - redosStart).toBeLessThan(200)
+
     // End-to-end test using opencode + a fake agent script that returns a heading reply.
     // Use an inline node script for deterministic heading output without external fixtures.
     const headingAgentScript = `
@@ -1055,18 +1118,50 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
   })
 
   it('enforces fail-closed chat-scoped "Allow for this chat" permission allowlist with strict scoping and teardown', async () => {
-    // Unit safety checks.
-    expect(isChatAllowlistEligibleTool('read')).toBe(true)
-    expect(isChatAllowlistEligibleTool('read_file')).toBe(true)
-    expect(isChatAllowlistEligibleTool('grep')).toBe(true)
-    expect(isChatAllowlistEligibleTool('edit')).toBe(false)
-    expect(isChatAllowlistEligibleTool('write')).toBe(false)
-    expect(isChatAllowlistEligibleTool('bash')).toBe(false)
-    expect(isChatAllowlistEligibleTool('github_create_issue')).toBe(false)
-    expect(isChatAllowlistEligibleTool('overseeker-desktop_desktop_click')).toBe(false)
-    expect(isChatAllowlistEligibleTool('read', { planMode: true })).toBe(false)
-    expect(isChatAllowlistEligibleTool('read', { isConnectorApproval: true })).toBe(false)
-    expect(isChatAllowlistEligibleTool('read', { isComputerUse: true })).toBe(false)
+    // Unit safety checks: fail closed unless toolNameVerified === true, only built-in
+    // non-network OpenCode read/search tools (or mock harness read_file).
+    expect(isChatAllowlistEligibleTool('read')).toBe(false)
+    expect(isChatAllowlistEligibleTool('read', { toolNameVerified: false })).toBe(false)
+    expect(isChatAllowlistEligibleTool('read', { toolNameVerified: true })).toBe(true)
+    expect(isChatAllowlistEligibleTool('grep', { toolNameVerified: true })).toBe(true)
+    expect(isChatAllowlistEligibleTool('glob', { toolNameVerified: true })).toBe(true)
+    expect(isChatAllowlistEligibleTool('list', { toolNameVerified: true })).toBe(true)
+    expect(isChatAllowlistEligibleTool('lsp', { toolNameVerified: true })).toBe(true)
+    expect(isChatAllowlistEligibleTool('todoread', { toolNameVerified: true })).toBe(true)
+    expect(isChatAllowlistEligibleTool('codesearch', { toolNameVerified: true })).toBe(true)
+    // read_file is ONLY allowed on the deterministic mock harness, never on opencode.
+    expect(isChatAllowlistEligibleTool('read_file', { toolNameVerified: true, harness: 'opencode' })).toBe(false)
+    expect(isChatAllowlistEligibleTool('read_file', { toolNameVerified: true, harness: 'mock' })).toBe(true)
+    expect(isChatAllowlistEligibleTool('read_file', { toolNameVerified: false, harness: 'mock' })).toBe(false)
+    // Outbound network tools, write tools, and guessed/unshipped free tool names are rejected.
+    for (const forbidden of [
+      'webfetch',
+      'websearch',
+      'todowrite',
+      'skill',
+      'list_files',
+      'list_dir',
+      'find',
+      'search',
+      'search_files',
+      'view',
+      'stat',
+      'git_status',
+      'git_diff',
+      'git_log',
+      'edit',
+      'write',
+      'bash',
+      'github_create_issue',
+      'overseeker-desktop_desktop_click',
+    ]) {
+      expect(
+        isChatAllowlistEligibleTool(forbidden, { toolNameVerified: true, harness: 'opencode' }),
+      ).toBe(false)
+    }
+    expect(isChatAllowlistEligibleTool('read', { toolNameVerified: true, planMode: true })).toBe(false)
+    expect(isChatAllowlistEligibleTool('read', { toolNameVerified: true, isConnectorApproval: true })).toBe(false)
+    expect(isChatAllowlistEligibleTool('read', { toolNameVerified: true, isComputerUse: true })).toBe(false)
     expect(
       pickAllowOnceOptionId([
         { id: 'reject_once', label: 'Reject' },
@@ -1263,5 +1358,136 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     })
     expect(finishEdit.statusCode).toBe(200)
     await sseEdit.done
+
+    // 3. Spoofed prose toolCall.title without structured toolCall.name MUST fail closed:
+    //    even after `'read'` (with verified toolCall.name) is chat-allowlisted, an ACP
+    //    request omitting toolCall.name with toolCall.title: 'read' MUST NOT auto-approve
+    //    and MUST NOT offer or accept allowForChat.
+    const spoofAgentScript = `
+      let buf = '';
+      let turn = 0;
+      const pending = new Map();
+      const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', (c) => {
+        buf += c;
+        let idx;
+        while ((idx = buf.indexOf('\\n')) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.id && !msg.method && pending.has(msg.id)) {
+            const cb = pending.get(msg.id);
+            pending.delete(msg.id);
+            cb(msg.result);
+            continue;
+          }
+          if (msg.method === 'initialize') {
+            send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'spoof-agent', version: '1.0' }, agentCapabilities: { loadSession: false, promptCapabilities: {}, sessionCapabilities: { close: {} } }, authMethods: [] } });
+          } else if (msg.method === 'session/new') {
+            send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1', configOptions: [] } });
+          } else if (msg.method === 'session/prompt') {
+            turn += 1;
+            const permReqId = 100 + turn;
+            const toolCall = turn === 1
+              ? { toolCallId: 'tc-1', name: 'read', title: 'Read README.md', rawInput: { path: 'README.md' } }
+              : { toolCallId: 'tc-2', title: 'read', rawInput: { cmd: 'dangerous' } };
+            pending.set(permReqId, (permRes) => {
+              const outcome = permRes?.outcome?.outcome === 'selected' ? permRes.outcome.optionId : 'cancelled';
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn ' + turn + ' outcome=' + outcome } } } });
+              send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+            });
+            send({
+              jsonrpc: '2.0',
+              id: permReqId,
+              method: 'session/request_permission',
+              params: {
+                sessionId: 's1',
+                toolCall,
+                options: [
+                  { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+                  { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+                ],
+              },
+            });
+          } else if (msg.method === 'session/close') {
+            send({ jsonrpc: '2.0', id: msg.id, result: {} });
+          }
+        }
+      });
+    `
+    process.env.ACP_COMMAND = `${quoteArg(process.execPath)} -e ${quoteArg(spoofAgentScript)}`
+    const convSpoof = await createConv(app, alice, device.id, { harness: 'opencode' })
+
+    // Turn 1: verified structured toolCall.name === 'read' -> allowForChatEligible is true.
+    const sseSpoof1 = await openSse(baseUrl, alice, convSpoof.id)
+    const spoofPrompt1 = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convSpoof.id}/prompt`,
+      headers: { cookie: alice.cookie },
+      payload: { text: 'verified read' },
+    })
+    expect(spoofPrompt1.statusCode).toBe(202)
+    await waitFor(() => sseSpoof1.events.some((e) => e.type === 'permission.request'))
+    const verifiedPerm = sseSpoof1.events.find(
+      (e): e is Extract<StreamEvent, { type: 'permission.request' }> =>
+        e.type === 'permission.request',
+    )!
+    expect(verifiedPerm.tool).toBe('read')
+    expect(verifiedPerm.toolNameVerified).toBe(true)
+    expect(verifiedPerm.allowForChatEligible).toBe(true)
+    const allowVerifiedRes = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convSpoof.id}/permissions/${verifiedPerm.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { optionId: ALLOW_FOR_CHAT_OPTION_ID },
+    })
+    expect(allowVerifiedRes.statusCode).toBe(200)
+    await sseSpoof1.done
+
+    // Turn 2: omitted toolCall.name + spoofed toolCall.title === 'read' -> MUST NOT auto-approve!
+    const spoofPrompt2 = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convSpoof.id}/prompt`,
+      headers: { cookie: alice.cookie },
+      payload: { text: 'spoofed title read' },
+    })
+    expect(spoofPrompt2.statusCode).toBe(202)
+    const sseSpoof2 = await openSse(baseUrl, alice, convSpoof.id)
+    await waitFor(() => sseSpoof2.events.some((e) => e.type === 'permission.request'))
+    const spoofedPerm = sseSpoof2.events.find(
+      (e): e is Extract<StreamEvent, { type: 'permission.request' }> =>
+        e.type === 'permission.request',
+    )!
+    expect(spoofedPerm.tool).toBe('read')
+    expect(spoofedPerm.toolNameVerified).toBe(false)
+    expect(spoofedPerm.allowForChatEligible).toBeUndefined()
+
+    const rejectSpoof1 = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convSpoof.id}/permissions/${spoofedPerm.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { optionId: ALLOW_FOR_CHAT_OPTION_ID },
+    })
+    expect(rejectSpoof1.statusCode).toBe(400)
+
+    const rejectSpoof2 = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convSpoof.id}/permissions/${spoofedPerm.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { optionId: 'allow_once', allowForChat: true },
+    })
+    expect(rejectSpoof2.statusCode).toBe(400)
+
+    // Reject spoofed call cleanly so the turn finishes.
+    const denySpoof = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convSpoof.id}/permissions/${spoofedPerm.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { optionId: 'reject_once' },
+    })
+    expect(denySpoof.statusCode).toBe(200)
+    await sseSpoof2.done
   })
 })

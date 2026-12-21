@@ -1650,7 +1650,9 @@ export class AcpHarness implements HarnessRun {
     const requestId = `perm-${++this.permissionSeq}`
     this.diagnostics.permissionRequests += 1
     const toolCall = params.toolCall
-    const tool = toolCall.name ?? toolCall.title ?? 'tool'
+    const toolNameVerified =
+      typeof toolCall.name === 'string' && toolCall.name.trim().length > 0
+    const tool = toolNameVerified ? toolCall.name! : toolCall.title ?? 'tool'
     const options = params.options.map((option) => ({ id: option.optionId, label: option.name }))
 
     // Plan mode never lets an unrecognized tool run, even if the tool-call guard
@@ -1704,6 +1706,7 @@ export class AcpHarness implements HarnessRun {
       options,
       toolCallId: toolCall.toolCallId,
       args: toolCall.rawInput ?? {},
+      toolNameVerified,
     })
     if (this.cancelled || this.finished) this.resolvePending(CANCEL_OPTION)
     return answer

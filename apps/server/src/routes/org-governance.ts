@@ -44,6 +44,7 @@ import {
   sealSiemSecret,
 } from '../org-governance.js'
 import type { RunRegistry } from '../runs.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -86,6 +87,8 @@ async function parseWebhookUrl(value: unknown): Promise<string | null> {
 export interface OrgGovernanceRouteDeps {
   /** Live run registry so manual retention archival skips active/reserved runs. */
   runs?: RunRegistry
+  /** Warm ACP session pool disposed when org governance policy changes. */
+  acpSessionPool?: AcpSessionPool
 }
 
 export function registerOrgGovernanceRoutes(
@@ -365,6 +368,7 @@ export function registerOrgGovernanceRoutes(
       if (!allowComputerUse) {
         revokeComputerUseGrantsForOrg(session.org.id)
       }
+      await deps.acpSessionPool?.disposeForOrg(session.org.id)
 
       await writeAudit(db, {
         orgId: session.org.id,

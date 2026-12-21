@@ -863,6 +863,13 @@ export type StreamEvent =
       toolCallId?: string
       args?: unknown
       /**
+       * True only when `tool` came from a structured `toolCall.name` (or the
+       * deterministic mock harness), never from agent-controlled prose
+       * `toolCall.title`. Server-side chat-allowlist checks fail closed unless
+       * this is explicitly `true`.
+       */
+      toolNameVerified?: boolean
+      /**
        * True when the server permits adding this non-destructive tool to the
        * conversation's in-memory allowlist (`allowForChat: true`). Never set
        * for mutating, connector write, computer-use, or plan-mode permissions.

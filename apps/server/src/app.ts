@@ -566,8 +566,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       })
     }
     registerAttachmentRoutes(instance, db)
-    registerProviderRoutes(instance, db)
-    registerLocalProviderRoutes(instance, db)
+    registerProviderRoutes(instance, db, { acpSessionPool })
+    registerLocalProviderRoutes(instance, db, { acpSessionPool })
     registerSharedModelRoutes(instance, db, sharedModelProxy, {
       enforceLegalAcceptance,
       ...(options.sharedModelFetchFn ? { fetchFn: options.sharedModelFetchFn } : {}),
@@ -578,7 +578,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       acpSessionPool,
     })
     registerOrgSkillRoutes(instance, db)
-    registerOrgGovernanceRoutes(instance, db, { runs })
+    registerOrgGovernanceRoutes(instance, db, { runs, acpSessionPool })
     if (options.conversationRetentionScheduler) {
       stopConversationRetention = startConversationRetentionScheduler(db, { runs })
     }
@@ -606,7 +606,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerToolSearchRoutes(instance, db)
     registerMcpImportRoutes(instance, db)
     registerWebSearchRoutes(instance, db, { enforceLegalAcceptance })
-    registerPendingSlicesRoutes(instance, db)
+    registerPendingSlicesRoutes(instance, db, { acpSessionPool })
     registerQuotaRoutes(instance, db)
   })
 
