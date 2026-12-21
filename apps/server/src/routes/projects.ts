@@ -29,7 +29,7 @@
  * instructions or file contents.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Project } from '@overseeker/shared'
+import type { Project, ProjectSearchResponse } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -44,6 +44,12 @@ import {
   type ChatAttachmentRow,
 } from './attachments.js'
 import { rowToConversation, type ConversationRow } from './conversations.js'
+import {
+  deleteProjectAttachmentChunks,
+  deleteProjectChunks,
+  indexProjectAttachment,
+  retrieveProjectRagContext,
+} from '../project-rag.js'
 
 /** Longest accepted project name. */
 export const MAX_PROJECT_NAME_LENGTH = 200
@@ -175,6 +181,31 @@ export async function loadProjectAttachmentRows(
 }
 
 /**
+ * Image-only project attachments for runs that already receive indexed text
+ * context via Project RAG, so visual attachments still reach vision-capable
+ * agents cleanly without dumping raw text/document files.
+ */
+export async function loadProjectImageAttachmentRows(
+  db: Db,
+  orgId: string,
+  projectId: string,
+  limit = PROJECT_ATTACHMENTS_PER_RUN,
+): Promise<ChatAttachmentRow[]> {
+  return db.all<ChatAttachmentRow>(
+    `SELECT id, org_id, conversation_id, project_id, filename, mime_type, size_bytes, data_base64, created_at
+       FROM chat_attachments
+      WHERE org_id = $1 AND project_id = $2 AND mime_type LIKE 'image/%'
+      ORDER BY created_at ASC, ctid ASC
+      LIMIT $3`,
+    [orgId, projectId, Math.max(1, Math.trunc(limit))],
+  )
+}
+
+interface ProjectAttachmentMetadataRow extends Omit<ChatAttachmentRow, 'data_base64'> {
+  chunk_count: number | string
+}
+
+/**
  * Metadata-only project attachments for list responses (excludes `data_base64`
  * so listing a project's files never loads multi-megabyte blobs into RAM, NEW-32).
  */
@@ -182,12 +213,17 @@ async function loadProjectAttachmentMetadataRows(
   db: Db,
   orgId: string,
   projectId: string,
-): Promise<Array<Omit<ChatAttachmentRow, 'data_base64'>>> {
-  return db.all<Omit<ChatAttachmentRow, 'data_base64'>>(
-    `SELECT id, org_id, conversation_id, filename, mime_type, size_bytes, created_at
-       FROM chat_attachments
-      WHERE org_id = $1 AND project_id = $2
-      ORDER BY created_at ASC, ctid ASC`,
+): Promise<ProjectAttachmentMetadataRow[]> {
+  return db.all<ProjectAttachmentMetadataRow>(
+    `SELECT a.id, a.org_id, a.conversation_id, a.project_id, a.filename, a.mime_type, a.size_bytes, a.created_at,
+            (SELECT COUNT(*)::int
+               FROM project_attachment_chunks c
+              WHERE c.org_id = $1
+                AND c.project_id = $2
+                AND c.attachment_id = a.id) AS chunk_count
+       FROM chat_attachments a
+      WHERE a.org_id = $1 AND a.project_id = $2
+      ORDER BY a.created_at ASC, a.ctid ASC`,
     [orgId, projectId],
   )
 }
@@ -349,6 +385,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         'UPDATE conversations SET project_id = NULL, updated_at = $1 WHERE org_id = $2 AND project_id = $3',
         [now, session.org.id, row.id],
       )
+      await deleteProjectChunks(db, session.org.id, row.id)
       await db.run('DELETE FROM chat_attachments WHERE org_id = $1 AND project_id = $2', [
         session.org.id,
         row.id,
@@ -450,7 +487,15 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
             attachment.createdAt,
           ],
         )
-        return reply.send({ attachment })
+        const chunkCount = await indexProjectAttachment(db, {
+          id: attachment.id,
+          orgId: session.org.id,
+          projectId: project.id,
+          filename: attachment.filename,
+          mimeType: attachment.mimeType,
+          bytes,
+        })
+        return reply.send({ attachment: { ...attachment, chunkCount } })
       } catch (err) {
         return sendError(reply, err)
       }
@@ -468,9 +513,53 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
           filename: row.filename,
           mimeType: row.mime_type,
           sizeBytes: row.size_bytes,
+          chunkCount: Number(row.chunk_count ?? 0),
           createdAt: row.created_at,
         })),
       })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post('/api/projects/:id/search', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const project = await requireProjectRow(db, session.org.id, projectIdParam(request))
+      const body = asRecord(request.body)
+      if (typeof body.query !== 'string' || body.query.trim().length === 0) {
+        throw new BadRequestError('query is required')
+      }
+      const query = body.query.trim()
+      if (query.length > 500) {
+        throw new BadRequestError('query must be 500 characters or fewer')
+      }
+      let limit = 10
+      if (body.limit !== undefined) {
+        if (typeof body.limit !== 'number' || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > 25) {
+          throw new BadRequestError('limit must be an integer between 1 and 25')
+        }
+        limit = body.limit
+      }
+      const rag = await retrieveProjectRagContext(
+        db,
+        {
+          orgId: session.org.id,
+          projectId: project.id,
+          query,
+          maxChunks: limit,
+          maxTokens: 12_000,
+        },
+        { includeFallbackWhenNoMatch: false },
+      )
+      const response: ProjectSearchResponse = {
+        projectId: project.id,
+        query,
+        totalIndexedFiles: rag.totalIndexedFiles,
+        totalChunks: rag.totalChunks,
+        results: rag.chunks,
+      }
+      return reply.send(response)
     } catch (err) {
       return sendError(reply, err)
     }
@@ -500,6 +589,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         requireProjectAdmin(session)
         const project = await requireProjectRow(db, session.org.id, projectIdParam(request))
         await loadProjectAttachmentRow(db, session.org.id, project.id, attachmentParam(request))
+        await deleteProjectAttachmentChunks(db, session.org.id, project.id, attachmentParam(request))
         await db.run('DELETE FROM chat_attachments WHERE id = $1 AND org_id = $2 AND project_id = $3', [
           attachmentParam(request),
           session.org.id,

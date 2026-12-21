@@ -196,6 +196,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/projects/:id/conversations', 'Conversations in an org project that the caller may personally see.'),
   session('POST', '/api/projects/:id/attachments', 'Upload an attachment to an org project; org owners/admins only.', ['org-admin']),
   session('GET', '/api/projects/:id/attachments', 'Attachments of an org project, readable by members through that project.'),
+  session('POST', '/api/projects/:id/search', 'Chunked RAG full-text and keyword search over indexed attachments of an org project, readable by members through that project.'),
   session('GET', '/api/projects/:id/attachments/:attachmentId', 'Attachments of an org project, readable by members through that project.'),
   session('DELETE', '/api/projects/:id/attachments/:attachmentId', 'Delete an attachment from an org project; org owners/admins only.', ['org-admin']),
 

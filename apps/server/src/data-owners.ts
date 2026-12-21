@@ -540,6 +540,11 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     retention: 'With the conversation they belong to.',
     offboarding: kept('Snapshots follow their conversation.'),
   }),
+  parent('project_attachment_chunks', 'projects', 'project_id', 'org_id', {
+    access: 'Org members search and retrieve ranked excerpts through the parent project; owners and admins manage the underlying project attachments.',
+    retention: 'With the parent project attachment; deleted automatically when the attachment or project is deleted.',
+    offboarding: kept('Project attachment chunks belong to the org project and survive their uploader leaving.'),
+  }),
   org('activepieces_org_config', 'org_id', {
     access: 'Any org member can read whether Activepieces is enabled and its base URL; only org owners/admins edit it. Holds no secrets.',
     retention: 'Until the org deletes or disables the integration.',

@@ -34,6 +34,7 @@ import {
   type RichArtifactKind,
   type RichArtifactVersionContent,
 } from '@overseeker/shared'
+import { buildSheetXlsxBuffer } from '@overseeker/shared/xlsx-export'
 import type { Db } from '../db.js'
 import { DEFAULT_ORG_SHARE_EXPIRY_DAYS, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -58,6 +59,7 @@ import {
   type RichArtifactRow,
 } from '../rich-artifacts.js'
 import { markdownToDocx, markdownToPdf, slidesToPdf } from '../artifact-export.js'
+import { XLSX_MIME_TYPE } from '../office-extract.js'
 import {
   findVisibleConversationRow,
   requireCreatorConversationRow,
@@ -229,6 +231,13 @@ async function sendArtifactExport(
       .header('content-disposition', `attachment; filename="${slug}.pdf"`)
       .send(pdf)
   }
+  if (format === 'xlsx') {
+    const xlsx = buildSheetXlsxBuffer(found.content, row.title)
+    return reply
+      .header('content-type', XLSX_MIME_TYPE)
+      .header('content-disposition', `attachment; filename="${slug}.xlsx"`)
+      .send(xlsx)
+  }
   const docx = await markdownToDocx(found.content)
   return reply
     .header('content-type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
@@ -274,12 +283,12 @@ function slugifyTitle(title: string): string {
   return slug || 'artifact'
 }
 
-type ExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'html'
+type ExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'xlsx' | 'html'
 
 const EXPORT_FORMATS: Record<RichArtifactKind, readonly ExportFormat[]> = {
   document: ['source', 'pdf', 'docx'],
   slides: ['source', 'pdf'],
-  sheet: ['source', 'csv'],
+  sheet: ['source', 'csv', 'xlsx'],
   app: ['source', 'html'],
 }
 

@@ -54,10 +54,17 @@ import {
   PROJECT_ATTACHMENTS_PER_RUN,
   findProjectRow,
   loadProjectAttachmentRows,
+  loadProjectImageAttachmentRows,
 } from './projects.js'
 import { OPEN_TERMINAL_NOT_IMPLEMENTED, parseOpenTerminalConfig } from '../device/open-terminal.js'
 import { deliverLocalProviderToDevice } from '../device/local-providers.js'
-import { extractPdfText } from '../pdf.js'
+import { MAX_PDF_TEXT_CHARS, extractPdfText } from '../pdf.js'
+import {
+  OFFICE_MIME_TYPES,
+  OfficeExtractionError,
+  extractOfficeDocument,
+} from '../office-extract.js'
+import { retrieveProjectRagContext } from '../project-rag.js'
 import { loadProviderCredentialEnv } from '../providers.js'
 import { loadLocalProviderConfigContent } from '../local-providers.js'
 import {
@@ -1342,31 +1349,54 @@ export function registerChatRoutes(
 
       // Project context (see docs/projects.md): a conversation in a
       // project runs with the project's custom instructions prepended to
-      // the prompt and its shared files alongside this turn's
-      // attachments (oldest first, capped — see
-      // PROJECT_ATTACHMENTS_PER_RUN). Loaded here, before quota or the
-      // user message, so a corrupt project PDF fails the prompt with a
-      // clear error and nothing stored, exactly like a turn attachment.
-      // A project deleted after the conversation was assigned cannot
-      // happen through the API (delete unassigns first), but a missing
-      // row degrades to "no project" rather than failing the turn.
+      // the prompt and chunked RAG passages retrieved across ALL project
+      // files (replacing the legacy 8-file dump when indexed chunks exist),
+      // while keeping project images flowing cleanly to vision-capable
+      // agents. When no indexed text chunks exist (e.g. image-only project
+      // or a corrupt PDF), fall back to direct project attachments so an
+      // unreadable PDF fails the prompt cleanly before quota or storage.
+      const basePromptText =
+        text.length > 0 ? text : 'Please look at the attached file(s) and help with them.'
       const project = conversation.project_id
         ? await findProjectRow(db, actor.orgId, conversation.project_id)
         : null
       const projectAttachments: PromptAttachment[] = []
+      let projectRagBlock: string | null = null
+      let projectRagChunkCount = 0
+      let projectRagAttachmentCount = 0
+      let projectRagTotalFiles = 0
       if (project && !input.scheduledTaskFire) {
-        const projectRows = await loadProjectAttachmentRows(
-          db,
-          actor.orgId,
-          project.id,
-          PROJECT_ATTACHMENTS_PER_RUN,
-        )
-        for (const row of projectRows) {
-          projectAttachments.push(await toPromptAttachment(row))
+        const rag = await retrieveProjectRagContext(db, {
+          orgId: actor.orgId,
+          projectId: project.id,
+          query: basePromptText,
+        })
+        if (rag.chunks.length > 0 && rag.promptBlock) {
+          projectRagBlock = rag.promptBlock
+          projectRagChunkCount = rag.chunks.length
+          projectRagAttachmentCount = rag.distinctAttachments
+          projectRagTotalFiles = rag.totalIndexedFiles
+          const imageRows = await loadProjectImageAttachmentRows(
+            db,
+            actor.orgId,
+            project.id,
+            PROJECT_ATTACHMENTS_PER_RUN,
+          )
+          for (const row of imageRows) {
+            projectAttachments.push(await toPromptAttachment(row))
+          }
+        } else {
+          const projectRows = await loadProjectAttachmentRows(
+            db,
+            actor.orgId,
+            project.id,
+            PROJECT_ATTACHMENTS_PER_RUN,
+          )
+          for (const row of projectRows) {
+            projectAttachments.push(await toPromptAttachment(row))
+          }
         }
       }
-      const basePromptText =
-        text.length > 0 ? text : 'Please look at the attached file(s) and help with them.'
       const [memoryBlock, memorySettings, userInstructionsBlock, orgSkillsBlock, orgPolicyBlock] = await Promise.all([
         buildMemoryPromptBlock(db, actor.orgId, actor.userId),
         getMemorySettings(db, actor.orgId, actor.userId),
@@ -1764,6 +1794,17 @@ export function registerChatRoutes(
               content: triggeredKnowledgeBlock,
             }]
           : []),
+        ...(projectRagBlock
+          ? [{
+              id: 'project-rag',
+              label: 'Project files context (RAG)',
+              kind: 'sources' as const,
+              placement: 'body' as const,
+              order: 16,
+              content: projectRagBlock,
+              meta: `${projectRagChunkCount} cited passage(s) from ${projectRagAttachmentCount} of ${projectRagTotalFiles} indexed file(s)`,
+            }]
+          : []),
         {
           id: 'user-message',
           label: 'Message',
@@ -1912,9 +1953,10 @@ export function registerChatRoutes(
           textLength: text.length,
           ...(attachmentIds.length > 0 ? { attachmentCount: attachmentIds.length } : {}),
           ...(project ? { projectId: project.id } : {}),
-          ...(projectAttachments.length > 0
-            ? { projectAttachmentCount: projectAttachments.length }
+          ...(projectAttachments.length + projectRagAttachmentCount > 0
+            ? { projectAttachmentCount: projectAttachments.length + projectRagAttachmentCount }
             : {}),
+          ...(projectRagChunkCount > 0 ? { projectRagChunkCount } : {}),
           ...(input.scheduledTaskName ? { scheduledTask: input.scheduledTaskName } : {}),
         },
         ip: input.ip ?? null,
@@ -2628,6 +2670,22 @@ async function toPromptAttachment(row: ChatAttachmentRow): Promise<PromptAttachm
       throw new BadRequestError(
         `could not read the text of "${row.filename}" — the PDF may be encrypted or corrupt`,
       )
+    }
+  } else if (OFFICE_MIME_TYPES.has(row.mime_type)) {
+    try {
+      extractedText = (
+        await extractOfficeDocument(Buffer.from(row.data_base64, 'base64'), {
+          mimeType: row.mime_type,
+          filename: row.filename,
+          maxChars: MAX_PDF_TEXT_CHARS,
+        })
+      ).text
+    } catch (err) {
+      const reason =
+        err instanceof OfficeExtractionError
+          ? err.message
+          : 'the Office document may be encrypted or corrupt'
+      throw new BadRequestError(`could not read the text of "${row.filename}" — ${reason}`)
     }
   }
   return {

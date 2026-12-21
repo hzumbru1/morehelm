@@ -1880,14 +1880,34 @@ CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
 
--- BEGIN schema v55: widen OAuth connector providers (Google, GitHub, Slack, Notion, Linear)
--- and persist .mcpb user_config metadata on mcp_servers for 1-click member setup.
+-- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks).
 ALTER TABLE oauth_connector_apps
   DROP CONSTRAINT IF EXISTS oauth_connector_apps_provider_check;
 ALTER TABLE oauth_connector_apps
   ADD CONSTRAINT oauth_connector_apps_provider_check
   CHECK (provider IN ('microsoft', 'google', 'github', 'slack', 'notion', 'linear', 'generic'));
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS user_config_json TEXT;
+
+CREATE TABLE IF NOT EXISTS project_attachment_chunks (
+  id             TEXT PRIMARY KEY,
+  org_id         TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  attachment_id  TEXT NOT NULL REFERENCES chat_attachments(id) ON DELETE CASCADE,
+  chunk_index    INTEGER NOT NULL,
+  filename       TEXT NOT NULL,
+  location       TEXT NOT NULL,
+  content        TEXT NOT NULL,
+  search_vector  TSVECTOR GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(filename, '') || ' ' || coalesce(location, '') || ' ' || coalesce(content, ''))
+  ) STORED,
+  token_estimate INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  UNIQUE (attachment_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_search
+  ON project_attachment_chunks USING GIN (search_vector);
+CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_scope
+  ON project_attachment_chunks (org_id, project_id, attachment_id);
 -- END schema v55.
 `
 
