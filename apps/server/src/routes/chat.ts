@@ -128,6 +128,13 @@ import {
   type IssuedConnectorProxyGrant,
 } from '../connector-mcp-proxy.js'
 import {
+  BROWSER_BRIDGE_MCP_PATH,
+  BROWSER_BRIDGE_MCP_SERVER_NAME,
+  BROWSER_BRIDGE_PROMPT_GUIDANCE,
+  type BrowserBridgeRegistry,
+  type IssuedBrowserBridgeGrant,
+} from '../browser-bridge.js'
+import {
   SHARED_MODEL_PROXY_BASE_PATH,
   buildSharedModelOpencodeProviderEntry,
   isUserAuthorizedForSharedModel,
@@ -227,6 +234,8 @@ interface RunState {
   revokeWebSearch?: () => void
   /** Revokes any run-scoped hub connector MCP grants when active. */
   revokeConnectors?: () => void
+  /** Revokes the run-scoped Chrome browser-bridge MCP grant when active. */
+  revokeBrowserBridge?: () => void
   /** Revokes the run-scoped org-shared model proxy grant when active. */
   revokeSharedModel?: () => void
   /**
@@ -302,6 +311,10 @@ export interface ChatRouteDeps {
    * Run-scoped hub connector MCP proxy registry (Activepieces & OAuth 2.1).
    */
   connectorProxy?: ConnectorProxyRegistry
+  /**
+   * Run-scoped Chrome browser-extension bridge registry ("My Chrome").
+   */
+  browserBridge?: BrowserBridgeRegistry
   /**
    * Run-scoped org-shared model proxy registry (cross-device shared models).
    */
@@ -587,6 +600,7 @@ export function registerChatRoutes(
     state.revokeComputerUse?.('run_finished')
     state.revokeWebSearch?.()
     state.revokeConnectors?.()
+    state.revokeBrowserBridge?.()
     state.revokeSharedModel?.()
     state.finished = true
     runs.delete(state.conversationId)
@@ -975,6 +989,28 @@ export function registerChatRoutes(
         })
       return true
     }
+    const browserBridgeAnswer = deps.browserBridge?.answerApproval({
+      orgId: state.orgId,
+      conversationId: state.conversationId,
+      runId: state.runId,
+      requestId,
+      optionId,
+    })
+    if (browserBridgeAnswer === false) {
+      throw new BadRequestError(
+        'that option is not on the My Chrome approval card; answer "allow-once" or "deny". The card is still waiting.',
+      )
+    }
+    if (browserBridgeAnswer) {
+      state.pendingPermissions.delete(requestId)
+      state.pendingDetails.delete(requestId)
+      state.writes = state.writes
+        .then(() => resolveApprovalNotifications(db, state.conversationId, requestId))
+        .catch((err: unknown) => {
+          app.log.error({ err }, 'failed to resolve the Chrome bridge approval notification')
+        })
+      return true
+    }
     state.pendingPermissions.delete(requestId)
     state.pendingDetails.delete(requestId)
     state.run.respondPermission(requestId, optionId)
@@ -1020,6 +1056,7 @@ export function registerChatRoutes(
     state.revokeComputerUse?.('cancelled')
     state.revokeWebSearch?.()
     state.revokeConnectors?.()
+    state.revokeBrowserBridge?.()
     state.revokeSharedModel?.()
     state.run.cancel()
   }
@@ -1177,11 +1214,13 @@ export function registerChatRoutes(
     let revokeComputerUse: ((reason?: ComputerUseRevocationReason) => void) | undefined
     let revokeWebSearch: (() => void) | undefined
     let revokeSharedModel: (() => void) | undefined
+    let revokeBrowserBridge: (() => void) | undefined
     const issuedConnectorGrants: IssuedConnectorProxyGrant[] = []
     const revokeConnectors = () => {
       for (const grant of issuedConnectorGrants) grant.revoke()
     }
     let computerUseGrant: IssuedComputerUseGrant | undefined
+    let browserBridgeGrant: IssuedBrowserBridgeGrant | undefined
     let handedOff = false
     let preparedRun: HarnessRun | null = null
     const preparedEvents: StreamEvent[] = []
@@ -1543,6 +1582,38 @@ export function registerChatRoutes(
           headers: [{ name: 'Authorization', value: `Bearer ${grant.token}` }],
         })
       }
+      const browserBridgeEnabled =
+        conversation.browser_bridge === 1 &&
+        !input.scheduledTaskFire &&
+        Boolean(deps.browserBridge)
+      if (browserBridgeEnabled && deps.browserBridge) {
+        const baseUrl = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+        if (
+          isLoopbackOrUnspecifiedOrigin(baseUrl) &&
+          harnessOptions.remote &&
+          !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote.config.baseUrl)
+        ) {
+          throw new BadRequestError(
+            'My Chrome browser bridge on a remote device requires PUBLIC_URL to be configured to a non-loopback hub origin',
+          )
+        }
+        const grant = deps.browserBridge.issueGrant({
+          orgId: actor.orgId,
+          userId: actor.userId,
+          conversationId: conversation.id,
+          runId,
+          planMode: conversation.plan_mode === 1,
+          ip: input.ip ?? null,
+        })
+        browserBridgeGrant = grant
+        revokeBrowserBridge = grant.revoke
+        runMcpServers.push({
+          type: 'http',
+          name: BROWSER_BRIDGE_MCP_SERVER_NAME,
+          url: `${baseUrl}${BROWSER_BRIDGE_MCP_PATH}`,
+          headers: [{ name: 'Authorization', value: `Bearer ${grant.token}` }],
+        })
+      }
       const webSearchSettings = await loadWebSearchSettingsRow(db, actor.orgId)
       const webSearchOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
       const webSearchUnreachableFromRemote =
@@ -1730,6 +1801,16 @@ export function registerChatRoutes(
               placement: 'preamble' as const,
               order: 50,
               content: COMPUTER_USE_PROMPT_GUIDANCE,
+            }]
+          : []),
+        ...(browserBridgeEnabled
+          ? [{
+              id: 'browser-bridge-guidance',
+              label: 'Chrome browser bridge guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 52,
+              content: BROWSER_BRIDGE_PROMPT_GUIDANCE,
             }]
           : []),
         ...(revokeWebSearch
@@ -2012,6 +2093,7 @@ export function registerChatRoutes(
         revokeComputerUse,
         revokeWebSearch,
         revokeConnectors,
+        revokeBrowserBridge,
         revokeSharedModel,
         checkpointId,
         tracker,
@@ -2037,6 +2119,13 @@ export function registerChatRoutes(
           },
         })
       }
+      browserBridgeGrant?.bindHost({
+        onPermissionRequest: (event) => emitInto(state, event),
+        onPermissionCleared: (requestId) => {
+          state.pendingPermissions.delete(requestId)
+          state.pendingDetails.delete(requestId)
+        },
+      })
       // Mission Control + notification actions read/answer this run
       // through the registry; its accessors close over the live state.
       // The descriptor is kept on the state so finishRun can remove
@@ -2101,6 +2190,7 @@ export function registerChatRoutes(
         revokeComputerUse?.()
         revokeWebSearch?.()
         revokeConnectors()
+        revokeBrowserBridge?.()
         revokeSharedModel?.()
         if (preparedRun?.dispose) void preparedRun.dispose()
       }

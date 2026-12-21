@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '54'
+export const SCHEMA_VERSION = '55'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1879,6 +1879,24 @@ CREATE TABLE IF NOT EXISTS org_shared_models (
 CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
+
+-- BEGIN schema v55: Chrome extension browser bridge pairing tokens and per-conversation opt-in.
+CREATE TABLE IF NOT EXISTS browser_extension_tokens (
+  id           TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label        TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  last_seen_at TEXT,
+  revoked_at   TEXT,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_extension_tokens_org_user
+  ON browser_extension_tokens (org_id, user_id);
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS browser_bridge INTEGER NOT NULL DEFAULT 0;
+-- END schema v55.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

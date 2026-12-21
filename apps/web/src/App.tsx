@@ -794,6 +794,7 @@ export function App() {
       ...(payload.model ? { model: payload.model } : {}),
       ...(payload.cwd ? { cwd: payload.cwd } : {}),
       ...(payload.projectId ? { projectId: payload.projectId } : {}),
+      ...(payload.browserBridge ? { browserBridge: true } : {}),
     })
     if (payload.planMode || payload.computerUse) {
       try {
@@ -893,6 +894,18 @@ export function App() {
         const next = { ...conversation }
         if (computerUse) next.computerUse = true
         else delete next.computerUse
+        return next
+      }),
+    )
+  }
+
+  function handleConversationBrowserBridgeChanged(id: string, browserBridge: boolean) {
+    setConversations((current) =>
+      current.map((conversation) => {
+        if (conversation.id !== id) return conversation
+        const next = { ...conversation }
+        if (browserBridge) next.browserBridge = true
+        else delete next.browserBridge
         return next
       }),
     )
@@ -1432,6 +1445,9 @@ export function App() {
                 }
                 onComputerUseChanged={(computerUse) =>
                   handleConversationComputerUseChanged(selectedConversation.id, computerUse)
+                }
+                onBrowserBridgeChanged={(browserBridge) =>
+                  handleConversationBrowserBridgeChanged(selectedConversation.id, browserBridge)
                 }
                 onEnabledMcpServersChanged={(servers) =>
                   handleConversationEnabledMcpsChanged(selectedConversation.id, servers)

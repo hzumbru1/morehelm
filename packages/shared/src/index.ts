@@ -196,6 +196,13 @@ export interface Conversation {
    */
   computerUse?: boolean
   /**
+   * Chrome browser bridge ("My Chrome"): when true, the hub attaches the
+   * run-scoped `overseeker-chrome` MCP server to the agent session so it can
+   * inspect (and, with live chat approval, act on) tabs the user explicitly
+   * approved in the Overseeker Chrome extension.
+   */
+  browserBridge?: boolean
+  /**
    * Optional explicit list of enabled org MCP server names for this
    * conversation. Absent means inherit all enabled org MCPs;
    * an empty array disables org MCP injection for this chat.
@@ -1651,6 +1658,40 @@ export interface UserOrgSkillSettings {
 export interface McpDeviceSyncSummary {
   updated: string[]
   pending: Array<{ deviceId: string; deviceName: string; reason: string }>
+}
+
+/** Metadata for one paired Chrome extension bearer token (never carries the plaintext or hash). */
+export interface BrowserExtensionToken {
+  id: string
+  label: string
+  tokenPrefix: string
+  lastSeenAt: string | null
+  revokedAt: string | null
+  createdAt: string
+}
+
+/** One Chrome tab explicitly approved by the user inside the Overseeker Chrome extension. */
+export interface BrowserExtensionApprovedTab {
+  tabId: number
+  title: string
+  origin: string
+  url?: string
+  active?: boolean
+}
+
+/** Live pairing and presence summary returned by `GET /api/browser-bridge/status`. */
+export interface BrowserBridgeStatus {
+  paired: boolean
+  online: boolean
+  lastSeenAt: string | null
+  activeTokenCount: number
+  approvedTabs: BrowserExtensionApprovedTab[]
+}
+
+/** One-time response when minting a Chrome extension pairing token (`POST /api/browser-bridge/tokens`). */
+export interface BrowserExtensionMintResult {
+  token: BrowserExtensionToken
+  bearerToken: string
 }
 
 export * from './context-blocks.js'

@@ -61,6 +61,12 @@ const LOCAL_VITE_ORIGINS = new Set([
   'http://127.0.0.1:5173',
   'http://[::1]:5173',
 ])
+const CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/
+const BROWSER_BRIDGE_EXTENSION_PATHS = new Set([
+  '/api/browser-bridge/extension/heartbeat',
+  '/api/browser-bridge/extension/poll',
+  '/api/browser-bridge/extension/result',
+])
 
 /** 32 random bytes, base64url without padding — always 43 characters. */
 const CSRF_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
@@ -106,6 +112,7 @@ export function registerSecurity(app: FastifyInstance): void {
 function isAllowedBrowserRequest(request: FastifyRequest): boolean {
   const websocketUpgrade = header(request, 'upgrade')?.toLowerCase() === 'websocket'
   if (SAFE_METHODS.has(request.method.toUpperCase()) && !websocketUpgrade) return true
+  if (isAuthorizedChromeExtensionRelayRequest(request)) return true
 
   const fetchSite = header(request, 'sec-fetch-site')
   if (fetchSite?.split(',').some((value) => value.trim().toLowerCase() === 'cross-site')) {
@@ -140,6 +147,7 @@ function isAllowedBrowserRequest(request: FastifyRequest): boolean {
 function hasValidCsrfToken(request: FastifyRequest): boolean {
   const websocketUpgrade = header(request, 'upgrade')?.toLowerCase() === 'websocket'
   if (SAFE_METHODS.has(request.method.toUpperCase()) && !websocketUpgrade) return true
+  if (isAuthorizedChromeExtensionRelayRequest(request)) return true
   if (!hasBrowserProvenance(request)) return true
 
   const cookie = readCookieValue(request, CSRF_COOKIE)
@@ -156,6 +164,31 @@ function hasBrowserProvenance(request: FastifyRequest): boolean {
     header(request, 'referer') !== undefined ||
     header(request, 'sec-fetch-site') !== undefined
   )
+}
+
+/**
+ * True ONLY for Chrome MV3 extension relay calls (`/api/browser-bridge/extension/*`)
+ * authenticating explicitly via `Authorization: Bearer ...` from a `chrome-extension://`
+ * origin (and never carrying ambient cookies). Those endpoints ignore session cookies
+ * completely, so cookie CSRF is impossible, while web origins are still refused.
+ */
+function isAuthorizedChromeExtensionRelayRequest(request: FastifyRequest): boolean {
+  const rawPath = (request.raw.url ?? '').split('?')[0] ?? ''
+  let decodedPath = rawPath
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    /* keep raw */
+  }
+  const pathname = request.routeOptions?.url ?? decodedPath
+  if (!BROWSER_BRIDGE_EXTENSION_PATHS.has(pathname)) return false
+  const auth = header(request, 'authorization')
+  if (!auth || auth.length <= 7 || auth.slice(0, 6).toLowerCase() !== 'bearer') return false
+  const origin = header(request, 'origin')
+  if (origin !== undefined && !CHROME_EXTENSION_ORIGIN_RE.test(origin)) return false
+  const referer = header(request, 'referer')
+  if (referer !== undefined && !referer.startsWith('chrome-extension://')) return false
+  return true
 }
 
 /** `csrfToken` query parameter of a WebSocket handshake URL, if any. */
