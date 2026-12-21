@@ -2,6 +2,8 @@ import { useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import type {
   McpImportError,
+  McpUserConfigField,
+  NativeOAuthConnectorProvider,
   ParsedMcpImportEntry,
   StarterCatalogItem,
 } from '@overseeker/shared'
@@ -14,6 +16,9 @@ interface StagedImportEntry {
   slug: string
   sourceLabel: string
   entry: ParsedMcpImportEntry
+  displayName?: string
+  description?: string
+  userConfig?: McpUserConfigField[]
   selected: boolean
 }
 
@@ -57,7 +62,12 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
     res: {
       entries: ParsedMcpImportEntry[]
       errors: McpImportError[]
-      manifest?: { entryPoint: string }
+      manifest?: {
+        entryPoint: string
+        displayName?: string
+        description?: string
+        userConfig?: McpUserConfigField[]
+      }
     },
     replace: boolean,
   ) {
@@ -79,11 +89,17 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
         res.manifest?.entryPoint
           ? { ...entry, args: [res.manifest.entryPoint] }
           : entry
+      const userConfig = entry.userConfig ?? res.manifest?.userConfig
+      const displayName = entry.displayName ?? res.manifest?.displayName
+      const description = entry.description ?? res.manifest?.description
       nextEntries.push({
         key: `${sourceLabel}:${slug}:${entry.type}:${entry.url ?? entry.command ?? ''}`,
         slug,
         sourceLabel,
         entry: patchedEntry,
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...(userConfig && userConfig.length > 0 ? { userConfig } : {}),
         selected: true,
       })
     }
@@ -160,6 +176,13 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
 
     for (const item of chosen) {
       try {
+        const metaPayload = {
+          ...(item.displayName ? { displayName: item.displayName } : {}),
+          ...(item.description ? { description: item.description } : {}),
+          ...(item.userConfig && item.userConfig.length > 0
+            ? { userConfig: item.userConfig }
+            : {}),
+        }
         if (item.entry.type === 'remote') {
           if (!item.entry.url) {
             saveErrors.push({ name: item.slug, message: 'remote MCP entry is missing url' })
@@ -169,6 +192,7 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
             type: 'remote',
             url: item.entry.url,
             enabled: true,
+            ...metaPayload,
           })
         } else {
           const cmd = [item.entry.command ?? '', ...(item.entry.args ?? [])].filter(Boolean)
@@ -180,6 +204,7 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
             type: 'local',
             command: cmd,
             enabled: true,
+            ...metaPayload,
           })
         }
         savedSlugs.push(item.slug)
@@ -192,7 +217,7 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
       const savedSet = new Set(savedSlugs)
       setStaged((prev) => prev.filter((item) => !savedSet.has(item.slug)))
       setNotice(
-        `Added ${savedSlugs.length} MCP server${savedSlugs.length === 1 ? '' : 's'} to the org allowlist (${savedSlugs.join(', ')}). Configure any required credentials per user under Account → MCP credentials.`,
+        `Added ${savedSlugs.length} MCP server${savedSlugs.length === 1 ? '' : 's'} to the org allowlist (${savedSlugs.join(', ')}). Members can enable them in 1 click from the Extensions Gallery.`,
       )
       onImported?.()
     }
@@ -217,14 +242,20 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
       key: `starter:${slug}`,
       slug,
       sourceLabel: 'Starter catalog',
+      displayName: item.name,
+      description: item.description,
+      ...(item.mcp.userConfig && item.mcp.userConfig.length > 0
+        ? { userConfig: item.mcp.userConfig }
+        : {}),
       entry: {
         name: slug,
         type: 'local',
         command: item.mcp.command,
         args: item.mcp.args,
-        envKeys: [],
+        envKeys: item.mcp.userConfig?.map((u) => u.targetKey ?? u.key) ?? [],
         headerKeys: [],
         warnings,
+        ...(item.mcp.userConfig ? { userConfig: item.mcp.userConfig } : {}),
       },
       selected: true,
     }
@@ -237,7 +268,15 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
     setError('')
   }
 
-  function scrollToConnectorSection(section?: 'oauth-connectors' | 'activepieces') {
+  function scrollToConnectorSection(
+    section?: 'oauth-connectors' | 'activepieces',
+    presetProvider?: NativeOAuthConnectorProvider,
+  ) {
+    if (section === 'oauth-connectors' && presetProvider) {
+      window.dispatchEvent(
+        new CustomEvent('overseeker:select-oauth-preset', { detail: presetProvider }),
+      )
+    }
     const id = section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
@@ -283,7 +322,9 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
                     <button
                       type="button"
                       className="secondary small"
-                      onClick={() => scrollToConnectorSection(item.setupSection)}
+                      onClick={() =>
+                        scrollToConnectorSection(item.setupSection, item.oauthPresetProvider)
+                      }
                     >
                       Configure below
                     </button>
@@ -405,6 +446,11 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
                 </label>
                 <Tag tone="neutral">{item.entry.type}</Tag>
                 <Tag tone="neutral">{item.sourceLabel}</Tag>
+                {item.userConfig && item.userConfig.length > 0 ? (
+                  <Tag tone="accent">
+                    {item.userConfig.length} user field{item.userConfig.length === 1 ? '' : 's'}
+                  </Tag>
+                ) : null}
                 {item.entry.url ? (
                   <code className="settings-break-all">{item.entry.url}</code>
                 ) : item.entry.command ? (
@@ -413,6 +459,14 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
                   </code>
                 ) : null}
               </div>
+              {item.userConfig && item.userConfig.length > 0 ? (
+                <div className="muted small">
+                  Per-user fields preserved for 1-click enable:{' '}
+                  {item.userConfig
+                    .map((f) => `${f.label} (${f.targetKey ?? f.key}${f.required ? ', required' : ''})`)
+                    .join(', ')}
+                </div>
+              ) : null}
               {item.entry.warnings.map((w, idx) => (
                 <div key={`${item.key}-w-${idx}`} className="muted small">
                   Warning ({w.code}): {w.message}

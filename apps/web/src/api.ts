@@ -54,9 +54,12 @@ import type {
   SharedModelVisibility,
   McpDelivery,
   McpDeviceSyncSummary,
+  McpExtensionEnableResult,
   McpServer,
   McpServerType,
   McpSyncResult,
+  McpUserConfigField,
+  OAuthConnectorProvider,
   MemoryCategory,
   MemoryListResponse,
   MemorySettings,
@@ -882,6 +885,9 @@ export function saveMcpServer(
     environment?: Record<string, string> | null
     headers?: Record<string, string> | null
     enabled?: boolean
+    displayName?: string | null
+    description?: string | null
+    userConfig?: McpUserConfigField[] | null
   },
 ): Promise<McpServer> {
   return request<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}`, {
@@ -5461,6 +5467,27 @@ export function syncDeviceMcpServers(
 }
 
 /**
+ * `POST /api/devices/:deviceId/mcp/servers/:name/enable` — 1-click member
+ * enable for an approved workspace MCP extension on an owned open-terminal
+ * device (optionally saves personal credentials, binds consent, and syncs).
+ */
+export function enableDeviceMcpServer(
+  deviceId: string,
+  name: string,
+  input: {
+    environment?: Record<string, string>
+    headers?: Record<string, string>
+    values?: Record<string, string>
+    force?: boolean
+  } = {},
+): Promise<McpExtensionEnableResult> {
+  return post<McpExtensionEnableResult>(
+    `/api/devices/${encodeURIComponent(deviceId)}/mcp/servers/${encodeURIComponent(name)}/enable`,
+    input,
+  )
+}
+
+/**
  * `PUT /api/devices/:deviceId/mcp/selection` — one checkbox for one
  * device (#45). Deltas only, so a stale tab can't re-consent a server
  * an admin repointed after the tab loaded. Answers the fresh status.
@@ -5771,7 +5798,7 @@ export interface OAuthConnectorAppSummary {
   id: string
   slug: string
   name: string
-  provider: 'microsoft' | 'generic'
+  provider: OAuthConnectorProvider
   authorizationUrl: string
   tokenUrl: string
   clientId: string

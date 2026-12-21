@@ -22,6 +22,7 @@
  */
 import { createHash, createHmac } from 'node:crypto'
 import type { McpServer as AcpMcpServer } from '@agentclientprotocol/sdk'
+import type { McpUserConfigField } from '@overseeker/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import {
@@ -230,8 +231,144 @@ export interface McpServerRow {
   environment_ciphertext: string | null
   headers_ciphertext: string | null
   enabled: number
+  user_config_json?: string | null
   created_at: string
   updated_at: string
+}
+
+export const MAX_MCP_USER_CONFIG_FIELDS = 32
+export const MAX_MCP_USER_CONFIG_JSON_BYTES = 16_384
+const FORBIDDEN_JS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+export interface StoredMcpUserConfigMetadata {
+  displayName?: string
+  description?: string
+  userConfig?: McpUserConfigField[]
+}
+
+/**
+ * Validate and normalize an array of declared per-user config fields
+ * (e.g. from an `.mcpb` bundle's `user_config`). Rejects dangerous env keys
+ * for local servers and forbidden hop-by-hop headers for remote servers.
+ */
+export function parseMcpUserConfigFields(
+  value: unknown,
+  serverType: 'local' | 'remote',
+): { ok: true; fields: McpUserConfigField[] } | { ok: false; error: string } {
+  if (!Array.isArray(value)) {
+    return { ok: false, error: 'userConfig must be an array of field definitions' }
+  }
+  if (value.length > MAX_MCP_USER_CONFIG_FIELDS) {
+    return { ok: false, error: `userConfig cannot exceed ${MAX_MCP_USER_CONFIG_FIELDS} fields` }
+  }
+  const fields: McpUserConfigField[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: 'each userConfig entry must be an object' }
+    }
+    const rec = item as Record<string, unknown>
+    const key = typeof rec.key === 'string' ? rec.key.trim() : ''
+    if (!key || FORBIDDEN_JS_OBJECT_KEYS.has(key) || !isMcpMapKey(key)) {
+      return { ok: false, error: `invalid userConfig key "${String(rec.key ?? '')}"` }
+    }
+    if (seen.has(key)) {
+      return { ok: false, error: `duplicate userConfig key "${key}"` }
+    }
+    seen.add(key)
+    const rawTarget =
+      typeof rec.targetKey === 'string' && rec.targetKey.trim().length > 0
+        ? rec.targetKey.trim()
+        : key
+    if (FORBIDDEN_JS_OBJECT_KEYS.has(rawTarget) || !isMcpMapKey(rawTarget)) {
+      return { ok: false, error: `invalid userConfig targetKey "${rawTarget}"` }
+    }
+    if (serverType === 'local' && isForbiddenUserMcpEnvKey(rawTarget)) {
+      return {
+        ok: false,
+        error: `userConfig environment variable "${rawTarget}" is not allowed`,
+      }
+    }
+    if (serverType === 'remote' && isForbiddenMcpHeader(rawTarget)) {
+      return {
+        ok: false,
+        error: `userConfig header "${rawTarget}" is not allowed`,
+      }
+    }
+    const rawLabel =
+      typeof rec.label === 'string' && rec.label.trim().length > 0 ? rec.label.trim() : key
+    if (rawLabel.length > 128 || /[\x00-\x1f\x7f]/.test(rawLabel)) {
+      return { ok: false, error: `invalid userConfig label for "${key}"` }
+    }
+    let description: string | undefined
+    if (rec.description !== undefined && rec.description !== null) {
+      if (typeof rec.description !== 'string' || rec.description.includes('\0')) {
+        return { ok: false, error: `invalid userConfig description for "${key}"` }
+      }
+      const trimmed = rec.description.trim().slice(0, 512)
+      if (trimmed.length > 0) description = trimmed
+    }
+    fields.push({
+      key,
+      targetKey: rawTarget,
+      label: rawLabel,
+      ...(description ? { description } : {}),
+      sensitive: Boolean(rec.sensitive),
+      required: Boolean(rec.required),
+    })
+  }
+  return { ok: true, fields }
+}
+
+/** Serialize validated non-secret extension metadata for `mcp_servers.user_config_json`. */
+export function serializeMcpUserConfigMetadata(
+  meta: StoredMcpUserConfigMetadata,
+): string | null {
+  const displayName = meta.displayName?.trim().slice(0, 128) || undefined
+  const description = meta.description?.trim().slice(0, 512) || undefined
+  const fields = meta.userConfig && meta.userConfig.length > 0 ? meta.userConfig : undefined
+  if (!displayName && !description && !fields) return null
+  const json = JSON.stringify({
+    ...(displayName ? { displayName } : {}),
+    ...(description ? { description } : {}),
+    ...(fields ? { fields } : {}),
+  })
+  if (Buffer.byteLength(json, 'utf8') > MAX_MCP_USER_CONFIG_JSON_BYTES) {
+    throw new BadRequestError('userConfig metadata exceeds maximum size')
+  }
+  return json
+}
+
+/** Parse stored `mcp_servers.user_config_json` safely without throwing. */
+export function parseStoredMcpUserConfigMetadata(
+  raw: string | null | undefined,
+  serverType: 'local' | 'remote',
+): StoredMcpUserConfigMetadata {
+  if (!raw) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw) as unknown
+  } catch {
+    return {}
+  }
+  if (Array.isArray(parsed)) {
+    const res = parseMcpUserConfigFields(parsed, serverType)
+    return res.ok && res.fields.length > 0 ? { userConfig: res.fields } : {}
+  }
+  if (!parsed || typeof parsed !== 'object') return {}
+  const rec = parsed as Record<string, unknown>
+  const out: StoredMcpUserConfigMetadata = {}
+  if (typeof rec.displayName === 'string' && rec.displayName.trim().length > 0) {
+    out.displayName = rec.displayName.trim().slice(0, 128)
+  }
+  if (typeof rec.description === 'string' && rec.description.trim().length > 0) {
+    out.description = rec.description.trim().slice(0, 512)
+  }
+  if (Array.isArray(rec.fields)) {
+    const res = parseMcpUserConfigFields(rec.fields, serverType)
+    if (res.ok && res.fields.length > 0) out.userConfig = res.fields
+  }
+  return out
 }
 
 /** A stored `device_mcp_servers` row (no secrets — only the delivered entry's hash). */
@@ -457,18 +594,18 @@ export function parseMcpStringMap(
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   const entries = Object.entries(value as Record<string, unknown>)
   if (entries.length > MAX_MCP_MAP_ENTRIES) return null
-  const out: Record<string, string> = {}
+  const cleanEntries: Array<[string, string]> = []
   for (const [key, entry] of entries) {
-    if (!isMcpMapKey(key)) return null
+    if (FORBIDDEN_JS_OBJECT_KEYS.has(key) || !isMcpMapKey(key)) return null
     if (typeof entry !== 'string' || entry.length > MAX_MCP_MAP_VALUE_LENGTH) return null
     if (kind === 'headers') {
       if (/[\x00-\x1f\x7f]/.test(entry)) return null
     } else {
       if (entry.includes('\0')) return null
     }
-    out[key] = entry
+    cleanEntries.push([key, entry])
   }
-  return out
+  return Object.fromEntries(cleanEntries)
 }
 
 /**

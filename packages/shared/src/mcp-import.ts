@@ -15,6 +15,26 @@ export interface McpImportWarning {
   message: string
 }
 
+/**
+ * One declared per-user configuration field from an `.mcpb` bundle's
+ * `user_config` (or an imported MCP server's credential keys). Stores only
+ * schema metadata — never secret values.
+ */
+export interface McpUserConfigField {
+  /** Field identifier from `.mcpb` `user_config` (or env/header key). */
+  key: string
+  /** Target environment variable (local) or HTTP header (remote); defaults to `key`. */
+  targetKey?: string
+  /** Human-friendly label shown in the 1-click enable modal. */
+  label: string
+  /** Optional guidance describing where to find or generate the value. */
+  description?: string
+  /** Whether the field holds a secret/token (masked input). */
+  sensitive: boolean
+  /** Whether a value is required when enabling without existing saved credentials. */
+  required: boolean
+}
+
 export interface ParsedMcpImportEntry {
   name: string
   type: 'local' | 'remote'
@@ -24,6 +44,12 @@ export interface ParsedMcpImportEntry {
   envKeys: string[]
   headerKeys: string[]
   warnings: McpImportWarning[]
+  /** Optional display name (e.g. from `.mcpb` `display_name`). */
+  displayName?: string
+  /** Optional short description (e.g. from `.mcpb` `description`). */
+  description?: string
+  /** Declared per-user configuration fields (keys/metadata only; never secret values). */
+  userConfig?: McpUserConfigField[]
 }
 
 export interface McpImportError {
@@ -43,12 +69,60 @@ export interface McpImportPreviewResult {
     serverType: 'node' | 'python' | 'binary'
     entryPoint: string
     userConfigKeys: Array<{ key: string; sensitive: boolean; required: boolean }>
+    userConfig?: McpUserConfigField[]
   }
 }
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
+const SAFE_CONFIG_KEY_RE = /^[^\s\x00-\x1f\x7f=:]{1,128}$/
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const SECRET_KEY_RE = /(secret|token|key|password|passwd|auth|credential)/i
 const SHELL_INTERPRETER_RE = /^(?:sh|bash|cmd|powershell|pwsh|zsh)(?:\.exe)?$/i
+
+function humanizeConfigKey(key: string): string {
+  return key
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+}
+
+function buildConfigFieldsFromKeys(keys: readonly string[]): McpUserConfigField[] {
+  const fields: McpUserConfigField[] = []
+  const seen = new Set<string>()
+  for (const rawKey of keys) {
+    const key = rawKey.trim()
+    if (!key || seen.has(key) || FORBIDDEN_PROTO_KEYS.has(key) || !SAFE_CONFIG_KEY_RE.test(key)) {
+      continue
+    }
+    seen.add(key)
+    const sensitive = SECRET_KEY_RE.test(key)
+    fields.push({
+      key,
+      targetKey: key,
+      label: humanizeConfigKey(key),
+      sensitive,
+      required: sensitive,
+    })
+    if (fields.length >= 32) break
+  }
+  return fields
+}
+
+function extractUserConfigEnvBindings(rawEnv: Record<string, unknown> | null): Map<string, string> {
+  const bindings = new Map<string, string>()
+  if (!rawEnv) return bindings
+  for (const [envVar, rawVal] of Object.entries(rawEnv)) {
+    if (FORBIDDEN_PROTO_KEYS.has(envVar) || !SAFE_CONFIG_KEY_RE.test(envVar)) continue
+    if (typeof rawVal !== 'string') continue
+    const trimmed = rawVal.trim()
+    if (!trimmed.startsWith('${user_config.') || !trimmed.endsWith('}')) continue
+    const refKey = trimmed.slice('${user_config.'.length, -1).trim()
+    if (refKey && !FORBIDDEN_PROTO_KEYS.has(refKey) && SAFE_CONFIG_KEY_RE.test(refKey)) {
+      if (!bindings.has(refKey)) bindings.set(refKey, envVar)
+    }
+  }
+  return bindings
+}
 
 function commandBasename(cmd: string): string {
   const normalized = cmd.replace(/\\/g, '/').trim()
@@ -222,6 +296,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
           })
         }
       }
+      const userConfig = buildConfigFieldsFromKeys(headerKeys)
       entries.push({
         name,
         type: 'remote',
@@ -229,6 +304,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
         envKeys,
         headerKeys,
         warnings,
+        ...(userConfig.length > 0 ? { userConfig } : {}),
       })
       continue
     }
@@ -255,6 +331,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
           message: 'Unpinned npm package detected; prefer an exact version pin.',
         })
       }
+      const userConfig = buildConfigFieldsFromKeys(envKeys)
       entries.push({
         name,
         type: 'local',
@@ -263,6 +340,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
         envKeys,
         headerKeys,
         warnings,
+        ...(userConfig.length > 0 ? { userConfig } : {}),
       })
       continue
     }
@@ -330,17 +408,39 @@ export function parseMcpbManifest(rawJson: string): McpImportPreviewResult {
     ? mcpConfig.args.filter((a): a is string => typeof a === 'string')
     : []
   const { args, redacted: argsRedacted } = redactSecretArgs(rawArgs)
-  const envKeys = isRecord(mcpConfig?.env) ? Object.keys(mcpConfig.env) : []
+  const rawEnvRecord = isRecord(mcpConfig?.env) ? mcpConfig.env : null
+  const envKeys = rawEnvRecord ? Object.keys(rawEnvRecord) : []
+  const envBindings = extractUserConfigEnvBindings(rawEnvRecord)
 
   const userConfigKeys: Array<{ key: string; sensitive: boolean; required: boolean }> = []
+  const userConfig: McpUserConfigField[] = []
   if (isRecord(parsed.user_config)) {
     for (const [key, def] of Object.entries(parsed.user_config)) {
+      if (FORBIDDEN_PROTO_KEYS.has(key) || !SAFE_CONFIG_KEY_RE.test(key)) continue
       const defRec = isRecord(def) ? def : {}
-      userConfigKeys.push({
+      const sensitive = Boolean(defRec.sensitive) || SECRET_KEY_RE.test(key)
+      const required = Boolean(defRec.required)
+      userConfigKeys.push({ key, sensitive, required })
+      const rawTitle =
+        typeof defRec.title === 'string' && defRec.title.trim().length > 0
+          ? defRec.title.trim().slice(0, 128)
+          : typeof defRec.label === 'string' && defRec.label.trim().length > 0
+            ? defRec.label.trim().slice(0, 128)
+            : humanizeConfigKey(key)
+      const rawDesc =
+        typeof defRec.description === 'string' && defRec.description.trim().length > 0
+          ? defRec.description.trim().slice(0, 512)
+          : undefined
+      const mappedTarget = envBindings.get(key)
+      userConfig.push({
         key,
-        sensitive: Boolean(defRec.sensitive) || SECRET_KEY_RE.test(key),
-        required: Boolean(defRec.required),
+        targetKey: mappedTarget ?? key,
+        label: rawTitle,
+        ...(rawDesc ? { description: rawDesc } : {}),
+        sensitive,
+        required,
       })
+      if (userConfig.length >= 32) break
     }
   }
 
@@ -383,6 +483,15 @@ export function parseMcpbManifest(rawJson: string): McpImportPreviewResult {
     })
   }
 
+  const displayName =
+    typeof parsed.display_name === 'string' && parsed.display_name.trim().length > 0
+      ? parsed.display_name.trim().slice(0, 128)
+      : undefined
+  const description =
+    typeof parsed.description === 'string' && parsed.description.trim().length > 0
+      ? parsed.description.trim().slice(0, 512)
+      : undefined
+
   return {
     format: 'mcpb',
     entries: [
@@ -394,21 +503,21 @@ export function parseMcpbManifest(rawJson: string): McpImportPreviewResult {
         envKeys,
         headerKeys: [],
         warnings,
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...(userConfig.length > 0 ? { userConfig } : {}),
       },
     ],
     errors: [],
     manifest: {
       name,
       version,
-      ...(typeof parsed.display_name === 'string'
-        ? { displayName: parsed.display_name.slice(0, 128) }
-        : {}),
-      ...(typeof parsed.description === 'string'
-        ? { description: parsed.description.slice(0, 512) }
-        : {}),
+      ...(displayName ? { displayName } : {}),
+      ...(description ? { description } : {}),
       serverType,
       entryPoint,
       userConfigKeys,
+      ...(userConfig.length > 0 ? { userConfig } : {}),
     },
   }
 }

@@ -25,7 +25,7 @@ import type {
   UserMemory,
   UserOrgSkillSettings,
 } from '@overseeker/shared'
-import { MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, firstPromptPlaceholder, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
+import { MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -1082,14 +1082,16 @@ export function Chat({
         })
       }
       for (const app of oauth?.apps ?? []) {
-        if (app.enabled && app.connection.connected && (app.mcpUrl || app.provider === 'microsoft')) {
+        const isNative = isNativeOAuthConnectorProvider(app.provider)
+        if (app.enabled && app.connection.connected && (app.mcpUrl || isNative)) {
+          const preset = findOAuthConnectorPreset(app.provider)
           list.push({
             key: `oauth:${app.id}`,
             slug: app.slug,
             name: app.name,
             description:
-              app.provider === 'microsoft' && !app.mcpUrl
-                ? 'Microsoft 365 Graph tools via hub MCP proxy'
+              isNative && !app.mcpUrl && preset
+                ? `${preset.builtInToolsSummary} via hub MCP proxy`
                 : 'OAuth connector via hub MCP proxy',
           })
         }

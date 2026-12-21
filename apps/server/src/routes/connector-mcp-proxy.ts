@@ -23,12 +23,15 @@ import {
 } from '../activepieces.js'
 import {
   CONNECTOR_MCP_PATH,
-  M365_GRAPH_TOOLS,
-  callM365GraphTool,
   parseStoredEnabledConnectors,
   type ConnectorProxyGrant,
   type ConnectorProxyRegistry,
 } from '../connector-mcp-proxy.js'
+import {
+  callNativeConnectorTool,
+  findNativeConnectorTool,
+  getNativeConnectorProvider,
+} from '../connector-providers/index.js'
 import {
   hasAcceptedCurrentTerms,
   legalAcceptanceEnforcedByDefault,
@@ -400,20 +403,25 @@ export function registerConnectorProxyRoutes(
           const appRow = await loadConnectorOAuthAppRow(db, grant.orgId, grant.appId ?? '')
           if (!appRow) return rpcOk(reply, id, { tools: [] })
 
-          if (!appRow.mcp_url && appRow.provider === 'microsoft') {
+          if (!appRow.mcp_url) {
+            const nativeProvider = getNativeConnectorProvider(appRow.provider)
+            if (!nativeProvider) return rpcOk(reply, id, { tools: [] })
             registry.rememberTools(
               token,
-              M365_GRAPH_TOOLS.map((t) => ({ name: t.name, description: t.description, access: t.access })),
+              nativeProvider.tools.map((t) => ({
+                name: t.name,
+                description: t.description,
+                access: t.access,
+              })),
             )
             return rpcOk(reply, id, {
-              tools: M365_GRAPH_TOOLS.map((t) => ({
+              tools: nativeProvider.tools.map((t) => ({
                 name: t.name,
                 description: t.description,
                 inputSchema: t.inputSchema,
               })),
             })
           }
-          if (!appRow.mcp_url) return rpcOk(reply, id, { tools: [] })
 
           const fresh = await getFreshOAuthAccessToken(db, {
             orgId: grant.orgId,
@@ -457,9 +465,24 @@ export function registerConnectorProxyRoutes(
 
       // Determine read vs write access (fail-closed -> 'write').
       let access: 'read' | 'write' = registry.classifyTool(token, toolName)
-      const builtInM365 = M365_GRAPH_TOOLS.find((t) => t.name === toolName)
-      if (grant.targetKind === 'oauth' && builtInM365) {
-        access = builtInM365.access
+      if (grant.targetKind === 'oauth') {
+        const preAppRow = await loadConnectorOAuthAppRow(db, grant.orgId, grant.appId ?? '')
+        if (!preAppRow) {
+          return rpcOk(reply, id, toolError('OAuth connector app is disabled or removed.'))
+        }
+        if (!preAppRow.mcp_url) {
+          const nativeProvider = getNativeConnectorProvider(preAppRow.provider)
+          if (!nativeProvider) {
+            return rpcOk(reply, id, toolError('This OAuth connector app has no Remote MCP URL configured.'))
+          }
+          const nativeTool = findNativeConnectorTool(preAppRow.provider, toolName)
+          if (!nativeTool) {
+            return rpcOk(reply, id, toolError(`Unknown ${nativeProvider.label} tool: ${toolName}`))
+          }
+          access = nativeTool.access
+        } else if (access === 'read') {
+          access = classifyActivepiecesTool(toolName) === 'read' ? 'read' : 'write'
+        }
       } else if (access === 'read') {
         // Double-check against tool name itself.
         access = classifyActivepiecesTool(toolName) === 'read' ? 'read' : 'write'
@@ -599,19 +622,29 @@ export function registerConnectorProxyRoutes(
             userId: grant.userId,
             fetchFn: options.fetchFn,
           })
-          if (!appRow.mcp_url && appRow.provider === 'microsoft') {
-            const data = await callM365GraphTool(
-              fresh.accessToken,
-              fresh.tokenType,
+          if (!appRow.mcp_url && getNativeConnectorProvider(appRow.provider)) {
+            const data = await callNativeConnectorTool(
+              appRow.provider,
+              {
+                accessToken: fresh.accessToken,
+                tokenType: fresh.tokenType,
+                fetchFn: options.fetchFn,
+                lookup: options.lookup,
+              },
               toolName,
               args,
-              options.fetchFn,
             )
             payload = {
               content: [
                 {
                   type: 'text',
-                  text: JSON.stringify({ note: UNTRUSTED_DATA_NOTE, connector: appRow.slug, tool: toolName, data }),
+                  text: JSON.stringify({
+                    note: UNTRUSTED_DATA_NOTE,
+                    connector: appRow.slug,
+                    provider: appRow.provider,
+                    tool: toolName,
+                    data,
+                  }),
                 },
               ],
             }

@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '54'
+export const SCHEMA_VERSION = '55'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1784,7 +1784,7 @@ CREATE TABLE IF NOT EXISTS oauth_connector_apps (
   org_id                   TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   slug                     TEXT NOT NULL,
   name                     TEXT NOT NULL,
-  provider                 TEXT NOT NULL CHECK (provider IN ('microsoft', 'generic')),
+  provider                 TEXT NOT NULL CHECK (provider IN ('microsoft', 'google', 'github', 'slack', 'notion', 'linear', 'generic')),
   authorization_url        TEXT NOT NULL,
   token_url                TEXT NOT NULL,
   client_id                TEXT NOT NULL,
@@ -1879,6 +1879,16 @@ CREATE TABLE IF NOT EXISTS org_shared_models (
 CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
+
+-- BEGIN schema v55: widen OAuth connector providers (Google, GitHub, Slack, Notion, Linear)
+-- and persist .mcpb user_config metadata on mcp_servers for 1-click member setup.
+ALTER TABLE oauth_connector_apps
+  DROP CONSTRAINT IF EXISTS oauth_connector_apps_provider_check;
+ALTER TABLE oauth_connector_apps
+  ADD CONSTRAINT oauth_connector_apps_provider_check
+  CHECK (provider IN ('microsoft', 'google', 'github', 'slack', 'notion', 'linear', 'generic'));
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS user_config_json TEXT;
+-- END schema v55.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

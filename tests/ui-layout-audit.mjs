@@ -1171,6 +1171,66 @@ async function main() {
         category: 'environment',
       }),
     })
+    // Seed an approved .mcpb extension with user_config metadata, a zero-config MCP extension,
+    // and a native Google Workspace OAuth app so OAuth presets + Extensions Gallery + Enable modal are audited live.
+    await fetch(`${baseUrl}/api/mcp/servers/acme-crm`, {
+      method: 'PUT',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        type: 'local',
+        command: ['node', 'dist/index.js'],
+        enabled: true,
+        displayName: 'Acme CRM (.mcpb)',
+        description: 'Search accounts and log customer notes using your personal CRM API key.',
+        userConfig: [
+          {
+            key: 'api_key',
+            targetKey: 'ACME_API_KEY',
+            label: 'Acme API Key',
+            description: 'Generate a personal read/write key in Acme Settings.',
+            sensitive: true,
+            required: true,
+          },
+          {
+            key: 'region',
+            targetKey: 'ACME_REGION',
+            label: 'Workspace Region',
+            description: 'Optional region code (us or eu).',
+            sensitive: false,
+            required: false,
+          },
+        ],
+      }),
+    })
+    await fetch(`${baseUrl}/api/mcp/servers/local-notes`, {
+      method: 'PUT',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        type: 'local',
+        command: ['npx', '-y', '@modelcontextprotocol/server-memory'],
+        enabled: true,
+        displayName: 'Local Notes',
+        description: 'Zero-config local knowledge graph extension on your paired desktop.',
+      }),
+    })
+    await fetch(`${baseUrl}/api/oauth-connectors/apps`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        slug: 'google-workspace',
+        name: 'Google Workspace',
+        provider: 'google',
+        authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenUrl: 'https://oauth2.googleapis.com/token',
+        clientId: 'demo-google-client-id',
+        scopes: [
+          'https://www.googleapis.com/auth/gmail.readonly',
+          'https://www.googleapis.com/auth/drive.readonly',
+          'https://www.googleapis.com/auth/calendar.events',
+        ],
+        enabled: true,
+      }),
+    })
     await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
@@ -1558,6 +1618,22 @@ async function main() {
 
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '16-settings-providers-desktop', results)
+    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '16c-oauth-presets-desktop', results)
+    await page.eval(`document.querySelector('[aria-label="Workspace Extensions Gallery"]')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '16d-mcp-extensions-gallery-desktop', results)
+    await page.eval(`(() => {
+      const card = document.querySelector('[aria-label="Workspace Extensions Gallery"]');
+      const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Enable' && !b.disabled) : null;
+      if (btn) btn.click();
+    })()`)
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'MCP extension enable modal')
+    await page.sleep(150)
+    await auditView(page, '16e-mcp-extension-enable-modal-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'MCP extension enable modal closed')
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = b.scrollHeight; })()`)
     await auditView(page, '16b-settings-providers-bottom-desktop', results)
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
@@ -1648,6 +1724,10 @@ async function main() {
 
     await page.openNavPane('Settings')
     await auditView(page, '35-settings-mobile', results)
+    await page.clickText('[role="tab"]', 'Providers & models')
+    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '35b-settings-oauth-mobile', results)
 
     await page.openNavPane('Account')
     await auditView(page, '36-account-mobile', results)
@@ -1715,10 +1795,13 @@ async function main() {
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed in light theme')
 
-    // Light Theme Settings (Providers, Governance, SCIM)
+    // Light Theme Settings (Providers, OAuth presets & Extensions Gallery, Governance, SCIM)
     await page.openNavPane('Settings')
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '39-settings-providers-light', results)
+    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '39a-oauth-extensions-light', results)
     await page.clickText('[role="tab"]', 'Workspace')
     await page.clickText('[role="tab"]', 'Governance')
     await auditView(page, '39b-settings-governance-light', results)

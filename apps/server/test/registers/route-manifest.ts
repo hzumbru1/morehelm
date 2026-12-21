@@ -347,6 +347,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
   session('DELETE', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
   session('POST', '/api/devices/:deviceId/mcp/sync', 'The caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:deviceId/mcp/servers/:name/enable', 'One-click enable of an approved org MCP extension on the caller\'s own open-terminal device (optional personal credentials, consent binding, and sync).'),
   session('GET', '/api/account/mcp-credentials', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
   session('PUT', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
   session('DELETE', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),

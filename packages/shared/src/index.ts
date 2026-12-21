@@ -1,4 +1,5 @@
 import type { RichArtifactKind } from './artifacts.js'
+import type { McpUserConfigField } from './mcp-import.js'
 
 export * from './artifacts.js'
 export * from './sheets.js'
@@ -570,6 +571,12 @@ export interface McpServer {
   /** Whether any headers (remote) are stored for this server. */
   hasHeaders: boolean
   updatedAt: string
+  /** Optional display name preserved from `.mcpb` bundle metadata. */
+  displayName?: string
+  /** Optional description preserved from `.mcpb` bundle metadata. */
+  description?: string
+  /** Declared per-user configuration fields (keys/metadata only; never secret values). */
+  userConfig?: McpUserConfigField[]
   /**
    * Why the hub won't attach this server to a hub-local chat run (#71),
    * when it won't: disabled by an admin, or a local (stdio) server
@@ -637,6 +644,18 @@ export interface McpDelivery {
   name: string
   enabled: boolean
   deliveredAt: string
+}
+
+/** Result of `POST /api/devices/:deviceId/mcp/servers/:name/enable` (1-click member enable). */
+export interface McpExtensionEnableResult {
+  ok: true
+  deviceId: string
+  name: string
+  selected: boolean
+  delivered: boolean
+  credentialsSaved: boolean
+  sync: McpSyncResult
+  servers: DeviceMcpStatus[]
 }
 
 
