@@ -4,33 +4,172 @@ import {
   buildSheetXlsxBytes,
   columnIndexToLabel,
   evaluateSheetGrid,
+  formatSheetRangeRef,
   parseCsv,
   serializeCsv,
   sheetGridWindow,
   splitSlides,
+  type ArtifactCollabPeer,
+  type ArtifactPresenceCursor,
 } from '@overseeker/shared'
 import { buildSandboxedArtifactDocument } from '../sandboxed-html.js'
 import { MarkdownView } from './MarkdownView.js'
-import { Banner, EmptyState } from '../ui/index.js'
+import {
+  buildStandaloneAppHtml,
+  downloadStandaloneAppHtml,
+  slugifyAppFilename,
+} from './OfflineDiagrams.js'
+import { Banner, Button, ButtonGroup, Dialog, EmptyState, Tag } from '../ui/index.js'
 
 /**
  * Renderers for the rich artifact kinds (docs/artifacts.md): a
- * document reading view, a sheet grid, and a slides deck. Shared by
- * the chat artifacts panel (derived artifacts) and the library
- * (stored artifacts) so a kind renders identically in both places.
- * All rendering is from parsed text into React elements — no HTML
- * injection anywhere.
+ * document reading view, a sheet grid, a slides deck, and a sandboxed
+ * interactive HTML app. Shared by the chat artifacts panel (derived
+ * artifacts) and the library (stored artifacts) so a kind renders
+ * identically in both places. All rendering is from parsed text into
+ * React elements — no HTML injection anywhere.
  */
 
-/** Document: markdown in a reading column with document typography. */
-export function DocumentView({ content }: { content: string }) {
-  // Like the sheet/deck empty hints: an empty document (only possible
-  // for a message-derived artifact — stored documents are never
-  // empty) must not render as a blank page that looks stored.
+export interface DocumentSelectionAnchor {
+  anchorKind: 'document_lines'
+  anchorRef: string
+  anchorQuote: string
+  startLine: number
+  endLine: number
+}
+
+/** Map a selected text substring back to 1-based line numbers in Markdown source. */
+function resolveSelectionLines(
+  content: string,
+  selectedText: string,
+): { startLine: number; endLine: number } {
+  const lines = content.split('\n')
+  const trimmed = selectedText.trim()
+  if (!trimmed || lines.length === 0) return { startLine: 1, endLine: Math.max(1, lines.length) }
+
+  // Direct substring search first (handles code blocks & exact prose).
+  const directIdx = content.indexOf(trimmed)
+  if (directIdx >= 0) {
+    const startLine = content.slice(0, directIdx).split('\n').length
+    const spanLines = trimmed.split('\n').length
+    const endLine = Math.min(lines.length, startLine + spanLines - 1)
+    return { startLine, endLine }
+  }
+
+  // Fallback: match the first/last non-empty tokens of the selection against raw markdown lines
+  // (handles stripped markdown syntax like `# `, `**`, `` ` ``).
+  const parts = trimmed
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2)
+  const firstNeedle = (parts.slice(0, 4).join(' ') || trimmed.slice(0, 40)).toLowerCase()
+  const lastNeedle = (parts.slice(-3).join(' ') || firstNeedle).toLowerCase()
+
+  let startLine = 1
+  for (let i = 0; i < lines.length; i += 1) {
+    const plain = lines[i]!.replace(/[*_`#>[\]()]/g, '').toLowerCase()
+    if (plain.includes(firstNeedle) || (parts[0] && plain.includes(parts[0].toLowerCase()))) {
+      startLine = i + 1
+      break
+    }
+  }
+  let endLine = startLine
+  for (let i = startLine - 1; i < lines.length; i += 1) {
+    const plain = lines[i]!.replace(/[*_`#>[\]()]/g, '').toLowerCase()
+    if (plain.includes(lastNeedle)) {
+      endLine = i + 1
+      break
+    }
+  }
+  return { startLine, endLine: Math.max(startLine, endLine) }
+}
+
+export interface DocumentViewProps {
+  content: string
+  onRequestComment?: (anchor: DocumentSelectionAnchor) => void
+  onCursorChange?: (cursor: ArtifactPresenceCursor | null) => void
+}
+
+/** Document: markdown in a reading column with document typography and inline selection commenting. */
+export function DocumentView({ content, onRequestComment, onCursorChange }: DocumentViewProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [selectionAnchor, setSelectionAnchor] = useState<DocumentSelectionAnchor | null>(null)
+
+  useEffect(() => {
+    setSelectionAnchor(null)
+  }, [content])
+
   if (!content.trim()) return <EmptyState title="Empty document" description="This document is empty." />
+
+  function captureSelection() {
+    if (!onRequestComment && !onCursorChange) return
+    const sel = window.getSelection()
+    const root = containerRef.current
+    if (!sel || !root || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionAnchor(null)
+      return
+    }
+    const anchorNode = sel.anchorNode
+    const focusNode = sel.focusNode
+    if (!anchorNode || !focusNode || !root.contains(anchorNode) || !root.contains(focusNode)) {
+      return
+    }
+    const quote = sel.toString().trim()
+    if (!quote) {
+      setSelectionAnchor(null)
+      return
+    }
+    const { startLine, endLine } = resolveSelectionLines(content, quote)
+    const anchorRef = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
+    const next: DocumentSelectionAnchor = {
+      anchorKind: 'document_lines',
+      anchorRef,
+      anchorQuote: quote.slice(0, 400),
+      startLine,
+      endLine,
+    }
+    setSelectionAnchor(next)
+    onCursorChange?.({
+      kind: 'document',
+      startLine,
+      endLine,
+      quote: quote.slice(0, 120),
+    })
+  }
+
   return (
-    <div className="document-view">
-      <MarkdownView source={content} />
+    <div className="document-shell">
+      {onRequestComment && selectionAnchor ? (
+        <div className="document-selection-bar" role="region" aria-label="Selected document lines">
+          <Tag tone="accent">{selectionAnchor.anchorRef}</Tag>
+          <span className="muted small document-selection-quote">
+            “{selectionAnchor.anchorQuote.slice(0, 90)}
+            {selectionAnchor.anchorQuote.length > 90 ? '…' : ''}”
+          </span>
+          <span className="spacer" />
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onRequestComment(selectionAnchor)
+              setSelectionAnchor(null)
+            }}
+          >
+            Comment / @ai
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setSelectionAnchor(null)}>
+            Clear
+          </Button>
+        </div>
+      ) : null}
+      <div
+        ref={containerRef}
+        className="document-view"
+        onMouseUp={captureSelection}
+        onKeyUp={captureSelection}
+      >
+        <MarkdownView source={content} />
+      </div>
     </div>
   )
 }
@@ -41,6 +180,12 @@ export const SHEET_RENDER_COLUMN_CAP = 50
 
 const NUMERIC_CELL_RE = /^[+-]?\$?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?$/
 
+export interface SheetRangeAnchor {
+  anchorKind: 'sheet_range'
+  anchorRef: string
+  anchorQuote: string
+}
+
 export interface SheetGridProps {
   content: string
   /** Optional sheet title used for Excel (.xlsx) tab name and filename. */
@@ -50,13 +195,24 @@ export interface SheetGridProps {
   onSave?: (nextCsv: string) => Promise<void>
   /** Optional server-backed `.xlsx` exporter (used for stored/shared library artifacts). */
   onExportXlsx?: () => Promise<void> | void
+  /** Live collaboration cell-level LWW hook fired on every cell change. */
+  onCellEdit?: (row: number, col: number, value: string) => void
+  /** Called when the user clicks Comment / @ai on the currently selected cell or Shift-selected range. */
+  onRequestComment?: (anchor: SheetRangeAnchor) => void
+  /** Called when selection changes so live presence can broadcast the active cell/range. */
+  onSelectionChange?: (cursor: ArtifactPresenceCursor) => void
+  /** Remote collaborators currently connected to highlight their active cells. */
+  remotePeers?: ArtifactCollabPeer[]
+  /** Optional external range highlight (e.g. clicking an anchored comment badge). */
+  highlightRange?: { startRow: number; startCol: number; endRow: number; endCol: number } | null
 }
 
 /**
  * Interactive spreadsheet view with Excel-style column/row headers, a safe
  * built-in formula engine (`=SUM`, `=AVERAGE`, `=IF`, `=MIN`, `=MAX`, cell
- * references & ranges), formula bar, sorting/filtering, inline cell editing,
- * and real `.xlsx` formula export.
+ * references & ranges), formula bar, sorting/filtering, Shift-click range
+ * selection, live co-editor cell presence, inline cell editing, and real
+ * `.xlsx` formula export.
  */
 export function SheetGrid({
   content,
@@ -64,6 +220,11 @@ export function SheetGrid({
   editable = false,
   onSave,
   onExportXlsx,
+  onCellEdit,
+  onRequestComment,
+  onSelectionChange,
+  remotePeers = [],
+  highlightRange = null,
 }: SheetGridProps) {
   const parsed = useMemo(() => {
     try {
@@ -75,6 +236,7 @@ export function SheetGrid({
 
   const [draftRows, setDraftRows] = useState<string[][] | null>(null)
   const [selected, setSelected] = useState<{ row: number; col: number }>({ row: 0, col: 0 })
+  const [rangeEnd, setRangeEnd] = useState<{ row: number; col: number } | null>(null)
   const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null)
   const [filterText, setFilterText] = useState('')
   const [sortState, setSortState] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null)
@@ -84,11 +246,19 @@ export function SheetGrid({
 
   useEffect(() => {
     setDraftRows(null)
-    setEditingCell(null)
     setSaveError('')
-    setSortState(null)
-    setSelected({ row: 0, col: 0 })
   }, [content])
+
+  useEffect(() => {
+    if (!highlightRange) return
+    setSelected({ row: highlightRange.startRow, col: highlightRange.startCol })
+    setRangeEnd(
+      highlightRange.startRow === highlightRange.endRow &&
+        highlightRange.startCol === highlightRange.endCol
+        ? null
+        : { row: highlightRange.endRow, col: highlightRange.endCol },
+    )
+  }, [highlightRange])
 
   const activeRows = draftRows ?? parsed.rows
   const dirty = draftRows !== null
@@ -104,6 +274,18 @@ export function SheetGrid({
     [activeRows, colCount],
   )
 
+  const peerCellMap = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const peer of remotePeers) {
+      if (peer.cursor?.kind !== 'sheet') continue
+      const key = `${peer.cursor.row}:${peer.cursor.col}`
+      const names = map.get(key) ?? []
+      names.push(peer.name)
+      map.set(key, names)
+    }
+    return map
+  }, [remotePeers])
+
   if (parsed.error && !draftRows) {
     return (
       <div className="sheet-grid-wrap">
@@ -117,12 +299,29 @@ export function SheetGrid({
     return <EmptyState title="Empty sheet" description="This sheet is empty." />
   }
 
-  const canEdit = Boolean(editable && onSave)
+  const canEdit = Boolean(editable && (onSave || onCellEdit))
 
   function cloneGrid(): string[][] {
     return activeRows.map((row) =>
       Array.from({ length: colCount }, (_, c) => row[c] ?? ''),
     )
+  }
+
+  function selectCell(r: number, c: number, extendRange = false) {
+    const nextAnchor = extendRange ? selected : { row: r, col: c }
+    const nextEnd = extendRange ? { row: r, col: c } : null
+    setSelected(nextAnchor)
+    setRangeEnd(nextEnd)
+    const endRow = nextEnd?.row ?? nextAnchor.row
+    const endCol = nextEnd?.col ?? nextAnchor.col
+    onSelectionChange?.({
+      kind: 'sheet',
+      row: Math.min(nextAnchor.row, endRow),
+      col: Math.min(nextAnchor.col, endCol),
+      endRow: Math.max(nextAnchor.row, endRow),
+      endCol: Math.max(nextAnchor.col, endCol),
+      ref: formatSheetRangeRef(nextAnchor.row, nextAnchor.col, endRow, endCol),
+    })
   }
 
   function updateCell(r: number, c: number, value: string) {
@@ -132,6 +331,7 @@ export function SheetGrid({
     next[r]![c] = value
     setDraftRows(next)
     setSaveError('')
+    onCellEdit?.(r, c, value)
   }
 
   function handleAddRow() {
@@ -139,7 +339,7 @@ export function SheetGrid({
     const next = cloneGrid()
     next.push(Array.from({ length: Math.max(colCount, 1) }, () => ''))
     setDraftRows(next)
-    setSelected({ row: next.length - 1, col: 0 })
+    selectCell(next.length - 1, 0)
   }
 
   function handleAddColumn() {
@@ -149,7 +349,7 @@ export function SheetGrid({
       idx === 0 ? `Column ${columnIndexToLabel(colCount)}` : '',
     ])
     setDraftRows(next)
-    setSelected({ row: 0, col: colCount })
+    selectCell(0, colCount)
   }
 
   function handleDeleteRow() {
@@ -157,7 +357,7 @@ export function SheetGrid({
     const targetRow = Math.min(selected.row, activeRows.length - 1)
     const next = cloneGrid().filter((_, idx) => idx !== targetRow)
     setDraftRows(next)
-    setSelected({ row: Math.max(0, targetRow - 1), col: selected.col })
+    selectCell(Math.max(0, targetRow - 1), selected.col)
     setEditingCell(null)
   }
 
@@ -166,7 +366,7 @@ export function SheetGrid({
     const targetCol = Math.min(selected.col, colCount - 1)
     const next = cloneGrid().map((row) => row.filter((_, idx) => idx !== targetCol))
     setDraftRows(next)
-    setSelected({ row: selected.row, col: Math.max(0, targetCol - 1) })
+    selectCell(selected.row, Math.max(0, targetCol - 1))
     setEditingCell(null)
   }
 
@@ -261,13 +461,37 @@ export function SheetGrid({
 
   const clampedRow = Math.min(selected.row, activeRows.length - 1)
   const clampedCol = Math.min(selected.col, Math.max(colCount - 1, 0))
+  const clampedEndRow = Math.min(rangeEnd?.row ?? clampedRow, activeRows.length - 1)
+  const clampedEndCol = Math.min(rangeEnd?.col ?? clampedCol, Math.max(colCount - 1, 0))
+  const selR0 = Math.min(clampedRow, clampedEndRow)
+  const selR1 = Math.max(clampedRow, clampedEndRow)
+  const selC0 = Math.min(clampedCol, clampedEndCol)
+  const selC1 = Math.max(clampedCol, clampedEndCol)
+
   const selectedCell = evaluated[clampedRow]?.[clampedCol]
-  const selectedRef = `${columnIndexToLabel(clampedCol)}${clampedRow + 1}`
+  const selectedRef = formatSheetRangeRef(selR0, selC0, selR1, selC1)
+
+  function handleCommentSelectedRange() {
+    if (!onRequestComment) return
+    const snippetRows: string[][] = []
+    for (let r = selR0; r <= Math.min(selR1, selR0 + 8); r += 1) {
+      const rowSlice: string[] = []
+      for (let c = selC0; c <= Math.min(selC1, selC0 + 8); c += 1) {
+        rowSlice.push(activeRows[r]?.[c] ?? '')
+      }
+      snippetRows.push(rowSlice)
+    }
+    onRequestComment({
+      anchorKind: 'sheet_range',
+      anchorRef: selectedRef,
+      anchorQuote: serializeCsv(snippetRows).slice(0, 400),
+    })
+  }
 
   return (
     <div className="sheet-shell">
       <div className="sheet-toolbar">
-        <span className="sheet-cell-ref" aria-label="Selected cell">
+        <span className="sheet-cell-ref" aria-label="Selected cell or range" title="Shift+Click another cell to select a range">
           {selectedRef}
         </span>
         <input
@@ -292,6 +516,11 @@ export function SheetGrid({
           value={filterText}
           onChange={(e) => setFilterText(e.target.value)}
         />
+        {onRequestComment ? (
+          <Button variant="secondary" size="sm" onClick={handleCommentSelectedRange}>
+            Comment / @ai
+          </Button>
+        ) : null}
         <div className="sheet-toolbar-actions">
           {canEdit ? (
             <>
@@ -322,7 +551,7 @@ export function SheetGrid({
               >
                 Del col
               </button>
-              {dirty ? (
+              {dirty && onSave ? (
                 <>
                   <button
                     type="button"
@@ -400,6 +629,13 @@ export function SheetGrid({
                   {Array.from({ length: colCount }, (_, c) => {
                     const cell = evalRow[c]
                     const isSelected = clampedRow === r && clampedCol === c
+                    const isInRange =
+                      (selR0 !== selR1 || selC0 !== selC1) &&
+                      r >= selR0 &&
+                      r <= selR1 &&
+                      c >= selC0 &&
+                      c <= selC1
+                    const peerNames = peerCellMap.get(`${r}:${c}`)
                     const isEditing =
                       canEdit && editingCell?.row === r && editingCell?.col === c
                     const display = cell?.display ?? ''
@@ -410,20 +646,28 @@ export function SheetGrid({
                     const classes = [
                       isNumeric ? 'num' : '',
                       isSelected ? 'sheet-cell-selected' : '',
+                      isInRange ? 'sheet-cell-in-range' : '',
+                      peerNames ? 'sheet-cell-peer' : '',
                       cell?.error ? 'sheet-cell-error' : '',
                       cell?.isFormula ? 'sheet-cell-formula' : '',
                     ]
                       .filter(Boolean)
                       .join(' ')
+                    const cellTitle = [
+                      cell?.isFormula ? `${cell.raw} → ${display}` : '',
+                      peerNames ? `Collaborator: ${peerNames.join(', ')}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                     return (
                       <td
                         key={c}
                         className={classes || undefined}
-                        title={cell?.isFormula ? `${cell.raw} → ${display}` : undefined}
-                        onClick={() => setSelected({ row: r, col: c })}
+                        title={cellTitle || undefined}
+                        onClick={(e) => selectCell(r, c, e.shiftKey)}
                         onDoubleClick={() => {
                           if (!canEdit) return
-                          setSelected({ row: r, col: c })
+                          selectCell(r, c, false)
                           setEditingCell({ row: r, col: c })
                         }}
                       >
@@ -439,17 +683,11 @@ export function SheetGrid({
                               if (e.key === 'Enter') {
                                 e.preventDefault()
                                 setEditingCell(null)
-                                setSelected({
-                                  row: Math.min(r + 1, activeRows.length - 1),
-                                  col: c,
-                                })
+                                selectCell(Math.min(r + 1, activeRows.length - 1), c)
                               } else if (e.key === 'Tab') {
                                 e.preventDefault()
                                 setEditingCell(null)
-                                setSelected({
-                                  row: r,
-                                  col: Math.min(c + 1, colCount - 1),
-                                })
+                                selectCell(r, Math.min(c + 1, colCount - 1))
                               } else if (e.key === 'Escape') {
                                 e.preventDefault()
                                 setEditingCell(null)
@@ -552,10 +790,15 @@ export function SlidesView({ content }: { content: string }) {
  * `frame-src 'none'` stops the artifact navigating its own frame away
  * (#61, see sandboxed-html.ts), and an explicit click-to-run gate so
  * untrusted streamed or org-shared HTML never auto-executes on render.
+ *
+ * Also offers 1-click "Download standalone app (.html)" and an "Install as app"
+ * dialog for running the app offline outside the hub's origin.
  */
 export function InteractiveAppView({ content, title }: { content: string; title?: string }) {
   const [running, setRunning] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
+  const [installOpen, setInstallOpen] = useState(false)
+  const [copiedHtml, setCopiedHtml] = useState(false)
   const wrappedContent = useMemo(() => buildSandboxedArtifactDocument(content), [content])
 
   useEffect(() => {
@@ -566,11 +809,36 @@ export function InteractiveAppView({ content, title }: { content: string; title?
     return <EmptyState title="Empty app" description="This interactive app is empty." />
   }
 
+  const appTitle = title?.trim() || 'Interactive App'
+  const filename = slugifyAppFilename(appTitle)
+
+  async function handleCopyStandalone() {
+    try {
+      await navigator.clipboard.writeText(buildStandaloneAppHtml(content, appTitle))
+      setCopiedHtml(true)
+      setTimeout(() => setCopiedHtml(false), 2000)
+    } catch {
+      // clipboard unavailable
+    }
+  }
+
   return (
     <div className="interactive-app-view">
       <div className="small interactive-app-toolbar">
-        <span className="muted">Sandboxed HTML (isolated origin; network loads, navigation and prerender blocked)</span>
+        <span className="muted">
+          Sandboxed HTML (isolated origin; network loads, navigation and prerender blocked)
+        </span>
         <span className="spacer" />
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => downloadStandaloneAppHtml(content, appTitle)}
+        >
+          Download standalone app (.html)
+        </Button>
+        <Button variant="secondary" size="sm" onClick={() => setInstallOpen(true)}>
+          Install as app
+        </Button>
         {running ? (
           <>
             <button
@@ -630,6 +898,53 @@ export function InteractiveAppView({ content, title }: { content: string; title?
           </button>
         </div>
       )}
+
+      <Dialog
+        open={installOpen}
+        onOpenChange={setInstallOpen}
+        title={`Install “${appTitle}” as standalone app`}
+        description="Package this artifact as a self-contained offline HTML app with embedded icon and manifest — zero external CDNs or hub cookies."
+        size="md"
+        footer={
+          <ButtonGroup>
+            <Button
+              variant="primary"
+              onClick={() => downloadStandaloneAppHtml(content, appTitle)}
+            >
+              Download {filename}
+            </Button>
+            <Button variant="secondary" onClick={() => void handleCopyStandalone()}>
+              {copiedHtml ? 'Copied HTML' : 'Copy standalone HTML'}
+            </Button>
+            <Button variant="ghost" onClick={() => setInstallOpen(false)}>
+              Close
+            </Button>
+          </ButtonGroup>
+        }
+      >
+        <div className="install-app-dialog">
+          <div className="install-app-meta">
+            <Tag tone="ok">100% offline</Tag>
+            <Tag tone="neutral">Isolated from hub session</Tag>
+            <Tag tone="neutral">{filename}</Tag>
+          </div>
+          <ol className="install-app-steps">
+            <li>
+              Click <strong>Download {filename}</strong> to save a single self-contained HTML file
+              with an embedded viewport, SVG app icon, and offline manifest.
+            </li>
+            <li>
+              Double-click the downloaded file to launch it in your browser outside Overseeker&apos;s
+              origin (works offline with no server required).
+            </li>
+            <li>
+              Pin or install it as a desktop app via your browser menu (<strong>Add to Dock</strong>{' '}
+              on macOS Safari, or <strong>Save and share → Create shortcut / Install page as app</strong>{' '}
+              in Chromium/Edge).
+            </li>
+          </ol>
+        </div>
+      </Dialog>
     </div>
   )
 }

@@ -67,6 +67,11 @@ import {
 import { requireProjectRow } from './projects.js'
 import { getOrgGovernancePolicy } from '../org-governance.js'
 import { FixedWindowRateLimiter, RATE_LIMITED_ERROR } from '../rate-limit.js'
+import type { ArtifactCollabHub } from '../artifact-collab.js'
+
+export interface ArtifactRouteDeps {
+  collabHub?: ArtifactCollabHub
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
@@ -116,12 +121,13 @@ const EXPORT_SANDBOX_CSP = "sandbox; default-src 'none'; frame-ancestors 'none'"
  * Org-shared links (#14/#29) require presenting the share token on
  * `/api/artifacts/shared/:token*` rather than granting ID-only access.
  */
-async function isArtifactVisible(
+export async function isArtifactVisible(
   db: Db,
   session: { org: { id: string }; user: { id: string } },
   row: RichArtifactRow,
 ): Promise<boolean> {
   if (row.created_by === session.user.id) return true
+  if (row.org_editable === 1) return true
   if (row.conversation_id) {
     return (
       (await findVisibleConversationRow(db, session.org.id, session.user.id, row.conversation_id, { thaw: false })) !==
@@ -129,6 +135,27 @@ async function isArtifactVisible(
     )
   }
   return row.project_id !== null && row.origin === 'user'
+}
+
+/** Whether the caller may edit content/title of this artifact (creator, or same-org teammate when org_editable = 1). */
+export function isArtifactEditable(
+  row: Pick<RichArtifactRow, 'created_by' | 'org_editable'>,
+  userId: string,
+): boolean {
+  return row.created_by === userId || row.org_editable === 1
+}
+
+/** Whether the caller is allowed to see the source conversation metadata attached to an artifact. */
+export async function canSeeArtifactConversation(
+  db: Db,
+  session: { org: { id: string }; user: { id: string } },
+  row: RichArtifactRow,
+): Promise<boolean> {
+  if (row.created_by === session.user.id || !row.conversation_id) return true
+  return (
+    (await findVisibleConversationRow(db, session.org.id, session.user.id, row.conversation_id, { thaw: false })) !==
+    null
+  )
 }
 
 /** Resolve an active, non-expired org-shared artifact by token (signed-in org members only). */
@@ -246,7 +273,7 @@ async function sendArtifactExport(
 }
 
 /** Load an artifact the user may see; invisible is the same 404 as missing. */
-async function requireVisibleArtifactRow(
+export async function requireVisibleArtifactRow(
   db: Db,
   session: { org: { id: string }; user: { id: string } },
   id: string,
@@ -257,11 +284,11 @@ async function requireVisibleArtifactRow(
 }
 
 /**
- * Load an artifact the user may EDIT: the artifact's creator only. A
- * user who can see it but did not create it (a conversation sharee, a
- * project collaborator) gets the read-only 403; anyone else a 404.
+ * Load an artifact the user may MANAGE (delete / publish / toggle org_editable):
+ * the artifact's creator only. A user who can see it but did not create it gets
+ * 403; anyone else a 404.
  */
-async function requireOwnedArtifactRow(
+export async function requireOwnedArtifactRow(
   db: Db,
   session: { org: { id: string }; user: { id: string } },
   id: string,
@@ -292,7 +319,11 @@ const EXPORT_FORMATS: Record<RichArtifactKind, readonly ExportFormat[]> = {
   app: ['source', 'html'],
 }
 
-export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
+export function registerArtifactRoutes(
+  app: FastifyInstance,
+  db: Db,
+  deps: ArtifactRouteDeps = {},
+): void {
   app.get('/api/artifacts', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -317,12 +348,14 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
         clauses.push(`a.project_id = $${params.length}`)
       }
       // Per-user visibility (mirrors isArtifactVisible): the creator's
-      // artifacts, artifacts of conversations shared with the caller,
-      // and standalone user-created project artifacts (never run artifacts
-      // detached from a deleted private conversation).
+      // artifacts, workspace co-editable artifacts (`org_editable = 1`),
+      // artifacts of conversations shared with the caller, and standalone
+      // user-created project artifacts (never run artifacts detached from a
+      // deleted private conversation).
       params.push(session.user.id)
       clauses.push(
         `(a.created_by = $${params.length}
+          OR a.org_editable = 1
           OR EXISTS (SELECT 1 FROM conversation_shares s
                       WHERE s.conversation_id = a.conversation_id
                         AND s.shared_with_user_id = $${params.length})
@@ -334,9 +367,17 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
          ORDER BY a.updated_at DESC, a.id ASC`,
         params,
       )
-      return reply.send(
-        rows.map((row) => rowToRichArtifactSummary(row, { viewerUserId: session.user.id })),
-      )
+      const summaries = []
+      for (const row of rows) {
+        const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+        summaries.push(
+          rowToRichArtifactSummary(row, {
+            viewerUserId: session.user.id,
+            redactConversation: !canSeeConvo,
+          }),
+        )
+      }
+      return reply.send(summaries)
     } catch (err) {
       return sendError(reply, err)
     }
@@ -600,8 +641,10 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
     try {
       const session = await requireSession(db, request)
       const row = await requireVisibleArtifactRow(db, session, artifactIdParam(request))
+      const canSeeConvo = await canSeeArtifactConversation(db, session, row)
       const detail = await getRichArtifactDetail(db, session.org.id, row.id, {
         viewerUserId: session.user.id,
+        redactConversation: !canSeeConvo,
       })
       if (!detail) throw new NotFoundError('Artifact not found')
       return reply.send(detail)
@@ -613,32 +656,81 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
   app.patch('/api/artifacts/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
-      const row = await requireOwnedArtifactRow(db, session, artifactIdParam(request))
+      const row = await requireVisibleArtifactRow(db, session, artifactIdParam(request))
       const body = asRecord(request.body)
-      if (typeof body.title !== 'string' || !body.title.trim()) {
+      const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title')
+      const hasOrgEditable = Object.prototype.hasOwnProperty.call(body, 'orgEditable')
+      if (!hasTitle && !hasOrgEditable) {
         throw new BadRequestError('title is required')
       }
-      const title = resolveRichArtifactTitle(row.kind, '', body.title)
+
+      const isCreator = row.created_by === session.user.id
+      if (hasOrgEditable) {
+        if (!isCreator) {
+          throw new ForbiddenError('only the artifact creator can change workspace co-editing')
+        }
+        if (typeof body.orgEditable !== 'boolean') {
+          throw new BadRequestError('orgEditable must be a boolean')
+        }
+      }
+
+      let nextTitle = row.title
+      if (hasTitle) {
+        if (!isArtifactEditable(row, session.user.id)) {
+          throw new ForbiddenError('this artifact is shared with you read-only; only its creator can edit it')
+        }
+        if (typeof body.title !== 'string' || !body.title.trim()) {
+          throw new BadRequestError('title is required')
+        }
+        nextTitle = resolveRichArtifactTitle(row.kind, '', body.title)
+      }
+
+      const nextOrgEditable = hasOrgEditable ? (body.orgEditable ? 1 : 0) : row.org_editable
       const changed = await db.run(
-        'UPDATE rich_artifacts SET title = $1, updated_at = $2 WHERE id = $3 AND org_id = $4',
-        [title, nowIso(), row.id, session.org.id],
+        'UPDATE rich_artifacts SET title = $1, org_editable = $2, updated_at = $3 WHERE id = $4 AND org_id = $5',
+        [nextTitle, nextOrgEditable, nowIso(), row.id, session.org.id],
       )
       // A delete landing anywhere after the existence check above makes
-      // the rename a not-found, never a 500 from dereferencing the
+      // the update a not-found, never a 500 from dereferencing the
       // vanished row on the re-fetch (review round 3, Q-A9).
       if (changed === 0) throw new NotFoundError('Artifact not found')
       const updated = await getRichArtifactRow(db, session.org.id, row.id)
       if (!updated) throw new NotFoundError('Artifact not found')
-      await writeAudit(db, {
-        orgId: session.org.id,
-        actorUserId: session.user.id,
-        action: AUDIT_ACTIONS.artifactUpdate,
-        targetType: 'artifact',
-        targetId: row.id,
-        metadata: { kind: row.kind, title },
-        ip: clientIp(request),
-      })
-      return reply.send(rowToRichArtifactSummary(updated, { viewerUserId: session.user.id }))
+
+      if (hasOrgEditable && nextOrgEditable !== row.org_editable) {
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.artifactCollabToggle,
+          targetType: 'artifact',
+          targetId: row.id,
+          metadata: { kind: row.kind, orgEditable: nextOrgEditable === 1 },
+          ip: clientIp(request),
+        })
+        await deps.collabHub?.notifyPermissionsChanged(
+          session.org.id,
+          row.id,
+          nextOrgEditable === 1,
+        )
+      }
+      if (hasTitle) {
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.artifactUpdate,
+          targetType: 'artifact',
+          targetId: row.id,
+          metadata: { kind: row.kind, title: nextTitle },
+          ip: clientIp(request),
+        })
+      }
+      const canSeeConvo = await canSeeArtifactConversation(db, session, updated)
+      return reply.send(
+        rowToRichArtifactSummary(updated, {
+          viewerUserId: session.user.id,
+          redactConversation: !canSeeConvo,
+        }),
+      )
     } catch (err) {
       return sendError(reply, err)
     }
@@ -648,26 +740,30 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
     try {
       const session = await requireSession(db, request)
       const row = await requireOwnedArtifactRow(db, session, artifactIdParam(request))
-      // One transaction with the artifact row locked: the versions and
-      // the artifact are deleted together or not at all (a partial
+      // One transaction with the artifact row locked: the versions,
+      // comments, and the artifact are deleted together or not at all (a partial
       // failure once left a listed artifact with all content gone),
       // and a version append racing the delete serializes on the same
       // lock append takes, so it can never leave orphan version rows
-      // behind (review round 3, Q-A3). The versions table's foreign
-      // key (schema v23, ON DELETE CASCADE) is the storage-level
-      // backstop for the same invariant.
+      // behind (review round 3, Q-A3). The foreign keys (ON DELETE CASCADE)
+      // are the storage-level backstop for the same invariant.
       await withTransaction(db, async (tx) => {
         const locked = await tx.get<{ id: string }>(
           'SELECT id FROM rich_artifacts WHERE id = $1 AND org_id = $2 FOR UPDATE',
           [row.id, session.org.id],
         )
         if (!locked) throw new NotFoundError('Artifact not found')
+        await tx.run('DELETE FROM artifact_comments WHERE artifact_id = $1 AND org_id = $2', [
+          row.id,
+          session.org.id,
+        ])
         await tx.run('DELETE FROM rich_artifact_versions WHERE artifact_id = $1', [row.id])
         await tx.run('DELETE FROM rich_artifacts WHERE id = $1 AND org_id = $2', [
           row.id,
           session.org.id,
         ])
       })
+      deps.collabHub?.notifyArtifactDeleted(session.org.id, row.id)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -686,7 +782,12 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
   app.post('/api/artifacts/:id/versions', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
-      const row = await requireOwnedArtifactRow(db, session, artifactIdParam(request))
+      const row = await requireVisibleArtifactRow(db, session, artifactIdParam(request))
+      if (!isArtifactEditable(row, session.user.id)) {
+        throw new ForbiddenError(
+          'this artifact is shared with you read-only; ask its creator to enable workspace co-editing',
+        )
+      }
       const body = asRecord(request.body)
       const content = validateRichArtifactContent(row.kind, body.content)
       // Optional optimistic-concurrency claim: the version the
@@ -709,6 +810,23 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
         baseVersion,
       )
       if (!updated) throw new NotFoundError('Artifact not found')
+      const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+      const payload = canSeeConvo
+        ? updated
+        : {
+            ...updated,
+            conversationId: undefined,
+            conversationTitle: undefined,
+            sourceMessageId: undefined,
+          }
+      deps.collabHub?.notifyExternalVersion(
+        session.org.id,
+        row.id,
+        updated.currentVersion,
+        updated.content,
+        session.user.id,
+        updated.updatedAt,
+      )
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -718,7 +836,7 @@ export function registerArtifactRoutes(app: FastifyInstance, db: Db): void {
         metadata: { kind: row.kind, title: row.title, version: updated.currentVersion },
         ip: clientIp(request),
       })
-      return reply.send(updated)
+      return reply.send(payload)
     } catch (err) {
       return sendError(reply, err)
     }

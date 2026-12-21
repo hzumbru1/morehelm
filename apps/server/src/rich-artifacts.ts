@@ -36,6 +36,7 @@ export interface RichArtifactRow {
   origin: 'run' | 'user'
   created_by: string | null
   current_version: number
+  org_editable: number
   org_share_token: string | null
   org_shared_at: string | null
   org_share_expires_at: string | null
@@ -47,7 +48,7 @@ export interface RichArtifactRow {
 
 export const RICH_ARTIFACT_SELECT = `
   a.id, a.org_id, a.conversation_id, a.project_id, a.source_message_id,
-  a.kind, a.title, a.origin, a.created_by, a.current_version,
+  a.kind, a.title, a.origin, a.created_by, a.current_version, a.org_editable,
   a.org_share_token, a.org_shared_at, a.org_share_expires_at,
   a.created_at, a.updated_at,
   c.title AS conversation_title, p.name AS project_name`
@@ -75,6 +76,7 @@ export function rowToRichArtifactSummary(
     title: row.title,
     origin: row.origin,
     currentVersion: row.current_version,
+    orgEditable: row.org_editable === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

@@ -232,19 +232,28 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/transcribe', 'Audio the caller uploads for transcription; nothing is stored against another user.'),
 
   // routes/artifacts.ts
-  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
   session('GET', '/api/artifacts/shared/:token', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/versions/:version', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/export', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('POST', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('DELETE', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
-  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('PATCH', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('DELETE', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('POST', '/api/artifacts/:id/versions', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('PATCH', '/api/artifacts/:id', 'Rename an artifact the caller may edit (creator or org_editable teammate); toggling orgEditable is creator-only.'),
+  session('DELETE', '/api/artifacts/:id', 'Delete the caller\'s own artifact (creator-only even when org_editable is enabled).'),
+  session('POST', '/api/artifacts/:id/versions', 'Append a version to an artifact the caller may edit (creator or same-org teammate when org_editable = 1).'),
+  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+
+  // routes/artifact-collab.ts
+  socket('GET', '/api/artifacts/:id/collab', 'Real-time collaborative presence and editing room on a visible artifact, re-authorized periodically so logout, offboarding, deletion, or revoking org_editable closes or downgrades the socket.'),
+  session('GET', '/api/artifacts/:id/comments', 'Anchored inline comments on an artifact the caller may see.'),
+  session('POST', '/api/artifacts/:id/comments', 'Add an anchored inline comment or reply on an artifact the caller may see.'),
+  session('PATCH', '/api/artifacts/:id/comments/:commentId', 'Resolve/reopen a comment (author or artifact editor) or edit comment text (author only) on a visible artifact.'),
+  session('DELETE', '/api/artifacts/:id/comments/:commentId', 'Delete a comment on a visible artifact (comment author or artifact creator only).'),
+  session('POST', '/api/artifacts/:id/comments/:commentId/ask-ai', 'Run a targeted @ai patch proposal scoped to the anchored slice on the caller\'s own device/model (comment author or artifact editor).'),
+  session('POST', '/api/artifacts/:id/comments/:commentId/apply', 'Apply a stored @ai patch proposal as a new artifact version (creator or org_editable teammate only).'),
 
   // routes/search.ts
   session('GET', '/api/search', 'Only what the caller may already see: their conversations, shared ones, and org projects.'),

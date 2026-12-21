@@ -1648,6 +1648,7 @@ export function App() {
               onCreateWithAi={handleCreateArtifactWithAi}
               onEditWithAi={handleEditArtifactWithAi}
               currentUserId={session.user.id}
+              devices={runnableDevices}
               initialSharedToken={pendingArtifactToken}
               onSharedTokenConsumed={() => setPendingArtifactToken(null)}
             />

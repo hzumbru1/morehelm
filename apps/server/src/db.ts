@@ -1880,7 +1880,7 @@ CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
 
--- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks).
+-- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks, collaborative artifacts & comments).
 ALTER TABLE oauth_connector_apps
   DROP CONSTRAINT IF EXISTS oauth_connector_apps_provider_check;
 ALTER TABLE oauth_connector_apps
@@ -1908,6 +1908,32 @@ CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_search
   ON project_attachment_chunks USING GIN (search_vector);
 CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_scope
   ON project_attachment_chunks (org_id, project_id, attachment_id);
+
+ALTER TABLE rich_artifacts ADD COLUMN IF NOT EXISTS org_editable INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS artifact_comments (
+  id                  TEXT PRIMARY KEY,
+  org_id              TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  artifact_id         TEXT NOT NULL REFERENCES rich_artifacts(id) ON DELETE CASCADE,
+  parent_id           TEXT REFERENCES artifact_comments(id) ON DELETE CASCADE,
+  author_user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  anchor_kind         TEXT NOT NULL CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'general')),
+  anchor_ref          TEXT,
+  anchor_quote        TEXT,
+  body                TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  ai_proposed_content TEXT,
+  ai_summary          TEXT,
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  resolved_at         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_artifact
+  ON artifact_comments (artifact_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_org_artifact
+  ON artifact_comments (org_id, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_parent
+  ON artifact_comments (parent_id);
 -- END schema v55.
 `
 

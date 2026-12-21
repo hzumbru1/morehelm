@@ -1257,7 +1257,7 @@ async function main() {
         enabled: true,
       }),
     })
-    await fetch(`${baseUrl}/api/artifacts`, {
+    const seededDocRes = await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
       body: JSON.stringify({
@@ -1274,6 +1274,25 @@ async function main() {
           '| eu-west-1 | Telemetry Collector | 118.2 | 99.41% | Observability | Degraded |',
           '| ap-northeast-1 | Artifact Sync Worker | 31.0 | 100.00% | Storage Team | Healthy |',
           '',
+          '```chart',
+          JSON.stringify({
+            type: 'bar',
+            title: 'Regional P99 Latency (ms)',
+            labels: ['us-east-1', 'eu-west-1', 'ap-northeast-1'],
+            series: [
+              { name: 'Before', values: [142, 198, 115] },
+              { name: 'After', values: [42.5, 118.2, 31.0] },
+            ],
+          }),
+          '```',
+          '',
+          '```mermaid',
+          'flowchart LR',
+          '  A[Build Release] --> B{Canary OK?}',
+          '  B -->|Yes| C[Rollout 100%]',
+          '  B -->|No| D[Auto Rollback]',
+          '```',
+          '',
           '```bash',
           'npm run doctor -- --url https://overseeker-hub.example.ts.net/api/health/very-long-diagnostic-path-without-spaces-0123456789abcdef',
           '```',
@@ -1282,7 +1301,33 @@ async function main() {
         ].join('\n'),
       }),
     })
-    await fetch(`${baseUrl}/api/artifacts`, {
+    const seededDoc = seededDocRes.ok ? await seededDocRes.json() : null
+    if (seededDoc?.id) {
+      await fetch(`${baseUrl}/api/artifacts/${seededDoc.id}`, {
+        method: 'PATCH',
+        headers: apiHeaders,
+        body: JSON.stringify({ orgEditable: true }),
+      })
+      const docCommentRes = await fetch(`${baseUrl}/api/artifacts/${seededDoc.id}/comments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          anchorKind: 'document_lines',
+          anchorRef: 'L3-L3',
+          anchorQuote: 'Summary of regional checks, rollback triggers, and verification commands.',
+          body: '@ai tighten rollback trigger guidance to automated failover under 150ms',
+        }),
+      })
+      const docComment = docCommentRes.ok ? await docCommentRes.json() : null
+      if (docComment?.id) {
+        await fetch(`${baseUrl}/api/artifacts/${seededDoc.id}/comments/${docComment.id}/ask-ai`, {
+          method: 'POST',
+          headers: apiHeaders,
+          body: JSON.stringify({ harness: 'mock' }),
+        })
+      }
+    }
+    const seededSheetRes = await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
       body: JSON.stringify({
@@ -1297,6 +1342,32 @@ async function main() {
         ].join('\n'),
       }),
     })
+    const seededSheet = seededSheetRes.ok ? await seededSheetRes.json() : null
+    if (seededSheet?.id) {
+      await fetch(`${baseUrl}/api/artifacts/${seededSheet.id}`, {
+        method: 'PATCH',
+        headers: apiHeaders,
+        body: JSON.stringify({ orgEditable: true }),
+      })
+      const sheetCommentRes = await fetch(`${baseUrl}/api/artifacts/${seededSheet.id}/comments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          anchorKind: 'sheet_range',
+          anchorRef: 'F2:G3',
+          anchorQuote: '18.4,74.2\n24.1,118.9',
+          body: '@ai verify P99 latency targets after caching rollout',
+        }),
+      })
+      const sheetComment = sheetCommentRes.ok ? await sheetCommentRes.json() : null
+      if (sheetComment?.id) {
+        await fetch(`${baseUrl}/api/artifacts/${seededSheet.id}/comments/${sheetComment.id}/ask-ai`, {
+          method: 'POST',
+          headers: apiHeaders,
+          body: JSON.stringify({ harness: 'mock' }),
+        })
+      }
+    }
     await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
@@ -1607,12 +1678,20 @@ async function main() {
     await auditView(page, '12-artifacts-desktop', results)
 
     await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
-    await page.sleep(250)
+    await page.sleep(300)
     await auditView(page, '12b-artifact-document-desktop', results)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'artifact comments panel')
+    await page.sleep(250)
+    await auditView(page, '12b2-artifact-document-comments-desktop', results)
 
     await page.clickText('.library-list button', 'Quarterly Token Usage')
-    await page.sleep(250)
+    await page.sleep(300)
     await auditView(page, '12c-artifact-sheet-desktop', results)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'sheet comments panel')
+    await page.sleep(250)
+    await auditView(page, '12c2-artifact-sheet-comments-desktop', results)
 
     await page.clickText('.library-list button', 'Zero-Trust Review Deck')
     await page.sleep(250)
@@ -1621,6 +1700,12 @@ async function main() {
     await page.clickText('.library-list button', 'Latency Budget Interactive Calculator')
     await page.sleep(250)
     await auditView(page, '12e-artifact-app-paused-desktop', results)
+    await page.clickText('.interactive-app-toolbar button', 'Install as app')
+    await page.waitFor(`!!document.querySelector('[role="dialog"] .install-app-dialog')`, 'install as app dialog')
+    await page.sleep(200)
+    await auditView(page, '12e2-artifact-app-install-dialog-desktop', results)
+    await page.clickText('[role="dialog"] button', 'Close')
+    await page.sleep(150)
     await page.clickText('.library-detail button', 'Run interactive preview')
     await page.sleep(250)
     await auditView(page, '12f-artifact-app-running-desktop', results)
@@ -1785,6 +1870,12 @@ async function main() {
 
     await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)
+    await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
+    await page.sleep(250)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'mobile artifact comments panel')
+    await page.sleep(200)
+    await auditView(page, '37b2-artifact-collab-mobile', results)
 
     // Open Project Workspace on Mobile 390x844
     await page.clickExactAriaOrTitle('Open workspace menu')
@@ -1873,6 +1964,13 @@ async function main() {
     await auditView(page, '39e-help-light', results)
     await page.openNavPane('Artifacts')
     await auditView(page, '39f-artifacts-light', results)
+    await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
+    await page.sleep(250)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'light artifact comments panel')
+    await page.sleep(250)
+    await auditView(page, '39f2-artifact-collab-light', results)
+
     await page.openNavPane('Devices')
     await page.clickText('.devices-body button', 'Set up this computer')
     await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard light')

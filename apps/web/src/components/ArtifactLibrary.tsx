@@ -1,15 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import type {
-  RichArtifact,
-  RichArtifactKind,
-  RichArtifactSummary,
+import {
+  parseCsv,
+  parseSheetRangeRef,
+  serializeCsv,
+  type ArtifactCollabClientFrame,
+  type ArtifactCollabPeer,
+  type ArtifactCollabServerFrame,
+  type ArtifactComment,
+  type ArtifactCommentAnchorKind,
+  type ArtifactPresenceCursor,
+  type Device,
+  type RichArtifact,
+  type RichArtifactKind,
+  type RichArtifactSummary,
 } from '@overseeker/shared'
 import {
   addRichArtifactVersion,
+  applyAiArtifactCommentPatch,
+  artifactCollabSocketUrl,
+  askAiOnArtifactComment,
+  createArtifactComment,
   createRichArtifact,
+  deleteArtifactComment,
   deleteRichArtifact,
   downloadRichArtifactExport,
+  ensureCsrfToken,
   errorMessage,
   exportRichArtifact,
   exportSharedRichArtifact,
@@ -17,21 +33,40 @@ import {
   getRichArtifactVersion,
   getSharedRichArtifact,
   getSharedRichArtifactVersion,
+  listArtifactComments,
   listRichArtifacts,
   publishRichArtifact,
   renameRichArtifact,
   unpublishRichArtifact,
+  updateArtifactComment,
+  updateRichArtifact,
   type RichArtifactExportFormat,
 } from '../api.js'
-import { DocumentView, InteractiveAppView, SheetGrid, SlidesView } from './RichArtifactViews.js'
+import {
+  ArtifactCollabBar,
+  type ArtifactCollabConnectionState,
+} from './ArtifactCollabBar.js'
+import {
+  ArtifactCommentsPanel,
+  type CommentAnchorDraft,
+} from './ArtifactCommentsPanel.js'
+import {
+  DocumentView,
+  InteractiveAppView,
+  SheetGrid,
+  SlidesView,
+  type DocumentSelectionAnchor,
+  type SheetRangeAnchor,
+} from './RichArtifactViews.js'
 import { Banner, EmptyState, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
 
 /**
  * Artifacts library (docs/artifacts.md, "Stored rich artifacts"): a
- * browsable view of every stored document / sheet / slides artifact in
+ * browsable view of every stored document / sheet / slides / app artifact in
  * the org — filterable by kind, searchable by title, each opening into
- * the same renderers the chat panel uses, with version history,
- * source editing (an edit is a new version) and exports.
+ * the same renderers the chat panel uses, with real-time multi-user
+ * co-editing, anchored inline comments + `@ai` targeted patching,
+ * version history, source editing (an edit is a new version) and exports.
  */
 
 const KIND_FILTERS: { id: RichArtifactKind | 'all'; label: string }[] = [
@@ -50,6 +85,7 @@ interface ArtifactLibraryProps {
   /** Open a chat seeded with an existing artifact so the AI agent can iterate on it. */
   onEditWithAi?: (artifact: RichArtifact) => Promise<void>
   currentUserId?: string
+  devices?: Device[]
   initialSharedToken?: string | null
   onSharedTokenConsumed?: () => void
 }
@@ -60,6 +96,7 @@ export function ArtifactLibrary({
   onCreateWithAi,
   onEditWithAi,
   currentUserId,
+  devices = [],
   initialSharedToken,
   onSharedTokenConsumed,
 }: ArtifactLibraryProps) {
@@ -220,6 +257,7 @@ export function ArtifactLibrary({
               >
                 <Tag tone="neutral">{item.kind}</Tag>
                 <span className="file-name">{item.title}</span>
+                {item.orgEditable ? <Tag tone="ok">Co-edit</Tag> : null}
                 <span className="muted small">
                   {item.conversationTitle ?? item.projectName ?? (item.origin === 'run' ? 'From a run' : 'Manual')}
                 </span>
@@ -251,6 +289,7 @@ export function ArtifactLibrary({
               initialDetail={sharedDetail?.id === selectedId ? sharedDetail : undefined}
               shareToken={sharedDetail?.id === selectedId ? (sharedToken ?? undefined) : undefined}
               currentUserId={currentUserId}
+              devices={devices}
               onOpenConversation={onOpenConversation}
               onEditWithAi={onEditWithAi}
               onChanged={() => void reload()}
@@ -264,7 +303,7 @@ export function ArtifactLibrary({
           ) : (
             <EmptyState
               title="Select an artifact"
-              description="Select an artifact to read it, see its versions, edit it, or export it."
+              description="Select an artifact to read it, collaborate live, comment with @ai, see versions, or export it."
               className="library-detail-hint"
             />
           )}
@@ -376,7 +415,7 @@ function CreateArtifactForm({
       <label className="field">
         <span>Kind</span>
         <select value={kind} onChange={(event) => setKind(event.target.value as RichArtifactKind)}>
-          <option value="document">Document (formatted Markdown / PDF / DOCX)</option>
+          <option value="document">Document (formatted Markdown / Charts / Mermaid / PDF / DOCX)</option>
           <option value="sheet">Sheet (interactive formula spreadsheet)</option>
           <option value="slides">Slides (presentation deck / PDF)</option>
           <option value="app">Interactive app (sandboxed HTML/CSS/JS)</option>
@@ -475,16 +514,32 @@ function CreateArtifactForm({
 }
 
 /* ------------------------------------------------------------------ */
-/* Detail: view, versions, edit, export                                */
+/* Detail: live collab, comments + @ai, view, versions, edit, export   */
 /* ------------------------------------------------------------------ */
 
 type EditMode = 'source' | 'preview' | 'split'
+
+function applyCellUpdateToCsv(csv: string, row: number, col: number, value: string): string {
+  try {
+    const grid = parseCsv(csv).map((r) => [...r])
+    while (grid.length <= row) grid.push([])
+    const colWidth = Math.max(col + 1, grid.reduce((max, r) => Math.max(max, r.length), 0))
+    for (let r = 0; r < grid.length; r += 1) {
+      while (grid[r]!.length < colWidth) grid[r]!.push('')
+    }
+    grid[row]![col] = value
+    return serializeCsv(grid)
+  } catch {
+    return csv
+  }
+}
 
 function ArtifactDetail({
   artifactId,
   initialDetail,
   shareToken,
   currentUserId,
+  devices = [],
   onOpenConversation,
   onEditWithAi,
   onChanged,
@@ -494,6 +549,7 @@ function ArtifactDetail({
   initialDetail?: RichArtifact
   shareToken?: string
   currentUserId?: string
+  devices?: Device[]
   onOpenConversation: (conversationId: string) => void
   onEditWithAi?: (artifact: RichArtifact) => Promise<void>
   onChanged: () => void
@@ -505,7 +561,6 @@ function ArtifactDetail({
   const [viewContent, setViewContent] = useState(initialDetail?.content ?? '')
   const [editing, setEditing] = useState(false)
   const [editText, setEditText] = useState('')
-  /** The version the in-progress edit was seeded from; sent as the save's base so a newer save by someone else 409s instead of being silently displaced. */
   const [editBaseVersion, setEditBaseVersion] = useState<number | null>(null)
   const [editMode, setEditMode] = useState<EditMode>('split')
   const [busy, setBusy] = useState(false)
@@ -514,10 +569,46 @@ function ArtifactDetail({
   const [renameText, setRenameText] = useState('')
   const [copiedLink, setCopiedLink] = useState(false)
 
+  // Live collaboration & inline comments state
+  const [connectionState, setConnectionState] =
+    useState<ArtifactCollabConnectionState>('disconnected')
+  const [peers, setPeers] = useState<ArtifactCollabPeer[]>([])
+  const [comments, setComments] = useState<ArtifactComment[]>([])
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [pendingAnchor, setPendingAnchor] = useState<CommentAnchorDraft | null>(null)
+  const [highlightSheetRange, setHighlightSheetRange] = useState<{
+    startRow: number
+    startCol: number
+    endRow: number
+    endCol: number
+  } | null>(null)
+
+  const wsRef = useRef<WebSocket | null>(null)
+  const collabRevisionRef = useRef<number>(initialDetail?.currentVersion ?? 1)
+  const collabClientIdRef = useRef<string>('')
+  const viewVersionRef = useRef<number | null>(null)
+  const editingRef = useRef<boolean>(false)
+  const docPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  viewVersionRef.current = viewVersion
+  editingRef.current = editing
+
+  const sendCollabFrame = useCallback((frame: ArtifactCollabClientFrame) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    try {
+      ws.send(JSON.stringify(frame))
+    } catch {
+      // ignore send failure on closing socket
+    }
+  }, [])
+
+  // Load artifact detail
   useEffect(() => {
     if (initialDetail && initialDetail.id === artifactId) {
       setDetail(initialDetail)
       setViewContent(initialDetail.content)
+      collabRevisionRef.current = initialDetail.currentVersion
       setError('')
       return
     }
@@ -527,6 +618,7 @@ function ArtifactDetail({
         if (cancelled) return
         setDetail(loaded)
         setViewContent(loaded.content)
+        collabRevisionRef.current = loaded.currentVersion
         setError('')
       })
       .catch((err: unknown) => {
@@ -537,11 +629,271 @@ function ArtifactDetail({
     }
   }, [artifactId, initialDetail])
 
+  // Load inline comments
+  useEffect(() => {
+    if (!detail) return
+    let cancelled = false
+    listArtifactComments(artifactId)
+      .then((list) => {
+        if (!cancelled) setComments(list)
+      })
+      .catch(() => {
+        // Read-only link viewers without direct visibility stay quiet.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [artifactId, detail?.id])
+
+  // Live WebSocket room connection with clean backoff & teardown
+  useEffect(() => {
+    if (!detail || typeof WebSocket === 'undefined') return
+    // When opened strictly via an org share link and not editable/owned, skip noisy WS attempts.
+    const directReadOnlyShare =
+      Boolean(shareToken) &&
+      Boolean(currentUserId && detail.createdBy && detail.createdBy !== currentUserId) &&
+      !detail.orgEditable
+    if (directReadOnlyShare) {
+      setConnectionState('disconnected')
+      setPeers([])
+      return
+    }
+
+    let disposed = false
+    let openedOnce = false
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let attempt = 0
+
+    const connect = () => {
+      if (disposed) return
+      setConnectionState(attempt === 0 ? 'connecting' : 'reconnecting')
+      void (async () => {
+        try {
+          await ensureCsrfToken()
+        } catch {
+          // Handshake fails closed on missing CSRF token; onclose handles it cleanly.
+        }
+        if (disposed) return
+        let socket: WebSocket
+        try {
+          socket = new WebSocket(artifactCollabSocketUrl(artifactId))
+        } catch {
+          setConnectionState('disconnected')
+          return
+        }
+        wsRef.current = socket
+
+        socket.onopen = () => {
+          if (disposed) {
+            socket.close()
+            return
+          }
+          openedOnce = true
+          attempt = 0
+          setConnectionState('connected')
+        }
+
+        socket.onmessage = (event) => {
+          if (disposed || typeof event.data !== 'string') return
+          let frame: ArtifactCollabServerFrame
+          try {
+            frame = JSON.parse(event.data) as ArtifactCollabServerFrame
+          } catch {
+            return
+          }
+          if (frame.type === 'init') {
+            collabRevisionRef.current = frame.revision
+            collabClientIdRef.current = frame.clientId
+            setPeers(frame.peers)
+            setDetail((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    orgEditable: frame.orgEditable,
+                    content: frame.content,
+                    currentVersion: Math.max(prev.currentVersion, frame.persistedVersion),
+                  }
+                : prev,
+            )
+            if (viewVersionRef.current === null) {
+              setViewContent(frame.content)
+            }
+            return
+          }
+          if (frame.type === 'presence') {
+            setPeers(frame.peers)
+            return
+          }
+          if (frame.type === 'permissions') {
+            setDetail((prev) => (prev ? { ...prev, orgEditable: frame.orgEditable } : prev))
+            if (!frame.canEdit && editingRef.current) {
+              setEditing(false)
+            }
+            return
+          }
+          if (frame.type === 'cell.updated') {
+            collabRevisionRef.current = frame.revision
+            setDetail((prev) => {
+              if (!prev || prev.kind !== 'sheet') return prev
+              const nextCsv = applyCellUpdateToCsv(prev.content, frame.row, frame.col, frame.value)
+              if (viewVersionRef.current === null) {
+                setViewContent(nextCsv)
+              }
+              return { ...prev, content: nextCsv }
+            })
+            return
+          }
+          if (frame.type === 'doc.synced' || frame.type === 'doc.resync') {
+            collabRevisionRef.current = frame.revision
+            setDetail((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    content: frame.content,
+                    currentVersion: Math.max(prev.currentVersion, frame.persistedVersion),
+                  }
+                : prev,
+            )
+            if (viewVersionRef.current === null) {
+              setViewContent(frame.content)
+            }
+            const fromSelf =
+              frame.type === 'doc.synced' &&
+              frame.clientId === collabClientIdRef.current &&
+              !frame.rebased
+            if (editingRef.current && !fromSelf) {
+              setEditText(frame.content)
+            }
+            return
+          }
+          if (frame.type === 'version.persisted') {
+            collabRevisionRef.current = Math.max(collabRevisionRef.current, frame.revision)
+            setDetail((prev) => {
+              if (!prev) return prev
+              const hasVersion = prev.versions.some((v) => v.version === frame.version)
+              const nextVersions = hasVersion
+                ? prev.versions
+                : [
+                    ...prev.versions,
+                    {
+                      version: frame.version,
+                      ...(frame.updatedBy ? { createdBy: frame.updatedBy } : {}),
+                      createdAt: frame.updatedAt,
+                    },
+                  ]
+              return {
+                ...prev,
+                currentVersion: Math.max(prev.currentVersion, frame.version),
+                updatedAt: frame.updatedAt,
+                versions: nextVersions,
+              }
+            })
+            return
+          }
+          if (frame.type === 'comment.event') {
+            if (frame.action === 'deleted' && frame.commentId) {
+              setComments((prev) =>
+                prev.filter((c) => c.id !== frame.commentId && c.parentId !== frame.commentId),
+              )
+            } else if (frame.comment) {
+              const incoming = frame.comment
+              setComments((prev) => {
+                const idx = prev.findIndex((c) => c.id === incoming.id)
+                if (idx === -1) return [...prev, incoming]
+                const copy = [...prev]
+                copy[idx] = incoming
+                return copy
+              })
+            }
+          }
+        }
+
+        socket.onclose = (ev) => {
+          if (wsRef.current === socket) wsRef.current = null
+          if (disposed) return
+          // Policy violation (1008) or rejected before opening: do not retry in a loop.
+          if (ev.code === 1008 || !openedOnce) {
+            setConnectionState('disconnected')
+            setPeers([])
+            return
+          }
+          attempt += 1
+          setConnectionState('reconnecting')
+          const delay = Math.min(8_000, 750 * attempt)
+          reconnectTimer = setTimeout(connect, delay)
+        }
+
+        socket.onerror = () => {
+          // Handled cleanly in onclose.
+        }
+      })()
+    }
+
+    connect()
+    return () => {
+      disposed = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      if (docPatchTimerRef.current) {
+        clearTimeout(docPatchTimerRef.current)
+        docPatchTimerRef.current = null
+      }
+      const ws = wsRef.current
+      wsRef.current = null
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        try {
+          ws.close()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [artifactId, detail?.id, shareToken, currentUserId, detail?.orgEditable])
+
+  // Broadcast viewing vs editing presence whenever edit mode changes
+  useEffect(() => {
+    if (connectionState !== 'connected') return
+    sendCollabFrame({ type: 'presence', status: editing ? 'editing' : 'viewing' })
+  }, [editing, connectionState, sendCollabFrame])
+
+  const openCommentsCount = useMemo(
+    () => comments.filter((c) => !c.parentId && c.status === 'open').length,
+    [comments],
+  )
+  const rootCommentsCount = useMemo(
+    () => comments.filter((c) => !c.parentId).length,
+    [comments],
+  )
+
   if (!detail) {
     return error ? <div className="error">{error}</div> : <p className="empty-hint">Loading…</p>
   }
 
   const isCreator = !currentUserId || !detail.createdBy || detail.createdBy === currentUserId
+  const canEdit = isCreator || Boolean(detail.orgEditable)
+  const remotePeers = peers.filter((p) => p.clientId !== collabClientIdRef.current)
+
+  async function handleToggleOrgEditable(next: boolean) {
+    if (!detail || !isCreator || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await updateRichArtifact(detail.id, { orgEditable: next })
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              orgEditable: Boolean(updated.orgEditable),
+              updatedAt: updated.updatedAt,
+            }
+          : prev,
+      )
+      onChanged()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function handlePublishOrgLink(rotate = false) {
     if (!detail || busy) return
@@ -577,8 +929,6 @@ function ArtifactDetail({
 
   async function handleCopyOrgLink() {
     if (!detail?.orgShareToken) return
-    // Fragment, not query: the token is live for weeks and a query
-    // string rides in every proxy's request line.
     const fullUrl = `${window.location.origin}/#artifact=${encodeURIComponent(detail.orgShareToken)}`
     try {
       await navigator.clipboard.writeText(fullUrl)
@@ -636,14 +986,36 @@ function ArtifactDetail({
     }
   }
 
+  function handleEditTextChange(nextText: string) {
+    setEditText(nextText)
+    if (connectionState === 'connected' && canEdit) {
+      if (docPatchTimerRef.current) clearTimeout(docPatchTimerRef.current)
+      docPatchTimerRef.current = setTimeout(() => {
+        docPatchTimerRef.current = null
+        if (!nextText.trim()) return
+        sendCollabFrame({
+          type: 'doc.patch',
+          baseRevision: collabRevisionRef.current,
+          content: nextText,
+          clientId: collabClientIdRef.current || undefined,
+        })
+      }, 450)
+    }
+  }
+
   async function handleSaveEdit() {
     setBusy(true)
     setError('')
     try {
+      if (docPatchTimerRef.current) {
+        clearTimeout(docPatchTimerRef.current)
+        docPatchTimerRef.current = null
+      }
       const updated = await addRichArtifactVersion(artifactId, editText, editBaseVersion ?? undefined)
       setDetail(updated)
       setViewVersion(null)
       setViewContent(updated.content)
+      collabRevisionRef.current = Math.max(collabRevisionRef.current, updated.currentVersion)
       setEditing(false)
       onChanged()
     } catch (err) {
@@ -713,6 +1085,49 @@ function ArtifactDetail({
     }
   }
 
+  function handleRequestDocumentComment(anchor: DocumentSelectionAnchor) {
+    setPendingAnchor({
+      anchorKind: anchor.anchorKind,
+      anchorRef: anchor.anchorRef,
+      anchorQuote: anchor.anchorQuote,
+    })
+    setCommentsOpen(true)
+  }
+
+  function handleRequestSheetComment(anchor: SheetRangeAnchor) {
+    setPendingAnchor({
+      anchorKind: anchor.anchorKind,
+      anchorRef: anchor.anchorRef,
+      anchorQuote: anchor.anchorQuote,
+    })
+    setCommentsOpen(true)
+  }
+
+  function handleLiveSheetCellEdit(row: number, col: number, value: string) {
+    if (connectionState !== 'connected' || !canEdit) return
+    sendCollabFrame({ type: 'presence', status: 'editing' })
+    sendCollabFrame({
+      type: 'cell.set',
+      row,
+      col,
+      value,
+      ts: Date.now(),
+      clientId: collabClientIdRef.current || 'web',
+    })
+  }
+
+  function handleCursorChange(cursor: ArtifactPresenceCursor | null) {
+    if (connectionState !== 'connected') return
+    sendCollabFrame({ type: 'presence', cursor })
+  }
+
+  function handleJumpToAnchor(anchorKind: ArtifactCommentAnchorKind, anchorRef?: string) {
+    if (anchorKind === 'sheet_range' && anchorRef) {
+      const parsed = parseSheetRangeRef(anchorRef)
+      if (parsed) setHighlightSheetRange(parsed)
+    }
+  }
+
   return (
     <div className="artifact-detail">
       <div className="artifact-detail-head">
@@ -735,7 +1150,7 @@ function ArtifactDetail({
         ) : (
           <>
             <h2>{detail.title}</h2>
-            {isCreator ? (
+            {canEdit ? (
               <button
                 type="button"
                 className="ghost small"
@@ -804,7 +1219,7 @@ function ArtifactDetail({
             </button>
           )
         ) : detail.orgSharedAt ? (
-          <span className="badge">Shared inside org (read-only)</span>
+          <span className="badge">Shared inside org</span>
         ) : null}
         {isCreator ? (
           <button
@@ -837,6 +1252,20 @@ function ArtifactDetail({
         ) : null}
       </p>
 
+      <ArtifactCollabBar
+        isCreator={isCreator}
+        orgEditable={Boolean(detail.orgEditable)}
+        onToggleOrgEditable={handleToggleOrgEditable}
+        connectionState={connectionState}
+        peers={peers}
+        currentUserId={currentUserId}
+        commentsCount={rootCommentsCount}
+        openCommentsCount={openCommentsCount}
+        commentsOpen={commentsOpen}
+        onToggleComments={() => setCommentsOpen((prev) => !prev)}
+        busy={busy}
+      />
+
       {error ? <Banner tone="danger">{error}</Banner> : null}
 
       <div className="artifact-actions-row">
@@ -850,7 +1279,7 @@ function ArtifactDetail({
             Edit with AI
           </button>
         ) : null}
-        {isCreator && !editing ? (
+        {canEdit && !editing ? (
           <button
             type="button"
             className="ghost small"
@@ -905,14 +1334,16 @@ function ArtifactDetail({
           role="status"
           action={
             <>
-              <button
-                type="button"
-                className="ghost small"
-                onClick={() => void handleRestore()}
-                disabled={busy}
-              >
-                Restore as new version
-              </button>
+              {canEdit ? (
+                <button
+                  type="button"
+                  className="ghost small"
+                  onClick={() => void handleRestore()}
+                  disabled={busy}
+                >
+                  Restore as new version
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="ghost small"
@@ -928,79 +1359,161 @@ function ArtifactDetail({
         </Banner>
       ) : null}
 
-      {editing ? (
-        <div className="artifact-edit">
-          <div className="artifact-edit-modes" role="group" aria-label="Editor layout">
-            {(['source', 'split', 'preview'] as EditMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`ghost small library-chip${editMode === mode ? ' active' : ''}`}
-                aria-pressed={editMode === mode}
-                onClick={() => setEditMode(mode)}
-              >
-                {mode === 'source' ? 'Source' : mode === 'split' ? 'Split' : 'Preview'}
-              </button>
-            ))}
-            <span className="spacer" />
-            <button type="button" onClick={() => void handleSaveEdit()} disabled={busy || !editText.trim()}>
-              {busy ? 'Saving…' : 'Save as new version'}
-            </button>
-            <button type="button" className="ghost" onClick={() => setEditing(false)} disabled={busy}>
-              Cancel
-            </button>
-          </div>
-          <div
-            className={
-              editMode === 'source'
-                ? 'artifact-edit-panes mode-source'
-                : editMode === 'preview'
-                  ? 'artifact-edit-panes mode-preview'
-                  : 'artifact-edit-panes mode-split'
-            }
-          >
-            {editMode !== 'preview' ? (
-              <textarea
-                className="artifact-editor"
-                value={editText}
-                onChange={(event) => setEditText(event.target.value)}
-                aria-label="Artifact source"
-                rows={18}
-              />
-            ) : null}
-            {editMode !== 'source' ? (
-              <div className="artifact-edit-preview">
-                <KindView kind={detail.kind} content={editText} title={detail.title} />
+      <div
+        className={
+          commentsOpen
+            ? 'artifact-collab-workspace artifact-collab-workspace-with-comments'
+            : 'artifact-collab-workspace'
+        }
+      >
+        <div className="artifact-collab-main">
+          {editing ? (
+            <div className="artifact-edit">
+              <div className="artifact-edit-modes" role="group" aria-label="Editor layout">
+                {(['source', 'split', 'preview'] as EditMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`ghost small library-chip${editMode === mode ? ' active' : ''}`}
+                    aria-pressed={editMode === mode}
+                    onClick={() => setEditMode(mode)}
+                  >
+                    {mode === 'source' ? 'Source' : mode === 'split' ? 'Split' : 'Preview'}
+                  </button>
+                ))}
+                <span className="spacer" />
+                <button type="button" onClick={() => void handleSaveEdit()} disabled={busy || !editText.trim()}>
+                  {busy ? 'Saving…' : 'Save as new version'}
+                </button>
+                <button type="button" className="ghost" onClick={() => setEditing(false)} disabled={busy}>
+                  Cancel
+                </button>
               </div>
-            ) : null}
-          </div>
+              <div
+                className={
+                  editMode === 'source'
+                    ? 'artifact-edit-panes mode-source'
+                    : editMode === 'preview'
+                      ? 'artifact-edit-panes mode-preview'
+                      : 'artifact-edit-panes mode-split'
+                }
+              >
+                {editMode !== 'preview' ? (
+                  <textarea
+                    className="artifact-editor"
+                    value={editText}
+                    onChange={(event) => handleEditTextChange(event.target.value)}
+                    aria-label="Artifact source"
+                    rows={18}
+                  />
+                ) : null}
+                {editMode !== 'source' ? (
+                  <div className="artifact-edit-preview">
+                    <KindView kind={detail.kind} title={detail.title} content={editText} />
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : (
+            <div className="artifact-body">
+              <KindView
+                kind={detail.kind}
+                title={detail.title}
+                content={viewContent}
+                editableSheet={detail.kind === 'sheet' && canEdit && !viewingOld}
+                onExportXlsx={detail.kind === 'sheet' ? () => handleExport('xlsx') : undefined}
+                onSaveSheet={
+                  detail.kind === 'sheet' && canEdit && !viewingOld
+                    ? async (nextCsv) => {
+                        const updated = await addRichArtifactVersion(
+                          artifactId,
+                          nextCsv,
+                          detail.currentVersion,
+                        )
+                        setDetail(updated)
+                        setViewVersion(null)
+                        setViewContent(updated.content)
+                        onChanged()
+                      }
+                    : undefined
+                }
+                onCellEdit={
+                  detail.kind === 'sheet' && canEdit && !viewingOld
+                    ? handleLiveSheetCellEdit
+                    : undefined
+                }
+                onRequestDocumentComment={!viewingOld ? handleRequestDocumentComment : undefined}
+                onRequestSheetComment={!viewingOld ? handleRequestSheetComment : undefined}
+                onCursorChange={handleCursorChange}
+                remotePeers={remotePeers}
+                highlightSheetRange={highlightSheetRange}
+              />
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="artifact-body">
-          <KindView
-            kind={detail.kind}
-            content={viewContent}
-            title={detail.title}
-            editableSheet={detail.kind === 'sheet' && isCreator && !viewingOld}
-            onExportXlsx={detail.kind === 'sheet' ? () => handleExport('xlsx') : undefined}
-            onSaveSheet={
-              detail.kind === 'sheet' && isCreator && !viewingOld
-                ? async (nextCsv) => {
-                    const updated = await addRichArtifactVersion(
-                      artifactId,
-                      nextCsv,
-                      detail.currentVersion,
-                    )
-                    setDetail(updated)
-                    setViewVersion(null)
-                    setViewContent(updated.content)
-                    onChanged()
-                  }
-                : undefined
-            }
+
+        {commentsOpen ? (
+          <ArtifactCommentsPanel
+            artifact={detail}
+            comments={comments}
+            currentUserId={currentUserId}
+            canEdit={canEdit}
+            isCreator={isCreator}
+            devices={devices}
+            pendingAnchor={pendingAnchor}
+            onClearPendingAnchor={() => setPendingAnchor(null)}
+            onCreateComment={async (input) => {
+              const created = await createArtifactComment(artifactId, input)
+              setComments((prev) =>
+                prev.some((c) => c.id === created.id) ? prev : [...prev, created],
+              )
+              return created
+            }}
+            onResolveComment={async (commentId, nextStatus) => {
+              const updated = await updateArtifactComment(artifactId, commentId, {
+                status: nextStatus,
+              })
+              setComments((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+            }}
+            onDeleteComment={async (commentId) => {
+              await deleteArtifactComment(artifactId, commentId)
+              setComments((prev) =>
+                prev.filter((c) => c.id !== commentId && c.parentId !== commentId),
+              )
+            }}
+            onAskAi={async (commentId, options) => {
+              const result = await askAiOnArtifactComment(artifactId, commentId, options)
+              setComments((prev) =>
+                prev.map((c) => (c.id === result.comment.id ? result.comment : c)),
+              )
+            }}
+            onApplyAi={async (commentId) => {
+              const result = await applyAiArtifactCommentPatch(artifactId, commentId)
+              setDetail(result.artifact)
+              setViewVersion(null)
+              setViewContent(result.artifact.content)
+              collabRevisionRef.current = Math.max(
+                collabRevisionRef.current,
+                result.artifact.currentVersion,
+              )
+              if (result.comment) {
+                setComments((prev) =>
+                  prev.map((c) => (c.id === result.comment!.id ? result.comment! : c)),
+                )
+              }
+              onChanged()
+            }}
+            onDismissAi={async (commentId) => {
+              const updated = await updateArtifactComment(artifactId, commentId, {
+                dismissAiProposal: true,
+              })
+              setComments((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+            }}
+            onSelectAnchor={handleJumpToAnchor}
+            onClose={() => setCommentsOpen(false)}
           />
-        </div>
-      )}
+        ) : null}
+      </div>
 
       <div className="artifact-versions">
         <h3>Version history</h3>
@@ -1028,20 +1541,40 @@ function ArtifactDetail({
 /** Render content by kind — the same views the chat panel uses. */
 function KindView({
   kind,
-  content,
   title,
+  content,
   editableSheet = false,
   onSaveSheet,
   onExportXlsx,
+  onCellEdit,
+  onRequestDocumentComment,
+  onRequestSheetComment,
+  onCursorChange,
+  remotePeers = [],
+  highlightSheetRange = null,
 }: {
   kind: RichArtifactKind
-  content: string
   title?: string
+  content: string
   editableSheet?: boolean
   onSaveSheet?: (nextCsv: string) => Promise<void>
   onExportXlsx?: () => Promise<void>
+  onCellEdit?: (row: number, col: number, value: string) => void
+  onRequestDocumentComment?: (anchor: DocumentSelectionAnchor) => void
+  onRequestSheetComment?: (anchor: SheetRangeAnchor) => void
+  onCursorChange?: (cursor: ArtifactPresenceCursor | null) => void
+  remotePeers?: ArtifactCollabPeer[]
+  highlightSheetRange?: { startRow: number; startCol: number; endRow: number; endCol: number } | null
 }) {
-  if (kind === 'document') return <DocumentView content={content} />
+  if (kind === 'document') {
+    return (
+      <DocumentView
+        content={content}
+        onRequestComment={onRequestDocumentComment}
+        onCursorChange={onCursorChange}
+      />
+    )
+  }
   if (kind === 'sheet') {
     return (
       <SheetGrid
@@ -1050,6 +1583,11 @@ function KindView({
         editable={editableSheet}
         onSave={onSaveSheet}
         onExportXlsx={onExportXlsx}
+        onCellEdit={onCellEdit}
+        onRequestComment={onRequestSheetComment}
+        onSelectionChange={(cursor) => onCursorChange?.(cursor)}
+        remotePeers={remotePeers}
+        highlightRange={highlightSheetRange}
       />
     )
   }

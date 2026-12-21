@@ -377,13 +377,17 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'research.ts', functionName: 'reconcileResearchRuns', table: 'rich_artifacts', fingerprint: 'ae2082a97e', category: 'maintenance', reason: 'Repairing runs a restart orphaned, inside one org; callers get their own run back through the owner-scoped route, never this sweep.' },
 
   // rich-artifacts.ts
-  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'rich_artifacts', fingerprint: 'ba155bcebc', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to apply isArtifactVisible or creator check.' },
-  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'conversations', fingerprint: 'ba155bcebc', category: 'post-check', reason: 'Post-check helper: joined conversation supplies title only; callers enforce isArtifactVisible or creator check.' },
-  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'projects', fingerprint: 'ba155bcebc', category: 'post-check', reason: 'Post-check helper: joined org project supplies name only; callers enforce isArtifactVisible or creator check.' },
+  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'rich_artifacts', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to apply isArtifactVisible or creator check.' },
+  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'conversations', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: joined conversation supplies title only; callers enforce isArtifactVisible or creator check.' },
+  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'projects', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: joined org project supplies name only; callers enforce isArtifactVisible or creator check.' },
   { file: 'rich-artifacts.ts', functionName: 'materializeRichArtifacts', table: 'conversations', fingerprint: '3b58bfbd06', category: 'maintenance', reason: 'Run completion materializing artifacts for the conversation the run already belonged to.' },
 
   // routes/activity.ts
   { file: 'routes/activity.ts', functionName: 'GET /api/activity', table: 'finished_runs', fingerprint: 'a93d0437b2', category: 'maintenance', reason: 'Opportunistic retention prune deleting finished_runs rows older than PRUNE_AFTER_MS on read.' },
+
+  // routes/artifacts.ts
+  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'rich_artifacts', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'Org-scoped list restricts rows to creator, org_editable = 1 workspace artifacts, shared-conversation artifacts, or standalone user project artifacts, and redacts private conversation metadata.', mustContain: 'a.org_editable = 1' },
+  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'conversations', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'LEFT JOIN supplies conversation title only; canSeeArtifactConversation redacts private conversation metadata from org_editable teammates.', mustContain: 'canSeeArtifactConversation' },
 
   // routes/attachments.ts
   { file: 'routes/attachments.ts', functionName: 'DELETE /api/conversations/:id/attachments/:attachmentId', table: 'chat_attachments', fingerprint: '38d903a965', category: 'post-check', reason: 'Deletes the attachment after requireCreatorConversationRow and loadAttachmentRow verify the caller owns the conversation and the attachment belongs to it.', mustContain: 'loadAttachmentRow' },
