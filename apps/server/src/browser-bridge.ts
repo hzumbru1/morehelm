@@ -638,7 +638,11 @@ export interface BrowserBridgeRegistry {
     approvedTabs: BrowserExtensionApprovedTab[],
   ): void
   getRelayStatus(orgId: string, userId: string): LiveRelayStatus
-  findApprovedTab(orgId: string, userId: string, tabId: number): BrowserExtensionApprovedTab | null
+  findApprovedTab(
+    orgId: string,
+    userId: string,
+    tabId: number,
+  ): (BrowserExtensionApprovedTab & { tokenId?: string }) | null
   waitForCommands(
     orgId: string,
     userId: string,
@@ -650,11 +654,12 @@ export interface BrowserBridgeRegistry {
     orgId: string,
     userId: string,
     command: { tool: BrowserBridgeToolName; args: Record<string, unknown> },
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; targetTokenId?: string | null },
   ): Promise<ExtensionCommandResult>
   submitCommandResult(
     orgId: string,
     userId: string,
+    tokenId: string,
     commandId: string,
     result: ExtensionCommandResult,
   ): boolean
@@ -677,6 +682,8 @@ interface GrantEntry {
 
 interface PendingCommand {
   command: ExtensionRelayCommand
+  targetTokenId: string | null
+  dispatchedToTokenId: string | null
   timer: ReturnType<typeof setTimeout>
   resolve: (result: ExtensionCommandResult) => void
 }
@@ -686,11 +693,15 @@ interface PollWaiter {
   wake: (commands: ExtensionRelayCommand[]) => void
 }
 
-interface UserRelayState {
-  tokenId: string | null
+interface TokenRelaySession {
+  tokenId: string
   lastSeenMs: number
   lastSeenIso: string | null
   approvedTabs: BrowserExtensionApprovedTab[]
+}
+
+interface UserRelayState {
+  tokenSessions: Map<string, TokenRelaySession>
   pendingCommands: Map<string, PendingCommand>
   queuedCommandIds: string[]
   pollWaiters: Set<PollWaiter>
@@ -758,10 +769,7 @@ export function createBrowserBridgeRegistry(
     let state = relays.get(key)
     if (!state) {
       state = {
-        tokenId: null,
-        lastSeenMs: 0,
-        lastSeenIso: null,
-        approvedTabs: [],
+        tokenSessions: new Map(),
         pendingCommands: new Map(),
         queuedCommandIds: [],
         pollWaiters: new Set(),
@@ -771,17 +779,30 @@ export function createBrowserBridgeRegistry(
     return state
   }
 
+  function isTokenSessionOnline(state: UserRelayState, tokenId: string): boolean {
+    for (const waiter of state.pollWaiters) {
+      if (waiter.tokenId === tokenId) return true
+    }
+    const session = state.tokenSessions.get(tokenId)
+    if (!session || session.lastSeenMs <= 0) return false
+    return now() - session.lastSeenMs <= onlineTtlMs
+  }
+
   function isRelayOnline(state: UserRelayState | undefined): boolean {
     if (!state) return false
     if (state.pollWaiters.size > 0) return true
-    if (state.lastSeenMs <= 0) return false
-    return now() - state.lastSeenMs <= onlineTtlMs
+    const ts = now()
+    for (const session of state.tokenSessions.values()) {
+      if (session.lastSeenMs > 0 && ts - session.lastSeenMs <= onlineTtlMs) return true
+    }
+    return false
   }
 
   function clearRelayState(key: string, reason: string): void {
     const state = relays.get(key)
     if (!state) return
     relays.delete(key)
+    state.tokenSessions.clear()
     for (const waiter of [...state.pollWaiters]) {
       state.pollWaiters.delete(waiter)
       waiter.wake([])
@@ -794,14 +815,23 @@ export function createBrowserBridgeRegistry(
     }
   }
 
-  function drainQueuedCommands(state: UserRelayState): ExtensionRelayCommand[] {
+  function drainQueuedCommandsForToken(
+    state: UserRelayState,
+    tokenId: string,
+  ): ExtensionRelayCommand[] {
     const out: ExtensionRelayCommand[] = []
-    while (state.queuedCommandIds.length > 0) {
-      const id = state.queuedCommandIds.shift()
-      if (!id) continue
+    const remaining: string[] = []
+    for (const id of state.queuedCommandIds) {
       const pending = state.pendingCommands.get(id)
-      if (pending) out.push(pending.command)
+      if (!pending) continue
+      if (pending.targetTokenId === null || pending.targetTokenId === tokenId) {
+        pending.dispatchedToTokenId = tokenId
+        out.push(pending.command)
+      } else {
+        remaining.push(id)
+      }
     }
+    state.queuedCommandIds = remaining
     return out
   }
 
@@ -1009,37 +1039,78 @@ export function createBrowserBridgeRegistry(
     recordHeartbeat(orgId, userId, tokenId, approvedTabs) {
       const state = getOrCreateRelay(orgId, userId)
       const ts = now()
-      state.tokenId = tokenId
-      state.lastSeenMs = ts
-      state.lastSeenIso = new Date(ts).toISOString()
-      state.approvedTabs = approvedTabs.map((t) => ({ ...t }))
+      state.tokenSessions.set(tokenId, {
+        tokenId,
+        lastSeenMs: ts,
+        lastSeenIso: new Date(ts).toISOString(),
+        approvedTabs: approvedTabs.map((t) => ({ ...t })),
+      })
     },
 
     getRelayStatus(orgId, userId) {
       const state = relays.get(userRelayKey(orgId, userId))
+      if (!state) {
+        return { online: false, lastSeenAt: null, approvedTabs: [] }
+      }
       const online = isRelayOnline(state)
+      let latestMs = 0
+      let lastSeenAt: string | null = null
+      const onlineSessions: TokenRelaySession[] = []
+      for (const session of state.tokenSessions.values()) {
+        if (session.lastSeenMs > latestMs) {
+          latestMs = session.lastSeenMs
+          lastSeenAt = session.lastSeenIso
+        }
+        if (isTokenSessionOnline(state, session.tokenId)) {
+          onlineSessions.push(session)
+        }
+      }
+      // Prefer most recently seen token if two paired browsers share a numeric tabId.
+      onlineSessions.sort((a, b) => b.lastSeenMs - a.lastSeenMs)
+      const seenTabIds = new Set<number>()
+      const approvedTabs: BrowserExtensionApprovedTab[] = []
+      if (online) {
+        for (const session of onlineSessions) {
+          for (const tab of session.approvedTabs) {
+            if (seenTabIds.has(tab.tabId)) continue
+            seenTabIds.add(tab.tabId)
+            approvedTabs.push({ ...tab })
+          }
+        }
+      }
       return {
         online,
-        lastSeenAt: state?.lastSeenIso ?? null,
-        approvedTabs: online && state ? state.approvedTabs.map((t) => ({ ...t })) : [],
+        lastSeenAt,
+        approvedTabs,
       }
     },
 
     findApprovedTab(orgId, userId, tabId) {
       const state = relays.get(userRelayKey(orgId, userId))
       if (!state || !isRelayOnline(state)) return null
-      const found = state.approvedTabs.find((t) => t.tabId === tabId)
-      return found ? { ...found } : null
+      const sessions = [...state.tokenSessions.values()].sort(
+        (a, b) => b.lastSeenMs - a.lastSeenMs,
+      )
+      for (const session of sessions) {
+        if (!isTokenSessionOnline(state, session.tokenId)) continue
+        const found = session.approvedTabs.find((t) => t.tabId === tabId)
+        if (found) return { ...found, tokenId: session.tokenId }
+      }
+      return null
     },
 
     waitForCommands(orgId, userId, tokenId, waitMs, signal) {
       const state = getOrCreateRelay(orgId, userId)
       const ts = now()
-      state.tokenId = tokenId
-      state.lastSeenMs = ts
-      state.lastSeenIso = new Date(ts).toISOString()
+      const existing = state.tokenSessions.get(tokenId)
+      state.tokenSessions.set(tokenId, {
+        tokenId,
+        lastSeenMs: ts,
+        lastSeenIso: new Date(ts).toISOString(),
+        approvedTabs: existing ? existing.approvedTabs : [],
+      })
 
-      const immediate = drainQueuedCommands(state)
+      const immediate = drainQueuedCommandsForToken(state, tokenId)
       if (immediate.length > 0 || waitMs <= 0 || signal?.aborted) {
         return Promise.resolve(immediate)
       }
@@ -1075,7 +1146,11 @@ export function createBrowserBridgeRegistry(
 
     dispatchCommand(orgId, userId, command, opts) {
       const state = relays.get(userRelayKey(orgId, userId))
-      if (!state || !isRelayOnline(state)) {
+      const targetTokenId = opts?.targetTokenId ?? null
+      const online = targetTokenId
+        ? Boolean(state && isTokenSessionOnline(state, targetTokenId))
+        : isRelayOnline(state)
+      if (!state || !online) {
         return Promise.resolve({
           ok: false,
           error: 'Your Overseeker Chrome extension is offline. Open Chrome and verify the extension is connected.',
@@ -1106,28 +1181,43 @@ export function createBrowserBridgeRegistry(
           })
         }, timeout)
         timer.unref?.()
-        state.pendingCommands.set(id, { command: relayCmd, timer, resolve })
+        state.pendingCommands.set(id, {
+          command: relayCmd,
+          targetTokenId,
+          dispatchedToTokenId: null,
+          timer,
+          resolve,
+        })
         state.queuedCommandIds.push(id)
 
-        // Wake one active poll waiter immediately so commands execute without polling delay.
-        const firstWaiter = state.pollWaiters.values().next().value
-        if (firstWaiter) {
-          state.pollWaiters.delete(firstWaiter)
-          firstWaiter.wake(drainQueuedCommands(state))
+        // Wake a matching active poll waiter immediately so commands execute without polling delay.
+        let matchingWaiter: PollWaiter | undefined
+        for (const waiter of state.pollWaiters) {
+          if (targetTokenId === null || waiter.tokenId === targetTokenId) {
+            matchingWaiter = waiter
+            break
+          }
+        }
+        if (matchingWaiter) {
+          state.pollWaiters.delete(matchingWaiter)
+          matchingWaiter.wake(drainQueuedCommandsForToken(state, matchingWaiter.tokenId))
         }
       })
     },
 
-    submitCommandResult(orgId, userId, commandId, result) {
+    submitCommandResult(orgId, userId, tokenId, commandId, result) {
       const state = relays.get(userRelayKey(orgId, userId))
       if (!state) return false
       const pending = state.pendingCommands.get(commandId)
-      if (!pending) return false
+      if (!pending || pending.dispatchedToTokenId !== tokenId) return false
       state.pendingCommands.delete(commandId)
       clearTimeout(pending.timer)
       const ts = now()
-      state.lastSeenMs = ts
-      state.lastSeenIso = new Date(ts).toISOString()
+      const existing = state.tokenSessions.get(tokenId)
+      if (existing) {
+        existing.lastSeenMs = ts
+        existing.lastSeenIso = new Date(ts).toISOString()
+      }
       pending.resolve(result)
       return true
     },
@@ -1136,13 +1226,23 @@ export function createBrowserBridgeRegistry(
       const key = userRelayKey(orgId, userId)
       const state = relays.get(key)
       if (!state) return
+      state.tokenSessions.delete(tokenId)
       for (const waiter of [...state.pollWaiters]) {
         if (waiter.tokenId === tokenId) {
           state.pollWaiters.delete(waiter)
           waiter.wake([])
         }
       }
-      if (state.tokenId === tokenId) {
+      for (const [cmdId, pending] of [...state.pendingCommands]) {
+        if (pending.dispatchedToTokenId === tokenId || pending.targetTokenId === tokenId) {
+          state.pendingCommands.delete(cmdId)
+          const idx = state.queuedCommandIds.indexOf(cmdId)
+          if (idx >= 0) state.queuedCommandIds.splice(idx, 1)
+          clearTimeout(pending.timer)
+          pending.resolve({ ok: false, error: 'Chrome extension pairing token was revoked.' })
+        }
+      }
+      if (state.tokenSessions.size === 0 && state.pollWaiters.size === 0) {
         clearRelayState(key, 'Chrome extension pairing token was revoked.')
       }
     },

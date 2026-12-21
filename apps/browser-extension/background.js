@@ -127,6 +127,32 @@ async function collectValidApprovedTabs() {
   return { approvedMap: nextApprovedMap, approvedList: validList }
 }
 
+function isRedirectResponse(res) {
+  return Boolean(res && (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)))
+}
+
+async function postHeartbeat(hubUrl, bearerToken, approvedList) {
+  const res = await fetch(`${hubUrl}/api/browser-bridge/extension/heartbeat`, {
+    method: 'POST',
+    credentials: 'omit',
+    redirect: 'manual',
+    headers: {
+      Authorization: `Bearer ${bearerToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ approvedTabs: approvedList }),
+  })
+  if (isRedirectResponse(res)) {
+    throw new Error('Hub redirected the request; check that the exact Hub URL is configured.')
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new Error('auth_error')
+  }
+  if (!res.ok) {
+    throw new Error(`Hub heartbeat failed (HTTP ${res.status})`)
+  }
+}
+
 async function sendHeartbeat(force) {
   const now = Date.now()
   if (!force && now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return
@@ -135,29 +161,22 @@ async function sendHeartbeat(force) {
 
   const { approvedList } = await collectValidApprovedTabs()
   lastHeartbeatAt = now
-  const res = await fetch(`${hubUrl}/api/browser-bridge/extension/heartbeat`, {
-    method: 'POST',
-    credentials: 'omit',
-    headers: {
-      Authorization: `Bearer ${bearerToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ approvedTabs: approvedList }),
-  })
-  if (res.status === 401 || res.status === 403) {
-    await setConnectionState('auth_error', 'Pairing token rejected or revoked. Generate a new token in Overseeker Account.')
-    throw new Error('auth_error')
-  }
-  if (!res.ok) {
-    throw new Error(`Hub heartbeat failed (HTTP ${res.status})`)
+  try {
+    await postHeartbeat(hubUrl, bearerToken, approvedList)
+  } catch (err) {
+    if (err && err.message === 'auth_error') {
+      await setConnectionState('auth_error', 'Pairing token rejected or revoked. Generate a new token in Overseeker Account.')
+    }
+    throw err
   }
   await setConnectionState('connected', '')
 }
 
 async function submitCommandResult(hubUrl, bearerToken, commandId, result) {
-  await fetch(`${hubUrl}/api/browser-bridge/extension/result`, {
+  const res = await fetch(`${hubUrl}/api/browser-bridge/extension/result`, {
     method: 'POST',
     credentials: 'omit',
+    redirect: 'manual',
     headers: {
       Authorization: `Bearer ${bearerToken}`,
       'Content-Type': 'application/json',
@@ -168,6 +187,9 @@ async function submitCommandResult(hubUrl, bearerToken, commandId, result) {
       ...(result && result.ok ? { data: result.data } : { error: (result && result.error) || 'Extension command failed.' }),
     }),
   })
+  if (isRedirectResponse(res)) {
+    throw new Error('Hub redirected command result submission.')
+  }
 }
 
 async function executeApprovedCommand(cmd) {
@@ -266,6 +288,7 @@ async function runPollLoop() {
           {
             method: 'GET',
             credentials: 'omit',
+            redirect: 'manual',
             headers: {
               Authorization: `Bearer ${bearerToken}`,
               Accept: 'application/json',
@@ -274,6 +297,15 @@ async function runPollLoop() {
           },
         )
         pollAbortController = null
+
+        if (isRedirectResponse(pollRes)) {
+          await setConnectionState(
+            'error',
+            'Hub redirected poll request; verify the exact Hub URL in the extension.',
+          )
+          await new Promise((r) => setTimeout(r, BACKOFF_MS))
+          continue
+        }
 
         if (pollRes.status === 401 || pollRes.status === 403) {
           await setConnectionState(
@@ -419,13 +451,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           })
           return
         }
-        await chrome.storage.local.set({
-          [STORAGE_KEYS.hubUrl]: hubUrl,
-          [STORAGE_KEYS.bearerToken]: token,
-        })
-        if (pollAbortController) pollAbortController.abort()
+        const prevConfig = await loadConfig()
+        const hubChanged = prevConfig.hubUrl !== hubUrl
+        const approvedListToSend = hubChanged ? [] : (await collectValidApprovedTabs()).approvedList
+        // Verify the candidate hub URL + bearer token BEFORE persisting anything
+        // so failed edits never overwrite working credentials or leak tabs across hubs.
         try {
-          await sendHeartbeat(true)
+          await postHeartbeat(hubUrl, token, approvedListToSend)
         } catch (err) {
           sendResponse({
             ok: false,
@@ -435,6 +467,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           })
           return
         }
+        if (pollAbortController) pollAbortController.abort()
+        lastHeartbeatAt = Date.now()
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.hubUrl]: hubUrl,
+          [STORAGE_KEYS.bearerToken]: token,
+          ...(hubChanged ? { [STORAGE_KEYS.approvedTabs]: {} } : {}),
+        })
+        await setConnectionState('connected', '')
         ensureAlarmAndPoll()
         sendResponse({ ok: true })
         return

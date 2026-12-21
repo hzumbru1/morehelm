@@ -712,4 +712,138 @@ describe('hub Chrome extension browser bridge', () => {
       expect(redactedPerm.args).toEqual({ redacted: true, reason: 'computer use on the owner’s device' })
     }
   })
+
+  it('binds command results to the dequeuing token, cancels only that token on revoke, and blocks revoked heartbeat resurrection', async () => {
+    // Mint two separate extension tokens for the same user (e.g. two browsers).
+    const mintA = await injectSession(app, alice, 'POST', '/api/browser-bridge/tokens', {
+      label: 'Chrome A',
+    })
+    const mintB = await injectSession(app, alice, 'POST', '/api/browser-bridge/tokens', {
+      label: 'Chrome B',
+    })
+    const tokA = mintA.json() as { token: { id: string }; bearerToken: string }
+    const tokB = mintB.json() as { token: { id: string }; bearerToken: string }
+
+    // Token A approves tab 501; Token B approves tab 502.
+    const hbA = await app.inject({
+      method: 'POST',
+      url: '/api/browser-bridge/extension/heartbeat',
+      headers: { authorization: `Bearer ${tokA.bearerToken}`, 'content-type': 'application/json' },
+      payload: {
+        approvedTabs: [
+          { tabId: 501, title: 'Tab A', origin: 'https://a.example.test', active: true },
+        ],
+      },
+    })
+    expect(hbA.statusCode).toBe(200)
+
+    const hbB = await app.inject({
+      method: 'POST',
+      url: '/api/browser-bridge/extension/heartbeat',
+      headers: { authorization: `Bearer ${tokB.bearerToken}`, 'content-type': 'application/json' },
+      payload: {
+        approvedTabs: [
+          { tabId: 502, title: 'Tab B', origin: 'https://b.example.test', active: true },
+        ],
+      },
+    })
+    expect(hbB.statusCode).toBe(200)
+
+    const grant = registry.issueGrant({
+      orgId,
+      userId: alice.userId,
+      conversationId,
+      runId: 'run-multi-token-1',
+      planMode: false,
+    })
+
+    // Token A polls and receives a read command for tab 501.
+    const pollAPromise = app.inject({
+      method: 'GET',
+      url: '/api/browser-bridge/extension/poll?waitMs=2000',
+      headers: { authorization: `Bearer ${tokA.bearerToken}` },
+    })
+    const readAPromise = injectMcp(app, grant.token, {
+      jsonrpc: '2.0',
+      id: 901,
+      method: 'tools/call',
+      params: { name: 'chrome_read_tab', arguments: { tabId: 501 } },
+    })
+
+    const pollARes = await pollAPromise
+    expect(pollARes.statusCode).toBe(200)
+    const cmdsA = pollARes.json().commands as Array<{ id: string; tool: string }>
+    expect(cmdsA).toHaveLength(1)
+    const cmdAId = cmdsA[0]!.id
+
+    // Token B (same user, DIFFERENT token) MUST be rejected when trying to submit Token A's command result.
+    const crossTokenSubmit = await app.inject({
+      method: 'POST',
+      url: '/api/browser-bridge/extension/result',
+      headers: { authorization: `Bearer ${tokB.bearerToken}`, 'content-type': 'application/json' },
+      payload: { commandId: cmdAId, ok: true, data: { text: 'spoofed-by-token-b' } },
+    })
+    expect(crossTokenSubmit.statusCode).toBe(404)
+
+    // Revoking Token A cancels Token A's in-flight command immediately WITHOUT knocking Token B offline.
+    const revokeA = await injectSession(
+      app,
+      alice,
+      'DELETE',
+      `/api/browser-bridge/tokens/${tokA.token.id}`,
+    )
+    expect(revokeA.statusCode).toBe(200)
+
+    const readARes = await readAPromise
+    expect(readARes.json().result.isError).toBe(true)
+    expect(readARes.json().result.content[0].text).toMatch(/revoked/i)
+
+    // Token B's relay and approved tab 502 remain live and operational.
+    const statusAfterRevokeA = await injectSession(app, alice, 'GET', '/api/browser-bridge/status')
+    expect(statusAfterRevokeA.json()).toMatchObject({
+      paired: true,
+      online: true,
+      activeTokenCount: 1,
+      approvedTabs: [{ tabId: 502, title: 'Tab B', origin: 'https://b.example.test' }],
+    })
+
+    // Simulate a racing heartbeat on Token B where the row is revoked right between auth and UPDATE:
+    // the conditional UPDATE returns 0 rows so heartbeat returns 401 and does NOT resurrect relay state.
+    const origRun = db.run.bind(db)
+    let intercepted = false
+    db.run = (async (sql: string, params?: readonly unknown[]) => {
+      if (!intercepted && sql.includes('UPDATE browser_extension_tokens') && sql.includes('last_seen_at')) {
+        intercepted = true
+        await origRun(
+          `UPDATE browser_extension_tokens SET revoked_at = $1 WHERE id = $2`,
+          [new Date().toISOString(), tokB.token.id],
+        )
+        registry.revokeForToken(orgId, alice.userId, tokB.token.id)
+      }
+      return origRun(sql, params)
+    }) as typeof db.run
+    try {
+      const racingHb = await app.inject({
+        method: 'POST',
+        url: '/api/browser-bridge/extension/heartbeat',
+        headers: { authorization: `Bearer ${tokB.bearerToken}`, 'content-type': 'application/json' },
+        payload: {
+          approvedTabs: [
+            { tabId: 502, title: 'Zombie Tab', origin: 'https://b.example.test', active: true },
+          ],
+        },
+      })
+      expect(intercepted).toBe(true)
+      expect(racingHb.statusCode).toBe(401)
+    } finally {
+      db.run = origRun
+    }
+
+    // Relay must remain offline with zero approved tabs (no resurrection).
+    expect(registry.getRelayStatus(orgId, alice.userId)).toMatchObject({
+      online: false,
+      approvedTabs: [],
+    })
+    grant.revoke()
+  })
 })

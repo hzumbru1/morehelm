@@ -915,6 +915,7 @@ async function main() {
 
   let chromeProc
   let ws
+  let extHeartbeatTimer = null
   const results = []
   try {
     await waitForHttp(`${baseUrl}/health`)
@@ -1064,8 +1065,50 @@ async function main() {
           title: 'Investigate elevated P99 latency on EU-West ingestion pipeline',
           deviceId: dev1.id,
           harness: 'opencode',
+          browserBridge: true,
         }),
       })
+    }
+    // Seed a paired Chrome extension token + live heartbeat with approved tabs so
+    // the Account pairing card and "My Chrome" composer controls are audited live.
+    const extMintRes = await fetch(`${baseUrl}/api/browser-bridge/tokens`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ label: 'Primary Chrome (Workstation)' }),
+    })
+    const extMinted = extMintRes.ok ? await extMintRes.json() : null
+    if (extMinted?.bearerToken) {
+      const sendAuditHeartbeat = () =>
+        fetch(`${baseUrl}/api/browser-bridge/extension/heartbeat`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${extMinted.bearerToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            approvedTabs: [
+              {
+                tabId: 101,
+                title: 'Q4 Security Dashboard — Grafana',
+                origin: 'https://metrics.internal.acmecorp.example.com',
+                url: 'https://metrics.internal.acmecorp.example.com/d/q4-sec',
+                active: true,
+              },
+              {
+                tabId: 102,
+                title: 'Release Checklist · Pull Request #418',
+                origin: 'https://git.internal.acmecorp.example.com',
+                url: 'https://git.internal.acmecorp.example.com/org/hub/pulls/418',
+                active: false,
+              },
+            ],
+          }),
+        }).catch(() => {})
+      await sendAuditHeartbeat()
+      extHeartbeatTimer = setInterval(() => {
+        void sendAuditHeartbeat()
+      }, 20000)
+      extHeartbeatTimer.unref?.()
     }
     await fetch(`${baseUrl}/api/assistants`, {
       method: 'POST',
@@ -1278,7 +1321,15 @@ async function main() {
     // --- Desktop (1440x900) full sweep ---
     console.log('\n=== Desktop 1440x900 ===')
     await page.waitFor(`document.body.textContent.includes('What are we working on?')`, 'New Chat landing canvas')
+    await page.waitFor(`document.body.textContent.includes('My Chrome')`, 'My Chrome toggle on New Chat canvas')
     await auditView(page, '03b-new-chat-desktop', results)
+
+    // Toggle "My Chrome" on NewChatCanvas to audit active toggle + active context chip
+    await page.clickText('.composer button', 'My Chrome')
+    await page.waitFor(`document.body.textContent.includes('My Chrome · 2 tabs')`, 'My Chrome active chip on New Chat canvas')
+    await auditView(page, '03b2-new-chat-my-chrome-desktop', results)
+    await page.clickText('.composer button', 'My Chrome')
+    await page.sleep(150)
 
     // Open in-composer Computer selector popover on New Chat canvas
     await page.eval(`document.querySelector('button[aria-label^="Computer:"]')?.click()`)
@@ -1622,6 +1673,16 @@ async function main() {
     await page.openNavPane('Chat')
     await auditView(page, '33-chat-mobile', results)
 
+    // Switch to the opencode conversation on mobile 390x844 to audit "My Chrome" toggle + chip
+    await page.ensureSidebarVisible()
+    await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
+    await page.sleep(260)
+    await auditView(page, '33a-chat-opencode-mobile', results)
+    // Switch back to Quarterly Security so subsequent checks match expected state
+    await page.ensureSidebarVisible()
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(240)
+
     // Open mobile sidebar drawer
     await page.clickExactAriaOrTitle('Open workspace menu')
     await page.sleep(280)
@@ -1678,9 +1739,10 @@ async function main() {
     await page.clickText('[role="dialog"] button', 'Close')
     await page.sleep(150)
 
-    // Light Theme Context Inspector (select opencode conversation and open via conversation options menu)
+    // Light Theme Context Inspector (select opencode conversation with My Chrome active)
     await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
-    await page.sleep(200)
+    await page.sleep(220)
+    await auditView(page, '38a-chat-opencode-light', results)
     await page.realClickAriaOrSelector('Conversation options')
     await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'conversation options menu')
     await page.clickText('[role="menuitem"]', 'Inspect context')
@@ -1806,6 +1868,7 @@ async function main() {
       process.exitCode = 1
     }
   } finally {
+    if (extHeartbeatTimer) clearInterval(extHeartbeatTimer)
     try { ws?.close() } catch {}
     try { chromeProc?.kill('SIGTERM') } catch {}
     try { serverProc?.kill('SIGTERM') } catch {}

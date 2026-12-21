@@ -352,14 +352,19 @@ export function registerBrowserBridgeRoutes(
         }
         const body = asRecord(request.body)
         const approvedTabs = validateApprovedTabs(body.approvedTabs)
-        registry.recordHeartbeat(auth.orgId, auth.userId, auth.tokenId, approvedTabs)
         const now = nowIso()
-        await db.run(
+        // Persist last_seen_at strictly while unrevoked BEFORE touching in-memory
+        // relay state so a racing heartbeat can never resurrect a revoked token.
+        const updated = await db.run(
           `UPDATE browser_extension_tokens
               SET last_seen_at = $1
             WHERE id = $2 AND org_id = $3 AND user_id = $4 AND revoked_at IS NULL`,
           [now, auth.tokenId, auth.orgId, auth.userId],
         )
+        if (updated === 0) {
+          return reply.code(401).header('cache-control', 'no-store').send({ error: 'unauthorized' })
+        }
+        registry.recordHeartbeat(auth.orgId, auth.userId, auth.tokenId, approvedTabs)
         return reply.header('cache-control', 'no-store').send({
           ok: true,
           serverTime: now,
@@ -452,7 +457,7 @@ export function registerBrowserBridgeRoutes(
           if (!validated.ok) {
             return reply.code(400).header('cache-control', 'no-store').send({ error: validated.error })
           }
-          accepted = registry.submitCommandResult(auth.orgId, auth.userId, commandId, {
+          accepted = registry.submitCommandResult(auth.orgId, auth.userId, auth.tokenId, commandId, {
             ok: true,
             data: validated.data,
           })
@@ -461,7 +466,7 @@ export function registerBrowserBridgeRoutes(
             typeof body.error === 'string' && body.error.trim()
               ? body.error.trim().slice(0, 500)
               : 'Chrome extension command failed.'
-          accepted = registry.submitCommandResult(auth.orgId, auth.userId, commandId, {
+          accepted = registry.submitCommandResult(auth.orgId, auth.userId, auth.tokenId, commandId, {
             ok: false,
             error: errMsg,
           })
@@ -731,12 +736,15 @@ export function registerBrowserBridgeRoutes(
           }
         }
 
-        // Dispatch command to the user's Chrome extension and await bounded result.
+        // Dispatch command to the paired Chrome extension holding this approved tab.
         const outcome = await registry.dispatchCommand(
           grant.orgId,
           grant.userId,
           { tool: validated.toolName, args: validated.args },
-          options.commandTimeoutMs !== undefined ? { timeoutMs: options.commandTimeoutMs } : undefined,
+          {
+            ...(options.commandTimeoutMs !== undefined ? { timeoutMs: options.commandTimeoutMs } : {}),
+            targetTokenId: approvedTab.tokenId ?? null,
+          },
         )
 
         await writeAudit(db, {

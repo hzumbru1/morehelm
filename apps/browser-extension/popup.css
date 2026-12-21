@@ -6,8 +6,9 @@
   --border: #393939;
   --text: #f4f4f4;
   --muted: #b8b8b8;
-  --accent: #7c68ee;
-  --accent-hover: #6d58e4;
+  --accent: #c7a8ff;
+  --accent-hover: #d8c2ff;
+  --on-accent: #161616;
   --ok: #42be65;
   --danger: #ff8389;
   --danger-bg: #3b191d;
@@ -198,11 +199,13 @@ body {
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
+  font-weight: 600;
 }
 
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btn.danger {
