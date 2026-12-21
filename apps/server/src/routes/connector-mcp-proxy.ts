@@ -13,7 +13,7 @@ import { classifyActivepiecesTool } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { hasPendingRecovery } from '../account-recovery.js'
-import { enforceUserRateLimit } from '../rate-limit.js'
+import { enforceRateLimit, enforceUserRateLimit } from '../rate-limit.js'
 import {
   ACTIVEPIECES_MAX_RESPONSE_BYTES,
   ACTIVEPIECES_MAX_TOOLS,
@@ -323,6 +323,7 @@ export function registerConnectorProxyRoutes(
     options.enforceLegalAcceptance ?? legalAcceptanceEnforcedByDefault()
 
   app.delete(CONNECTOR_MCP_PATH, async (request: FastifyRequest, reply: FastifyReply) => {
+    if (enforceRateLimit(request, reply, 'connectors.mcp.delete')) return reply
     const token = readBearerToken(request)
     const grant = token ? registry.resolveGrant(token) : null
     if (!token || !grant) {
@@ -333,6 +334,7 @@ export function registerConnectorProxyRoutes(
   })
 
   app.post(CONNECTOR_MCP_PATH, async (request: FastifyRequest, reply: FastifyReply) => {
+    if (enforceRateLimit(request, reply, 'connectors.mcp.ip')) return reply
     const token = readBearerToken(request)
     const grant = token ? registry.resolveGrant(token) : null
     if (!token || !grant) {
@@ -353,101 +355,101 @@ export function registerConnectorProxyRoutes(
     if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
       return reply.code(202).header('cache-control', 'no-store').send()
     }
-    if (method === 'initialize') {
-      return rpcOk(reply, id, {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: { tools: {} },
-        serverInfo: { name: `connector-${grant.slug}`, version: '0.2.0' },
-      })
-    }
-    if (method === 'ping') return rpcOk(reply, id, {})
 
-    if (method === 'tools/list') {
-      try {
-        if (grant.targetKind === 'activepieces') {
-          const orgConfig = await loadActivepiecesOrgConfig(db, grant.orgId)
-          if (!orgConfig.enabled) return rpcOk(reply, id, { tools: [] })
-          const conn = await loadUserActivepiecesConnectionRow(db, grant.orgId, grant.userId)
-          if (!conn) return rpcOk(reply, id, { tools: [] })
-          const apToken = openScopedActivepiecesToken(conn.token_ciphertext, grant.orgId, grant.userId)
+    switch (method) {
+      case 'initialize':
+        return rpcOk(reply, id, {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: { tools: {} },
+          serverInfo: { name: `connector-${grant.slug}`, version: '0.2.0' },
+        })
+      case 'ping':
+        return rpcOk(reply, id, {})
+      case 'tools/list': {
+        try {
+          if (grant.targetKind === 'activepieces') {
+            const orgConfig = await loadActivepiecesOrgConfig(db, grant.orgId)
+            if (!orgConfig.enabled) return rpcOk(reply, id, { tools: [] })
+            const conn = await loadUserActivepiecesConnectionRow(db, grant.orgId, grant.userId)
+            if (!conn) return rpcOk(reply, id, { tools: [] })
+            const apToken = openScopedActivepiecesToken(conn.token_ciphertext, grant.orgId, grant.userId)
+            const upstream = asRecord(
+              await forwardUpstreamMcpRpc({
+                url: conn.mcp_url,
+                authorization: apToken ? `Bearer ${apToken}` : null,
+                policy: orgConfig.baseUrl ? 'device' : 'public',
+                method: 'tools/list',
+                params: {},
+                label: 'Activepieces MCP',
+                fetchFn: options.fetchFn,
+                lookup: options.lookup,
+              }),
+            )
+            const rawTools = Array.isArray(upstream.tools) ? upstream.tools.slice(0, ACTIVEPIECES_MAX_TOOLS) : []
+            const normalized = rawTools
+              .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'))
+              .map((t) => ({
+                name: String(t.name).trim(),
+                description: typeof t.description === 'string' ? t.description : undefined,
+              }))
+            registry.rememberTools(token, normalized)
+            return rpcOk(reply, id, { tools: rawTools })
+          }
+
+          // OAuth connector target
+          const appRow = await loadConnectorOAuthAppRow(db, grant.orgId, grant.appId ?? '')
+          if (!appRow) return rpcOk(reply, id, { tools: [] })
+
+          if (!appRow.mcp_url && appRow.provider === 'microsoft') {
+            registry.rememberTools(
+              token,
+              M365_GRAPH_TOOLS.map((t) => ({ name: t.name, description: t.description, access: t.access })),
+            )
+            return rpcOk(reply, id, {
+              tools: M365_GRAPH_TOOLS.map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.inputSchema,
+              })),
+            })
+          }
+          if (!appRow.mcp_url) return rpcOk(reply, id, { tools: [] })
+
+          const fresh = await getFreshOAuthAccessToken(db, {
+            orgId: grant.orgId,
+            appId: appRow.id,
+            userId: grant.userId,
+            fetchFn: options.fetchFn,
+          })
           const upstream = asRecord(
             await forwardUpstreamMcpRpc({
-              url: conn.mcp_url,
-              authorization: apToken ? `Bearer ${apToken}` : null,
-              policy: orgConfig.baseUrl ? 'device' : 'public',
+              url: appRow.mcp_url,
+              authorization: `${fresh.tokenType} ${fresh.accessToken}`,
+              policy: 'public',
+              allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
               method: 'tools/list',
               params: {},
-              label: 'Activepieces MCP',
+              label: `OAuth connector (${appRow.slug})`,
               fetchFn: options.fetchFn,
               lookup: options.lookup,
             }),
           )
           const rawTools = Array.isArray(upstream.tools) ? upstream.tools.slice(0, ACTIVEPIECES_MAX_TOOLS) : []
-          const normalized = rawTools
-            .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'))
-            .map((t) => ({
-              name: String(t.name).trim(),
-              description: typeof t.description === 'string' ? t.description : undefined,
-            }))
-          registry.rememberTools(token, normalized)
-          return rpcOk(reply, id, { tools: rawTools })
-        }
-
-        // OAuth connector target
-        const appRow = await loadConnectorOAuthAppRow(db, grant.orgId, grant.appId ?? '')
-        if (!appRow) return rpcOk(reply, id, { tools: [] })
-
-        if (!appRow.mcp_url && appRow.provider === 'microsoft') {
           registry.rememberTools(
             token,
-            M365_GRAPH_TOOLS.map((t) => ({ name: t.name, description: t.description, access: t.access })),
+            rawTools
+              .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'))
+              .map((t) => ({
+                name: String(t.name).trim(),
+                description: typeof t.description === 'string' ? t.description : undefined,
+              })),
           )
-          return rpcOk(reply, id, {
-            tools: M365_GRAPH_TOOLS.map((t) => ({
-              name: t.name,
-              description: t.description,
-              inputSchema: t.inputSchema,
-            })),
-          })
+          return rpcOk(reply, id, { tools: rawTools })
+        } catch (err) {
+          return rpcOk(reply, id, toolError(sanitizeProxyError(err)))
         }
-        if (!appRow.mcp_url) return rpcOk(reply, id, { tools: [] })
-
-        const fresh = await getFreshOAuthAccessToken(db, {
-          orgId: grant.orgId,
-          appId: appRow.id,
-          userId: grant.userId,
-          fetchFn: options.fetchFn,
-        })
-        const upstream = asRecord(
-          await forwardUpstreamMcpRpc({
-            url: appRow.mcp_url,
-            authorization: `${fresh.tokenType} ${fresh.accessToken}`,
-            policy: 'public',
-            allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
-            method: 'tools/list',
-            params: {},
-            label: `OAuth connector (${appRow.slug})`,
-            fetchFn: options.fetchFn,
-            lookup: options.lookup,
-          }),
-        )
-        const rawTools = Array.isArray(upstream.tools) ? upstream.tools.slice(0, ACTIVEPIECES_MAX_TOOLS) : []
-        registry.rememberTools(
-          token,
-          rawTools
-            .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'))
-            .map((t) => ({
-              name: String(t.name).trim(),
-              description: typeof t.description === 'string' ? t.description : undefined,
-            })),
-        )
-        return rpcOk(reply, id, { tools: rawTools })
-      } catch (err) {
-        return rpcOk(reply, id, toolError(sanitizeProxyError(err)))
       }
-    }
-
-    if (method === 'tools/call') {
+      case 'tools/call': {
       const params = asRecord(body.params)
       const toolName = typeof params.name === 'string' ? params.name.trim() : ''
       if (!toolName) return rpcError(reply, id, -32602, 'Invalid params: tool name is required')
@@ -692,8 +694,9 @@ export function registerConnectorProxyRoutes(
         })
         return rpcOk(reply, id, toolError(sanitizeProxyError(err)))
       }
+      }
+      default:
+        return rpcError(reply, id, -32601, `Method not found: ${method}`)
     }
-
-    return rpcError(reply, id, -32601, `Method not found: ${method}`)
   })
 }
