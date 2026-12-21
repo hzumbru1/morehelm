@@ -1587,6 +1587,7 @@ export function createConversation(input: {
 export function updateConversation(
   id: string,
   input: {
+    title?: string
     model?: string | null
     cwd?: string | null
     planMode?: boolean

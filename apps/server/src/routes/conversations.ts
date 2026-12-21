@@ -134,6 +134,59 @@ export interface MessageRow {
   created_at: string
 }
 
+/** Default placeholder title replaced automatically on the first prompt. */
+export const DEFAULT_CONVERSATION_TITLE = 'New conversation'
+
+/**
+ * Derive a clean, concise conversation title from the first user prompt (or
+ * attachment filename). Strips leading `/command` or `@mention` prefixes when
+ * body text follows, collapses whitespace and markdown symbols, and truncates
+ * cleanly on a word boundary to at most 60 characters.
+ */
+export function deriveConversationTitleFromPrompt(
+  rawText: string,
+  fallbackFilename?: string,
+): string | null {
+  let cleaned = rawText
+    .replace(/\r\n?/g, '\n')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .trim()
+  // If a prompt starts with a slash command or @mention followed by actual prose,
+  // drop the leading tag so the title reads naturally.
+  const withoutPrefix = cleaned.replace(/^(?:[/@][a-zA-Z0-9._-]+\s+)+/, '').trim()
+  if (withoutPrefix.length >= 6) cleaned = withoutPrefix
+  cleaned = cleaned
+    .replace(/^[#>*\-\s]+/, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) {
+    const fname = fallbackFilename?.trim()
+    if (!fname) return null
+    cleaned = fname
+  }
+  const MAX_AUTO_LEN = 60
+  if (cleaned.length <= MAX_AUTO_LEN) return cleaned
+  const slice = cleaned.slice(0, MAX_AUTO_LEN - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= 24 ? slice.slice(0, lastSpace) : slice
+  return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
+}
+
+function parseConversationTitle(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new BadRequestError('title must be a non-empty string')
+  }
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  if (trimmed.length === 0) {
+    throw new BadRequestError('title must not be empty')
+  }
+  if (trimmed.length > MAX_TITLE_LENGTH) {
+    throw new BadRequestError(`title must be ${MAX_TITLE_LENGTH} characters or fewer`)
+  }
+  return trimmed
+}
+
 export function rowToConversation(row: ConversationRow): Conversation {
   const conversation: Conversation = {
     id: row.id,
@@ -1053,6 +1106,7 @@ export function registerConversationRoutes(
         conversationIdParam(request),
       )
       const body = asRecord(request.body)
+      const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title')
       const hasModel = Object.prototype.hasOwnProperty.call(body, 'model')
       const hasCwd = Object.prototype.hasOwnProperty.call(body, 'cwd')
       const hasPlanMode = Object.prototype.hasOwnProperty.call(body, 'planMode')
@@ -1062,11 +1116,13 @@ export function registerConversationRoutes(
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
       const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
+      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'model, cwd, planMode, computerUse, enabledMcpServers, enabledConnectors or projectId is required',
+          'title, model, cwd, planMode, computerUse, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
+
+      const title = hasTitle ? parseConversationTitle(body.title) : row.title
 
       const model = hasModel
         ? body.model === null
@@ -1183,6 +1239,7 @@ export function registerConversationRoutes(
         : (row.enabled_connectors_json ?? null)
 
       if (
+        title === row.title &&
         model === row.model &&
         cwd === row.cwd &&
         planMode === (row.plan_mode === 1) &&
@@ -1196,8 +1253,9 @@ export function registerConversationRoutes(
 
       const now = nowIso()
       await db.run(
-        'UPDATE conversations SET model = $1, cwd = $2, plan_mode = $3, computer_use = $4, enabled_mcp_servers_json = $5, enabled_connectors_json = $6, project_id = $7, updated_at = $8 WHERE id = $9 AND org_id = $10',
+        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, enabled_mcp_servers_json = $6, enabled_connectors_json = $7, project_id = $8, updated_at = $9 WHERE id = $10 AND org_id = $11',
         [
+          title,
           model,
           cwd,
           planMode ? 1 : 0,
@@ -1241,6 +1299,7 @@ export function registerConversationRoutes(
         targetType: 'conversation',
         targetId: row.id,
         metadata: {
+          ...(title !== row.title ? { titleChanged: true } : {}),
           ...(model !== row.model ? { model } : {}),
           ...(cwd !== row.cwd ? { cwd } : {}),
           ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),

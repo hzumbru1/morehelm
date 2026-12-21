@@ -132,6 +132,8 @@ interface ChatProps {
   onEnabledMcpServersChanged?: (servers: string[] | null) => void
   /** Per-conversation enabled hub connectors changed. */
   onEnabledConnectorsChanged?: (connectors: string[]) => void
+  /** The conversation's title changed; the parent keeps its copy in step. */
+  onTitleChanged?: (title: string) => void
   /** The conversation's project changed; the parent keeps its copy in step. */
   onProjectChanged?: (projectId: string | null) => void
   /** Restore an archived conversation (the archived banner's button). */
@@ -337,6 +339,7 @@ export function Chat({
   onComputerUseChanged,
   onEnabledMcpServersChanged,
   onEnabledConnectorsChanged,
+  onTitleChanged,
   onProjectChanged,
   onRestoreConversation,
   currentUserId,
@@ -648,6 +651,9 @@ export function Chat({
   const [projectId, setProjectId] = useState<string | null>(conversation.projectId ?? null)
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false)
+  const [renameDraft, setRenameDraft] = useState(conversation.title)
+  const [renameBusy, setRenameBusy] = useState(false)
   const [devicePopoverOpen, setDevicePopoverOpen] = useState(false)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
@@ -889,6 +895,22 @@ export function Chat({
   useEffect(() => {
     setProjectId(conversation.projectId ?? null)
   }, [conversation.id, conversation.projectId])
+
+  async function handleSaveRename() {
+    if (renameBusy || conversation.ephemeral || conversation.sharedWithMe) return
+    const trimmed = renameDraft.trim()
+    if (!trimmed) return
+    setRenameBusy(true)
+    try {
+      const updated = await updateConversation(conversation.id, { title: trimmed })
+      onTitleChanged?.(updated.title)
+      setRenameDialogOpen(false)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setRenameBusy(false)
+    }
+  }
 
   /**
    * Move the conversation to another project (or out of its project).
@@ -2177,6 +2199,17 @@ export function Chat({
                 onSelect={() => setFolderPickerOpen(true)}
               >
                 Working folder…
+              </DropdownMenuItem>
+            ) : null}
+            {!conversation.ephemeral && !conversation.sharedWithMe ? (
+              <DropdownMenuItem
+                disabled={renameBusy}
+                onSelect={() => {
+                  setRenameDraft(conversation.title)
+                  setRenameDialogOpen(true)
+                }}
+              >
+                Rename conversation…
               </DropdownMenuItem>
             ) : null}
             {!conversation.ephemeral && !conversation.sharedWithMe ? (
@@ -3817,6 +3850,53 @@ export function Chat({
             ))}
           </select>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={renameDialogOpen && !conversation.ephemeral && !conversation.sharedWithMe}
+        onOpenChange={(open) => {
+          if (!open && !renameBusy) setRenameDialogOpen(false)
+        }}
+        title="Rename conversation"
+        ariaLabel="Rename conversation"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              disabled={renameBusy}
+              onClick={() => setRenameDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={renameBusy || !renameDraft.trim()}
+              onClick={() => void handleSaveRename()}
+            >
+              {renameBusy ? 'Saving…' : 'Save'}
+            </Button>
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleSaveRename()
+          }}
+        >
+          <div className="field">
+            <label htmlFor="chat-rename-input">Title</label>
+            <input
+              id="chat-rename-input"
+              type="text"
+              maxLength={200}
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              autoFocus
+            />
+          </div>
+        </form>
       </Dialog>
 
       <Dialog

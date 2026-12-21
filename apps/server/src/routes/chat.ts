@@ -133,6 +133,8 @@ import {
   applyMessageTruncation,
   conversationIdParam,
   findVisibleConversationRow,
+  DEFAULT_CONVERSATION_TITLE,
+  deriveConversationTitleFromPrompt,
   insertMessage,
   planMessageTruncation,
   requireCreatorConversationRow,
@@ -1835,11 +1837,23 @@ export function registerChatRoutes(
             attachmentRows.length > 0 ? attachmentRows.map(rowToChatAttachment) : undefined,
           createdAt: now,
         })
-        await handle.run('UPDATE conversations SET updated_at = $1 WHERE id = $2 AND org_id = $3', [
-          now,
-          conversation.id,
-          actor.orgId,
-        ])
+        const autoTitle =
+          conversation.title === DEFAULT_CONVERSATION_TITLE
+            ? deriveConversationTitleFromPrompt(text, attachmentRows[0]?.filename)
+            : null
+        if (autoTitle) {
+          await handle.run(
+            'UPDATE conversations SET title = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
+            [autoTitle, now, conversation.id, actor.orgId, actor.userId],
+          )
+          conversation.title = autoTitle
+        } else {
+          await handle.run('UPDATE conversations SET updated_at = $1 WHERE id = $2 AND org_id = $3', [
+            now,
+            conversation.id,
+            actor.orgId,
+          ])
+        }
         return stored
       }
       const withUserMessage = input.withUserMessage

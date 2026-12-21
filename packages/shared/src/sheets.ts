@@ -181,7 +181,7 @@ function parsePlainNumber(raw: string): number | null {
   if (!trimmed) return null
   const pct = trimmed.endsWith('%')
   const stripped = (pct ? trimmed.slice(0, -1) : trimmed).replace(/^\$/, '').replace(/,/g, '').trim()
-  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(stripped)) return null
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(stripped)) return null
   const num = Number(stripped)
   if (!Number.isFinite(num)) return null
   return pct ? num / 100 : num

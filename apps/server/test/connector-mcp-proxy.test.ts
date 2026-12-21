@@ -28,6 +28,7 @@ import {
   CONNECTOR_MCP_PATH,
   createConnectorProxyRegistry,
 } from '../src/connector-mcp-proxy.js'
+import { deriveConversationTitleFromPrompt } from '../src/routes/conversations.js'
 import { activepiecesTokenAad } from '../src/activepieces.js'
 import { sealOAuthUserToken } from '../src/oauth-connectors.js'
 import { encryptInstanceSecret, resolveInstanceSecretKey } from '../src/settings.js'
@@ -181,7 +182,7 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
     else process.env.OVERSEEKER_ENABLE_WORKSPACES = prevWorkspaces
   })
 
-  it('persists per-conversation enabledConnectors opt-in and rejects invalid connector keys', async () => {
+  it('persists per-conversation enabledConnectors opt-in, rejects invalid connector keys, and supports renaming + auto-naming titles', async () => {
     const bad = await injectJson(app, member, 'PATCH', `/api/conversations/${conversationId}`, {
       enabledConnectors: ['invalid:key'],
     })
@@ -189,9 +190,21 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
 
     const ok = await injectJson(app, member, 'PATCH', `/api/conversations/${conversationId}`, {
       enabledConnectors: ['activepieces', 'oauth:oapp_ms365'],
+      title: 'Q4 Security Triage',
     })
     expect(ok.statusCode).toBe(200)
     expect(ok.json().enabledConnectors).toEqual(['activepieces', 'oauth:oapp_ms365'])
+    expect(ok.json().title).toBe('Q4 Security Triage')
+
+    const emptyTitle = await injectJson(app, member, 'PATCH', `/api/conversations/${conversationId}`, {
+      title: '   ',
+    })
+    expect(emptyTitle.statusCode).toBe(400)
+
+    expect(deriveConversationTitleFromPrompt('/code-review Check our auth token rotation flow')).toBe(
+      'Check our auth token rotation flow',
+    )
+    expect(deriveConversationTitleFromPrompt('', 'q4-budget.pdf')).toBe('q4-budget.pdf')
   })
 
   it('proxies Activepieces read tools, blocks write tools in Plan mode, and requires approval cards for writes', async () => {

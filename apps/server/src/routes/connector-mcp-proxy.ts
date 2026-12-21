@@ -13,6 +13,7 @@ import { classifyActivepiecesTool } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { hasPendingRecovery } from '../account-recovery.js'
+import { enforceUserRateLimit } from '../rate-limit.js'
 import {
   ACTIVEPIECES_MAX_RESPONSE_BYTES,
   ACTIVEPIECES_MAX_TOOLS,
@@ -61,8 +62,13 @@ interface JsonRpcRequest {
 function readBearerToken(request: FastifyRequest): string | null {
   const header = request.headers.authorization
   if (typeof header !== 'string') return null
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-  return match?.[1]?.trim() || null
+  const trimmed = header.trim()
+  if (trimmed.length <= 7 || trimmed.slice(0, 6).toLowerCase() !== 'bearer') return null
+  const sep = trimmed.charCodeAt(6)
+  if (sep !== 32 && sep !== 9) return null
+  const token = trimmed.slice(7).trim()
+  if (!token || /\s/.test(token)) return null
+  return token
 }
 
 function rpcOk(reply: FastifyReply, id: string | number | null | undefined, result: unknown) {
@@ -332,15 +338,21 @@ export function registerConnectorProxyRoutes(
     if (!token || !grant) {
       return reply.code(401).header('cache-control', 'no-store').send({ error: 'unauthorized' })
     }
+    if (enforceUserRateLimit(request, reply, 'connectors.mcp', grant.userId)) {
+      return reply
+    }
 
     const body = asRecord(request.body) as JsonRpcRequest
     const method = typeof body.method === 'string' ? body.method : ''
     const id = body.id
     if (!method) return rpcError(reply, id, -32600, 'Invalid Request: missing method')
+
+    const live = await runLiveConnectorChecks(db, registry, token, grant, enforceLegalAcceptance)
+    if (!live.ok) return rpcOk(reply, id, live.error)
+
     if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
       return reply.code(202).header('cache-control', 'no-store').send()
     }
-
     if (method === 'initialize') {
       return rpcOk(reply, id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
@@ -349,9 +361,6 @@ export function registerConnectorProxyRoutes(
       })
     }
     if (method === 'ping') return rpcOk(reply, id, {})
-
-    const live = await runLiveConnectorChecks(db, registry, token, grant, enforceLegalAcceptance)
-    if (!live.ok) return rpcOk(reply, id, live.error)
 
     if (method === 'tools/list') {
       try {

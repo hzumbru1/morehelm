@@ -934,6 +934,19 @@ export function App() {
     )
   }
 
+  function handleConversationTitleChanged(id: string, title: string) {
+    setConversations((current) =>
+      current.map((conversation) =>
+        conversation.id === id ? { ...conversation, title } : conversation,
+      ),
+    )
+  }
+
+  async function handleRenameConversation(id: string, title: string) {
+    const updated = await updateConversation(id, { title })
+    handleConversationTitleChanged(id, updated.title)
+  }
+
   function handleConversationProjectChanged(id: string, projectId: string | null) {
     setConversations((current) =>
       current.map((conversation) => {
@@ -1245,6 +1258,7 @@ export function App() {
               onShowArchivedChange={handleShowArchivedChange}
               onArchive={handleArchiveConversation}
               onRestore={handleRestoreConversation}
+              onRename={handleRenameConversation}
               onDelete={handleDeleteConversation}
               currentUserId={session.user.id}
               canDeleteAny={canViewAudit}
@@ -1403,7 +1417,10 @@ export function App() {
                   devices.find((device) => device.id === selectedConversation.deviceId) ?? null
                 }
                 projects={projects}
-                onRunFinished={() => setUsageKey((key) => key + 1)}
+                onRunFinished={() => {
+                  setUsageKey((key) => key + 1)
+                  void refreshConversations()
+                }}
                 onModelChanged={(model) =>
                   handleConversationModelChanged(selectedConversation.id, model)
                 }
@@ -1421,6 +1438,9 @@ export function App() {
                 }
                 onEnabledConnectorsChanged={(connectors) =>
                   handleConversationEnabledConnectorsChanged(selectedConversation.id, connectors)
+                }
+                onTitleChanged={(title) =>
+                  handleConversationTitleChanged(selectedConversation.id, title)
                 }
                 onProjectChanged={(projectId) =>
                   handleConversationProjectChanged(selectedConversation.id, projectId)
