@@ -1019,7 +1019,7 @@ function PairNodeWizard({
     pairing && osTab === 'unix'
       ? `curl -fsSL ${hub}/install.sh | bash -s -- --mode node --hub ${hub} --pair-code ${pairing.code}`
       : pairing
-        ? `irm ${hub}/install.ps1 -OutFile $env:TEMP\\overseeker-install.ps1; & $env:TEMP\\overseeker-install.ps1 -Mode node -Hub ${hub} -PairCode ${pairing.code}`
+        ? `irm ${hub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${hub} -PairCode ${pairing.code}`
         : ''
   const secondsLeft = pairing ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000)) : 0
   const countdown = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`
