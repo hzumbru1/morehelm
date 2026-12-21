@@ -302,22 +302,7 @@ export function readHubOpenTerminalEnv(
   return { name, baseUrl, token }
 }
 
-async function findConnectedHubOpenTerminal(
-  db: Db,
-  orgId: string,
-  userId: string,
-  baseUrl: string,
-): Promise<DeviceRow | null> {
-  const rows = await db.all<DeviceRow>(
-    `SELECT id, org_id, owner_user_id, disconnected_at, name, kind, status,
-            capabilities_json, config_json, created_at, requestable
-       FROM devices
-      WHERE org_id = $1
-        AND owner_user_id = $2
-        AND kind = 'open-terminal'
-        AND disconnected_at IS NULL`,
-    [orgId, userId],
-  )
+function matchHubOpenTerminalRow(rows: DeviceRow[], baseUrl: string): DeviceRow | null {
   for (const row of rows) {
     const inspected = inspectOpenTerminalConfig(row.config_json)
     if (inspected.baseUrl === baseUrl && inspected.hasToken) return row
@@ -326,9 +311,9 @@ async function findConnectedHubOpenTerminal(
 }
 
 /**
- * Idempotently register the hub's installer-configured Open Terminal device
- * for an instance admin (used on first-account setup and the 1-click Devices
- * banner). Returns null if hub Open Terminal env vars are not configured.
+ * Register the hub's installer-configured Open Terminal device for an instance
+ * admin (called on first-account setup and the 1-click Devices banner).
+ * Returns null if hub Open Terminal env vars are not configured.
  */
 export async function connectHubOpenTerminalDevice(
   db: Db,
@@ -339,8 +324,6 @@ export async function connectHubOpenTerminalDevice(
 ): Promise<Device | null> {
   const cfg = readHubOpenTerminalEnv(env)
   if (!cfg) return null
-  const existing = await findConnectedHubOpenTerminal(db, orgId, userId, cfg.baseUrl)
-  if (existing) return rowToDevice(existing)
 
   await assertDeviceBaseUrlSaveable(cfg.baseUrl)
   const configJson = serializeOpenTerminalConfig({ baseUrl: cfg.baseUrl, token: cfg.token })
@@ -493,12 +476,17 @@ export function registerDeviceRoutes(
         const unconfigured: HubOpenTerminalStatus = { configured: false, connected: false }
         return reply.send(unconfigured)
       }
-      const existing = await findConnectedHubOpenTerminal(
-        db,
-        session.org.id,
-        session.user.id,
-        cfg.baseUrl,
+      const rows = await db.all<DeviceRow>(
+        `SELECT id, org_id, owner_user_id, disconnected_at, name, kind, status,
+                capabilities_json, config_json, created_at, requestable
+           FROM devices
+          WHERE org_id = $1
+            AND owner_user_id = $2
+            AND kind = 'open-terminal'
+            AND disconnected_at IS NULL`,
+        [session.org.id, session.user.id],
       )
+      const existing = matchHubOpenTerminalRow(rows, cfg.baseUrl)
       const status: HubOpenTerminalStatus = {
         configured: true,
         connected: Boolean(existing),
@@ -517,6 +505,26 @@ export function registerDeviceRoutes(
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const { session } = await requireInstanceAdmin(db, request)
+        const cfg = readHubOpenTerminalEnv()
+        if (!cfg) {
+          throw new HttpError(
+            400,
+            'Hub Open Terminal auto-connect is not configured (set OVERSEEKER_HUB_OPEN_TERMINAL_URL and OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN in hub.env).',
+          )
+        }
+        const rows = await db.all<DeviceRow>(
+          `SELECT id, org_id, owner_user_id, disconnected_at, name, kind, status,
+                  capabilities_json, config_json, created_at, requestable
+             FROM devices
+            WHERE org_id = $1
+              AND owner_user_id = $2
+              AND kind = 'open-terminal'
+              AND disconnected_at IS NULL`,
+          [session.org.id, session.user.id],
+        )
+        const existing = matchHubOpenTerminalRow(rows, cfg.baseUrl)
+        if (existing) return reply.send(rowToDevice(existing))
+
         const device = await connectHubOpenTerminalDevice(
           db,
           session.org.id,
