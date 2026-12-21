@@ -125,6 +125,7 @@ import { ActivepiecesPanel } from './ActivepiecesPanel.js'
 import { OAuthConnectorsPanel } from './OAuthConnectorsPanel.js'
 import { SharedModelsPanel, type SharedModelDraft } from './SharedModelsPanel.js'
 import { McpImportPanel } from './McpImportPanel.js'
+import { McpExtensionsGallery } from './McpExtensionsGallery.js'
 import { WebSearchPanel } from './WebSearchPanel.js'
 import { ScimProvisioningPanel } from './ScimProvisioningPanel.js'
 import { ReauthFields } from './ReauthFields.js'
@@ -1295,6 +1296,11 @@ export function SettingsPanel({
             <ProvidersSettings refreshKey={providersKey} currentUserId={currentUserId} />
             <ActivepiecesPanel canManageOrg={Boolean(canManageMembers)} />
             <OAuthConnectorsPanel canManageOrg={Boolean(canManageMembers)} />
+            <McpExtensionsGallery
+              currentUserId={currentUserId}
+              refreshKey={providersKey}
+              onEnabled={() => setProvidersKey((k) => k + 1)}
+            />
             <WebSearchPanel canManageOrg={Boolean(canManageMembers)} />
             {canManageMembers ? (
               <McpImportPanel onImported={() => setProvidersKey((k) => k + 1)} />

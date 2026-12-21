@@ -11,6 +11,7 @@
  * - `DELETE /api/oauth-connectors/apps/:id/connections/:userId` org owners/admins disconnect a member's sealed tokens (disconnect-only)
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { isNativeOAuthConnectorProvider } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -57,8 +58,12 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function parseProvider(value: unknown): OAuthConnectorProvider {
-  if (value === 'microsoft' || value === 'generic') return value
-  throw new BadRequestError("provider must be 'microsoft' or 'generic'")
+  if (typeof value === 'string' && (value === 'generic' || isNativeOAuthConnectorProvider(value))) {
+    return value
+  }
+  throw new BadRequestError(
+    "provider must be one of 'microsoft', 'google', 'github', 'slack', 'notion', 'linear', or 'generic'",
+  )
 }
 
 function parseScopes(value: unknown): string[] {
@@ -269,9 +274,10 @@ export function registerOAuthConnectorRoutes(
         const enabled = body.enabled === undefined ? existing.enabled === 1 : Boolean(body.enabled)
         const nextScopesJson = JSON.stringify(scopes)
 
-        // Any change to identity endpoints, client_id, mcp_url, or scopes invalidates
+        // Any change to provider, identity endpoints, client_id, mcp_url, or scopes invalidates
         // every existing user connection so an admin edit cannot harvest tokens (#107).
         const identityChanged =
+          provider !== existing.provider ||
           authorizationUrl !== existing.authorization_url ||
           tokenUrl !== existing.token_url ||
           clientId !== existing.client_id ||

@@ -49,6 +49,7 @@ import { SavedPromptManager } from './SavedPrompts.js'
 import { TotpSettings } from './TotpSettings.js'
 import { SsoLinkSettings } from './SsoLinkSettings.js'
 import { UserMcpCredentials } from './UserMcpCredentials.js'
+import { McpExtensionsGallery } from './McpExtensionsGallery.js'
 
 interface AccountPanelProps {
   session: SessionUser
@@ -284,6 +285,8 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
         <InstructionsManager />
 
         <MemoryManager />
+
+        <McpExtensionsGallery currentUserId={session.user.id} />
 
         <UserMcpCredentials currentUserId={session.user.id} />
 

@@ -17,6 +17,7 @@ import {
   evaluateTriggeredKnowledge,
   formatContextLength,
   isMarkdownFenceClose,
+  isNativeOAuthConnectorProvider,
   matchMarkdownFence,
   type ContextBlockInput,
   type KnowledgeEntry,
@@ -1625,7 +1626,7 @@ export function registerChatRoutes(
                 WHERE id = $1 AND org_id = $2 AND enabled = 1`,
               [appId, actor.orgId],
             )
-            if (!appRow || (!appRow.mcp_url && appRow.provider !== 'microsoft')) continue
+            if (!appRow || (!appRow.mcp_url && !isNativeOAuthConnectorProvider(appRow.provider))) continue
             const connRow = await db.get<{ app_id: string }>(
               `SELECT app_id FROM oauth_user_connections
                 WHERE org_id = $1 AND app_id = $2 AND user_id = $3`,

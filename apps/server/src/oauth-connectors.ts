@@ -8,6 +8,7 @@
  * demand, and deleted immediately on disconnect or offboarding.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import type { OAuthConnectorProvider } from '@overseeker/shared'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 import {
@@ -41,7 +42,7 @@ export function invalidateInFlightOAuthRefreshes(): void {
   inFlightRefreshes.clear()
 }
 
-export type OAuthConnectorProvider = 'microsoft' | 'generic'
+export type { OAuthConnectorProvider }
 
 export interface OAuthConnectorAppRow {
   id: string
@@ -120,12 +121,13 @@ function legacyOAuthUserTokenAad(orgId: string, appId: string, userId: string): 
 export function computeOAuthAppIdentityHash(
   app: Pick<
     OAuthConnectorAppRow,
-    'authorization_url' | 'token_url' | 'client_id' | 'mcp_url' | 'scopes_json'
+    'provider' | 'authorization_url' | 'token_url' | 'client_id' | 'mcp_url' | 'scopes_json'
   >,
 ): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
+        app.provider,
         app.authorization_url,
         app.token_url,
         app.client_id,
@@ -276,6 +278,11 @@ export function beginOAuthConnect(input: {
   url.searchParams.set('code_challenge_method', 'S256')
   if (input.app.provider === 'microsoft') {
     url.searchParams.set('response_mode', 'query')
+  } else if (input.app.provider === 'google') {
+    url.searchParams.set('access_type', 'offline')
+    url.searchParams.set('prompt', 'consent')
+  } else if (input.app.provider === 'notion') {
+    url.searchParams.set('owner', 'user')
   }
 
   return { authorizeUrl: url.toString(), state }
@@ -341,6 +348,11 @@ export async function beginOAuthConnectDb(
   url.searchParams.set('code_challenge_method', 'S256')
   if (input.app.provider === 'microsoft') {
     url.searchParams.set('response_mode', 'query')
+  } else if (input.app.provider === 'google') {
+    url.searchParams.set('access_type', 'offline')
+    url.searchParams.set('prompt', 'consent')
+  } else if (input.app.provider === 'notion') {
+    url.searchParams.set('owner', 'user')
   }
   return { authorizeUrl: url.toString(), state }
 }
@@ -407,11 +419,19 @@ export async function consumeOAuthStateDb(
 }
 
 interface TokenResponsePayload {
+  ok?: unknown
   access_token?: unknown
   refresh_token?: unknown
   token_type?: unknown
   scope?: unknown
   expires_in?: unknown
+  authed_user?: {
+    access_token?: unknown
+    refresh_token?: unknown
+    token_type?: unknown
+    scope?: unknown
+    expires_in?: unknown
+  }
   error?: unknown
   error_description?: unknown
 }
@@ -427,31 +447,43 @@ async function postTokenForm(
     failOnDnsError: true,
     label: 'tokenUrl',
   })
+  const headers: Record<string, string> = {
+    'content-type': 'application/x-www-form-urlencoded',
+    accept: 'application/json',
+  }
+  let requestBody = form.toString()
   if (app.client_secret_ciphertext) {
+    let secret: string
     try {
-      const secret = openOAuthAppSecret(app.client_secret_ciphertext, app.org_id, app.id)
-      form.set('client_secret', secret)
+      secret = openOAuthAppSecret(app.client_secret_ciphertext, app.org_id, app.id)
     } catch {
       throw new ConflictError('stored OAuth client secret could not be decrypted; re-save the app')
+    }
+    if (app.provider === 'notion') {
+      headers.authorization = `Basic ${Buffer.from(`${app.client_id}:${secret}`, 'utf8').toString('base64')}`
+      headers['content-type'] = 'application/json'
+      const jsonPayload: Record<string, string> = {}
+      for (const [k, v] of form.entries()) {
+        if (k === 'client_id' || k === 'client_secret') continue
+        jsonPayload[k] = v
+      }
+      requestBody = JSON.stringify(jsonPayload)
+    } else {
+      form.set('client_secret', secret)
+      requestBody = form.toString()
     }
   }
   const response = fetchFn !== fetch
     ? await fetchFn(app.token_url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/x-www-form-urlencoded',
-          accept: 'application/json',
-        },
-        body: form.toString(),
+        headers,
+        body: requestBody,
         redirect: 'manual',
       })
     : await ssrfSafeFetch(app.token_url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/x-www-form-urlencoded',
-          accept: 'application/json',
-        },
-        body: form.toString(),
+        headers,
+        body: requestBody,
         allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
         label: 'tokenUrl',
       })
@@ -463,6 +495,28 @@ async function postTokenForm(
     body = (await response.json()) as TokenResponsePayload
   } catch {
     throw new HttpError(502, `OAuth token endpoint returned HTTP ${response.status} (non-JSON)`)
+  }
+  if (app.provider === 'slack' && body.ok === false) {
+    const errCode = typeof body.error === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.error)
+      ? body.error
+      : 'slack_oauth_error'
+    throw new HttpError(502, `OAuth token exchange failed (${errCode})`)
+  }
+  if (
+    app.provider === 'slack' &&
+    (typeof body.access_token !== 'string' || !body.access_token) &&
+    body.authed_user &&
+    typeof body.authed_user.access_token === 'string' &&
+    body.authed_user.access_token
+  ) {
+    body = {
+      ...body,
+      access_token: body.authed_user.access_token,
+      refresh_token: body.authed_user.refresh_token ?? body.refresh_token,
+      token_type: body.authed_user.token_type === 'user' ? 'Bearer' : (body.authed_user.token_type ?? 'Bearer'),
+      scope: body.authed_user.scope ?? body.scope,
+      expires_in: body.authed_user.expires_in ?? body.expires_in,
+    }
   }
   if (!response.ok || typeof body.access_token !== 'string' || !body.access_token) {
     const errCode = typeof body.error === 'string' ? body.error : `HTTP ${response.status}`
@@ -537,10 +591,10 @@ export async function exchangeOAuthCode(
     const currentApp = await tx.get<
       Pick<
         OAuthConnectorAppRow,
-        'id' | 'org_id' | 'authorization_url' | 'token_url' | 'client_id' | 'scopes_json' | 'mcp_url' | 'enabled'
+        'id' | 'org_id' | 'provider' | 'authorization_url' | 'token_url' | 'client_id' | 'scopes_json' | 'mcp_url' | 'enabled'
       >
     >(
-      `SELECT id, org_id, authorization_url, token_url, client_id, scopes_json, mcp_url, enabled
+      `SELECT id, org_id, provider, authorization_url, token_url, client_id, scopes_json, mcp_url, enabled
          FROM oauth_connector_apps
         WHERE id = $1 AND org_id = $2
           FOR UPDATE`,
@@ -727,10 +781,10 @@ export async function getFreshOAuthAccessToken(
       const currentApp = await tx.get<
         Pick<
           OAuthConnectorAppRow,
-          'id' | 'org_id' | 'authorization_url' | 'token_url' | 'client_id' | 'scopes_json' | 'mcp_url' | 'enabled'
+          'id' | 'org_id' | 'provider' | 'authorization_url' | 'token_url' | 'client_id' | 'scopes_json' | 'mcp_url' | 'enabled'
         >
       >(
-        `SELECT id, org_id, authorization_url, token_url, client_id, scopes_json, mcp_url, enabled
+        `SELECT id, org_id, provider, authorization_url, token_url, client_id, scopes_json, mcp_url, enabled
            FROM oauth_connector_apps
           WHERE id = $1 AND org_id = $2
             FOR UPDATE`,

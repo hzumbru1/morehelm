@@ -37,9 +37,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   DeviceMcpStatus,
   McpDelivery,
+  McpExtensionEnableResult,
   McpServer,
   McpServerType,
   McpSyncResult,
+  McpUserConfigField,
   Role,
   UserMcpCredentialSummary,
 } from '@overseeker/shared'
@@ -87,13 +89,17 @@ import {
   mcpServerTargetHash,
   mergeUserMcpCredentials,
   openMcpServerDefinition,
+  openMcpServerMap,
   orgMcpServerAad,
   parseMcpCommand,
   parseMcpStringMap,
   parseMcpSelectionChange,
   parseMcpUrl,
+  parseMcpUserConfigFields,
+  parseStoredMcpUserConfigMetadata,
   saveDeviceMcpSelection,
   sealMcpServerMap,
+  serializeMcpUserConfigMetadata,
   suspendMcpServerConsents,
   userMcpCredentialsPinnedTo,
   userMcpCredentialAad,
@@ -123,6 +129,9 @@ function toMcpServer(view: {
   hasEnvironment: boolean
   hasHeaders: boolean
   updatedAt: string
+  displayName?: string
+  description?: string
+  userConfig?: McpUserConfigField[]
 }): McpServer {
   return {
     name: view.name,
@@ -133,6 +142,9 @@ function toMcpServer(view: {
     hasEnvironment: view.hasEnvironment,
     hasHeaders: view.hasHeaders,
     updatedAt: view.updatedAt,
+    ...(view.displayName ? { displayName: view.displayName } : {}),
+    ...(view.description ? { description: view.description } : {}),
+    ...(view.userConfig && view.userConfig.length > 0 ? { userConfig: view.userConfig } : {}),
     // #71: the picker can only mark a server unavailable if the hub
     // tells it what policy says. Computed on every read, so flipping
     // the operator flag and restarting is enough — nothing is cached
@@ -170,25 +182,28 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
     try {
       const session = await requireSession(db, request)
       const rows = await db.all<McpServerRow>(
-        `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
+        `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
            FROM mcp_servers
           WHERE org_id = $1
           ORDER BY name ASC`,
         [session.org.id],
       )
       return reply.send(
-        rows.map((row) =>
-          toMcpServer({
+        rows.map((row) => {
+          const type: McpServerType = row.type === 'remote' ? 'remote' : 'local'
+          const meta = parseStoredMcpUserConfigMetadata(row.user_config_json, type)
+          return toMcpServer({
             name: row.name,
-            type: row.type === 'remote' ? 'remote' : 'local',
+            type,
             command: row.command_json === null ? null : parseStoredCommand(row.command_json),
             url: row.url,
             enabled: row.enabled === 1,
             hasEnvironment: row.environment_ciphertext !== null,
             hasHeaders: row.headers_ciphertext !== null,
             updatedAt: row.updated_at,
-          }),
-        ),
+            ...meta,
+          })
+        }),
       )
     } catch (err) {
       return sendError(reply, err)
@@ -202,7 +217,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       const name = mcpNameParam(request)
       const body = asRecord(request.body)
       const existing = await db.get<McpServerRow>(
-        `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
+        `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
            FROM mcp_servers
           WHERE org_id = $1 AND name = $2`,
         [session.org.id, name],
@@ -362,6 +377,53 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         throw new BadRequestError('enabled must be a boolean')
       }
 
+      // Optional non-secret `.mcpb` / extension user_config metadata.
+      const hasUserConfigField = Object.prototype.hasOwnProperty.call(body, 'userConfig')
+      const hasDisplayNameField = Object.prototype.hasOwnProperty.call(body, 'displayName')
+      const hasDescriptionField = Object.prototype.hasOwnProperty.call(body, 'description')
+      const existingType: McpServerType = existing?.type === 'remote' ? 'remote' : 'local'
+      const prevMeta = parseStoredMcpUserConfigMetadata(existing?.user_config_json, existingType)
+      let userConfigJson: string | null
+      if (hasUserConfigField || hasDisplayNameField || hasDescriptionField || typeChanged) {
+        let nextFields = typeChanged ? undefined : prevMeta.userConfig
+        if (hasUserConfigField) {
+          if (body.userConfig === null) {
+            nextFields = undefined
+          } else {
+            const parsedFields = parseMcpUserConfigFields(body.userConfig, type)
+            if (!parsedFields.ok) throw new BadRequestError(parsedFields.error)
+            nextFields = parsedFields.fields
+          }
+        }
+        let nextDisplayName = prevMeta.displayName
+        if (hasDisplayNameField) {
+          if (body.displayName === null || body.displayName === '') {
+            nextDisplayName = undefined
+          } else if (typeof body.displayName === 'string' && !/[\x00-\x1f\x7f]/.test(body.displayName)) {
+            nextDisplayName = body.displayName.trim().slice(0, 128) || undefined
+          } else {
+            throw new BadRequestError('displayName must be a plain string or null')
+          }
+        }
+        let nextDescription = prevMeta.description
+        if (hasDescriptionField) {
+          if (body.description === null || body.description === '') {
+            nextDescription = undefined
+          } else if (typeof body.description === 'string' && !body.description.includes('\0')) {
+            nextDescription = body.description.trim().slice(0, 512) || undefined
+          } else {
+            throw new BadRequestError('description must be a plain string or null')
+          }
+        }
+        userConfigJson = serializeMcpUserConfigMetadata({
+          displayName: nextDisplayName,
+          description: nextDescription,
+          userConfig: nextFields,
+        })
+      } else {
+        userConfigJson = existing?.user_config_json ?? null
+      }
+
       const targetChanged =
         existing !== undefined &&
         (prevDefinition === null ||
@@ -392,7 +454,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         // target comparison above would be answering about a server
         // that no longer exists.
         const current = await tx.get<McpServerRow>(
-          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
+          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
              FROM mcp_servers
             WHERE org_id = $1 AND name = $2`,
           [session.org.id, name],
@@ -407,6 +469,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             current.environment_ciphertext === existing.environment_ciphertext &&
             current.headers_ciphertext === existing.headers_ciphertext &&
             current.enabled === existing.enabled &&
+            (current.user_config_json ?? null) === (existing.user_config_json ?? null) &&
             current.updated_at === existing.updated_at)
         if (!unchanged) {
           throw new HttpError(
@@ -415,8 +478,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           )
         }
         await tx.run(
-          `INSERT INTO mcp_servers (org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          `INSERT INTO mcp_servers (org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (org_id, name) DO UPDATE
                SET type = EXCLUDED.type,
                    command_json = EXCLUDED.command_json,
@@ -424,6 +487,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
                    environment_ciphertext = EXCLUDED.environment_ciphertext,
                    headers_ciphertext = EXCLUDED.headers_ciphertext,
                    enabled = EXCLUDED.enabled,
+                   user_config_json = EXCLUDED.user_config_json,
                    updated_at = EXCLUDED.updated_at`,
           [
             session.org.id,
@@ -434,6 +498,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             environmentCiphertext,
             headersCiphertext,
             enabled ? 1 : 0,
+            userConfigJson,
             now,
             now,
           ],
@@ -496,6 +561,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           hasEnvironment,
           hasHeaders,
           updatedAt: now,
+          ...parseStoredMcpUserConfigMetadata(userConfigJson, type),
         }),
         ...(deviceStrip ? { deviceStrip } : {}),
       })
@@ -1026,6 +1092,331 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         const result: McpSyncResult = { deviceId: device.id, kind: 'open-terminal', ...outcome }
         return reply.send(result)
       } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  /**
+   * `POST /api/devices/:deviceId/mcp/servers/:name/enable` — one-click member
+   * enable for an approved org MCP server / `.mcpb` extension on an owned
+   * `open-terminal` device:
+   *  1. Optionally validates & seals the caller's personal `user_mcp_credentials`
+   *     (accepting `values` mapped via declared `userConfig`, or `environment` /
+   *     `headers` directly).
+   *  2. Binds consent (`targetSha256`) and selects the server for the owned device
+   *     atomically under the org lock.
+   *  3. Delivers/syncs it onto the `open-terminal` device via `reconcileDeviceMcpServers`.
+   */
+  app.post(
+    '/api/devices/:deviceId/mcp/servers/:name/enable',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const deviceId = deviceIdParam(request)
+        const name = mcpNameParam(request)
+        const device = await loadOwnedDeviceRow(db, session.org.id, session.user.id, deviceId)
+        assertDeviceConnected(device)
+        await assertLocalDeviceAllowed(db, device, session.user.id)
+        if (device.kind !== 'open-terminal') {
+          throw new BadRequestError(LOCAL_DEVICE_SYNC_REFUSED)
+        }
+        const otConfig = parseOpenTerminalConfig(device.config_json)
+        if (!otConfig) throw new HttpError(400, 'device has no baseUrl configured')
+
+        const orgServer = await db.get<McpServerRow>(
+          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
+             FROM mcp_servers
+            WHERE org_id = $1 AND name = $2`,
+          [session.org.id, name],
+        )
+        if (!orgServer) throw new NotFoundError('no MCP server is defined with this name')
+        if (orgServer.enabled !== 1) {
+          throw new HttpError(409, 'this MCP server is disabled by a workspace admin')
+        }
+        const orgDefinition = openMcpServerDefinition(orgServer)
+        if (orgDefinition === null) {
+          throw new HttpError(502, 'the stored secrets for this MCP server cannot be decrypted')
+        }
+        await assertRemoteMcpServerAllowed(orgDefinition, {
+          ...(deps.mcpDnsLookup ? { lookup: deps.mcpDnsLookup } : {}),
+        })
+        const definitionSha256 = mcpServerTargetHash(orgDefinition)
+        const serverType: McpServerType = orgServer.type === 'remote' ? 'remote' : 'local'
+        const meta = parseStoredMcpUserConfigMetadata(orgServer.user_config_json, serverType)
+        const declaredFields = meta.userConfig ?? []
+
+        const body = asRecord(request.body)
+        const hasEnvField = Object.prototype.hasOwnProperty.call(body, 'environment')
+        const hasHeadersField = Object.prototype.hasOwnProperty.call(body, 'headers')
+        const hasValuesField = Object.prototype.hasOwnProperty.call(body, 'values')
+
+        if (serverType === 'local' && hasHeadersField) {
+          throw new BadRequestError('headers only apply to remote MCP servers')
+        }
+        if (serverType === 'remote' && hasEnvField) {
+          throw new BadRequestError('environment only applies to local MCP servers')
+        }
+
+        const existingCred = await db.get<UserMcpCredentialRow>(
+          `SELECT org_id, user_id, server_name, environment_ciphertext, headers_ciphertext, definition_sha256, updated_at
+             FROM user_mcp_credentials
+            WHERE org_id = $1 AND user_id = $2 AND server_name = $3`,
+          [session.org.id, session.user.id, name],
+        )
+        const pinnedCred =
+          existingCred && userMcpCredentialsPinnedTo(existingCred, orgDefinition)
+            ? existingCred
+            : undefined
+        let existingPlainMap: Record<string, string> = {}
+        if (pinnedCred) {
+          const opened = openMcpServerMap(
+            serverType === 'local'
+              ? pinnedCred.environment_ciphertext
+              : pinnedCred.headers_ciphertext,
+            userMcpCredentialAad({
+              orgId: session.org.id,
+              userId: session.user.id,
+              serverName: name,
+              field: serverType === 'local' ? 'environment' : 'headers',
+            }),
+            process.env,
+            serverType === 'local' ? 'environment' : 'headers',
+          )
+          if (opened === null) {
+            throw new HttpError(
+              502,
+              'your stored personal credentials for this MCP server cannot be decrypted',
+            )
+          }
+          existingPlainMap = opened
+        }
+
+        const mapKind = serverType === 'local' ? 'environment' : 'headers'
+        let submittedMap: Record<string, string> | null = null
+        let mergeWithExisting = false
+
+        if (serverType === 'local' && hasEnvField && body.environment !== undefined) {
+          if (body.environment !== null) {
+            const parsed = parseMcpStringMap(body.environment, 'environment')
+            if (parsed === null) throw new BadRequestError('environment must be a string map')
+            submittedMap = parsed
+          }
+        } else if (serverType === 'remote' && hasHeadersField && body.headers !== undefined) {
+          if (body.headers !== null) {
+            const parsed = parseMcpStringMap(body.headers, 'headers')
+            if (parsed === null) {
+              throw new BadRequestError('headers must be a string map without control characters')
+            }
+            submittedMap = parsed
+          }
+        } else if (hasValuesField && body.values !== undefined && body.values !== null) {
+          const parsedValues = parseMcpStringMap(body.values, mapKind)
+          if (parsedValues === null) {
+            throw new BadRequestError('values must be a string map')
+          }
+          const fieldByKey = new Map(declaredFields.map((f) => [f.key, f]))
+          const mappedEntries: Array<[string, string]> = []
+          for (const [rawKey, rawVal] of Object.entries(parsedValues)) {
+            if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') {
+              throw new BadRequestError(`invalid credential key "${rawKey}"`)
+            }
+            const field = fieldByKey.get(rawKey)
+            const targetKey = field?.targetKey ?? rawKey
+            if (rawVal.trim().length === 0) continue
+            mappedEntries.push([targetKey, rawVal])
+          }
+          if (mappedEntries.length > 0) {
+            submittedMap = Object.fromEntries(mappedEntries)
+            mergeWithExisting = true
+          }
+        }
+
+        let effectiveMap: Record<string, string> = existingPlainMap
+        let credentialsToSeal: Record<string, string> | null = null
+        if (submittedMap && Object.keys(submittedMap).length > 0) {
+          const candidateMap = mergeWithExisting
+            ? Object.fromEntries([...Object.entries(existingPlainMap), ...Object.entries(submittedMap)])
+            : submittedMap
+          if (serverType === 'local') {
+            const forbiddenEnv = findForbiddenUserMcpEnvKey(candidateMap)
+            if (forbiddenEnv !== null) {
+              throw new BadRequestError(
+                `environment variable "${forbiddenEnv}" is not allowed in personal MCP credentials`,
+              )
+            }
+          } else {
+            const forbiddenHeader = findForbiddenMcpHeader(candidateMap)
+            if (forbiddenHeader !== null) {
+              throw new BadRequestError(`header "${forbiddenHeader}" is not allowed`)
+            }
+          }
+          effectiveMap = candidateMap
+          credentialsToSeal = candidateMap
+        }
+
+        // Enforce required declared user_config fields unless already saved or present in org defaults.
+        for (const field of declaredFields) {
+          if (!field.required) continue
+          const targetKey = field.targetKey ?? field.key
+          const hasUserValue =
+            Object.prototype.hasOwnProperty.call(effectiveMap, targetKey) &&
+            effectiveMap[targetKey]!.trim().length > 0
+          const orgMap = serverType === 'local' ? orgDefinition.environment : orgDefinition.headers
+          const hasOrgDefault =
+            Object.prototype.hasOwnProperty.call(orgMap, targetKey) &&
+            orgMap[targetKey]!.trim().length > 0
+          if (!hasUserValue && !hasOrgDefault) {
+            throw new BadRequestError(
+              `required personal configuration field "${field.label}" (${targetKey}) is missing`,
+            )
+          }
+        }
+
+        let envCiphertext: string | null = null
+        let headersCiphertext: string | null = null
+        const credentialsSaved = credentialsToSeal !== null
+        if (credentialsToSeal) {
+          const sealed = sealMcpServerMap(
+            credentialsToSeal,
+            userMcpCredentialAad({
+              orgId: session.org.id,
+              userId: session.user.id,
+              serverName: name,
+              field: mapKind,
+            }),
+          )
+          if (serverType === 'local') envCiphertext = sealed
+          else headersCiphertext = sealed
+        }
+
+        const now = nowIso()
+        await withTransaction(db, async (tx) => {
+          await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
+          const current = await tx.get<McpServerRow>(
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
+               FROM mcp_servers
+              WHERE org_id = $1 AND name = $2`,
+            [session.org.id, name],
+          )
+          const currentDefinition = current ? openMcpServerDefinition(current) : null
+          if (
+            !current ||
+            current.enabled !== 1 ||
+            !currentDefinition ||
+            mcpServerTargetHash(currentDefinition) !== definitionSha256
+          ) {
+            throw new HttpError(
+              409,
+              'this MCP server changed or was disabled while enabling it; reload and try again',
+            )
+          }
+          if (credentialsSaved) {
+            await tx.run(
+              `INSERT INTO user_mcp_credentials (org_id, user_id, server_name, environment_ciphertext, headers_ciphertext, definition_sha256, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               ON CONFLICT (org_id, user_id, server_name) DO UPDATE
+                 SET environment_ciphertext = EXCLUDED.environment_ciphertext,
+                     headers_ciphertext = EXCLUDED.headers_ciphertext,
+                     definition_sha256 = EXCLUDED.definition_sha256,
+                     updated_at = EXCLUDED.updated_at`,
+              [session.org.id, session.user.id, name, envCiphertext, headersCiphertext, definitionSha256, now],
+            )
+            await markMcpDeliveriesRevoked(
+              tx,
+              session.org.id,
+              name,
+              'your personal credentials for this server changed, so the delivered entry holds the old ones',
+              session.user.id,
+            )
+          }
+          const selection = await loadDeviceMcpSelection(tx, session.org.id, device.id)
+          const before = selection.find((entry) => entry.name === name)
+          const wasLive = Boolean(before && !before.suspended && before.targetSha256 === definitionSha256)
+          if (!wasLive) {
+            await markMcpDeliveryStale(
+              tx,
+              session.org.id,
+              device.id,
+              name,
+              'this server was newly selected for this device, so the copy already there has to be re-delivered before it runs',
+            )
+          }
+          await saveDeviceMcpSelection(
+            tx,
+            session.org.id,
+            device.id,
+            applyMcpSelectionChange(selection, { name, selected: true }, {
+              name,
+              targetSha256: definitionSha256,
+            }),
+          )
+        })
+
+        const outcome = await reconcileDeviceMcpServers(db, {
+          orgId: session.org.id,
+          userId: session.user.id,
+          deviceId: device.id,
+          config: otConfig,
+          force: forceRequested(request) || body.force === true,
+          deps,
+        })
+
+        if (credentialsSaved) {
+          await writeAudit(db, {
+            orgId: session.org.id,
+            actorUserId: session.user.id,
+            action: AUDIT_ACTIONS.mcpUserCredentialSet,
+            targetType: 'mcp_server',
+            targetId: name,
+            metadata: {
+              name,
+              hasEnvironment: envCiphertext !== null,
+              hasHeaders: headersCiphertext !== null,
+              via: 'device_enable',
+            },
+            ip: clientIp(request),
+          })
+        }
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.mcpDeviceSync,
+          targetType: 'device',
+          targetId: device.id,
+          metadata: {
+            deviceId: device.id,
+            kind: device.kind,
+            serverName: name,
+            syncedCount: outcome.synced.length,
+            removedCount: outcome.removed.length,
+            skippedCount: outcome.skipped.length,
+            failedCount: outcome.failed.length,
+          },
+          ip: clientIp(request),
+        })
+
+        const servers = await deviceMcpStatuses(db, session.org.id, device.id)
+        const thisStatus = servers.find((s) => s.name === name)
+        const sync: McpSyncResult = { deviceId: device.id, kind: 'open-terminal', ...outcome }
+        const responseBody: McpExtensionEnableResult = {
+          ok: true,
+          deviceId: device.id,
+          name,
+          selected: Boolean(thisStatus?.selected),
+          delivered: Boolean(
+            outcome.synced.includes(name) ||
+              (thisStatus?.delivered && !thisStatus.credentialsStale),
+          ),
+          credentialsSaved,
+          sync,
+          servers,
+        }
+        return reply.send(responseBody)
+      } catch (err) {
+        if (err instanceof InstanceSecretKeyMissingError) {
+          return reply.code(503).send({ error: err.message })
+        }
         return sendError(reply, err)
       }
     },
