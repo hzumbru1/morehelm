@@ -135,7 +135,13 @@ param(
     [string]$OpenTerminalCorsOrigins = '',
 
     [ValidateSet('auto', 'winget', 'zip')]
-    [string]$NodeInstall = 'auto'
+    [string]$NodeInstall = 'auto',
+
+    [switch]$AllowLocalTerminal,
+
+    [switch]$NoAutoConnectTerminal,
+
+    [switch]$NonInteractive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1374,7 +1380,22 @@ function Invoke-Install {
 
         $allowRegistration = [string]$existingHubEnv['ALLOW_REGISTRATION']
         if ([string]::IsNullOrWhiteSpace($allowRegistration)) { $allowRegistration = 'false' }
+        $autoConnectHubTerminal = -not $NoAutoConnectTerminal
         $allowLocalTerminal = [string]$existingHubEnv['OVERSEEKER_ALLOW_LOCAL_TERMINAL']
+        if ($AllowLocalTerminal) {
+            $allowLocalTerminal = '1'
+        }
+        $canPrompt = (-not $DryRun) -and (-not $NonInteractive) -and [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
+        if ($canPrompt) {
+            if (-not $NoAutoConnectTerminal -and [string]::IsNullOrWhiteSpace([string]$existingHubEnv['OVERSEEKER_HUB_OPEN_TERMINAL_URL'])) {
+                $ans = Read-Host 'Auto-connect this computer''s Open Terminal device to Overseeker? [Y/n]'
+                if ($ans -match '^(?i)n') { $autoConnectHubTerminal = $false }
+            }
+            if (-not $AllowLocalTerminal -and [string]::IsNullOrWhiteSpace($allowLocalTerminal)) {
+                $ans = Read-Host 'Trusted single-user hub: also allow direct local hub access (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1)? [y/N]'
+                if ($ans -match '^(?i)y') { $allowLocalTerminal = '1' } else { $allowLocalTerminal = '0' }
+            }
+        }
         if ([string]::IsNullOrWhiteSpace($allowLocalTerminal)) { $allowLocalTerminal = '0' }
         $databaseUrl = 'pglite:///' + ($dataDir -replace '\\', '/')
         $hubValues = [ordered]@{
@@ -1387,6 +1408,11 @@ function Invoke-Install {
             INSTANCE_SECRET_KEY = $instanceSecret
             ALLOW_REGISTRATION = $allowRegistration
             OVERSEEKER_ALLOW_LOCAL_TERMINAL = $allowLocalTerminal
+        }
+        if ($autoConnectHubTerminal) {
+            $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_URL'] = $terminalUrl
+            $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN'] = $apiKey
+            $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_NAME'] = $env:COMPUTERNAME
         }
         if (-not [string]::IsNullOrWhiteSpace($setupToken)) {
             $hubValues['OVERSEEKER_SETUP_TOKEN'] = $setupToken

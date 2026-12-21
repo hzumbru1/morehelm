@@ -43,6 +43,7 @@ import type {
   GitPrResult,
   GitStatus,
   HarnessId,
+  HubOpenTerminalStatus,
   LegalAcceptanceStatus,
   LegalDocuments,
   LocalProviderKind,
@@ -518,6 +519,16 @@ export function reconnectDevice(deviceId: string): Promise<Device> {
   return post<Device>(`/api/devices/${encodeURIComponent(deviceId)}/reconnect`, {})
 }
 
+/** `GET /api/devices/hub-terminal` — instance-admin status of the hub's own Open Terminal. */
+export function getHubOpenTerminalStatus(): Promise<HubOpenTerminalStatus> {
+  return request<HubOpenTerminalStatus>('/api/devices/hub-terminal')
+}
+
+/** `POST /api/devices/hub-terminal/connect` — 1-click connect for the hub's own Open Terminal. */
+export function connectHubOpenTerminal(): Promise<Device> {
+  return post<Device>('/api/devices/hub-terminal/connect', {})
+}
+
 /* ----------------------------------------------------- device sharing ---- */
 
 export interface CreateDeviceGrantInput {
@@ -834,8 +845,8 @@ export function discoverDeviceLocalProvider(
 
 /**
  * `POST /api/devices/:deviceId/local-providers/scan` — button-triggered,
- * consented loopback scan against the fixed allowlist (local devices only,
- * owner-only, audit-logged, saves nothing).
+ * consented fixed-port model-server scan (hub loopback, paired device hosts,
+ * and online Tailscale peers; owner-only, audit-logged, saves nothing).
  */
 export function scanDeviceLocalProviders(deviceId: string): Promise<ModelServerScanResult> {
   return request<ModelServerScanResult>(

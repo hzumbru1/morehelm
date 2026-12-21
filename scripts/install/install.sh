@@ -89,6 +89,11 @@ TERMINAL_PORT="${OVERSEEKER_TERMINAL_PORT:-$DEFAULT_TERMINAL_PORT}"
 DRY_RUN=0
 DO_SERVICES=1
 BUNDLE_NODE=0
+NON_INTERACTIVE=0
+AUTO_CONNECT_HUB_TERMINAL=1
+AUTO_CONNECT_HUB_TERMINAL_EXPLICIT=0
+ALLOW_LOCAL_TERMINAL_OPT=""
+ALLOW_LOCAL_TERMINAL_EXPLICIT=0
 
 # Filled in by resolve_prefix / preflight / ensure_node / sync_source.
 OS=""
@@ -458,6 +463,12 @@ Options:
                         string to paste into the Devices panel instead.
   --terminal-bind ADDR  Open Terminal bind address (default 127.0.0.1)
   --terminal-port PORT  Open Terminal port (default 18080)
+  --allow-local-terminal
+                        Enable direct hub-host local devices (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1,
+                        trusted single-user hub only)
+  --no-auto-connect-terminal
+                        Skip writing hub Open Terminal auto-connect settings into hub.env
+  --non-interactive     Do not prompt for interactive hub setup choices (use safe defaults)
   --bundle-node         Always install Node 24.22.3 into <prefix>/node
   --no-services         Write files but do not load/start launchd/systemd units
   --dry-run             Print every action without changing anything
@@ -591,6 +602,20 @@ parse_args() {
         ;;
       --terminal-port=*)
         TERMINAL_PORT="${1#--terminal-port=}"
+        shift
+        ;;
+      --allow-local-terminal)
+        ALLOW_LOCAL_TERMINAL_OPT="1"
+        ALLOW_LOCAL_TERMINAL_EXPLICIT=1
+        shift
+        ;;
+      --no-auto-connect-terminal)
+        AUTO_CONNECT_HUB_TERMINAL=0
+        AUTO_CONNECT_HUB_TERMINAL_EXPLICIT=1
+        shift
+        ;;
+      --non-interactive)
+        NON_INTERACTIVE=1
         shift
         ;;
       --bundle-node)
@@ -1337,12 +1362,47 @@ write_open_terminal_env() {
     "${kvs[@]}"
 }
 
+prompt_hub_setup() {
+  [ "$MODE" = "hub" ] || return 0
+  [ "$DRY_RUN" -eq 0 ] && [ "$NON_INTERACTIVE" -eq 0 ] || return 0
+  [ -t 0 ] && [ -t 1 ] || return 0
+
+  local existing_ot_url existing_local ans
+  existing_ot_url="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_HUB_OPEN_TERMINAL_URL")"
+  existing_local="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_ALLOW_LOCAL_TERMINAL")"
+
+  if [ "$AUTO_CONNECT_HUB_TERMINAL_EXPLICIT" -eq 0 ] && [ -z "$existing_ot_url" ]; then
+    printf '\n'
+    printf '    Auto-connect this computer'\''s Open Terminal device to Overseeker? [Y/n]: '
+    if IFS= read -r ans; then
+      case "$ans" in
+        [Nn]*) AUTO_CONNECT_HUB_TERMINAL=0 ;;
+        *) AUTO_CONNECT_HUB_TERMINAL=1 ;;
+      esac
+    fi
+  fi
+
+  if [ "$ALLOW_LOCAL_TERMINAL_EXPLICIT" -eq 0 ] && [ -z "$existing_local" ]; then
+    printf '    Trusted single-user hub: also allow direct local hub access (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1)? [y/N]: '
+    if IFS= read -r ans; then
+      case "$ans" in
+        [Yy]*) ALLOW_LOCAL_TERMINAL_OPT="1" ;;
+        *) ALLOW_LOCAL_TERMINAL_OPT="0" ;;
+      esac
+    fi
+  fi
+}
+
 write_hub_env() {
   database_url="pglite://$DATA_DIR"
   allow_registration="$(read_env_value "$HUB_ENV_FILE" "ALLOW_REGISTRATION")"
   if [ -z "$allow_registration" ]; then allow_registration="false"; fi
-  allow_local_terminal="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_ALLOW_LOCAL_TERMINAL")"
-  if [ -z "$allow_local_terminal" ]; then allow_local_terminal="0"; fi
+  if [ -n "$ALLOW_LOCAL_TERMINAL_OPT" ]; then
+    allow_local_terminal="$ALLOW_LOCAL_TERMINAL_OPT"
+  else
+    allow_local_terminal="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_ALLOW_LOCAL_TERMINAL")"
+    if [ -z "$allow_local_terminal" ]; then allow_local_terminal="0"; fi
+  fi
   kvs=()
   kvs+=("NODE_ENV=$(shq "production")")
   kvs+=("HOST=$(shq "$HUB_HOST")")
@@ -1353,6 +1413,13 @@ write_hub_env() {
   kvs+=("INSTANCE_SECRET_KEY=$(shq "$INSTANCE_SECRET_KEY")")
   kvs+=("ALLOW_REGISTRATION=$(shq "$allow_registration")")
   kvs+=("OVERSEEKER_ALLOW_LOCAL_TERMINAL=$(shq "$allow_local_terminal")")
+  if [ "$AUTO_CONNECT_HUB_TERMINAL" -eq 1 ]; then
+    hub_ot_name="$(node_display_name)"
+    if [ -z "$hub_ot_name" ]; then hub_ot_name="This hub"; fi
+    kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_URL=$(shq "$DEVICE_URL")")
+    kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN=$(shq "$API_KEY")")
+    kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_NAME=$(shq "$hub_ot_name")")
+  fi
   if [ -n "$SETUP_TOKEN" ]; then
     kvs+=("OVERSEEKER_SETUP_TOKEN=$(shq "$SETUP_TOKEN")")
   fi
@@ -2103,6 +2170,7 @@ main() {
   TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/overseeker-install.XXXXXX")"
   trap cleanup EXIT
   preflight
+  prompt_hub_setup
   maybe_autobind_node_terminal
   ensure_dirs
   if [ "$MODE" = "hub" ]; then

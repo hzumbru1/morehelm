@@ -1,12 +1,20 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { Device, DeviceAccessLevel, DeviceAgentHealth, DeviceKind } from '@overseeker/shared'
+import type {
+  Device,
+  DeviceAccessLevel,
+  DeviceAgentHealth,
+  DeviceKind,
+  HubOpenTerminalStatus,
+} from '@overseeker/shared'
 import {
+  connectHubOpenTerminal,
   createDeviceGrantRequest,
   deleteDevice,
   disconnectDevice,
   errorMessage,
   getDeviceHealth,
+  getHubOpenTerminalStatus,
   getPairingStatus,
   mintPairingCode,
   reconnectDevice,
@@ -94,6 +102,41 @@ export function Devices({
   const [requestNotice, setRequestNotice] = useState<{ deviceId: string; message: string } | null>(
     null,
   )
+  const [hubTerminal, setHubTerminal] = useState<HubOpenTerminalStatus | null>(null)
+  const [hubConnectBusy, setHubConnectBusy] = useState(false)
+  const [hubConnectError, setHubConnectError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    void getHubOpenTerminalStatus()
+      .then((status) => {
+        if (!cancelled) setHubTerminal(status)
+      })
+      .catch(() => {
+        if (!cancelled) setHubTerminal(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [devices])
+
+  async function handleConnectHubTerminal() {
+    if (hubConnectBusy) return
+    setHubConnectBusy(true)
+    setHubConnectError('')
+    try {
+      const created = await connectHubOpenTerminal()
+      setHubTerminal((prev) =>
+        prev ? { ...prev, connected: true, deviceId: created.id } : { configured: true, connected: true, deviceId: created.id },
+      )
+      onSelect(created.id)
+      onChanged?.()
+    } catch (err) {
+      setHubConnectError(errorMessage(err))
+    } finally {
+      setHubConnectBusy(false)
+    }
+  }
 
   // Agent health for open-terminal devices (whether OpenCode can run a turn
   // there). Probed once per device list; the server caches the probe for a
@@ -329,6 +372,26 @@ export function Devices({
         Devices{' '}
         <Hint text="Machines running Open Terminal that Overseeker can control. For the hub itself, register its Open Terminal at http://127.0.0.1:18080 instead of using a direct local shell." />
       </h2>
+
+      {hubTerminal?.configured && !hubTerminal.connected ? (
+        <Banner
+          tone="accent"
+          action={
+            <button
+              type="button"
+              className="primary small"
+              disabled={hubConnectBusy}
+              onClick={() => void handleConnectHubTerminal()}
+            >
+              {hubConnectBusy ? 'Connecting…' : 'Connect this hub'}
+            </button>
+          }
+        >
+          This hub&apos;s Open Terminal ({hubTerminal.name} · <code>{hubTerminal.baseUrl}</code>) is
+          running and ready to connect with one click.
+        </Banner>
+      ) : null}
+      {hubConnectError ? <Banner tone="danger">{hubConnectError}</Banner> : null}
 
       {devices.length === 0 ? (
         <EmptyState

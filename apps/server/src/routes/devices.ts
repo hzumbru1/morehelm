@@ -66,14 +66,15 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, hostname as osHostname } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import type { Device, DeviceKind, HarnessId, Role } from '@overseeker/shared'
+import type { Device, DeviceKind, HarnessId, HubOpenTerminalStatus, Role } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit, writeAuditOrThrow } from '../audit.js'
 import { canRoleRegisterDevices } from '../org-device-settings.js'
+import { isInstanceAdmin, requireInstanceAdmin } from '../settings.js'
 import { ForbiddenError, HttpError, NotFoundError, requireSession, sendError } from '../tenancy.js'
 import {
   loadDeviceForUse,
@@ -288,6 +289,86 @@ async function insertDeviceRow(db: Db, device: Device, configJson: string | null
   )
 }
 
+/** Read optional installer-configured hub Open Terminal settings from env (never exposed in plaintext). */
+export function readHubOpenTerminalEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): { name: string; baseUrl: string; token: string } | null {
+  const baseUrl = normaliseOpenTerminalBaseUrl(env.OVERSEEKER_HUB_OPEN_TERMINAL_URL)
+  const token = (env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN ?? '').trim()
+  if (!baseUrl || !token || token.length > MAX_TOKEN_LENGTH) return null
+  const rawName = (env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME ?? '').trim()
+  const fallbackName = osHostname().split('.')[0]?.trim() || 'This hub'
+  const name = (rawName || fallbackName).slice(0, MAX_DEVICE_NAME_LENGTH)
+  return { name, baseUrl, token }
+}
+
+async function findConnectedHubOpenTerminal(
+  db: Db,
+  orgId: string,
+  userId: string,
+  baseUrl: string,
+): Promise<DeviceRow | null> {
+  const rows = await db.all<DeviceRow>(
+    `SELECT id, org_id, owner_user_id, disconnected_at, name, kind, status,
+            capabilities_json, config_json, created_at, requestable
+       FROM devices
+      WHERE org_id = $1
+        AND owner_user_id = $2
+        AND kind = 'open-terminal'
+        AND disconnected_at IS NULL`,
+    [orgId, userId],
+  )
+  for (const row of rows) {
+    const inspected = inspectOpenTerminalConfig(row.config_json)
+    if (inspected.baseUrl === baseUrl && inspected.hasToken) return row
+  }
+  return null
+}
+
+/**
+ * Idempotently register the hub's installer-configured Open Terminal device
+ * for an instance admin (used on first-account setup and the 1-click Devices
+ * banner). Returns null if hub Open Terminal env vars are not configured.
+ */
+export async function connectHubOpenTerminalDevice(
+  db: Db,
+  orgId: string,
+  userId: string,
+  ip: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Device | null> {
+  const cfg = readHubOpenTerminalEnv(env)
+  if (!cfg) return null
+  const existing = await findConnectedHubOpenTerminal(db, orgId, userId, cfg.baseUrl)
+  if (existing) return rowToDevice(existing)
+
+  await assertDeviceBaseUrlSaveable(cfg.baseUrl)
+  const configJson = serializeOpenTerminalConfig({ baseUrl: cfg.baseUrl, token: cfg.token })
+  const device: Device = {
+    id: newId(),
+    orgId,
+    ownerUserId: userId,
+    name: cfg.name,
+    kind: 'open-terminal',
+    status: 'unknown',
+    capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
+    config: { baseUrl: cfg.baseUrl },
+    hasToken: true,
+    createdAt: nowIso(),
+  }
+  await insertDeviceRow(db, device, configJson)
+  await writeAudit(db, {
+    orgId,
+    actorUserId: userId,
+    action: AUDIT_ACTIONS.deviceCreate,
+    targetType: 'device',
+    targetId: device.id,
+    metadata: { name: device.name, kind: device.kind, autoConnectedHub: true },
+    ip,
+  })
+  return device
+}
+
 export function registerDeviceRoutes(
   app: FastifyInstance,
   db: Db,
@@ -399,6 +480,61 @@ export function registerDeviceRoutes(
       return sendError(reply, err)
     }
   })
+
+  app.get('/api/devices/hub-terminal', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      if (!(await isInstanceAdmin(db, session.user.id))) {
+        const hidden: HubOpenTerminalStatus = { configured: false, connected: false }
+        return reply.send(hidden)
+      }
+      const cfg = readHubOpenTerminalEnv()
+      if (!cfg) {
+        const unconfigured: HubOpenTerminalStatus = { configured: false, connected: false }
+        return reply.send(unconfigured)
+      }
+      const existing = await findConnectedHubOpenTerminal(
+        db,
+        session.org.id,
+        session.user.id,
+        cfg.baseUrl,
+      )
+      const status: HubOpenTerminalStatus = {
+        configured: true,
+        connected: Boolean(existing),
+        name: existing?.name ?? cfg.name,
+        baseUrl: cfg.baseUrl,
+        ...(existing ? { deviceId: existing.id } : {}),
+      }
+      return reply.send(status)
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post(
+    '/api/devices/hub-terminal/connect',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const { session } = await requireInstanceAdmin(db, request)
+        const device = await connectHubOpenTerminalDevice(
+          db,
+          session.org.id,
+          session.user.id,
+          clientIp(request),
+        )
+        if (!device) {
+          throw new HttpError(
+            400,
+            'Hub Open Terminal auto-connect is not configured (set OVERSEEKER_HUB_OPEN_TERMINAL_URL and OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN in hub.env).',
+          )
+        }
+        return reply.send(device)
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   app.post('/api/devices', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
