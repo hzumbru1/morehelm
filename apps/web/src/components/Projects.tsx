@@ -248,30 +248,7 @@ export function ProjectWorkspace({
       .finally(() => {
         if (!cancelled) setAttachmentsLoading(false)
       })
-    async function handleSearchKnowledge(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const query = searchQuery.trim()
-    if (!query || searchBusy) return
-    setSearchBusy(true)
-    setSearchError('')
-    try {
-      const response = await searchProjectKnowledge(project.id, query, 10)
-      setSearchResult(response)
-      // Refresh attachment list in case lazy-indexing populated legacy files' chunk counts.
-      setAttachments(await listProjectAttachments(project.id))
-    } catch (err) {
-      setSearchError(errorMessage(err))
-    } finally {
-      setSearchBusy(false)
-    }
-  }
-
-  const totalIndexedChunks = attachments.reduce(
-    (sum, item) => sum + (item.chunkCount ?? 0),
-    0,
-  )
-
-  return () => {
+    return () => {
       cancelled = true
     }
     // Only reset draft inputs when switching to another project id.
@@ -367,6 +344,7 @@ export function ProjectWorkspace({
     setAttachError('')
     try {
       await deleteProjectAttachment(project.id, attachment.id)
+      setSearchResult(null)
       setAttachments(await listProjectAttachments(project.id))
       onProjectsChanged()
     } catch (err) {

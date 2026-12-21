@@ -13,7 +13,7 @@
  * - Auto-sized column widths (`<cols>`) clamped to readable bounds.
  */
 import { parseCsv } from './artifacts.js'
-import { columnIndexToLabel, evaluateSheetGrid } from './sheets.js'
+import { columnIndexToLabel, evaluateSheetGrid, isSafeExcelFormula } from './sheets.js'
 
 export interface ZipArchiveEntry {
   /** POSIX entry path inside the ZIP archive (no leading slash). */
@@ -337,9 +337,18 @@ function buildWorksheetXml(csvContent: string): string {
 
       const ref = `${columnIndexToLabel(c)}${rowNum}`
 
-      if (cell.isFormula && trimmed.slice(1).trim().length > 0) {
+      if (cell.isFormula) {
         const formulaExpr = trimmed.slice(1).trim()
         const styleAttr = isHeaderRow ? ' s="1"' : ''
+        if (!isSafeExcelFormula(formulaExpr)) {
+          // Unsafe / non-allowlisted formula: emit strictly as inert inlineStr text (never <f>).
+          const needsPreserve = /^\s|\s$|\n|\t/.test(raw)
+          const spaceAttr = needsPreserve ? ' xml:space="preserve"' : ''
+          cellXmlParts.push(
+            `<c r="${ref}" t="inlineStr"${styleAttr}><is><t${spaceAttr}>${escapeXml(raw)}</t></is></c>`,
+          )
+          continue
+        }
         if (cell.error !== null) {
           cellXmlParts.push(
             `<c r="${ref}" t="e"${styleAttr}><f>${escapeXml(formulaExpr)}</f><v>${escapeXml(normalizeExcelError(cell.error))}</v></c>`,

@@ -626,3 +626,177 @@ export function evaluateSheetGrid(
 
 /** Alias of {@link evaluateSheetGrid} for convenience. */
 export const evaluateSheet = evaluateSheetGrid
+
+/**
+ * Strict allowlist of spreadsheet functions permitted to be emitted as live
+ * Excel `<f>` formulas during `.xlsx` export. Blocks dangerous functions such
+ * as `WEBSERVICE`, `HYPERLINK`, `IMPORTXML`, `CALL`, and DDE invocations.
+ */
+export const SAFE_EXCEL_FORMULA_FUNCTIONS: ReadonlySet<string> = new Set([
+  'SUM',
+  'AVERAGE',
+  'AVG',
+  'MEDIAN',
+  'MIN',
+  'MAX',
+  'COUNT',
+  'COUNTA',
+  'ABS',
+  'ROUND',
+  'IF',
+  'CONCAT',
+  'CONCATENATE',
+  'LEN',
+  'UPPER',
+  'LOWER',
+])
+
+/**
+ * Validate whether a formula body (without the leading `=`) is safe to emit as
+ * a live Excel `<f>` element. Walks the full tokenized grammar across ALL
+ * branches (including untaken `IF(...)` branches) and permits ONLY:
+ * - Numeric, string, and boolean literals;
+ * - Single-sheet A1 cell references and `A1:B2` ranges;
+ * - Standard arithmetic/comparison operators;
+ * - Calls to functions in {@link SAFE_EXCEL_FORMULA_FUNCTIONS}.
+ *
+ * Returns `false` for unparsed syntax, external workbook references, pipes/DDE
+ * syntax, or any non-allowlisted function.
+ */
+export function isSafeExcelFormula(expr: string): boolean {
+  const trimmed = expr.trim()
+  if (trimmed.length === 0) return false
+  const rawTokens = tokenizeFormula(trimmed)
+  if (!rawTokens || rawTokens.length === 0) return false
+  const tokens = rawTokens
+  let pos = 0
+
+  const peek = (offset = 0): Token | undefined => tokens[pos + offset]
+  const consume = (): Token => tokens[pos++]!
+
+  function checkComparison(depth: number): boolean {
+    if (depth > MAX_PARSE_DEPTH) return false
+    if (!checkAdditive(depth + 1)) return false
+    const t = peek()
+    if (t && t.type === 'op' && ['=', '<>', '<', '<=', '>', '>='].includes(t.value)) {
+      consume()
+      if (!checkAdditive(depth + 1)) return false
+    }
+    return true
+  }
+
+  function checkAdditive(depth: number): boolean {
+    if (depth > MAX_PARSE_DEPTH) return false
+    if (!checkMultiplicative(depth + 1)) return false
+    while (true) {
+      const t = peek()
+      if (!t || t.type !== 'op' || (t.value !== '+' && t.value !== '-')) break
+      consume()
+      if (!checkMultiplicative(depth + 1)) return false
+    }
+    return true
+  }
+
+  function checkMultiplicative(depth: number): boolean {
+    if (depth > MAX_PARSE_DEPTH) return false
+    if (!checkPower(depth + 1)) return false
+    while (true) {
+      const t = peek()
+      if (!t || t.type !== 'op' || (t.value !== '*' && t.value !== '/')) break
+      consume()
+      if (!checkPower(depth + 1)) return false
+    }
+    return true
+  }
+
+  function checkPower(depth: number): boolean {
+    if (depth > MAX_PARSE_DEPTH) return false
+    if (!checkUnary(depth + 1)) return false
+    const t = peek()
+    if (t && t.type === 'op' && t.value === '^') {
+      consume()
+      if (!checkPower(depth + 1)) return false
+    }
+    return true
+  }
+
+  function checkUnary(depth: number): boolean {
+    if (depth > MAX_PARSE_DEPTH) return false
+    const t = peek()
+    if (t && t.type === 'op' && (t.value === '+' || t.value === '-')) {
+      consume()
+      return checkUnary(depth + 1)
+    }
+    return checkPrimary(depth + 1)
+  }
+
+  function checkArgList(depth: number): boolean {
+    const next = peek()
+    if (next && next.type === 'paren' && next.value === ')') {
+      consume()
+      return true
+    }
+    while (pos < tokens.length) {
+      const a = peek()
+      const b = peek(1)
+      const c = peek(2)
+      if (a && a.type === 'ident' && b && b.type === 'colon' && c && c.type === 'ident') {
+        const startCoord = parseCellRef(a.value)
+        const endCoord = parseCellRef(c.value)
+        if (!startCoord || !endCoord || startCoord.col >= 16_384 || endCoord.col >= 16_384) {
+          return false
+        }
+        consume()
+        consume()
+        consume()
+      } else if (!checkComparison(depth + 1)) {
+        return false
+      }
+      const sep = peek()
+      if (sep && sep.type === 'comma') {
+        consume()
+        continue
+      }
+      if (sep && sep.type === 'paren' && sep.value === ')') {
+        consume()
+        return true
+      }
+      return false
+    }
+    return false
+  }
+
+  function checkPrimary(depth: number): boolean {
+    if (depth > MAX_PARSE_DEPTH) return false
+    const t = peek()
+    if (!t) return false
+    if (t.type === 'number' || t.type === 'string') {
+      consume()
+      return true
+    }
+    if (t.type === 'paren' && t.value === '(') {
+      consume()
+      if (!checkComparison(depth + 1)) return false
+      const closing = peek()
+      if (!closing || closing.type !== 'paren' || closing.value !== ')') return false
+      consume()
+      return true
+    }
+    if (t.type === 'ident') {
+      consume()
+      const after = peek()
+      if (after && after.type === 'paren' && after.value === '(') {
+        if (!SAFE_EXCEL_FORMULA_FUNCTIONS.has(t.value.toUpperCase())) return false
+        consume()
+        return checkArgList(depth + 1)
+      }
+      const upper = t.value.toUpperCase()
+      if (upper === 'TRUE' || upper === 'FALSE') return true
+      const coord = parseCellRef(t.value)
+      return coord !== null && coord.col < 16_384
+    }
+    return false
+  }
+
+  return checkComparison(0) && pos === tokens.length
+}

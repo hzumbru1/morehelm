@@ -429,8 +429,14 @@ function localTagName(raw: string): string {
   return colon >= 0 ? raw.slice(colon + 1) : raw
 }
 
-function parseXmlAttributes(raw: string): Record<string, string> {
-  const attrs: Record<string, string> = {}
+const FORBIDDEN_XML_ATTR_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+export function parseXmlAttributes(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = Object.create(null) as Record<string, string>
   let i = 0
   const len = raw.length
   while (i < len) {
@@ -449,23 +455,25 @@ function parseXmlAttributes(raw: string): Record<string, string> {
     while (i < len && raw.charCodeAt(i) <= 32) i += 1
     if (i >= len) break
     const quote = raw[i]
+    let val: string
     if (quote === '"' || quote === "'") {
       i += 1
       const valStart = i
       const close = raw.indexOf(quote, valStart)
       if (close === -1) break
-      const val = decodeXmlEntities(raw.slice(valStart, close))
-      attrs[name] = val
-      const local = localTagName(name)
-      if (!(local in attrs)) attrs[local] = val
+      val = decodeXmlEntities(raw.slice(valStart, close))
       i = close + 1
     } else {
       const valStart = i
       while (i < len && raw.charCodeAt(i) > 32 && raw[i] !== '/') i += 1
-      const val = decodeXmlEntities(raw.slice(valStart, i))
+      val = decodeXmlEntities(raw.slice(valStart, i))
+    }
+    const local = localTagName(name)
+    if (!FORBIDDEN_XML_ATTR_KEYS.has(name) && !FORBIDDEN_XML_ATTR_KEYS.has(local)) {
       attrs[name] = val
-      const local = localTagName(name)
-      if (!(local in attrs)) attrs[local] = val
+      if (!(local in attrs)) {
+        attrs[local] = val
+      }
     }
   }
   return attrs
@@ -569,7 +577,9 @@ function scanXml(xml: string, onToken: (token: XmlToken) => void): void {
     const name = spaceIdx === -1 ? body : body.slice(0, spaceIdx)
     if (!name) continue
     const attrStr = spaceIdx === -1 ? '' : body.slice(spaceIdx + 1)
-    const attrs = attrStr ? parseXmlAttributes(attrStr) : {}
+    const attrs = attrStr
+      ? parseXmlAttributes(attrStr)
+      : (Object.create(null) as Record<string, string>)
     onToken({ kind: 'open', name, local: localTagName(name), attrs, selfClosing })
   }
 }
