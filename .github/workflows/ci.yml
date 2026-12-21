@@ -273,9 +273,17 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
+          PRERELEASE_FLAG=()
+          TITLE_SUFFIX=""
+          ALPHA_BANNER=""
+          if [[ "$TAG" == v0.* || "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+            TITLE_SUFFIX=" (Early Alpha)"
+            ALPHA_BANNER=$'> [!WARNING]\n> **Early Alpha — Active Development:** Overseeker is a very early-stage project. Expect rough edges and rapid changes; keep backups before upgrading.\n\n'
+          fi
           NOTES_FILE="$(mktemp)"
           cat > "$NOTES_FILE" <<EOF
-          ## Overseeker ${TAG}
+          ${ALPHA_BANNER}## Overseeker ${TAG}${TITLE_SUFFIX}
 
           ### Container Image (Multi-Arch \`linux/amd64\` + \`linux/arm64\`)
           \`\`\`sh
@@ -289,7 +297,8 @@ jobs:
             gh release upload "$TAG" release-dist/* --clobber
           else
             gh release create "$TAG" release-dist/* \
-              --title "Overseeker ${TAG}" \
+              --title "Overseeker ${TAG}${TITLE_SUFFIX}" \
               --notes-file "$NOTES_FILE" \
+              "${PRERELEASE_FLAG[@]}" \
               --generate-notes
           fi

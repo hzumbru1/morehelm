@@ -1,5 +1,6 @@
 # Overseeker
 
+[![Status: Early Alpha](https://img.shields.io/badge/Status-Early_Alpha-f59e0b.svg)](#early-alpha-status)
 [![CI](https://github.com/hzumbru1/overseeker/actions/workflows/ci.yml/badge.svg)](https://github.com/hzumbru1/overseeker/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![HexOS Compatible](https://img.shields.io/badge/HexOS-Compatible-0ea5e9.svg)](docs/hexos.md)
@@ -7,6 +8,13 @@
 [![OIDC SSO & SCIM 2.0](https://img.shields.io/badge/Enterprise-OIDC_%2B_SCIM_2.0-22c55e.svg)](docs/guides/04-enterprise-security-sso-scim-2fa.md)
 
 **Self-hosted, multiuser AI agent workspace** — one web, PWA, and native desktop app to run OpenCode agents across your local and remote computers with integrated terminals, files, browser panes, live remote desktop, computer use, rich artifacts, org-managed MCPs/skills/plugins, and enterprise identity & governance.
+
+<a id="early-alpha-status"></a>
+
+> [!WARNING]
+> **Early Alpha — Active Development**
+>
+> Overseeker is a **very early-stage project** under active development. Expect rough edges, breaking UI/API/schema changes, and rapid iteration as the project matures. Keep backups before upgrading and do not rely on it for mission-critical production workloads without your own review. Bug reports, ideas, and pull requests are very welcome!
 
 ![Overseeker chat-first workspace with collapsible sidebar and inline composer pickers](docs/guides/images/04-chat-workspace.png)
 

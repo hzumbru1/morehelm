@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
+import { Banner } from '../ui/index.js'
 import { Hint } from './Hint.js'
 import { GuidesAndAdvisor } from './GuidesAndAdvisor.js'
 
@@ -118,6 +119,11 @@ export function HelpPanel({
             </button>
           ))}
         </nav>
+
+        <Banner tone="warn">
+          <strong>Early Alpha:</strong> Overseeker is a very early-stage project under active
+          development. Expect rough edges and rapid changes — keep backups before upgrading.
+        </Banner>
 
         <p className="help-intro">
           Overseeker has no separate admin console: open <strong>Devices</strong> in the left

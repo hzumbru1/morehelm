@@ -538,6 +538,7 @@ export function NewChatCanvas({
                 <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
               </svg>
             </span>
+            <Tag tone="warn">Early Alpha</Tag>
             {devices.length === 0 ? (
               <>
                 <h2>Welcome to Overseeker</h2>
