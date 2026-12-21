@@ -16,7 +16,7 @@ import {
   register,
 } from '../api.js'
 import type { AuthStatus, OidcStatus } from '../api.js'
-import { Banner, Button } from '../ui/index.js'
+import { Banner, Button, Tag } from '../ui/index.js'
 import { LegalModal } from './LegalModal.js'
 import { AccountRecovery } from './AccountRecovery.js'
 
@@ -262,8 +262,13 @@ export function Login({ onAuthenticated }: LoginProps) {
     <div className="auth-wrap">
       <div className="auth-card">
         <div className="auth-header">
-          <h1>Overseeker</h1>
-          <p className="muted small auth-subtitle">Chat with a harness on your local devices.</p>
+          <div className="auth-title-row">
+            <h1>Overseeker</h1>
+            <Tag tone="warn">Early Alpha</Tag>
+          </div>
+          <p className="muted small auth-subtitle">
+            Early alpha — under active development. Chat with a harness on your local devices.
+          </p>
         </div>
 
         {ssoError ? (

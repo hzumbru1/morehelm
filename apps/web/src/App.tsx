@@ -952,6 +952,7 @@ export function App() {
               type="button"
               className="sidebar-brand"
               aria-label="Overseeker — back to chat"
+              title="Overseeker (Early Alpha)"
               onClick={() => {
                 setPane(null)
                 setNavOpen(false)
