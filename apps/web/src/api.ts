@@ -2205,11 +2205,25 @@ export function searchConversationTools(
   )
 }
 
-export function previewMcpImport(payload: {
-  format: 'mcpServers' | 'mcpb'
-  content: string
-}): Promise<McpImportPreviewResult> {
+export function previewMcpImport(
+  payload:
+    | { format: 'mcpServers' | 'mcpb'; content: string }
+    | { format: 'mcpb-archive'; archiveBase64: string },
+): Promise<McpImportPreviewResult> {
   return post<McpImportPreviewResult>('/api/mcp/import/preview', payload)
+}
+
+export function importOrgSkillBundle(payload: {
+  skills: Array<{
+    slug: string
+    name: string
+    description?: string
+    content: string
+    enabled?: boolean
+  }>
+  sourceRepo?: string
+}): Promise<{ imported: number; skills: OrgSkill[] }> {
+  return post<{ imported: number; skills: OrgSkill[] }>('/api/org/skills/import-bundle', payload)
 }
 
 export function getWebSearchSettings(): Promise<WebSearchSettingsView> {
