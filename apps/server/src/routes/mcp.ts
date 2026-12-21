@@ -1235,9 +1235,15 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         let effectiveMap: Record<string, string> = existingPlainMap
         let credentialsToSeal: Record<string, string> | null = null
         if (submittedMap && Object.keys(submittedMap).length > 0) {
-          const candidateMap = mergeWithExisting
+          const mergedCandidate = mergeWithExisting
             ? Object.fromEntries([...Object.entries(existingPlainMap), ...Object.entries(submittedMap)])
             : submittedMap
+          const candidateMap = parseMcpStringMap(mergedCandidate, mapKind)
+          if (candidateMap === null) {
+            throw new BadRequestError(
+              `${mapKind} exceeds maximum allowed entries or contains invalid characters`,
+            )
+          }
           if (serverType === 'local') {
             const forbiddenEnv = findForbiddenUserMcpEnvKey(candidateMap)
             if (forbiddenEnv !== null) {

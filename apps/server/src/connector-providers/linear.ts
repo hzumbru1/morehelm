@@ -17,6 +17,7 @@ const LINEAR_GRAPHQL_URL = 'https://api.linear.app/graphql'
 const LINEAR_ISSUE_ID_RE = /^[A-Za-z0-9-]{1,64}$/
 const LINEAR_TEAM_ID_RE = /^[0-9a-fA-F-]{8,64}$/
 const LINEAR_TEAM_KEY_RE = /^[A-Za-z0-9]{1,16}$/
+const LINEAR_SAFE_ERROR_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 export const LINEAR_TOOLS: readonly NativeConnectorToolDefinition[] = [
   {
@@ -188,13 +189,17 @@ async function linearGraphql(
   )
   if (!res.ok) throw new Error(`Linear API returned HTTP ${res.status}`)
   if (res.json && typeof res.json === 'object' && !Array.isArray(res.json)) {
-    const payload = res.json as { data?: unknown; errors?: Array<{ message?: unknown }> }
+    const payload = res.json as {
+      data?: unknown
+      errors?: Array<{ message?: unknown; extensions?: { code?: unknown } }>
+    }
     if (Array.isArray(payload.errors) && payload.errors.length > 0) {
-      const firstMsg =
-        typeof payload.errors[0]?.message === 'string'
-          ? payload.errors[0].message.slice(0, 160)
-          : 'GraphQL query failed'
-      throw new Error(`Linear API error: ${firstMsg}`)
+      const rawCode =
+        typeof payload.errors[0]?.extensions?.code === 'string'
+          ? payload.errors[0].extensions.code.trim()
+          : ''
+      const safeCode = LINEAR_SAFE_ERROR_CODE_RE.test(rawCode) ? rawCode : 'graphql_error'
+      throw new Error(`Linear API error: ${safeCode}`)
     }
     return payload.data ?? payload
   }

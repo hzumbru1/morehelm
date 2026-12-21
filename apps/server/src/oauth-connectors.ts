@@ -513,9 +513,15 @@ async function postTokenForm(
       ...body,
       access_token: body.authed_user.access_token,
       refresh_token: body.authed_user.refresh_token ?? body.refresh_token,
-      token_type: body.authed_user.token_type === 'user' ? 'Bearer' : (body.authed_user.token_type ?? 'Bearer'),
+      token_type: body.authed_user.token_type ?? 'Bearer',
       scope: body.authed_user.scope ?? body.scope,
       expires_in: body.authed_user.expires_in ?? body.expires_in,
+    }
+  }
+  if (app.provider === 'slack' && typeof body.token_type === 'string') {
+    const normalizedType = body.token_type.trim().toLowerCase()
+    if (normalizedType === 'bot' || normalizedType === 'user') {
+      body = { ...body, token_type: 'Bearer' }
     }
   }
   if (!response.ok || typeof body.access_token !== 'string' || !body.access_token) {

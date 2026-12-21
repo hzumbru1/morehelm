@@ -120,8 +120,10 @@ export async function callSlackTool(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  const lowerType = ctx.tokenType.trim().toLowerCase()
+  const authScheme = lowerType === 'bot' || lowerType === 'user' ? 'Bearer' : ctx.tokenType
   const headers: Record<string, string> = {
-    authorization: `${ctx.tokenType} ${ctx.accessToken}`,
+    authorization: `${authScheme} ${ctx.accessToken}`,
     accept: 'application/json',
   }
 
