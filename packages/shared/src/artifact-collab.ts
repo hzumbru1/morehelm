@@ -3,7 +3,7 @@
  * anchored inline comments, and `@ai` targeted patching.
  */
 import type { RichArtifactKind } from './artifacts.js'
-import { parseCsv } from './artifacts.js'
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, parseCsv } from './artifacts.js'
 import { columnIndexToLabel, parseCellRef, serializeCsv } from './sheets.js'
 
 export type ArtifactCommentAnchorKind = 'document_lines' | 'sheet_range' | 'general'
@@ -185,7 +185,7 @@ export function parseDocumentLineRange(
   return { startLine: Math.min(a, b), endLine: Math.max(a, b) }
 }
 
-/** Parse an Excel-style cell or range reference such as `B2` or `B2:D6` into 0-based inclusive bounds. */
+/** Parse an Excel-style cell or range reference such as `B2` or `B2:D6` into 0-based inclusive bounds within sheet limits. */
 export function parseSheetRangeRef(
   ref: string | null | undefined,
 ): { startRow: number; startCol: number; endRow: number; endCol: number } | null {
@@ -197,12 +197,19 @@ export function parseSheetRangeRef(
   if (!start) return null
   const end = parts.length === 2 ? parseCellRef(parts[1]!) : start
   if (!end) return null
-  return {
-    startRow: Math.min(start.row, end.row),
-    startCol: Math.min(start.col, end.col),
-    endRow: Math.max(start.row, end.row),
-    endCol: Math.max(start.col, end.col),
+  const startRow = Math.min(start.row, end.row)
+  const startCol = Math.min(start.col, end.col)
+  const endRow = Math.max(start.row, end.row)
+  const endCol = Math.max(start.col, end.col)
+  if (
+    startRow < 0 ||
+    startCol < 0 ||
+    endRow >= MAX_SHEET_ROWS ||
+    endCol >= MAX_SHEET_COLUMNS
+  ) {
+    return null
   }
+  return { startRow, startCol, endRow, endCol }
 }
 
 /** Format 0-based inclusive sheet coordinates as `B2` or `B2:D6`. */
@@ -242,7 +249,9 @@ export function extractAnchoredSlice(
   }
   if (anchorKind === 'sheet_range' && kind === 'sheet') {
     const range = parseSheetRangeRef(anchorRef)
-    if (!range) return content
+    if (!range || range.endRow >= MAX_SHEET_ROWS || range.endCol >= MAX_SHEET_COLUMNS) {
+      return content
+    }
     try {
       const grid = parseCsv(content)
       const subRows: string[][] = []
@@ -285,7 +294,17 @@ export function applyAnchoredReplacement(
   }
   if (anchorKind === 'sheet_range' && kind === 'sheet') {
     const range = parseSheetRangeRef(anchorRef)
-    if (!range) return replacement
+    if (!range) {
+      if (anchorRef && anchorRef.trim()) {
+        throw new Error(
+          `sheet range "${anchorRef.trim()}" is invalid or exceeds ${MAX_SHEET_ROWS}x${MAX_SHEET_COLUMNS}`,
+        )
+      }
+      return replacement
+    }
+    if (range.endRow >= MAX_SHEET_ROWS || range.endCol >= MAX_SHEET_COLUMNS) {
+      throw new Error(`sheet range exceeds ${MAX_SHEET_ROWS}x${MAX_SHEET_COLUMNS}`)
+    }
     const baseGrid = parseCsv(content)
     const patchGrid = parseCsv(replacement)
     const targetRows = Math.max(baseGrid.length, range.endRow + 1)

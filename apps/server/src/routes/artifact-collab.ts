@@ -31,6 +31,8 @@ import {
   MAX_ARTIFACT_COMMENT_BODY_LENGTH,
   MAX_ARTIFACT_COMMENT_QUOTE_LENGTH,
   MAX_RICH_ARTIFACT_CONTENT_LENGTH,
+  MAX_SHEET_COLUMNS,
+  MAX_SHEET_ROWS,
   parseDocumentLineRange,
   parseSheetRangeRef,
   type ArtifactCollabClientFrame,
@@ -422,7 +424,9 @@ function validateAnchor(
       throw new BadRequestError('anchorRef for document_lines must be formatted like L10 or L10-L15')
     }
     if (kind === 'sheet_range' && !parseSheetRangeRef(trimmed)) {
-      throw new BadRequestError('anchorRef for sheet_range must be formatted like B2 or B2:D6')
+      throw new BadRequestError(
+        `anchorRef for sheet_range must be a valid cell or range within ${MAX_SHEET_ROWS} rows and ${MAX_SHEET_COLUMNS} columns (e.g. B2 or B2:D6)`,
+      )
     }
     ref = trimmed
   } else if (kind === 'document_lines' || kind === 'sheet_range') {
@@ -1035,20 +1039,24 @@ export function registerArtifactCollabRoutes(
         } else if (harness === 'mock') {
           const mockRun = createHarness('mock')
           let mockUsage: Usage | null = null
-          await mockRun.start(
-            {
-              conversationId: `artifact-ai-${row.id}`,
-              text: prompt,
-              planMode: true,
-            },
-            (event: StreamEvent) => {
-              if (event.type === 'permission.request') {
-                queueMicrotask(() => mockRun.respondPermission(event.id, 'deny'))
-              } else if (event.type === 'usage') {
-                mockUsage = event.usage
-              }
-            },
-          )
+          try {
+            await mockRun.start(
+              {
+                conversationId: `artifact-ai-${row.id}`,
+                text: prompt,
+                planMode: true,
+              },
+              (event: StreamEvent) => {
+                if (event.type === 'permission.request') {
+                  queueMicrotask(() => mockRun.respondPermission(event.id, 'deny'))
+                } else if (event.type === 'usage') {
+                  mockUsage = event.usage
+                }
+              },
+            )
+          } finally {
+            await mockRun.dispose?.().catch(() => undefined)
+          }
           if (mockUsage && resolvedDeviceId) {
             await recordUsageEvent(db, {
               orgId: session.org.id,
@@ -1147,6 +1155,7 @@ export function registerArtifactCollabRoutes(
             )
           } finally {
             clearTimeout(timer)
+            await run.dispose?.().catch(() => undefined)
           }
           if (usage) {
             await recordUsageEvent(db, {
