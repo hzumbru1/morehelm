@@ -57,7 +57,7 @@ On the hub, an owner/admin opens **Devices → Add device → Pair a new node**:
    Windows (PowerShell):
 
    ```powershell
-   irm <hub-url>/install.ps1 -OutFile $env:TEMP\overseeker-install.ps1; & $env:TEMP\overseeker-install.ps1 -Mode node -Hub <hub-url> -PairCode <code>
+   irm <hub-url>/install.ps1 -OutFile "$env:TEMP\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\overseeker-install.ps1" -Mode node -Hub <hub-url> -PairCode <code>
    ```
 
    The macOS/Linux command carries `--hub` for two reasons, and only one of
