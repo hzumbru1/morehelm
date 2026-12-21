@@ -317,7 +317,7 @@ export function stripEnableToolsFromBody(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => stripEnableToolsFromBody(item, depth + 1))
   }
-  const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  const entries: [string, unknown][] = []
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
     if (
       key === 'enable_tools' ||
@@ -327,9 +327,9 @@ export function stripEnableToolsFromBody(value: unknown, depth = 0): unknown {
     ) {
       continue
     }
-    out[key] = stripEnableToolsFromBody(val, depth + 1)
+    entries.push([key, stripEnableToolsFromBody(val, depth + 1)])
   }
-  return out
+  return Object.fromEntries(entries)
 }
 
 export function parseAllowedGroupIdsInput(raw: unknown): string[] {
