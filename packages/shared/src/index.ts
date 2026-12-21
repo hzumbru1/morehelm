@@ -320,6 +320,8 @@ export interface LocalProviderProbe {
 }
 
 /** One allowlisted loopback model server discovered by button-triggered scan. */
+export type ModelServerScanSource = 'loopback' | 'paired-device' | 'tailscale'
+
 export interface DiscoveredModelServer {
   kind: Exclude<LocalProviderKind, 'custom'>
   provider: Exclude<LocalProviderKind, 'custom'>
@@ -328,6 +330,8 @@ export interface DiscoveredModelServer {
   baseUrl: string
   models: ProviderModel[]
   capabilities?: UnslothStudioCapabilities
+  source?: ModelServerScanSource
+  hostLabel?: string
 }
 
 /** Result of `POST /api/devices/:deviceId/local-providers/scan`. */
@@ -335,7 +339,17 @@ export interface ModelServerScanResult {
   deviceId: string
   scannedAt: string
   targetsChecked: Exclude<LocalProviderKind, 'custom'>[]
+  hostsChecked?: number
   servers: DiscoveredModelServer[]
+}
+
+/** Status of the hub's own installer-configured Open Terminal device. */
+export interface HubOpenTerminalStatus {
+  configured: boolean
+  connected: boolean
+  name?: string
+  baseUrl?: string
+  deviceId?: string
 }
 
 /**

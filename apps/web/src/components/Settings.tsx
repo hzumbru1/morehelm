@@ -1909,7 +1909,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   }
 
   async function handleLpScan() {
-    if (lpScanning || !deviceId || selectedDevice?.kind !== 'local') return
+    if (lpScanning || !deviceId || !selectedDevice) return
     setLpScanning(true)
     setLpScanError('')
     setLpScanResults(null)
@@ -1917,13 +1917,16 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     try {
       const result = await scanDeviceLocalProviders(deviceId)
       setLpScanResults(result.servers)
+      const hostCount = result.hostsChecked ?? 1
+      const scopeNote =
+        hostCount > 1 ? `across ${hostCount} hosts (hub & network)` : 'on this hub'
       if (result.servers.length === 0) {
         setNotice(
-          `Checked ${result.targetsChecked.join(', ')} on loopback — no model server answered.`,
+          `Checked ${result.targetsChecked.join(', ')} ${scopeNote} — no model server answered.`,
         )
       } else {
         setNotice(
-          `Found ${result.servers.length} model server${result.servers.length === 1 ? '' : 's'} on loopback. Nothing has been saved yet.`,
+          `Found ${result.servers.length} model server${result.servers.length === 1 ? '' : 's'} ${scopeNote}. Nothing has been saved yet.`,
         )
       }
     } catch (err: unknown) {
@@ -1935,13 +1938,34 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
 
   async function handleLpAddScanned(server: DiscoveredModelServer) {
     if (!deviceId || lpBusy !== null) return
-    setLpBusy(server.provider)
+    const busyKey = `${server.provider}:${server.baseUrl}`
+    setLpBusy(busyKey)
     setLpScanError('')
     setActionError('')
     try {
-      await setDeviceLocalProvider(deviceId, server.provider, server.kind, server.baseUrl)
-      setNotice(`Added ${server.label} (${server.baseUrl}).`)
-      setLpScanResults((prev) => (prev ? prev.filter((item) => item.provider !== server.provider) : prev))
+      const discoveredModels =
+        server.kind === 'unsloth' && server.models.length > 0
+          ? server.models.map((m) => m.id)
+          : undefined
+      await setDeviceLocalProvider(
+        deviceId,
+        server.provider,
+        server.kind,
+        server.baseUrl,
+        discoveredModels,
+      )
+      setNotice(
+        selectedDevice?.kind === 'open-terminal'
+          ? `Added ${server.label} (${server.baseUrl}). Click Deliver below to sync it to ${selectedDevice.name}.`
+          : `Added ${server.label} (${server.baseUrl}).`,
+      )
+      setLpScanResults((prev) =>
+        prev
+          ? prev.filter(
+              (item) => !(item.provider === server.provider && item.baseUrl === server.baseUrl),
+            )
+          : prev,
+      )
       setProvidersRefresh((key) => key + 1)
     } catch (err: unknown) {
       setLpScanError(localProviderActionErrorMessage(err))
@@ -2137,8 +2161,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
         <p>
           <strong>Providers &amp; models</strong> come from each device&apos;s own OpenCode:{' '}
           <Hint text="The hub asks the device's agent what it can run — a local probe on the hub, the device's own discovery on a remote machine. A device with no provider key configured offers no models until one is added below (local runs) or with opencode auth login on the device." />
-          pick a device to see what it offers, then choose a model when creating a conversation
-          or in the chat header.
+          pick a device to see what it offers, then choose a model in the chat composer.
         </p>
       </div>
 
@@ -2541,7 +2564,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
 
       {localProvidersError ? <Banner tone="danger">{localProvidersError}</Banner> : null}
 
-      {selectedDevice?.kind === 'local' ? (
+      {selectedDevice ? (
         <div className="settings-subbox">
           <div className="settings-inline-row">
             <button
@@ -2550,24 +2573,28 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
               disabled={lpScanning || lpBusy !== null}
               onClick={() => void handleLpScan()}
             >
-              {lpScanning ? 'Looking for model servers…' : 'Look for model servers on this device'}
+              {lpScanning ? 'Looking for model servers…' : 'Look for model servers'}
             </button>
             <span className="muted small">
-              Probes fixed loopback ports (Ollama 11434, LM Studio 1234, vLLM 8000, Unsloth Studio 8888) only when clicked.
+              Probes Ollama (11434), LM Studio (1234), vLLM (8000), and Unsloth Studio (8888) on
+              this hub, paired devices, and online Tailscale peers only when clicked.
             </span>
           </div>
           {lpScanError ? <Banner tone="danger">{lpScanError}</Banner> : null}
           {lpScanResults && lpScanResults.length > 0 ? (
             <div className="settings-stack-sm">
               {lpScanResults.map((server) => {
-                const alreadyAdded = (localProviders ?? []).some(
+                const busyKey = `${server.provider}:${server.baseUrl}`
+                const existingSameProvider = (localProviders ?? []).find(
                   (row) => row.provider === server.provider,
                 )
+                const alreadyAdded = existingSameProvider?.baseUrl === server.baseUrl
                 return (
-                  <div key={server.provider} className="settings-item-row">
+                  <div key={busyKey} className="settings-item-row">
                     <div className="settings-item-main">
                       <div className="settings-item-title-row">
                         <strong>{server.label}</strong>
+                        {server.hostLabel ? <Tag>{server.hostLabel}</Tag> : null}
                         <code className="small">{server.baseUrl}</code>
                         <span className="muted small">
                           · {server.models.length} model{server.models.length === 1 ? '' : 's'}
@@ -2595,9 +2622,11 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
                     >
                       {alreadyAdded
                         ? 'Already added'
-                        : lpBusy === server.provider
+                        : lpBusy === busyKey
                           ? 'Adding…'
-                          : 'Add'}
+                          : existingSameProvider
+                            ? 'Use this URL'
+                            : 'Add'}
                     </button>
                   </div>
                 )
@@ -3334,7 +3363,11 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
 function credentialActionErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return 'Your session expired. Sign in again to manage provider keys.'
-    if (err.status === 403) return 'Provider keys can only be managed by workspace owners and admins.'
+    if (err.status === 403) {
+      return err.message && !/^forbidden$/i.test(err.message.trim())
+        ? err.message
+        : 'Provider keys can only be managed by workspace owners and admins.'
+    }
     if (
       err.status === 400 ||
       err.status === 404 ||
@@ -3354,7 +3387,11 @@ function credentialActionErrorMessage(err: unknown): string {
 function localProviderActionErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return 'Your session expired. Sign in again to manage local providers.'
-    if (err.status === 403) return 'Local providers can only be managed by workspace owners and admins.'
+    if (err.status === 403) {
+      return err.message && !/^forbidden$/i.test(err.message.trim())
+        ? err.message
+        : 'Local providers can only be managed by workspace owners and admins.'
+    }
     if (
       err.status === 400 ||
       err.status === 404 ||
@@ -3374,7 +3411,11 @@ function localProviderActionErrorMessage(err: unknown): string {
 function mcpActionErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return 'Your session expired. Sign in again to manage MCP servers.'
-    if (err.status === 403) return 'MCP servers can only be managed by workspace owners and admins.'
+    if (err.status === 403) {
+      return err.message && !/^forbidden$/i.test(err.message.trim())
+        ? err.message
+        : 'MCP servers can only be managed by workspace owners and admins.'
+    }
     if (
       err.status === 400 ||
       err.status === 404 ||

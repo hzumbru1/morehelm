@@ -67,6 +67,7 @@ import {
 } from '../device-access.js'
 import {
   OpenTerminalRequestError,
+  inspectOpenTerminalConfig,
   parseOpenTerminalConfig,
 } from '../device/open-terminal.js'
 import {
@@ -87,7 +88,9 @@ import {
   BUILTIN_LOCAL_PROVIDER_KINDS,
   MODEL_SERVER_SCAN_ALLOWLIST,
   defaultBaseUrlForKind,
+  discoverTailscaleScanHosts,
   isLocalProviderKind,
+  isSafeNetworkScanHost,
   loadDeviceLocalProviders,
   localProviderConfigEntry,
   localProviderDisplayName,
@@ -99,6 +102,7 @@ import {
   sealLocalProviderApiKey,
   storedLocalProviderModels,
   type DeviceLocalProviderRow,
+  type NetworkScanHost,
 } from '../local-providers.js'
 import { isProviderId, MAX_CREDENTIAL_SECRET_LENGTH } from '../providers.js'
 
@@ -112,6 +116,8 @@ interface LocalProviderDeviceRow {
 export interface LocalProviderRouteOptions {
   /** Optional scanner override (tests pass a fake to avoid touching live local servers). */
   scanModelServers?: typeof scanAllowlistedModelServers
+  /** Optional Tailscale/network host discovery override for tests. */
+  discoverNetworkHosts?: () => Promise<NetworkScanHost[]>
 }
 
 export function registerLocalProviderRoutes(
@@ -468,10 +474,12 @@ export function registerLocalProviderRoutes(
   )
 
   /**
-   * Button-triggered, consented loopback model-server discovery (Slice 43).
+   * Button-triggered, consented model-server discovery (Slice 43 + network discovery).
    * - Owner-only (`loadOwnedDeviceRow` — admins get disconnect, not discovery).
+   * - Works on both `local` and `open-terminal` devices.
    * - Rejects any caller-supplied host, port, path, url, or baseUrl (`400`).
-   * - Local hub devices only (remote Open Terminal has no loopback proxy).
+   * - Probes only the fixed allowlist of model-server ports on hub loopback,
+   *   the caller's paired Open Terminal device hosts, and online Tailscale peers.
    * - Never saves anything to `device_local_providers`.
    * - Audited as `local.provider.scan`.
    */
@@ -481,16 +489,11 @@ export function registerLocalProviderRoutes(
       try {
         const session = await requireSession(db, request)
         const device = await loadDevice(db, session.org.id, session.user.id, deviceIdParam(request))
-        if (device.kind !== 'local') {
-          throw new BadRequestError(
-            'loopback model-server discovery only runs on local hub devices; add remote endpoints manually',
-          )
-        }
         const body = request.body === undefined || request.body === null ? {} : asRecord(request.body)
         for (const forbidden of ['host', 'hostname', 'port', 'path', 'url', 'baseUrl', 'base_url']) {
           if (forbidden in body && body[forbidden] !== undefined) {
             throw new BadRequestError(
-              `model-server discovery uses a fixed loopback allowlist and does not accept "${forbidden}"`,
+              `model-server discovery uses a fixed port allowlist and does not accept "${forbidden}"`,
             )
           }
         }
@@ -510,13 +513,56 @@ export function registerLocalProviderRoutes(
           }
           kinds = parsed
         }
+        const rawScope = body.scope
+        if (
+          rawScope !== undefined &&
+          rawScope !== 'all' &&
+          rawScope !== 'loopback' &&
+          rawScope !== 'network'
+        ) {
+          throw new BadRequestError('scope must be one of: all, loopback, network')
+        }
+        const includeNetwork = rawScope !== 'loopback'
+
+        const extraHosts: NetworkScanHost[] = []
+        if (includeNetwork) {
+          const pairedRows = await db.all<{ name: string; config_json: string | null }>(
+            `SELECT name, config_json
+               FROM devices
+              WHERE org_id = $1
+                AND owner_user_id = $2
+                AND kind = 'open-terminal'
+                AND disconnected_at IS NULL`,
+            [session.org.id, session.user.id],
+          )
+          for (const row of pairedRows) {
+            const inspected = inspectOpenTerminalConfig(row.config_json)
+            if (!inspected.baseUrl) continue
+            try {
+              const host = new URL(inspected.baseUrl).hostname
+              if (host && isSafeNetworkScanHost(host)) {
+                extraHosts.push({
+                  host,
+                  source: 'paired-device',
+                  hostLabel: `Device: ${row.name}`,
+                })
+              }
+            } catch {
+              // Ignore malformed stored baseUrl
+            }
+          }
+          const discoverNet = options.discoverNetworkHosts ?? discoverTailscaleScanHosts
+          const tailscaleHosts = await discoverNet().catch(() => [])
+          extraHosts.push(...tailscaleHosts)
+        }
 
         const scanner = options.scanModelServers ?? scanAllowlistedModelServers
-        const scanned = await scanner(kinds)
+        const scanned = await scanner(kinds, undefined, undefined, extraHosts)
         const result: ModelServerScanResult = {
           deviceId: device.id,
           scannedAt: nowIso(),
           targetsChecked: scanned.targetsChecked,
+          hostsChecked: scanned.hostsChecked ?? 1 + extraHosts.length,
           servers: scanned.servers,
         }
         await writeAudit(db, {
@@ -528,6 +574,7 @@ export function registerLocalProviderRoutes(
           metadata: {
             deviceId: device.id,
             targetsChecked: result.targetsChecked,
+            hostsChecked: result.hostsChecked,
             foundKinds: result.servers.map((s) => s.kind),
             foundCount: result.servers.length,
           },

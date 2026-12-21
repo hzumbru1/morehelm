@@ -16,6 +16,7 @@ import {
   buildLocalProviderConfigContent,
   buildProbedLocalProviderConfigContent,
   isLocalProviderKind,
+  isSafeNetworkScanHost,
   localProviderConfigEntry,
   localProviderDisplayName,
   localProviderOpenAiBaseUrl,
@@ -25,6 +26,7 @@ import {
   openLocalProviderApiKey,
   parseLocalProviderModels,
   probeLocalEndpoint,
+  scanAllowlistedModelServers,
   sealLocalProviderApiKey,
   type DeviceLocalProviderRow,
 } from '../src/local-providers.js'
@@ -1516,14 +1518,17 @@ describe('consented model-server discovery (Slice 43)', () => {
         expect(res.statusCode).toBe(400)
       }
 
-      // Remote Open Terminal device -> 400 (no loopback proxy)
+      // Remote Open Terminal device -> 200 (scans fixed model ports on hub + paired/network hosts; still rejects caller hosts)
       const remoteAttempt = await app.inject({
         method: 'POST',
         url: `/api/devices/${remoteDeviceId}/local-providers/scan`,
         headers: { cookie: ownerCookie },
-        payload: {},
+        payload: { kinds: ['unsloth'] },
       })
-      expect(remoteAttempt.statusCode).toBe(400)
+      expect(remoteAttempt.statusCode).toBe(200)
+      expect((remoteAttempt.json() as { targetsChecked: string[] }).targetsChecked).toEqual([
+        'unsloth',
+      ])
 
       // Owner scan with a narrow allowlist subset -> 200, only allowlisted targets, saves nothing, writes audit event
       const ok = await app.inject({
@@ -1554,17 +1559,56 @@ describe('consented model-server discovery (Slice 43)', () => {
       )
       expect(saved).toEqual([])
 
-      // Scan was audit-logged.
+      // Both scans were audit-logged.
       const audits = await db.all<{ action: string }>(
         `SELECT action FROM audit_events WHERE org_id = $1 AND action = 'local.provider.scan'`,
         [adminUser.org.id],
       )
-      expect(audits).toHaveLength(1)
+      expect(audits).toHaveLength(2)
     } finally {
       await app.close()
       await db.close()
       if (prevReg === undefined) delete process.env[ALLOW_REGISTRATION_ENV]
       else process.env[ALLOW_REGISTRATION_ENV] = prevReg
     }
+  })
+
+  it('scans paired Open Terminal hosts and Tailscale peers on fixed model ports while skipping IMDS', async () => {
+    expect(isSafeNetworkScanHost('100.83.67.21')).toBe(true)
+    expect(isSafeNetworkScanHost('192.168.1.42')).toBe(true)
+    expect(isSafeNetworkScanHost('169.254.169.254')).toBe(false)
+    expect(isSafeNetworkScanHost('fe80::1')).toBe(false)
+    expect(isSafeNetworkScanHost('100.100.100.200')).toBe(false)
+
+    const probedUrls: string[] = []
+    const result = await scanAllowlistedModelServers(
+      ['unsloth'],
+      1_000,
+      async (_kind, _provider, baseUrl) => {
+        probedUrls.push(baseUrl)
+        if (baseUrl === 'http://100.116.202.16:8888') {
+          return {
+            models: [{ id: 'unsloth/Qwen3.5-4B-MTP-GGUF', name: 'Qwen3.5' }],
+            servedContextLengths: new Map(),
+          }
+        }
+        throw new Error('unreachable')
+      },
+      [
+        { host: '100.116.202.16', source: 'tailscale', hostLabel: 'Tailscale: gaming-pc' },
+        { host: '169.254.169.254', source: 'paired-device', hostLabel: 'Bad IMDS' },
+      ],
+    )
+
+    expect(probedUrls).toEqual(['http://127.0.0.1:8888', 'http://100.116.202.16:8888'])
+    expect(result.hostsChecked).toBe(2)
+    expect(result.servers).toHaveLength(1)
+    expect(result.servers[0]).toMatchObject({
+      kind: 'unsloth',
+      provider: 'unsloth',
+      baseUrl: 'http://100.116.202.16:8888',
+      source: 'tailscale',
+      hostLabel: 'Tailscale: gaming-pc',
+    })
   })
 })

@@ -60,6 +60,7 @@ import {
   startOidcLogin,
 } from '../oidc.js'
 import { ensureFirstInstanceAdmin } from '../settings.js'
+import { connectHubOpenTerminalDevice } from './devices.js'
 import { ensureCsrfToken } from '../security.js'
 import {
   AUTH_RATE_LIMIT_ROUTES,
@@ -142,6 +143,16 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
       // Recompute after claiming the seat so the register response already
       // carries instanceAdmin: true (the UI should not need a reload).
       session = (await primarySessionUser(db, session.user.id)) ?? session
+      // If the hub installer configured this machine's own Open Terminal
+      // connection, automatically register it for the first instance admin.
+      if (session.instanceAdmin) {
+        await connectHubOpenTerminalDevice(
+          db,
+          session.org.id,
+          session.user.id,
+          clientIp(request),
+        ).catch(() => null)
+      }
       const token = await createSession(db, session.user.id)
       attachSessionCookie(reply, token)
       await writeAudit(db, {

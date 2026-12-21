@@ -976,4 +976,94 @@ describe('device updates and deletion', () => {
     expect((await deleteDevice(app, alice.cookie, local.body.id)).status).toBe(200)
     expect((await listDevices(app, alice.cookie))).toEqual([])
   })
+
+  it('connects installer-configured hub Open Terminal for instance admins only without leaking token', async () => {
+    const prevUrl = process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL
+    const prevTok = process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN
+    const prevName = process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME
+    const prevReg = process.env.ALLOW_REGISTRATION
+    try {
+      process.env.ALLOW_REGISTRATION = 'true'
+      process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL = 'http://127.0.0.1:18080'
+      process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN = 'hub-secret-ot-token-xyz'
+      process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME = 'Hub Box'
+
+      // Instance admin sees configured=true, connected=false, never the token
+      const statusBefore = await app.inject({
+        method: 'GET',
+        url: '/api/devices/hub-terminal',
+        headers: { cookie: alice.cookie },
+      })
+      expect(statusBefore.statusCode).toBe(200)
+      expect(statusBefore.body).not.toContain('hub-secret-ot-token-xyz')
+      expect(statusBefore.json()).toEqual({
+        configured: true,
+        connected: false,
+        name: 'Hub Box',
+        baseUrl: 'http://127.0.0.1:18080',
+      })
+
+      // Non-instance-admin sees configured=false and gets 403 on connect
+      const bob = await registerUser(app, 'bob-hub-ot@example.com', 'Bob')
+      const bobStatus = await app.inject({
+        method: 'GET',
+        url: '/api/devices/hub-terminal',
+        headers: { cookie: bob.cookie },
+      })
+      expect(bobStatus.statusCode).toBe(200)
+      expect(bobStatus.json()).toEqual({ configured: false, connected: false })
+      const bobConnect = await app.inject({
+        method: 'POST',
+        url: '/api/devices/hub-terminal/connect',
+        headers: { cookie: bob.cookie },
+        payload: {},
+      })
+      expect(bobConnect.statusCode).toBe(403)
+
+      // Instance admin connects in 1 click; second call is idempotent
+      const first = await app.inject({
+        method: 'POST',
+        url: '/api/devices/hub-terminal/connect',
+        headers: { cookie: alice.cookie },
+        payload: {},
+      })
+      expect(first.statusCode).toBe(200)
+      expect(first.body).not.toContain('hub-secret-ot-token-xyz')
+      const firstDevice = first.json() as { id: string; name: string; kind: string; hasToken: boolean }
+      expect(firstDevice.name).toBe('Hub Box')
+      expect(firstDevice.kind).toBe('open-terminal')
+      expect(firstDevice.hasToken).toBe(true)
+
+      const second = await app.inject({
+        method: 'POST',
+        url: '/api/devices/hub-terminal/connect',
+        headers: { cookie: alice.cookie },
+        payload: {},
+      })
+      expect(second.statusCode).toBe(200)
+      expect((second.json() as { id: string }).id).toBe(firstDevice.id)
+
+      const statusAfter = await app.inject({
+        method: 'GET',
+        url: '/api/devices/hub-terminal',
+        headers: { cookie: alice.cookie },
+      })
+      expect(statusAfter.json()).toEqual({
+        configured: true,
+        connected: true,
+        name: 'Hub Box',
+        baseUrl: 'http://127.0.0.1:18080',
+        deviceId: firstDevice.id,
+      })
+    } finally {
+      if (prevUrl === undefined) delete process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL
+      else process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL = prevUrl
+      if (prevTok === undefined) delete process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN
+      else process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN = prevTok
+      if (prevName === undefined) delete process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME
+      else process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME = prevName
+      if (prevReg === undefined) delete process.env.ALLOW_REGISTRATION
+      else process.env.ALLOW_REGISTRATION = prevReg
+    }
+  })
 })

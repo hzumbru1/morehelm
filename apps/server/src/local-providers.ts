@@ -66,8 +66,11 @@
  * `parseModelRef` splits on the *first* slash). No translation layer sits
  * between the picker and `session/set_config_option`.
  */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import type {
   ModelContextFacts,
+  ModelServerScanSource,
   ProviderModel,
   UnslothStudioCapabilities,
 } from '@overseeker/shared'
@@ -1733,6 +1736,12 @@ export const MODEL_SERVER_SCAN_ALLOWLIST: readonly ModelServerScanTarget[] = [
   },
 ] as const
 
+export interface NetworkScanHost {
+  host: string
+  source: ModelServerScanSource
+  hostLabel: string
+}
+
 export interface DiscoveredModelServerEntry {
   kind: Exclude<LocalProviderKind, 'custom'>
   provider: Exclude<LocalProviderKind, 'custom'>
@@ -1741,10 +1750,88 @@ export interface DiscoveredModelServerEntry {
   baseUrl: string
   models: ProviderModel[]
   capabilities?: UnslothStudioCapabilities
+  source?: ModelServerScanSource
+  hostLabel?: string
+}
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * Check that a host extracted from a paired device or Tailscale peer is a safe
+ * scan candidate (never link-local / cloud IMDS or malformed authority text).
+ */
+export function isSafeNetworkScanHost(raw: string): boolean {
+  const host = raw.trim().replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host || host.length > 253) return false
+  if (/[\s/@?#\\]/.test(host)) return false
+  if (host === '0.0.0.0' || host === '::') return false
+  if (host.startsWith('169.254.') || host === '100.100.100.200') return false
+  if (host.startsWith('fe80:') || host.startsWith('fd00:ec2:')) return false
+  return true
+}
+
+function formatScanBaseUrl(host: string, port: number): string {
+  const clean = host.trim().replace(/^\[|\]$/g, '')
+  const authority = clean.includes(':') ? `[${clean}]` : clean
+  return `http://${authority}:${port}`
 }
 
 /**
- * Probe only the allowlisted loopback targets (short timeout, parallel).
+ * Discover online Tailscale peers (and self's Tailscale IPv4) via the local
+ * read-only `tailscale status --json` CLI when present on the hub host.
+ * Skipped in `NODE_ENV=test` so tests never touch host networking.
+ */
+export async function discoverTailscaleScanHosts(timeoutMs = 2_000): Promise<NetworkScanHost[]> {
+  if (process.env.NODE_ENV === 'test') return []
+  const candidates =
+    process.platform === 'darwin'
+      ? ['tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']
+      : process.platform === 'win32'
+        ? ['tailscale.exe', 'C:\\Program Files\\Tailscale\\tailscale.exe']
+        : ['tailscale', '/usr/bin/tailscale', '/usr/local/bin/tailscale']
+
+  for (const bin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(bin, ['status', '--json'], {
+        timeout: timeoutMs,
+        maxBuffer: 2 * 1024 * 1024,
+      })
+      const parsed = JSON.parse(stdout) as {
+        Self?: { HostName?: string; TailscaleIPs?: unknown }
+        Peer?: Record<string, { HostName?: string; Online?: boolean; TailscaleIPs?: unknown }>
+      }
+      const out: NetworkScanHost[] = []
+      const seen = new Set<string>()
+      const addHost = (ips: unknown, hostLabel: string): void => {
+        if (!Array.isArray(ips)) return
+        const ipv4 = ips.find(
+          (ip): ip is string => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip),
+        )
+        if (!ipv4 || !isSafeNetworkScanHost(ipv4) || seen.has(ipv4)) return
+        seen.add(ipv4)
+        out.push({ host: ipv4, source: 'tailscale', hostLabel })
+      }
+      if (parsed.Self) {
+        const selfName = parsed.Self.HostName?.trim() || 'this hub'
+        addHost(parsed.Self.TailscaleIPs, `Tailscale: ${selfName}`)
+      }
+      for (const peer of Object.values(parsed.Peer ?? {})) {
+        if (out.length >= 25) break
+        if (!peer || peer.Online !== true) continue
+        const peerName = peer.HostName?.trim() || 'peer'
+        addHost(peer.TailscaleIPs, `Tailscale: ${peerName}`)
+      }
+      return out
+    } catch {
+      // Binary missing or Tailscale not logged in; try the next path.
+    }
+  }
+  return []
+}
+
+/**
+ * Probe the allowlisted model-server ports on hub loopback and any trusted
+ * network hosts (paired Open Terminal devices and online Tailscale peers).
  * Returns servers that actually answered with valid model discovery data.
  * Never writes anything to the database.
  */
@@ -1752,8 +1839,10 @@ export async function scanAllowlistedModelServers(
   kinds?: readonly Exclude<LocalProviderKind, 'custom'>[],
   timeoutMs = 2_500,
   probeFn: typeof probeLocalEndpoint = probeLocalEndpoint,
+  extraHosts?: readonly NetworkScanHost[],
 ): Promise<{
   targetsChecked: Exclude<LocalProviderKind, 'custom'>[]
+  hostsChecked: number
   servers: DiscoveredModelServerEntry[]
 }> {
   const filterSet = kinds && kinds.length > 0 ? new Set(kinds) : null
@@ -1761,11 +1850,32 @@ export async function scanAllowlistedModelServers(
     ? MODEL_SERVER_SCAN_ALLOWLIST.filter((target) => filterSet.has(target.kind))
     : MODEL_SERVER_SCAN_ALLOWLIST
 
+  const hosts: NetworkScanHost[] = [{ host: '127.0.0.1', source: 'loopback', hostLabel: 'This hub' }]
+  const seenHosts = new Set<string>(['127.0.0.1', 'localhost', '::1'])
+  for (const candidate of extraHosts ?? []) {
+    const norm = candidate.host.trim().replace(/^\[|\]$/g, '').toLowerCase()
+    if (!norm || seenHosts.has(norm) || !isSafeNetworkScanHost(norm)) continue
+    seenHosts.add(norm)
+    hosts.push({
+      host: norm,
+      source: candidate.source,
+      hostLabel: candidate.hostLabel,
+    })
+  }
+
+  const jobs = hosts.flatMap((scanHost) =>
+    targets.map((target) => ({
+      scanHost,
+      target,
+      baseUrl: scanHost.source === 'loopback' ? target.baseUrl : formatScanBaseUrl(scanHost.host, target.port),
+    })),
+  )
+
   const settled = await Promise.all(
-    targets.map(async (target): Promise<DiscoveredModelServerEntry | null> => {
+    jobs.map(async ({ scanHost, target, baseUrl }): Promise<DiscoveredModelServerEntry | null> => {
       try {
         const probed = await withTimeout(
-          probeFn(target.kind, target.provider, target.baseUrl, {
+          probeFn(target.kind, target.provider, baseUrl, {
             includeModelProps: true,
           }),
           timeoutMs,
@@ -1776,8 +1886,10 @@ export async function scanAllowlistedModelServers(
           provider: target.provider,
           label: target.label,
           port: target.port,
-          baseUrl: target.baseUrl,
+          baseUrl,
           models: probed.models,
+          source: scanHost.source,
+          hostLabel: scanHost.hostLabel,
         }
         if (probed.capabilities) entry.capabilities = probed.capabilities
         return entry
@@ -1789,6 +1901,7 @@ export async function scanAllowlistedModelServers(
 
   return {
     targetsChecked: targets.map((t) => t.kind),
+    hostsChecked: hosts.length,
     servers: settled.filter((item): item is DiscoveredModelServerEntry => item !== null),
   }
 }

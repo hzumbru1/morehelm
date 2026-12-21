@@ -96,6 +96,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/devices.ts
   session('GET', '/api/devices', 'The caller\'s own devices in full, plus summary rows for the rest of the org when the caller is an admin; creation follows the registration policy.'),
+  session('GET', '/api/devices/hub-terminal', 'Instance-admin status for the hub\'s own installer-configured Open Terminal device (non-admins receive configured: false; never returns the token).'),
+  session('POST', '/api/devices/hub-terminal/connect', 'Instance-admin 1-click registration of the hub\'s own installer-configured Open Terminal device.', ['instance-admin']),
   session('GET', '/api/devices/sharing', 'The caller\'s own devices with their active sharing grants and pending requests; no admin role needed.'),
   session('GET', '/api/devices/:id/grants', 'Device owner only; active and historical grants plus pending requests for that device.'),
   session('POST', '/api/devices/:id/grants', 'Device owner only; creating a full-use grant requires fresh re-authentication.', ['fresh-reauth']),
@@ -334,7 +336,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:deviceId/local-providers/:provider/deliver', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
   session('DELETE', '/api/devices/:deviceId/local-providers/:provider/deliver', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
   session('POST', '/api/devices/:deviceId/local-providers/:provider/discover', 'Local providers on the caller\'s own device; changing or delivering one also needs an admin role, and keys never return.', ['org-admin']),
-  session('POST', '/api/devices/:deviceId/local-providers/scan', 'Button-triggered fixed-allowlist loopback model-server scan on the caller\'s own local device; audited, saves nothing.'),
+  session('POST', '/api/devices/:deviceId/local-providers/scan', 'Button-triggered fixed-port model-server scan on the caller\'s own device (hub loopback, paired device hosts, and online Tailscale peers); audited, saves nothing.'),
 
   // routes/mcp.ts
   session('GET', '/api/mcp/servers', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.'),
