@@ -158,8 +158,8 @@ pub fn is_authorized_origin(window_url: &Url, configured_hub: Option<&Url>) -> b
 
 fn is_tauri_local_url(url: &Url) -> bool {
     match url.scheme() {
-        "tauri" => true,
-        "http" | "https" => matches!(url.host_str(), Some("tauri.localhost")),
+        "tauri" => url.host_str() == Some("localhost") && url.port().is_none(),
+        "http" | "https" => url.host_str() == Some("tauri.localhost") && url.port().is_none(),
         _ => false,
     }
 }
@@ -573,6 +573,111 @@ async fn check_health_url(client: &Client, base_url: &str) -> bool {
     }
 }
 
+/// Outcome of verifying a bearer token against Open Terminal's authenticated
+/// `GET /agents` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTerminalAuthCheck {
+    Authenticated,
+    Unauthorized,
+    UnexpectedStatus(u16),
+    Unreachable,
+}
+
+/// Verify that `base_url` is an Open Terminal instance accepting `token`
+/// (prevents silently registering a mismatched keychain token against an
+/// already-running CLI-managed Open Terminal or an unrelated service answering
+/// 200 on `/health`).
+async fn verify_open_terminal_auth(
+    client: &Client,
+    base_url: &str,
+    token: &str,
+) -> OpenTerminalAuthCheck {
+    let url = format!("{}/agents", base_url.trim_end_matches('/'));
+    match client
+        .get(&url)
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+    {
+        Ok(res) => {
+            let status = res.status();
+            if status.is_success() {
+                OpenTerminalAuthCheck::Authenticated
+            } else if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                OpenTerminalAuthCheck::Unauthorized
+            } else {
+                OpenTerminalAuthCheck::UnexpectedStatus(status.as_u16())
+            }
+        }
+        Err(_) => OpenTerminalAuthCheck::Unreachable,
+    }
+}
+
+/// Inspect a server that already answered 2xx on `/health` and turn the
+/// authenticated `/agents` check into a `StartLocalAgentResult` when usable
+/// or into a clear, fail-closed error when another key/service owns the port.
+async fn check_already_running_agent(
+    client: &Client,
+    base_url: &str,
+    token: &str,
+    hostname: &str,
+    tailscale_url: Option<String>,
+) -> Option<StartLocalAgentResult> {
+    if !check_health_url(client, base_url).await {
+        return None;
+    }
+    match verify_open_terminal_auth(client, base_url, token).await {
+        OpenTerminalAuthCheck::Authenticated => Some(StartLocalAgentResult {
+            ok: true,
+            base_url: base_url.to_string(),
+            token: Some(token.to_string()),
+            hostname: hostname.to_string(),
+            tailscale_url,
+            installed: true,
+            running: true,
+            error: None,
+        }),
+        OpenTerminalAuthCheck::Unauthorized => Some(StartLocalAgentResult {
+            ok: false,
+            base_url: base_url.to_string(),
+            token: None,
+            hostname: hostname.to_string(),
+            tailscale_url,
+            installed: true,
+            running: true,
+            error: Some(format!(
+                "An Open Terminal service is already running at {base_url} with a different token. Stop that service or pair this computer using the 1-command installer or manual token."
+            )),
+        }),
+        OpenTerminalAuthCheck::UnexpectedStatus(code) => Some(StartLocalAgentResult {
+            ok: false,
+            base_url: base_url.to_string(),
+            token: None,
+            hostname: hostname.to_string(),
+            tailscale_url,
+            installed: true,
+            running: false,
+            error: Some(format!(
+                "Another service is already listening at {base_url} (HTTP {code} on /agents). Free port {DEFAULT_LOCAL_AGENT_PORT} and try again."
+            )),
+        }),
+        OpenTerminalAuthCheck::Unreachable => Some(StartLocalAgentResult {
+            ok: false,
+            base_url: base_url.to_string(),
+            token: None,
+            hostname: hostname.to_string(),
+            tailscale_url,
+            installed: true,
+            running: false,
+            error: Some(format!(
+                "Could not verify Open Terminal authentication at {base_url}."
+            )),
+        }),
+    }
+}
+
 /// Read a JSON HTTP response body up to `MAX_PROBE_RESPONSE_BYTES` bytes.
 async fn read_bounded_json(mut response: reqwest::Response) -> Option<serde_json::Value> {
     if !response.status().is_success() {
@@ -832,13 +937,12 @@ pub async fn check_local_agent_status(
         tailscale_ipv4.as_deref(),
         DEFAULT_LOCAL_AGENT_PORT,
     );
-    let loopback_url = format!("http://{DEFAULT_LOCAL_AGENT_HOST}:{DEFAULT_LOCAL_AGENT_PORT}");
 
     let client = loopback_client(HEALTH_REQUEST_TIMEOUT_MS)?;
-    let mut healthy = check_health_url(&client, &loopback_url).await;
-    if !healthy && base_url != loopback_url {
-        healthy = check_health_url(&client, &base_url).await;
-    }
+    // Probe `base_url` directly so `healthy`/`running` accurately reflects the
+    // address that will be registered (never reporting healthy for an
+    // unreachable Tailscale URL just because loopback is listening).
+    let healthy = check_health_url(&client, &base_url).await;
 
     Ok(LocalAgentStatus {
         uv,
@@ -932,17 +1036,11 @@ pub async fn start_local_agent(
     };
 
     let client = loopback_client(HEALTH_REQUEST_TIMEOUT_MS)?;
-    if check_health_url(&client, &base_url).await {
-        return Ok(StartLocalAgentResult {
-            ok: true,
-            base_url,
-            token: Some(token),
-            hostname,
-            tailscale_url,
-            installed: true,
-            running: true,
-            error: None,
-        });
+    if let Some(existing) =
+        check_already_running_agent(&client, &base_url, &token, &hostname, tailscale_url.clone())
+            .await
+    {
+        return Ok(existing);
     }
 
     let spec = OpenTerminalLaunchSpec {
@@ -980,16 +1078,54 @@ pub async fn start_local_agent(
 
     for _ in 0..HEALTH_POLL_ATTEMPTS {
         if check_health_url(&client, &base_url).await {
-            return Ok(StartLocalAgentResult {
-                ok: true,
-                base_url,
-                token: Some(token),
-                hostname,
-                tailscale_url,
-                installed: true,
-                running: true,
-                error: None,
-            });
+            match verify_open_terminal_auth(&client, &base_url, &token).await {
+                OpenTerminalAuthCheck::Authenticated => {
+                    return Ok(StartLocalAgentResult {
+                        ok: true,
+                        base_url,
+                        token: Some(token),
+                        hostname,
+                        tailscale_url,
+                        installed: true,
+                        running: true,
+                        error: None,
+                    });
+                }
+                OpenTerminalAuthCheck::Unauthorized => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(StartLocalAgentResult {
+                        ok: false,
+                        base_url,
+                        token: None,
+                        hostname,
+                        tailscale_url,
+                        installed: true,
+                        running: false,
+                        error: Some(
+                            "Open Terminal started, but rejected the desktop keychain token."
+                                .to_string(),
+                        ),
+                    });
+                }
+                OpenTerminalAuthCheck::UnexpectedStatus(code) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(StartLocalAgentResult {
+                        ok: false,
+                        base_url,
+                        token: None,
+                        hostname,
+                        tailscale_url,
+                        installed: true,
+                        running: false,
+                        error: Some(format!(
+                            "Unexpected response (HTTP {code}) while verifying Open Terminal authentication."
+                        )),
+                    });
+                }
+                OpenTerminalAuthCheck::Unreachable => {}
+            }
         }
         if let Ok(Some(status)) = child.try_wait() {
             return Ok(StartLocalAgentResult {
@@ -1008,6 +1144,10 @@ pub async fn start_local_agent(
         }
         tokio::time::sleep(Duration::from_millis(HEALTH_POLL_INTERVAL_MS)).await;
     }
+
+    // Do not leak an orphaned background child if startup failed to become healthy.
+    let _ = child.kill();
+    let _ = child.wait();
 
     Ok(StartLocalAgentResult {
         ok: false,
@@ -1244,6 +1384,23 @@ mod tests {
             &Url::parse("https://evil.example/").unwrap(),
             None
         ));
+        // Non-standard ports or foreign hosts on tauri:// and tauri.localhost must be rejected.
+        assert!(!is_authorized_origin(
+            &Url::parse("http://tauri.localhost:9999/setup.html").unwrap(),
+            Some(&hub)
+        ));
+        assert!(!is_authorized_origin(
+            &Url::parse("https://tauri.localhost:8443/setup.html").unwrap(),
+            Some(&hub)
+        ));
+        assert!(!is_authorized_origin(
+            &Url::parse("tauri://evil.example/setup.html").unwrap(),
+            Some(&hub)
+        ));
+        assert!(!is_authorized_origin(
+            &Url::parse("tauri://localhost:1234/setup.html").unwrap(),
+            Some(&hub)
+        ));
     }
 
     #[test]
@@ -1402,5 +1559,95 @@ mod tests {
             .await
             .is_none());
         let _ = redirect_thread.join();
+    }
+
+    #[tokio::test]
+    async fn already_running_server_requires_matching_bearer_token_on_agents() {
+        let expected_token = "matching-keychain-token-0123456789abcdef";
+
+        let spawn_mock = |expected_auth: String, agents_404: bool| {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock open-terminal");
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                // Handle two requests: /health then /agents
+                for _ in 0..2 {
+                    if let Ok((mut stream, _)) = listener.accept() {
+                        let mut buf = [0u8; 2048];
+                        let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let resp = if first_line.starts_with("GET /health ") {
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".to_string()
+                        } else if first_line.starts_with("GET /agents ") {
+                            if agents_404 {
+                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                            } else {
+                                let has_auth = req.lines().any(|line| {
+                                    let lower = line.to_ascii_lowercase();
+                                    lower.starts_with("authorization:")
+                                        && line
+                                            .split_once(':')
+                                            .map(|(_, v)| v.trim())
+                                            == Some(expected_auth.as_str())
+                                });
+                                if has_auth {
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"agents\":[]}".to_string()
+                                } else {
+                                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                                }
+                            }
+                        } else {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                        };
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+            });
+            (port, handle)
+        };
+
+        let client = loopback_client(2_000).expect("client");
+
+        // Case 1: /health 200 + /agents 200 with matching Bearer token -> ok: true + token returned.
+        let (ok_port, ok_thread) = spawn_mock(format!("Bearer {expected_token}"), false);
+        let ok_base = format!("http://127.0.0.1:{ok_port}");
+        let ok_res = check_already_running_agent(&client, &ok_base, expected_token, "devbox", None)
+            .await
+            .expect("should detect running server");
+        assert!(ok_res.ok);
+        assert!(ok_res.running);
+        assert_eq!(ok_res.token.as_deref(), Some(expected_token));
+        assert!(ok_res.error.is_none());
+        let _ = ok_thread.join();
+
+        // Case 2: /health 200 + /agents 401 (different key) -> ok: false, token omitted, clear error.
+        let (bad_port, bad_thread) = spawn_mock("Bearer different-installer-key".to_string(), false);
+        let bad_base = format!("http://127.0.0.1:{bad_port}");
+        let bad_res =
+            check_already_running_agent(&client, &bad_base, expected_token, "devbox", None)
+                .await
+                .expect("should report auth mismatch");
+        assert!(!bad_res.ok);
+        assert!(bad_res.running);
+        assert!(bad_res.token.is_none());
+        assert!(bad_res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("different token"));
+        let _ = bad_thread.join();
+
+        // Case 3: /health 200 + /agents 404 (unrelated HTTP server) -> ok: false, token omitted.
+        let (other_port, other_thread) = spawn_mock(String::new(), true);
+        let other_base = format!("http://127.0.0.1:{other_port}");
+        let other_res =
+            check_already_running_agent(&client, &other_base, expected_token, "devbox", None)
+                .await
+                .expect("should reject unrelated service");
+        assert!(!other_res.ok);
+        assert!(!other_res.running);
+        assert!(other_res.token.is_none());
+        assert!(other_res.error.as_deref().unwrap_or("").contains("HTTP 404"));
+        let _ = other_thread.join();
     }
 }
