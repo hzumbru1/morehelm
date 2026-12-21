@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '54'
+export const SCHEMA_VERSION = '55'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1879,6 +1879,13 @@ CREATE TABLE IF NOT EXISTS org_shared_models (
 CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
+
+-- BEGIN schema v55: non-destructive message edit & conversation branching.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_parent
+  ON messages (conversation_id, parent_message_id);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS active_leaf_message_id TEXT;
+-- END schema v55.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

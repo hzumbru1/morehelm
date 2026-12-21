@@ -24,6 +24,8 @@ import {
 export interface DeviceGrantDeps {
   runs?: RunRegistry
   disposeEphemeralForUserOnDevice?: (orgId: string, userId: string, deviceId: string) => Promise<number>
+  disposeAcpForUserOnDevice?: (orgId: string, userId: string, deviceId: string) => Promise<number>
+  disposeAcpForDevice?: (orgId: string, deviceId: string) => Promise<number>
   cancelGraceMs?: number
   closeBrowserTab?: BrowserTabCloseFn
 }
@@ -188,7 +190,7 @@ export async function endDeviceGrant(
 
   if (!txResult) return null
 
-  const [runResult, ephemeralSessionsDisposed, browserRetry] = await Promise.all([
+  const [runResult, ephemeralSessionsDisposed, _acpDisposed, browserRetry] = await Promise.all([
     deps.runs
       ? deps.runs.cancelForUserOnDevice(
           txResult.orgId,
@@ -201,6 +203,15 @@ export async function endDeviceGrant(
     deps.disposeEphemeralForUserOnDevice
       ? deps
           .disposeEphemeralForUserOnDevice(
+            txResult.orgId,
+            txResult.granteeUserId,
+            txResult.deviceId,
+          )
+          .catch(() => 0)
+      : Promise.resolve(0),
+    deps.disposeAcpForUserOnDevice
+      ? deps
+          .disposeAcpForUserOnDevice(
             txResult.orgId,
             txResult.granteeUserId,
             txResult.deviceId,

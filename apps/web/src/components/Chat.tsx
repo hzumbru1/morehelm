@@ -25,10 +25,11 @@ import type {
   UserMemory,
   UserOrgSkillSettings,
 } from '@overseeker/shared'
-import { MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, firstPromptPlaceholder, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, firstPromptPlaceholder, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
+  branchConversationMessage,
   cancelEphemeralRun,
   cancelQueuedPrompt,
   cancelRun,
@@ -66,7 +67,7 @@ import {
   subscribeEphemeralEvents,
   subscribeEvents,
   regenerateConversationMessage,
-  truncateConversationMessages,
+  selectConversationBranch,
   updateConversation,
   updateMemory,
   updateUserOrgSkillSettings,
@@ -89,6 +90,7 @@ import { extractArtifactsFromMessages } from '@overseeker/shared'
 import {
   Banner,
   Button,
+  ButtonGroup,
   Dialog,
   DropdownMenu,
   DropdownMenuItem,
@@ -96,6 +98,7 @@ import {
   Popover,
   ResizeHandle,
   Tag,
+  Textarea,
   Tooltip,
   useResizablePane,
 } from '../ui/index.js'
@@ -296,6 +299,8 @@ interface PermissionState {
   options: { id: string; label: string }[]
   /** Raw tool-call arguments, when the agent reported them (used for diffs). */
   args?: unknown
+  /** True when the server marked this non-destructive tool eligible for "Allow for this chat". */
+  allowForChatEligible?: boolean
 }
 
 
@@ -452,6 +457,10 @@ export function Chat({
     }
   }
   const [hiddenBusyId, setHiddenBusyId] = useState<string | null>(null)
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
+  const [editingText, setEditingText] = useState('')
+  const [editingBusy, setEditingBusy] = useState(false)
+  const [branchSwitchingId, setBranchSwitchingId] = useState<string | null>(null)
   const [pendingMemories, setPendingMemories] = useState<UserMemory[]>([])
   const [memoryActionBusyId, setMemoryActionBusyId] = useState<string | null>(null)
   const [rememberDialogOpen, setRememberDialogOpen] = useState(false)
@@ -751,6 +760,10 @@ export function Chat({
     setCompacting(false)
     setPendingSwitch(null)
     setError('')
+    setEditingMessageId(null)
+    setEditingText('')
+    setEditingBusy(false)
+    setBranchSwitchingId(null)
     setPlanMode(conversation.planMode ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
     setEnabledConnectors(conversation.enabledConnectors ?? [])
@@ -1396,7 +1409,13 @@ export function Chat({
         setTools(toolsRef.current)
         break
       case 'permission.request':
-        setPermission({ id: event.id, tool: event.tool, options: event.options, args: event.args })
+        setPermission({
+          id: event.id,
+          tool: event.tool,
+          options: event.options,
+          args: event.args,
+          allowForChatEligible: event.allowForChatEligible === true,
+        })
         break
       case 'computer_use.approval_request':
         setComputerApprovalNotice('')
@@ -1491,21 +1510,72 @@ export function Chat({
     }
   }
 
-  async function handleEditUserMessage(messageId: string) {
+  function handleStartEditUserMessage(message: ChatMessage) {
     if (running || conversation.ephemeral || conversation.sharedWithMe || conversation.archivedAt) return
     setError('')
+    setEditingMessageId(message.id)
+    setEditingText(message.content)
+  }
+
+  function handleCancelEditUserMessage() {
+    if (editingBusy) return
+    setEditingMessageId(null)
+    setEditingText('')
+  }
+
+  async function handleSubmitBranchEdit(message: ChatMessage) {
+    if (
+      running ||
+      editingBusy ||
+      conversation.ephemeral ||
+      conversation.sharedWithMe ||
+      conversation.archivedAt
+    ) {
+      return
+    }
+    const nextText = editingText.trim()
+    const attachmentIds = message.attachments?.map((a) => a.id) ?? []
+    if (!nextText && attachmentIds.length === 0) return
+    setError('')
+    setEditingBusy(true)
     try {
-      const result = await truncateConversationMessages(conversation.id, messageId)
-      const idx = messages.findIndex((m) => m.id === messageId)
+      await branchConversationMessage(conversation.id, message.id, nextText, attachmentIds)
+      setEditingMessageId(null)
+      setEditingText('')
+      const idx = messages.findIndex((m) => m.id === message.id)
       if (idx >= 0) setMessages((current) => current.slice(0, idx))
-      setInput(result.restoredText)
-      if (result.restoredAttachments && result.restoredAttachments.length > 0) {
-        setPendingAttachments(result.restoredAttachments)
-      }
       void reloadCheckpoints()
-      composerRef.current?.focus()
+      await submitPromptText(nextText, message.attachments ?? [], {
+        alreadyStarted: true,
+      })
     } catch (err) {
       setError(errorMessage(err))
+    } finally {
+      setEditingBusy(false)
+    }
+  }
+
+  async function handleSelectBranch(targetMessageId: string) {
+    if (
+      running ||
+      branchSwitchingId !== null ||
+      conversation.ephemeral ||
+      conversation.sharedWithMe
+    ) {
+      return
+    }
+    setError('')
+    setBranchSwitchingId(targetMessageId)
+    try {
+      const result = await selectConversationBranch(conversation.id, targetMessageId)
+      setEditingMessageId(null)
+      setEditingText('')
+      setMessages(result.messages)
+      void reloadCheckpoints()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBranchSwitchingId(null)
     }
   }
 
@@ -1798,7 +1868,7 @@ export function Chat({
     finishRun()
   }
 
-  async function handlePermission(optionId: string) {
+  async function handlePermission(optionId: string, options?: { allowForChat?: boolean }) {
     const request = permission
     if (!request) return
     setPermission(null)
@@ -1806,7 +1876,7 @@ export function Chat({
       if (conversation.ephemeral) {
         await respondEphemeralPermission(conversation.id, request.id, optionId)
       } else {
-        await respondPermission(conversation.id, request.id, optionId)
+        await respondPermission(conversation.id, request.id, optionId, options)
       }
     } catch (err) {
       setError(errorMessage(err))
@@ -2487,8 +2557,9 @@ export function Chat({
                           <button
                             type="button"
                             className="ghost small"
-                            title="Edit this prompt and resend from here"
-                            onClick={() => void handleEditUserMessage(message.id)}
+                            title="Edit this message into a new branch"
+                            disabled={editingBusy || branchSwitchingId !== null}
+                            onClick={() => handleStartEditUserMessage(message)}
                           >
                             Edit
                           </button>
@@ -2536,19 +2607,117 @@ export function Chat({
                     ))}
                   </div>
                 ) : null}
-                <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
-                  {message.role === 'assistant' ? (
-                    <MarkdownView source={message.content} />
-                  ) : (
-                    message.content
-                  )}
-                  {message.attachments && message.attachments.length > 0 ? (
-                    <MessageAttachments
-                      attachments={message.attachments}
-                      conversationId={conversation.id}
+                {editingMessageId === message.id && message.role === 'user' ? (
+                  <div className="msg-branch-editor">
+                    <Textarea
+                      className="msg-branch-textarea"
+                      aria-label="Edit message to branch"
+                      rows={3}
+                      value={editingText}
+                      disabled={editingBusy}
+                      autoFocus
+                      onChange={(event) => setEditingText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          handleCancelEditUserMessage()
+                        } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                          event.preventDefault()
+                          void handleSubmitBranchEdit(message)
+                        }
+                      }}
                     />
-                  ) : null}
-                </div>
+                    <div className="msg-branch-editor-actions">
+                      <span className="muted small">
+                        Creates a new branch; earlier turns stay intact.
+                      </span>
+                      <ButtonGroup>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={editingBusy}
+                          onClick={handleCancelEditUserMessage}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={
+                            editingBusy ||
+                            (!editingText.trim() &&
+                              (!message.attachments || message.attachments.length === 0))
+                          }
+                          onClick={() => void handleSubmitBranchEdit(message)}
+                        >
+                          {editingBusy ? 'Branching…' : 'Save & branch'}
+                        </Button>
+                      </ButtonGroup>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
+                    {message.role === 'assistant' ? (
+                      <MarkdownView source={message.content} />
+                    ) : (
+                      message.content
+                    )}
+                    {message.attachments && message.attachments.length > 0 ? (
+                      <MessageAttachments
+                        attachments={message.attachments}
+                        conversationId={conversation.id}
+                      />
+                    ) : null}
+                  </div>
+                )}
+                {message.branchCount &&
+                message.branchCount > 1 &&
+                message.siblingMessageIds &&
+                message.branchIndex !== undefined ? (
+                  <div className="msg-branch-bar" role="group" aria-label="Message branches">
+                    {!conversation.sharedWithMe && !conversation.ephemeral ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="msg-branch-btn"
+                        aria-label="Previous branch"
+                        disabled={
+                          running ||
+                          branchSwitchingId !== null ||
+                          message.branchIndex <= 0
+                        }
+                        onClick={() => {
+                          const prevId = message.siblingMessageIds?.[message.branchIndex! - 1]
+                          if (prevId) void handleSelectBranch(prevId)
+                        }}
+                      >
+                        ‹
+                      </Button>
+                    ) : null}
+                    <span className="msg-branch-counter" aria-live="polite">
+                      {message.branchIndex + 1} / {message.branchCount}
+                    </span>
+                    {!conversation.sharedWithMe && !conversation.ephemeral ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="msg-branch-btn"
+                        aria-label="Next branch"
+                        disabled={
+                          running ||
+                          branchSwitchingId !== null ||
+                          message.branchIndex >= message.branchCount - 1
+                        }
+                        onClick={() => {
+                          const nextId = message.siblingMessageIds?.[message.branchIndex! + 1]
+                          if (nextId) void handleSelectBranch(nextId)
+                        }}
+                      >
+                        ›
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {message.role === 'assistant' && activityByMessageId[message.id]
                   ? (() => {
                       const sources = extractWebSearchCitations(
@@ -2736,6 +2905,17 @@ export function Chat({
                     </button>
                   )
                 })}
+                {permission.allowForChatEligible && !conversation.ephemeral ? (
+                  <Button
+                    variant="tonal"
+                    size="sm"
+                    onClick={() =>
+                      void handlePermission(ALLOW_FOR_CHAT_OPTION_ID, { allowForChat: true })
+                    }
+                  >
+                    Allow for this chat
+                  </Button>
+                ) : null}
               </div>
             )}
           </div>

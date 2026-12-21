@@ -105,6 +105,7 @@ import {
 } from '../mcp.js'
 import { InstanceSecretKeyMissingError } from '../settings.js'
 import { validateOutboundUrl } from '../ssrf.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 
 /** Device row as needed to resolve an MCP lookup. */
 interface McpDeviceRow {
@@ -163,6 +164,8 @@ export const LOCAL_DEVICE_SYNC_REFUSED =
 export interface McpRouteDeps {
   /** DNS resolver for remote MCP revalidation (tests); production resolves for real. */
   mcpDnsLookup?: DnsLookupFn
+  /** Warm ACP session pool to invalidate when org/device/user MCP configuration changes. */
+  acpSessionPool?: Pick<AcpSessionPool, 'disposeForOrg' | 'disposeForDevice' | 'disposeForUser'>
 }
 
 export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDeps = {}): void {
@@ -467,6 +470,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       const deviceStrip = stripReason
         ? await stripDeliveredMcpServerEverywhere(db, session.org.id, name, stripReason)
         : undefined
+      await deps.acpSessionPool?.disposeForOrg(session.org.id)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -534,6 +538,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         name,
         'the server definition was deleted',
       )
+      await deps.acpSessionPool?.disposeForOrg(session.org.id)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -648,6 +653,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           }
           return { selection: applyMcpSelectionChange(selection, change, consent), result: undefined }
         })
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         return reply.send({
           deviceId: device.id,
           servers: await deviceMcpStatuses(db, session.org.id, device.id),
@@ -844,6 +850,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           metadata: { name, deviceId: device.id, ...(force ? { forced: true } : {}) },
           ip: clientIp(request),
         })
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         const body: McpDelivery = {
           deviceId: device.id,
           name,
@@ -947,6 +954,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           metadata: { name, deviceId: device.id, ...(force ? { forced: true } : {}) },
           ip: clientIp(request),
         })
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         return reply.send({
           ok: true,
           deviceId: device.id,
@@ -1022,6 +1030,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           },
           ip: clientIp(request),
         })
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
 
         const result: McpSyncResult = { deviceId: device.id, kind: 'open-terminal', ...outcome }
         return reply.send(result)
@@ -1202,6 +1211,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         })
 
         const deviceSync = await resyncUserMcpServerDevices(db, session.org.id, session.user.id, name, deps)
+        await deps.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
 
         await writeAudit(db, {
           orgId: session.org.id,
@@ -1283,6 +1293,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
               consentedTargetSha256: existing.definition_sha256,
             })
           : { updated: [], pending: [] }
+        await deps.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

@@ -126,6 +126,7 @@ const COLD_TABLES: readonly ColdTable[] = [
       'attachments_json',
       'rewound',
       'hidden_from_context',
+      'parent_message_id',
       'created_at',
     ],
     select: 'WHERE conversation_id = $1 ORDER BY created_at ASC, ctid ASC',

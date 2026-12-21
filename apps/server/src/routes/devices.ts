@@ -957,6 +957,7 @@ export function registerDeviceRoutes(
         })
 
         revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_deleted')
+        await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
         const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
         const runCancelUserIds = row.owner_user_id
           ? [...new Set([...granteeIds, row.owner_user_id])]
@@ -1110,6 +1111,7 @@ export function registerDeviceRoutes(
           if (endedGrants !== null) {
             row.disconnected_at = at
             revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_disconnected')
+            await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
             const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
             const runCancelUserIds = row.owner_user_id
               ? [...new Set([...granteeIds, row.owner_user_id])]

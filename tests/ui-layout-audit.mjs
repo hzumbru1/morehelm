@@ -1314,7 +1314,7 @@ async function main() {
     })()`)
     await page.sleep(120)
     await page.clickExactAriaOrTitle('Send')
-    await page.waitFor(`document.body.textContent.includes('Allow once')`, 'live permission request card')
+    await page.waitFor(`document.body.textContent.includes('Allow once') && document.body.textContent.includes('Allow for this chat')`, 'live permission request card with Allow for this chat')
     await auditView(page, '04b-chat-live-permission-desktop', results)
 
     // Open NotificationsBell while permission notification is live
@@ -1331,6 +1331,38 @@ async function main() {
     await page.clickText('button', 'Allow once')
     await page.waitFor(`document.body.textContent.includes('(mock harness)')`, 'mock harness assistant reply')
     await auditView(page, '04d-chat-rich-messages-desktop', results)
+
+    // Open inline non-destructive branch editor on the latest user message, submit a branch,
+    // approve with "Allow for this chat", audit the 2 / 2 branch switcher, then switch back to 1 / 2.
+    await page.eval(`(() => {
+      const edits = Array.from(document.querySelectorAll('.message.user button')).filter((b) => b.textContent?.trim() === 'Edit')
+      const lastEdit = edits[edits.length - 1]
+      if (!lastEdit) throw new Error('User message Edit button not found')
+      lastEdit.click()
+    })()`)
+    await page.waitFor(`!!document.querySelector('.msg-branch-editor') && document.body.textContent.includes('Save & branch')`, 'inline branch editor')
+    await auditView(page, '04d2-chat-inline-branch-edit-desktop', results)
+
+    await page.eval(`(() => {
+      const ta = document.querySelector('.msg-branch-textarea')
+      if (!ta) throw new Error('Branch editor textarea not found')
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+      setter.call(ta, 'Audit this release summary focusing on eu-west-1 queue latency.')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await page.sleep(100)
+    await page.clickText('.msg-branch-editor button', 'Save & branch')
+    await page.waitFor(`document.body.textContent.includes('Allow for this chat')`, 'branched run permission card')
+    await page.clickText('.permission button', 'Allow for this chat')
+    await page.waitFor(`!!document.querySelector('.msg-branch-bar') && document.querySelector('.msg-branch-counter')?.textContent?.trim() === '2 / 2'`, 'branched switcher bar 2 / 2')
+    await page.eval(`document.querySelector('.msg-branch-bar')?.scrollIntoView({ block: 'center' })`)
+    await page.sleep(100)
+    await auditView(page, '04d3-chat-branched-switcher-desktop', results)
+
+    // Switch back to branch 1 / 2 so rich table + branch switcher both remain visible across responsive/theme sweeps
+    await page.clickExactAriaOrTitle('Previous branch')
+    await page.waitFor(`document.querySelector('.msg-branch-counter')?.textContent?.trim() === '1 / 2'`, 'switched back to branch 1 / 2')
+    await page.sleep(150)
 
     // Open Appearance Popover on desktop (verifies Radix portal positioning & contrast)
     await page.openAppearancePopover()

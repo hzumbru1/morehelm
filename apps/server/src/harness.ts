@@ -10,6 +10,7 @@ import type { HarnessId, StreamEvent } from '@overseeker/shared'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import {
   AcpHarness,
+  AcpSession,
   DEFAULT_ACP_COMMAND,
   DEFAULT_CANCEL_GRACE_MS,
   DEFAULT_CLOSE_TIMEOUT_MS,
@@ -22,6 +23,18 @@ import {
   type AcpHarnessOptions,
   type ResolvedAcpCommand,
 } from './acp/acp.js'
+import {
+  AcpSessionPool,
+  computeAcpConfigFingerprint,
+  computeEnvSignature,
+  computeMcpSignature,
+  createAcpSessionPool,
+  type AcpConfigFingerprintInput,
+  type AcpSessionPoolKey,
+  type AcpSessionPoolOptions,
+  type AcpSessionPoolStats,
+  type PoolableAcpSession,
+} from './acp/session-pool.js'
 import { MockHarness } from './acp/mock.js'
 import {
   createRemoteAcpProcessFactory,
@@ -149,19 +162,30 @@ export function createHarness(
 
 export {
   AcpHarness,
+  AcpSession,
+  AcpSessionPool,
   MockHarness,
   DEFAULT_ACP_COMMAND,
   DEFAULT_CANCEL_GRACE_MS,
   DEFAULT_CLOSE_TIMEOUT_MS,
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_SHUTDOWN_GRACE_MS,
+  computeAcpConfigFingerprint,
+  computeEnvSignature,
+  computeMcpSignature,
+  createAcpSessionPool,
   parseCommandLine,
   resolveAcpCommand,
 }
 export type {
   AcpCommandSource,
+  AcpConfigFingerprintInput,
   AcpDiagnostics,
   AcpHarnessOptions,
+  AcpSessionPoolKey,
+  AcpSessionPoolOptions,
+  AcpSessionPoolStats,
+  PoolableAcpSession,
   ResolvedAcpCommand,
   RemoteAcpOptions,
 }

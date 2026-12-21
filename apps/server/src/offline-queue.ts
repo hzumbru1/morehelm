@@ -306,6 +306,9 @@ async function recordExpiryVisibility(db: Db, row: QueuedPromptRow): Promise<voi
       conversationId: row.conversation_id,
       role: 'system',
       content: `Queued prompt expired after 24 hours and was not sent (the device did not come back in time): "${excerpt}"`,
+      ...(conversation?.active_leaf_message_id
+        ? { parentMessageId: conversation.active_leaf_message_id }
+        : {}),
     })
   } catch {
     /* the queue row itself still records the expiry */
@@ -468,6 +471,9 @@ export async function drainQueuedPrompts(
           conversationId,
           role: 'system',
           content: `A queued prompt could not be sent when the device came back: ${message}`,
+          ...(conversation?.active_leaf_message_id
+            ? { parentMessageId: conversation.active_leaf_message_id }
+            : {}),
         })
       } catch {
         /* the queue row records the failure */
