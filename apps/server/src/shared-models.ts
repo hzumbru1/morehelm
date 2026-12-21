@@ -311,15 +311,22 @@ export function buildSharedModelOpencodeProviderEntry(
   }
 }
 
-/** Strip any `enable_tools` key (recursively) before forwarding a request body upstream. */
+/** Strip `enable_tools` and prototype-polluting keys before forwarding a request body upstream. */
 export function stripEnableToolsFromBody(value: unknown, depth = 0): unknown {
   if (depth > 16 || value === null || typeof value !== 'object') return value
   if (Array.isArray(value)) {
     return value.map((item) => stripEnableToolsFromBody(item, depth + 1))
   }
-  const out: Record<string, unknown> = {}
+  const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'enable_tools') continue
+    if (
+      key === 'enable_tools' ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      continue
+    }
     out[key] = stripEnableToolsFromBody(val, depth + 1)
   }
   return out
