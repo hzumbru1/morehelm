@@ -633,6 +633,15 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     retention: 'Immutable version history until the user leaves the org.',
     offboarding: cleaned('deleted', 'Rolling memory summary versions are deleted with the membership.'),
   }),
+  userInOrg('browser_extension_tokens', 'user_id', {
+    access: 'Strictly the owning user in their org manages tokens; the Chrome extension relay authenticates by SHA-256 token hash with live membership and recovery checks.',
+    retention: 'Until revoked by the user, member offboarding, or user/org deletion; revoked rows stay as audit metadata without usable credentials.',
+    offboarding: cleaned('revoked', 'All live browser extension tokens for the member in this org are revoked immediately on offboarding.'),
+    backup: 'transient',
+    explainedColumns: {
+      token_hash: 'SHA-256 hash of the ovk_ext_ bearer token; plaintext is shown once on mint, never stored, and excluded from backups.',
+    },
+  }),
   mixed('assistants', { org: 'org_id', user: 'owner_user_id' }, {
     access: 'The owner manages their personal assistants; org owners and admins create/delete org-shared assistants (is_org_shared = 1), which org members may view and apply.',
     retention: 'Until the owner (or an org owner/admin for org-shared rows) deletes the assistant or the owner leaves the org.',

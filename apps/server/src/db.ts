@@ -1880,7 +1880,7 @@ CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
 
--- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks, collaborative artifacts & comments, message branching).
+-- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks, collaborative artifacts & comments, message branching, Chrome extension browser bridge).
 ALTER TABLE oauth_connector_apps
   DROP CONSTRAINT IF EXISTS oauth_connector_apps_provider_check;
 ALTER TABLE oauth_connector_apps
@@ -1939,6 +1939,22 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_parent
   ON messages (conversation_id, parent_message_id);
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS active_leaf_message_id TEXT;
+
+CREATE TABLE IF NOT EXISTS browser_extension_tokens (
+  id           TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label        TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  last_seen_at TEXT,
+  revoked_at   TEXT,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_extension_tokens_org_user
+  ON browser_extension_tokens (org_id, user_id);
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS browser_bridge INTEGER NOT NULL DEFAULT 0;
 -- END schema v55.
 `
 

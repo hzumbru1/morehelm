@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Overseeker in Chrome</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="head">
+        <div class="brand">
+          <span class="brand-dot" id="status-dot" aria-hidden="true"></span>
+          <h1>Overseeker</h1>
+        </div>
+        <span class="badge" id="status-badge">Disconnected</span>
+      </header>
+
+      <div class="banner error hidden" id="error-banner" role="alert"></div>
+      <div class="banner ok hidden" id="ok-banner" role="status"></div>
+
+      <section class="card" aria-label="Current tab consent">
+        <div class="card-head">
+          <h2>Current tab</h2>
+          <span class="meta" id="current-origin"></span>
+        </div>
+        <p class="tab-title" id="current-title">Loading tab…</p>
+        <div class="actions">
+          <button type="button" class="btn primary" id="toggle-tab-btn" disabled>
+            Allow Overseeker on this tab
+          </button>
+        </div>
+        <p class="hint">
+          Overseeker never inspects or interacts with unapproved tabs, never reads password fields,
+          and automatically revokes access if a tab changes origin.
+        </p>
+      </section>
+
+      <section class="card" aria-label="Approved tabs">
+        <div class="card-head">
+          <h2>Approved tabs (<span id="approved-count">0</span>)</h2>
+          <button type="button" class="btn ghost sm hidden" id="revoke-all-btn">Revoke all</button>
+        </div>
+        <ul class="tab-list" id="approved-list"></ul>
+        <p class="empty hidden" id="approved-empty">No tabs approved yet.</p>
+      </section>
+
+      <section class="card" aria-label="Hub connection">
+        <div class="card-head">
+          <h2>Hub connection</h2>
+          <span class="meta" id="token-prefix"></span>
+        </div>
+        <form id="connect-form" class="form">
+          <label class="field">
+            <span>Hub URL</span>
+            <input
+              type="url"
+              id="hub-url"
+              placeholder="https://hub.example.ts.net"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <label class="field">
+            <span>Pairing token (Account → Chrome Extension)</span>
+            <input
+              type="password"
+              id="bearer-token"
+              placeholder="ovk_ext_..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <div class="actions">
+            <button type="submit" class="btn primary" id="connect-btn">Connect</button>
+            <button type="button" class="btn danger hidden" id="disconnect-btn">Disconnect</button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

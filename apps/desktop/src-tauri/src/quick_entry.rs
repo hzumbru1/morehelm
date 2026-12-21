@@ -43,6 +43,10 @@ pub const QUICK_ENTRY_CLOSE_PATH: &str = "/__quick_entry_close__";
 /// in apps/web/src/quick-entry.ts.
 pub const QUICK_ENTRY_SIGNIN_PATH: &str = "/__quick_entry_signin__";
 
+/// Path the quick-entry page navigates to when the user clicks "Capture
+/// screen". Mirrors `QUICK_ENTRY_SCREENSHOT_PATH` in apps/web/src/quick-entry.ts.
+pub const QUICK_ENTRY_SCREENSHOT_PATH: &str = "/__quick_entry_screenshot__";
+
 /// The global quick-entry shortcut: Cmd+Shift+O on macOS, Ctrl+Shift+O
 /// elsewhere. No macOS system binding uses it; it is a named constant so
 /// changing the default is a one-line edit.
@@ -72,6 +76,9 @@ pub enum QuickEntryNavigation {
     Dismiss,
     /// The sign-in sentinel: hide quick entry, focus the main window.
     OpenMainWindow,
+    /// The screenshot sentinel: hide quick entry, run native capture, and
+    /// return the staged PNG back to quick entry.
+    CaptureScreenshot,
     /// A conversation deep link: hide quick entry, open the conversation
     /// in the main window.
     OpenConversation(String),
@@ -88,6 +95,7 @@ pub fn classify_navigation(hub: &Url, target: &Url) -> QuickEntryNavigation {
     match target.path() {
         QUICK_ENTRY_CLOSE_PATH => return QuickEntryNavigation::Dismiss,
         QUICK_ENTRY_SIGNIN_PATH => return QuickEntryNavigation::OpenMainWindow,
+        QUICK_ENTRY_SCREENSHOT_PATH => return QuickEntryNavigation::CaptureScreenshot,
         _ => {}
     }
     if let Some(id) = target
@@ -171,7 +179,7 @@ fn summon(app: &AppHandle) -> Result<Option<WebviewWindow>, String> {
         WebviewUrl::External(quick_entry_url(&hub)),
     )
     .title("Overseeker — Quick Entry")
-    .inner_size(620.0, 300.0)
+    .inner_size(640.0, 360.0)
     .resizable(false)
     .maximizable(false)
     .minimizable(false)
@@ -187,6 +195,11 @@ fn summon(app: &AppHandle) -> Result<Option<WebviewWindow>, String> {
             QuickEntryNavigation::OpenMainWindow => {
                 hide_quick_entry(&nav_app);
                 focus_main(&nav_app);
+                false
+            }
+            QuickEntryNavigation::CaptureScreenshot => {
+                hide_quick_entry(&nav_app);
+                crate::screenshot::capture_and_open_screenshot(&nav_app);
                 false
             }
             QuickEntryNavigation::OpenConversation(id) => {
@@ -248,6 +261,13 @@ mod tests {
                 &Url::parse("https://hub.example.ts.net/__quick_entry_signin__").unwrap()
             ),
             QuickEntryNavigation::OpenMainWindow
+        );
+        assert_eq!(
+            classify_navigation(
+                &hub,
+                &Url::parse("https://hub.example.ts.net/__quick_entry_screenshot__").unwrap()
+            ),
+            QuickEntryNavigation::CaptureScreenshot
         );
         assert_eq!(
             classify_navigation(

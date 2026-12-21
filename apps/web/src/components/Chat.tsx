@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   AtMentionItem,
+  BrowserBridgeStatus,
   ChatAttachment,
   ChatMessage,
   Conversation,
@@ -43,6 +44,7 @@ import {
   forkConversation,
   getActivepiecesStatus,
   getAttachment,
+  getBrowserBridgeStatus,
   getConversationContext,
   getDeviceProviders,
   getMemories,
@@ -131,6 +133,8 @@ interface ChatProps {
   onPlanModeChanged?: (planMode: boolean) => void
   /** Computer use changed; the parent keeps its copy in step. */
   onComputerUseChanged?: (computerUse: boolean) => void
+  /** My Chrome browser bridge changed; the parent keeps its copy in step. */
+  onBrowserBridgeChanged?: (browserBridge: boolean) => void
   /** Per-conversation enabled MCP servers changed (#13). */
   onEnabledMcpServersChanged?: (servers: string[] | null) => void
   /** Per-conversation enabled hub connectors changed. */
@@ -342,6 +346,7 @@ export function Chat({
   onCwdChanged,
   onPlanModeChanged,
   onComputerUseChanged,
+  onBrowserBridgeChanged,
   onEnabledMcpServersChanged,
   onEnabledConnectorsChanged,
   onTitleChanged,
@@ -642,6 +647,9 @@ export function Chat({
   const [planBusy, setPlanBusy] = useState(false)
   const [computerUse, setComputerUse] = useState<boolean>(conversation.computerUse ?? false)
   const [computerUseBusy, setComputerUseBusy] = useState(false)
+  const [browserBridge, setBrowserBridge] = useState<boolean>(conversation.browserBridge ?? false)
+  const [browserBridgeBusy, setBrowserBridgeBusy] = useState(false)
+  const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [orgMcps, setOrgMcps] = useState<McpServer[]>([])
   const [enabledMcps, setEnabledMcps] = useState<string[] | null>(
     conversation.enabledMcpServers ?? null,
@@ -765,6 +773,8 @@ export function Chat({
     setEditingBusy(false)
     setBranchSwitchingId(null)
     setPlanMode(conversation.planMode ?? false)
+    setComputerUse(conversation.computerUse ?? false)
+    setBrowserBridge(conversation.browserBridge ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
     setEnabledConnectors(conversation.enabledConnectors ?? [])
     setMcpPickerOpen(false)
@@ -903,6 +913,31 @@ export function Chat({
   useEffect(() => {
     setPlanMode(conversation.planMode ?? false)
   }, [conversation.id, conversation.planMode])
+
+  // Same for Chrome extension bridge.
+  useEffect(() => {
+    setBrowserBridge(conversation.browserBridge ?? false)
+  }, [conversation.id, conversation.browserBridge])
+
+  // Check whether the user has a paired Chrome extension so the composer only
+  // offers the "My Chrome" toggle when relevant.
+  useEffect(() => {
+    if (conversation.ephemeral || conversation.sharedWithMe) {
+      setBrowserBridgeStatus(null)
+      return
+    }
+    let active = true
+    getBrowserBridgeStatus()
+      .then((loaded) => {
+        if (active) setBrowserBridgeStatus(loaded)
+      })
+      .catch(() => {
+        if (active) setBrowserBridgeStatus(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [conversation.orgId, conversation.ephemeral, conversation.sharedWithMe])
 
   // Same for the project picker.
   useEffect(() => {
@@ -1201,6 +1236,32 @@ export function Chat({
       setError(errorMessage(err))
     } finally {
       setComputerUseBusy(false)
+    }
+  }
+
+  async function handleBrowserBridgeChange(next: boolean) {
+    // Turning off works mid-run to immediately revoke the run's live Chrome
+    // bridge grant; turning on applies to the next run.
+    if (browserBridgeBusy || (running && next) || conversation.ephemeral) return
+    const previous = browserBridge
+    if (next === previous) return
+    setBrowserBridgeBusy(true)
+    setBrowserBridge(next)
+    try {
+      const updated = await updateConversation(conversation.id, { browserBridge: next })
+      const enabled = updated.browserBridge ?? false
+      setBrowserBridge(enabled)
+      onBrowserBridgeChanged?.(enabled)
+      if (enabled) {
+        getBrowserBridgeStatus()
+          .then((loaded) => setBrowserBridgeStatus(loaded))
+          .catch(() => {})
+      }
+    } catch (err) {
+      setBrowserBridge(previous)
+      setError(errorMessage(err))
+    } finally {
+      setBrowserBridgeBusy(false)
     }
   }
 
@@ -2923,28 +2984,37 @@ export function Chat({
           </div>
         ) : null}
 
-        {computerApproval ? (
+        {computerApproval ? (() => {
+          const isChromeApproval = computerApproval.tool.startsWith('chrome_')
+          return (
           <div className="permission computer-approval">
-            <h3>Let the agent use the desktop on {computerApproval.deviceName}?</h3>
+            <h3>
+              {isChromeApproval
+                ? `Let the agent act in ${computerApproval.deviceName}?`
+                : `Let the agent use the desktop on ${computerApproval.deviceName}?`}
+            </h3>
             {computerApproval.firstAction ? (
               <ComputerFirstAction action={computerApproval.firstAction} />
             ) : (
               <p>
-                The run is waiting for its owner to allow desktop actions, starting with{' '}
-                {computerToolKind(computerApproval.tool)}. What the agent would do on their
-                screen isn't part of a shared conversation.
+                {isChromeApproval
+                  ? 'The run is waiting for its owner to allow Chrome actions on approved tabs. What the agent would click or fill is hidden from shared conversations.'
+                  : `The run is waiting for its owner to allow desktop actions, starting with ${computerToolKind(computerApproval.tool)}. What the agent would do on their screen isn't part of a shared conversation.`}
               </p>
             )}
             <p className="muted small">
-              Allowing covers clicking, typing, key presses and scrolling for the rest of this
-              run, without asking again. It doesn't carry to the next run, and switching
-              Computer use off above stops it immediately. Denying means no desktop actions for
-              the rest of this run, while looking at the screen keeps working. If nobody answers
-              by {new Date(computerApproval.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })},
+              {isChromeApproval
+                ? 'Allowing covers clicking, filling non-password fields, and scrolling on tabs you approved in the Overseeker Chrome extension for the rest of this run. Switching My Chrome off below stops it immediately. Denying keeps tab reading and screenshots working. If nobody answers by '
+                : "Allowing covers clicking, typing, key presses and scrolling for the rest of this run, without asking again. It doesn't carry to the next run, and switching Computer use off above stops it immediately. Denying means no desktop actions for the rest of this run, while looking at the screen keeps working. If nobody answers by "}
+              {new Date(computerApproval.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })},
               the hub treats the silence as no.
             </p>
             {conversation.sharedWithMe ? (
-              <p className="muted small">Only the device's owner can answer this.</p>
+              <p className="muted small">
+                {isChromeApproval
+                  ? 'Only the conversation owner can answer this.'
+                  : "Only the device's owner can answer this."}
+              </p>
             ) : (
               <div className="options">
                 {computerApproval.options.map((option) => (
@@ -2960,7 +3030,8 @@ export function Chat({
               </div>
             )}
           </div>
-        ) : null}
+          )
+        })() : null}
         {!computerApproval && computerApprovalNotice ? (
           <p className="muted small computer-approval-notice">{computerApprovalNotice}</p>
         ) : null}
@@ -3056,8 +3127,25 @@ export function Chat({
         onDragLeave={handleComposerDragLeave}
         onDrop={handleComposerDrop}
       >
-        {pendingAttachments.length > 0 || cwd.trim() || activeProjectName || computerUse ? (
+        {pendingAttachments.length > 0 || cwd.trim() || activeProjectName || computerUse || browserBridge ? (
           <div className="composer-chips" aria-label="Active prompt context">
+            {browserBridge ? (
+              <span className="pending-attachment">
+                My Chrome
+                {browserBridgeStatus?.online
+                  ? ` · ${browserBridgeStatus.approvedTabs.length} ${browserBridgeStatus.approvedTabs.length === 1 ? 'tab' : 'tabs'}`
+                  : ' · offline'}
+                <button
+                  type="button"
+                  className="ghost small"
+                  aria-label="Turn off My Chrome"
+                  disabled={browserBridgeBusy}
+                  onClick={() => void handleBrowserBridgeChange(false)}
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
             {cwd.trim() ? (
               <button
                 type="button"
@@ -3407,6 +3495,38 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
+            {conversation.harness === 'opencode' &&
+            !conversation.ephemeral &&
+            (browserBridgeStatus?.paired || browserBridge) ? (
+              <button
+                type="button"
+                className={browserBridge ? 'composer-chip-btn active' : 'composer-chip-btn'}
+                aria-pressed={browserBridge}
+                aria-label={
+                  browserBridge
+                    ? 'Disable My Chrome extension bridge for this conversation'
+                    : 'Enable My Chrome extension bridge for this conversation'
+                }
+                title={
+                  browserBridgeStatus?.online
+                    ? `My Chrome online (${browserBridgeStatus.approvedTabs.length} approved tab(s))`
+                    : 'My Chrome extension paired (currently offline)'
+                }
+                disabled={
+                  browserBridgeBusy ||
+                  Boolean(conversation.archivedAt) ||
+                  (running && !browserBridge)
+                }
+                onClick={() => void handleBrowserBridgeChange(!browserBridge)}
+              >
+                <span
+                  className={`dot ${browserBridgeStatus?.online ? 'online' : 'offline'}`}
+                  aria-hidden="true"
+                />
+                <span className="composer-chip-label">My Chrome</span>
+              </button>
+            ) : null}
+
             {conversation.harness === 'opencode' ? (
               <DropdownMenu
                 side="top"

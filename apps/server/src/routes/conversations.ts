@@ -54,6 +54,10 @@ import {
   revokeComputerUseGrantsForConversation,
 } from '../computer-use.js'
 import {
+  interruptBrowserBridgeForPlanMode,
+  revokeBrowserBridgeForConversation,
+} from '../browser-bridge.js'
+import {
   parseConversationEnabledConnectors,
   parseStoredEnabledConnectors,
   revokeConnectorGrantsForConversation,
@@ -88,6 +92,8 @@ export interface ConversationRow {
   plan_mode: number
   /** Agent computer use (1) or off (0). */
   computer_use?: number
+  /** Chrome browser extension bridge (1) or off (0). */
+  browser_bridge?: number
   /** Optional JSON array of target-bound MCP consents (#42); NULL = no choice stored. */
   enabled_mcp_servers_json?: string | null
   /** Optional JSON array of opted-in hub connector keys (`activepieces`, `oauth:<appId>`). */
@@ -120,7 +126,7 @@ export interface ConversationRow {
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id`
 
 export interface MessageRow {
   id: string
@@ -207,6 +213,7 @@ export function rowToConversation(row: ConversationRow): Conversation {
   if (row.cwd) conversation.cwd = row.cwd
   if (row.plan_mode === 1) conversation.planMode = true
   if (row.computer_use === 1) conversation.computerUse = true
+  if (row.browser_bridge === 1) conversation.browserBridge = true
   const enabledMcps = parseStoredEnabledMcpServers(row.enabled_mcp_servers_json)
   if (enabledMcps !== null) conversation.enabledMcpServers = enabledMcps
   const enabledConnectors = parseStoredEnabledConnectors(row.enabled_connectors_json)
@@ -825,6 +832,7 @@ export async function createConversation(
   // parseConversationPlanMode). Defaults to normal mode.
   const planMode = parseConversationPlanMode(body.planMode)
   const computerUse = parseConversationComputerUse(body.computerUse)
+  const browserBridge = parseConversationBrowserBridge(body.browserBridge)
   if (computerUse && device.kind !== 'open-terminal') {
     throw new BadRequestError('computer use is only supported on open-terminal devices')
   }
@@ -938,13 +946,14 @@ export async function createConversation(
   if (cwd) conversation.cwd = cwd
   if (planMode) conversation.planMode = true
   if (computerUse) conversation.computerUse = true
+  if (browserBridge) conversation.browserBridge = true
   if (enabledMcpServers !== null) conversation.enabledMcpServers = enabledMcpServers
   if (projectId) conversation.projectId = projectId
   const enabledMcpServersJson =
     enabledMcpConsents !== null ? JSON.stringify(enabledMcpConsents) : null
   await db.run(
-    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       conversation.id,
       conversation.orgId,
@@ -955,6 +964,7 @@ export async function createConversation(
       cwd,
       planMode ? 1 : 0,
       computerUse ? 1 : 0,
+      browserBridge ? 1 : 0,
       enabledMcpServersJson,
       projectId,
       conversation.title,
@@ -976,6 +986,7 @@ export async function createConversation(
       ...(cwd ? { cwd } : {}),
       ...(planMode ? { planMode } : {}),
       ...(computerUse ? { computerUse } : {}),
+      ...(browserBridge ? { browserBridge } : {}),
       ...(projectId ? { projectId } : {}),
     },
     ip,
@@ -1517,14 +1528,15 @@ export function registerConversationRoutes(
       const hasCwd = Object.prototype.hasOwnProperty.call(body, 'cwd')
       const hasPlanMode = Object.prototype.hasOwnProperty.call(body, 'planMode')
       const hasComputerUse = Object.prototype.hasOwnProperty.call(body, 'computerUse')
+      const hasBrowserBridge = Object.prototype.hasOwnProperty.call(body, 'browserBridge')
       const hasEnabledMcps =
         Object.prototype.hasOwnProperty.call(body, 'enabledMcpServers') ||
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
       const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
+      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasBrowserBridge && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'title, model, cwd, planMode, computerUse, enabledMcpServers, enabledConnectors or projectId is required',
+          'title, model, cwd, planMode, computerUse, browserBridge, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
 
@@ -1539,6 +1551,9 @@ export function registerConversationRoutes(
       const computerUse = hasComputerUse
         ? parseConversationComputerUse(body.computerUse)
         : row.computer_use === 1
+      const browserBridge = hasBrowserBridge
+        ? parseConversationBrowserBridge(body.browserBridge)
+        : row.browser_bridge === 1
       if (computerUse || hasModel) {
         const governance = await getOrgGovernancePolicy(db, session.org.id)
         if (computerUse && row.computer_use !== 1 && !governance.allowComputerUse) {
@@ -1650,6 +1665,7 @@ export function registerConversationRoutes(
         cwd === row.cwd &&
         planMode === (row.plan_mode === 1) &&
         computerUse === (row.computer_use === 1) &&
+        browserBridge === (row.browser_bridge === 1) &&
         enabledMcpServersJson === (row.enabled_mcp_servers_json ?? null) &&
         enabledConnectorsJson === (row.enabled_connectors_json ?? null) &&
         projectId === row.project_id
@@ -1659,13 +1675,14 @@ export function registerConversationRoutes(
 
       const now = nowIso()
       await db.run(
-        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, enabled_mcp_servers_json = $6, enabled_connectors_json = $7, project_id = $8, updated_at = $9 WHERE id = $10 AND org_id = $11',
+        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, browser_bridge = $6, enabled_mcp_servers_json = $7, enabled_connectors_json = $8, project_id = $9, updated_at = $10 WHERE id = $11 AND org_id = $12',
         [
           title,
           model,
           cwd,
           planMode ? 1 : 0,
           computerUse ? 1 : 0,
+          browserBridge ? 1 : 0,
           enabledMcpServersJson,
           enabledConnectorsJson,
           projectId,
@@ -1698,6 +1715,11 @@ export function registerConversationRoutes(
       } else if (planMode && row.plan_mode !== 1) {
         interruptComputerUseForPlanMode(session.org.id, row.id)
       }
+      if (!browserBridge && row.browser_bridge === 1) {
+        revokeBrowserBridgeForConversation(session.org.id, row.id)
+      } else if (planMode && row.plan_mode !== 1) {
+        interruptBrowserBridgeForPlanMode(session.org.id, row.id)
+      }
       if (planMode && row.plan_mode !== 1) {
         deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       }
@@ -1706,6 +1728,7 @@ export function registerConversationRoutes(
         cwd !== row.cwd ||
         planMode !== (row.plan_mode === 1) ||
         computerUse !== (row.computer_use === 1) ||
+        browserBridge !== (row.browser_bridge === 1) ||
         enabledMcpServersJson !== (row.enabled_mcp_servers_json ?? null) ||
         enabledConnectorsJson !== (row.enabled_connectors_json ?? null) ||
         projectId !== row.project_id
@@ -1724,6 +1747,7 @@ export function registerConversationRoutes(
           ...(cwd !== row.cwd ? { cwd } : {}),
           ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),
           ...(computerUse !== (row.computer_use === 1) ? { computerUse } : {}),
+          ...(browserBridge !== (row.browser_bridge === 1) ? { browserBridge } : {}),
           ...(projectId !== row.project_id ? { projectId } : {}),
         },
         ip: clientIp(request),
@@ -1763,6 +1787,7 @@ export function registerConversationRoutes(
         now,
       ])
       revokeComputerUseGrantsForConversation(session.org.id, row.id, 'revoked')
+      revokeBrowserBridgeForConversation(session.org.id, row.id)
       deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
       await writeAudit(db, {
@@ -2219,6 +2244,14 @@ export function parseConversationComputerUse(value: unknown): boolean {
   if (value === undefined) return false
   if (typeof value !== 'boolean') {
     throw new BadRequestError('computerUse must be a boolean')
+  }
+  return value
+}
+
+export function parseConversationBrowserBridge(value: unknown): boolean {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') {
+    throw new BadRequestError('browserBridge must be a boolean')
   }
   return value
 }

@@ -134,6 +134,9 @@ export const TRANSIENT_TABLES = new Set([
   // (schema v51) are ephemeral runtime state and must never travel in backups.
   'web_search_daily_quotas',
   'oauth_pending_states',
+  // Live Chrome extension pairing bearer token hashes (schema v55) are
+  // credentials and must never travel in backup archives.
+  'browser_extension_tokens',
 ])
 
 /**

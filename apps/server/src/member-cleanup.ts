@@ -43,6 +43,7 @@ import { destroyUserSessions } from './auth.js'
 import { revokeComputerUseGrantsForUser } from './computer-use.js'
 import { revokeConnectorGrantsForUser } from './connector-mcp-proxy.js'
 import { revokeSharedModelGrantsForUser } from './shared-models.js'
+import { revokeBrowserBridgeForUser } from './browser-bridge.js'
 import type { BrowserTabCloseFn } from './device-grants.js'
 import { createNotification } from './notifications.js'
 import {
@@ -75,6 +76,8 @@ export interface MemberCleanupSummary {
   invitesRevoked: number
   /** Live SCIM tokens the removed member created, now revoked (#55). */
   scimTokensRevoked: number
+  /** Live Chrome extension pairing tokens for the removed member, now revoked. */
+  browserExtensionTokensRevoked: number
   /** Devices the member owns in the org, now disconnected with no stored connection config (#56). */
   devicesDisconnected: number
   /** Sealed local-provider API keys on those devices, now deleted (#56). */
@@ -236,6 +239,12 @@ export async function cleanupOrgMemberData(
     `UPDATE scim_tokens
         SET revoked_at = $1
       WHERE org_id = $2 AND created_by = $3 AND revoked_at IS NULL`,
+    [now, orgId, userId],
+  )
+  const browserExtensionTokensRevoked = await tx.run(
+    `UPDATE browser_extension_tokens
+        SET revoked_at = $1
+      WHERE org_id = $2 AND user_id = $3 AND revoked_at IS NULL`,
     [now, orgId, userId],
   )
 
@@ -430,9 +439,11 @@ export async function cleanupOrgMemberData(
     })
   }
   revokeComputerUseGrantsForUser(orgId, userId)
+  revokeBrowserBridgeForUser(orgId, userId)
   return {
     invitesRevoked,
     scimTokensRevoked,
+    browserExtensionTokensRevoked,
     devicesDisconnected,
     localProviderKeysCleared,
     endedOwnedDeviceGrants,
@@ -521,6 +532,7 @@ export async function offboardLiveMemberWork(
   revokeConnectorGrantsForUser(orgId, userId)
   revokeSharedModelGrantsForUser(orgId, userId)
   deps.clearUserAllowlists?.(orgId, userId)
+  revokeBrowserBridgeForUser(orgId, userId)
   const [runResult, ephemeralSessionsDisposed] = await Promise.all([
     deps.runs
       ? deps.runs.cancelForUser(

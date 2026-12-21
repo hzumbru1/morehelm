@@ -18,6 +18,9 @@ import type {
   AppNotification,
   BranchPromptResult,
   BranchSelectResult,
+  BrowserBridgeStatus,
+  BrowserExtensionMintResult,
+  BrowserExtensionToken,
   ChatAttachment,
   ChatMessage,
   Conversation,
@@ -1583,6 +1586,8 @@ export function createConversation(input: {
   planMode?: boolean
   /** Computer use (open-terminal devices only). */
   computerUse?: boolean
+  /** Chrome browser bridge ("My Chrome") opt-in. */
+  browserBridge?: boolean
   /** Explicit org MCP server subset for this conversation (#13). */
   enabledMcpServers?: string[] | null
   /** Project to create the conversation in; absent means ungrouped. */
@@ -1607,6 +1612,7 @@ export function updateConversation(
     cwd?: string | null
     planMode?: boolean
     computerUse?: boolean
+    browserBridge?: boolean
     enabledMcpServers?: string[] | null
     /** Per-conversation opted-in hub connectors (e.g. `activepieces`, `oauth:<slug>`). */
     enabledConnectors?: string[] | null
@@ -6064,4 +6070,33 @@ export function deleteOrgGroup(groupId: string): Promise<{ ok: boolean; id: stri
   return request<{ ok: boolean; id: string }>(`/api/org/groups/${encodeURIComponent(groupId)}`, {
     method: 'DELETE',
   })
+}
+
+/* ------------------------------------------------------ browser bridge ---- */
+
+/** `GET /api/browser-bridge/tokens` — list the signed-in user's Chrome extension tokens. */
+export function listBrowserBridgeTokens(): Promise<BrowserExtensionToken[]> {
+  return request<{ tokens: BrowserExtensionToken[] }>('/api/browser-bridge/tokens').then(
+    (data) => data.tokens ?? [],
+  )
+}
+
+/** `POST /api/browser-bridge/tokens` — mint a one-time shown `ovk_ext_...` pairing token. */
+export function createBrowserBridgeToken(label?: string): Promise<BrowserExtensionMintResult> {
+  return post<BrowserExtensionMintResult>('/api/browser-bridge/tokens', {
+    ...(label?.trim() ? { label: label.trim() } : {}),
+  })
+}
+
+/** `DELETE /api/browser-bridge/tokens/:id` — immediately revoke one extension pairing token. */
+export function revokeBrowserBridgeToken(id: string): Promise<{ ok: boolean; id: string }> {
+  return request<{ ok: boolean; id: string }>(
+    `/api/browser-bridge/tokens/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  )
+}
+
+/** `GET /api/browser-bridge/status` — live extension online status and approved tabs. */
+export function getBrowserBridgeStatus(): Promise<BrowserBridgeStatus> {
+  return request<BrowserBridgeStatus>('/api/browser-bridge/status')
 }

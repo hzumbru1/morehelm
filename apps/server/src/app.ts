@@ -134,6 +134,12 @@ import { registerDesktopRoutes } from './routes/desktop.js'
 import { registerDesktopStreamRoutes } from './routes/desktop-stream.js'
 import { registerComputerUseRoutes } from './routes/computer-use.js'
 import { createComputerUseRegistry, type ComputerUseRegistry } from './computer-use.js'
+import { registerBrowserBridgeRoutes } from './routes/browser-bridge.js'
+import {
+  createBrowserBridgeRegistry,
+  revokeAllBrowserBridgeGrants,
+  type BrowserBridgeRegistry,
+} from './browser-bridge.js'
 import { registerConnectorProxyRoutes } from './routes/connector-mcp-proxy.js'
 import {
   createConnectorProxyRegistry,
@@ -215,6 +221,12 @@ export interface BuildAppOptions {
    * Optional run-scoped computer-use capability registry override (tests).
    */
   computerUse?: ComputerUseRegistry
+  /**
+   * Optional Chrome browser-extension bridge registry override (tests).
+   */
+  browserBridge?: BrowserBridgeRegistry
+  /** Optional command timeout override for Chrome browser-bridge tests (ms). */
+  browserBridgeCommandTimeoutMs?: number
   /**
    * Optional run-scoped hub connector MCP proxy registry override (tests).
    */
@@ -445,6 +457,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // refuses while a run is live on the conversation.
     const runs = createRunRegistry()
     const computerUse = options.computerUse ?? createComputerUseRegistry()
+    const browserBridge = options.browserBridge ?? createBrowserBridgeRegistry()
     const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
     const sharedModelProxy = options.sharedModelProxy ?? createSharedModelProxyRegistry()
     const artifactCollab = options.artifactCollab ?? createArtifactCollabHub()
@@ -485,6 +498,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const chatHandle = registerChatRoutes(instance, db, {
       runs,
       computerUse,
+      browserBridge,
       connectorProxy,
       sharedModelProxy,
       activeOrgRuns,
@@ -522,6 +536,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       beforeRestore: async () => {
         restoringBackup = true
         computerUse.revokeAll('revoked')
+        browserBridge.revokeAll()
+        revokeAllBrowserBridgeGrants()
         revokeAllConnectorGrants()
         revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
@@ -538,6 +554,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         // Runs finishing during drain may re-populate recent buffers or pool; clear again.
         artifactCollab.disconnectAll()
         computerUse.revokeAll('revoked')
+        browserBridge.revokeAll()
+        revokeAllBrowserBridgeGrants()
         revokeAllConnectorGrants()
         revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
@@ -620,6 +638,12 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerBrowserRoutes(instance, db)
     registerDesktopRoutes(instance, db)
     registerComputerUseRoutes(instance, db, computerUse, { enforceLegalAcceptance })
+    registerBrowserBridgeRoutes(instance, db, browserBridge, {
+      enforceLegalAcceptance,
+      ...(options.browserBridgeCommandTimeoutMs !== undefined
+        ? { commandTimeoutMs: options.browserBridgeCommandTimeoutMs }
+        : {}),
+    })
     registerConnectorProxyRoutes(instance, db, connectorProxy, {
       enforceLegalAcceptance,
       ...(options.connectorFetchFn ? { fetchFn: options.connectorFetchFn } : {}),

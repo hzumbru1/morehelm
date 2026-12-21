@@ -513,4 +513,15 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   route('GET', '/api/shared-models/:slug/v1/models', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model listing; live re-checks membership, recovery, terms, enabled state, and group visibility.'),
   route('POST', '/api/shared-models/:slug/v1/chat/completions', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model chat completions; upstream API key stays sealed in hub memory.'),
   route('POST', '/api/shared-models/:slug/v1/responses', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model responses; upstream API key stays sealed in hub memory.'),
+
+  // routes/browser-bridge.ts
+  session('GET', '/api/browser-bridge/tokens', 'List the caller\'s own Chrome extension pairing tokens (metadata only, never plaintext or hashes).'),
+  session('POST', '/api/browser-bridge/tokens', 'Mint a one-time shown ovk_ext_ pairing token for the signed-in caller\'s Chrome extension.'),
+  session('DELETE', '/api/browser-bridge/tokens/:id', 'Immediately revoke one of the caller\'s own Chrome extension pairing tokens and drop its live relay state.'),
+  session('GET', '/api/browser-bridge/status', 'Live online status and explicitly user-approved Chrome tabs for the signed-in caller\'s paired extension.'),
+  route('POST', '/api/browser-bridge/extension/heartbeat', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; updates approved tabs and presence.'),
+  route('GET', '/api/browser-bridge/extension/poll', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; long-polls/SSEs pending tool commands.'),
+  route('POST', '/api/browser-bridge/extension/result', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; submits bounded command results.'),
+  route('DELETE', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s overseeker-chrome MCP handle.'),
+  route('POST', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant for overseeker-chrome MCP tools; enforces approved tabs, Plan mode, live chat write approval, and untrusted framing.'),
 ]
