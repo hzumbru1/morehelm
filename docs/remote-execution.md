@@ -120,7 +120,7 @@ home>/.overseeker/workspace` on an open-terminal device (seeded with a
 Keeping a dedicated default workspace separate from the user's config
 directory ensures every conversation has an explicit, predictable root. The
 resolved folder is stored as the conversation's `cwd`, so run spawning, the
-checkpoint jail and the chat header's Directory field all show and use it
+checkpoint jail, the composer's `+` → **Working folder** picker, and the right Workspace Panel's **Overview** tab all show and use it
 exactly like an explicit directory. Clearing a `cwd` with `{cwd: null}`
 returns the conversation to the same default.
 The default is best-effort: when the folder cannot be established
@@ -159,9 +159,7 @@ Validation is server-side, in two layers:
   saying the directory could not be verified, so a write never stores
   an unconfirmed directory.
 
-The chat header shows the directory for remote and local conversations
-(an input that commits on blur/Enter, next to the model picker), and the
-new-conversation form offers it for `open-terminal` and `local` devices.
+The composer's `+` → **Working folder** picker and the right Workspace Panel's **Overview** tab let you view or change the directory for remote and local conversations (and the centered New Chat composer offers it before your first message for `open-terminal` and `local` devices).
 
 ## Agent discovery/health
 
@@ -238,12 +236,12 @@ as defects:
 
 - **Model selection & provider credentials:** A conversation carries an
   optional `model` (`<provider>/<model>`, e.g.
-  `anthropic/claude-sonnet-4-5`), set at creation or in the chat header, and
+  `anthropic/claude-sonnet-4-5`), set at creation or in the chat composer's **Model** picker, and
   the hub applies it with ACP `session/set_config_option` right after
   `session/new` — local and remote runs alike (see
   [`providers-models.md`](providers-models.md)). Provider keys stored on the
   hub are injected into local runs; a remote run uses a key delivered to the
-  device's OpenCode config (Settings → Providers, per device and provider),
+  device's OpenCode config (Settings → Providers & models, per device and provider),
   or the credentials its own user configured with `opencode auth login`.
 - **Mock stays test-only**, and `local` devices run on the hub.
 

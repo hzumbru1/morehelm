@@ -8,7 +8,7 @@
 
 **Self-hosted, multiuser AI agent workspace** — one web, PWA, and native desktop app to run OpenCode agents across your local and remote computers with integrated terminals, files, browser panes, live remote desktop, computer use, rich artifacts, org-managed MCPs/skills/plugins, and enterprise identity & governance.
 
-![Overseeker chat workspace with devices, terminals, and panes](docs/guides/images/04-chat-workspace.png)
+![Overseeker chat-first workspace with collapsible sidebar and inline composer pickers](docs/guides/images/04-chat-workspace.png)
 
 ---
 
@@ -94,7 +94,7 @@ Overseeker supports cloud providers **and** local inference servers — with **U
 
 ### Connecting Unsloth Studio
 1. Start **Unsloth Studio** on the machine hosting your local models (default address: `http://127.0.0.1:8888`, or your LAN/Tailscale host URL if Studio runs on another computer).
-2. In Overseeker, open **Settings → Providers → Local providers** and click **Add local provider** (or **Scan this device** to auto-detect running local servers).
+2. In Overseeker, open **Settings → Providers & models → Local providers** and click **Add local provider** (or **Scan this device** to auto-detect running local servers).
 3. Choose **Unsloth Studio** (`kind: unsloth`), enter the base URL (e.g. `http://127.0.0.1:8888`), and optionally paste your Studio Bearer API key (`sk-unsloth-...` — sealed at rest under `INSTANCE_SECRET_KEY`).
 4. Click **Save** (and **Probe** to verify connectivity):
    - **Live model & context discovery:** On local devices, Overseeker queries `<origin>/v1/models` live (preserving namespaced IDs such as `unsloth/gemma-3-27b-it-GGUF` and forwarded IDs such as `ollama/qwen3:8b`) plus a soft-fail `<origin>/api/capabilities` handshake, and passes each loaded model's actual context window to OpenCode automatically.

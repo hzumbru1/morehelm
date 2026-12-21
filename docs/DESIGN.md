@@ -155,7 +155,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 - **Computed tokens:** `--accent`, `--accent-strong`, `--on-accent`, `--accent-container`, `--on-accent-container`, `--accent-border`, `--selected`, `--selected-border`, `--focus-ring`, and `--accent-2` (aliasing `--accent`).
 - **Contrast guarantee:** Programmatically steps tonal luminance whenever an extreme custom seed (e.g., `#ffff00`, `#000000`, `#ffffff`) would dip below `4.5:1` for `--accent`/`--on-accent` or `--accent-container`/`--on-accent-container` (verified by `tests/theme-engine.test.ts`).
 - **Zero-flash persistence & cross-window sync:** Stored under `overseeker-theme`, `overseeker-accent`, and `overseeker-accent-cache`. `apps/web/index.html` applies cached tokens synchronously before first paint and updates `<meta name="theme-color">` (`#161616` / `#000000` / `#ffffff`). `subscribeThemeChange()` synchronizes open `QuickEntry` windows via `storage` events and live `Terminal` xterm palettes via `getXtermTheme()`.
-- **User controls:** Exposed via `<AppearanceControls>` inside both the bottom rail `Appearance` `<Popover>` and the `Account` settings card, plus Command Palette mode commands (`Dark`, `OLED`, `Light`).
+- **User controls:** Exposed via `<AppearanceControls>` inside both the sidebar footer `Appearance` `<Popover>` and the `Account` settings card, plus Command Palette mode commands (`Dark`, `OLED`, `Light`).
 
 ## Typography
 
@@ -172,7 +172,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 
 - **Corners:** `--radius: 0px` on all cards, panels, buttons, inputs, selects, textareas, tabs, dialogs, popovers, menus, tooltips, banners, and code blocks. `--radius-pill: 9999px` strictly for `<Tag>` pills and `<Switch>` toggles.
 - **Active Indicators:**
-  - `3px solid var(--accent)` left bar on active rail buttons, active sidebar/list rows (`<ListRow active>`), user prompt blocks, and `<Banner>` semantic status bars (`--accent`, `--ok`, `--warn`, `--danger`).
+  - `3px solid var(--accent)` left bar on active sidebar navigation items, active conversation/list rows (`<ListRow active>`), user prompt blocks, and `<Banner>` semantic status bars (`--accent`, `--ok`, `--warn`, `--danger`).
   - `3px solid var(--accent)` top bar on `<Dialog>` surfaces and Auth cards.
   - `2px solid var(--accent)` bottom underline on active `<TabsTrigger>` items over a `1px` border track.
 - **Flush Bottom-Bordered Inputs:** `--field-bg` surface with `1px solid var(--border-strong)` bottom border and `2px solid var(--focus-ring)` inset focus outline (`outline-offset: -2px`).
@@ -192,26 +192,25 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 1. `styles/tokens.css` — `dark`, `oled`, and `light` tokens, default violet accent fallbacks, balanced spacing tokens, z-index contract, and legacy variable aliases.
 2. `styles/base.css` — Offline font imports, CSS reset, pixel-consistent base HTML controls (`button`, `input`, `select`, `textarea`, `.field`, `.badge`, `.error`, `.notice`), focus rings, scrollbars, and `prefers-reduced-motion` support.
 3. `styles/primitives.css` — Canonical styles for every `apps/web/src/ui/*` primitive (`ui-*` classes) and Radix data-state selectors.
-4. `styles/shell.css` — `.shell`, `.rail`, `.layout`, `.sidebar`, responsive drawer, login/recovery, quick-entry window, notifications bell, and core dialogs.
-5. `styles/chat-workspace.css` — Chat stream, docked composer, files, terminal, artifacts, markdown/diff, devices, usage, mission control, workspace, search, and scheduled tasks.
+4. `styles/shell.css` — `.shell`, `.layout`, `.sidebar`, collapsible navigation, responsive mobile slide-over drawer, login/recovery, quick-entry window, notifications bell, and core dialogs.
+5. `styles/chat-workspace.css` — Chat topbar, New Chat canvas, floating composer with bottom bar, collapsible right Workspace Panel, files, terminal, artifacts, markdown/diff, devices, usage, mission control, workspace, search, and scheduled tasks.
 6. `styles/settings-admin.css` — Settings drawer, account, SCIM/SSO/2FA, governance, skills/plugins, Activepieces, OAuth connectors, audit log, and setup/help guides.
 
 ## Layout & Stacking Contract
 
 - **Shell & Resizable Split Panes:** `.shell` flex row holding `.layout` (`grid-template-columns: clamp(220px, var(--sidebar-width), 420px) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr)`, collapsing to `minmax(0, 1fr)` when `.sidebar-collapsed` is active). Four major split panes use `useResizablePane` + `<ResizeHandle>` (`apps/web/src/ui/ResizeHandle.tsx` + `apps/web/src/ui/resize.ts`) with pointer drag, double-click reset, keyboard arrow adjustments (`ArrowLeft`/`ArrowRight` 16px, `Shift+Arrow` 48px, `Home`/`End`, `Enter`/`0`), viewport-ratio clamping, and `localStorage` persistence:
-  - Workspace sidebar (`overseeker-pane-sidebar`, default `268px`, `220–480px`, `maxViewportRatio: 0.45`)
-  - Chat side drawers (`Files`, `Diff / PR`, `Artifacts` — `overseeker-pane-chat-side`, default `384px`, `260–680px`, `maxViewportRatio: 0.55`)
+  - Workspace sidebar (`overseeker-pane-sidebar`, default `256px`, `220–420px`, `maxViewportRatio: 0.40`)
+  - Right Workspace Panel (`Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, `Artifacts` — `overseeker-pane-chat-side`, default `476px`, `320–760px`, `maxViewportRatio: 0.58`)
   - Files tab list (`overseeker-pane-files`, default `260px`, `180–520px`, `maxViewportRatio: 0.55`)
   - Artifacts Library list (`overseeker-pane-library`, default `352px`, `220–560px`, `maxViewportRatio: 0.50`)
-- **Left-Rail Hover Tooltips & Popover Composition:** Every icon-only rail control wraps a portaled `<Tooltip side="right" sideOffset={8}>` inside `<TooltipProvider delayDuration={150} skipDelayDuration={300}>`. Controls that open a `<Popover>` (such as the rail **Appearance** trigger) pass `tooltip` / `tooltipSide` directly to `<Popover>`, which wraps the trigger in `<Tooltip disabled={isOpen}>` so the hover label automatically suppresses while the popover is open.
-- **Mobile Drawer (`<=760px`):** `.sidebar` slides out at `left: 56px` beside `.rail` (`z-index: var(--z-sidebar)`), while `.rail` remains above backdrop and drawer (`z-index: var(--z-rail)`).
-- **Scroll Containment:** Every pane scroller (`.sidebar`, `.chat-scroll`, `.settings-body`, `.workspace-body`, `.search-body`, `.scheduled-body`, `.activity-body`, `.audit-body`, `.help-body`) sets `min-height: 0; overflow-y: auto; overscroll-behavior: contain`.
+- **Icon Tooltips & Popover Composition:** Icon-only utility buttons in the sidebar header/footer and chat top bar wrap portaled `<Tooltip>` instances inside `<TooltipProvider delayDuration={150} skipDelayDuration={300}>`. Controls that open a `<Popover>` (such as **Appearance** and **Notifications**) pass `tooltip` / `tooltipSide` directly to `<Popover>`, which wraps the trigger in `<Tooltip disabled={isOpen}>` so the hover label automatically suppresses while the popover is open.
+- **Mobile Drawer (`<=760px`):** `.sidebar` slides out cleanly from `left: 0` (`z-index: var(--z-sidebar)`) above `.sidebar-backdrop` (`left: 0`, `z-index: var(--z-backdrop)`), opened from the slim top bar's sidebar button on both chat and non-chat panes.
+- **Scroll Containment:** Every pane scroller (`.sidebar-scroll`, `.chat-scroll`, `.workspace-overview`, `.devices-body`, `.usage-body`, `.settings-body`, `.workspace-body`, `.search-body`, `.scheduled-body`, `.activity-body`, `.audit-body`, `.help-body`) sets `min-height: 0; overflow-y: auto; overscroll-behavior: contain`.
 - **Flex & Grid Shrink Safety:** Always set `min-width: 0` (and `max-width: 100%`) on flex/grid containers holding text, URLs, or `<select>`, and `flex: none` on scrollable list rows (`.file-entry`, `.ui-list-row`) so large lists never collapse rows.
 - **Z-Index Tokens (never use arbitrary numeric z-index literals):**
-  - `--z-sticky: 20` — Sticky table/list headers.
+  - `--z-sticky: 20` — Sticky headers and `<=1024px` right workspace overlay sheet.
   - `--z-backdrop: 58` — Mobile sidebar scrim.
   - `--z-sidebar: 60` — Mobile slide-out sidebar drawer.
-  - `--z-rail: 65` — Fixed left icon rail.
   - `--z-popover: 80` — Radix `Popover`, `DropdownMenu`, and `Tooltip` portals at `document.body`.
   - `--z-modal: 100` — Radix `Dialog` overlay and content portals at `document.body`.
 
@@ -231,7 +230,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 | `Tabs`, `TabsList`, `TabsTrigger`, `TabsContent` | `ui/Tabs.tsx` | `@radix-ui/react-tabs` | `role="tablist"` / `role="tab"`, `2px` bottom accent indicator, horizontal scroll safety |
 | `Popover` | `ui/Popover.tsx` | `@radix-ui/react-popover` | Portal at `--z-popover`, `collisionPadding={12}`, auto-flips inside desktop and `375px` mobile viewports; optional `tooltip` / `tooltipSide` composition that auto-disables while open |
 | `DropdownMenu`, `DropdownMenuItem`, `DropdownMenuLabel`, `DropdownMenuSeparator` | `ui/DropdownMenu.tsx` | `@radix-ui/react-dropdown-menu` | Portal at `--z-popover`, `collisionPadding={12}`, keyboard navigation & typeahead |
-| `TooltipProvider`, `Tooltip` | `ui/Tooltip.tsx` | `@radix-ui/react-tooltip` | Portal at `--z-popover`, `collisionPadding={12}`, accessible right-side hover/focus hints for icon-only rail controls |
+| `TooltipProvider`, `Tooltip` | `ui/Tooltip.tsx` | `@radix-ui/react-tooltip` | Portal at `--z-popover`, `collisionPadding={12}`, accessible hover/focus hints for icon-only sidebar and topbar controls |
 | `Banner` | `ui/Banner.tsx` | Callout box | `tone: 'accent' \| 'ok' \| 'warn' \| 'danger'`, `3px` left status bar, `overflow-wrap: anywhere`, action slot |
 | `Tag` | `ui/Tag.tsx` | Inline pill | `tone: 'neutral' \| 'accent' \| 'ok' \| 'warn' \| 'danger'`, pill radius (`9999px`), tabular numerals |
 | `DataTable` | `ui/DataTable.tsx` | `<table>` wrapper | Horizontal overflow wrapper, optional `fixed` layout, `11px 14px` row rhythm |
@@ -246,7 +245,7 @@ CI and local test commands (run from the repository root) enforce this design co
 - `node --test tests/theme-engine.test.ts` — Verifies WCAG AA (`>= 4.5:1`) contrast across all 3 modes × 6 presets + extreme custom seeds and corrupt `localStorage` recovery.
 - `node --test tests/ui-primitives-contract.test.ts` — Verifies all primitive files/exports (including `ResizeHandle`, `useResizablePane`, `clampPaneWidth`, and `Popover` tooltip composition), Radix portals with `collisionPadding`, and `styles/primitives.css` invariants.
 - `node --test tests/web-layout-css.test.ts` — Scans all CSS & TSX files under `apps/web/src/` and blocks undefined classes, undefined `var(--*)`, raw `modal-backdrop` / `role="dialog"` outside `ui/Dialog.tsx`, inline `#hex` color literals in JSX `style={{ ... }}`, arbitrary inline `zIndex` / `borderRadius` overrides, and external font/CDN URLs.
-- `npm run test:ui:layout` — **101-view** live headless Chrome audit across Desktop (`1440x900`), Laptop (`1280x720`), Narrow (`1024x768`), Tablet (`820x1180`), Mobile (`390x844` & `375x667`), Quick Entry (`640x360`), `dark` / `oled` / `light` modes, alternate accent seeds (`Blue`, `Amber`), and open Radix popovers/dialogs at strict WCAG AA (`4.5:1` normal text, `3.0:1` large text).
+- `npm run test:ui:layout` — **105-view** live headless Chrome audit across Desktop (`1440x900`), Laptop (`1280x720`), Narrow (`1024x768`), Tablet (`820x1180`), Mobile (`390x844` & `375x667`), Quick Entry (`640x360`), `dark` / `oled` / `light` modes, alternate accent seeds (`Blue`, `Amber`), and open Radix popovers/dialogs at strict WCAG AA (`4.5:1` normal text, `3.0:1` large text).
 
 ### Do:
 - **Do** compose `apps/web/src/ui/` primitives (`Dialog`, `Popover`, `DropdownMenu`, `Tooltip`, `Tabs`, `Switch`, `SectionCard`, `Banner`, `Tag`, `DataTable`, `ListRow`, `Button`, `ButtonGroup`, `Field`/`FieldGrid`, `EmptyState`, `ResizeHandle`) for all new UI work.
@@ -258,4 +257,4 @@ CI and local test commands (run from the repository root) enforce this design co
 - **Don't** put hardcoded `#hex` color literals, numeric `zIndex`, or inline `borderRadius` overrides inside JSX `style={{ ... }}`.
 - **Don't** add external font or CDN URLs (`fonts.googleapis.com`, `fonts.gstatic.com`, `cdn.jsdelivr.net`, `unpkg.com`).
 - **Don't** apply `opacity < 1` to non-disabled dimmed rows/messages or wrap body text/forms in `text-transform: uppercase`.
-- **Don't** ship rounded corners on structural panels/buttons/inputs or place mobile drawers on top of `.rail`.
+- **Don't** ship rounded corners on structural panels/buttons/inputs or allow mobile drawers to lose their backdrop scrim or scroll containment.

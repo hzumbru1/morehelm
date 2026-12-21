@@ -1,6 +1,6 @@
 # Usage view
 
-The sidebar **Usage** panel answers two different questions:
+The **Usage & quotas** view (**Sidebar → More → Usage & quotas**) answers two different questions:
 
 - **Quota** — "how much of this workspace's monthly token budget is used?"
   (`GET/PUT /api/usage/quota`, see `src/usage-quota.ts`). Org-wide, current
@@ -147,7 +147,7 @@ reading as the current one would report stale data. Visibility is the conversati
 transcript can read its meter and a stranger gets the same 404 as for a
 conversation that doesn't exist.
 
-**Reading it.** The chat header clears the live reading as soon as a new
+**Reading it.** The conversation context inspector (under the right Workspace Panel's **Overview** tab and `⋯` → **Context inspector**) clears the live reading as soon as a new
 run is submitted (ephemeral chats included), shows live readings during the
 run, then refetches the recorded one when the run ends (guarded so a slow
 post-run fetch can never clobber a newer run's readings). Recorded readings

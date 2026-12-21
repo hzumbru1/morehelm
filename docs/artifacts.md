@@ -9,10 +9,10 @@ Four further kinds — **documents**, **sheets**, **slides**, and interactive
 fences, the hub also stores them server-side (versioned, editable,
 exportable, and optionally publishable via org-internal share links
 `GET /api/artifacts/shared/:token`) and lists them in the **Artifacts library**
-(the rail's Artifacts view). See "Stored rich artifacts" below.
+(left sidebar → **Artifacts**). See "Stored rich artifacts" below.
 
-Open it with the **Artifacts** button in the chat header (the button
-shows the artifact count). The panel lists every artifact in the
+Open the in-chat preview from the top-right **Workspace Panel** toggle (the icon
+shows the artifact count) and select the **Artifacts** tab. The panel lists every artifact in the
 current conversation, in message order, and stays in sync while a reply
 streams in: the in-flight streaming text is fed through the same
 detection, so an artifact appears (and grows) as its fence arrives.
@@ -298,7 +298,7 @@ and Sheets unchanged.
 
 ### Library
 
-The rail's **Artifacts** view (`components/ArtifactLibrary.tsx`)
+The sidebar's **Artifacts** library view (`components/ArtifactLibrary.tsx`)
 lists every stored artifact in the org: filter chips by kind, title
 search, and per-artifact conversation/project context with a link
 back to the conversation. Opening one shows the same renderers as

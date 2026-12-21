@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Captures crisp, up-to-date 1440×900 UI screenshots (16 images: 01–15 dark
- * mode + 16 OLED True Black with open rail Appearance popover) for
+ * mode + 16 OLED True Black with open sidebar Appearance popover) for
  * `docs/guides/images/` against a throwaway local Overseeker hub
  * (in-memory PGlite, in-process mock Open Terminal stub, dummy QA data,
  * zero real secrets or host paths).
@@ -269,6 +269,36 @@ try {
     if (!ok) throw new Error(`Visible aria-label not found: ${sel} "${label}"`)
     await sleep(160)
   }
+  const realClickAria = async (sel, label) => {
+    const pt = await ev(`(() => {
+      const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => {
+        const s = getComputedStyle(e)
+        if (s.display === 'none' || s.visibility === 'hidden') return false
+        const r = e.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) return false
+        return (e.getAttribute('aria-label') || '').trim() === ${JSON.stringify(label)}
+      })
+      if (!el) return null
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = el.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    if (!pt) throw new Error(`Visible aria-label not found for pointer click: ${sel} "${label}"`)
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await sleep(200)
+  }
+  const openSidebarMoreItem = async (label) => {
+    const visible = await ev(`[...document.querySelectorAll('.sidebar button')].some((b) => {
+      const s = getComputedStyle(b); const r = b.getBoundingClientRect()
+      return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && (b.textContent || '').trim().startsWith(${JSON.stringify(label)})
+    })`)
+    if (!visible) {
+      await clickText('.sidebar button', 'More')
+      await sleep(140)
+    }
+    await clickText('.sidebar button', label)
+  }
 
   await send('Page.enable')
   await send('Runtime.enable')
@@ -310,8 +340,10 @@ try {
   await clickText('[role="dialog"] button', 'Accept & continue')
   await waitFor(`!document.querySelector('[role="dialog"]')`, 'legal gate dismissed')
 
-  // Add device screenshot (Pair wizard -> manual Open Terminal pointing to clean local stub)
-  await clickText('.sidebar button', 'Add device')
+  // Dedicated Devices view -> Pair wizard -> manual Open Terminal pointing to clean local stub
+  await clickText('.sidebar button', 'Devices')
+  await waitFor(`!!document.querySelector('section[aria-label="Devices"]')`, 'devices pane')
+  await clickText('.devices-body button', 'Add device')
   await waitFor(
     `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('Add manually instead'))`,
     'pair wizard',
@@ -332,22 +364,16 @@ try {
   await clickText('form.device-form button[type="submit"]', 'Add Open Terminal device')
   await waitFor(`document.body.textContent.includes('Workstation Mac')`, 'device added')
 
-  // Conversation & composer controls
-  await waitFor(
-    `(() => {
-      const btn = [...document.querySelectorAll('.sidebar button[type="submit"]')].find((b) =>
-        (b.textContent || '').includes('New conversation'),
-      )
-      return !!btn && !btn.disabled
-    })()`,
-    'new conversation enabled',
-  )
-  await clickText('.sidebar button[type="submit"]', 'New conversation')
-  await waitFor(`!!document.querySelector('textarea')`, 'chat composer')
+  // Return to centered Chat-First New Conversation canvas with floating in-composer controls
+  await clickText('.sidebar button', 'New conversation')
+  await waitFor(`!!document.querySelector('.composer textarea') && document.body.textContent.includes('What are we working on?')`, 'chat composer')
+  await sleep(250)
   await shot('04-chat-workspace')
 
-  // Folder picker modal (Radix ui/Dialog)
-  await clickText('button', 'Browse…')
+  // Folder picker modal opened from in-composer `+` menu (Radix ui/DropdownMenu -> ui/Dialog)
+  await realClickAria('.composer button', 'Add attachment or option')
+  await waitFor(`!!document.querySelector('[role="menu"]')`, 'composer plus menu')
+  await clickText('[role="menuitem"]', 'Working folder')
   await waitFor(
     `(() => {
       const dlg = document.querySelector('[role="dialog"]')
@@ -361,25 +387,25 @@ try {
   await clickAria('[role="dialog"] button', 'Close dialog')
   await waitFor(`!document.querySelector('[role="dialog"]')`, 'folder picker dismissed')
 
-  // Temporary chat
-  await clickText('.sidebar button', '+ Temporary chat')
+  // Temporary chat (compact Temp trigger next to New conversation)
+  await clickAria('.sidebar button', 'Temporary chat')
   await waitFor(`document.body.textContent.includes('Close & discard')`, 'temporary chat')
   await shot('06-temporary-chat')
   await clickText('button', 'Close & discard')
   await waitFor(`!document.body.textContent.includes('Close & discard')`, 'temporary chat closed')
 
-  // Research mode drawer (left rail icon button)
-  await clickAria('nav.rail button', 'Research')
+  // Research mode drawer (Sidebar -> More -> Research)
+  await openSidebarMoreItem('Research')
   await waitFor(`!!document.querySelector('section[aria-label="Research mode"]')`, 'research panel')
   await shot('07-research-mode')
 
-  // Artifact library (left rail icon button)
-  await clickAria('nav.rail button', 'Artifacts')
+  // Artifact library (Sidebar -> Artifacts)
+  await clickText('.sidebar button', 'Artifacts')
   await waitFor(`!!document.querySelector('section[aria-label="Artifacts library"]')`, 'artifact library')
   await shot('08-artifact-library')
 
-  // Settings -> People (left rail icon button)
-  await clickAria('nav.rail button', 'Settings')
+  // Settings -> People (Sidebar footer -> Settings)
+  await clickAria('.sidebar button', 'Settings')
   await waitFor(
     `(() => {
       const s = document.querySelector('section[aria-label="Settings"]')
@@ -433,8 +459,8 @@ try {
   )
   await shot('12-settings-scim')
 
-  // Account -> TOTP 2FA & Sessions (scroll TOTP card cleanly into view below Appearance)
-  await clickAria('nav.rail button', 'Account')
+  // Account -> TOTP 2FA & Sessions (Sidebar footer profile row)
+  await clickAria('.sidebar button', 'Account')
   await waitFor(
     `!!document.querySelector('section[aria-label="Account"]') && document.body.textContent.includes('Set up two-factor authentication')`,
     'account totp form',
@@ -469,8 +495,10 @@ try {
   })()`)
   await shot('13-account-totp-security')
 
-  // Setup & Help -> Searchable Guides & AI Environment Advisor
-  await clickText('.sidebar button.sidebar-help-link', 'Setup & help')
+  // Setup & Help -> Searchable Guides & AI Environment Advisor (Help & legal menu -> Setup & help)
+  await realClickAria('.sidebar button', 'Help and legal')
+  await waitFor(`!!document.querySelector('[role="menu"]')`, 'help and legal menu')
+  await clickText('[role="menuitem"]', 'Setup & help')
   await waitFor(
     `document.body.textContent.includes('Searchable how-to guides') && document.body.textContent.includes('Copy secret-free AI audit prompt')`,
     'guides & ai advisor loaded',
@@ -481,10 +509,10 @@ try {
   await ev(`document.querySelector('#help-ai-advisor')?.scrollIntoView({ behavior: 'instant', block: 'start' })`)
   await shot('15-ai-security-advisor')
 
-  // Appearance popover on left rail in OLED True Black mode + dynamic HCT Teal accent
-  await clickAria('nav.rail button', 'Chat')
-  await waitFor(`!!document.querySelector('textarea')`, 'chat restored for appearance shot')
-  await clickAria('nav.rail button', 'Appearance')
+  // Appearance popover in sidebar footer in OLED True Black mode + dynamic HCT Teal accent
+  await clickAria('.sidebar button', 'Overseeker — back to chat')
+  await waitFor(`!!document.querySelector('.composer textarea')`, 'chat restored for appearance shot')
+  await clickAria('.sidebar button', 'Appearance')
   await waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`, 'appearance popover open')
   await clickText('.ui-popover-content[aria-label="Appearance"] [role="radio"]', 'OLED')
   await waitFor(`document.documentElement.dataset.theme === 'oled'`, 'oled surface active')

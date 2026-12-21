@@ -10,7 +10,7 @@ Overseeker includes a built-in, org-managed OAuth 2.1 + PKCE (`S256`) connector 
 
 The OAuth store applies the same ownership boundary used across Overseeker:
 
-- **Admins register apps; members own their connections.** Workspace owners and admins manage app definitions (`oauth_connector_apps`) under **Settings → Providers → OAuth Connectors**. Each member signs in individually through their browser (`oauth_user_connections`). Registering an app never lets an admin read a member's mailbox, files, or tokens, nor run requests as that member.
+- **Admins register apps; members own their connections.** Workspace owners and admins manage app definitions (`oauth_connector_apps`) under **Settings → Providers & models → OAuth Connectors**. Each member signs in individually through their browser (`oauth_user_connections`). Registering an app never lets an admin read a member's mailbox, files, or tokens, nor run requests as that member.
 - **Per-user AEAD sealing under `INSTANCE_SECRET_KEY`.**
   - App client secrets (`oauth_connector_apps.client_secret_ciphertext`) are encrypted with AES-256-GCM bound to AAD `oauth-app:<org_id>:<app_id>`.
   - Member access and refresh tokens (`oauth_user_connections.access_token_ciphertext`, `refresh_token_ciphertext`) are encrypted per `(org_id, app_id, user_id)` bound to AAD `oauth-conn:<org_id>:<app_id>:<user_id>`.
@@ -36,7 +36,7 @@ Overseeker does not ship a shared OAuth client; your organization registers its 
 
 1. **Create an Entra ID app registration** (Azure Portal / Microsoft Entra admin center → **App registrations → New registration**):
    - Choose **Single tenant** for an internal company hub (or **Multitenant** only if the hub serves multiple Microsoft tenants).
-   - Add a **Web** Redirect URI set to the exact callback URL shown in Overseeker under **Settings → Providers → OAuth Connectors**:
+   - Add a **Web** Redirect URI set to the exact callback URL shown in Overseeker under **Settings → Providers & models → OAuth Connectors**:
      ```text
      https://<your-hub-origin>/api/oauth-connectors/callback
      ```
@@ -49,14 +49,14 @@ Overseeker does not ship a shared OAuth client; your organization registers its 
 3. **Create a client secret (recommended for Web registrations):**
    - Under **Certificates & secrets → Client secrets**, create a secret and copy its value once (optional for public PKCE apps; write-only and sealed under `INSTANCE_SECRET_KEY` in Overseeker).
 4. **Register the app in Overseeker:**
-   - Open **Settings → Providers → OAuth Connectors** as a workspace owner or admin.
+   - Open **Settings → Providers & models → OAuth Connectors** as a workspace owner or admin.
    - Enter your Entra **Tenant ID** (or `common` for multitenant) and click **Fill Entra ID URLs** to populate:
      - Authorization URL: `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize`
      - Token URL: `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`
      - Provider: `Microsoft Entra ID` (Overseeker automatically sends `response_mode=query` and PKCE `S256`).
    - Fill in `Slug` (e.g. `microsoft-365`), `Display name`, `Client ID`, optional `Client Secret`, and space-separated `Scopes`, then click **Save OAuth app**.
 5. **Member sign-in:**
-   - Each workspace member opens **Settings → Providers → OAuth Connectors** and clicks **Connect** to complete Microsoft sign-in and individual consent.
+   - Each workspace member opens **Settings → Providers & models → OAuth Connectors** and clicks **Connect** to complete Microsoft sign-in and individual consent.
 
 ---
 

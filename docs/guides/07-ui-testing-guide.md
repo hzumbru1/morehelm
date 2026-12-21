@@ -3,7 +3,7 @@
 Use this printable, scannable checklist to test Overseeker in your browser today. Check **Pass** or **Fail** for each row and jot down anything surprising in **Notes**.
 
 > **Safety reminder:** Don't paste real API keys, passwords, or private tokens into bug notes or screenshots.
-> **Automated counterpart:** For repeatable layout & WCAG AA (`4.5:1` / `3.0:1`) verification across all 101 views (`dark` / `oled` / `light`, alternate HCT accents, desktop/tablet/mobile), run `npm run test:ui:layout` and `node --test tests/*.test.ts` from the repository root (see [06 — LLM Testing Playbook](06-llm-testing-playbook.md)).
+> **Automated counterpart:** For repeatable layout & WCAG AA (`4.5:1` / `3.0:1`) verification across all 105 views (`dark` / `oled` / `light`, alternate HCT accents, desktop/tablet/mobile), run `npm run test:ui:layout` and `node --test tests/*.test.ts` from the repository root (see [06 — LLM Testing Playbook](06-llm-testing-playbook.md)).
 
 **Tester:** ______________________ · **Date:** ______________________ · **Hub URL:** ______________________ · **Version:** ______________________
 
@@ -15,22 +15,22 @@ Use this printable, scannable checklist to test Overseeker in your browser today
 | --- | --- | --- | :---: | :---: | --- |
 | 1.1 | Open your Overseeker URL (via Cloudflare Tunnel or reverse proxy). | URL starts with **`https://`**, browser shows a valid padlock/secure connection, and no mixed-content errors appear. | [ ] | [ ] | |
 | 1.2 | Sign in on the first run (accept Legal Gate if prompted). | Terms/Disclaimer gate accepts cleanly and lands you in the main workspace without a redirect loop. | [ ] | [ ] | |
-| 1.3 | Open **Account** (left rail) and verify session/security options. | Active sessions list loads; TOTP 2FA setup option is visible (enable it if testing Full use device sharing). | [ ] | [ ] | |
-| 1.4 | Open **Setup & help → AI security advisor** (owner/admin). | Live checks render as `OK`/`WARN` with no secrets displayed. Plain HTTP warning is absent on HTTPS. | [ ] | [ ] | |
+| 1.3 | Click your **Account** profile row (bottom-left of sidebar) and verify session/security options. | Active sessions list loads; TOTP 2FA setup option is visible (enable it if testing Full use device sharing). | [ ] | [ ] | |
+| 1.4 | Open **Help & legal (?) → Setup & help → AI security advisor** (owner/admin). | Live checks render as `OK`/`WARN` with no secrets displayed. Plain HTTP warning is absent on HTTPS. | [ ] | [ ] | |
 
 ---
 
-## Section 2 — Appearance, Left-Rail Tooltips, Resizable Panes & Chat Productivity
+## Section 2 — Appearance, Collapsible Sidebar, In-Composer Controls & Workspace Panel
 
 | # | What to do | What should happen | Pass | Fail | Notes |
 | --- | --- | --- | :---: | :---: | --- |
-| 2.1 | Hover over each icon in the far-left navigation rail, then click **Appearance** (palette icon). | Immediate right-side hover tooltips appear for every rail icon; opening the **Appearance** popover suppresses its tooltip so overlays never collide. | [ ] | [ ] | |
-| 2.2 | Switch between **Dark**, **OLED** (True Black), and **Light** surface modes, click several of the 6 HCT accent presets, and test a custom hex color in both the rail popover and **Account → Appearance**. | Surfaces, active indicators, contrast, and text stay crisp and legible; preference persists after page reload. | [ ] | [ ] | |
+| 2.1 | Hover over utility icons in the sidebar header & footer (Search, Notifications, Collapse, Appearance, Help & legal, Log out), then click **Appearance** (palette icon) and test collapsing/re-opening the sidebar. | Hover tooltips appear cleanly; opening **Appearance** suppresses its tooltip so overlays never collide; collapsing the sidebar expands the chat canvas and shows the top-left reopen button. | [ ] | [ ] | |
+| 2.2 | Switch between **Dark**, **OLED** (True Black), and **Light** surface modes, click several of the 6 HCT accent presets, and test a custom hex color in both the sidebar **Appearance** popover and **Account → Appearance**. | Surfaces, active indicators, contrast, and text stay crisp and legible; preference persists after page reload. | [ ] | [ ] | |
 | 2.3 | Press **`Cmd+K`** (macOS) or **`Ctrl+K`** (Windows/Linux), type `oled` / `dark` / `light`, and select a surface-mode command. | Command Palette opens cleanly, filters actions, switches surface mode immediately, and `Esc` closes it. | [ ] | [ ] | |
-| 2.4 | Drag the vertical resize dividers on the **workspace sidebar**, a **Chat side drawer** (**Files**, **Diff / PR**, or **Artifacts**), the **Files** tab, and **Artifacts Library**; double-click to reset; test `Tab` + `ArrowLeft`/`ArrowRight` + `Enter`. | Panes resize smoothly without clipping/overflow, reset cleanly on double-click or `Enter`/`0`, and remember widths across page reloads. | [ ] | [ ] | |
-| 2.5 | Send a normal chat message and confirm streaming works. | Response streams smoothly without timing out or duplicating text. | [ ] | [ ] | |
-| 2.6 | Type **`@`** in the chat composer. | Skill/mention picker appears so you can attach a skill or reference inline. | [ ] | [ ] | |
-| 2.7 | Open **Context inspector** inside a conversation. | Panel shows what context is included in the prompt (no raw secrets). | [ ] | [ ] | |
+| 2.4 | Drag the vertical resize dividers on the **left sidebar**, the collapsible **Right Workspace Panel** (top-right toggle: **Overview**, **Terminal**, **Files**, **Diff**, **Browser**, **Desktop**, **Artifacts**), and **Artifacts Library**; double-click to reset; test `Tab` + `ArrowLeft`/`ArrowRight` + `Enter`. | Panes resize smoothly without clipping/overflow, reset cleanly on double-click or `Enter`/`0`, and remember widths across page reloads. | [ ] | [ ] | |
+| 2.5 | Click **+ New conversation**, choose your **Computer**, **Model**, and **Mode** (`Standard` / `Plan` / `Computer use`) in the composer bottom bar, type a prompt, and press **Enter**. | Conversation auto-creates and streams smoothly in one step without needing a separate sidebar form. | [ ] | [ ] | |
+| 2.6 | Click **`+`** in the composer bottom bar and type **`@`** or **`/`** in the prompt box. | `+` menu offers Attach file, Capture screenshot, Working folder, Saved assistant, and Temporary chat; `@` opens skill mentions and `/` opens saved prompts. | [ ] | [ ] | |
+| 2.7 | Open **Context inspector** via the top-right **`⋯`** menu (or Right Workspace Panel → **Overview → Inspect context**). | Panel shows what context is included in the prompt (no raw secrets). | [ ] | [ ] | |
 | 2.8 | Type a short **Steering note**, save it, and send another message. | Confirmation says the steering note is saved and pinned near the end of every new prompt; the reply respects it. | [ ] | [ ] | |
 
 ---
@@ -39,9 +39,9 @@ Use this printable, scannable checklist to test Overseeker in your browser today
 
 | # | What to do | What should happen | Pass | Fail | Notes |
 | --- | --- | --- | :---: | :---: | --- |
-| 3.1 | Pair/connect a computer running **Ollama** or **Unsloth Studio** (if available). | Device appears online under **Devices**. | [ ] | [ ] | |
-| 3.2 | Go to **Settings → Providers & models** and click **Look for model servers on this device**. | Button switches to *Looking for model servers…* and discovers any reachable local model server (or cleanly reports none found). | [ ] | [ ] | |
-| 3.3 | Select a discovered local model and send a test chat prompt. | Response streams back from your local model server without crashing or hanging. | [ ] | [ ] | |
+| 3.1 | Click **Devices** in the left sidebar and pair/connect a computer running **Ollama** or **Unsloth Studio** (if available). | Device appears online in the **Devices** view and is selectable in the chat composer's **Computer** picker. | [ ] | [ ] | |
+| 3.2 | Go to **Settings → Providers & models → Local providers** and click **Scan this device** (or **Add local provider**). | Discovers reachable local model servers (e.g., Unsloth Studio on `:8888`, Ollama on `:11434`) or cleanly reports none found; **Probe** lists available models. | [ ] | [ ] | |
+| 3.3 | Select a discovered local model from the bottom bar of the chat composer and send a test chat prompt. | Response streams back from your local model server without crashing or hanging. | [ ] | [ ] | |
 
 ---
 

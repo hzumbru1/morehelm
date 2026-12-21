@@ -695,8 +695,8 @@ past a hundred million tokens are discarded rather than clamped.
 
 The picker shows one labelled number per option ("536k loaded", "256k max ·
 not loaded"), since a native dropdown row has no room for the story and a bare
-"256k ctx" was the original bug. The chosen model gets the full line under the
-chat header and in the new-conversation form, Settings lists every fact, and a
+"256k ctx" was the original bug. The chosen model gets the full line in the
+right Workspace Panel's **Overview** tab and on the New Chat composer, Settings lists every fact, and a
 model whose server said nothing says exactly that. The wording lives in pure
 helpers in shared, tested from the server suite, because the web app has no
 test runner and these sentences are behaviour.
@@ -837,24 +837,25 @@ the equivalent `?auth_token=` query).
 
 ## Web UI
 
-- **Conversation list** — a model select in the new-conversation form,
-  grouped by provider, with the device default marked; hidden while the
-  harness is not OpenCode.
-- **Chat header** — a model select for the open conversation; changing it
-  PATCHes the conversation and applies from the next run (disabled while a
-  run is in flight). A stored model the device no longer offers still shows,
-  marked "(no longer offered)"; the next run fails fast with the reason. Each
-  option carries one labelled context number, the chosen model gets its full
-  fact line beside the run context meter (see `docs/usage.md`), and a switch
-  the last run certainly wouldn't have fit asks first without ever blocking.
-- **Settings → Providers** (owners/admins) — device selector + the device's
+- **New Chat & active chat composer** — a model select in the bottom bar of
+  the chat composer (for both new conversations and open chats), grouped by
+  provider, with the device default marked; hidden while the harness is not
+  OpenCode. Changing it on an open chat PATCHes the conversation and applies
+  from the next run (disabled while a run is in flight). A stored model the
+  device no longer offers still shows, marked "(no longer offered)"; the next
+  run fails fast with the reason. Each option carries one labelled context
+  number, the chosen model gets its full fact line in the right Workspace
+  Panel's **Overview** tab beside the run context meter (see `docs/usage.md`),
+  and a switch the last run certainly wouldn't have fit asks first without ever
+  blocking.
+- **Settings → Providers & models** (owners/admins) — device selector + the device's
   providers/models (default badge, unavailable note, discovery error), and
   for a remote device a per-provider credential status (delivered / device
   has its own key / no key) with Deliver and Remove actions plus the
   `opencode auth login` fallback steps. Below that, the credential form:
   provider id + optional env var + API key (password input), and a table of
   stored keys with Clear (two-step confirm).
-- **Settings → Providers, ChatGPT subscription** — a per-device section
+- **Settings → Providers & models, ChatGPT subscription** — a per-device section
   under the model list: the detected sign-in state for a local device
   (connected and active / connected but not the active login / not
   connected / could not check), the sign-in steps for the device (browser
@@ -863,14 +864,13 @@ the equivalent `?auth_token=` query).
   subscription)" in the model selects as well; a dormant sign-in is
   called out on the provider row and in the section, never merged into
   the active API-key login's identity.
-- **Settings → Providers, local providers** — the device's configured local
+- **Settings → Providers & models, local providers** — the device's configured local
   endpoints (kind, base URL, model count, delivered / delivered-stale /
   not-delivered badges for remote devices, per-provider endpoint errors)
   with Edit, Discover (local devices), Deliver / Remove from device
   (remote devices) and Delete actions, plus an add/edit form (kind, provider
-  id for custom, base URL, model list for custom). The model selects in the
-  conversation form and the chat header also surface an unavailable
-  provider's error under the select.
+  id for custom, base URL, model list for custom). The model select in the
+  composer also surfaces an unavailable provider's error directly beneath it.
 
 ## Unsloth Studio
 
