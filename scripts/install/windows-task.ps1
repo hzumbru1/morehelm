@@ -315,6 +315,36 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
             $env:OPEN_TERMINAL_CORS_ALLOWED_ORIGINS = $corsOrigins
         }
     }
+    # Refresh Machine + User PATH and ensure common user-level CLI locations
+    # (including OpenCode's default ~/.opencode/bin and npm globals) are on PATH
+    # so Open Terminal discovers opencode out of the box.
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $pathParts = @()
+    if ($env:USERPROFILE) {
+        $pathParts += (Join-Path $env:USERPROFILE '.opencode\bin')
+        $pathParts += (Join-Path $env:USERPROFILE '.local\bin')
+    }
+    if ($env:APPDATA) { $pathParts += (Join-Path $env:APPDATA 'npm') }
+    $openTerminalDir = Split-Path -Parent $openTerminalExe
+    if ($openTerminalDir) { $pathParts += $openTerminalDir }
+    if ($userPath) { $pathParts += ($userPath -split ';') }
+    if ($machinePath) { $pathParts += ($machinePath -split ';') }
+    if ($env:Path) { $pathParts += ($env:Path -split ';') }
+    $dedupedPath = New-Object System.Collections.Generic.List[string]
+    $seenPath = @{}
+    foreach ($entry in $pathParts) {
+        $trimmed = "$entry".Trim()
+        if (-not $trimmed) { continue }
+        $key = $trimmed.ToLowerInvariant()
+        if ($seenPath.ContainsKey($key)) { continue }
+        $seenPath[$key] = $true
+        $dedupedPath.Add($trimmed)
+    }
+    if ($dedupedPath.Count -gt 0) {
+        $env:Path = ($dedupedPath -join ';')
+    }
+
     $argumentLine = 'run --host {0} --port {1}' -f $BindHost, $Port
     $workingDirectory = $env:USERPROFILE
     if (-not $workingDirectory) { $workingDirectory = $RootPath }

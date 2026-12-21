@@ -1,8 +1,10 @@
 import type { RichArtifactKind } from './artifacts.js'
 
 export * from './artifacts.js'
+export * from './sheets.js'
 export * from './prompts.js'
 export * from './model-facts.js'
+export * from './mcp-catalog.js'
 import type { ProviderModel } from './model-facts.js'
 
 export type Role = 'owner' | 'admin' | 'member'
@@ -40,6 +42,12 @@ export interface SessionUser {
    * Only instance admins may read/change the Settings → Instance surface.
    */
   instanceAdmin: boolean
+  /**
+   * True when the legacy Docker / OpenChamber Workspaces panel should appear
+   * in the sidebar (`OVERSEEKER_ENABLE_WORKSPACES=1` or the org already has
+   * registered workspace rows). Omitted when false.
+   */
+  workspacesEnabled?: boolean
 }
 
 export interface Device {
@@ -193,6 +201,8 @@ export interface Conversation {
    * an empty array disables org MCP injection for this chat.
    */
   enabledMcpServers?: string[]
+  /** Per-conversation opted-in hub connector keys (`activepieces`, `oauth:<appId>`). */
+  enabledConnectors?: string[]
   /**
    * Project the conversation belongs to (see docs/projects.md). Absent
    * means the conversation is ungrouped and behaves exactly as before.

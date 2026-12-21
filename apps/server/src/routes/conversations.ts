@@ -53,6 +53,11 @@ import {
   revokeComputerUseGrantsForConversation,
 } from '../computer-use.js'
 import {
+  parseConversationEnabledConnectors,
+  parseStoredEnabledConnectors,
+  revokeConnectorGrantsForConversation,
+} from '../connector-mcp-proxy.js'
+import {
   acquireConversationWorkHold,
   hasConversationWorkHold,
   isColdArchiving,
@@ -84,6 +89,8 @@ export interface ConversationRow {
   computer_use?: number
   /** Optional JSON array of target-bound MCP consents (#42); NULL = no choice stored. */
   enabled_mcp_servers_json?: string | null
+  /** Optional JSON array of opted-in hub connector keys (`activepieces`, `oauth:<appId>`). */
+  enabled_connectors_json?: string | null
   /** Project the conversation belongs to, or null when ungrouped (see docs/projects.md). */
   project_id: string | null
   title: string
@@ -110,7 +117,7 @@ export interface ConversationRow {
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens`
 
 export interface MessageRow {
   id: string
@@ -125,6 +132,59 @@ export interface MessageRow {
   /** 1 when hidden from model context (creator-only toggle). */
   hidden_from_context?: number
   created_at: string
+}
+
+/** Default placeholder title replaced automatically on the first prompt. */
+export const DEFAULT_CONVERSATION_TITLE = 'New conversation'
+
+/**
+ * Derive a clean, concise conversation title from the first user prompt (or
+ * attachment filename). Strips leading `/command` or `@mention` prefixes when
+ * body text follows, collapses whitespace and markdown symbols, and truncates
+ * cleanly on a word boundary to at most 60 characters.
+ */
+export function deriveConversationTitleFromPrompt(
+  rawText: string,
+  fallbackFilename?: string,
+): string | null {
+  let cleaned = rawText
+    .replace(/\r\n?/g, '\n')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .trim()
+  // If a prompt starts with a slash command or @mention followed by actual prose,
+  // drop the leading tag so the title reads naturally.
+  const withoutPrefix = cleaned.replace(/^(?:[/@][a-zA-Z0-9._-]+\s+)+/, '').trim()
+  if (withoutPrefix.length >= 6) cleaned = withoutPrefix
+  cleaned = cleaned
+    .replace(/^[#>*\-\s]+/, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) {
+    const fname = fallbackFilename?.trim()
+    if (!fname) return null
+    cleaned = fname
+  }
+  const MAX_AUTO_LEN = 60
+  if (cleaned.length <= MAX_AUTO_LEN) return cleaned
+  const slice = cleaned.slice(0, MAX_AUTO_LEN - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= 24 ? slice.slice(0, lastSpace) : slice
+  return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
+}
+
+function parseConversationTitle(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new BadRequestError('title must be a non-empty string')
+  }
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  if (trimmed.length === 0) {
+    throw new BadRequestError('title must not be empty')
+  }
+  if (trimmed.length > MAX_TITLE_LENGTH) {
+    throw new BadRequestError(`title must be ${MAX_TITLE_LENGTH} characters or fewer`)
+  }
+  return trimmed
 }
 
 export function rowToConversation(row: ConversationRow): Conversation {
@@ -144,6 +204,8 @@ export function rowToConversation(row: ConversationRow): Conversation {
   if (row.computer_use === 1) conversation.computerUse = true
   const enabledMcps = parseStoredEnabledMcpServers(row.enabled_mcp_servers_json)
   if (enabledMcps !== null) conversation.enabledMcpServers = enabledMcps
+  const enabledConnectors = parseStoredEnabledConnectors(row.enabled_connectors_json)
+  if (enabledConnectors.length > 0) conversation.enabledConnectors = enabledConnectors
   if (row.project_id) conversation.projectId = row.project_id
   if (row.archived_at) conversation.archivedAt = row.archived_at
   if (row.cold_archived_at) conversation.coldArchivedAt = row.cold_archived_at
@@ -1044,6 +1106,7 @@ export function registerConversationRoutes(
         conversationIdParam(request),
       )
       const body = asRecord(request.body)
+      const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title')
       const hasModel = Object.prototype.hasOwnProperty.call(body, 'model')
       const hasCwd = Object.prototype.hasOwnProperty.call(body, 'cwd')
       const hasPlanMode = Object.prototype.hasOwnProperty.call(body, 'planMode')
@@ -1051,12 +1114,15 @@ export function registerConversationRoutes(
       const hasEnabledMcps =
         Object.prototype.hasOwnProperty.call(body, 'enabledMcpServers') ||
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
+      const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasProjectId) {
+      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'model, cwd, planMode, computerUse, enabledMcpServers or projectId is required',
+          'title, model, cwd, planMode, computerUse, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
+
+      const title = hasTitle ? parseConversationTitle(body.title) : row.title
 
       const model = hasModel
         ? body.model === null
@@ -1163,13 +1229,23 @@ export function registerConversationRoutes(
           ? null
           : JSON.stringify(boundMcps)
         : (row.enabled_mcp_servers_json ?? null)
+      const parsedConnectors = hasEnabledConnectors
+        ? parseConversationEnabledConnectors(body.enabledConnectors)
+        : undefined
+      const enabledConnectorsJson = hasEnabledConnectors
+        ? parsedConnectors && parsedConnectors.length > 0
+          ? JSON.stringify(parsedConnectors)
+          : null
+        : (row.enabled_connectors_json ?? null)
 
       if (
+        title === row.title &&
         model === row.model &&
         cwd === row.cwd &&
         planMode === (row.plan_mode === 1) &&
         computerUse === (row.computer_use === 1) &&
         enabledMcpServersJson === (row.enabled_mcp_servers_json ?? null) &&
+        enabledConnectorsJson === (row.enabled_connectors_json ?? null) &&
         projectId === row.project_id
       ) {
         return reply.send(rowToConversation(row))
@@ -1177,19 +1253,28 @@ export function registerConversationRoutes(
 
       const now = nowIso()
       await db.run(
-        'UPDATE conversations SET model = $1, cwd = $2, plan_mode = $3, computer_use = $4, enabled_mcp_servers_json = $5, project_id = $6, updated_at = $7 WHERE id = $8 AND org_id = $9',
+        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, enabled_mcp_servers_json = $6, enabled_connectors_json = $7, project_id = $8, updated_at = $9 WHERE id = $10 AND org_id = $11',
         [
+          title,
           model,
           cwd,
           planMode ? 1 : 0,
           computerUse ? 1 : 0,
           enabledMcpServersJson,
+          enabledConnectorsJson,
           projectId,
           now,
           row.id,
           session.org.id,
         ],
       )
+      if (hasEnabledConnectors && enabledConnectorsJson !== (row.enabled_connectors_json ?? null)) {
+        const previous = parseStoredEnabledConnectors(row.enabled_connectors_json)
+        const nextSet = new Set(parseStoredEnabledConnectors(enabledConnectorsJson))
+        if (previous.some((key) => !nextSet.has(key))) {
+          revokeConnectorGrantsForConversation(session.org.id, row.id)
+        }
+      }
       // The two toggles a running agent has to feel immediately, not at
       // its next tool call. Switching computer use off revokes the run's
       // grant outright, which answers any approval card still waiting
@@ -1214,6 +1299,7 @@ export function registerConversationRoutes(
         targetType: 'conversation',
         targetId: row.id,
         metadata: {
+          ...(title !== row.title ? { titleChanged: true } : {}),
           ...(model !== row.model ? { model } : {}),
           ...(cwd !== row.cwd ? { cwd } : {}),
           ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),

@@ -77,6 +77,8 @@ interface PrimaryMembershipRow {
   role: Role
   /** `EXISTS(instance_admins …)`; PGlite/pg report a real boolean. */
   instance_admin: boolean
+  /** `EXISTS(workspaces …)` for the org; hides legacy Docker Workspaces UI unless used. */
+  has_workspaces: boolean
 }
 
 /** Raised by registerUser when the email is already taken. */
@@ -643,7 +645,8 @@ export async function primarySessionUser(db: Db, userId: string): Promise<Sessio
     `SELECT u.id AS user_id, u.email, u.name,
             o.id AS org_id, o.name AS org_name, o.slug AS org_slug,
             m.role AS role,
-            EXISTS (SELECT 1 FROM instance_admins ia WHERE ia.user_id = u.id) AS instance_admin
+            EXISTS (SELECT 1 FROM instance_admins ia WHERE ia.user_id = u.id) AS instance_admin,
+            EXISTS (SELECT 1 FROM workspaces w WHERE w.org_id = o.id) AS has_workspaces
        FROM users u
        JOIN memberships m ON m.user_id = u.id
        JOIN orgs o ON o.id = m.org_id
@@ -655,12 +658,17 @@ export async function primarySessionUser(db: Db, userId: string): Promise<Sessio
     [userId],
   )
   if (!row) return null
+  const workspacesEnabled =
+    ['1', 'true', 'yes', 'on'].includes(
+      (process.env.OVERSEEKER_ENABLE_WORKSPACES ?? '').trim().toLowerCase(),
+    ) || Boolean(row.has_workspaces)
   return {
     user: { id: row.user_id, email: row.email, name: row.name },
     org: { id: row.org_id, name: row.org_name, slug: row.org_slug },
     role: row.role,
     // Defensive: some drivers can surface EXISTS as 0/1 instead of a boolean.
     instanceAdmin: Boolean(row.instance_admin),
+    ...(workspacesEnabled ? { workspacesEnabled: true } : {}),
   }
 }
 

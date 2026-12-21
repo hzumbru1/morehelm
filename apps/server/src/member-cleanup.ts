@@ -41,6 +41,7 @@ import { nowIso } from './db.js'
 import { AUDIT_ACTIONS, writeAuditOrThrow } from './audit.js'
 import { destroyUserSessions } from './auth.js'
 import { revokeComputerUseGrantsForUser } from './computer-use.js'
+import { revokeConnectorGrantsForUser } from './connector-mcp-proxy.js'
 import type { BrowserTabCloseFn } from './device-grants.js'
 import { createNotification } from './notifications.js'
 import {
@@ -162,6 +163,10 @@ export async function cleanupOrgMemberData(
   ])
   await tx.run('DELETE FROM user_instructions WHERE org_id = $1 AND user_id = $2', [orgId, userId])
   await tx.run('DELETE FROM user_org_skill_settings WHERE org_id = $1 AND user_id = $2', [
+    orgId,
+    userId,
+  ])
+  await tx.run('DELETE FROM user_monthly_token_quotas WHERE org_id = $1 AND user_id = $2', [
     orgId,
     userId,
   ])
@@ -507,6 +512,7 @@ export async function offboardLiveMemberWork(
   userId: string,
   reason: MemberWorkCancelReason = 'offboarded',
 ): Promise<LiveWorkOffboardingSummary> {
+  revokeConnectorGrantsForUser(orgId, userId)
   const [runResult, ephemeralSessionsDisposed] = await Promise.all([
     deps.runs
       ? deps.runs.cancelForUser(

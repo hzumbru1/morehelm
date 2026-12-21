@@ -1587,11 +1587,14 @@ export function createConversation(input: {
 export function updateConversation(
   id: string,
   input: {
+    title?: string
     model?: string | null
     cwd?: string | null
     planMode?: boolean
     computerUse?: boolean
     enabledMcpServers?: string[] | null
+    /** Per-conversation opted-in hub connectors (e.g. `activepieces`, `oauth:<slug>`). */
+    enabledConnectors?: string[] | null
     /**
      * The one server this write deliberately toggled. The hub binds a
      * fresh consent only for that server, so a tab that loaded before
@@ -2576,8 +2579,7 @@ export function getUsageQuota(): Promise<UsageQuota> {
   return request<unknown>('/api/usage/quota').then(normalizeQuota)
 }
 
-/**
- * `PUT /api/usage/quota` — owners/admins set or clear (`null`) the monthly
+/** `PUT /api/usage/quota` — owners/admins set or clear (`null`) the monthly
  * token limit. Returns the updated quota in the same shape as the GET.
  */
 export function updateUsageQuota(monthlyTokenLimit: number | null): Promise<UsageQuota> {
@@ -2585,6 +2587,42 @@ export function updateUsageQuota(monthlyTokenLimit: number | null): Promise<Usag
     method: 'PUT',
     body: JSON.stringify({ monthlyTokenLimit }),
   }).then(normalizeQuota)
+}
+
+export interface MemberQuotaEntry {
+  userId: string
+  name: string
+  email: string
+  role: Role
+  customMonthlyTokenLimit: number | null
+  effectiveMonthlyTokenLimit: number | null
+  usedTokens: number
+  updatedAt: string | null
+}
+
+export interface MemberQuotasResponse {
+  orgDefaultPerUserLimit: number | null
+  periodStart: string
+  members: MemberQuotaEntry[]
+}
+
+/** `GET /api/usage/member-quotas` — owners/admins list per-member monthly token caps. */
+export function getMemberQuotas(): Promise<MemberQuotasResponse> {
+  return request<MemberQuotasResponse>('/api/usage/member-quotas')
+}
+
+/** `PUT /api/usage/member-quotas/:userId` — owners/admins set or clear one member's monthly cap. */
+export function updateMemberQuota(
+  userId: string,
+  monthlyTokenLimit: number | null,
+): Promise<MemberQuotaEntry> {
+  return request<MemberQuotaEntry>(
+    `/api/usage/member-quotas/${encodeURIComponent(userId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ monthlyTokenLimit }),
+    },
+  )
 }
 
 /**
@@ -5725,6 +5763,37 @@ export function disableTotp(password: string, code: string): Promise<AccountTotp
 }
 
 /* --------------------------------- environment & security diagnostics ---- */
+
+export interface OAuthConnectorAppSummary {
+  id: string
+  slug: string
+  name: string
+  provider: 'microsoft' | 'generic'
+  authorizationUrl: string
+  tokenUrl: string
+  clientId: string
+  hasClientSecret: boolean
+  scopes: string[]
+  mcpUrl: string | null
+  enabled: boolean
+  connection: {
+    connected: boolean
+    expiresAt?: string | null
+    scope?: string | null
+    accountLabel?: string | null
+    connectedAt?: string | null
+  }
+}
+
+export interface OAuthConnectorsListResponse {
+  callbackUrl: string
+  apps: OAuthConnectorAppSummary[]
+}
+
+/** `GET /api/oauth-connectors` — org OAuth connector apps and caller connection status. */
+export function listOAuthConnectors(): Promise<OAuthConnectorsListResponse> {
+  return request<OAuthConnectorsListResponse>('/api/oauth-connectors')
+}
 
 export function getOrgDiagnostics(): Promise<OrgDiagnosticsReport> {
   return request<OrgDiagnosticsReport>('/api/org/diagnostics')

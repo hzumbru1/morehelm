@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
+  AtMentionItem,
   Device,
   DeviceProviders,
   HarnessId,
+  McpServer,
+  OrgPlugin,
   OrgSkill,
   Project,
   SavedPrompt,
+  SlashCompletionItem,
 } from '@overseeker/shared'
 import {
-  filterSavedPrompts,
+  filterAtMentions,
+  filterSlashCompletions,
+  firstPromptPlaceholder,
   modelFactsLine,
   modelOptionSuffix,
   slashCommandQuery,
@@ -21,6 +27,8 @@ import {
   errorMessage,
   getDeviceProviders,
   listAssistants,
+  listMcpServers,
+  listOrgPlugins,
   listOrgSkills,
   listProjectPrompts,
   listUserPrompts,
@@ -69,6 +77,8 @@ export interface NewChatCanvasProps {
   onPendingScreenshotConsumed?: () => void
   /** Pre-arm temporary chat mode when opened from a temporary-chat shortcut. */
   initialEphemeral?: boolean
+  /** Pre-select a project when opened from a Project workspace's "New chat in project" button. */
+  initialProjectId?: string | null
 }
 
 type RunMode = 'standard' | 'plan' | 'computer_use'
@@ -88,13 +98,14 @@ export function NewChatCanvas({
   pendingScreenshotId = null,
   onPendingScreenshotConsumed,
   initialEphemeral = false,
+  initialProjectId = null,
 }: NewChatCanvasProps) {
   const activeDevice =
     devices.find((device) => device.id === selectedDeviceId) ?? devices[0] ?? null
   const [input, setInput] = useState('')
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState('')
-  const [projectId, setProjectId] = useState('')
+  const [projectId, setProjectId] = useState(initialProjectId ?? '')
   const [mode, setMode] = useState<RunMode>('standard')
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
   const [files, setFiles] = useState<File[]>([])
@@ -115,6 +126,8 @@ export function NewChatCanvas({
   const [createAssistantError, setCreateAssistantError] = useState('')
   const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>([])
   const [orgSkills, setOrgSkills] = useState<OrgSkill[]>([])
+  const [orgPlugins, setOrgPlugins] = useState<OrgPlugin[]>([])
+  const [orgMcps, setOrgMcps] = useState<McpServer[]>([])
   const [slashIndex, setSlashIndex] = useState(0)
   const [atIndex, setAtIndex] = useState(0)
   const [dragOver, setDragOver] = useState(false)
@@ -173,7 +186,7 @@ export function NewChatCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeDevice?.id])
 
-  // Load saved prompts and org skills for `/` and `@` autocomplete.
+  // Load saved prompts, org skills, plugins, and MCP servers for `/` and `@` autocomplete.
   useEffect(() => {
     let active = true
     Promise.all([
@@ -182,13 +195,16 @@ export function NewChatCanvas({
     ]).then(([userPrompts, projectPrompts]) => {
       if (active) setSavedPrompts([...projectPrompts, ...userPrompts])
     })
-    listOrgSkills()
-      .then((loaded) => {
-        if (active) setOrgSkills(loaded.filter((skill) => skill.enabled))
-      })
-      .catch(() => {
-        if (active) setOrgSkills([])
-      })
+    Promise.all([
+      listOrgSkills().catch(() => [] as OrgSkill[]),
+      listOrgPlugins().catch(() => [] as OrgPlugin[]),
+      listMcpServers().catch(() => [] as McpServer[]),
+    ]).then(([loadedSkills, loadedPlugins, loadedMcps]) => {
+      if (!active) return
+      setOrgSkills(loadedSkills.filter((skill) => skill.enabled))
+      setOrgPlugins(loadedPlugins.filter((plugin) => plugin.enabled))
+      setOrgMcps(loadedMcps.filter((mcp) => mcp.enabled))
+    })
     return () => {
       active = false
     }
@@ -221,25 +237,31 @@ export function NewChatCanvas({
   }, [pendingScreenshotId, onPendingScreenshotConsumed])
 
   const slashQuery = useMemo(() => slashCommandQuery(input), [input])
-  const slashMatches = useMemo(
-    () => (slashQuery !== null ? filterSavedPrompts(savedPrompts, slashQuery) : []),
-    [savedPrompts, slashQuery],
+  const slashMatches = useMemo<SlashCompletionItem[]>(
+    () =>
+      slashQuery !== null
+        ? filterSlashCompletions(slashQuery, {
+            prompts: savedPrompts,
+            skills: orgSkills,
+            plugins: orgPlugins,
+          })
+        : [],
+    [savedPrompts, orgSkills, orgPlugins, slashQuery],
   )
   const slashOpen = slashMatches.length > 0 && !busy
 
   const atQuery = useMemo(() => {
-    const match = /(?:^|\s)@([a-z0-9-]*)$/i.exec(input)
+    const match = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(input)
     return match ? match[1]!.toLowerCase() : null
   }, [input])
-  const atMatches = useMemo(() => {
+  const atMatches = useMemo<AtMentionItem[]>(() => {
     if (atQuery === null || slashOpen) return []
-    return orgSkills
-      .filter(
-        (skill) =>
-          skill.slug.toLowerCase().includes(atQuery) || skill.name.toLowerCase().includes(atQuery),
-      )
-      .slice(0, 8)
-  }, [orgSkills, atQuery, slashOpen])
+    return filterAtMentions(atQuery, {
+      skills: orgSkills,
+      plugins: orgPlugins,
+      mcps: orgMcps,
+    })
+  }, [orgSkills, orgPlugins, orgMcps, atQuery, slashOpen])
   const atOpen = atMatches.length > 0 && !busy
 
   const chosenModel = useMemo(() => {
@@ -353,14 +375,26 @@ export function NewChatCanvas({
     }
   }
 
-  function selectSavedPrompt(prompt: SavedPrompt) {
-    setInput(prompt.body)
+  function selectSlashItem(item: SlashCompletionItem) {
+    if (item.kind === 'prompt') {
+      setInput(item.prompt.body)
+      setSlashIndex(0)
+      const placeholder = firstPromptPlaceholder(item.prompt.body)
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current
+        if (!textarea) return
+        textarea.focus()
+        if (placeholder) textarea.setSelectionRange(placeholder.start, placeholder.end)
+      })
+      return
+    }
+    setInput(`/${item.slug} `)
     setSlashIndex(0)
     textareaRef.current?.focus()
   }
 
-  function selectAtSkill(skill: OrgSkill) {
-    setInput((prev) => prev.replace(/@[a-z0-9-]*$/i, `@${skill.slug} `))
+  function selectAtMention(item: AtMentionItem) {
+    setInput((prev) => prev.replace(/@[a-z0-9_-]*$/i, `@${item.slug} `))
     setAtIndex(0)
     textareaRef.current?.focus()
   }
@@ -413,10 +447,10 @@ export function NewChatCanvas({
         setSlashIndex((idx) => (idx - 1 + slashMatches.length) % slashMatches.length)
         return
       }
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
         event.preventDefault()
         const picked = slashMatches[Math.min(slashIndex, slashMatches.length - 1)]
-        if (picked) selectSavedPrompt(picked)
+        if (picked) selectSlashItem(picked)
         return
       }
       if (event.key === 'Escape') {
@@ -436,10 +470,10 @@ export function NewChatCanvas({
         setAtIndex((idx) => (idx - 1 + atMatches.length) % atMatches.length)
         return
       }
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
         event.preventDefault()
         const picked = atMatches[Math.min(atIndex, atMatches.length - 1)]
-        if (picked) selectAtSkill(picked)
+        if (picked) selectAtMention(picked)
         return
       }
     }
@@ -654,9 +688,9 @@ export function NewChatCanvas({
                 />
 
                 {slashOpen ? (
-                  <ul className="slash-menu" role="listbox" aria-label="Saved prompts">
-                    {slashMatches.map((prompt, index) => (
-                      <li key={prompt.id}>
+                  <ul className="slash-menu" role="listbox" aria-label="Slash commands, prompts, skills, and plugins">
+                    {slashMatches.map((item, index) => (
+                      <li key={item.key}>
                         <button
                           type="button"
                           role="option"
@@ -667,23 +701,21 @@ export function NewChatCanvas({
                               : 'slash-item'
                           }
                           onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectSavedPrompt(prompt)}
+                          onClick={() => selectSlashItem(item)}
                         >
-                          <span className="slash-name">/{prompt.name}</span>
-                          {prompt.description ? (
-                            <span className="muted small">{prompt.description}</span>
+                          <span className="slash-name">/{item.trigger}</span>
+                          {item.description ? (
+                            <span className="muted small">{item.description}</span>
                           ) : null}
-                          <span className="slash-scope">
-                            {prompt.scope === 'project' ? 'Project' : 'Mine'}
-                          </span>
+                          <span className="slash-scope">{item.badge}</span>
                         </button>
                       </li>
                     ))}
                   </ul>
                 ) : atOpen ? (
-                  <ul className="slash-menu" role="listbox" aria-label="Skills">
-                    {atMatches.map((skill, index) => (
-                      <li key={skill.slug}>
+                  <ul className="slash-menu" role="listbox" aria-label="Mention skills, plugins, and MCP servers">
+                    {atMatches.map((item, index) => (
+                      <li key={item.key}>
                         <button
                           type="button"
                           role="option"
@@ -694,11 +726,11 @@ export function NewChatCanvas({
                               : 'slash-item'
                           }
                           onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectAtSkill(skill)}
+                          onClick={() => selectAtMention(item)}
                         >
-                          <span className="slash-name">@{skill.slug}</span>
-                          <span className="muted small">{skill.name}</span>
-                          <span className="slash-scope">Skill</span>
+                          <span className="slash-name">@{item.slug}</span>
+                          <span className="muted small">{item.label}</span>
+                          <span className="slash-scope">{item.badge}</span>
                         </button>
                       </li>
                     ))}

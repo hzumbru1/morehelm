@@ -289,6 +289,14 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     retention: 'Until the identity provider removes the seat or the member leaves.',
     offboarding: cleaned('deleted', 'Every group seat in the org is deleted, so a mapped group cannot quietly restore a role.'),
   }),
+  orgRelation('user_monthly_token_quotas', 'user_id', {
+    access: 'Org owners and admins read and set individual per-member monthly token cap overrides; chat quota enforcement reads the caller\'s own row.',
+    retention: 'Until cleared by an admin or the member leaves the org.',
+    offboarding: cleaned('deleted', 'Per-member monthly token cap override is removed when the member leaves the org.'),
+    explainedColumns: {
+      updated_by: 'Admin who set the per-member monthly token cap override; audit attribution only.',
+    },
+  }),
 
   // ---- A person inside one org ----------------------------------------------
   userInOrg('devices', 'owner_user_id', {

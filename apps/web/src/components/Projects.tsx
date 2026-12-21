@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, FormEvent } from 'react'
+import type { ChangeEvent, DragEvent, FormEvent } from 'react'
 import type { ChatAttachment, Conversation, Project, SavedPrompt } from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
@@ -17,99 +17,30 @@ import {
   uploadProjectAttachment,
 } from '../api.js'
 import { SavedPromptManager } from './SavedPrompts.js'
-import { Banner, EmptyState } from '../ui/index.js'
+import { Banner, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 
 interface ProjectsPanelProps {
   projects: Project[]
-  conversations: Conversation[]
-  selectedConversationId: string | null
-  onSelectConversation: (id: string) => void
-  /** Re-fetch the project list (after create/edit/delete/upload). */
+  activeProjectId?: string | null
+  canManageProjects?: boolean
+  onOpenProject: (id: string) => void
+  /** Re-fetch the project list (after create). */
   onProjectsChanged: () => void
-  /** Re-fetch the conversation list (after a delete unassigns conversations). */
-  onConversationsChanged: () => void
 }
 
 export function ProjectsPanel({
   projects,
-  conversations,
-  selectedConversationId,
-  onSelectConversation,
+  activeProjectId = null,
+  canManageProjects = true,
+  onOpenProject,
   onProjectsChanged,
-  onConversationsChanged,
 }: ProjectsPanelProps) {
-  const [sectionOpen, setSectionOpen] = useState(false)
+  const [sectionOpen, setSectionOpen] = useState(projects.length > 0)
   const [creatingOpen, setCreatingOpen] = useState(false)
-  const [expandedId, setExpandedId] = useState<string | null>(null)
   const [createName, setCreateName] = useState('')
   const [createDescription, setCreateDescription] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState('')
-  const [editName, setEditName] = useState('')
-  const [editDescription, setEditDescription] = useState('')
-  const [editInstructions, setEditInstructions] = useState('')
-  const [editBusy, setEditBusy] = useState(false)
-  const [editError, setEditError] = useState('')
-  const [editSaved, setEditSaved] = useState(false)
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
-  const [attachmentsLoading, setAttachmentsLoading] = useState(false)
-  const [attachError, setAttachError] = useState('')
-  const [attaching, setAttaching] = useState(false)
-  const [projectPrompts, setProjectPrompts] = useState<SavedPrompt[]>([])
-  const [promptsError, setPromptsError] = useState('')
-  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
-  const [deleteBusy, setDeleteBusy] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-
-  const expanded = projects.find((project) => project.id === expandedId) ?? null
-
-  // Reset the edit form and file list when another project is opened. The
-  // edit fields are user-owned once opened: a projects refresh (after a
-  // save or an upload) must not reset them and wipe unsaved typing, so
-  // this deliberately depends only on which project is open.
-  useEffect(() => {
-    setEditError('')
-    setEditSaved(false)
-    setAttachError('')
-    setConfirmingDeleteId(null)
-    const open = projects.find((project) => project.id === expandedId) ?? null
-    if (!open) {
-      setAttachments([])
-      setProjectPrompts([])
-      return
-    }
-    setPromptsError('')
-    let cancelled = false
-    listProjectPrompts(open.id)
-      .then((loaded) => {
-        if (!cancelled) setProjectPrompts(loaded)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setPromptsError(errorMessage(err))
-      })
-    setEditName(open.name)
-    setEditDescription(open.description ?? '')
-    setEditInstructions(open.instructions ?? '')
-    setAttachmentsLoading(true)
-    listProjectAttachments(open.id)
-      .then((loaded) => {
-        if (!cancelled) setAttachments(loaded)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setAttachError(errorMessage(err))
-      })
-      .finally(() => {
-        if (!cancelled) setAttachmentsLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expandedId])
-
-  function toggleExpanded(id: string) {
-    setExpandedId((current) => (current === id ? null : id))
-  }
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -119,120 +50,19 @@ export function ProjectsPanel({
     setCreateError('')
     try {
       const description = createDescription.trim()
-      await createProject({ name, ...(description ? { description } : {}) })
+      const created = await createProject({ name, ...(description ? { description } : {}) })
       setCreateName('')
       setCreateDescription('')
       setCreatingOpen(false)
       setSectionOpen(true)
       onProjectsChanged()
+      onOpenProject(created.id)
     } catch (err) {
       setCreateError(errorMessage(err))
     } finally {
       setCreateBusy(false)
     }
   }
-
-  async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!expanded || editBusy) return
-    const name = editName.trim()
-    if (name.length === 0) {
-      setEditError('Name is required')
-      return
-    }
-    setEditBusy(true)
-    setEditError('')
-    setEditSaved(false)
-    try {
-      const description = editDescription.trim()
-      const instructions = editInstructions.trim()
-      await updateProject(expanded.id, {
-        name,
-        description: description.length > 0 ? description : null,
-        instructions: instructions.length > 0 ? instructions : null,
-      })
-      setEditSaved(true)
-      onProjectsChanged()
-    } catch (err) {
-      setEditError(errorMessage(err))
-    } finally {
-      setEditBusy(false)
-    }
-  }
-
-  async function handleDelete(id: string) {
-    if (deleteBusy) return
-    setDeleteBusy(true)
-    try {
-      await deleteProject(id)
-      if (expandedId === id) setExpandedId(null)
-      setConfirmingDeleteId(null)
-      onProjectsChanged()
-      onConversationsChanged()
-    } catch (err) {
-      setEditError(errorMessage(err))
-    } finally {
-      setDeleteBusy(false)
-    }
-  }
-
-  async function reloadAttachments(projectId: string) {
-    try {
-      setAttachments(await listProjectAttachments(projectId))
-    } catch (err) {
-      setAttachError(errorMessage(err))
-    }
-  }
-
-  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file || !expanded || attaching) return
-    setAttaching(true)
-    setAttachError('')
-    try {
-      await uploadProjectAttachment(expanded.id, file)
-      await reloadAttachments(expanded.id)
-      onProjectsChanged()
-    } catch (err) {
-      setAttachError(errorMessage(err))
-    } finally {
-      setAttaching(false)
-    }
-  }
-
-  async function handleDownload(attachment: ChatAttachment) {
-    if (!expanded) return
-    setAttachError('')
-    try {
-      const download = await getProjectAttachment(expanded.id, attachment.id)
-      const bytes = base64ToBytes(download.dataBase64)
-      const url = URL.createObjectURL(new Blob([bytes], { type: download.mimeType }))
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = download.filename
-      anchor.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (err) {
-      setAttachError(errorMessage(err))
-    }
-  }
-
-  async function handleDeleteAttachment(attachment: ChatAttachment) {
-    if (!expanded) return
-    setAttachError('')
-    try {
-      await deleteProjectAttachment(expanded.id, attachment.id)
-      await reloadAttachments(expanded.id)
-      onProjectsChanged()
-    } catch (err) {
-      setAttachError(errorMessage(err))
-    }
-  }
-
-  const projectConversations = expanded
-    ? conversations.filter((conversation) => conversation.projectId === expanded.id)
-    : []
 
   return (
     <section className="sidebar-section" aria-label="Projects">
@@ -248,267 +78,547 @@ export function ProjectsPanel({
             Projects{projects.length > 0 ? ` (${projects.length})` : ''}
           </span>
         </button>
-        <button
-          type="button"
-          className="sidebar-filter-btn"
-          aria-label="New project"
-          title="Create a project with shared instructions and files"
-          onClick={() => {
-            setSectionOpen(true)
-            setCreatingOpen((open) => !open)
-          }}
-        >
-          {creatingOpen ? 'Close' : '+ New'}
-        </button>
+        {canManageProjects ? (
+          <button
+            type="button"
+            className="sidebar-filter-btn"
+            aria-label="New project"
+            title="Create a project with shared files and custom instructions"
+            onClick={() => {
+              setSectionOpen(true)
+              setCreatingOpen((open) => !open)
+            }}
+          >
+            {creatingOpen ? 'Close' : '+ New'}
+          </button>
+        ) : null}
       </div>
 
       {sectionOpen ? (
-      <div className="sidebar-projects-body">
-      {creatingOpen ? (
-      <form className="stack sidebar-project-form" onSubmit={handleCreate}>
-        <div className="field">
-          <label htmlFor="project-new-name">New project</label>
-          <input
-            id="project-new-name"
-            value={createName}
-            placeholder="Project name"
-            onChange={(event) => setCreateName(event.target.value)}
-          />
+        <div className="sidebar-projects-body">
+          {creatingOpen && canManageProjects ? (
+            <form className="stack sidebar-project-form" onSubmit={handleCreate}>
+              <div className="field">
+                <label htmlFor="project-new-name">New project</label>
+                <input
+                  id="project-new-name"
+                  value={createName}
+                  placeholder="Project name"
+                  onChange={(event) => setCreateName(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="project-new-description">Description (optional)</label>
+                <input
+                  id="project-new-description"
+                  value={createDescription}
+                  placeholder="What is this project about?"
+                  onChange={(event) => setCreateDescription(event.target.value)}
+                />
+              </div>
+              {createError ? <Banner tone="danger">{createError}</Banner> : null}
+              <button type="submit" className="primary" disabled={createBusy || !createName.trim()}>
+                {createBusy ? 'Creating…' : 'Create & add files'}
+              </button>
+            </form>
+          ) : null}
+
+          {projects.length === 0 ? (
+            <EmptyState
+              title="No projects yet"
+              description="Group chats with shared knowledge files and custom instructions."
+              className="compact-empty"
+            />
+          ) : (
+            <ul className="list">
+              {projects.map((project) => {
+                const selected = project.id === activeProjectId
+                return (
+                  <li key={project.id}>
+                    <button
+                      type="button"
+                      className={`list-item has-chevron${selected ? ' selected' : ''}`}
+                      onClick={() => onOpenProject(project.id)}
+                    >
+                      <span className="title">{project.name}</span>
+                      <span className="meta">
+                        {project.conversationCount}{' '}
+                        {project.conversationCount === 1 ? 'chat' : 'chats'}
+                        {project.attachmentCount > 0
+                          ? ` · ${project.attachmentCount} ${project.attachmentCount === 1 ? 'file' : 'files'}`
+                          : ' · 0 files'}
+                      </span>
+                      <span className="row-chevron" aria-hidden="true">
+                        ›
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
         </div>
-        <div className="field">
-          <label htmlFor="project-new-description">Description (optional)</label>
-          <input
-            id="project-new-description"
-            value={createDescription}
-            placeholder="What is this project about?"
-            onChange={(event) => setCreateDescription(event.target.value)}
-          />
-        </div>
-        {createError ? <Banner tone="danger">{createError}</Banner> : null}
-        <button type="submit" className="primary" disabled={createBusy || !createName.trim()}>
-          {createBusy ? 'Creating…' : 'Create project'}
-        </button>
-      </form>
       ) : null}
+    </section>
+  )
+}
 
-      {projects.length === 0 ? (
-        <EmptyState title="No projects yet" className="compact-empty" />
-      ) : (
-        <ul className="list">
-          {projects.map((project) => {
-            const open = project.id === expandedId
-            const confirming = confirmingDeleteId === project.id
-            return (
-              <li key={project.id}>
-                <button
-                  type="button"
-                  className={`list-item has-chevron${open ? ' selected' : ''}`}
-                  aria-expanded={open}
-                  onClick={() => toggleExpanded(project.id)}
+export interface ProjectWorkspaceProps {
+  project: Project
+  conversations: Conversation[]
+  selectedConversationId: string | null
+  canManageProjects: boolean
+  onSelectConversation: (id: string) => void
+  onStartNewChatInProject: (projectId: string) => void
+  onProjectsChanged: () => void
+  onConversationsChanged: () => void
+  onClose: () => void
+}
+
+/**
+ * Full main-pane Project workspace: shared knowledge files (drag & drop +
+ * multi-file upload), custom instructions, project prompts, and all chats in
+ * the project.
+ */
+export function ProjectWorkspace({
+  project,
+  conversations,
+  selectedConversationId,
+  canManageProjects,
+  onSelectConversation,
+  onStartNewChatInProject,
+  onProjectsChanged,
+  onConversationsChanged,
+  onClose,
+}: ProjectWorkspaceProps) {
+  const [editName, setEditName] = useState(project.name)
+  const [editDescription, setEditDescription] = useState(project.description ?? '')
+  const [editInstructions, setEditInstructions] = useState(project.instructions ?? '')
+  const [editBusy, setEditBusy] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [editSaved, setEditSaved] = useState(false)
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [attachmentsLoading, setAttachmentsLoading] = useState(true)
+  const [attachError, setAttachError] = useState('')
+  const [attaching, setAttaching] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+  const [projectPrompts, setProjectPrompts] = useState<SavedPrompt[]>([])
+  const [promptsError, setPromptsError] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    setEditName(project.name)
+    setEditDescription(project.description ?? '')
+    setEditInstructions(project.instructions ?? '')
+    setEditError('')
+    setEditSaved(false)
+    setAttachError('')
+    setPromptsError('')
+    setConfirmDelete(false)
+    setAttachmentsLoading(true)
+    let cancelled = false
+    Promise.all([
+      listProjectAttachments(project.id),
+      listProjectPrompts(project.id),
+    ])
+      .then(([loadedFiles, loadedPrompts]) => {
+        if (cancelled) return
+        setAttachments(loadedFiles)
+        setProjectPrompts(loadedPrompts)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setAttachError(errorMessage(err))
+      })
+      .finally(() => {
+        if (!cancelled) setAttachmentsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+    // Only reset draft inputs when switching to another project id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id])
+
+  const projectConversations = conversations.filter(
+    (conversation) => conversation.projectId === project.id,
+  )
+
+  async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!canManageProjects || editBusy) return
+    const name = editName.trim()
+    if (!name) {
+      setEditError('Name is required')
+      return
+    }
+    setEditBusy(true)
+    setEditError('')
+    setEditSaved(false)
+    try {
+      const description = editDescription.trim()
+      const instructions = editInstructions.trim()
+      await updateProject(project.id, {
+        name,
+        description: description.length > 0 ? description : null,
+        instructions: instructions.length > 0 ? instructions : null,
+      })
+      setEditSaved(true)
+      onProjectsChanged()
+    } catch (err) {
+      setEditError(errorMessage(err))
+    } finally {
+      setEditBusy(false)
+    }
+  }
+
+  async function uploadFiles(fileList: FileList | File[] | null) {
+    if (!canManageProjects || !fileList || fileList.length === 0 || attaching) return
+    setAttaching(true)
+    setAttachError('')
+    const failures: string[] = []
+    try {
+      for (const file of Array.from(fileList)) {
+        try {
+          await uploadProjectAttachment(project.id, file)
+        } catch (err) {
+          failures.push(`${file.name}: ${errorMessage(err)}`)
+        }
+      }
+      setAttachments(await listProjectAttachments(project.id))
+      onProjectsChanged()
+      if (failures.length > 0) setAttachError(failures.join('; '))
+    } catch (err) {
+      setAttachError(errorMessage(err))
+    } finally {
+      setAttaching(false)
+    }
+  }
+
+  async function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const files = event.target.files
+    event.target.value = ''
+    await uploadFiles(files)
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setDragOver(false)
+    if (!canManageProjects) return
+    void uploadFiles(event.dataTransfer?.files ?? null)
+  }
+
+  async function handleDownload(attachment: ChatAttachment) {
+    setAttachError('')
+    try {
+      const download = await getProjectAttachment(project.id, attachment.id)
+      const bytes = base64ToBytes(download.dataBase64)
+      const url = URL.createObjectURL(new Blob([bytes], { type: download.mimeType }))
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = download.filename
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (err) {
+      setAttachError(errorMessage(err))
+    }
+  }
+
+  async function handleDeleteAttachment(attachment: ChatAttachment) {
+    if (!canManageProjects) return
+    setAttachError('')
+    try {
+      await deleteProjectAttachment(project.id, attachment.id)
+      setAttachments(await listProjectAttachments(project.id))
+      onProjectsChanged()
+    } catch (err) {
+      setAttachError(errorMessage(err))
+    }
+  }
+
+  async function handleDeleteProject() {
+    if (!canManageProjects || deleteBusy) return
+    setDeleteBusy(true)
+    try {
+      await deleteProject(project.id)
+      onProjectsChanged()
+      onConversationsChanged()
+      onClose()
+    } catch (err) {
+      setEditError(errorMessage(err))
+      setDeleteBusy(false)
+    }
+  }
+
+  return (
+    <section className="drawer project-workspace" aria-label={`Project: ${project.name}`}>
+      <div className="drawer-header view-header">
+        <div className="project-workspace-title">
+          <strong>{project.name}</strong>
+          <span className="muted small">
+            {project.description || 'Shared knowledge files, custom instructions, and project chats'}
+          </span>
+        </div>
+        <ButtonGroup>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => onStartNewChatInProject(project.id)}
+          >
+            + New chat in project
+          </button>
+          <button type="button" className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </ButtonGroup>
+      </div>
+
+      <div className="project-workspace-body">
+        <div className="project-workspace-grid">
+          <div className="project-workspace-main">
+            <SectionCard
+              title={`Project files (${attachments.length}/50)`}
+              description="Files attached here are shared as project knowledge across every conversation in this project (up to 8 oldest files are automatically included in each run; PDF, TXT, MD, CSV, PNG/JPEG/GIF/WEBP up to 5 MB each)."
+              actions={
+                canManageProjects ? (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      accept={ATTACHMENT_ACCEPT}
+                      className="attach-input"
+                      onChange={(event) => void handleFileInputChange(event)}
+                    />
+                    <button
+                      type="button"
+                      className="primary small"
+                      disabled={attaching}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      {attaching ? 'Uploading…' : 'Upload files'}
+                    </button>
+                  </>
+                ) : (
+                  <Tag tone="neutral">Read-only (admin manages files)</Tag>
+                )
+              }
+            >
+              {attachError ? <Banner tone="danger">{attachError}</Banner> : null}
+              {canManageProjects ? (
+                <div
+                  className={`project-dropzone${dragOver ? ' drag-over' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    if (!dragOver) setDragOver(true)
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={handleDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      fileInputRef.current?.click()
+                    }
+                  }}
                 >
-                  <span className="title">{project.name}</span>
-                  <span className="meta">
-                    {project.conversationCount}{' '}
-                    {project.conversationCount === 1 ? 'conversation' : 'conversations'}
-                    {project.attachmentCount > 0
-                      ? ` · ${project.attachmentCount} ${project.attachmentCount === 1 ? 'file' : 'files'}`
-                      : ''}
+                  <strong>Drop files here or click to upload</strong>
+                  <span className="muted small">
+                    PDF, Markdown, plain text, CSV, and images (up to 5 MB each)
                   </span>
-                  <span className={`row-chevron${open ? ' open' : ''}`} aria-hidden="true">
-                    ›
-                  </span>
-                </button>
-                {open && expanded ? (
-                  <div className="stack sidebar-section-form">
-                    <form className="stack" onSubmit={handleSaveEdit}>
-                      <div className="field">
-                        <label htmlFor="project-name">Name</label>
-                        <input
-                          id="project-name"
-                          value={editName}
-                          onChange={(event) => setEditName(event.target.value)}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="project-description">Description (optional)</label>
-                        <input
-                          id="project-description"
-                          value={editDescription}
-                          placeholder="What is this project about?"
-                          onChange={(event) => setEditDescription(event.target.value)}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="project-instructions">
-                          Custom instructions (optional)
-                        </label>
-                        <textarea
-                          id="project-instructions"
-                          value={editInstructions}
-                          rows={4}
-                          placeholder="Guidance applied to every conversation in this project, e.g. “Always explain changes before making them.”"
-                          onChange={(event) => setEditInstructions(event.target.value)}
-                        />
+                </div>
+              ) : null}
+
+              {attachmentsLoading ? (
+                <p className="muted small">Loading project files…</p>
+              ) : attachments.length === 0 ? (
+                <EmptyState
+                  title="No project files yet"
+                  description="Add reference PDFs, docs, specs, or CSVs so every conversation in this project automatically shares the same knowledge base."
+                  className="compact-empty"
+                />
+              ) : (
+                <ul className="list settings-list-flush">
+                  {attachments.map((attachment, idx) => (
+                    <li key={attachment.id} className="settings-item-row">
+                      <div className="settings-item-main">
+                        <div className="settings-item-title-row">
+                          <strong>{attachment.filename}</strong>
+                          <Tag tone={idx < 8 ? 'ok' : 'neutral'}>
+                            {idx < 8 ? 'In run context' : 'Stored'}
+                          </Tag>
+                        </div>
                         <span className="muted small">
-                          Sent to the agent at the start of every run in this project.
+                          {formatBytes(attachment.sizeBytes)} · {attachment.mimeType}
                         </span>
                       </div>
-                      {editError ? <Banner tone="danger">{editError}</Banner> : null}
-                      {editSaved ? (
-                        <Banner tone="ok" role="status">
-                          Saved.
-                        </Banner>
-                      ) : null}
-                      <button type="submit" className="primary" disabled={editBusy}>
-                        {editBusy ? 'Saving…' : 'Save project'}
-                      </button>
-                    </form>
-
-                    <div className="field">
-                      <span className="muted small">Files (shared with every conversation)</span>
-                      {attachmentsLoading ? (
-                        <span className="muted small">Loading files…</span>
-                      ) : attachments.length === 0 ? (
-                        <span className="muted small">No files yet.</span>
-                      ) : (
-                        <ul className="list">
-                          {attachments.map((attachment) => (
-                            <li key={attachment.id} className="list-item">
-                              <span className="title">{attachment.filename}</span>
-                              <span className="meta">
-                                {formatBytes(attachment.sizeBytes)} ·{' '}
-                                <button
-                                  type="button"
-                                  className="ghost"
-                                  onClick={() => void handleDownload(attachment)}
-                                >
-                                  Download
-                                </button>{' '}
-                                <button
-                                  type="button"
-                                  className="ghost"
-                                  onClick={() => void handleDeleteAttachment(attachment)}
-                                >
-                                  Delete
-                                </button>
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {attachError ? <Banner tone="danger">{attachError}</Banner> : null}
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept={ATTACHMENT_ACCEPT}
-                        className="attach-input"
-                        onChange={(event) => void handleFileSelected(event)}
-                      />
-                      <button
-                        type="button"
-                        className="ghost"
-                        disabled={attaching}
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        {attaching ? 'Uploading…' : 'Attach a file'}
-                      </button>
-                    </div>
-
-                    <div className="field">
-                      {promptsError ? <div className="error">{promptsError}</div> : null}
-                      <SavedPromptManager
-                        title="Project prompts"
-                        prompts={projectPrompts}
-                        onCreate={async (input) => {
-                          const created = await createProjectPrompt(expanded.id, {
-                            name: input.name,
-                            body: input.body,
-                            ...(input.description ? { description: input.description } : {}),
-                          })
-                          setProjectPrompts((current) =>
-                            [...current, created].sort((a, b) => a.name.localeCompare(b.name)),
-                          )
-                        }}
-                        onUpdate={async (id, input) => {
-                          const updated = await updateProjectPrompt(expanded.id, id, input)
-                          setProjectPrompts((current) =>
-                            current.map((prompt) => (prompt.id === id ? updated : prompt)),
-                          )
-                        }}
-                        onDelete={async (id) => {
-                          await deleteProjectPrompt(expanded.id, id)
-                          setProjectPrompts((current) => current.filter((prompt) => prompt.id !== id))
-                        }}
-                      />
-                    </div>
-
-                    <div className="field">
-                      <span className="muted small">Conversations</span>
-                      {projectConversations.length === 0 ? (
-                        <span className="muted small">
-                          No conversations in this project yet — assign one from its chat header,
-                          or pick this project when creating a conversation.
-                        </span>
-                      ) : (
-                        <ul className="list">
-                          {projectConversations.map((conversation) => (
-                            <li key={conversation.id}>
-                              <button
-                                type="button"
-                                className={`list-item${conversation.id === selectedConversationId ? ' selected' : ''}`}
-                                onClick={() => onSelectConversation(conversation.id)}
-                              >
-                                <span className="title">{conversation.title}</span>
-                                <span className="meta">
-                                  <span className="badge">{conversation.harness}</span>
-                                </span>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-
-                    {confirming ? (
-                      <div className="stack">
-                        <span className="muted small">
-                          Delete this project? Its conversations are kept and become ungrouped;
-                          its files and saved prompts are deleted.
-                        </span>
+                      <ButtonGroup>
                         <button
                           type="button"
-                          className="primary"
+                          className="ghost small"
+                          onClick={() => void handleDownload(attachment)}
+                        >
+                          Download
+                        </button>
+                        {canManageProjects ? (
+                          <button
+                            type="button"
+                            className="ghost danger small"
+                            onClick={() => void handleDeleteAttachment(attachment)}
+                          >
+                            Remove
+                          </button>
+                        ) : null}
+                      </ButtonGroup>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </SectionCard>
+
+            <SectionCard
+              title={`Conversations (${projectConversations.length})`}
+              description="Every chat in this project inherits its shared files, custom instructions, and project prompts."
+            >
+              {projectConversations.length === 0 ? (
+                <EmptyState
+                  title="No conversations in this project yet"
+                  description="Start a new chat in this project or assign an existing chat from its header menu."
+                  className="compact-empty"
+                />
+              ) : (
+                <ul className="list settings-list-flush">
+                  {projectConversations.map((conversation) => (
+                    <li key={conversation.id}>
+                      <button
+                        type="button"
+                        className={`list-item${conversation.id === selectedConversationId ? ' selected' : ''}`}
+                        onClick={() => onSelectConversation(conversation.id)}
+                      >
+                        <span className="title">{conversation.title}</span>
+                        <span className="meta">
+                          <Tag tone="neutral">{conversation.harness}</Tag>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </SectionCard>
+          </div>
+
+          <div className="project-workspace-side">
+            <SectionCard
+              title="Custom instructions & details"
+              description="Sent to the agent at the start of every run in this project."
+            >
+              <form className="stack" onSubmit={handleSaveEdit}>
+                <div className="field">
+                  <label htmlFor="project-ws-name">Name</label>
+                  <input
+                    id="project-ws-name"
+                    value={editName}
+                    disabled={!canManageProjects}
+                    onChange={(event) => setEditName(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="project-ws-description">Description</label>
+                  <input
+                    id="project-ws-description"
+                    value={editDescription}
+                    disabled={!canManageProjects}
+                    placeholder="What is this project about?"
+                    onChange={(event) => setEditDescription(event.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="project-ws-instructions">Custom instructions</label>
+                  <textarea
+                    id="project-ws-instructions"
+                    value={editInstructions}
+                    disabled={!canManageProjects}
+                    rows={6}
+                    placeholder="Guidance applied to every conversation in this project, e.g. “Cite sources from the attached specs and keep answers concise.”"
+                    onChange={(event) => setEditInstructions(event.target.value)}
+                  />
+                </div>
+                {editError ? <Banner tone="danger">{editError}</Banner> : null}
+                {editSaved ? (
+                  <Banner tone="ok" role="status">
+                    Saved.
+                  </Banner>
+                ) : null}
+                {canManageProjects ? (
+                  <ButtonGroup>
+                    <button type="submit" className="primary" disabled={editBusy}>
+                      {editBusy ? 'Saving…' : 'Save project'}
+                    </button>
+                    {confirmDelete ? (
+                      <>
+                        <button
+                          type="button"
+                          className="danger"
                           disabled={deleteBusy}
-                          onClick={() => void handleDelete(project.id)}
+                          onClick={() => void handleDeleteProject()}
                         >
                           {deleteBusy ? 'Deleting…' : 'Confirm delete'}
                         </button>
                         <button
                           type="button"
                           className="ghost"
-                          onClick={() => setConfirmingDeleteId(null)}
+                          onClick={() => setConfirmDelete(false)}
                         >
-                          Keep project
+                          Cancel
                         </button>
-                      </div>
+                      </>
                     ) : (
                       <button
                         type="button"
-                        className="ghost"
-                        onClick={() => setConfirmingDeleteId(project.id)}
+                        className="ghost danger"
+                        onClick={() => setConfirmDelete(true)}
                       >
                         Delete project
                       </button>
                     )}
-                  </div>
+                  </ButtonGroup>
                 ) : null}
-              </li>
-            )
-          })}
-        </ul>
-      )}
+              </form>
+            </SectionCard>
+
+            <SectionCard title="Project prompts" description="Reusable /slash prompts scoped to this project.">
+              {promptsError ? <Banner tone="danger">{promptsError}</Banner> : null}
+              <SavedPromptManager
+                title="Project prompts"
+                prompts={projectPrompts}
+                onCreate={async (input) => {
+                  const created = await createProjectPrompt(project.id, {
+                    name: input.name,
+                    body: input.body,
+                    ...(input.description ? { description: input.description } : {}),
+                  })
+                  setProjectPrompts((current) =>
+                    [...current, created].sort((a, b) => a.name.localeCompare(b.name)),
+                  )
+                }}
+                onUpdate={async (id, input) => {
+                  const updated = await updateProjectPrompt(project.id, id, input)
+                  setProjectPrompts((current) =>
+                    current.map((prompt) => (prompt.id === id ? updated : prompt)),
+                  )
+                }}
+                onDelete={async (id) => {
+                  await deleteProjectPrompt(project.id, id)
+                  setProjectPrompts((current) => current.filter((prompt) => prompt.id !== id))
+                }}
+              />
+            </SectionCard>
+          </div>
+        </div>
       </div>
-      ) : null}
     </section>
   )
 }

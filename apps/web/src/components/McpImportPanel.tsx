@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
-import type { McpImportError, ParsedMcpImportEntry } from '@overseeker/shared'
+import type {
+  McpImportError,
+  ParsedMcpImportEntry,
+  StarterCatalogItem,
+} from '@overseeker/shared'
+import { STARTER_MCP_CATALOG } from '@overseeker/shared'
 import { errorMessage, previewMcpImport, saveMcpServer } from '../api.js'
 import { Banner, ButtonGroup, SectionCard, Tag } from '../ui/index.js'
 
@@ -197,15 +202,107 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
     setSaving(false)
   }
 
+  function handleStageStarterItem(item: StarterCatalogItem) {
+    if (!item.mcp) return
+    const slug = item.mcp.slug
+    const warnings: ParsedMcpImportEntry['warnings'] = [
+      {
+        code: 'local-execution',
+        message:
+          item.mcp.credentialHint ??
+          'Runs locally on each member device when enabled.',
+      },
+    ]
+    const stagedItem: StagedImportEntry = {
+      key: `starter:${slug}`,
+      slug,
+      sourceLabel: 'Starter catalog',
+      entry: {
+        name: slug,
+        type: 'local',
+        command: item.mcp.command,
+        args: item.mcp.args,
+        envKeys: [],
+        headerKeys: [],
+        warnings,
+      },
+      selected: true,
+    }
+    setStaged((prev) => {
+      const bySlug = new Map(prev.map((row) => [row.slug, row]))
+      bySlug.set(slug, stagedItem)
+      return Array.from(bySlug.values())
+    })
+    setNotice(`Staged "${item.name}" below. Review and click Import & save to add it to the org allowlist.`)
+    setError('')
+  }
+
+  function scrollToConnectorSection(section?: 'oauth-connectors' | 'activepieces') {
+    const id = section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   const selectedCount = staged.filter((item) => item.selected).length
 
   return (
     <SectionCard
-      title="Import MCP configs or .mcpb bundles (admins only)"
-      description="Upload one or more .mcpb bundle archives / JSON files, or paste mcpServers JSON or manifest.json. Review warnings, then save approved servers into the workspace org allowlist. Secret values are never imported automatically."
+      title="Import MCP configs, .mcpb bundles, or starter catalog (admins only)"
+      description="Stage curated starter integrations, upload one or more .mcpb bundle archives / JSON files, or paste mcpServers JSON or manifest.json. Nothing is auto-enabled until an admin saves it to the workspace allowlist."
     >
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
+
+      <div className="settings-subbox">
+        <div className="settings-item-title-row">
+          <strong className="small">Starter catalog (opt-in)</strong>
+          <Tag tone="neutral">Admin approval required</Tag>
+        </div>
+        <span className="muted small">
+          Device-local MCPs run directly on each member&apos;s own device (with per-user credentials
+          under Account → MCP credentials). Hub connectors keep OAuth/API tokens sealed on the hub.
+        </span>
+        <ul className="list settings-list-flush">
+          {STARTER_MCP_CATALOG.map((item) => {
+            const alreadyStaged = Boolean(
+              item.mcp && staged.some((row) => row.slug === item.mcp?.slug),
+            )
+            return (
+              <li key={item.id} className="settings-item-row">
+                <div className="settings-item-main">
+                  <div className="settings-item-title-row">
+                    <strong>{item.name}</strong>
+                    <Tag tone="neutral">{item.category}</Tag>
+                    <Tag tone={item.execution === 'hub-connector' ? 'accent' : 'neutral'}>
+                      {item.execution === 'hub-connector' ? 'Hub proxy' : 'Runs on user device'}
+                    </Tag>
+                  </div>
+                  <div className="muted small">{item.description}</div>
+                </div>
+                <ButtonGroup>
+                  {item.execution === 'hub-connector' ? (
+                    <button
+                      type="button"
+                      className="secondary small"
+                      onClick={() => scrollToConnectorSection(item.setupSection)}
+                    >
+                      Configure below
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="secondary small"
+                      disabled={saving || busy || alreadyStaged}
+                      onClick={() => handleStageStarterItem(item)}
+                    >
+                      {alreadyStaged ? 'Staged' : 'Stage'}
+                    </button>
+                  )}
+                </ButtonGroup>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
 
       <div className="settings-inline-row">
         <input

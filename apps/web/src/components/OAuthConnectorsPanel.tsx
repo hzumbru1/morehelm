@@ -167,14 +167,18 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
   }
 
   return (
+    <div id="oauth-connectors-section">
     <SectionCard
       title="OAuth Connectors (Org-Managed, Per-User Tokens)"
       ariaLabel="OAuth Connectors"
       description="Admins register an OAuth 2.1 + PKCE app once (Entra ID / Microsoft 365 or any standard provider). Each member connects under their own account; tokens are sealed per user under INSTANCE_SECRET_KEY, invalidated automatically if app endpoints or scopes change, and deleted immediately on disconnect or offboarding."
     >
       <p className="muted small settings-zero-margin">
-        <strong>Note:</strong> tokens are stored sealed only — raw bearer tokens are not handed to
-        OpenCode until a hub-terminated MCP proxy is enabled.
+        <strong>Hub-terminated MCP proxy:</strong> Tokens stay sealed on the hub and never reach
+        device processes. Opt in per conversation from the chat Tools menu (or mention{' '}
+        <code>@slug</code> in chat). Microsoft Entra apps include built-in Outlook, Calendar, and
+        OneDrive Graph tools even without a separate remote MCP URL; write/send actions require
+        in-chat approval.
       </p>
       {data?.callbackUrl ? (
         <p className="muted small settings-zero-margin settings-break-all">
@@ -358,5 +362,6 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
         </form>
       ) : null}
     </SectionCard>
+    </div>
   )
 }

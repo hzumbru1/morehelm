@@ -1324,7 +1324,7 @@ build_service_path() {
   if [ -n "${NODE_BIN_DIR:-}" ]; then
     SERVICE_PATH="$SERVICE_PATH:$NODE_BIN_DIR"
   fi
-  SERVICE_PATH="$SERVICE_PATH:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  SERVICE_PATH="$SERVICE_PATH:$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
 # Open Terminal's own CORS default allows ANY origin (with credentials).

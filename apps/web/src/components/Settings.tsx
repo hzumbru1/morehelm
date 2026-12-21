@@ -43,6 +43,7 @@ import {
   getInstanceSettings,
   getOrgOidcSettings,
   getDeviceRegistrationSettings,
+  getMemberQuotas,
   getUsageQuota,
   grantInstanceAdmin,
   isOwnedDevice,
@@ -77,6 +78,7 @@ import {
   updateOpenChamberImage,
   updateOrgOidcSettings,
   updateDeviceRegistrationSettings,
+  updateMemberQuota,
   updateUsageQuota,
 } from '../api.js'
 import type {
@@ -99,6 +101,8 @@ import type {
   SystemDatabase,
   SystemUpdateResult,
   SystemUpdateWorkspace,
+  MemberQuotaEntry,
+  MemberQuotasResponse,
   UsageQuota,
 } from '../api.js'
 import {
@@ -6542,16 +6546,30 @@ export function QuotaSettingsSection({ refreshKey }: { refreshKey: number }) {
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
   const [notice, setNotice] = useState('')
+  const [memberQuotas, setMemberQuotas] = useState<MemberQuotasResponse | null>(null)
+  const [memberDrafts, setMemberDrafts] = useState<Record<string, string>>({})
+  const [memberBusyId, setMemberBusyId] = useState<string | null>(null)
+  const [memberError, setMemberError] = useState('')
+  const [memberNotice, setMemberNotice] = useState('')
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError('')
-    getUsageQuota()
-      .then((next) => {
+    Promise.all([getUsageQuota(), getMemberQuotas().catch(() => null)])
+      .then(([next, nextMembers]) => {
         if (cancelled) return
         setQuota(next)
         setLimit(next.monthlyTokenLimit === null ? '' : String(next.monthlyTokenLimit))
+        if (nextMembers) {
+          setMemberQuotas(nextMembers)
+          const drafts: Record<string, string> = {}
+          for (const m of nextMembers.members) {
+            drafts[m.userId] =
+              m.customMonthlyTokenLimit === null ? '' : String(m.customMonthlyTokenLimit)
+          }
+          setMemberDrafts(drafts)
+        }
       })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -6565,6 +6583,43 @@ export function QuotaSettingsSection({ refreshKey }: { refreshKey: number }) {
       cancelled = true
     }
   }, [refreshKey])
+
+  async function handleSaveMemberLimit(member: MemberQuotaEntry, clear = false) {
+    if (memberBusyId) return
+    const raw = clear ? '' : (memberDrafts[member.userId] ?? '').trim()
+    if (raw !== '' && !/^\d+$/.test(raw)) {
+      setMemberError('Enter a whole number of tokens, or clear to inherit the workspace default.')
+      return
+    }
+    setMemberBusyId(member.userId)
+    setMemberError('')
+    setMemberNotice('')
+    try {
+      const updated = await updateMemberQuota(member.userId, raw === '' ? null : Number(raw))
+      setMemberQuotas((prev) =>
+        prev
+          ? {
+              ...prev,
+              members: prev.members.map((m) => (m.userId === updated.userId ? updated : m)),
+            }
+          : prev,
+      )
+      setMemberDrafts((prev) => ({
+        ...prev,
+        [updated.userId]:
+          updated.customMonthlyTokenLimit === null ? '' : String(updated.customMonthlyTokenLimit),
+      }))
+      setMemberNotice(
+        updated.customMonthlyTokenLimit === null
+          ? `Reset ${updated.name} to the workspace per-user default.`
+          : `Set ${updated.name}'s monthly token cap to ${updated.customMonthlyTokenLimit.toLocaleString()} tokens.`,
+      )
+    } catch (err: unknown) {
+      setMemberError(quotaErrorMessage(err))
+    } finally {
+      setMemberBusyId(null)
+    }
+  }
 
   const dirty =
     quota !== null &&
@@ -6670,6 +6725,97 @@ export function QuotaSettingsSection({ refreshKey }: { refreshKey: number }) {
 
       {!error && !loading && !quota ? (
         <EmptyState title="No quota configured" description="Save a monthly token cap above." />
+      ) : null}
+
+      {!error && memberQuotas ? (
+        <div className="settings-subbox">
+          <div className="settings-inline-row">
+            <strong className="small">Per-user monthly token caps</strong>
+            <span className="muted small">
+              Workspace default:{' '}
+              {memberQuotas.orgDefaultPerUserLimit !== null
+                ? `${memberQuotas.orgDefaultPerUserLimit.toLocaleString()} tokens/month`
+                : 'Unlimited (set in Workspace → Governance)'}
+            </span>
+          </div>
+          <p className="muted small settings-zero-margin">
+            Override the monthly token cap for individual members. Leave blank to inherit the
+            workspace default.
+          </p>
+          {memberError ? <Banner tone="danger">{memberError}</Banner> : null}
+          {memberNotice ? <Banner tone="ok">{memberNotice}</Banner> : null}
+          <ul className="list settings-list-flush">
+            {memberQuotas.members.map((member) => {
+              const draft = memberDrafts[member.userId] ?? ''
+              const isBusy = memberBusyId === member.userId
+              const isDirty =
+                draft.trim() === ''
+                  ? member.customMonthlyTokenLimit !== null
+                  : Number(draft.trim()) !== member.customMonthlyTokenLimit
+              return (
+                <li key={member.userId} className="settings-item-row">
+                  <div className="settings-item-main">
+                    <div className="settings-item-title-row">
+                      <strong>{member.name}</strong>
+                      <Tag tone="neutral">{member.role}</Tag>
+                      {member.customMonthlyTokenLimit !== null ? (
+                        <Tag tone="accent">Custom cap</Tag>
+                      ) : null}
+                    </div>
+                    <span className="muted small">
+                      {member.email} · {member.usedTokens.toLocaleString()} tokens used this month
+                      {member.effectiveMonthlyTokenLimit !== null
+                        ? ` / ${member.effectiveMonthlyTokenLimit.toLocaleString()} cap`
+                        : ' / unlimited'}
+                    </span>
+                  </div>
+                  <div className="settings-inline-row">
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      aria-label={`Monthly token cap for ${member.name}`}
+                      placeholder={
+                        memberQuotas.orgDefaultPerUserLimit !== null
+                          ? `Default (${memberQuotas.orgDefaultPerUserLimit.toLocaleString()})`
+                          : 'Unlimited'
+                      }
+                      value={draft}
+                      disabled={isBusy}
+                      onChange={(event) => {
+                        setMemberDrafts((prev) => ({
+                          ...prev,
+                          [member.userId]: event.target.value,
+                        }))
+                        setMemberError('')
+                      }}
+                    />
+                    <ButtonGroup>
+                      <button
+                        type="button"
+                        className="secondary small"
+                        disabled={isBusy || !isDirty}
+                        onClick={() => void handleSaveMemberLimit(member, false)}
+                      >
+                        {isBusy ? 'Saving…' : 'Save'}
+                      </button>
+                      {member.customMonthlyTokenLimit !== null ? (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          disabled={isBusy}
+                          onClick={() => void handleSaveMemberLimit(member, true)}
+                        >
+                          Use default
+                        </button>
+                      ) : null}
+                    </ButtonGroup>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
       ) : null}
     </div>
   )

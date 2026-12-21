@@ -34,6 +34,8 @@ interface ConversationListProps {
   onArchive: (id: string) => Promise<void>
   /** Restore an archived conversation (creator only). */
   onRestore: (id: string) => Promise<void>
+  /** Rename a conversation (creator only). */
+  onRename?: (id: string, title: string) => Promise<void>
   /** Permanently delete a conversation (creator or org owner/admin, server-enforced). */
   onDelete: (id: string) => Promise<void>
   /** The signed-in user's id, so Delete and Share are only offered where allowed. */
@@ -52,12 +54,15 @@ export function ConversationList({
   onShowArchivedChange,
   onArchive,
   onRestore,
+  onRename,
   onDelete,
   currentUserId,
   canDeleteAny,
 }: ConversationListProps) {
   const [confirmDelete, setConfirmDelete] = useState<Conversation | null>(null)
   const [shareTarget, setShareTarget] = useState<Conversation | null>(null)
+  const [renameTarget, setRenameTarget] = useState<Conversation | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [members, setMembers] = useState<Member[] | null>(null)
@@ -109,6 +114,25 @@ export function ConversationList({
     }
   }
 
+  async function handleSaveRename() {
+    if (!renameTarget || !onRename || actionBusy) return
+    const trimmed = renameDraft.trim()
+    if (!trimmed) {
+      setActionError('Title cannot be empty')
+      return
+    }
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await onRename(renameTarget.id, trimmed)
+      setRenameTarget(null)
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
   function triggerExport(conversationId: string) {
     const anchor = document.createElement('a')
     anchor.href = conversationExportUrl(conversationId)
@@ -135,7 +159,7 @@ export function ConversationList({
         </button>
       </div>
 
-      {actionError && !shareTarget && !confirmDelete ? (
+      {actionError && !shareTarget && !confirmDelete && !renameTarget ? (
         <Banner tone="danger">{actionError}</Banner>
       ) : null}
 
@@ -209,6 +233,18 @@ export function ConversationList({
                     </button>
                   }
                 >
+                  {isCreator && onRename ? (
+                    <DropdownMenuItem
+                      disabled={actionBusy}
+                      onSelect={() => {
+                        setActionError('')
+                        setRenameTarget(conversation)
+                        setRenameDraft(conversation.title)
+                      }}
+                    >
+                      Rename…
+                    </DropdownMenuItem>
+                  ) : null}
                   {isCreator ? (
                     <DropdownMenuItem
                       disabled={actionBusy}
@@ -261,6 +297,56 @@ export function ConversationList({
           })}
         </ul>
       )}
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !actionBusy) setRenameTarget(null)
+        }}
+        title="Rename conversation"
+        ariaLabel="Rename conversation"
+        size="sm"
+        footer={
+          renameTarget ? (
+            <>
+              <Button
+                variant="ghost"
+                disabled={actionBusy}
+                onClick={() => setRenameTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={actionBusy || !renameDraft.trim()}
+                onClick={() => void handleSaveRename()}
+              >
+                {actionBusy ? 'Saving…' : 'Save'}
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleSaveRename()
+          }}
+        >
+          <div className="field">
+            <label htmlFor="conv-rename-input">Title</label>
+            <input
+              id="conv-rename-input"
+              type="text"
+              maxLength={200}
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              autoFocus
+            />
+          </div>
+        </form>
+      </Dialog>
 
       <Dialog
         open={shareTarget !== null}

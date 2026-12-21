@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '52'
+export const SCHEMA_VERSION = '53'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1841,6 +1841,22 @@ CREATE INDEX IF NOT EXISTS idx_oauth_pending_states_expiry ON oauth_pending_stat
 -- BEGIN schema v52: bind pending OAuth PKCE states to the app identity hash.
 ALTER TABLE oauth_pending_states ADD COLUMN IF NOT EXISTS app_identity_hash TEXT;
 -- END schema v52.
+
+-- BEGIN schema v53: individual per-member monthly token quota overrides and
+-- per-conversation opt-in for hub-terminated Activepieces / OAuth connectors.
+CREATE TABLE IF NOT EXISTS user_monthly_token_quotas (
+  org_id              TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  monthly_token_limit BIGINT NOT NULL CHECK (monthly_token_limit >= 0),
+  updated_by          TEXT REFERENCES users(id) ON DELETE SET NULL,
+  updated_at          TEXT NOT NULL,
+  PRIMARY KEY (org_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_monthly_token_quotas_org
+  ON user_monthly_token_quotas (org_id);
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS enabled_connectors_json TEXT;
+-- END schema v53.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

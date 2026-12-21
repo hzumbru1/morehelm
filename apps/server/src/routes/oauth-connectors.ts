@@ -37,6 +37,10 @@ import {
   type OAuthUserConnectionRow,
 } from '../oauth-connectors.js'
 import { enforceUserRateLimit } from '../rate-limit.js'
+import {
+  revokeConnectorGrantsForApp,
+  revokeConnectorGrantsForUser,
+} from '../connector-mcp-proxy.js'
 import { resolveHubOrigin } from './chat.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -338,6 +342,9 @@ export function registerOAuthConnectorRoutes(
           }
           return 0
         })
+        if (identityChanged || !enabled) {
+          revokeConnectorGrantsForApp(session.org.id, existing.id)
+        }
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -381,6 +388,7 @@ export function registerOAuthConnectorRoutes(
           [request.params.id, session.org.id],
         )
         if (deleted === 0) throw new NotFoundError('OAuth connector app not found')
+        revokeConnectorGrantsForApp(session.org.id, request.params.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -494,6 +502,7 @@ export function registerOAuthConnectorRoutes(
             WHERE org_id = $1 AND app_id = $2 AND user_id = $3`,
           [session.org.id, request.params.id, session.user.id],
         )
+        revokeConnectorGrantsForUser(session.org.id, session.user.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -535,6 +544,7 @@ export function registerOAuthConnectorRoutes(
             WHERE org_id = $1 AND app_id = $2 AND user_id = $3`,
           [session.org.id, appId, targetUserId],
         )
+        revokeConnectorGrantsForUser(session.org.id, targetUserId)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
