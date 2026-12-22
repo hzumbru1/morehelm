@@ -364,7 +364,7 @@ export function registerConnectorProxyRoutes(
         return rpcOk(reply, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: `connector-${grant.slug}`, version: '0.3.1' },
+          serverInfo: { name: `connector-${grant.slug}`, version: '0.3.2' },
         })
       case 'ping':
         return rpcOk(reply, id, {})

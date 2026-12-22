@@ -1,6 +1,6 @@
 [package]
 name = "overseeker-desktop"
-version = "0.3.1"
+version = "0.3.2"
 description = "Overseeker desktop shell (Tauri v2) — wraps the Overseeker web UI and talks to an Overseeker hub."
 authors = ["Overseeker Contributors"]
 edition = "2021"

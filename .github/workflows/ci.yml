@@ -154,6 +154,14 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/msi/*.msi
               apps/desktop/src-tauri/target/release/bundle/msi/*.msi.sig
               apps/desktop/src-tauri/target/release/bundle/feed-*.json
+          - os: windows-11-arm
+            bundle-dir: apps/desktop/src-tauri/target/release/bundle
+            artifacts: |
+              apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+              apps/desktop/src-tauri/target/release/bundle/nsis/*.exe.sig
+              apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+              apps/desktop/src-tauri/target/release/bundle/msi/*.msi.sig
+              apps/desktop/src-tauri/target/release/bundle/feed-*.json
           - os: macos-latest
             bundle-dir: apps/desktop/src-tauri/target/release/bundle
             artifacts: |
@@ -311,13 +319,15 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
-          PRERELEASE_FLAG=()
+          RELEASE_FLAG=(--latest)
           TITLE_SUFFIX=""
           ALPHA_BANNER=""
           if [[ "$TAG" == v0.* || "$TAG" == *-* ]]; then
-            PRERELEASE_FLAG=(--prerelease)
             TITLE_SUFFIX=" (Early Alpha)"
             ALPHA_BANNER=$'> [!WARNING]\n> **Early Alpha — Active Development:** Overseeker is a very early-stage project. Expect rough edges and rapid changes; keep backups before upgrading.\n\n'
+          fi
+          if [[ "$TAG" == *-* ]]; then
+            RELEASE_FLAG=(--prerelease)
           fi
           NOTES_FILE="$(mktemp)"
           cat > "$NOTES_FILE" <<EOF
@@ -329,7 +339,7 @@ jobs:
           \`\`\`
 
           ### Desktop Installers (Tauri v2)
-          Attached below for macOS (\`.dmg\`), Windows (\`.exe\` / \`.msi\`), and Linux (\`.AppImage\` / \`.deb\`), along with \`SHA256SUMS.txt\`.
+          Attached below for macOS Apple Silicon (\`.dmg\`), Windows x64 & ARM64 (\`.exe\` / \`.msi\`), and Linux (\`.AppImage\` / \`.deb\`), along with signed in-app updater manifest \`latest.json\` and \`SHA256SUMS.txt\`.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-dist/* --clobber
@@ -337,6 +347,6 @@ jobs:
             gh release create "$TAG" release-dist/* \
               --title "Overseeker ${TAG}${TITLE_SUFFIX}" \
               --notes-file "$NOTES_FILE" \
-              "${PRERELEASE_FLAG[@]}" \
+              "${RELEASE_FLAG[@]}" \
               --generate-notes
           fi
