@@ -115,13 +115,13 @@ function formatTauriBridgeError(err: unknown): { message: string; outdatedShell:
   const raw = errorMessage(err)
   const lower = raw.toLowerCase()
   if (
-    (lower.includes('command') && lower.includes('not found')) ||
+    (lower.includes('command') && (lower.includes('not found') || lower.includes('not allowed by acl'))) ||
     lower.includes('unknown command')
   ) {
     return {
       outdatedShell: true,
       message:
-        'This desktop app version predates automatic local setup. Install Overseeker Desktop v0.3.0+ from GitHub Releases, or use the 1-command pairing option below.',
+        'This desktop app version predates automatic local setup. Install Overseeker Desktop v0.3.1+ from GitHub Releases (or use Check for Updates), or use the 1-command pairing option below.',
     }
   }
   return { outdatedShell: false, message: raw }

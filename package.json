@@ -26,5 +26,5 @@
     "node-pty@1.1.0": true,
     "esbuild@0.28.2": true
   },
-  "version": "0.3.0"
+  "version": "0.3.1"
 }
