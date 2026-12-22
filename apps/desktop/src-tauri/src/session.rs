@@ -426,6 +426,9 @@ pub async fn desktop_login(
     entry
         .set_password(&token)
         .map_err(|e| format!("cannot store session in keychain: {e}"))?;
+    if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &hub) {
+        eprintln!("[overseeker-desktop] {e}");
+    }
     let window = main_window(&app)?;
     inject_session_cookie(&window, &hub, &token)?;
     configure_hub_window(&window);
@@ -443,6 +446,9 @@ pub async fn desktop_logout(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn continue_without_sign_in(app: AppHandle) -> Result<(), String> {
     let hub = resolve_hub_url(&app).ok_or_else(|| "no hub URL is configured".to_string())?;
+    if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &hub) {
+        eprintln!("[overseeker-desktop] {e}");
+    }
     let window = main_window(&app)?;
     configure_hub_window(&window);
     window

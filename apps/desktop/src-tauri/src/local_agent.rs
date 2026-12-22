@@ -127,18 +127,23 @@ pub fn hub_remote_url_pattern(hub: &Url) -> String {
     format!("{origin}/*")
 }
 
-/// Register a runtime Tauri capability granting ONLY the 3 local-agent
+/// Build the runtime Tauri capability granting ONLY the 3 local-agent
 /// commands to the exact configured hub origin on the `main` window.
-pub fn grant_hub_local_agent_capability(app: &AppHandle, hub: &Url) -> Result<(), String> {
+pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
     let seq = CAPABILITY_SEQ.fetch_add(1, Ordering::Relaxed);
-    let cap = CapabilityBuilder::new(format!("hub-local-agent-{seq}"))
+    CapabilityBuilder::new(format!("hub-local-agent-{seq}"))
         .local(false)
         .remote(hub_remote_url_pattern(hub))
         .window("main")
         .permission("allow-check-local-agent-status")
         .permission("allow-start-local-agent")
-        .permission("allow-detect-local-model-servers");
-    app.add_capability(cap)
+        .permission("allow-detect-local-model-servers")
+}
+
+/// Register a runtime Tauri capability granting ONLY the 3 local-agent
+/// commands to the exact configured hub origin on the `main` window.
+pub fn grant_hub_local_agent_capability(app: &AppHandle, hub: &Url) -> Result<(), String> {
+    app.add_capability(build_hub_local_agent_capability(hub))
         .map_err(|e| format!("cannot grant hub local-agent capability: {e}"))
 }
 
@@ -1649,5 +1654,65 @@ mod tests {
         assert!(other_res.token.is_none());
         assert!(other_res.error.as_deref().unwrap_or("").contains("HTTP 404"));
         let _ = other_thread.join();
+    }
+
+    #[test]
+    fn runtime_hub_capability_grants_remote_origin_and_blocks_foreign_origins() {
+        let mut ctx = crate::app_context();
+        let authority = ctx.runtime_authority_mut();
+        let hub = Url::parse("https://hub.example.ts.net/").unwrap();
+        authority
+            .add_capability(build_hub_local_agent_capability(&hub))
+            .expect("add runtime hub capability");
+
+        let allowed_urls = [
+            "https://hub.example.ts.net",
+            "https://hub.example.ts.net/",
+            "https://hub.example.ts.net/settings?tab=devices",
+        ];
+        for raw in allowed_urls {
+            let origin = tauri::ipc::Origin::Remote {
+                url: Url::parse(raw).unwrap(),
+            };
+            for cmd in [
+                "check_local_agent_status",
+                "start_local_agent",
+                "detect_local_model_servers",
+            ] {
+                assert!(
+                    authority.resolve_access(cmd, "main", "main", &origin).is_some(),
+                    "expected {cmd} allowed on {raw}"
+                );
+            }
+            // Non-local-agent commands must stay denied on remote hub origins.
+            assert!(
+                authority
+                    .resolve_access("desktop_login", "main", "main", &origin)
+                    .is_none(),
+                "desktop_login must not be allowed on remote origin {raw}"
+            );
+        }
+
+        let foreign = tauri::ipc::Origin::Remote {
+            url: Url::parse("https://evil.example/").unwrap(),
+        };
+        assert!(
+            authority
+                .resolve_access("start_local_agent", "main", "main", &foreign)
+                .is_none()
+        );
+
+        let local_hub = Url::parse("http://127.0.0.1:8787/").unwrap();
+        authority
+            .add_capability(build_hub_local_agent_capability(&local_hub))
+            .expect("add loopback hub capability");
+        let local_origin = tauri::ipc::Origin::Remote {
+            url: Url::parse("http://127.0.0.1:8787/").unwrap(),
+        };
+        assert!(
+            authority
+                .resolve_access("start_local_agent", "main", "main", &local_origin)
+                .is_some()
+        );
     }
 }

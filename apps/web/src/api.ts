@@ -127,6 +127,10 @@ export class ApiError extends Error {
 
 export function errorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message
+  if (typeof err === 'string' && err.trim()) return err.trim()
+  if (isRecord(err) && typeof err.message === 'string' && err.message.trim()) {
+    return err.message.trim()
+  }
   return 'unexpected error'
 }
 
