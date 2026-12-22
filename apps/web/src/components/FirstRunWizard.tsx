@@ -111,6 +111,22 @@ export function isTauriDesktop(): boolean {
   return Boolean(w.__TAURI_INTERNALS__?.invoke || w.__TAURI__?.core?.invoke)
 }
 
+function formatTauriBridgeError(err: unknown): { message: string; outdatedShell: boolean } {
+  const raw = errorMessage(err)
+  const lower = raw.toLowerCase()
+  if (
+    (lower.includes('command') && lower.includes('not found')) ||
+    lower.includes('unknown command')
+  ) {
+    return {
+      outdatedShell: true,
+      message:
+        'This desktop app version predates automatic local setup. Install Overseeker Desktop v0.3.0+ from GitHub Releases, or use the 1-command pairing option below.',
+    }
+  }
+  return { outdatedShell: false, message: raw }
+}
+
 function invokeTauri<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const w = window as unknown as TauriWindow
   const fn = w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke
@@ -325,8 +341,15 @@ export function FirstRunWizard({
         .then((status) => {
           if (!cancelled) setAgentStatus(status)
         })
-        .catch(() => {
-          if (!cancelled) setAgentStatus(null)
+        .catch((err: unknown) => {
+          if (cancelled) return
+          setAgentStatus(null)
+          const formatted = formatTauriBridgeError(err)
+          setAutoPairError(formatted.message)
+          if (formatted.outdatedShell) {
+            setAutoPairNeedsInstall(true)
+            setShowManualPairInTauri(true)
+          }
         })
         .finally(() => {
           if (!cancelled) setAgentStatusLoading(false)
@@ -477,7 +500,12 @@ export function FirstRunWizard({
       setPairedDevice(created)
       setStep(2)
     } catch (err: unknown) {
-      setAutoPairError(errorMessage(err))
+      const formatted = formatTauriBridgeError(err)
+      setAutoPairError(formatted.message)
+      if (formatted.outdatedShell) {
+        setAutoPairNeedsInstall(true)
+        setShowManualPairInTauri(true)
+      }
     } finally {
       setAutoPairBusy(false)
     }
