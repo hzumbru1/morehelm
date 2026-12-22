@@ -18,6 +18,7 @@ import { acquireConversationWorkHold } from '../conversation-cold-archive.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { listConversationCheckpoints, performRewind } from '../checkpoints.js'
 import type { RunRegistry } from '../runs.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 import {
   BadRequestError,
   ConflictError,
@@ -33,6 +34,8 @@ import {
 export interface CheckpointRouteDeps {
   /** The hub's live run registry (shared with the chat routes in `buildApp`). */
   runs?: RunRegistry
+  /** Warm ACP session pool to dispose when a conversation rewinds. */
+  acpSessionPool?: Pick<AcpSessionPool, 'disposeForConversation'>
 }
 
 export function registerCheckpointRoutes(
@@ -100,6 +103,7 @@ export function registerCheckpointRoutes(
           conversation,
           checkpointId,
         })
+        await deps.acpSessionPool?.disposeForConversation(session.org.id, conversation.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

@@ -176,6 +176,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/conversations', 'The caller\'s own conversations plus the ones shared with them, never the whole org\'s; a new one runs on their own device.'),
   session('POST', '/api/conversations', 'The caller\'s own conversations plus the ones shared with them, never the whole org\'s; a new one runs on their own device.'),
   session('POST', '/api/conversations/:id/messages/:messageId/truncate', 'Messages in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/branches/select', 'Active branch leaf in the caller\'s own conversation.'),
   session('GET', '/api/conversations/:id/export', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
   session('GET', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
   session('PATCH', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
@@ -196,6 +197,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/projects/:id/conversations', 'Conversations in an org project that the caller may personally see.'),
   session('POST', '/api/projects/:id/attachments', 'Upload an attachment to an org project; org owners/admins only.', ['org-admin']),
   session('GET', '/api/projects/:id/attachments', 'Attachments of an org project, readable by members through that project.'),
+  session('POST', '/api/projects/:id/search', 'Chunked RAG full-text and keyword search over indexed attachments of an org project, readable by members through that project.'),
   session('GET', '/api/projects/:id/attachments/:attachmentId', 'Attachments of an org project, readable by members through that project.'),
   session('DELETE', '/api/projects/:id/attachments/:attachmentId', 'Delete an attachment from an org project; org owners/admins only.', ['org-admin']),
 
@@ -231,19 +233,28 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/transcribe', 'Audio the caller uploads for transcription; nothing is stored against another user.'),
 
   // routes/artifacts.ts
-  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
   session('GET', '/api/artifacts/shared/:token', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/versions/:version', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/export', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('POST', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('DELETE', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
-  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('PATCH', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('DELETE', '/api/artifacts/:id', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('POST', '/api/artifacts/:id/versions', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
-  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, shared-conversation ones, and standalone project ones — with writes kept to the creator.'),
+  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('PATCH', '/api/artifacts/:id', 'Rename an artifact the caller may edit (creator or org_editable teammate); toggling orgEditable is creator-only.'),
+  session('DELETE', '/api/artifacts/:id', 'Delete the caller\'s own artifact (creator-only even when org_editable is enabled).'),
+  session('POST', '/api/artifacts/:id/versions', 'Append a version to an artifact the caller may edit (creator or same-org teammate when org_editable = 1).'),
+  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+
+  // routes/artifact-collab.ts
+  socket('GET', '/api/artifacts/:id/collab', 'Real-time collaborative presence and editing room on a visible artifact, re-authorized periodically so logout, offboarding, deletion, or revoking org_editable closes or downgrades the socket.'),
+  session('GET', '/api/artifacts/:id/comments', 'Anchored inline comments on an artifact the caller may see.'),
+  session('POST', '/api/artifacts/:id/comments', 'Add an anchored inline comment or reply on an artifact the caller may see.'),
+  session('PATCH', '/api/artifacts/:id/comments/:commentId', 'Resolve/reopen a comment (author or artifact editor) or edit comment text (author only) on a visible artifact.'),
+  session('DELETE', '/api/artifacts/:id/comments/:commentId', 'Delete a comment on a visible artifact (comment author or artifact creator only).'),
+  session('POST', '/api/artifacts/:id/comments/:commentId/ask-ai', 'Run a targeted @ai patch proposal scoped to the anchored slice on the caller\'s own device/model (comment author or artifact editor).'),
+  session('POST', '/api/artifacts/:id/comments/:commentId/apply', 'Apply a stored @ai patch proposal as a new artifact version (creator or org_editable teammate only).'),
 
   // routes/search.ts
   session('GET', '/api/search', 'Only what the caller may already see: their conversations, shared ones, and org projects.'),
@@ -251,6 +262,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/chat.ts
   session('POST', '/api/conversations/:id/prompt', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
   session('POST', '/api/conversations/:id/messages/:messageId/regenerate', 'Messages in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/messages/:messageId/branch', 'Non-destructive branch off a user message in the caller\'s own conversation.'),
   session('GET', '/api/conversations/:id/events', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
   session('POST', '/api/conversations/:id/permissions/:requestId', 'The live run in the caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/cancel', 'The live run in the caller\'s own conversation.'),
@@ -347,6 +359,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
   session('DELETE', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
   session('POST', '/api/devices/:deviceId/mcp/sync', 'The caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:deviceId/mcp/servers/:name/enable', 'One-click enable of an approved org MCP extension on the caller\'s own open-terminal device (optional personal credentials, consent binding, and sync).'),
   session('GET', '/api/account/mcp-credentials', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
   session('PUT', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
   session('DELETE', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
@@ -500,4 +513,15 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   route('GET', '/api/shared-models/:slug/v1/models', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model listing; live re-checks membership, recovery, terms, enabled state, and group visibility.'),
   route('POST', '/api/shared-models/:slug/v1/chat/completions', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model chat completions; upstream API key stays sealed in hub memory.'),
   route('POST', '/api/shared-models/:slug/v1/responses', 'computer-use-grant', 'Run-scoped bearer grant for hub-proxied shared model responses; upstream API key stays sealed in hub memory.'),
+
+  // routes/browser-bridge.ts
+  session('GET', '/api/browser-bridge/tokens', 'List the caller\'s own Chrome extension pairing tokens (metadata only, never plaintext or hashes).'),
+  session('POST', '/api/browser-bridge/tokens', 'Mint a one-time shown ovk_ext_ pairing token for the signed-in caller\'s Chrome extension.'),
+  session('DELETE', '/api/browser-bridge/tokens/:id', 'Immediately revoke one of the caller\'s own Chrome extension pairing tokens and drop its live relay state.'),
+  session('GET', '/api/browser-bridge/status', 'Live online status and explicitly user-approved Chrome tabs for the signed-in caller\'s paired extension.'),
+  route('POST', '/api/browser-bridge/extension/heartbeat', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; updates approved tabs and presence.'),
+  route('GET', '/api/browser-bridge/extension/poll', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; long-polls/SSEs pending tool commands.'),
+  route('POST', '/api/browser-bridge/extension/result', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; submits bounded command results.'),
+  route('DELETE', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s overseeker-chrome MCP handle.'),
+  route('POST', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant for overseeker-chrome MCP tools; enforces approved tabs, Plan mode, live chat write approval, and untrusted framing.'),
 ]

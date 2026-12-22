@@ -1,7 +1,9 @@
 import type { RichArtifactKind } from './artifacts.js'
+import type { McpUserConfigField } from './mcp-import.js'
 
 export * from './artifacts.js'
 export * from './sheets.js'
+export * from './xlsx-core.js'
 export * from './prompts.js'
 export * from './model-facts.js'
 export * from './mcp-catalog.js'
@@ -195,6 +197,13 @@ export interface Conversation {
    * apps on the user's device while the Desktop pane shows the session.
    */
   computerUse?: boolean
+  /**
+   * Chrome browser bridge ("My Chrome"): when true, the hub attaches the
+   * run-scoped `overseeker-chrome` MCP server to the agent session so it can
+   * inspect (and, with live chat approval, act on) tabs the user explicitly
+   * approved in the Overseeker Chrome extension.
+   */
+  browserBridge?: boolean
   /**
    * Optional explicit list of enabled org MCP server names for this
    * conversation. Absent means inherit all enabled org MCPs;
@@ -570,6 +579,12 @@ export interface McpServer {
   /** Whether any headers (remote) are stored for this server. */
   hasHeaders: boolean
   updatedAt: string
+  /** Optional display name preserved from `.mcpb` bundle metadata. */
+  displayName?: string
+  /** Optional description preserved from `.mcpb` bundle metadata. */
+  description?: string
+  /** Declared per-user configuration fields (keys/metadata only; never secret values). */
+  userConfig?: McpUserConfigField[]
   /**
    * Why the hub won't attach this server to a hub-local chat run (#71),
    * when it won't: disabled by an admin, or a local (stdio) server
@@ -639,6 +654,18 @@ export interface McpDelivery {
   deliveredAt: string
 }
 
+/** Result of `POST /api/devices/:deviceId/mcp/servers/:name/enable` (1-click member enable). */
+export interface McpExtensionEnableResult {
+  ok: true
+  deviceId: string
+  name: string
+  selected: boolean
+  delivered: boolean
+  credentialsSaved: boolean
+  sync: McpSyncResult
+  servers: DeviceMcpStatus[]
+}
+
 
 /**
  * An attachment on a chat message, as the API exposes it: metadata only,
@@ -650,7 +677,32 @@ export interface ChatAttachment {
   filename: string
   mimeType: string
   sizeBytes: number
+  /** Number of indexed RAG text chunks for project attachments (omitted for chat attachments). */
+  chunkCount?: number
   createdAt: string
+}
+
+/** One ranked citation hit from `POST /api/projects/:id/search`. */
+export interface ProjectSearchHit {
+  id: string
+  attachmentId: string
+  filename: string
+  location: string
+  citation: string
+  chunkIndex: number
+  content: string
+  excerpt: string
+  score: number
+  tokenEstimate: number
+}
+
+/** Response of `POST /api/projects/:id/search`. */
+export interface ProjectSearchResponse {
+  projectId: string
+  query: string
+  totalIndexedFiles: number
+  totalChunks: number
+  results: ProjectSearchHit[]
 }
 
 export interface ChatMessage {
@@ -667,7 +719,39 @@ export interface ChatMessage {
    * struck/inactive; new prompts continue from the rewound point.
    */
   rewound?: boolean
+  /** Parent message id in the conversation branch tree (absent on root messages). */
+  parentMessageId?: string
+  /** 0-based index of this message among its siblings (present only when `branchCount > 1`). */
+  branchIndex?: number
+  /** Total sibling branch count at this turn (present only when `> 1`). */
+  branchCount?: number
+  /** Ordered sibling message ids sharing the same parent (present only when `branchCount > 1`). */
+  siblingMessageIds?: string[]
   createdAt: string
+}
+
+/**
+ * Synthetic permission option id accepted by `POST /api/conversations/:id/permissions/:requestId`
+ * (or paired with `{ optionId, allowForChat: true }`) to allow a safe, non-destructive
+ * tool for the remainder of the conversation.
+ */
+export const ALLOW_FOR_CHAT_OPTION_ID = 'allow_for_chat'
+
+/** Result of `POST /api/conversations/:id/messages/:messageId/branch`. */
+export interface BranchPromptResult {
+  ok: boolean
+  queued: boolean
+  conversationId: string
+  messageId: string
+  parentMessageId: string | null
+}
+
+/** Result of `POST /api/conversations/:id/branches/select`. */
+export interface BranchSelectResult {
+  ok: boolean
+  conversationId: string
+  activeLeafMessageId: string
+  messages: ChatMessage[]
 }
 
 /* ------------------------------------------------------- offline queue -- */
@@ -830,6 +914,19 @@ export type StreamEvent =
        */
       toolCallId?: string
       args?: unknown
+      /**
+       * True only when `tool` came from a structured `toolCall.name` (or the
+       * deterministic mock harness), never from agent-controlled prose
+       * `toolCall.title`. Server-side chat-allowlist checks fail closed unless
+       * this is explicitly `true`.
+       */
+      toolNameVerified?: boolean
+      /**
+       * True when the server permits adding this non-destructive tool to the
+       * conversation's in-memory allowlist (`allowForChat: true`). Never set
+       * for mutating, connector write, computer-use, or plan-mode permissions.
+       */
+      allowForChatEligible?: boolean
     }
   | {
       /**
@@ -1404,6 +1501,8 @@ export interface RichArtifactSummary {
   orgSharedAt?: string
   /** ISO timestamp when org-internal link sharing expires (#14). */
   orgShareExpiresAt?: string
+  /** True when the creator enabled real-time workspace teammate co-editing. */
+  orgEditable?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -1653,6 +1752,40 @@ export interface McpDeviceSyncSummary {
   pending: Array<{ deviceId: string; deviceName: string; reason: string }>
 }
 
+/** Metadata for one paired Chrome extension bearer token (never carries the plaintext or hash). */
+export interface BrowserExtensionToken {
+  id: string
+  label: string
+  tokenPrefix: string
+  lastSeenAt: string | null
+  revokedAt: string | null
+  createdAt: string
+}
+
+/** One Chrome tab explicitly approved by the user inside the Overseeker Chrome extension. */
+export interface BrowserExtensionApprovedTab {
+  tabId: number
+  title: string
+  origin: string
+  url?: string
+  active?: boolean
+}
+
+/** Live pairing and presence summary returned by `GET /api/browser-bridge/status`. */
+export interface BrowserBridgeStatus {
+  paired: boolean
+  online: boolean
+  lastSeenAt: string | null
+  activeTokenCount: number
+  approvedTabs: BrowserExtensionApprovedTab[]
+}
+
+/** One-time response when minting a Chrome extension pairing token (`POST /api/browser-bridge/tokens`). */
+export interface BrowserExtensionMintResult {
+  token: BrowserExtensionToken
+  bearerToken: string
+}
+
 export * from './context-blocks.js'
 export * from './activepieces.js'
 export * from './tool-search.js'
@@ -1664,3 +1797,4 @@ export * from './inspectable-memory.js'
 export * from './assistants.js'
 export * from './chat-ergonomics.js'
 export * from './safe-url.js'
+export * from './artifact-collab.js'

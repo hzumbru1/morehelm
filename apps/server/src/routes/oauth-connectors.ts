@@ -11,6 +11,7 @@
  * - `DELETE /api/oauth-connectors/apps/:id/connections/:userId` org owners/admins disconnect a member's sealed tokens (disconnect-only)
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { isNativeOAuthConnectorProvider } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -41,6 +42,7 @@ import {
   revokeConnectorGrantsForApp,
   revokeConnectorGrantsForUser,
 } from '../connector-mcp-proxy.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 import { resolveHubOrigin } from './chat.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -48,6 +50,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 export interface OAuthConnectorRouteOptions {
   fetchFn?: typeof fetch
   hubOrigin?: string
+  acpSessionPool?: Pick<AcpSessionPool, 'disposeForOrg' | 'disposeForUser'>
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -57,8 +60,12 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function parseProvider(value: unknown): OAuthConnectorProvider {
-  if (value === 'microsoft' || value === 'generic') return value
-  throw new BadRequestError("provider must be 'microsoft' or 'generic'")
+  if (typeof value === 'string' && (value === 'generic' || isNativeOAuthConnectorProvider(value))) {
+    return value
+  }
+  throw new BadRequestError(
+    "provider must be one of 'microsoft', 'google', 'github', 'slack', 'notion', 'linear', or 'generic'",
+  )
 }
 
 function parseScopes(value: unknown): string[] {
@@ -213,6 +220,7 @@ export function registerOAuthConnectorRoutes(
         metadata: { slug, provider, enabled, hasClientSecret: Boolean(secretCipher) },
         ip: clientIp(request),
       })
+      await options.acpSessionPool?.disposeForOrg(session.org.id)
       const created = await db.get<OAuthConnectorAppRow>(
         `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
                 client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
@@ -269,9 +277,10 @@ export function registerOAuthConnectorRoutes(
         const enabled = body.enabled === undefined ? existing.enabled === 1 : Boolean(body.enabled)
         const nextScopesJson = JSON.stringify(scopes)
 
-        // Any change to identity endpoints, client_id, mcp_url, or scopes invalidates
+        // Any change to provider, identity endpoints, client_id, mcp_url, or scopes invalidates
         // every existing user connection so an admin edit cannot harvest tokens (#107).
         const identityChanged =
+          provider !== existing.provider ||
           authorizationUrl !== existing.authorization_url ||
           tokenUrl !== existing.token_url ||
           clientId !== existing.client_id ||
@@ -345,6 +354,7 @@ export function registerOAuthConnectorRoutes(
         if (identityChanged || !enabled) {
           revokeConnectorGrantsForApp(session.org.id, existing.id)
         }
+        await options.acpSessionPool?.disposeForOrg(session.org.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -389,6 +399,7 @@ export function registerOAuthConnectorRoutes(
         )
         if (deleted === 0) throw new NotFoundError('OAuth connector app not found')
         revokeConnectorGrantsForApp(session.org.id, request.params.id)
+        await options.acpSessionPool?.disposeForOrg(session.org.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -482,6 +493,7 @@ export function registerOAuthConnectorRoutes(
         metadata: { slug: appRow.slug, provider: appRow.provider },
         ip: clientIp(request),
       })
+      await options.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
       const accept = String(request.headers.accept ?? '')
       if (accept.includes('application/json')) {
         return reply.send({ ok: true, appId: appRow.id, expiresAt: result.expiresAt })
@@ -503,6 +515,7 @@ export function registerOAuthConnectorRoutes(
           [session.org.id, request.params.id, session.user.id],
         )
         revokeConnectorGrantsForUser(session.org.id, session.user.id)
+        await options.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -545,6 +558,7 @@ export function registerOAuthConnectorRoutes(
           [session.org.id, appId, targetUserId],
         )
         revokeConnectorGrantsForUser(session.org.id, targetUserId)
+        await options.acpSessionPool?.disposeForUser(session.org.id, targetUserId)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

@@ -43,6 +43,7 @@ import { destroyUserSessions } from './auth.js'
 import { revokeComputerUseGrantsForUser } from './computer-use.js'
 import { revokeConnectorGrantsForUser } from './connector-mcp-proxy.js'
 import { revokeSharedModelGrantsForUser } from './shared-models.js'
+import { revokeBrowserBridgeForUser } from './browser-bridge.js'
 import type { BrowserTabCloseFn } from './device-grants.js'
 import { createNotification } from './notifications.js'
 import {
@@ -50,6 +51,7 @@ import {
   parseOpenTerminalConfig,
 } from './device/open-terminal.js'
 import type { MemberWorkCancelReason, RunRegistry } from './runs.js'
+import type { AcpSessionPool } from './acp/session-pool.js'
 import { deleteOidcTotpChallenges } from './totp.js'
 
 /** An ended active grant on a device owned by a removed member, for post-commit teardown. */
@@ -74,6 +76,8 @@ export interface MemberCleanupSummary {
   invitesRevoked: number
   /** Live SCIM tokens the removed member created, now revoked (#55). */
   scimTokensRevoked: number
+  /** Live Chrome extension pairing tokens for the removed member, now revoked. */
+  browserExtensionTokensRevoked: number
   /** Devices the member owns in the org, now disconnected with no stored connection config (#56). */
   devicesDisconnected: number
   /** Sealed local-provider API keys on those devices, now deleted (#56). */
@@ -235,6 +239,12 @@ export async function cleanupOrgMemberData(
     `UPDATE scim_tokens
         SET revoked_at = $1
       WHERE org_id = $2 AND created_by = $3 AND revoked_at IS NULL`,
+    [now, orgId, userId],
+  )
+  const browserExtensionTokensRevoked = await tx.run(
+    `UPDATE browser_extension_tokens
+        SET revoked_at = $1
+      WHERE org_id = $2 AND user_id = $3 AND revoked_at IS NULL`,
     [now, orgId, userId],
   )
 
@@ -429,9 +439,11 @@ export async function cleanupOrgMemberData(
     })
   }
   revokeComputerUseGrantsForUser(orgId, userId)
+  revokeBrowserBridgeForUser(orgId, userId)
   return {
     invitesRevoked,
     scimTokensRevoked,
+    browserExtensionTokensRevoked,
     devicesDisconnected,
     localProviderKeysCleared,
     endedOwnedDeviceGrants,
@@ -463,6 +475,10 @@ export interface EphemeralSessionDisposer {
 export interface MemberOffboardingDeps {
   runs?: RunRegistry
   ephemeral?: EphemeralSessionDisposer
+  /** Warm ACP session pool to dispose immediately on member removal / recovery hold. */
+  acpSessionPool?: Pick<AcpSessionPool, 'disposeForUser' | 'disposeForUserOnDevice' | 'disposeForDevice'>
+  /** Clears in-memory per-chat permission allowlists for the offboarded/held member. */
+  clearUserAllowlists?: (orgId: string, userId: string) => void
   /** Bound on waiting for cancelled runs' device teardown (tests shorten it). */
   cancelGraceMs?: number
   /** Best-effort browser tab closer used post-commit when removing a member. */
@@ -515,6 +531,8 @@ export async function offboardLiveMemberWork(
 ): Promise<LiveWorkOffboardingSummary> {
   revokeConnectorGrantsForUser(orgId, userId)
   revokeSharedModelGrantsForUser(orgId, userId)
+  deps.clearUserAllowlists?.(orgId, userId)
+  revokeBrowserBridgeForUser(orgId, userId)
   const [runResult, ephemeralSessionsDisposed] = await Promise.all([
     deps.runs
       ? deps.runs.cancelForUser(
@@ -525,6 +543,9 @@ export async function offboardLiveMemberWork(
         )
       : Promise.resolve({ cancelled: 0, startsCancelled: 0 }),
     deps.ephemeral ? deps.ephemeral.disposeSessionsForUser(orgId, userId) : Promise.resolve(0),
+    deps.acpSessionPool
+      ? deps.acpSessionPool.disposeForUser(orgId, userId).catch(() => 0)
+      : Promise.resolve(0),
   ])
   return {
     runsCancelled: runResult.cancelled,
@@ -557,6 +578,11 @@ export async function teardownOffboardedOwnedDeviceWork(
       await deps.ephemeral
         .disposeSessionsForUserOnDevice(orgId, target.granteeUserId, target.deviceId)
         .catch(() => {})
+    }
+    if (deps.acpSessionPool) {
+      await deps.acpSessionPool
+        .disposeForUserOnDevice(orgId, target.granteeUserId, target.deviceId)
+        .catch(() => 0)
     }
     await createNotification(db, {
       userId: target.granteeUserId,

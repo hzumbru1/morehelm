@@ -1,3 +1,15 @@
 fn main() {
-    tauri_build::build()
+    let app_manifest = tauri_build::AppManifest::new().commands(&[
+        "get_desktop_status",
+        "set_hub_url",
+        "desktop_login",
+        "desktop_logout",
+        "continue_without_sign_in",
+        "check_for_updates",
+        "check_local_agent_status",
+        "start_local_agent",
+        "detect_local_model_servers",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
+        .expect("failed to run tauri-build");
 }

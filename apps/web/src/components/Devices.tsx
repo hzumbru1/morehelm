@@ -23,7 +23,7 @@ import {
 import type { CreateDeviceInput, UpdateDeviceInput } from '../api.js'
 import { Hint } from './Hint.js'
 import { DeviceSharing } from './DeviceSharing.js'
-import { Banner, EmptyState, Tabs, TabsList, TabsTrigger } from '../ui/index.js'
+import { Banner, Button, ButtonGroup, EmptyState, Tabs, TabsList, TabsTrigger } from '../ui/index.js'
 
 interface DevicesProps {
   /** Bumped by shell shortcuts ("Add a device") to reveal the add form. */
@@ -42,6 +42,8 @@ interface DevicesProps {
   currentUserId?: string
   /** Called after a successful edit or delete so the parent can refetch devices. */
   onChanged?: () => void
+  /** Re-open the first-run computer & local model setup wizard. */
+  onOpenFirstRunWizard?: () => void
 }
 
 const DEVICE_KINDS: DeviceKind[] = ['open-terminal', 'local']
@@ -58,6 +60,7 @@ export function Devices({
   canManage = false,
   currentUserId,
   onChanged,
+  onOpenFirstRunWizard,
 }: DevicesProps) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState<DeviceKind>('open-terminal')
@@ -825,9 +828,16 @@ export function Devices({
       {currentUserId || canManage ? (
         <>
           {!adding ? (
-            <button type="button" className="primary" onClick={() => setAdding(true)}>
-              Add device
-            </button>
+            <ButtonGroup>
+              <Button variant="primary" onClick={() => setAdding(true)}>
+                Add device
+              </Button>
+              {onOpenFirstRunWizard ? (
+                <Button variant="secondary" onClick={onOpenFirstRunWizard}>
+                  Set up this computer
+                </Button>
+              ) : null}
+            </ButtonGroup>
           ) : addMode === 'pair' ? (
             <PairNodeWizard
               onCreate={onCreate}

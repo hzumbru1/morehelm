@@ -68,6 +68,7 @@ import {
   type DeviceAccessRow,
 } from '../device-access.js'
 import { discoverLocalModels } from '../acp/discover.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 import {
   applyDeviceAuth,
   chatGptStatusForProviders,
@@ -226,7 +227,16 @@ async function withCredentialStatuses<T extends { deviceId: string }>(
   }
 }
 
-export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
+export interface ProviderRouteDeps {
+  /** Warm ACP session pool disposed when provider credentials change or deliver/remove. */
+  acpSessionPool?: AcpSessionPool
+}
+
+export function registerProviderRoutes(
+  app: FastifyInstance,
+  db: Db,
+  deps: ProviderRouteDeps = {},
+): void {
   app.get('/api/devices/:deviceId/providers', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -499,6 +509,7 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
                  updated_at = EXCLUDED.updated_at`,
           [session.org.id, provider, envVar, secretCiphertext, now, now],
         )
+        await deps.acpSessionPool?.disposeForOrg(session.org.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -527,6 +538,7 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
           [session.org.id, provider],
         )
         if (removed === 0) throw new NotFoundError('no credential is stored for this provider')
+        await deps.acpSessionPool?.disposeForOrg(session.org.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -636,6 +648,7 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
                  updated_at = EXCLUDED.updated_at`,
           [session.org.id, device.id, provider, row.env_var, sha256Hex(secret), now, now],
         )
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -723,6 +736,7 @@ export function registerProviderRoutes(app: FastifyInstance, db: Db): void {
           'DELETE FROM device_provider_credentials WHERE org_id = $1 AND device_id = $2 AND provider = $3',
           [session.org.id, device.id, provider],
         )
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

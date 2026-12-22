@@ -915,6 +915,7 @@ async function main() {
 
   let chromeProc
   let ws
+  let extHeartbeatTimer = null
   const results = []
   try {
     await waitForHttp(`${baseUrl}/health`)
@@ -1037,6 +1038,32 @@ async function main() {
     })
     const proj1 = proj1Res.ok ? await proj1Res.json() : null
     if (!proj1Res.ok) console.log('proj1 seed status:', proj1Res.status, await proj1Res.text())
+    if (proj1?.id) {
+      await fetch(`${baseUrl}/api/projects/${proj1.id}/attachments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          filename: 'q4-rollback-runbook.md',
+          mimeType: 'text/markdown',
+          dataBase64: Buffer.from(
+            '# Rollback Procedure\nVerify replica lag is under 50ms before failing over.\n\n## Failover Verification\nProduction clusters guarantee 99.99% uptime SLA with 15-minute incident response.',
+            'utf8',
+          ).toString('base64'),
+        }),
+      })
+      await fetch(`${baseUrl}/api/projects/${proj1.id}/attachments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          filename: 'q4-sla-targets.csv',
+          mimeType: 'text/csv',
+          dataBase64: Buffer.from(
+            'Region,UptimeSLA,RollbackWindow\nUS-East,99.99%,15m\nEU-West,99.99%,15m\n',
+            'utf8',
+          ).toString('base64'),
+        }),
+      })
+    }
     await fetch(`${baseUrl}/api/projects`, {
       method: 'POST',
       headers: apiHeaders,
@@ -1064,8 +1091,50 @@ async function main() {
           title: 'Investigate elevated P99 latency on EU-West ingestion pipeline',
           deviceId: dev1.id,
           harness: 'opencode',
+          browserBridge: true,
         }),
       })
+    }
+    // Seed a paired Chrome extension token + live heartbeat with approved tabs so
+    // the Account pairing card and "My Chrome" composer controls are audited live.
+    const extMintRes = await fetch(`${baseUrl}/api/browser-bridge/tokens`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ label: 'Primary Chrome (Workstation)' }),
+    })
+    const extMinted = extMintRes.ok ? await extMintRes.json() : null
+    if (extMinted?.bearerToken) {
+      const sendAuditHeartbeat = () =>
+        fetch(`${baseUrl}/api/browser-bridge/extension/heartbeat`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${extMinted.bearerToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            approvedTabs: [
+              {
+                tabId: 101,
+                title: 'Q4 Security Dashboard — Grafana',
+                origin: 'https://metrics.internal.acmecorp.example.com',
+                url: 'https://metrics.internal.acmecorp.example.com/d/q4-sec',
+                active: true,
+              },
+              {
+                tabId: 102,
+                title: 'Release Checklist · Pull Request #418',
+                origin: 'https://git.internal.acmecorp.example.com',
+                url: 'https://git.internal.acmecorp.example.com/org/hub/pulls/418',
+                active: false,
+              },
+            ],
+          }),
+        }).catch(() => {})
+      await sendAuditHeartbeat()
+      extHeartbeatTimer = setInterval(() => {
+        void sendAuditHeartbeat()
+      }, 20000)
+      extHeartbeatTimer.unref?.()
     }
     await fetch(`${baseUrl}/api/assistants`, {
       method: 'POST',
@@ -1171,7 +1240,67 @@ async function main() {
         category: 'environment',
       }),
     })
-    await fetch(`${baseUrl}/api/artifacts`, {
+    // Seed an approved .mcpb extension with user_config metadata, a zero-config MCP extension,
+    // and a native Google Workspace OAuth app so OAuth presets + Extensions Gallery + Enable modal are audited live.
+    await fetch(`${baseUrl}/api/mcp/servers/acme-crm`, {
+      method: 'PUT',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        type: 'local',
+        command: ['node', 'dist/index.js'],
+        enabled: true,
+        displayName: 'Acme CRM (.mcpb)',
+        description: 'Search accounts and log customer notes using your personal CRM API key.',
+        userConfig: [
+          {
+            key: 'api_key',
+            targetKey: 'ACME_API_KEY',
+            label: 'Acme API Key',
+            description: 'Generate a personal read/write key in Acme Settings.',
+            sensitive: true,
+            required: true,
+          },
+          {
+            key: 'region',
+            targetKey: 'ACME_REGION',
+            label: 'Workspace Region',
+            description: 'Optional region code (us or eu).',
+            sensitive: false,
+            required: false,
+          },
+        ],
+      }),
+    })
+    await fetch(`${baseUrl}/api/mcp/servers/local-notes`, {
+      method: 'PUT',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        type: 'local',
+        command: ['npx', '-y', '@modelcontextprotocol/server-memory'],
+        enabled: true,
+        displayName: 'Local Notes',
+        description: 'Zero-config local knowledge graph extension on your paired desktop.',
+      }),
+    })
+    await fetch(`${baseUrl}/api/oauth-connectors/apps`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        slug: 'google-workspace',
+        name: 'Google Workspace',
+        provider: 'google',
+        authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenUrl: 'https://oauth2.googleapis.com/token',
+        clientId: 'demo-google-client-id',
+        scopes: [
+          'https://www.googleapis.com/auth/gmail.readonly',
+          'https://www.googleapis.com/auth/drive.readonly',
+          'https://www.googleapis.com/auth/calendar.events',
+        ],
+        enabled: true,
+      }),
+    })
+    const seededDocRes = await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
       body: JSON.stringify({
@@ -1188,6 +1317,25 @@ async function main() {
           '| eu-west-1 | Telemetry Collector | 118.2 | 99.41% | Observability | Degraded |',
           '| ap-northeast-1 | Artifact Sync Worker | 31.0 | 100.00% | Storage Team | Healthy |',
           '',
+          '```chart',
+          JSON.stringify({
+            type: 'bar',
+            title: 'Regional P99 Latency (ms)',
+            labels: ['us-east-1', 'eu-west-1', 'ap-northeast-1'],
+            series: [
+              { name: 'Before', values: [142, 198, 115] },
+              { name: 'After', values: [42.5, 118.2, 31.0] },
+            ],
+          }),
+          '```',
+          '',
+          '```mermaid',
+          'flowchart LR',
+          '  A[Build Release] --> B{Canary OK?}',
+          '  B -->|Yes| C[Rollout 100%]',
+          '  B -->|No| D[Auto Rollback]',
+          '```',
+          '',
           '```bash',
           'npm run doctor -- --url https://overseeker-hub.example.ts.net/api/health/very-long-diagnostic-path-without-spaces-0123456789abcdef',
           '```',
@@ -1196,7 +1344,33 @@ async function main() {
         ].join('\n'),
       }),
     })
-    await fetch(`${baseUrl}/api/artifacts`, {
+    const seededDoc = seededDocRes.ok ? await seededDocRes.json() : null
+    if (seededDoc?.id) {
+      await fetch(`${baseUrl}/api/artifacts/${seededDoc.id}`, {
+        method: 'PATCH',
+        headers: apiHeaders,
+        body: JSON.stringify({ orgEditable: true }),
+      })
+      const docCommentRes = await fetch(`${baseUrl}/api/artifacts/${seededDoc.id}/comments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          anchorKind: 'document_lines',
+          anchorRef: 'L3-L3',
+          anchorQuote: 'Summary of regional checks, rollback triggers, and verification commands.',
+          body: '@ai tighten rollback trigger guidance to automated failover under 150ms',
+        }),
+      })
+      const docComment = docCommentRes.ok ? await docCommentRes.json() : null
+      if (docComment?.id) {
+        await fetch(`${baseUrl}/api/artifacts/${seededDoc.id}/comments/${docComment.id}/ask-ai`, {
+          method: 'POST',
+          headers: apiHeaders,
+          body: JSON.stringify({ harness: 'mock' }),
+        })
+      }
+    }
+    const seededSheetRes = await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
       body: JSON.stringify({
@@ -1211,6 +1385,32 @@ async function main() {
         ].join('\n'),
       }),
     })
+    const seededSheet = seededSheetRes.ok ? await seededSheetRes.json() : null
+    if (seededSheet?.id) {
+      await fetch(`${baseUrl}/api/artifacts/${seededSheet.id}`, {
+        method: 'PATCH',
+        headers: apiHeaders,
+        body: JSON.stringify({ orgEditable: true }),
+      })
+      const sheetCommentRes = await fetch(`${baseUrl}/api/artifacts/${seededSheet.id}/comments`, {
+        method: 'POST',
+        headers: apiHeaders,
+        body: JSON.stringify({
+          anchorKind: 'sheet_range',
+          anchorRef: 'F2:G3',
+          anchorQuote: '18.4,74.2\n24.1,118.9',
+          body: '@ai verify P99 latency targets after caching rollout',
+        }),
+      })
+      const sheetComment = sheetCommentRes.ok ? await sheetCommentRes.json() : null
+      if (sheetComment?.id) {
+        await fetch(`${baseUrl}/api/artifacts/${seededSheet.id}/comments/${sheetComment.id}/ask-ai`, {
+          method: 'POST',
+          headers: apiHeaders,
+          body: JSON.stringify({ harness: 'mock' }),
+        })
+      }
+    }
     await fetch(`${baseUrl}/api/artifacts`, {
       method: 'POST',
       headers: apiHeaders,
@@ -1278,7 +1478,15 @@ async function main() {
     // --- Desktop (1440x900) full sweep ---
     console.log('\n=== Desktop 1440x900 ===')
     await page.waitFor(`document.body.textContent.includes('What are we working on?')`, 'New Chat landing canvas')
+    await page.waitFor(`document.body.textContent.includes('My Chrome')`, 'My Chrome toggle on New Chat canvas')
     await auditView(page, '03b-new-chat-desktop', results)
+
+    // Toggle "My Chrome" on NewChatCanvas to audit active toggle + active context chip
+    await page.clickText('.composer button', 'My Chrome')
+    await page.waitFor(`document.body.textContent.includes('My Chrome · 2 tabs')`, 'My Chrome active chip on New Chat canvas')
+    await auditView(page, '03b2-new-chat-my-chrome-desktop', results)
+    await page.clickText('.composer button', 'My Chrome')
+    await page.sleep(150)
 
     // Open in-composer Computer selector popover on New Chat canvas
     await page.eval(`document.querySelector('button[aria-label^="Computer:"]')?.click()`)
@@ -1314,7 +1522,7 @@ async function main() {
     })()`)
     await page.sleep(120)
     await page.clickExactAriaOrTitle('Send')
-    await page.waitFor(`document.body.textContent.includes('Allow once')`, 'live permission request card')
+    await page.waitFor(`document.body.textContent.includes('Allow once') && document.body.textContent.includes('Allow for this chat')`, 'live permission request card with Allow for this chat')
     await auditView(page, '04b-chat-live-permission-desktop', results)
 
     // Open NotificationsBell while permission notification is live
@@ -1331,6 +1539,38 @@ async function main() {
     await page.clickText('button', 'Allow once')
     await page.waitFor(`document.body.textContent.includes('(mock harness)')`, 'mock harness assistant reply')
     await auditView(page, '04d-chat-rich-messages-desktop', results)
+
+    // Open inline non-destructive branch editor on the latest user message, submit a branch,
+    // approve with "Allow for this chat", audit the 2 / 2 branch switcher, then switch back to 1 / 2.
+    await page.eval(`(() => {
+      const edits = Array.from(document.querySelectorAll('.message.user button')).filter((b) => b.textContent?.trim() === 'Edit')
+      const lastEdit = edits[edits.length - 1]
+      if (!lastEdit) throw new Error('User message Edit button not found')
+      lastEdit.click()
+    })()`)
+    await page.waitFor(`!!document.querySelector('.msg-branch-editor') && document.body.textContent.includes('Save & branch')`, 'inline branch editor')
+    await auditView(page, '04d2-chat-inline-branch-edit-desktop', results)
+
+    await page.eval(`(() => {
+      const ta = document.querySelector('.msg-branch-textarea')
+      if (!ta) throw new Error('Branch editor textarea not found')
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+      setter.call(ta, 'Audit this release summary focusing on eu-west-1 queue latency.')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await page.sleep(100)
+    await page.clickText('.msg-branch-editor button', 'Save & branch')
+    await page.waitFor(`document.body.textContent.includes('Allow for this chat')`, 'branched run permission card')
+    await page.clickText('.permission button', 'Allow for this chat')
+    await page.waitFor(`!!document.querySelector('.msg-branch-bar') && document.querySelector('.msg-branch-counter')?.textContent?.trim() === '2 / 2'`, 'branched switcher bar 2 / 2')
+    await page.eval(`document.querySelector('.msg-branch-bar')?.scrollIntoView({ block: 'center' })`)
+    await page.sleep(100)
+    await auditView(page, '04d3-chat-branched-switcher-desktop', results)
+
+    // Switch back to branch 1 / 2 so rich table + branch switcher both remain visible across responsive/theme sweeps
+    await page.clickExactAriaOrTitle('Previous branch')
+    await page.waitFor(`document.querySelector('.msg-branch-counter')?.textContent?.trim() === '1 / 2'`, 'switched back to branch 1 / 2')
+    await page.sleep(150)
 
     // Open Appearance Popover on desktop (verifies Radix portal positioning & contrast)
     await page.openAppearancePopover()
@@ -1405,9 +1645,21 @@ async function main() {
     await page.clickExactAriaOrTitle('Close workspace panel')
     await page.sleep(150)
 
-    // Dedicated Devices view: list, Pair Wizard, Manual Form, Device Edit, Device Sharing
+    // Dedicated Devices view: list, First-Run Setup Wizard, Pair Wizard, Manual Form, Device Edit, Device Sharing
     await page.openNavPane('Devices')
     await auditView(page, '05d0-devices-view-desktop', results)
+    await page.clickText('.devices-body button', 'Set up this computer')
+    await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard desktop')
+    await page.sleep(200)
+    await auditView(page, '05d0b-first-run-wizard-step1-desktop', results)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Next: Discover models')
+    await page.sleep(350)
+    await auditView(page, '05d0c-first-run-wizard-step2-desktop', results)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Continue')
+    await page.sleep(200)
+    await auditView(page, '05d0d-first-run-wizard-step3-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed desktop')
     await page.clickText('.devices-body button', 'Add device')
     await page.sleep(200)
     await auditView(page, '05d-device-pair-wizard-desktop', results)
@@ -1439,6 +1691,22 @@ async function main() {
     await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
     await page.sleep(250)
     await auditView(page, '05h-project-expanded-desktop', results)
+    // Open Project Workspace, verify indexed chunk badges and live Project RAG search citations
+    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace search input')
+    await page.eval(`(() => {
+      const inp = document.querySelector('.project-search-input')
+      if (!inp) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(inp, 'rollback uptime SLA')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      setTimeout(() => inp.form?.requestSubmit?.(), 60)
+    })()`)
+    await page.waitFor(`document.querySelectorAll('.project-search-hit').length > 0`, 'project knowledge search hits')
+    await page.sleep(200)
+    await auditView(page, '05h2-project-workspace-desktop', results)
+    await page.clickText('.project-workspace button', 'Close')
+    await page.sleep(200)
     await page.clickText('.sidebar .sidebar-section-toggle', 'Projects')
     await page.sleep(150)
 
@@ -1493,12 +1761,20 @@ async function main() {
     await auditView(page, '12-artifacts-desktop', results)
 
     await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
-    await page.sleep(250)
+    await page.sleep(300)
     await auditView(page, '12b-artifact-document-desktop', results)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'artifact comments panel')
+    await page.sleep(250)
+    await auditView(page, '12b2-artifact-document-comments-desktop', results)
 
     await page.clickText('.library-list button', 'Quarterly Token Usage')
-    await page.sleep(250)
+    await page.sleep(300)
     await auditView(page, '12c-artifact-sheet-desktop', results)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'sheet comments panel')
+    await page.sleep(250)
+    await auditView(page, '12c2-artifact-sheet-comments-desktop', results)
 
     await page.clickText('.library-list button', 'Zero-Trust Review Deck')
     await page.sleep(250)
@@ -1507,6 +1783,12 @@ async function main() {
     await page.clickText('.library-list button', 'Latency Budget Interactive Calculator')
     await page.sleep(250)
     await auditView(page, '12e-artifact-app-paused-desktop', results)
+    await page.clickText('.interactive-app-toolbar button', 'Install as app')
+    await page.waitFor(`!!document.querySelector('[role="dialog"] .install-app-dialog')`, 'install as app dialog')
+    await page.sleep(200)
+    await auditView(page, '12e2-artifact-app-install-dialog-desktop', results)
+    await page.clickText('[role="dialog"] button', 'Close')
+    await page.sleep(150)
     await page.clickText('.library-detail button', 'Run interactive preview')
     await page.sleep(250)
     await auditView(page, '12f-artifact-app-running-desktop', results)
@@ -1546,6 +1828,22 @@ async function main() {
 
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '16-settings-providers-desktop', results)
+    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '16c-oauth-presets-desktop', results)
+    await page.eval(`document.querySelector('[aria-label="Workspace Extensions Gallery"]')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '16d-mcp-extensions-gallery-desktop', results)
+    await page.eval(`(() => {
+      const card = document.querySelector('[aria-label="Workspace Extensions Gallery"]');
+      const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Enable' && !b.disabled) : null;
+      if (btn) btn.click();
+    })()`)
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'MCP extension enable modal')
+    await page.sleep(150)
+    await auditView(page, '16e-mcp-extension-enable-modal-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'MCP extension enable modal closed')
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = b.scrollHeight; })()`)
     await auditView(page, '16b-settings-providers-bottom-desktop', results)
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
@@ -1622,6 +1920,16 @@ async function main() {
     await page.openNavPane('Chat')
     await auditView(page, '33-chat-mobile', results)
 
+    // Switch to the opencode conversation on mobile 390x844 to audit "My Chrome" toggle + chip
+    await page.ensureSidebarVisible()
+    await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
+    await page.sleep(260)
+    await auditView(page, '33a-chat-opencode-mobile', results)
+    // Switch back to Quarterly Security so subsequent checks match expected state
+    await page.ensureSidebarVisible()
+    await page.clickText('.sidebar button', 'Quarterly Security')
+    await page.sleep(240)
+
     // Open mobile sidebar drawer
     await page.clickExactAriaOrTitle('Open workspace menu')
     await page.sleep(280)
@@ -1636,15 +1944,47 @@ async function main() {
 
     await page.openNavPane('Settings')
     await auditView(page, '35-settings-mobile', results)
+    await page.clickText('[role="tab"]', 'Providers & models')
+    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '35b-settings-oauth-mobile', results)
 
     await page.openNavPane('Account')
     await auditView(page, '36-account-mobile', results)
 
     await page.openNavPane('Devices')
     await auditView(page, '37-devices-mobile', results)
+    await page.clickText('.devices-body button', 'Set up this computer')
+    await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard mobile')
+    await page.sleep(200)
+    await auditView(page, '37a-first-run-wizard-mobile', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed mobile')
 
     await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)
+    await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
+    await page.sleep(250)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'mobile artifact comments panel')
+    await page.sleep(200)
+    await auditView(page, '37b2-artifact-collab-mobile', results)
+
+    // Open Project Workspace on Mobile 390x844
+    await page.clickExactAriaOrTitle('Open workspace menu')
+    await page.sleep(240)
+    await page.eval(`(() => {
+      const sec = document.querySelector('section[aria-label="Projects"]')
+      const toggle = sec?.querySelector('.sidebar-section-toggle')
+      if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+    })()`)
+    await page.sleep(200)
+    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace mobile')
+    await page.sleep(220)
+    await auditView(page, '37b2-project-workspace-mobile', results)
+    await page.clickText('.project-workspace button', 'Close')
+    await page.sleep(180)
 
     // --- Small Mobile 375x667 (iPhone SE tight height & width) ---
     console.log('\n=== Small Mobile 375x667 ===')
@@ -1678,9 +2018,10 @@ async function main() {
     await page.clickText('[role="dialog"] button', 'Close')
     await page.sleep(150)
 
-    // Light Theme Context Inspector (select opencode conversation and open via conversation options menu)
+    // Light Theme Context Inspector (select opencode conversation with My Chrome active)
     await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
-    await page.sleep(200)
+    await page.sleep(220)
+    await auditView(page, '38a-chat-opencode-light', results)
     await page.realClickAriaOrSelector('Conversation options')
     await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'conversation options menu')
     await page.clickText('[role="menuitem"]', 'Inspect context')
@@ -1697,10 +2038,13 @@ async function main() {
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed in light theme')
 
-    // Light Theme Settings (Providers, Governance, SCIM)
+    // Light Theme Settings (Providers, OAuth presets & Extensions Gallery, Governance, SCIM)
     await page.openNavPane('Settings')
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '39-settings-providers-light', results)
+    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
+    await page.sleep(200)
+    await auditView(page, '39a-oauth-extensions-light', results)
     await page.clickText('[role="tab"]', 'Workspace')
     await page.clickText('[role="tab"]', 'Governance')
     await auditView(page, '39b-settings-governance-light', results)
@@ -1714,6 +2058,43 @@ async function main() {
     await auditView(page, '39e-help-light', results)
     await page.openNavPane('Artifacts')
     await auditView(page, '39f-artifacts-light', results)
+    await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
+    await page.sleep(250)
+    await page.clickText('.artifact-collab-bar button', 'Comments')
+    await page.waitFor(`!!document.querySelector('.artifact-comments-panel')`, 'light artifact comments panel')
+    await page.sleep(250)
+    await auditView(page, '39f2-artifact-collab-light', results)
+
+    await page.openNavPane('Devices')
+    await page.clickText('.devices-body button', 'Set up this computer')
+    await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard light')
+    await page.sleep(200)
+    await auditView(page, '39f2-first-run-wizard-light', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed light')
+
+    // Light Theme Project Workspace with indexed chunk badges + live RAG citations
+    await page.eval(`(() => {
+      const sec = document.querySelector('section[aria-label="Projects"]')
+      const toggle = sec?.querySelector('.sidebar-section-toggle')
+      if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+    })()`)
+    await page.sleep(200)
+    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace light')
+    await page.eval(`(() => {
+      const inp = document.querySelector('.project-search-input')
+      if (!inp) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(inp, 'rollback uptime SLA')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      setTimeout(() => inp.form?.requestSubmit?.(), 60)
+    })()`)
+    await page.waitFor(`document.querySelectorAll('.project-search-hit').length > 0`, 'project knowledge search hits light')
+    await page.sleep(200)
+    await auditView(page, '39f2-project-workspace-light', results)
+    await page.clickText('.project-workspace button', 'Close')
+    await page.sleep(180)
 
     // --- Alternate Dynamic Accent Seeds in Light Mode (Blue #2563eb & Amber #c87d28) ---
     console.log('\n=== Alternate Dynamic Accents (Light) 1440x900 ===')
@@ -1806,6 +2187,7 @@ async function main() {
       process.exitCode = 1
     }
   } finally {
+    if (extHeartbeatTimer) clearInterval(extHeartbeatTimer)
     try { ws?.close() } catch {}
     try { chromeProc?.kill('SIGTERM') } catch {}
     try { serverProc?.kill('SIGTERM') } catch {}

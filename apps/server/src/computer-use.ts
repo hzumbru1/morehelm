@@ -774,9 +774,17 @@ export const COMPUTER_USE_TOOLS: readonly ComputerUseToolDefinition[] = [
 const COMPUTER_USE_TOOL_RE =
   /(?:^|[^a-z])desktop[\s._-]*(status|screenshot|click|type|key|scroll)(?:[^a-z]|$)/
 
-/** The canonical desktop tool an ACP tool name refers to, or null. */
+const CHROME_BRIDGE_TOOL_RE =
+  /(?:^|[^a-z])chrome[\s._-]*(list[\s._-]*approved[\s._-]*tabs|read[\s._-]*tab|screenshot[\s._-]*tab|click|fill|scroll)(?:[^a-z]|$)/
+
+/** The canonical desktop or browser-bridge tool an ACP tool name refers to, or null. */
 export function computerUseToolName(name: string): string | null {
-  const m = COMPUTER_USE_TOOL_RE.exec(name.toLowerCase()); return m ? `desktop_${m[1]}` : null
+  const lower = name.toLowerCase()
+  const m = COMPUTER_USE_TOOL_RE.exec(lower)
+  if (m) return `desktop_${m[1]}`
+  const cm = CHROME_BRIDGE_TOOL_RE.exec(lower)
+  if (cm) return `chrome_${cm[1]!.replace(/[\s.-]+/g, '_')}`
+  return null
 }
 
 /**

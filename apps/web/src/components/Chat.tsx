@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   AtMentionItem,
+  BrowserBridgeStatus,
   ChatAttachment,
   ChatMessage,
   Conversation,
@@ -25,10 +26,11 @@ import type {
   UserMemory,
   UserOrgSkillSettings,
 } from '@overseeker/shared'
-import { MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, firstPromptPlaceholder, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
+  branchConversationMessage,
   cancelEphemeralRun,
   cancelQueuedPrompt,
   cancelRun,
@@ -42,6 +44,7 @@ import {
   forkConversation,
   getActivepiecesStatus,
   getAttachment,
+  getBrowserBridgeStatus,
   getConversationContext,
   getDeviceProviders,
   getMemories,
@@ -66,7 +69,7 @@ import {
   subscribeEphemeralEvents,
   subscribeEvents,
   regenerateConversationMessage,
-  truncateConversationMessages,
+  selectConversationBranch,
   updateConversation,
   updateMemory,
   updateUserOrgSkillSettings,
@@ -89,6 +92,7 @@ import { extractArtifactsFromMessages } from '@overseeker/shared'
 import {
   Banner,
   Button,
+  ButtonGroup,
   Dialog,
   DropdownMenu,
   DropdownMenuItem,
@@ -96,6 +100,7 @@ import {
   Popover,
   ResizeHandle,
   Tag,
+  Textarea,
   Tooltip,
   useResizablePane,
 } from '../ui/index.js'
@@ -128,6 +133,8 @@ interface ChatProps {
   onPlanModeChanged?: (planMode: boolean) => void
   /** Computer use changed; the parent keeps its copy in step. */
   onComputerUseChanged?: (computerUse: boolean) => void
+  /** My Chrome browser bridge changed; the parent keeps its copy in step. */
+  onBrowserBridgeChanged?: (browserBridge: boolean) => void
   /** Per-conversation enabled MCP servers changed (#13). */
   onEnabledMcpServersChanged?: (servers: string[] | null) => void
   /** Per-conversation enabled hub connectors changed. */
@@ -296,6 +303,8 @@ interface PermissionState {
   options: { id: string; label: string }[]
   /** Raw tool-call arguments, when the agent reported them (used for diffs). */
   args?: unknown
+  /** True when the server marked this non-destructive tool eligible for "Allow for this chat". */
+  allowForChatEligible?: boolean
 }
 
 
@@ -337,6 +346,7 @@ export function Chat({
   onCwdChanged,
   onPlanModeChanged,
   onComputerUseChanged,
+  onBrowserBridgeChanged,
   onEnabledMcpServersChanged,
   onEnabledConnectorsChanged,
   onTitleChanged,
@@ -452,6 +462,10 @@ export function Chat({
     }
   }
   const [hiddenBusyId, setHiddenBusyId] = useState<string | null>(null)
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
+  const [editingText, setEditingText] = useState('')
+  const [editingBusy, setEditingBusy] = useState(false)
+  const [branchSwitchingId, setBranchSwitchingId] = useState<string | null>(null)
   const [pendingMemories, setPendingMemories] = useState<UserMemory[]>([])
   const [memoryActionBusyId, setMemoryActionBusyId] = useState<string | null>(null)
   const [rememberDialogOpen, setRememberDialogOpen] = useState(false)
@@ -633,6 +647,9 @@ export function Chat({
   const [planBusy, setPlanBusy] = useState(false)
   const [computerUse, setComputerUse] = useState<boolean>(conversation.computerUse ?? false)
   const [computerUseBusy, setComputerUseBusy] = useState(false)
+  const [browserBridge, setBrowserBridge] = useState<boolean>(conversation.browserBridge ?? false)
+  const [browserBridgeBusy, setBrowserBridgeBusy] = useState(false)
+  const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [orgMcps, setOrgMcps] = useState<McpServer[]>([])
   const [enabledMcps, setEnabledMcps] = useState<string[] | null>(
     conversation.enabledMcpServers ?? null,
@@ -751,7 +768,13 @@ export function Chat({
     setCompacting(false)
     setPendingSwitch(null)
     setError('')
+    setEditingMessageId(null)
+    setEditingText('')
+    setEditingBusy(false)
+    setBranchSwitchingId(null)
     setPlanMode(conversation.planMode ?? false)
+    setComputerUse(conversation.computerUse ?? false)
+    setBrowserBridge(conversation.browserBridge ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
     setEnabledConnectors(conversation.enabledConnectors ?? [])
     setMcpPickerOpen(false)
@@ -890,6 +913,31 @@ export function Chat({
   useEffect(() => {
     setPlanMode(conversation.planMode ?? false)
   }, [conversation.id, conversation.planMode])
+
+  // Same for Chrome extension bridge.
+  useEffect(() => {
+    setBrowserBridge(conversation.browserBridge ?? false)
+  }, [conversation.id, conversation.browserBridge])
+
+  // Check whether the user has a paired Chrome extension so the composer only
+  // offers the "My Chrome" toggle when relevant.
+  useEffect(() => {
+    if (conversation.ephemeral || conversation.sharedWithMe) {
+      setBrowserBridgeStatus(null)
+      return
+    }
+    let active = true
+    getBrowserBridgeStatus()
+      .then((loaded) => {
+        if (active) setBrowserBridgeStatus(loaded)
+      })
+      .catch(() => {
+        if (active) setBrowserBridgeStatus(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [conversation.orgId, conversation.ephemeral, conversation.sharedWithMe])
 
   // Same for the project picker.
   useEffect(() => {
@@ -1082,14 +1130,16 @@ export function Chat({
         })
       }
       for (const app of oauth?.apps ?? []) {
-        if (app.enabled && app.connection.connected && (app.mcpUrl || app.provider === 'microsoft')) {
+        const isNative = isNativeOAuthConnectorProvider(app.provider)
+        if (app.enabled && app.connection.connected && (app.mcpUrl || isNative)) {
+          const preset = findOAuthConnectorPreset(app.provider)
           list.push({
             key: `oauth:${app.id}`,
             slug: app.slug,
             name: app.name,
             description:
-              app.provider === 'microsoft' && !app.mcpUrl
-                ? 'Microsoft 365 Graph tools via hub MCP proxy'
+              isNative && !app.mcpUrl && preset
+                ? `${preset.builtInToolsSummary} via hub MCP proxy`
                 : 'OAuth connector via hub MCP proxy',
           })
         }
@@ -1186,6 +1236,32 @@ export function Chat({
       setError(errorMessage(err))
     } finally {
       setComputerUseBusy(false)
+    }
+  }
+
+  async function handleBrowserBridgeChange(next: boolean) {
+    // Turning off works mid-run to immediately revoke the run's live Chrome
+    // bridge grant; turning on applies to the next run.
+    if (browserBridgeBusy || (running && next) || conversation.ephemeral) return
+    const previous = browserBridge
+    if (next === previous) return
+    setBrowserBridgeBusy(true)
+    setBrowserBridge(next)
+    try {
+      const updated = await updateConversation(conversation.id, { browserBridge: next })
+      const enabled = updated.browserBridge ?? false
+      setBrowserBridge(enabled)
+      onBrowserBridgeChanged?.(enabled)
+      if (enabled) {
+        getBrowserBridgeStatus()
+          .then((loaded) => setBrowserBridgeStatus(loaded))
+          .catch(() => {})
+      }
+    } catch (err) {
+      setBrowserBridge(previous)
+      setError(errorMessage(err))
+    } finally {
+      setBrowserBridgeBusy(false)
     }
   }
 
@@ -1396,7 +1472,13 @@ export function Chat({
         setTools(toolsRef.current)
         break
       case 'permission.request':
-        setPermission({ id: event.id, tool: event.tool, options: event.options, args: event.args })
+        setPermission({
+          id: event.id,
+          tool: event.tool,
+          options: event.options,
+          args: event.args,
+          allowForChatEligible: event.allowForChatEligible === true,
+        })
         break
       case 'computer_use.approval_request':
         setComputerApprovalNotice('')
@@ -1491,21 +1573,72 @@ export function Chat({
     }
   }
 
-  async function handleEditUserMessage(messageId: string) {
+  function handleStartEditUserMessage(message: ChatMessage) {
     if (running || conversation.ephemeral || conversation.sharedWithMe || conversation.archivedAt) return
     setError('')
+    setEditingMessageId(message.id)
+    setEditingText(message.content)
+  }
+
+  function handleCancelEditUserMessage() {
+    if (editingBusy) return
+    setEditingMessageId(null)
+    setEditingText('')
+  }
+
+  async function handleSubmitBranchEdit(message: ChatMessage) {
+    if (
+      running ||
+      editingBusy ||
+      conversation.ephemeral ||
+      conversation.sharedWithMe ||
+      conversation.archivedAt
+    ) {
+      return
+    }
+    const nextText = editingText.trim()
+    const attachmentIds = message.attachments?.map((a) => a.id) ?? []
+    if (!nextText && attachmentIds.length === 0) return
+    setError('')
+    setEditingBusy(true)
     try {
-      const result = await truncateConversationMessages(conversation.id, messageId)
-      const idx = messages.findIndex((m) => m.id === messageId)
+      await branchConversationMessage(conversation.id, message.id, nextText, attachmentIds)
+      setEditingMessageId(null)
+      setEditingText('')
+      const idx = messages.findIndex((m) => m.id === message.id)
       if (idx >= 0) setMessages((current) => current.slice(0, idx))
-      setInput(result.restoredText)
-      if (result.restoredAttachments && result.restoredAttachments.length > 0) {
-        setPendingAttachments(result.restoredAttachments)
-      }
       void reloadCheckpoints()
-      composerRef.current?.focus()
+      await submitPromptText(nextText, message.attachments ?? [], {
+        alreadyStarted: true,
+      })
     } catch (err) {
       setError(errorMessage(err))
+    } finally {
+      setEditingBusy(false)
+    }
+  }
+
+  async function handleSelectBranch(targetMessageId: string) {
+    if (
+      running ||
+      branchSwitchingId !== null ||
+      conversation.ephemeral ||
+      conversation.sharedWithMe
+    ) {
+      return
+    }
+    setError('')
+    setBranchSwitchingId(targetMessageId)
+    try {
+      const result = await selectConversationBranch(conversation.id, targetMessageId)
+      setEditingMessageId(null)
+      setEditingText('')
+      setMessages(result.messages)
+      void reloadCheckpoints()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBranchSwitchingId(null)
     }
   }
 
@@ -1798,7 +1931,7 @@ export function Chat({
     finishRun()
   }
 
-  async function handlePermission(optionId: string) {
+  async function handlePermission(optionId: string, options?: { allowForChat?: boolean }) {
     const request = permission
     if (!request) return
     setPermission(null)
@@ -1806,7 +1939,7 @@ export function Chat({
       if (conversation.ephemeral) {
         await respondEphemeralPermission(conversation.id, request.id, optionId)
       } else {
-        await respondPermission(conversation.id, request.id, optionId)
+        await respondPermission(conversation.id, request.id, optionId, options)
       }
     } catch (err) {
       setError(errorMessage(err))
@@ -2487,8 +2620,9 @@ export function Chat({
                           <button
                             type="button"
                             className="ghost small"
-                            title="Edit this prompt and resend from here"
-                            onClick={() => void handleEditUserMessage(message.id)}
+                            title="Edit this message into a new branch"
+                            disabled={editingBusy || branchSwitchingId !== null}
+                            onClick={() => handleStartEditUserMessage(message)}
                           >
                             Edit
                           </button>
@@ -2536,19 +2670,117 @@ export function Chat({
                     ))}
                   </div>
                 ) : null}
-                <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
-                  {message.role === 'assistant' ? (
-                    <MarkdownView source={message.content} />
-                  ) : (
-                    message.content
-                  )}
-                  {message.attachments && message.attachments.length > 0 ? (
-                    <MessageAttachments
-                      attachments={message.attachments}
-                      conversationId={conversation.id}
+                {editingMessageId === message.id && message.role === 'user' ? (
+                  <div className="msg-branch-editor">
+                    <Textarea
+                      className="msg-branch-textarea"
+                      aria-label="Edit message to branch"
+                      rows={3}
+                      value={editingText}
+                      disabled={editingBusy}
+                      autoFocus
+                      onChange={(event) => setEditingText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          handleCancelEditUserMessage()
+                        } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                          event.preventDefault()
+                          void handleSubmitBranchEdit(message)
+                        }
+                      }}
                     />
-                  ) : null}
-                </div>
+                    <div className="msg-branch-editor-actions">
+                      <span className="muted small">
+                        Creates a new branch; earlier turns stay intact.
+                      </span>
+                      <ButtonGroup>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={editingBusy}
+                          onClick={handleCancelEditUserMessage}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={
+                            editingBusy ||
+                            (!editingText.trim() &&
+                              (!message.attachments || message.attachments.length === 0))
+                          }
+                          onClick={() => void handleSubmitBranchEdit(message)}
+                        >
+                          {editingBusy ? 'Branching…' : 'Save & branch'}
+                        </Button>
+                      </ButtonGroup>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
+                    {message.role === 'assistant' ? (
+                      <MarkdownView source={message.content} />
+                    ) : (
+                      message.content
+                    )}
+                    {message.attachments && message.attachments.length > 0 ? (
+                      <MessageAttachments
+                        attachments={message.attachments}
+                        conversationId={conversation.id}
+                      />
+                    ) : null}
+                  </div>
+                )}
+                {message.branchCount &&
+                message.branchCount > 1 &&
+                message.siblingMessageIds &&
+                message.branchIndex !== undefined ? (
+                  <div className="msg-branch-bar" role="group" aria-label="Message branches">
+                    {!conversation.sharedWithMe && !conversation.ephemeral ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="msg-branch-btn"
+                        aria-label="Previous branch"
+                        disabled={
+                          running ||
+                          branchSwitchingId !== null ||
+                          message.branchIndex <= 0
+                        }
+                        onClick={() => {
+                          const prevId = message.siblingMessageIds?.[message.branchIndex! - 1]
+                          if (prevId) void handleSelectBranch(prevId)
+                        }}
+                      >
+                        ‹
+                      </Button>
+                    ) : null}
+                    <span className="msg-branch-counter" aria-live="polite">
+                      {message.branchIndex + 1} / {message.branchCount}
+                    </span>
+                    {!conversation.sharedWithMe && !conversation.ephemeral ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="msg-branch-btn"
+                        aria-label="Next branch"
+                        disabled={
+                          running ||
+                          branchSwitchingId !== null ||
+                          message.branchIndex >= message.branchCount - 1
+                        }
+                        onClick={() => {
+                          const nextId = message.siblingMessageIds?.[message.branchIndex! + 1]
+                          if (nextId) void handleSelectBranch(nextId)
+                        }}
+                      >
+                        ›
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {message.role === 'assistant' && activityByMessageId[message.id]
                   ? (() => {
                       const sources = extractWebSearchCitations(
@@ -2736,33 +2968,53 @@ export function Chat({
                     </button>
                   )
                 })}
+                {permission.allowForChatEligible && !conversation.ephemeral ? (
+                  <Button
+                    variant="tonal"
+                    size="sm"
+                    onClick={() =>
+                      void handlePermission(ALLOW_FOR_CHAT_OPTION_ID, { allowForChat: true })
+                    }
+                  >
+                    Allow for this chat
+                  </Button>
+                ) : null}
               </div>
             )}
           </div>
         ) : null}
 
-        {computerApproval ? (
+        {computerApproval ? (() => {
+          const isChromeApproval = computerApproval.tool.startsWith('chrome_')
+          return (
           <div className="permission computer-approval">
-            <h3>Let the agent use the desktop on {computerApproval.deviceName}?</h3>
+            <h3>
+              {isChromeApproval
+                ? `Let the agent act in ${computerApproval.deviceName}?`
+                : `Let the agent use the desktop on ${computerApproval.deviceName}?`}
+            </h3>
             {computerApproval.firstAction ? (
               <ComputerFirstAction action={computerApproval.firstAction} />
             ) : (
               <p>
-                The run is waiting for its owner to allow desktop actions, starting with{' '}
-                {computerToolKind(computerApproval.tool)}. What the agent would do on their
-                screen isn't part of a shared conversation.
+                {isChromeApproval
+                  ? 'The run is waiting for its owner to allow Chrome actions on approved tabs. What the agent would click or fill is hidden from shared conversations.'
+                  : `The run is waiting for its owner to allow desktop actions, starting with ${computerToolKind(computerApproval.tool)}. What the agent would do on their screen isn't part of a shared conversation.`}
               </p>
             )}
             <p className="muted small">
-              Allowing covers clicking, typing, key presses and scrolling for the rest of this
-              run, without asking again. It doesn't carry to the next run, and switching
-              Computer use off above stops it immediately. Denying means no desktop actions for
-              the rest of this run, while looking at the screen keeps working. If nobody answers
-              by {new Date(computerApproval.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })},
+              {isChromeApproval
+                ? 'Allowing covers clicking, filling non-password fields, and scrolling on tabs you approved in the Overseeker Chrome extension for the rest of this run. Switching My Chrome off below stops it immediately. Denying keeps tab reading and screenshots working. If nobody answers by '
+                : "Allowing covers clicking, typing, key presses and scrolling for the rest of this run, without asking again. It doesn't carry to the next run, and switching Computer use off above stops it immediately. Denying means no desktop actions for the rest of this run, while looking at the screen keeps working. If nobody answers by "}
+              {new Date(computerApproval.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })},
               the hub treats the silence as no.
             </p>
             {conversation.sharedWithMe ? (
-              <p className="muted small">Only the device's owner can answer this.</p>
+              <p className="muted small">
+                {isChromeApproval
+                  ? 'Only the conversation owner can answer this.'
+                  : "Only the device's owner can answer this."}
+              </p>
             ) : (
               <div className="options">
                 {computerApproval.options.map((option) => (
@@ -2778,7 +3030,8 @@ export function Chat({
               </div>
             )}
           </div>
-        ) : null}
+          )
+        })() : null}
         {!computerApproval && computerApprovalNotice ? (
           <p className="muted small computer-approval-notice">{computerApprovalNotice}</p>
         ) : null}
@@ -2874,8 +3127,25 @@ export function Chat({
         onDragLeave={handleComposerDragLeave}
         onDrop={handleComposerDrop}
       >
-        {pendingAttachments.length > 0 || cwd.trim() || activeProjectName || computerUse ? (
+        {pendingAttachments.length > 0 || cwd.trim() || activeProjectName || computerUse || browserBridge ? (
           <div className="composer-chips" aria-label="Active prompt context">
+            {browserBridge ? (
+              <span className="pending-attachment">
+                My Chrome
+                {browserBridgeStatus?.online
+                  ? ` · ${browserBridgeStatus.approvedTabs.length} ${browserBridgeStatus.approvedTabs.length === 1 ? 'tab' : 'tabs'}`
+                  : ' · offline'}
+                <button
+                  type="button"
+                  className="ghost small"
+                  aria-label="Turn off My Chrome"
+                  disabled={browserBridgeBusy}
+                  onClick={() => void handleBrowserBridgeChange(false)}
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
             {cwd.trim() ? (
               <button
                 type="button"
@@ -3225,6 +3495,38 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
+            {conversation.harness === 'opencode' &&
+            !conversation.ephemeral &&
+            (browserBridgeStatus?.paired || browserBridge) ? (
+              <button
+                type="button"
+                className={browserBridge ? 'composer-chip-btn active' : 'composer-chip-btn'}
+                aria-pressed={browserBridge}
+                aria-label={
+                  browserBridge
+                    ? 'Disable My Chrome extension bridge for this conversation'
+                    : 'Enable My Chrome extension bridge for this conversation'
+                }
+                title={
+                  browserBridgeStatus?.online
+                    ? `My Chrome online (${browserBridgeStatus.approvedTabs.length} approved tab(s))`
+                    : 'My Chrome extension paired (currently offline)'
+                }
+                disabled={
+                  browserBridgeBusy ||
+                  Boolean(conversation.archivedAt) ||
+                  (running && !browserBridge)
+                }
+                onClick={() => void handleBrowserBridgeChange(!browserBridge)}
+              >
+                <span
+                  className={`dot ${browserBridgeStatus?.online ? 'online' : 'offline'}`}
+                  aria-hidden="true"
+                />
+                <span className="composer-chip-label">My Chrome</span>
+              </button>
+            ) : null}
+
             {conversation.harness === 'opencode' ? (
               <DropdownMenu
                 side="top"

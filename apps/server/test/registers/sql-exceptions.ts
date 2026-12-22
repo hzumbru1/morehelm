@@ -52,14 +52,21 @@ export const AUTHORIZED_PARENT_HELPERS: readonly AuthorizedParentHelper[] = [
   { file: 'routes/conversations.ts', name: 'listConversationShareUserIds', parameter: 'conversationId', parentTable: 'conversations', note: 'Share list for the creator\'s own conversation.' },
   { file: 'routes/conversations.ts', name: 'planMessageTruncation', parameter: 'conversationId', parentTable: 'conversations', note: 'Truncation plan inside a creator-only write.' },
   { file: 'routes/conversations.ts', name: 'applyMessageTruncation', parameter: 'conversationId', parentTable: 'conversations', note: 'The same creator-only write, in its transaction.' },
+  { file: 'routes/conversations.ts', name: 'materializeLegacyChainIfNeeded', parameter: 'conversationId', parentTable: 'conversations', note: 'Materializes parent_message_id links for a conversation already approved by a creator/run gate.' },
   { file: 'offline-queue.ts', name: 'listQueuedPrompts', parameter: 'conversationId', parentTable: 'conversations', note: 'Queued prompts in a visible conversation.' },
   { file: 'offline-queue.ts', name: 'findQueuedPrompt', parameter: 'conversationId', parentTable: 'conversations', note: 'One queued prompt; the cancel route checks the entry itself.' },
   { file: 'checkpoints.ts', name: 'listConversationCheckpoints', parameter: 'conversationId', parentTable: 'conversations', note: 'Checkpoints and their files for a visible conversation.' },
   { file: 'rich-artifacts.ts', name: 'getRichArtifactDetail', parameter: 'artifactId', parentTable: 'rich_artifacts', note: 'Versions for an artifact a gate already approved, or one just created.' },
   { file: 'routes/attachments.ts', name: 'loadAttachmentRow', parameter: 'conversationId', parentTable: 'conversations', note: 'One attachment inside a visible conversation.' },
   { file: 'routes/projects.ts', name: 'loadProjectAttachmentRows', parameter: 'projectId', parentTable: 'projects', note: 'Project files for a project in the caller\'s org.' },
+  { file: 'routes/projects.ts', name: 'loadProjectImageAttachmentRows', parameter: 'projectId', parentTable: 'projects', note: 'Image-only project files for a project in the caller\'s org.' },
   { file: 'routes/projects.ts', name: 'loadProjectAttachmentMetadataRows', parameter: 'projectId', parentTable: 'projects', note: 'Project file metadata, same boundary.' },
   { file: 'routes/projects.ts', name: 'loadProjectAttachmentRow', parameter: 'projectId', parentTable: 'projects', note: 'One project file, same boundary.' },
+  { file: 'project-rag.ts', name: 'indexProjectAttachment', parameter: 'input', parentTable: 'projects', note: 'Chunk indexing for an attachment inside an org project.' },
+  { file: 'project-rag.ts', name: 'deleteProjectAttachmentChunks', parameter: 'projectId', parentTable: 'projects', note: 'Delete indexed RAG chunks for one attachment in an org project.' },
+  { file: 'project-rag.ts', name: 'deleteProjectChunks', parameter: 'projectId', parentTable: 'projects', note: 'Delete indexed RAG chunks when deleting an org project.' },
+  { file: 'project-rag.ts', name: 'ensureProjectAttachmentsIndexed', parameter: 'projectId', parentTable: 'projects', note: 'Lazy-index legacy project attachments for an org project.' },
+  { file: 'project-rag.ts', name: 'retrieveProjectRagContext', parameter: 'input', parentTable: 'projects', note: 'Hybrid RAG search over indexed chunks for an org project.' },
   { file: 'routes/prompts.ts', name: 'requireProjectPromptRow', parameter: 'projectId', parentTable: 'projects', note: 'A prompt shared through an org project.' },
   { file: 'routes/prompts.ts', name: 'assertProjectPromptNameFree', parameter: 'projectId', parentTable: 'projects', note: 'Name collision inside that project.' },
   { file: 'local-providers.ts', name: 'loadDeviceLocalProviders', parameter: 'deviceId', parentTable: 'devices', note: 'Endpoints on a device the gate approved.' },
@@ -371,13 +378,17 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'research.ts', functionName: 'reconcileResearchRuns', table: 'rich_artifacts', fingerprint: 'ae2082a97e', category: 'maintenance', reason: 'Repairing runs a restart orphaned, inside one org; callers get their own run back through the owner-scoped route, never this sweep.' },
 
   // rich-artifacts.ts
-  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'rich_artifacts', fingerprint: 'ba155bcebc', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to apply isArtifactVisible or creator check.' },
-  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'conversations', fingerprint: 'ba155bcebc', category: 'post-check', reason: 'Post-check helper: joined conversation supplies title only; callers enforce isArtifactVisible or creator check.' },
-  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'projects', fingerprint: 'ba155bcebc', category: 'post-check', reason: 'Post-check helper: joined org project supplies name only; callers enforce isArtifactVisible or creator check.' },
+  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'rich_artifacts', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to apply isArtifactVisible or creator check.' },
+  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'conversations', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: joined conversation supplies title only; callers enforce isArtifactVisible or creator check.' },
+  { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'projects', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: joined org project supplies name only; callers enforce isArtifactVisible or creator check.' },
   { file: 'rich-artifacts.ts', functionName: 'materializeRichArtifacts', table: 'conversations', fingerprint: '3b58bfbd06', category: 'maintenance', reason: 'Run completion materializing artifacts for the conversation the run already belonged to.' },
 
   // routes/activity.ts
   { file: 'routes/activity.ts', functionName: 'GET /api/activity', table: 'finished_runs', fingerprint: 'a93d0437b2', category: 'maintenance', reason: 'Opportunistic retention prune deleting finished_runs rows older than PRUNE_AFTER_MS on read.' },
+
+  // routes/artifacts.ts
+  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'rich_artifacts', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'Org-scoped list restricts rows to creator, org_editable = 1 workspace artifacts, shared-conversation artifacts, or standalone user project artifacts, and redacts private conversation metadata.', mustContain: 'a.org_editable = 1' },
+  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'conversations', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'LEFT JOIN supplies conversation title only; canSeeArtifactConversation redacts private conversation metadata from org_editable teammates.', mustContain: 'canSeeArtifactConversation' },
 
   // routes/attachments.ts
   { file: 'routes/attachments.ts', functionName: 'DELETE /api/conversations/:id/attachments/:attachmentId', table: 'chat_attachments', fingerprint: '38d903a965', category: 'post-check', reason: 'Deletes the attachment after requireCreatorConversationRow and loadAttachmentRow verify the caller owns the conversation and the attachment belongs to it.', mustContain: 'loadAttachmentRow' },
@@ -392,7 +403,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/computer-use.ts', functionName: 'checkConversation', table: 'conversations', fingerprint: 'b902b40eac', category: 'post-check', reason: 'A computer-use grant names the conversation, and the very next check refuses unless the row still belongs to the grant\'s user and device.', mustContain: 'conversation.user_id !== grant.userId' },
 
   // routes/conversations.ts
-  { file: 'routes/conversations.ts', functionName: 'findConversationRow', table: 'conversations', fingerprint: '2d4800388f', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to check creator, visibility, or queue entry ownership.' },
+  { file: 'routes/conversations.ts', functionName: 'findConversationRow', table: 'conversations', fingerprint: '758482ee44', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to check creator, visibility, or queue entry ownership.' },
   { file: 'routes/conversations.ts', functionName: 'GET /api/conversations', table: 'conversation_shares', fingerprint: 'bf528ff971', category: 'derived-row', reason: 'Shares for conversations the previous query already proved are the caller\'s own, by id list.' },
   { file: 'routes/conversations.ts', functionName: 'DELETE /api/conversations/:id', table: 'research_runs', fingerprint: '19881b7b1b', category: 'post-check', reason: 'Deletion first proves creator-or-admin on the loaded row; these are the live-work and lock checks for that one conversation.', mustContain: 'row.user_id === session.user.id' },
   { file: 'routes/conversations.ts', functionName: 'DELETE /api/conversations/:id', table: 'conversations', fingerprint: '48fb4924df', category: 'post-check', reason: 'Deletion first proves creator-or-admin on the loaded row; these are the live-work and lock checks for that one conversation.', mustContain: 'row.user_id === session.user.id' },
@@ -574,4 +585,10 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/shared-models.ts', functionName: 'authorizeLiveSharedModelProxyRequest', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies active workspace membership for the verified run-scoped shared-model proxy grant owner on every proxy request.' },
   { file: 'shared-models.ts', functionName: 'loadOrgSharedModelBySlug', table: 'org_shared_models', fingerprint: 'e7f4c11384', category: 'derived-row', reason: 'Internal helper loading one org-shared model endpoint by (orgId, slug) from an authenticated session or verified run-scoped proxy grant.' },
   { file: 'shared-models.ts', functionName: 'listUserGroupIds', table: 'scim_group_members', fingerprint: 'e40cea51b7', category: 'derived-row', reason: 'Internal helper loading group memberships for an authenticated session user or verified run-scoped proxy grant owner to enforce shared-model visibility.' },
+
+  // schema v55: Chrome extension browser bridge tokens & run-scoped MCP server
+  { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'browser_extension_tokens', fingerprint: '70315e5a01', category: 'maintenance', reason: 'Offboarding revokes all live Chrome extension pairing tokens belonging to the removed member in this org.' },
+  { file: 'routes/browser-bridge.ts', functionName: 'runLiveBrowserBridgeChecks', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies active workspace membership for the verified run-scoped Chrome bridge grant owner on every MCP call.' },
+  { file: 'routes/browser-bridge.ts', functionName: 'runLiveBrowserBridgeChecks', table: 'conversations', fingerprint: 'dfc0d3f97e', category: 'post-check', reason: 'Re-verifies conversation ownership, plan_mode, archived state, and live browser_bridge opt-in for the verified Chrome bridge grant.', mustContain: 'conversation.user_id !== grant.userId' },
+  { file: 'routes/browser-bridge.ts', functionName: 'POST /api/browser-bridge/extension/heartbeat', table: 'browser_extension_tokens', fingerprint: '50e85292e9', category: 'derived-row', reason: 'Updates last_seen_at only on the exact token row authenticated by authenticateBrowserExtensionBearer.', mustContain: 'authenticateBrowserExtensionBearer' },
 ]

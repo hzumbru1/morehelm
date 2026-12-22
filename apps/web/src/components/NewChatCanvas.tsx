@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   AtMentionItem,
+  BrowserBridgeStatus,
   Device,
   DeviceProviders,
   HarnessId,
@@ -25,6 +26,7 @@ import {
   consumePendingScreenshot,
   createAssistant,
   errorMessage,
+  getBrowserBridgeStatus,
   getDeviceProviders,
   listAssistants,
   listMcpServers,
@@ -56,6 +58,7 @@ export interface StartChatPayload {
   projectId?: string
   planMode?: boolean
   computerUse?: boolean
+  browserBridge?: boolean
   ephemeral?: boolean
   prompt: string
   files: File[]
@@ -70,6 +73,12 @@ export interface NewChatCanvasProps {
   canManageDevices: boolean
   onOpenDevices: () => void
   onOpenHelp: () => void
+  onOpenFirstRunWizard?: () => void
+  /** Preselect a model handed off by the first-run setup wizard. */
+  initialModel?: string | null
+  onInitialModelConsumed?: () => void
+  /** Incremented after setup wizard completes so provider models refresh cleanly. */
+  providersRefreshKey?: number
   onStartChat: (payload: StartChatPayload) => Promise<void>
   sidebarCollapsed?: boolean
   onOpenSidebar?: () => void
@@ -92,6 +101,10 @@ export function NewChatCanvas({
   canManageDevices,
   onOpenDevices,
   onOpenHelp,
+  onOpenFirstRunWizard,
+  initialModel = null,
+  onInitialModelConsumed,
+  providersRefreshKey = 0,
   onStartChat,
   sidebarCollapsed = false,
   onOpenSidebar,
@@ -107,6 +120,8 @@ export function NewChatCanvas({
   const [cwd, setCwd] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
   const [mode, setMode] = useState<RunMode>('standard')
+  const [browserBridge, setBrowserBridge] = useState(false)
+  const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
   const [files, setFiles] = useState<File[]>([])
   const [providers, setProviders] = useState<DeviceProviders | null>(null)
@@ -141,7 +156,24 @@ export function NewChatCanvas({
 
   useEffect(() => {
     setEphemeral(initialEphemeral)
+    if (initialEphemeral) setBrowserBridge(false)
   }, [initialEphemeral])
+
+  // Check whether the user has paired the Chrome extension so the composer can
+  // offer the "My Chrome" toggle without adding noise for unpaired users.
+  useEffect(() => {
+    let active = true
+    getBrowserBridgeStatus()
+      .then((loaded) => {
+        if (active) setBrowserBridgeStatus(loaded)
+      })
+      .catch(() => {
+        if (active) setBrowserBridgeStatus(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   // Auto-size textarea smoothly up to 180px.
   useEffect(() => {
@@ -151,19 +183,26 @@ export function NewChatCanvas({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`
   }, [input])
 
+  const prevDeviceIdRef = useRef<string | null>(activeDevice?.id ?? null)
+
   // Load models for the selected computer.
   useEffect(() => {
     if (!activeDevice) {
       setProviders(null)
       setModelsError('')
       setModelsLoading(false)
+      prevDeviceIdRef.current = null
       return
     }
     let cancelled = false
+    const deviceChanged = prevDeviceIdRef.current !== activeDevice.id
+    prevDeviceIdRef.current = activeDevice.id
     setModelsLoading(true)
     setModelsError('')
-    setModel('')
-    setCwd('')
+    if (deviceChanged) {
+      setModel(initialModel ?? '')
+      setCwd('')
+    }
     if (activeDevice.kind !== 'open-terminal' && mode === 'computer_use') {
       setMode('standard')
     }
@@ -184,7 +223,13 @@ export function NewChatCanvas({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDevice?.id])
+  }, [activeDevice?.id, providersRefreshKey])
+
+  useEffect(() => {
+    if (!initialModel) return
+    setModel(initialModel)
+    onInitialModelConsumed?.()
+  }, [initialModel, onInitialModelConsumed])
 
   // Load saved prompts, org skills, plugins, and MCP servers for `/` and `@` autocomplete.
   useEffect(() => {
@@ -417,6 +462,7 @@ export function NewChatCanvas({
         ...(projectId ? { projectId } : {}),
         ...(mode === 'plan' ? { planMode: true } : {}),
         ...(mode === 'computer_use' ? { computerUse: true } : {}),
+        ...(browserBridge && !ephemeral ? { browserBridge: true } : {}),
         ephemeral,
         prompt: text,
         files: ephemeral ? [] : files,
@@ -581,7 +627,15 @@ export function NewChatCanvas({
                   commands in {orgName}.
                 </p>
                 <div className="new-chat-empty-actions">
-                  <Button variant="primary" onClick={onOpenDevices}>
+                  {onOpenFirstRunWizard ? (
+                    <Button variant="primary" onClick={onOpenFirstRunWizard}>
+                      Set up this computer
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant={onOpenFirstRunWizard ? 'secondary' : 'primary'}
+                    onClick={onOpenDevices}
+                  >
                     {canManageDevices ? 'Add your first device' : 'View devices'}
                   </Button>
                   <Button variant="secondary" onClick={onOpenHelp}>
@@ -610,8 +664,24 @@ export function NewChatCanvas({
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
               >
-                {files.length > 0 || cwd.trim() || selectedProject || ephemeral ? (
+                {files.length > 0 || cwd.trim() || selectedProject || ephemeral || (browserBridge && !ephemeral) ? (
                   <div className="composer-chips" aria-label="Active prompt context">
+                    {browserBridge && !ephemeral ? (
+                      <span className="pending-attachment">
+                        My Chrome
+                        {browserBridgeStatus?.online
+                          ? ` · ${browserBridgeStatus.approvedTabs.length} ${browserBridgeStatus.approvedTabs.length === 1 ? 'tab' : 'tabs'}`
+                          : ' · offline'}
+                        <button
+                          type="button"
+                          className="ghost small"
+                          aria-label="Turn off My Chrome"
+                          onClick={() => setBrowserBridge(false)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ) : null}
                     {ephemeral ? (
                       <span className="pending-attachment">
                         Temporary chat
@@ -818,6 +888,7 @@ export function NewChatCanvas({
                             if (next) {
                               setFiles([])
                               setProjectId('')
+                              setBrowserBridge(false)
                             }
                             return next
                           })
@@ -873,6 +944,18 @@ export function NewChatCanvas({
                           ))}
                         </ul>
                         <div className="composer-popover-foot">
+                          {onOpenFirstRunWizard ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setDevicePopoverOpen(false)
+                                onOpenFirstRunWizard()
+                              }}
+                            >
+                              Set up this computer
+                            </Button>
+                          ) : null}
                           <Button
                             variant="ghost"
                             size="sm"
@@ -904,6 +987,12 @@ export function NewChatCanvas({
                           ? 'Loading models…'
                           : `Default${providers?.defaultModel ? ` (${shortModel(providers.defaultModel)})` : ''}`}
                       </option>
+                      {model &&
+                      !(providers?.providers ?? []).some((p) =>
+                        p.models.some((candidate) => candidate.id === model),
+                      ) ? (
+                        <option value={model}>{shortModel(model)}</option>
+                      ) : null}
                       {(providers?.providers ?? []).map((provider) => (
                         <optgroup key={provider.id} label={provider.name}>
                           {provider.models.map((candidate) => (
@@ -918,6 +1007,32 @@ export function NewChatCanvas({
                   </div>
 
                   <div className="composer-bar-right">
+                    {!ephemeral && browserBridgeStatus?.paired ? (
+                      <button
+                        type="button"
+                        className={browserBridge ? 'composer-chip-btn active' : 'composer-chip-btn'}
+                        aria-pressed={browserBridge}
+                        aria-label={
+                          browserBridge
+                            ? 'Disable My Chrome extension bridge'
+                            : 'Enable My Chrome extension bridge'
+                        }
+                        title={
+                          browserBridgeStatus.online
+                            ? `My Chrome online (${browserBridgeStatus.approvedTabs.length} approved tab(s))`
+                            : 'My Chrome extension paired (currently offline)'
+                        }
+                        disabled={busy}
+                        onClick={() => setBrowserBridge((prev) => !prev)}
+                      >
+                        <span
+                          className={`dot ${browserBridgeStatus.online ? 'online' : 'offline'}`}
+                          aria-hidden="true"
+                        />
+                        <span className="composer-chip-label">My Chrome</span>
+                      </button>
+                    ) : null}
+
                     <DropdownMenu
                       side="top"
                       align="end"

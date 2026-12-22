@@ -506,12 +506,20 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     cold: 'archived',
   }),
   parent('rich_artifact_versions', 'rich_artifacts', 'artifact_id', undefined, {
-    access: 'Whoever may see the artifact, whether as creator, sharee, project member, or holder of an org share link.',
+    access: 'Whoever may see the artifact, whether as creator, sharee, project member, workspace co-editor, or holder of an org share link.',
     retention: 'With the artifact; versions are the history, so they are not pruned individually.',
     offboarding: kept('Versions follow their artifact.'),
     nullOwner: 'created_by is NULL for versions an agent run produced without a person to name.',
     explainedColumns: {
       created_by: 'Version author attribution only; visibility is inherited from the parent rich_artifacts row.',
+    },
+  }),
+  parent('artifact_comments', 'rich_artifacts', 'artifact_id', 'org_id', {
+    access: 'Whoever may see the parent artifact may list and add comments; deleting is restricted to the comment author or artifact creator, and applying an AI patch requires edit permission.',
+    retention: 'With the parent artifact (ON DELETE CASCADE) or until deleted by its author or the artifact creator.',
+    offboarding: kept('Comments follow their parent collaborative artifact; author attribution stays intact until the user or artifact is deleted.'),
+    explainedColumns: {
+      author_user_id: 'Comment author attribution and author-only edit/delete gate; visibility is inherited from the parent rich_artifacts row.',
     },
   }),
   parent('conversation_shares', 'conversations', 'conversation_id', 'org_id', {
@@ -539,6 +547,11 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     access: 'Whoever may view the conversation inspects its snapshots; only block metadata and token estimates are stored, never secrets or raw prompts.',
     retention: 'With the conversation they belong to.',
     offboarding: kept('Snapshots follow their conversation.'),
+  }),
+  parent('project_attachment_chunks', 'projects', 'project_id', 'org_id', {
+    access: 'Org members search and retrieve ranked excerpts through the parent project; owners and admins manage the underlying project attachments.',
+    retention: 'With the parent project attachment; deleted automatically when the attachment or project is deleted.',
+    offboarding: kept('Project attachment chunks belong to the org project and survive their uploader leaving.'),
   }),
   org('activepieces_org_config', 'org_id', {
     access: 'Any org member can read whether Activepieces is enabled and its base URL; only org owners/admins edit it. Holds no secrets.',
@@ -620,6 +633,15 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     retention: 'Immutable version history until the user leaves the org.',
     offboarding: cleaned('deleted', 'Rolling memory summary versions are deleted with the membership.'),
   }),
+  userInOrg('browser_extension_tokens', 'user_id', {
+    access: 'Strictly the owning user in their org manages tokens; the Chrome extension relay authenticates by SHA-256 token hash with live membership and recovery checks.',
+    retention: 'Until revoked by the user, member offboarding, or user/org deletion; revoked rows stay as audit metadata without usable credentials.',
+    offboarding: cleaned('revoked', 'All live browser extension tokens for the member in this org are revoked immediately on offboarding.'),
+    backup: 'transient',
+    explainedColumns: {
+      token_hash: 'SHA-256 hash of the ovk_ext_ bearer token; plaintext is shown once on mint, never stored, and excluded from backups.',
+    },
+  }),
   mixed('assistants', { org: 'org_id', user: 'owner_user_id' }, {
     access: 'The owner manages their personal assistants; org owners and admins create/delete org-shared assistants (is_org_shared = 1), which org members may view and apply.',
     retention: 'Until the owner (or an org owner/admin for org-shared rows) deletes the assistant or the owner leaves the org.',
@@ -651,7 +673,7 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     nullOwner: 'A NULL user_id with a project_id is a project prompt, and a NULL project_id is a private one.',
   }),
   mixed('rich_artifacts', { org: 'org_id', user: 'created_by', conversation: 'conversation_id', project: 'project_id' }, {
-    access: 'The creator, people the source conversation is shared with, org members for standalone project artifacts, and signed-in holders of an unexpired org share link.',
+    access: 'The creator, people the source conversation is shared with, org members for standalone project artifacts or org_editable = 1 artifacts, and signed-in holders of an unexpired org share link.',
     retention: 'Until the creator deletes the artifact; deleting a conversation unlinks artifacts rather than deleting them.',
     offboarding: kept('Artifacts outlive a membership the way files an agent wrote outlive a chat; private ones stay unreachable.'),
     nullOwner: 'created_by is NULL for run artifacts with no person to name, conversation_id is NULL for standalone or unlinked artifacts, and project_id is NULL outside a project.',

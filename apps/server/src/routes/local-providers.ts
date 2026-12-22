@@ -105,6 +105,7 @@ import {
   type NetworkScanHost,
 } from '../local-providers.js'
 import { isProviderId, MAX_CREDENTIAL_SECRET_LENGTH } from '../providers.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 
 /** Device row as needed to resolve a local-provider lookup. */
 interface LocalProviderDeviceRow {
@@ -118,6 +119,8 @@ export interface LocalProviderRouteOptions {
   scanModelServers?: typeof scanAllowlistedModelServers
   /** Optional Tailscale/network host discovery override for tests. */
   discoverNetworkHosts?: () => Promise<NetworkScanHost[]>
+  /** Warm ACP session pool disposed when local provider endpoints/keys change. */
+  acpSessionPool?: AcpSessionPool
 }
 
 export function registerLocalProviderRoutes(
@@ -187,6 +190,7 @@ export function registerLocalProviderRoutes(
             now,
           ],
         )
+        await options.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -231,6 +235,7 @@ export function registerLocalProviderRoutes(
           'DELETE FROM device_local_providers WHERE org_id = $1 AND device_id = $2 AND provider = $3',
           [session.org.id, device.id, provider],
         )
+        await options.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -331,6 +336,7 @@ export function registerLocalProviderRoutes(
             WHERE org_id = $4 AND device_id = $5 AND provider = $6`,
           [now, localProviderHash(entry), now, session.org.id, device.id, provider],
         )
+        await options.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -406,6 +412,7 @@ export function registerLocalProviderRoutes(
             WHERE org_id = $2 AND device_id = $3 AND provider = $4`,
           [now, session.org.id, device.id, provider],
         )
+        await options.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

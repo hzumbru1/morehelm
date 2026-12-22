@@ -83,6 +83,11 @@ import { registerUserInstructionRoutes } from './routes/user-instructions.js'
 import { registerScreenshotHandoffRoutes } from './routes/screenshot-handoff.js'
 import { registerTranscribeRoutes } from './routes/transcribe.js'
 import { registerArtifactRoutes } from './routes/artifacts.js'
+import {
+  registerArtifactCollabRoutes,
+  type ArtifactAskAiRunner,
+} from './routes/artifact-collab.js'
+import { createArtifactCollabHub, type ArtifactCollabHub } from './artifact-collab.js'
 import { registerChatRoutes } from './routes/chat.js'
 import { registerContextInspectorRoutes } from './routes/context-inspector.js'
 import { registerActivepiecesRoutes } from './routes/activepieces.js'
@@ -104,6 +109,11 @@ import { registerOfflineQueueRoutes } from './routes/offline-queue.js'
 import { startOfflineQueueScheduler } from './offline-queue.js'
 import type { CancelAllResult } from './runs.js'
 import { createRunRegistry } from './runs.js'
+import {
+  createAcpSessionPool,
+  type AcpSession,
+  type AcpSessionPool,
+} from './harness.js'
 import { registerAttachmentRoutes } from './routes/attachments.js'
 import { registerProviderRoutes } from './routes/providers.js'
 import { registerLocalProviderRoutes } from './routes/local-providers.js'
@@ -124,6 +134,12 @@ import { registerDesktopRoutes } from './routes/desktop.js'
 import { registerDesktopStreamRoutes } from './routes/desktop-stream.js'
 import { registerComputerUseRoutes } from './routes/computer-use.js'
 import { createComputerUseRegistry, type ComputerUseRegistry } from './computer-use.js'
+import { registerBrowserBridgeRoutes } from './routes/browser-bridge.js'
+import {
+  createBrowserBridgeRegistry,
+  revokeAllBrowserBridgeGrants,
+  type BrowserBridgeRegistry,
+} from './browser-bridge.js'
 import { registerConnectorProxyRoutes } from './routes/connector-mcp-proxy.js'
 import {
   createConnectorProxyRegistry,
@@ -206,6 +222,12 @@ export interface BuildAppOptions {
    */
   computerUse?: ComputerUseRegistry
   /**
+   * Optional Chrome browser-extension bridge registry override (tests).
+   */
+  browserBridge?: BrowserBridgeRegistry
+  /** Optional command timeout override for Chrome browser-bridge tests (ms). */
+  browserBridgeCommandTimeoutMs?: number
+  /**
    * Optional run-scoped hub connector MCP proxy registry override (tests).
    */
   connectorProxy?: ConnectorProxyRegistry
@@ -213,8 +235,16 @@ export interface BuildAppOptions {
   connectorFetchFn?: typeof fetch
   /** Optional run-scoped org-shared model proxy registry override (tests). */
   sharedModelProxy?: SharedModelProxyRegistry
+  /** Optional warm ACP session pool override (tests). */
+  acpSessionPool?: AcpSessionPool<AcpSession>
   /** Optional injectable fetch for org-shared model proxy tests. */
   sharedModelFetchFn?: typeof fetch
+  /** Optional real-time collaborative artifact hub override (tests). */
+  artifactCollab?: ArtifactCollabHub
+  /** Optional injectable `@ai` patch runner for collaborative artifact comment tests. */
+  artifactAskAiRunner?: ArtifactAskAiRunner
+  /** Optional WebSocket re-authorization cadence override for artifact collab tests (ms). */
+  artifactCollabReauthMs?: number
   /**
    * Enforce server-side Terms of Use acceptance gate on authenticated `/api/*`
    * routes (#5). Defaults to `true` in production/dev and `false` in Vitest
@@ -313,6 +343,9 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // does not leak the runs' device-side agent sessions. The schedulers
   // stop first so no new run can start while the live ones are cancelled.
   let cancelLiveRuns: (() => Promise<CancelAllResult>) | null = null
+  let stopArtifactCollab: (() => void) | null = null
+  let stopBrowserBridge: (() => void) | null = null
+  const acpSessionPool = options.acpSessionPool ?? createAcpSessionPool<AcpSession>()
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
   void resumeSiemDelivery(db)
@@ -321,6 +354,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopOfflineQueue?.()
     stopConversationRetention?.()
     stopDeviceGrantSweeper?.()
+    stopArtifactCollab?.()
+    stopBrowserBridge?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
       const { cancelled, settled } = await cancelLiveRuns()
@@ -334,6 +369,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         )
       }
     }
+    await acpSessionPool.close().catch(() => 0)
   })
 
   // Plugins first: the websocket plugin's onRoute hook must exist before the
@@ -423,8 +459,15 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // refuses while a run is live on the conversation.
     const runs = createRunRegistry()
     const computerUse = options.computerUse ?? createComputerUseRegistry()
+    const browserBridge = options.browserBridge ?? createBrowserBridgeRegistry()
+    stopBrowserBridge = () => {
+      browserBridge.revokeAll()
+      revokeAllBrowserBridgeGrants()
+    }
     const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
     const sharedModelProxy = options.sharedModelProxy ?? createSharedModelProxyRegistry()
+    const artifactCollab = options.artifactCollab ?? createArtifactCollabHub()
+    stopArtifactCollab = () => artifactCollab.disconnectAll()
     // Shared restore guard flipped by backup restore before draining live
     // work so no new chat/ephemeral runs or SSE streams can slip in mid-restore.
     let restoringBackup = false
@@ -436,29 +479,44 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // ephemeral runs in this process (#12, #20, NEW-21).
     const activeOrgRuns = new Map<string, number>()
     const activeUserRuns = new Map<string, number>()
-    registerConversationRoutes(instance, db, { runs, chatSubscribers })
+    registerConversationRoutes(instance, db, { runs, chatSubscribers, acpSessionPool })
     registerProjectRoutes(instance, db)
     registerPromptRoutes(instance, db)
     registerMemoryRoutes(instance, db)
     registerUserInstructionRoutes(instance, db)
     registerScreenshotHandoffRoutes(instance, db)
     registerTranscribeRoutes(instance, db)
-    registerArtifactRoutes(instance, db)
+    registerArtifactRoutes(instance, db, { collabHub: artifactCollab })
+    registerArtifactCollabRoutes(instance, db, {
+      collabHub: artifactCollab,
+      activeOrgRuns,
+      activeUserRuns,
+      sharedModelProxy,
+      isRestoring: isRestoringBackup,
+      ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
+      ...(options.artifactAskAiRunner ? { askAiRunner: options.artifactAskAiRunner } : {}),
+      ...(options.artifactCollabReauthMs !== undefined
+        ? { reauthIntervalMs: options.artifactCollabReauthMs }
+        : {}),
+    })
     registerSearchRoutes(instance, db)
     cancelLiveRuns = () => runs.cancelAll()
     const chatHandle = registerChatRoutes(instance, db, {
       runs,
       computerUse,
+      browserBridge,
       connectorProxy,
       sharedModelProxy,
       activeOrgRuns,
       activeUserRuns,
       enforceLegalAcceptance,
       isRestoring: isRestoringBackup,
+      acpSessionPool,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
     chatSubscribers.disconnectConversationUser = chatHandle.disconnectConversationUser
     chatSubscribers.disconnectConversation = chatHandle.disconnectConversation
+    chatSubscribers.clearConversationAllowlist = chatHandle.clearConversationAllowlist
     const ephemeral = registerEphemeralRoutes(instance, db, {
       activeOrgRuns,
       activeUserRuns,
@@ -468,6 +526,10 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     })
     grantDeps.runs = runs
     grantDeps.disposeEphemeralForUserOnDevice = ephemeral.disposeSessionsForUserOnDevice
+    grantDeps.disposeAcpForUserOnDevice = (orgId, userId, deviceId) =>
+      acpSessionPool.disposeForUserOnDevice(orgId, userId, deviceId)
+    grantDeps.disposeAcpForDevice = (orgId, deviceId) =>
+      acpSessionPool.disposeForDevice(orgId, deviceId)
     if (options.deviceGrantExpirySweeper) {
       const sweeper = startDeviceGrantExpirySweeper(db, grantDeps)
       stopDeviceGrantSweeper = sweeper.stop
@@ -480,21 +542,34 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       beforeRestore: async () => {
         restoringBackup = true
         computerUse.revokeAll('revoked')
+        browserBridge.revokeAll()
+        revokeAllBrowserBridgeGrants()
         revokeAllConnectorGrants()
         revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
         invalidateInFlightOAuthRefreshes()
+        chatHandle.clearAllAllowlists()
         chatHandle.disconnectAllSubscribers()
         chatHandle.clearRecent()
-        await Promise.allSettled([runs.cancelAll(), ephemeral.disposeAllSessions()])
-        // Runs finishing during drain may re-populate recent buffers; clear again.
+        artifactCollab.disconnectAll()
+        await Promise.allSettled([
+          runs.cancelAll(),
+          ephemeral.disposeAllSessions(),
+          acpSessionPool.disposeAll(),
+        ])
+        // Runs finishing during drain may re-populate recent buffers or pool; clear again.
+        artifactCollab.disconnectAll()
         computerUse.revokeAll('revoked')
+        browserBridge.revokeAll()
+        revokeAllBrowserBridgeGrants()
         revokeAllConnectorGrants()
         revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
         invalidateInFlightOAuthRefreshes()
+        chatHandle.clearAllAllowlists()
         chatHandle.disconnectAllSubscribers()
         chatHandle.clearRecent()
+        await acpSessionPool.disposeAll().catch(() => 0)
       },
       afterRestore: () => {
         restoringBackup = false
@@ -502,15 +577,15 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     })
     // One shared offboarding hook for manual removal, recovery holds, and SCIM
     // deprovisioning (#56): the same run registry chat registers into, the
-    // ephemeral sessions' disposal path, and live chat SSE teardown. Member
-    // routes register here rather than with the other Settings routes above
-    // because these handles only exist now; route order does not matter inside
-    // this plugin.
+    // ephemeral sessions' disposal path, warm ACP session pool, and live chat SSE teardown.
     const memberOffboarding = {
       runs,
+      acpSessionPool,
+      clearUserAllowlists: chatHandle.clearOrgUserAllowlists,
       ephemeral: {
         disposeSessionsForUser: async (orgId: string, userId: string) => {
           chatHandle.disconnectOrgUser(orgId, userId)
+          artifactCollab.disconnectOrgUser(orgId, userId)
           return ephemeral.disposeSessionsForUser(orgId, userId)
         },
         disposeSessionsForUserOnDevice: ephemeral.disposeSessionsForUserOnDevice,
@@ -519,7 +594,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerMemberRoutes(instance, db, memberOffboarding)
     // Checkpoints share the run registry so a rewind can refuse while a
     // run is live on the conversation (see routes/checkpoints.ts).
-    registerCheckpointRoutes(instance, db, { runs })
+    registerCheckpointRoutes(instance, db, { runs, acpSessionPool })
     // Scheduled tasks fire through the chat routes' own run starter, so a
     // scheduled prompt is indistinguishable from an interactive one once
     // it starts (quota, health gate, registry, notifications).
@@ -545,16 +620,19 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       })
     }
     registerAttachmentRoutes(instance, db)
-    registerProviderRoutes(instance, db)
-    registerLocalProviderRoutes(instance, db)
+    registerProviderRoutes(instance, db, { acpSessionPool })
+    registerLocalProviderRoutes(instance, db, { acpSessionPool })
     registerSharedModelRoutes(instance, db, sharedModelProxy, {
       enforceLegalAcceptance,
       ...(options.sharedModelFetchFn ? { fetchFn: options.sharedModelFetchFn } : {}),
       ...(options.mcpDnsLookup ? { lookup: options.mcpDnsLookup } : {}),
     })
-    registerMcpRoutes(instance, db, options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {})
+    registerMcpRoutes(instance, db, {
+      ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
+      acpSessionPool,
+    })
     registerOrgSkillRoutes(instance, db)
-    registerOrgGovernanceRoutes(instance, db, { runs })
+    registerOrgGovernanceRoutes(instance, db, { runs, acpSessionPool })
     if (options.conversationRetentionScheduler) {
       stopConversationRetention = startConversationRetentionScheduler(db, { runs })
     }
@@ -566,6 +644,13 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerBrowserRoutes(instance, db)
     registerDesktopRoutes(instance, db)
     registerComputerUseRoutes(instance, db, computerUse, { enforceLegalAcceptance })
+    registerBrowserBridgeRoutes(instance, db, browserBridge, {
+      enforceLegalAcceptance,
+      acpSessionPool,
+      ...(options.browserBridgeCommandTimeoutMs !== undefined
+        ? { commandTimeoutMs: options.browserBridgeCommandTimeoutMs }
+        : {}),
+    })
     registerConnectorProxyRoutes(instance, db, connectorProxy, {
       enforceLegalAcceptance,
       ...(options.connectorFetchFn ? { fetchFn: options.connectorFetchFn } : {}),
@@ -578,11 +663,11 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerUsageRoutes(instance, db)
     registerContextInspectorRoutes(instance, db)
     registerActivepiecesRoutes(instance, db)
-    registerOAuthConnectorRoutes(instance, db)
+    registerOAuthConnectorRoutes(instance, db, { acpSessionPool })
     registerToolSearchRoutes(instance, db)
     registerMcpImportRoutes(instance, db)
     registerWebSearchRoutes(instance, db, { enforceLegalAcceptance })
-    registerPendingSlicesRoutes(instance, db)
+    registerPendingSlicesRoutes(instance, db, { acpSessionPool })
     registerQuotaRoutes(instance, db)
   })
 

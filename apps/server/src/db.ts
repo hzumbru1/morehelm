@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '54'
+export const SCHEMA_VERSION = '55'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1784,7 +1784,7 @@ CREATE TABLE IF NOT EXISTS oauth_connector_apps (
   org_id                   TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   slug                     TEXT NOT NULL,
   name                     TEXT NOT NULL,
-  provider                 TEXT NOT NULL CHECK (provider IN ('microsoft', 'generic')),
+  provider                 TEXT NOT NULL CHECK (provider IN ('microsoft', 'google', 'github', 'slack', 'notion', 'linear', 'generic')),
   authorization_url        TEXT NOT NULL,
   token_url                TEXT NOT NULL,
   client_id                TEXT NOT NULL,
@@ -1879,6 +1879,83 @@ CREATE TABLE IF NOT EXISTS org_shared_models (
 CREATE INDEX IF NOT EXISTS idx_org_shared_models_org
   ON org_shared_models (org_id);
 -- END schema v54.
+
+-- BEGIN schema v55: desktop-parity pillars (OAuth providers + .mcpb user_config, project RAG chunks, collaborative artifacts & comments, message branching, Chrome extension browser bridge).
+ALTER TABLE oauth_connector_apps
+  DROP CONSTRAINT IF EXISTS oauth_connector_apps_provider_check;
+ALTER TABLE oauth_connector_apps
+  ADD CONSTRAINT oauth_connector_apps_provider_check
+  CHECK (provider IN ('microsoft', 'google', 'github', 'slack', 'notion', 'linear', 'generic'));
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS user_config_json TEXT;
+
+CREATE TABLE IF NOT EXISTS project_attachment_chunks (
+  id             TEXT PRIMARY KEY,
+  org_id         TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  attachment_id  TEXT NOT NULL REFERENCES chat_attachments(id) ON DELETE CASCADE,
+  chunk_index    INTEGER NOT NULL,
+  filename       TEXT NOT NULL,
+  location       TEXT NOT NULL,
+  content        TEXT NOT NULL,
+  search_vector  TSVECTOR GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(filename, '') || ' ' || coalesce(location, '') || ' ' || coalesce(content, ''))
+  ) STORED,
+  token_estimate INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL,
+  UNIQUE (attachment_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_search
+  ON project_attachment_chunks USING GIN (search_vector);
+CREATE INDEX IF NOT EXISTS idx_project_attachment_chunks_scope
+  ON project_attachment_chunks (org_id, project_id, attachment_id);
+
+ALTER TABLE rich_artifacts ADD COLUMN IF NOT EXISTS org_editable INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS artifact_comments (
+  id                  TEXT PRIMARY KEY,
+  org_id              TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  artifact_id         TEXT NOT NULL REFERENCES rich_artifacts(id) ON DELETE CASCADE,
+  parent_id           TEXT REFERENCES artifact_comments(id) ON DELETE CASCADE,
+  author_user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  anchor_kind         TEXT NOT NULL CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'general')),
+  anchor_ref          TEXT,
+  anchor_quote        TEXT,
+  body                TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  ai_proposed_content TEXT,
+  ai_summary          TEXT,
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  resolved_at         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_artifact
+  ON artifact_comments (artifact_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_org_artifact
+  ON artifact_comments (org_id, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifact_comments_parent
+  ON artifact_comments (parent_id);
+
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_parent
+  ON messages (conversation_id, parent_message_id);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS active_leaf_message_id TEXT;
+
+CREATE TABLE IF NOT EXISTS browser_extension_tokens (
+  id           TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label        TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  last_seen_at TEXT,
+  revoked_at   TEXT,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_extension_tokens_org_user
+  ON browser_extension_tokens (org_id, user_id);
+
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS browser_bridge INTEGER NOT NULL DEFAULT 0;
+-- END schema v55.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

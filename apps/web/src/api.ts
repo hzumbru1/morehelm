@@ -16,6 +16,11 @@ import type {
   WebSearchResponse,
   WebSearchSettingsView,
   AppNotification,
+  BranchPromptResult,
+  BranchSelectResult,
+  BrowserBridgeStatus,
+  BrowserExtensionMintResult,
+  BrowserExtensionToken,
   ChatAttachment,
   ChatMessage,
   Conversation,
@@ -54,9 +59,12 @@ import type {
   SharedModelVisibility,
   McpDelivery,
   McpDeviceSyncSummary,
+  McpExtensionEnableResult,
   McpServer,
   McpServerType,
   McpSyncResult,
+  McpUserConfigField,
+  OAuthConnectorProvider,
   MemoryCategory,
   MemoryListResponse,
   MemorySettings,
@@ -68,6 +76,7 @@ import type {
   OrgPlugin,
   OrgSkill,
   Project,
+  ProjectSearchResponse,
   PromptResult,
   SavedPrompt,
   ProviderCredential,
@@ -77,6 +86,9 @@ import type {
   ResearchRun,
   ResponseStyle,
   RewindResult,
+  ArtifactComment,
+  ArtifactCommentAnchorKind,
+  ArtifactCommentStatus,
   RichArtifact,
   RichArtifactKind,
   RichArtifactSummary,
@@ -882,6 +894,9 @@ export function saveMcpServer(
     environment?: Record<string, string> | null
     headers?: Record<string, string> | null
     enabled?: boolean
+    displayName?: string | null
+    description?: string | null
+    userConfig?: McpUserConfigField[] | null
   },
 ): Promise<McpServer> {
   return request<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}`, {
@@ -1571,6 +1586,8 @@ export function createConversation(input: {
   planMode?: boolean
   /** Computer use (open-terminal devices only). */
   computerUse?: boolean
+  /** Chrome browser bridge ("My Chrome") opt-in. */
+  browserBridge?: boolean
   /** Explicit org MCP server subset for this conversation (#13). */
   enabledMcpServers?: string[] | null
   /** Project to create the conversation in; absent means ungrouped. */
@@ -1595,6 +1612,7 @@ export function updateConversation(
     cwd?: string | null
     planMode?: boolean
     computerUse?: boolean
+    browserBridge?: boolean
     enabledMcpServers?: string[] | null
     /** Per-conversation opted-in hub connectors (e.g. `activepieces`, `oauth:<slug>`). */
     enabledConnectors?: string[] | null
@@ -1873,11 +1891,24 @@ export async function uploadProjectAttachment(
   file: File,
 ): Promise<ChatAttachment> {
   const dataBase64 = await readFileAsBase64(file)
+  const mimeType = inferAttachmentMimeType(file)
   const data = await post<unknown>(
     `/api/projects/${encodeURIComponent(projectId)}/attachments`,
-    { filename: file.name, mimeType: file.type, dataBase64 },
+    { filename: file.name, mimeType, dataBase64 },
   )
   return unwrapItem<ChatAttachment>(data, 'attachment')
+}
+
+/** `POST /api/projects/:id/search` — ranked RAG search across all indexed project files. */
+export function searchProjectKnowledge(
+  projectId: string,
+  query: string,
+  limit = 10,
+): Promise<ProjectSearchResponse> {
+  return post<ProjectSearchResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/search`,
+    { query, limit },
+  )
 }
 
 /** `GET /api/projects/:id/attachments` — metadata for the project. */
@@ -1962,12 +1993,99 @@ export function addRichArtifactVersion(
   })
 }
 
-/** `PATCH /api/artifacts/:id` — rename. */
-export function renameRichArtifact(id: string, title: string): Promise<RichArtifactSummary> {
+/** `PATCH /api/artifacts/:id` — rename and/or toggle workspace co-editing (`orgEditable`, creator-only). */
+export function updateRichArtifact(
+  id: string,
+  input: { title?: string; orgEditable?: boolean },
+): Promise<RichArtifactSummary> {
   return request<RichArtifactSummary>(`/api/artifacts/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(input),
   })
+}
+
+/** `PATCH /api/artifacts/:id` — rename. */
+export function renameRichArtifact(id: string, title: string): Promise<RichArtifactSummary> {
+  return updateRichArtifact(id, { title })
+}
+
+/** `GET /api/artifacts/:id/comments` — anchored inline comments on a visible artifact. */
+export function listArtifactComments(id: string): Promise<ArtifactComment[]> {
+  return request<ArtifactComment[]>(`/api/artifacts/${encodeURIComponent(id)}/comments`)
+}
+
+/** `POST /api/artifacts/:id/comments` — add an anchored comment or reply. */
+export function createArtifactComment(
+  id: string,
+  input: {
+    anchorKind?: ArtifactCommentAnchorKind
+    anchorRef?: string
+    anchorQuote?: string
+    body: string
+    parentId?: string
+  },
+): Promise<ArtifactComment> {
+  return post<ArtifactComment>(`/api/artifacts/${encodeURIComponent(id)}/comments`, input)
+}
+
+/** `PATCH /api/artifacts/:id/comments/:commentId` — resolve/reopen, edit text, or dismiss AI proposal. */
+export function updateArtifactComment(
+  id: string,
+  commentId: string,
+  input: { status?: ArtifactCommentStatus; body?: string; dismissAiProposal?: boolean },
+): Promise<ArtifactComment> {
+  return request<ArtifactComment>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+/** `DELETE /api/artifacts/:id/comments/:commentId` — delete a comment (author or artifact creator). */
+export function deleteArtifactComment(id: string, commentId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export interface AskAiArtifactCommentResult {
+  comment: ArtifactComment
+  currentContent: string
+  proposedContent: string
+}
+
+/** `POST /api/artifacts/:id/comments/:commentId/ask-ai` — generate a targeted AI patch proposal. */
+export function askAiOnArtifactComment(
+  id: string,
+  commentId: string,
+  input: { deviceId?: string; model?: string; instruction?: string; harness?: 'opencode' | 'mock' } = {},
+): Promise<AskAiArtifactCommentResult> {
+  return post<AskAiArtifactCommentResult>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/ask-ai`,
+    input,
+  )
+}
+
+/** `POST /api/artifacts/:id/comments/:commentId/apply` — apply the stored AI proposal as a new version. */
+export function applyAiArtifactCommentPatch(
+  id: string,
+  commentId: string,
+): Promise<{ artifact: RichArtifact; comment?: ArtifactComment }> {
+  return post<{ artifact: RichArtifact; comment?: ArtifactComment }>(
+    `/api/artifacts/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/apply`,
+    {},
+  )
+}
+
+/** Same-origin WebSocket URL for real-time artifact co-editing (`GET /api/artifacts/:id/collab`). */
+export function artifactCollabSocketUrl(artifactId: string): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const token = getCachedCsrfToken()
+  const query = token ? `?csrfToken=${encodeURIComponent(token)}` : ''
+  return `${protocol}//${window.location.host}/api/artifacts/${encodeURIComponent(artifactId)}/collab${query}`
 }
 
 /** `DELETE /api/artifacts/:id`. */
@@ -1975,7 +2093,7 @@ export function deleteRichArtifact(id: string): Promise<void> {
   return request<void>(`/api/artifacts/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-export type RichArtifactExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'html'
+export type RichArtifactExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'xlsx' | 'html'
 
 /** A fetched artifact export: the bytes plus the server-suggested filename. */
 export interface RichArtifactExport {
@@ -2293,7 +2411,34 @@ export function cancelQueuedPrompt(
 /* ------------------------------------------------------- attachments ---- */
 
 /** Accepted attachment types, mirrored from the server allowlist. */
-export const ATTACHMENT_ACCEPT = '.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.pdf'
+export const ATTACHMENT_ACCEPT =
+  '.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.tsv,.json,.pdf,.docx,.xlsx,.pptx'
+
+const ATTACHMENT_EXT_MIME: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  json: 'application/json',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+/** Infer an allowlisted MIME type when the OS/browser reports an empty or generic type. */
+function inferAttachmentMimeType(file: File): string {
+  const declared = (file.type || '').split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (declared && declared !== 'application/octet-stream') return declared
+  const ext = file.name.toLowerCase().split('.').pop() ?? ''
+  return ATTACHMENT_EXT_MIME[ext] ?? declared
+}
 
 /**
  * `POST /api/conversations/:id/attachments` — upload one file (JSON base64).
@@ -2304,9 +2449,10 @@ export async function uploadAttachment(
   file: File,
 ): Promise<ChatAttachment> {
   const dataBase64 = await readFileAsBase64(file)
+  const mimeType = inferAttachmentMimeType(file)
   const data = await post<unknown>(
     `/api/conversations/${encodeURIComponent(conversationId)}/attachments`,
-    { filename: file.name, mimeType: file.type, dataBase64 },
+    { filename: file.name, mimeType, dataBase64 },
   )
   return unwrapItem<ChatAttachment>(data, 'attachment')
 }
@@ -2361,10 +2507,11 @@ export function respondPermission(
   conversationId: string,
   requestId: string,
   optionId: string,
+  options?: { allowForChat?: boolean },
 ): Promise<unknown> {
   return post<unknown>(
     `/api/conversations/${encodeURIComponent(conversationId)}/permissions/${encodeURIComponent(requestId)}`,
-    { optionId },
+    options?.allowForChat ? { optionId, allowForChat: true } : { optionId },
   )
 }
 
@@ -5461,6 +5608,27 @@ export function syncDeviceMcpServers(
 }
 
 /**
+ * `POST /api/devices/:deviceId/mcp/servers/:name/enable` — 1-click member
+ * enable for an approved workspace MCP extension on an owned open-terminal
+ * device (optionally saves personal credentials, binds consent, and syncs).
+ */
+export function enableDeviceMcpServer(
+  deviceId: string,
+  name: string,
+  input: {
+    environment?: Record<string, string>
+    headers?: Record<string, string>
+    values?: Record<string, string>
+    force?: boolean
+  } = {},
+): Promise<McpExtensionEnableResult> {
+  return post<McpExtensionEnableResult>(
+    `/api/devices/${encodeURIComponent(deviceId)}/mcp/servers/${encodeURIComponent(name)}/enable`,
+    input,
+  )
+}
+
+/**
  * `PUT /api/devices/:deviceId/mcp/selection` — one checkbox for one
  * device (#45). Deltas only, so a stale tab can't re-consent a server
  * an admin repointed after the tab loaded. Answers the fresh status.
@@ -5587,6 +5755,38 @@ export function regenerateConversationMessage(
 }> {
   return post(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+  )
+}
+
+/**
+ * Non-destructively edit a user message into a sibling branch and start a run
+ * on the new branch while preserving the original turn and its descendants.
+ */
+export function branchConversationMessage(
+  conversationId: string,
+  messageId: string,
+  text: string,
+  attachmentIds?: string[],
+): Promise<BranchPromptResult> {
+  const body: Record<string, unknown> = { text }
+  if (attachmentIds && attachmentIds.length > 0) body.attachmentIds = attachmentIds
+  return post<BranchPromptResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/branch`,
+    body,
+  )
+}
+
+/**
+ * Switch a conversation's active branch to the selected sibling message's
+ * latest leaf and return the updated active branch messages.
+ */
+export function selectConversationBranch(
+  conversationId: string,
+  messageId: string,
+): Promise<BranchSelectResult> {
+  return post<BranchSelectResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/branches/select`,
+    { messageId },
   )
 }
 
@@ -5771,7 +5971,7 @@ export interface OAuthConnectorAppSummary {
   id: string
   slug: string
   name: string
-  provider: 'microsoft' | 'generic'
+  provider: OAuthConnectorProvider
   authorizationUrl: string
   tokenUrl: string
   clientId: string
@@ -5870,4 +6070,33 @@ export function deleteOrgGroup(groupId: string): Promise<{ ok: boolean; id: stri
   return request<{ ok: boolean; id: string }>(`/api/org/groups/${encodeURIComponent(groupId)}`, {
     method: 'DELETE',
   })
+}
+
+/* ------------------------------------------------------ browser bridge ---- */
+
+/** `GET /api/browser-bridge/tokens` — list the signed-in user's Chrome extension tokens. */
+export function listBrowserBridgeTokens(): Promise<BrowserExtensionToken[]> {
+  return request<{ tokens: BrowserExtensionToken[] }>('/api/browser-bridge/tokens').then(
+    (data) => data.tokens ?? [],
+  )
+}
+
+/** `POST /api/browser-bridge/tokens` — mint a one-time shown `ovk_ext_...` pairing token. */
+export function createBrowserBridgeToken(label?: string): Promise<BrowserExtensionMintResult> {
+  return post<BrowserExtensionMintResult>('/api/browser-bridge/tokens', {
+    ...(label?.trim() ? { label: label.trim() } : {}),
+  })
+}
+
+/** `DELETE /api/browser-bridge/tokens/:id` — immediately revoke one extension pairing token. */
+export function revokeBrowserBridgeToken(id: string): Promise<{ ok: boolean; id: string }> {
+  return request<{ ok: boolean; id: string }>(
+    `/api/browser-bridge/tokens/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  )
+}
+
+/** `GET /api/browser-bridge/status` — live extension online status and approved tabs. */
+export function getBrowserBridgeStatus(): Promise<BrowserBridgeStatus> {
+  return request<BrowserBridgeStatus>('/api/browser-bridge/status')
 }

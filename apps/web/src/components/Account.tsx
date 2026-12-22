@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type {
+  BrowserBridgeStatus,
+  BrowserExtensionToken,
   NotificationPreferences,
   SavedPrompt,
   SessionUser,
@@ -10,15 +12,19 @@ import {
   MAX_PASSWORD_LENGTH,
   MIN_PASSWORD_LENGTH,
   changePassword,
+  createBrowserBridgeToken,
   createUserPrompt,
   deleteUserPrompt,
   errorMessage,
+  getBrowserBridgeStatus,
   getNotificationPreferences,
   getPushBrowserState,
   getPushPublicKey,
   listAccountSessions,
+  listBrowserBridgeTokens,
   listUserPrompts,
   revokeAccountSession,
+  revokeBrowserBridgeToken,
   revokeOtherAccountSessions,
   subscribeToPush,
   unsubscribeFromPush,
@@ -36,8 +42,10 @@ import type { SurfaceMode } from '../theme/themeEngine.js'
 import {
   AppearanceControls,
   Banner,
+  Button,
   ButtonGroup,
   EmptyState,
+  Input,
   SectionCard,
   Switch,
   Tag,
@@ -49,6 +57,7 @@ import { SavedPromptManager } from './SavedPrompts.js'
 import { TotpSettings } from './TotpSettings.js'
 import { SsoLinkSettings } from './SsoLinkSettings.js'
 import { UserMcpCredentials } from './UserMcpCredentials.js'
+import { McpExtensionsGallery } from './McpExtensionsGallery.js'
 
 interface AccountPanelProps {
   session: SessionUser
@@ -161,6 +170,8 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
             }}
           />
         </SectionCard>
+
+        <BrowserExtensionSettings />
 
         <SectionCard
           title="Change password"
@@ -284,6 +295,8 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
         <InstructionsManager />
 
         <MemoryManager />
+
+        <McpExtensionsGallery currentUserId={session.user.id} />
 
         <UserMcpCredentials currentUserId={session.user.id} />
 
@@ -634,6 +647,232 @@ function SessionsSettings({ onSignedOut }: { onSignedOut: () => void }) {
       ) : null}
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
+    </SectionCard>
+  )
+}
+
+/**
+ * Chrome Extension ("My Browser") pairing & live status card.
+ *
+ * Lets the signed-in user mint a one-time `ovk_ext_...` bearer token for the
+ * Overseeker in Chrome MV3 extension, see live online status and explicitly
+ * approved tabs, and revoke tokens immediately.
+ */
+function BrowserExtensionSettings() {
+  const [status, setStatus] = useState<BrowserBridgeStatus | null>(null)
+  const [tokens, setTokens] = useState<BrowserExtensionToken[] | null>(null)
+  const [label, setLabel] = useState('My Chrome')
+  const [mintedBearer, setMintedBearer] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  async function refresh() {
+    setError('')
+    try {
+      const [nextStatus, nextTokens] = await Promise.all([
+        getBrowserBridgeStatus(),
+        listBrowserBridgeTokens(),
+      ])
+      setStatus(nextStatus)
+      setTokens(nextTokens)
+    } catch (err) {
+      setError(errorMessage(err))
+    }
+  }
+
+  useEffect(() => {
+    void refresh()
+  }, [])
+
+  async function handleMint(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    setCopied(false)
+    try {
+      const minted = await createBrowserBridgeToken(label)
+      setMintedBearer(minted.bearerToken)
+      setNotice(
+        'Pairing token generated. Paste it into the Overseeker Chrome extension now — it will not be shown again.',
+      )
+      await refresh()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRevoke(id: string) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await revokeBrowserBridgeToken(id)
+      setNotice('Extension token revoked immediately.')
+      await refresh()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleCopyToken() {
+    if (!mintedBearer) return
+    try {
+      await navigator.clipboard.writeText(mintedBearer)
+      setCopied(true)
+    } catch {
+      setError('Could not copy automatically — select and copy the token manually.')
+    }
+  }
+
+  const activeTokens = (tokens ?? []).filter((t) => !t.revokedAt)
+  const hubOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+
+  return (
+    <SectionCard
+      title="Chrome Extension (My Browser)"
+      description="Pair the Overseeker in Chrome MV3 extension so agents can inspect and (with live approval) act on tabs you explicitly approve."
+      actions={
+        <div className="settings-inline-row">
+          {status?.online ? (
+            <Tag tone="ok">Online</Tag>
+          ) : status?.paired ? (
+            <Tag tone="neutral">Paired · Offline</Tag>
+          ) : (
+            <Tag tone="neutral">Not paired</Tag>
+          )}
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void refresh()}>
+            Refresh
+          </Button>
+        </div>
+      }
+    >
+      <div className="settings-stack-sm">
+        {status?.online ? (
+          <div className="settings-subbox">
+            <div className="settings-inline-row-between">
+              <strong className="small">Approved tabs ({status.approvedTabs.length})</strong>
+              {status.lastSeenAt ? (
+                <span className="muted small">
+                  Last seen {new Date(status.lastSeenAt).toLocaleTimeString()}
+                </span>
+              ) : null}
+            </div>
+            {status.approvedTabs.length === 0 ? (
+              <p className="muted small settings-zero-margin">
+                Extension connected, with no tabs approved yet. Open the extension popup on a tab
+                and click &ldquo;Allow Overseeker on this tab&rdquo;.
+              </p>
+            ) : (
+              <ul className="list settings-list-flush">
+                {status.approvedTabs.map((tab) => (
+                  <li key={tab.tabId} className="settings-item-row">
+                    <div className="settings-item-main">
+                      <span className="small">{tab.title}</span>
+                      <span className="muted small">{tab.origin}</span>
+                    </div>
+                    {tab.active ? <Tag tone="accent">Active tab</Tag> : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+
+        <form
+          className="settings-inline-row-end"
+          onSubmit={handleMint}
+          aria-label="Generate Chrome extension pairing token"
+        >
+          <div className="field settings-grow">
+            <label htmlFor="browser-bridge-token-label">Browser label</label>
+            <Input
+              id="browser-bridge-token-label"
+              type="text"
+              value={label}
+              maxLength={80}
+              disabled={busy}
+              placeholder="My Chrome"
+              onChange={(event) => setLabel(event.target.value)}
+            />
+          </div>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy ? 'Generating…' : 'Generate pairing token'}
+          </Button>
+        </form>
+
+        {mintedBearer ? (
+          <Banner
+            tone="ok"
+            action={
+              <ButtonGroup>
+                <Button variant="primary" size="sm" onClick={() => void handleCopyToken()}>
+                  {copied ? 'Copied' : 'Copy token'}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setMintedBearer('')}>
+                  Dismiss
+                </Button>
+              </ButtonGroup>
+            }
+          >
+            <div className="settings-stack-sm">
+              <span>
+                One-time pairing token (Hub URL: <code>{hubOrigin}</code>):
+              </span>
+              <code className="settings-code-block">{mintedBearer}</code>
+            </div>
+          </Banner>
+        ) : null}
+
+        {tokens === null ? (
+          <p className="muted small settings-zero-margin">Loading extension tokens…</p>
+        ) : activeTokens.length === 0 ? (
+          <EmptyState
+            title="No paired Chrome extensions"
+            description="Generate a pairing token above, then load apps/browser-extension in Chrome to connect."
+          />
+        ) : (
+          <ul className="list settings-list-flush">
+            {activeTokens.map((tok) => (
+              <li key={tok.id} className="settings-item-row">
+                <div className="settings-item-main">
+                  <div className="settings-item-title-row">
+                    <strong className="small">{tok.label}</strong>
+                    <Tag tone="neutral">{tok.tokenPrefix}…</Tag>
+                  </div>
+                  <span className="muted small">
+                    Created {new Date(tok.createdAt).toLocaleDateString()}
+                    {tok.lastSeenAt
+                      ? ` · last seen ${new Date(tok.lastSeenAt).toLocaleString()}`
+                      : ' · never connected'}
+                  </span>
+                </div>
+                <ButtonGroup>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleRevoke(tok.id)}
+                  >
+                    Revoke
+                  </Button>
+                </ButtonGroup>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {error ? <Banner tone="danger">{error}</Banner> : null}
+        {notice ? <Banner tone="ok">{notice}</Banner> : null}
+      </div>
     </SectionCard>
   )
 }

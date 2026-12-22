@@ -293,7 +293,11 @@ describe('older backups (#68)', () => {
     }
     // Same-version archives keep the strict title check.
     const strict = JSON.parse(JSON.stringify(current)) as typeof current
-    strict.tables.rich_artifacts = old.tables.rich_artifacts!.map((r) => ({ ...r, title: 'R'.repeat(260) }))
+    strict.tables.rich_artifacts = old.tables.rich_artifacts!.map((r) => ({
+      ...r,
+      org_editable: 0,
+      title: 'R'.repeat(260),
+    }))
     await expect(validateBackup(db, strict)).rejects.toThrow(/title exceeds/)
   })
 })

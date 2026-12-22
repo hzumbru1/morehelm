@@ -76,6 +76,7 @@ import { gzip, gunzip } from 'node:zlib'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 import { revokeComputerUseGrantsForConversation } from './computer-use.js'
+import { revokeBrowserBridgeForConversation } from './browser-bridge.js'
 import type { RunRegistry } from './runs.js'
 
 const gzipAsync = promisify(gzip)
@@ -126,6 +127,7 @@ const COLD_TABLES: readonly ColdTable[] = [
       'attachments_json',
       'rewound',
       'hidden_from_context',
+      'parent_message_id',
       'created_at',
     ],
     select: 'WHERE conversation_id = $1 ORDER BY created_at ASC, ctid ASC',
@@ -504,6 +506,7 @@ export async function coldArchiveConversation(
     })
     if (result) {
       revokeComputerUseGrantsForConversation(orgId, conversationId, 'revoked')
+      revokeBrowserBridgeForConversation(orgId, conversationId)
     }
     return result
   } finally {

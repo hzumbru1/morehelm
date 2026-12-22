@@ -1928,44 +1928,178 @@ a {
 .quick-entry {
   box-sizing: border-box;
   min-height: 100vh;
-  padding: 16px 18px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   background: var(--bg);
   color: var(--text);
+}
+
+.qe-dropzone {
+  border: 2px solid transparent;
+}
+
+.qe-dropzone.drag-over {
+  border-color: var(--accent);
+  background: var(--layer-01);
 }
 
 .qe-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .qe-title {
   font-size: 15px;
   font-weight: 600;
+  flex: none;
+}
+
+.qe-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .qe-picker {
   position: relative;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .qe-picker-button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 320px;
+  max-width: 220px;
   min-width: 0;
-  padding: 7px 12px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
   background: var(--layer-02);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font: inherit;
   font-size: 13px;
+  line-height: 1;
   cursor: pointer;
+}
+
+.qe-model-select {
+  width: auto;
+  flex: 0 1 auto;
+  max-width: 196px;
+  min-width: 120px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 28px 0 10px;
+  background: var(--layer-02);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.qe-model-select:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.qe-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qe-context-pill {
+  padding: 4px 10px;
+  background: var(--layer-02);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.qe-context-pill:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: var(--border-strong);
+}
+
+.qe-context-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.qe-attachments {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qe-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  min-width: 0;
+  padding: 3px 6px 3px 4px;
+  background: var(--layer-02);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.qe-attachment-thumb {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  flex: none;
+  border: 1px solid var(--border);
+}
+
+.qe-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qe-attachment-remove {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.qe-attachment-remove:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.qe-notice {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .qe-picker-button > span:first-child {
@@ -2050,6 +2184,8 @@ a {
 .qe-input {
   box-sizing: border-box;
   width: 100%;
+  flex: 1 1 auto;
+  min-height: 96px;
   padding: var(--field-pad-y) var(--field-pad-x);
   background: var(--field-bg);
   color: var(--text);

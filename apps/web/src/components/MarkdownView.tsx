@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { isMarkdownFenceClose, matchMarkdownFence, splitMarkdownTableRow } from '@overseeker/shared'
+import { OfflineChartView, OfflineMermaidView } from './OfflineDiagrams.js'
 
 /**
  * Minimal markdown renderer producing React elements only (extracted
@@ -46,9 +47,27 @@ function renderMarkdownBlocks(source: string): ReactNode[] {
   let list: { ordered: boolean; items: string[] } | null = null
   let quote: string[] = []
   let code: string[] | null = null
+  let codeLang = ''
   let fenceChar: '`' | '~' = '`'
   let fenceLen = 0
   let key = 0
+
+  const pushCodeFence = (linesArr: string[], lang: string) => {
+    const raw = linesArr.join('\n')
+    if (lang === 'chart') {
+      blocks.push(<OfflineChartView key={key++} source={raw} />)
+      return
+    }
+    if (lang === 'mermaid') {
+      blocks.push(<OfflineMermaidView key={key++} source={raw} />)
+      return
+    }
+    blocks.push(
+      <pre key={key++}>
+        <code>{raw}</code>
+      </pre>,
+    )
+  }
 
   const flushParagraph = () => {
     if (paragraph.length > 0) {
@@ -85,12 +104,9 @@ function renderMarkdownBlocks(source: string): ReactNode[] {
       // code block containing a fence line of the other marker (or a
       // shorter one) stays one block here too.
       if (isMarkdownFenceClose(line, fenceChar, fenceLen)) {
-        blocks.push(
-          <pre key={key++}>
-            <code>{code.join('\n')}</code>
-          </pre>,
-        )
+        pushCodeFence(code, codeLang)
         code = null
+        codeLang = ''
       } else {
         code.push(line)
       }
@@ -100,6 +116,7 @@ function renderMarkdownBlocks(source: string): ReactNode[] {
     if (fence) {
       flushAll()
       code = []
+      codeLang = (fence.info.split(/\s+/)[0] ?? '').toLowerCase()
       fenceChar = fence.char
       fenceLen = fence.length
       continue
@@ -189,11 +206,7 @@ function renderMarkdownBlocks(source: string): ReactNode[] {
     paragraph.push(line.trim())
   }
   if (code !== null) {
-    blocks.push(
-      <pre key={key++}>
-        <code>{code.join('\n')}</code>
-      </pre>,
-    )
+    pushCodeFence(code, codeLang)
   }
   flushAll()
   return blocks

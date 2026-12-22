@@ -43,6 +43,7 @@ import {
   sendError,
 } from '../tenancy.js'
 import { requireCreatorConversationRow } from './conversations.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -279,7 +280,16 @@ function rowToAssistant(row: AssistantRow, viewerUserId: string) {
   }
 }
 
-export function registerPendingSlicesRoutes(app: FastifyInstance, db: Db): void {
+export interface PendingSlicesRouteDeps {
+  /** Warm ACP session pool disposed when conversation context visibility changes. */
+  acpSessionPool?: AcpSessionPool
+}
+
+export function registerPendingSlicesRoutes(
+  app: FastifyInstance,
+  db: Db,
+  deps: PendingSlicesRouteDeps = {},
+): void {
   // ---- Slice 37: Project triggered knowledge ------------------------------
 
   app.get(
@@ -492,6 +502,7 @@ export function registerPendingSlicesRoutes(app: FastifyInstance, db: Db): void 
           [hidden ? 1 : 0, messageId, conversation.id, session.org.id, session.user.id],
         )
         if (updated === 0) throw new NotFoundError('message not found')
+        await deps.acpSessionPool?.disposeForConversation(session.org.id, conversation.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

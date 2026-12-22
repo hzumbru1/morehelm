@@ -2666,6 +2666,7 @@ name = "overseeker-desktop"
 version = "0.2.0"
 dependencies = [
  "cookie",
+ "getrandom 0.4.4",
  "http",
  "image",
  "keyring",

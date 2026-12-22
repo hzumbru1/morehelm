@@ -40,6 +40,22 @@ pub fn screenshot_shortcut() -> Shortcut {
 /// Build the hub deep-link URL that delivers a staged screenshot id into the
 /// chat composer (`/?screenshot=<id>`).
 pub fn screenshot_handoff_url(hub: &Url, screenshot_id: &str) -> Result<Url, String> {
+    validate_screenshot_id(screenshot_id)?;
+    let mut url = hub.clone();
+    url.set_query(Some(&format!("screenshot={screenshot_id}")));
+    Ok(url)
+}
+
+/// Build the hub deep-link URL that delivers a staged screenshot id directly
+/// back into the quick-entry window (`/?quick=1&screenshot=<id>`).
+pub fn quick_entry_screenshot_handoff_url(hub: &Url, screenshot_id: &str) -> Result<Url, String> {
+    validate_screenshot_id(screenshot_id)?;
+    let mut url = hub.clone();
+    url.set_query(Some(&format!("quick=1&screenshot={screenshot_id}")));
+    Ok(url)
+}
+
+fn validate_screenshot_id(screenshot_id: &str) -> Result<(), String> {
     if screenshot_id.is_empty()
         || !screenshot_id
             .chars()
@@ -47,9 +63,7 @@ pub fn screenshot_handoff_url(hub: &Url, screenshot_id: &str) -> Result<Url, Str
     {
         return Err("invalid screenshot id".to_string());
     }
-    let mut url = hub.clone();
-    url.set_query(Some(&format!("screenshot={screenshot_id}")));
-    Ok(url)
+    Ok(())
 }
 
 /// Validate captured PNG bytes before upload.
@@ -398,6 +412,19 @@ async fn upload_pending_screenshot(
 /// Trigger interactive screenshot capture on a background thread and hand the
 /// resulting PNG off to the main webview's chat composer.
 pub fn capture_and_send(app: &AppHandle) {
+    capture_and_deliver(app, "main", false);
+}
+
+/// Trigger interactive screenshot capture from Quick Entry: hides Quick Entry
+/// while selecting a region, uploads the PNG to `/api/account/pending-screenshot`,
+/// and delivers the staged id straight back into the Quick Entry window (or
+/// main window if Quick Entry is unavailable) via the same zero-IPC CustomEvent
+/// / URL handoff.
+pub fn capture_and_open_screenshot(app: &AppHandle) {
+    capture_and_deliver(app, crate::quick_entry::QUICK_ENTRY_WINDOW_LABEL, true);
+}
+
+fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_cancel: bool) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(hub) = resolve_hub_url(&handle) else {
@@ -420,9 +447,23 @@ pub fn capture_and_send(app: &AppHandle) {
         let captured =
             match tokio::task::spawn_blocking(move || capture_interactive_png(&cache_base)).await {
                 Ok(Ok(Some(bytes))) => bytes,
-                Ok(Ok(None)) => return, // user cancelled
+                Ok(Ok(None)) => {
+                    if restore_on_cancel {
+                        if let Some(window) = handle.get_webview_window(target_window) {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    return; // user cancelled
+                }
                 Ok(Err(e)) => {
                     eprintln!("[overseeker-desktop] screenshot capture failed: {e}");
+                    if restore_on_cancel {
+                        if let Some(window) = handle.get_webview_window(target_window) {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
                     return;
                 }
                 Err(e) => {
@@ -435,31 +476,45 @@ pub fn capture_and_send(app: &AppHandle) {
             Ok(id) => id,
             Err(e) => {
                 eprintln!("[overseeker-desktop] {e}");
+                if restore_on_cancel {
+                    if let Some(window) = handle.get_webview_window(target_window) {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
                 return;
             }
         };
 
-        if let Ok(target) = screenshot_handoff_url(&hub, &id) {
-            if let Some(window) = handle.get_webview_window("main") {
-                // Prefer same-origin CustomEvent delivery when the main webview
-                // is already on `hub.origin()` so active chat/terminal state is
-                // preserved without a full SPA reload (NEW-23).
-                let same_origin = window
-                    .url()
-                    .ok()
-                    .is_some_and(|current| current.origin() == hub.origin());
-                let dispatched = same_origin
-                    && window
-                        .eval(&format!(
-                            "window.dispatchEvent(new CustomEvent('overseeker:screenshot', {{ detail: {{ id: '{id}' }} }}));"
-                        ))
-                        .is_ok();
-                if !dispatched {
-                    let _ = window.navigate(target);
-                }
-                let _ = window.show();
-                let _ = window.set_focus();
+        let is_quick_entry = target_window == crate::quick_entry::QUICK_ENTRY_WINDOW_LABEL;
+        let resolved_window = handle
+            .get_webview_window(target_window)
+            .or_else(|| handle.get_webview_window("main"));
+        let target_url = if is_quick_entry && handle.get_webview_window(target_window).is_some() {
+            quick_entry_screenshot_handoff_url(&hub, &id)
+        } else {
+            screenshot_handoff_url(&hub, &id)
+        };
+
+        if let (Ok(target), Some(window)) = (target_url, resolved_window) {
+            // Prefer same-origin CustomEvent delivery when the target webview
+            // is already on `hub.origin()` so active chat/quick-entry draft state
+            // is preserved without a full SPA reload (NEW-23).
+            let same_origin = window
+                .url()
+                .ok()
+                .is_some_and(|current| current.origin() == hub.origin());
+            let dispatched = same_origin
+                && window
+                    .eval(&format!(
+                        "window.dispatchEvent(new CustomEvent('overseeker:screenshot', {{ detail: {{ id: '{id}' }} }}));"
+                    ))
+                    .is_ok();
+            if !dispatched {
+                let _ = window.navigate(target);
             }
+            let _ = window.show();
+            let _ = window.set_focus();
         }
     });
 }
@@ -493,6 +548,13 @@ mod tests {
         assert_eq!(url.as_str(), "https://hub.example.com/?screenshot=abc_123-XYZ");
         assert!(screenshot_handoff_url(&hub, "").is_err());
         assert!(screenshot_handoff_url(&hub, "../evil&x=1").is_err());
+
+        let qe_url = quick_entry_screenshot_handoff_url(&hub, "abc_123-XYZ").unwrap();
+        assert_eq!(
+            qe_url.as_str(),
+            "https://hub.example.com/?quick=1&screenshot=abc_123-XYZ"
+        );
+        assert!(quick_entry_screenshot_handoff_url(&hub, "../evil").is_err());
     }
 
     #[test]

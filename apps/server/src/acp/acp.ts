@@ -49,6 +49,13 @@ import {
 } from '@agentclientprotocol/sdk'
 import type { HarnessId, StreamEvent, Usage } from '@overseeker/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
+import { OFFICE_MIME_TYPES } from '../office-extract.js'
+import type {
+  AcpSessionCheckout,
+  AcpSessionPool,
+  AcpSessionPoolKey,
+  PoolableAcpSession,
+} from './session-pool.js'
 
 export interface AcpHarnessOptions {
   /** Which shared HarnessId this run represents (informational). */
@@ -94,6 +101,21 @@ export interface AcpHarnessOptions {
    * active model is unapproved or cannot be confirmed.
    */
   allowedModels?: readonly string[]
+  /**
+   * Optional warm ACP session pool. When supplied together with
+   * `sessionPoolKey`, `AcpHarness` checks out an idle warm session before
+   * spawning and returns clean, alive sessions to the pool after each turn.
+   */
+  sessionPool?: AcpSessionPool<AcpSession>
+  /** Strict isolation key for `sessionPool` (org/user/conversation/device/configFingerprint). */
+  sessionPoolKey?: AcpSessionPoolKey
+  /**
+   * Whether a cleanly completed session may be returned to `sessionPool`
+   * (default `true` when `sessionPool` + `sessionPoolKey` are supplied). Set
+   * `false` for runs carrying per-run revoked bearer grants that must not
+   * persist inside a warm process.
+   */
+  allowPoolReturn?: boolean
 }
 
 /**
@@ -360,7 +382,7 @@ export function buildPromptBlocks(
           `[Attached image "${attachment.filename}" (${attachment.mimeType}, ${formatAttachmentBytes(attachment.dataBase64)}): the image was not sent to the agent because this agent does not advertise image support.]`,
         )
       }
-    } else if (attachment.mimeType.startsWith('text/')) {
+    } else if (attachment.mimeType.startsWith('text/') || attachment.mimeType === 'application/json') {
       const content = Buffer.from(attachment.dataBase64, 'base64').toString('utf8')
       if (capabilities.embeddedContext) {
         blocks.push({
@@ -398,6 +420,26 @@ export function buildPromptBlocks(
             : content
         references.push(
           `[Attached PDF "${attachment.filename}" (${attachment.mimeType}):\n${truncated}\n]`,
+        )
+      }
+    } else if (OFFICE_MIME_TYPES.has(attachment.mimeType)) {
+      const content = attachment.extractedText ?? ''
+      if (content.trim().length === 0) {
+        references.push(
+          `[Attached document "${attachment.filename}" (${formatAttachmentBytes(attachment.dataBase64)}): no readable text was found inside this Office document.]`,
+        )
+      } else if (capabilities.embeddedContext) {
+        blocks.push({
+          type: 'resource',
+          resource: { uri, mimeType: 'text/plain', text: content },
+        })
+      } else {
+        const truncated =
+          content.length > MAX_INLINE_TEXT_ATTACHMENT_CHARS
+            ? `${content.slice(0, MAX_INLINE_TEXT_ATTACHMENT_CHARS)}\n… (truncated, ${content.length.toLocaleString('en-US')} characters total)`
+            : content
+        references.push(
+          `[Attached document "${attachment.filename}" (${attachment.mimeType}):\n${truncated}\n]`,
         )
       }
     } else {
@@ -662,6 +704,191 @@ export interface AcpDiagnostics {
   ignoredPermissionAnswers: number
   /** Agent stderr (tail), included in error messages. */
   stderr: string
+  /** True when this turn reused an already-warm pooled ACP session. */
+  sessionReused: boolean
+}
+
+export interface AcpSessionTurnHandlers {
+  onError(err: Error): void
+  onExit(code: number | null, signal: NodeJS.Signals | null): void
+  onStderr(text: string): void
+  onConnectionClosed(): void
+  onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse>
+}
+
+interface AcpSessionEventBridge {
+  handlers: AcpSessionTurnHandlers | null
+  onSessionDead?: () => void
+}
+
+export interface AcpSessionInit {
+  process: AcpProcess
+  connection: ClientConnection
+  activeSession: ActiveSession
+  bridge: AcpSessionEventBridge
+  command: ResolvedAcpCommand | null
+  protocolVersion: number | null
+  agentInfo: Implementation | null
+  authMethods: number
+  model: string | null
+  planMode: boolean
+  planModeMechanism: 'config-option' | 'prompt+guard' | null
+  sessionCapabilities: { close: boolean }
+  promptCapabilities: PromptCapabilities
+  desktopMcpAttached: boolean
+  closeTimeoutMs: number
+  shutdownGraceMs: number
+}
+
+/**
+ * A live, initialized ACP process + connection + session that can serve
+ * multiple sequential turns when held in {@link AcpSessionPool}.
+ */
+export class AcpSession implements PoolableAcpSession {
+  readonly process: AcpProcess
+  readonly connection: ClientConnection
+  readonly activeSession: ActiveSession
+  readonly sessionId: string
+  readonly command: ResolvedAcpCommand | null
+  readonly pid: number | null
+  readonly protocolVersion: number | null
+  readonly agentInfo: Implementation | null
+  readonly authMethods: number
+  readonly sessionCapabilities: { close: boolean }
+  readonly promptCapabilities: PromptCapabilities
+  readonly desktopMcpAttached: boolean
+  readonly closeTimeoutMs: number
+  readonly shutdownGraceMs: number
+  model: string | null
+  planMode: boolean
+  planModeMechanism: 'config-option' | 'prompt+guard' | null
+  turns = 0
+
+  private readonly bridge: AcpSessionEventBridge
+  private dead = false
+  private disposed = false
+  private sessionClosed = false
+  private disposePromise: Promise<void> | null = null
+  private killTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly deadListeners = new Set<() => void>()
+
+  constructor(init: AcpSessionInit) {
+    this.process = init.process
+    this.connection = init.connection
+    this.activeSession = init.activeSession
+    this.sessionId = init.activeSession.sessionId
+    this.command = init.command
+    this.pid = init.process.pid
+    this.protocolVersion = init.protocolVersion
+    this.agentInfo = init.agentInfo
+    this.authMethods = init.authMethods
+    this.model = init.model
+    this.planMode = init.planMode
+    this.planModeMechanism = init.planModeMechanism
+    this.sessionCapabilities = { close: init.sessionCapabilities.close }
+    this.promptCapabilities = { ...init.promptCapabilities }
+    this.desktopMcpAttached = init.desktopMcpAttached
+    this.closeTimeoutMs = init.closeTimeoutMs
+    this.shutdownGraceMs = init.shutdownGraceMs
+    this.bridge = init.bridge
+    this.bridge.onSessionDead = () => this.markDead()
+    if (this.process.exitInfo() !== null) {
+      this.markDead()
+    }
+  }
+
+  isAlive(): boolean {
+    return !this.dead && !this.disposed && this.process.exitInfo() === null
+  }
+
+  onDead(listener: () => void): () => void {
+    if (!this.isAlive()) {
+      try {
+        listener()
+      } catch {
+        /* ignore listener failures */
+      }
+      return () => undefined
+    }
+    this.deadListeners.add(listener)
+    return () => {
+      this.deadListeners.delete(listener)
+    }
+  }
+
+  attachTurn(handlers: AcpSessionTurnHandlers): () => void {
+    this.bridge.handlers = handlers
+    return () => {
+      if (this.bridge.handlers === handlers) {
+        this.bridge.handlers = null
+      }
+    }
+  }
+
+  stopChild(signal: NodeJS.Signals): void {
+    try {
+      this.process.kill(signal)
+    } catch {
+      /* already gone */
+    }
+    if (this.killTimer === null) {
+      this.killTimer = setTimeout(() => {
+        this.killTimer = null
+        try {
+          this.process.kill('SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      }, this.shutdownGraceMs)
+      this.killTimer.unref?.()
+    }
+  }
+
+  async dispose(options: { skipSessionClose?: boolean } = {}): Promise<void> {
+    if (this.disposePromise) return this.disposePromise
+    this.disposed = true
+    this.markDead()
+    this.bridge.handlers = null
+    this.disposePromise = (async () => {
+      if (!options.skipSessionClose && !this.sessionClosed && this.sessionCapabilities.close) {
+        this.sessionClosed = true
+        try {
+          await withTimeout(
+            this.connection.agent.request('session/close', { sessionId: this.sessionId }),
+            this.closeTimeoutMs,
+            'session/close',
+          )
+        } catch {
+          /* the agent may already be gone; closing is best effort */
+        }
+      }
+      try {
+        this.connection.close()
+      } catch {
+        /* already closed */
+      }
+      try {
+        this.activeSession.dispose()
+      } catch {
+        /* already disposed */
+      }
+      this.stopChild('SIGTERM')
+    })()
+    return this.disposePromise
+  }
+
+  private markDead(): void {
+    if (this.dead) return
+    this.dead = true
+    for (const listener of [...this.deadListeners]) {
+      try {
+        listener()
+      } catch {
+        /* ignore listener failures */
+      }
+    }
+    this.deadListeners.clear()
+  }
 }
 
 interface PendingPermission {
@@ -762,7 +989,12 @@ export class AcpHarness implements HarnessRun {
   private readonly toolArgsPending = new Set<string>()
   private cancelled = false
   private promptInFlight = false
-  private prepared: { connection: ClientConnection; session: ActiveSession } | null = null
+  private prepared: AcpSession | null = null
+  private acpSession: AcpSession | null = null
+  private poolCheckout: AcpSessionCheckout<AcpSession> | null = null
+  private detachSessionTurn: (() => void) | null = null
+  private emittedTurnOutput = false
+  private cleanPromptCompletion = false
   private finished = false
   /**
    * Latest token counts this turn is known to have spent (#54), merged
@@ -801,7 +1033,7 @@ export class AcpHarness implements HarnessRun {
   private spawnFailure: unknown = null
   private sessionClosed = false
   private resolveStopSignal!: () => void
-  private readonly stopSignal: Promise<void>
+  private stopSignal: Promise<void>
   private cancelTimer: ReturnType<typeof setTimeout> | null = null
   private stallTimer: ReturnType<typeof setTimeout> | null = null
   private killTimer: ReturnType<typeof setTimeout> | null = null
@@ -830,6 +1062,7 @@ export class AcpHarness implements HarnessRun {
       permissionRequests: 0,
       ignoredPermissionAnswers: 0,
       stderr: '',
+      sessionReused: false,
     }
   }
 
@@ -930,20 +1163,121 @@ export class AcpHarness implements HarnessRun {
     this.desktopMcpAttached = (input.mcpServers ?? []).some((x) => x.name === PLAN_MODE_DESKTOP_SERVER)
     this.emit = emit
     this.startedAt = Date.now()
-    try { this.prepared = await this.prepareInner(input) }
-    catch (err) { const msg=this.describeError(err); await this.shutdown().catch(()=>undefined); throw new Error(msg) }
+    try {
+      this.prepared = await this.createSession(input)
+    } catch (err) {
+      const msg = this.describeError(err)
+      await this.shutdown().catch(() => undefined)
+      throw new Error(msg)
+    }
   }
-  async dispose(): Promise<void> { this.cancelled = true; this.signalStop(); await this.shutdown().catch(()=>undefined) }
-  private async prepareInner(input: HarnessStartInput): Promise<{connection: ClientConnection; session: ActiveSession}> {
+
+  async dispose(): Promise<void> {
+    this.cancelled = true
+    this.signalStop()
+    await this.shutdown().catch(() => undefined)
+  }
+
+  private makeTurnHandlers(): AcpSessionTurnHandlers {
+    return {
+      onError: (err: Error) => this.fail(err),
+      onExit: (code, signal) => {
+        if (!this.finished && !this.cancelled && !this.spawnFailure) {
+          this.spawnFailure = new Error(
+            `agent exited before finishing (code ${code ?? 'null'}, signal ${signal ?? 'none'})`,
+          )
+        }
+        this.signalStop()
+      },
+      onStderr: (text) => {
+        this.diagnostics.stderr = text
+      },
+      onConnectionClosed: () => {
+        if (!this.finished && !this.cancelled && !this.spawnFailure) {
+          this.spawnFailure = new Error('agent connection closed before finishing')
+        }
+        this.signalStop()
+      },
+      onPermissionRequest: (params) => this.onPermissionRequest(params),
+    }
+  }
+
+  private bindSession(acpSession: AcpSession, options: { reused: boolean }): void {
+    this.detachSessionTurn?.()
+    this.acpSession = acpSession
+    this.process = acpSession.process
+    this.connection = acpSession.connection
+    this.session = acpSession.activeSession
+    this.diagnostics.command = acpSession.command
+    this.diagnostics.pid = acpSession.pid
+    this.diagnostics.protocolVersion = acpSession.protocolVersion
+    this.diagnostics.agentInfo = acpSession.agentInfo
+    this.diagnostics.authMethods = acpSession.authMethods
+    this.diagnostics.sessionId = acpSession.sessionId
+    this.diagnostics.model = acpSession.model
+    this.diagnostics.planModeMechanism = acpSession.planModeMechanism
+    this.diagnostics.sessionCapabilities = { close: acpSession.sessionCapabilities.close }
+    this.diagnostics.promptCapabilities = { ...acpSession.promptCapabilities }
+    this.diagnostics.stderr = acpSession.process.stderrText()
+    this.diagnostics.sessionReused = options.reused
+    this.detachSessionTurn = acpSession.attachTurn(this.makeTurnHandlers())
+  }
+
+  private resetForColdFallback(): void {
+    this.detachSessionTurn?.()
+    this.detachSessionTurn = null
+    this.acpSession = null
+    this.process = null
+    this.connection = null
+    this.session = null
+    this.spawnFailure = null
+    this.sessionClosed = false
+    this.promptInFlight = false
+    this.cleanPromptCompletion = false
+    this.emittedTurnOutput = false
+    this.pending.clear()
+    this.toolTitles.clear()
+    this.toolNames.clear()
+    this.verifiedToolNames.clear()
+    this.toolResults.clear()
+    this.toolArgsPending.clear()
+    this.knownUsage = null
+    this.usageFlushed = false
+    this.contextSize = null
+    this.lastContextUsed = null
+    this.compactionBefore.clear()
+    this.compactionsEnded.clear()
+    this.pendingCompaction = null
+    this.stopSignal = new Promise<void>((resolve) => {
+      this.resolveStopSignal = resolve
+    })
+    this.diagnostics.command = null
+    this.diagnostics.pid = null
+    this.diagnostics.protocolVersion = null
+    this.diagnostics.agentInfo = null
+    this.diagnostics.authMethods = 0
+    this.diagnostics.sessionId = null
+    this.diagnostics.model = null
+    this.diagnostics.planModeMechanism = null
+    this.diagnostics.sessionCapabilities = { close: false }
+    this.diagnostics.promptCapabilities = { image: false, audio: false, embeddedContext: false }
+    this.diagnostics.stopReason = null
+    this.diagnostics.contextWindowSize = null
+    this.diagnostics.stderr = ''
+    this.diagnostics.sessionReused = false
+  }
+
+  private async createSession(input: HarnessStartInput): Promise<AcpSession> {
     // The agent process is local by default; an injected `processFactory`
     // connects to a remote device's agent session instead. A factory failure
     // (device unreachable, agent not installed) surfaces exactly like a
     // local spawn failure: an `error` event, never a hang.
     let proc: AcpProcess
+    let command: ResolvedAcpCommand | null = null
     if (this.options.processFactory) {
       proc = await this.options.processFactory()
     } else {
-      const command = resolveAcpCommand(this.options)
+      command = resolveAcpCommand(this.options)
       this.diagnostics.command = command
       proc = spawnLocalAcpProcess(
         command,
@@ -954,17 +1288,17 @@ export class AcpHarness implements HarnessRun {
     this.process = proc
     this.diagnostics.pid = proc.pid
 
-    proc.onError((err: Error) => this.fail(err))
+    const bridge: AcpSessionEventBridge = { handlers: this.makeTurnHandlers() }
+    proc.onError((err: Error) => {
+      bridge.onSessionDead?.()
+      bridge.handlers?.onError(err)
+    })
     proc.onExit((code, signal) => {
-      if (!this.finished && !this.cancelled && !this.spawnFailure) {
-        this.spawnFailure = new Error(
-          `agent exited before finishing (code ${code ?? 'null'}, signal ${signal ?? 'none'})`,
-        )
-      }
-      this.signalStop()
+      bridge.onSessionDead?.()
+      bridge.handlers?.onExit(code, signal)
     })
     proc.onStderr((text) => {
-      this.diagnostics.stderr = text
+      bridge.handlers?.onStderr(text)
     })
 
     // A remote transport resolves the working directory on the device; a
@@ -973,17 +1307,17 @@ export class AcpHarness implements HarnessRun {
 
     const clientApp = new ClientApp({ name: 'overseeker' })
     clientApp.onRequest(CLIENT_METHODS.session_request_permission, (context) =>
-      this.onPermissionRequest(context.params),
+      bridge.handlers
+        ? bridge.handlers.onPermissionRequest(context.params)
+        : Promise.resolve({ outcome: { outcome: 'cancelled' } }),
     )
 
     const stream = ndJsonStream(toWritable(proc.stdin), toReadable(proc.stdout))
     const connection = clientApp.connect(stream)
     this.connection = connection
     void connection.closed.then(() => {
-      if (!this.finished && !this.cancelled && !this.spawnFailure) {
-        this.spawnFailure = new Error('agent connection closed before finishing')
-      }
-      this.signalStop()
+      bridge.onSessionDead?.()
+      bridge.handlers?.onConnectionClosed()
     })
 
     const initialize = await this.handshake(
@@ -1034,11 +1368,82 @@ export class AcpHarness implements HarnessRun {
       await this.applyPlanMode(connection, session)
     }
 
-    return { connection, session }
+    const acpSession = new AcpSession({
+      process: proc,
+      connection,
+      activeSession: session,
+      bridge,
+      command,
+      protocolVersion: this.diagnostics.protocolVersion,
+      agentInfo: this.diagnostics.agentInfo,
+      authMethods: this.diagnostics.authMethods,
+      model: this.diagnostics.model,
+      planMode: this.diagnostics.planMode,
+      planModeMechanism: this.diagnostics.planModeMechanism,
+      sessionCapabilities: this.diagnostics.sessionCapabilities,
+      promptCapabilities: this.diagnostics.promptCapabilities,
+      desktopMcpAttached: this.desktopMcpAttached,
+      closeTimeoutMs: this.options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
+      shutdownGraceMs: this.options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS,
+    })
+    this.bindSession(acpSession, { reused: false })
+    return acpSession
   }
+
   private async run(input: HarnessStartInput): Promise<void> {
-    if (!this.prepared) this.prepared = await this.prepareInner(input)
-    const { session } = this.prepared
+    const pool = this.options.sessionPool
+    const poolKey = this.options.sessionPoolKey
+
+    if (this.prepared) {
+      this.poolCheckout = pool && poolKey ? pool.snapshotEpochs(poolKey) : null
+      this.bindSession(this.prepared, { reused: false })
+      await this.executePrompt(this.prepared, input)
+      return
+    }
+
+    if (pool && poolKey) {
+      const checkout = pool.checkout(poolKey)
+      this.poolCheckout = checkout
+      if (checkout.session) {
+        const warmSession = checkout.session
+        this.bindSession(warmSession, { reused: true })
+        // Re-check workspace governance model allowlist even on warm reuse in
+        // case an admin restricted allowedModels while the session was idle.
+        this.assertAllowedModel(warmSession.activeSession)
+        try {
+          await this.executePrompt(warmSession, input)
+          return
+        } catch (err) {
+          // Transparent cold-spawn fallback when a warm session dies or errors
+          // before emitting any turn output (and not due to cancel or plan-mode
+          // policy refusal).
+          if (
+            !this.cancelled &&
+            !this.finished &&
+            !this.emittedTurnOutput &&
+            this.diagnostics.planModeBlocked === 0
+          ) {
+            this.detachSessionTurn?.()
+            this.detachSessionTurn = null
+            pool.noteFallback()
+            await pool.discard(warmSession, { skipSessionClose: true })
+            this.resetForColdFallback()
+            const coldSession = await this.createSession(input)
+            this.poolCheckout = pool.snapshotEpochs(poolKey)
+            await this.executePrompt(coldSession, input)
+            return
+          }
+          throw err
+        }
+      }
+    }
+
+    const coldSession = await this.createSession(input)
+    await this.executePrompt(coldSession, input)
+  }
+
+  private async executePrompt(acpSession: AcpSession, input: HarnessStartInput): Promise<void> {
+    const session = acpSession.activeSession
     // Kick the prompt off, then drain updates until the turn stops. On the
     // prompt-prefix fallback the instruction travels with the prompt; on
     // the config-option path the prompt is sent verbatim. Attachments travel
@@ -1098,6 +1503,8 @@ export class AcpHarness implements HarnessRun {
     // SDK validates requests rather than responses, so it arrives
     // intact and gets read defensively here.
     this.noteUsage(usageFromPromptResponse(promptResult.value))
+    acpSession.turns += 1
+    this.cleanPromptCompletion = promptResult.value.stopReason !== 'cancelled'
     this.finish()
   }
 
@@ -1264,7 +1671,9 @@ export class AcpHarness implements HarnessRun {
     const requestId = `perm-${++this.permissionSeq}`
     this.diagnostics.permissionRequests += 1
     const toolCall = params.toolCall
-    const tool = toolCall.name ?? toolCall.title ?? 'tool'
+    const toolNameVerified =
+      typeof toolCall.name === 'string' && toolCall.name.trim().length > 0
+    const tool = toolNameVerified ? toolCall.name! : toolCall.title ?? 'tool'
     const options = params.options.map((option) => ({ id: option.optionId, label: option.name }))
 
     // Plan mode never lets an unrecognized tool run, even if the tool-call guard
@@ -1318,6 +1727,7 @@ export class AcpHarness implements HarnessRun {
       options,
       toolCallId: toolCall.toolCallId,
       args: toolCall.rawInput ?? {},
+      toolNameVerified,
     })
     if (this.cancelled || this.finished) this.resolvePending(CANCEL_OPTION)
     return answer
@@ -1701,6 +2111,16 @@ export class AcpHarness implements HarnessRun {
 
   private emitEvent(event: StreamEvent): void {
     if (this.finished || this.cancelled) return
+    if (
+      event.type === 'message.delta' ||
+      event.type === 'thinking.delta' ||
+      event.type === 'tool.call' ||
+      event.type === 'tool.result' ||
+      event.type === 'permission.request' ||
+      event.type === 'compaction'
+    ) {
+      this.emittedTurnOutput = true
+    }
     try {
       this.emit?.(event)
     } catch {
@@ -1793,22 +2213,64 @@ export class AcpHarness implements HarnessRun {
 
   private async shutdown(): Promise<void> {
     this.resolvePending(CANCEL_OPTION)
+    this.detachSessionTurn?.()
+    this.detachSessionTurn = null
+    if (this.cancelTimer) {
+      clearTimeout(this.cancelTimer)
+      this.cancelTimer = null
+    }
+    if (this.stallTimer) {
+      clearTimeout(this.stallTimer)
+      this.stallTimer = null
+    }
     if (!this.cancelled && !this.finished) this.finish()
-    await this.closeSessionBestEffort()
-    const connection = this.connection
+
+    const acpSession = this.acpSession
+    const pool = this.options.sessionPool
+    const poolKey = this.options.sessionPoolKey
+    const checkout = this.poolCheckout
+    const canReturnToPool = Boolean(
+      acpSession &&
+        pool &&
+        poolKey &&
+        this.options.allowPoolReturn !== false &&
+        this.cleanPromptCompletion &&
+        !this.cancelled &&
+        !this.spawnFailure &&
+        acpSession.isAlive(),
+    )
+
+    if (canReturnToPool && acpSession && pool && poolKey) {
+      await pool.release(poolKey, acpSession, checkout ?? undefined).catch(() => undefined)
+    } else if (acpSession) {
+      if (pool) {
+        await pool.discard(acpSession, { skipSessionClose: this.cancelled }).catch(() => undefined)
+      } else {
+        await acpSession.dispose({ skipSessionClose: this.cancelled }).catch(() => undefined)
+      }
+    } else {
+      await this.closeSessionBestEffort()
+      const connection = this.connection
+      this.connection = null
+      try {
+        connection?.close()
+      } catch {
+        /* already closed */
+      }
+      try {
+        this.session?.dispose()
+      } catch {
+        /* already disposed */
+      }
+      this.session = null
+      this.stopChild('SIGTERM')
+    }
+
+    this.acpSession = null
+    this.prepared = null
+    this.poolCheckout = null
     this.connection = null
-    try {
-      connection?.close()
-    } catch {
-      /* already closed */
-    }
-    try {
-      this.session?.dispose()
-    } catch {
-      /* already disposed */
-    }
     this.session = null
-    this.stopChild('SIGTERM')
     this.process = null
     this.emit = null
   }
@@ -1838,6 +2300,10 @@ export class AcpHarness implements HarnessRun {
 
   /** SIGTERM, then SIGKILL if the agent ignores it. */
   private stopChild(signal: NodeJS.Signals): void {
+    if (this.acpSession) {
+      this.acpSession.stopChild(signal)
+      return
+    }
     const proc = this.process
     if (!proc) return
     try {

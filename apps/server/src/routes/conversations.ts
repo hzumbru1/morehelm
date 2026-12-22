@@ -40,6 +40,7 @@ import {
   resolveAndAssertLocalWorkspaceCwd,
 } from '../default-workspace.js'
 import type { RunRegistry } from '../runs.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 import { parseModelRef } from '../providers.js'
 import {
   currentMcpServerConsents,
@@ -52,6 +53,10 @@ import {
   interruptComputerUseForPlanMode,
   revokeComputerUseGrantsForConversation,
 } from '../computer-use.js'
+import {
+  interruptBrowserBridgeForPlanMode,
+  revokeBrowserBridgeForConversation,
+} from '../browser-bridge.js'
 import {
   parseConversationEnabledConnectors,
   parseStoredEnabledConnectors,
@@ -87,6 +92,8 @@ export interface ConversationRow {
   plan_mode: number
   /** Agent computer use (1) or off (0). */
   computer_use?: number
+  /** Chrome browser extension bridge (1) or off (0). */
+  browser_bridge?: number
   /** Optional JSON array of target-bound MCP consents (#42); NULL = no choice stored. */
   enabled_mcp_servers_json?: string | null
   /** Optional JSON array of opted-in hub connector keys (`activepieces`, `oauth:<appId>`). */
@@ -114,10 +121,12 @@ export interface ConversationRow {
   cold_archived_at?: string | null
   steering_note?: string | null
   steering_note_budget_tokens?: number | null
+  /** Active branch leaf message id (schema v55), or null for empty / legacy linear chats. */
+  active_leaf_message_id?: string | null
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id`
 
 export interface MessageRow {
   id: string
@@ -131,6 +140,8 @@ export interface MessageRow {
   rewound: number
   /** 1 when hidden from model context (creator-only toggle). */
   hidden_from_context?: number
+  /** Parent message id in the conversation tree (schema v55); NULL for root or legacy linear rows. */
+  parent_message_id?: string | null
   created_at: string
 }
 
@@ -202,6 +213,7 @@ export function rowToConversation(row: ConversationRow): Conversation {
   if (row.cwd) conversation.cwd = row.cwd
   if (row.plan_mode === 1) conversation.planMode = true
   if (row.computer_use === 1) conversation.computerUse = true
+  if (row.browser_bridge === 1) conversation.browserBridge = true
   const enabledMcps = parseStoredEnabledMcpServers(row.enabled_mcp_servers_json)
   if (enabledMcps !== null) conversation.enabledMcpServers = enabledMcps
   const enabledConnectors = parseStoredEnabledConnectors(row.enabled_connectors_json)
@@ -222,9 +234,292 @@ export function rowToMessage(row: MessageRow): ChatMessage {
   }
   if (row.tool_name) message.toolName = row.tool_name
   if (row.rewound === 1) message.rewound = true
+  if (row.parent_message_id) message.parentMessageId = row.parent_message_id
   const attachments = parseMessageAttachments(row.attachments_json)
   if (attachments) message.attachments = attachments
   return message
+}
+
+/** In-memory representation of a conversation's message tree (or legacy linear chain). */
+export interface ResolvedMessageTree {
+  ordered: MessageRow[]
+  byId: Map<string, MessageRow>
+  orderedIndexById: Map<string, number>
+  /** Normalized parent id for every message (`null` for root messages). */
+  parentById: Map<string, string | null>
+  /** Children grouped by parent id (`null` = root siblings), in creation order. */
+  childrenByParent: Map<string | null, MessageRow[]>
+  /** Active branch path from root to active leaf. */
+  activePath: MessageRow[]
+  /** Active leaf message id, or null when the conversation has no messages. */
+  activeLeafId: string | null
+  /** True when all rows have NULL parent_message_id and active_leaf_message_id is unset. */
+  isLegacyLinear: boolean
+}
+
+/**
+ * Resolve a conversation's stored message rows into a tree and compute the
+ * active branch path.
+ *
+ * Legacy compatibility (schema v55): when every row has `parent_message_id`
+ * unset and `activeLeafMessageId` is null/invalid, the rows are treated as a
+ * single linear chain in `created_at` (insertion) order so pre-v55
+ * conversations render and behave identically.
+ */
+export function resolveMessageTree(
+  rows: readonly MessageRow[],
+  activeLeafMessageId?: string | null,
+): ResolvedMessageTree {
+  // Stable sort by created_at so equal-millisecond rows keep their SQL ctid order.
+  const ordered = [...rows].sort((a, b) =>
+    a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+  )
+  const byId = new Map<string, MessageRow>()
+  const orderedIndexById = new Map<string, number>()
+  const parentById = new Map<string, string | null>()
+  const childrenByParent = new Map<string | null, MessageRow[]>()
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const row = ordered[i]!
+    byId.set(row.id, row)
+    orderedIndexById.set(row.id, i)
+  }
+
+  if (ordered.length === 0) {
+    return {
+      ordered,
+      byId,
+      orderedIndexById,
+      parentById,
+      childrenByParent,
+      activePath: [],
+      activeLeafId: null,
+      isLegacyLinear: false,
+    }
+  }
+
+  const pushChild = (parentId: string | null, row: MessageRow) => {
+    const list = childrenByParent.get(parentId)
+    if (list) list.push(row)
+    else childrenByParent.set(parentId, [row])
+  }
+
+  const hasAnyParent = ordered.some(
+    (row) => typeof row.parent_message_id === 'string' && row.parent_message_id.length > 0,
+  )
+  const hasValidActiveLeaf =
+    typeof activeLeafMessageId === 'string' && activeLeafMessageId.length > 0 && byId.has(activeLeafMessageId)
+  const isLegacyLinear = !hasAnyParent && !hasValidActiveLeaf
+
+  if (isLegacyLinear) {
+    for (let i = 0; i < ordered.length; i += 1) {
+      const row = ordered[i]!
+      const parentId = i === 0 ? null : ordered[i - 1]!.id
+      parentById.set(row.id, parentId)
+      pushChild(parentId, row)
+    }
+    const activeLeafId = ordered[ordered.length - 1]!.id
+    return {
+      ordered,
+      byId,
+      orderedIndexById,
+      parentById,
+      childrenByParent,
+      activePath: ordered,
+      activeLeafId,
+      isLegacyLinear: true,
+    }
+  }
+
+  for (const row of ordered) {
+    const rawParent =
+      typeof row.parent_message_id === 'string' && row.parent_message_id.length > 0
+        ? row.parent_message_id
+        : null
+    const parentId = rawParent && rawParent !== row.id && byId.has(rawParent) ? rawParent : null
+    parentById.set(row.id, parentId)
+    pushChild(parentId, row)
+  }
+
+  const seedId = hasValidActiveLeaf ? activeLeafMessageId! : ordered[ordered.length - 1]!.id
+  const activeLeafId = findLatestLeafInSubtree(childrenByParent, orderedIndexById, seedId)
+
+  const reversedPath: MessageRow[] = []
+  const visited = new Set<string>()
+  let cursor: string | null = activeLeafId
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor)
+    const node = byId.get(cursor)
+    if (!node) break
+    reversedPath.push(node)
+    cursor = parentById.get(cursor) ?? null
+  }
+  reversedPath.reverse()
+
+  return {
+    ordered,
+    byId,
+    orderedIndexById,
+    parentById,
+    childrenByParent,
+    activePath: reversedPath,
+    activeLeafId,
+    isLegacyLinear: false,
+  }
+}
+
+/**
+ * Find the most recently created leaf reachable from `startId` (or `startId`
+ * itself when it has no children). Used when switching branches so selecting a
+ * sibling resumes at the latest reply in that branch.
+ */
+export function findLatestLeafInSubtree(
+  childrenByParent: Map<string | null, MessageRow[]>,
+  orderedIndexById: Map<string, number>,
+  startId: string,
+): string {
+  const visited = new Set<string>()
+  const queue: string[] = [startId]
+  let bestLeafId = startId
+  let bestLeafIdx = -1
+
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    if (visited.has(current)) continue
+    visited.add(current)
+    const children = (childrenByParent.get(current) ?? []).filter((c) => !visited.has(c.id))
+    if (children.length === 0) {
+      const idx = orderedIndexById.get(current) ?? -1
+      if (idx >= bestLeafIdx) {
+        bestLeafIdx = idx
+        bestLeafId = current
+      }
+    } else {
+      for (const child of children) queue.push(child.id)
+    }
+  }
+  return bestLeafId
+}
+
+/** Collect all ancestor messages of `startParentId` (inclusive), ordered root-to-parent. */
+export function collectAncestorMessages(
+  tree: ResolvedMessageTree,
+  startParentId: string | null,
+): MessageRow[] {
+  const reversed: MessageRow[] = []
+  const visited = new Set<string>()
+  let cursor = startParentId
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor)
+    const node = tree.byId.get(cursor)
+    if (!node) break
+    reversed.push(node)
+    cursor = tree.parentById.get(cursor) ?? null
+  }
+  reversed.reverse()
+  return reversed
+}
+
+/** Collect `targetId` and every descendant beneath it in creation order. */
+export function collectSubtreeMessageIds(
+  tree: ResolvedMessageTree,
+  targetId: string,
+): string[] {
+  if (!tree.byId.has(targetId)) return []
+  const inSubtree = new Set<string>()
+  const stack: string[] = [targetId]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    if (inSubtree.has(current)) continue
+    inSubtree.add(current)
+    const children = tree.childrenByParent.get(current) ?? []
+    for (const child of children) stack.push(child.id)
+  }
+  return tree.ordered.filter((row) => inSubtree.has(row.id)).map((row) => row.id)
+}
+
+/**
+ * Convert a resolved message tree's active path into API `ChatMessage` entries,
+ * attaching `branchIndex`, `branchCount`, and `siblingMessageIds` to every
+ * message that has sibling branches sharing the same parent.
+ */
+export function toBranchChatMessages(
+  tree: ResolvedMessageTree,
+  options: { isCreator: boolean },
+): ChatMessage[] {
+  return tree.activePath
+    .filter((row) => options.isCreator || Number(row.hidden_from_context) !== 1)
+    .map((row) => {
+      const message = rowToMessage(row)
+      const parentKey = tree.parentById.get(row.id) ?? null
+      const siblings = (tree.childrenByParent.get(parentKey) ?? []).filter(
+        (sibling) => options.isCreator || Number(sibling.hidden_from_context) !== 1,
+      )
+      if (siblings.length > 1) {
+        const siblingIds = siblings.map((sibling) => sibling.id)
+        const branchIndex = siblingIds.indexOf(row.id)
+        if (branchIndex >= 0) {
+          message.branchIndex = branchIndex
+          message.branchCount = siblingIds.length
+          message.siblingMessageIds = siblingIds
+        }
+      }
+      return options.isCreator
+        ? { ...message, hiddenFromContext: Number(row.hidden_from_context) === 1 }
+        : message
+    })
+}
+
+/**
+ * Materialize explicit `parent_message_id` links and `active_leaf_message_id`
+ * for a legacy pre-v55 linear conversation right before mutating its tree
+ * (branching, selecting branches, or appending a new branched turn).
+ *
+ * Without materialization, branching on the root message (`m[0]`) would create
+ * a sibling with `parent_message_id = NULL` that collides with `m[1..n]` whose
+ * legacy `parent_message_id` was also NULL.
+ */
+export async function materializeLegacyChainIfNeeded(
+  db: Db,
+  orgId: string,
+  conversationId: string,
+): Promise<{ rows: MessageRow[]; activeLeafMessageId: string | null }> {
+  const conv = await db.get<{ active_leaf_message_id: string | null }>(
+    'SELECT active_leaf_message_id FROM conversations WHERE id = $1 AND org_id = $2',
+    [conversationId, orgId],
+  )
+  const rows = await listMessageRows(db, conversationId)
+  if (rows.length === 0) {
+    return { rows, activeLeafMessageId: null }
+  }
+  const hasAnyParent = rows.some(
+    (row) => typeof row.parent_message_id === 'string' && row.parent_message_id.length > 0,
+  )
+  if (!conv?.active_leaf_message_id && !hasAnyParent) {
+    for (let i = 1; i < rows.length; i += 1) {
+      const prevId = rows[i - 1]!.id
+      const current = rows[i]!
+      await db.run(
+        'UPDATE messages SET parent_message_id = $1 WHERE conversation_id = $2 AND id = $3',
+        [prevId, conversationId, current.id],
+      )
+      current.parent_message_id = prevId
+    }
+    const leafId = rows[rows.length - 1]!.id
+    await db.run(
+      'UPDATE conversations SET active_leaf_message_id = $1 WHERE id = $2 AND org_id = $3',
+      [leafId, conversationId, orgId],
+    )
+    return { rows, activeLeafMessageId: leafId }
+  }
+  const tree = resolveMessageTree(rows, conv?.active_leaf_message_id ?? null)
+  if (tree.activeLeafId && conv?.active_leaf_message_id !== tree.activeLeafId) {
+    await db.run(
+      'UPDATE conversations SET active_leaf_message_id = $1 WHERE id = $2 AND org_id = $3',
+      [tree.activeLeafId, conversationId, orgId],
+    )
+  }
+  return { rows, activeLeafMessageId: tree.activeLeafId }
 }
 
 /**
@@ -413,7 +708,7 @@ export async function requireCreatorConversationRow(
 
 export async function listMessageRows(db: Db, conversationId: string): Promise<MessageRow[]> {
   return db.all<MessageRow>(
-    `SELECT id, conversation_id, role, content, tool_name, attachments_json, rewound, hidden_from_context, created_at
+    `SELECT id, conversation_id, role, content, tool_name, attachments_json, rewound, hidden_from_context, parent_message_id, created_at
        FROM messages
       WHERE conversation_id = $1
       ORDER BY created_at ASC, ctid ASC`,
@@ -430,6 +725,8 @@ export async function insertMessage(
     toolName?: string | null
     /** Attachment metadata stored on the message (never the bytes). */
     attachments?: ChatAttachment[] | null
+    /** Parent message id in the conversation tree (null for root). */
+    parentMessageId?: string | null
     createdAt?: string
   },
 ): Promise<ChatMessage> {
@@ -441,12 +738,13 @@ export async function insertMessage(
     createdAt: input.createdAt ?? nowIso(),
   }
   if (input.toolName) message.toolName = input.toolName
+  if (input.parentMessageId) message.parentMessageId = input.parentMessageId
   if (input.attachments && input.attachments.length > 0) {
     message.attachments = input.attachments
   }
   await db.run(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [
       message.id,
       message.conversationId,
@@ -454,6 +752,7 @@ export async function insertMessage(
       message.content,
       message.toolName ?? null,
       message.attachments ? JSON.stringify(message.attachments) : null,
+      input.parentMessageId ?? null,
       message.createdAt,
     ],
   )
@@ -533,6 +832,7 @@ export async function createConversation(
   // parseConversationPlanMode). Defaults to normal mode.
   const planMode = parseConversationPlanMode(body.planMode)
   const computerUse = parseConversationComputerUse(body.computerUse)
+  const browserBridge = parseConversationBrowserBridge(body.browserBridge)
   if (computerUse && device.kind !== 'open-terminal') {
     throw new BadRequestError('computer use is only supported on open-terminal devices')
   }
@@ -646,13 +946,14 @@ export async function createConversation(
   if (cwd) conversation.cwd = cwd
   if (planMode) conversation.planMode = true
   if (computerUse) conversation.computerUse = true
+  if (browserBridge) conversation.browserBridge = true
   if (enabledMcpServers !== null) conversation.enabledMcpServers = enabledMcpServers
   if (projectId) conversation.projectId = projectId
   const enabledMcpServersJson =
     enabledMcpConsents !== null ? JSON.stringify(enabledMcpConsents) : null
   await db.run(
-    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       conversation.id,
       conversation.orgId,
@@ -663,6 +964,7 @@ export async function createConversation(
       cwd,
       planMode ? 1 : 0,
       computerUse ? 1 : 0,
+      browserBridge ? 1 : 0,
       enabledMcpServersJson,
       projectId,
       conversation.title,
@@ -684,6 +986,7 @@ export async function createConversation(
       ...(cwd ? { cwd } : {}),
       ...(planMode ? { planMode } : {}),
       ...(computerUse ? { computerUse } : {}),
+      ...(browserBridge ? { browserBridge } : {}),
       ...(projectId ? { projectId } : {}),
     },
     ip,
@@ -722,6 +1025,8 @@ async function resolveDefaultConversationCwd(
 export interface MessageTruncationPlan {
   /** The message the truncation starts at. */
   target: MessageRow
+  /** Normalized parent of `target` (null when `target` is a root message). */
+  parentMessageId: string | null
   idsToDelete: string[]
   restoredText: string
   restoredAttachments: ChatAttachment[]
@@ -742,11 +1047,16 @@ export async function planMessageTruncation(
   conversationId: string,
   messageId: string,
 ): Promise<MessageTruncationPlan> {
+  const conv = await db.get<{ active_leaf_message_id: string | null }>(
+    'SELECT active_leaf_message_id FROM conversations WHERE id = $1 AND org_id = $2',
+    [conversationId, orgId],
+  )
   const all = await listMessageRows(db, conversationId)
-  const idx = all.findIndex((m) => m.id === messageId)
-  if (idx < 0) throw new NotFoundError('message not found')
-  const toRemove = all.slice(idx)
-  const candidateAttachments = parseMessageAttachments(toRemove[0]?.attachments_json) ?? []
+  const tree = resolveMessageTree(all, conv?.active_leaf_message_id ?? null)
+  const target = tree.byId.get(messageId)
+  if (!target) throw new NotFoundError('message not found')
+  const idsToDelete = collectSubtreeMessageIds(tree, target.id)
+  const candidateAttachments = parseMessageAttachments(target.attachments_json) ?? []
   let restoredAttachments: ChatAttachment[] = []
   if (candidateAttachments.length > 0) {
     const existingAtts = await db.all<{ id: string }>(
@@ -758,9 +1068,10 @@ export async function planMessageTruncation(
     restoredAttachments = candidateAttachments.filter((a) => existingSet.has(a.id))
   }
   return {
-    target: toRemove[0]!,
-    idsToDelete: toRemove.map((m) => m.id),
-    restoredText: toRemove[0]?.content ?? '',
+    target,
+    parentMessageId: tree.parentById.get(target.id) ?? null,
+    idsToDelete,
+    restoredText: target.content ?? '',
     restoredAttachments,
   }
 }
@@ -792,8 +1103,8 @@ export async function applyMessageTruncation(
   // in the shared helper, not just the truncate route, because
   // regenerate truncates through here too, inside the transaction
   // that stores its replacement prompt: the 409 rolls both back.
-  const locked = await tx.get<{ cold_archived_at: string | null }>(
-    'SELECT cold_archived_at FROM conversations WHERE id = $1 AND org_id = $2 FOR UPDATE',
+  const locked = await tx.get<{ cold_archived_at: string | null; active_leaf_message_id: string | null }>(
+    'SELECT cold_archived_at, active_leaf_message_id FROM conversations WHERE id = $1 AND org_id = $2 FOR UPDATE',
     [conversationId, orgId],
   )
   if (!locked) throw new NotFoundError('conversation not found')
@@ -802,17 +1113,25 @@ export async function applyMessageTruncation(
       'this conversation was just compressed by retention; try again and it will be restored first',
     )
   }
-  // Recheck whole tail, not just target: messages added between plan
+  // Recheck whole subtree, not just target: messages added between plan
   // and reservation weren't in plan, deleting planned ids would leave
   // orphans after regenerated prompt / silently different history.
-  const current = await listMessageRows(tx, conversationId)
-  const idx = current.findIndex((m) => m.id === plan.target.id)
-  if (idx < 0) throw new NotFoundError('message not found')
-  const tail = current.slice(idx).map((m) => m.id)
-  if (tail.length !== plan.idsToDelete.length || tail.some((id, i) => id !== plan.idsToDelete[i])) {
+  const { rows: current, activeLeafMessageId } = await materializeLegacyChainIfNeeded(
+    tx,
+    orgId,
+    conversationId,
+  )
+  const tree = resolveMessageTree(current, activeLeafMessageId)
+  if (!tree.byId.has(plan.target.id)) throw new NotFoundError('message not found')
+  const subtree = collectSubtreeMessageIds(tree, plan.target.id)
+  if (
+    subtree.length !== plan.idsToDelete.length ||
+    subtree.some((id, i) => id !== plan.idsToDelete[i])
+  ) {
     throw new ConflictError('this conversation changed while the request was being prepared; try again')
   }
   const idsToDelete = plan.idsToDelete
+  const deleteSet = new Set(idsToDelete)
   await tx.run(
     `DELETE FROM checkpoint_files
       WHERE checkpoint_id IN (
@@ -833,26 +1152,38 @@ export async function applyMessageTruncation(
     conversationId,
     idsToDelete,
   ])
-  await tx.run('UPDATE conversations SET updated_at = $1 WHERE id = $2 AND org_id = $3', [
-    nowIso(),
-    conversationId,
-    orgId,
-  ])
+  const remaining = current.filter((m) => !deleteSet.has(m.id))
+  const nextActiveLeafId =
+    remaining.length === 0
+      ? null
+      : plan.parentMessageId && remaining.some((m) => m.id === plan.parentMessageId)
+        ? plan.parentMessageId
+        : remaining[remaining.length - 1]!.id
+  await tx.run(
+    'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4',
+    [nextActiveLeafId, nowIso(), conversationId, orgId],
+  )
 }
 
 /**
  * Shared mutable holder populated by `buildApp` once `registerChatRoutes` runs,
- * so unshare and hard-delete immediately tear down live SSE subscribers.
+ * so unshare, archive, plan-mode and hard-delete immediately tear down live
+ * SSE subscribers and conversation-scoped permission allowlists.
  */
 export interface ConversationChatSubscribers {
   disconnectConversationUser?(conversationId: string, userId: string): number
   disconnectConversation?(conversationId: string): number
+  clearConversationAllowlist?(orgId: string, conversationId: string): void
 }
 
 export function registerConversationRoutes(
   app: FastifyInstance,
   db: Db,
-  deps: { runs?: RunRegistry; chatSubscribers?: ConversationChatSubscribers } = {},
+  deps: {
+    runs?: RunRegistry
+    chatSubscribers?: ConversationChatSubscribers
+    acpSessionPool?: Pick<AcpSessionPool, 'disposeForConversation'>
+  } = {},
 ): void {
   app.get('/api/conversations', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -958,6 +1289,7 @@ export function registerConversationRoutes(
         await withTransaction(db, (tx) =>
           applyMessageTruncation(tx, session.org.id, row.id, plan),
         )
+        await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
 
         await writeAudit(db, {
           orgId: session.org.id,
@@ -974,6 +1306,90 @@ export function registerConversationRoutes(
           removedCount: idsToDelete.length,
           restoredText,
           ...(restoredAttachments.length > 0 ? { restoredAttachments } : {}),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  /**
+   * Switch the active branch of a conversation to the latest leaf in the
+   * selected sibling message's subtree and immediately dispose any warm pooled
+   * ACP session for this conversation. Creator-only; refuses with 409 while a
+   * run is active.
+   */
+  app.post(
+    '/api/conversations/:id/branches/select',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const row = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        const activeRun = deps.runs?.get(row.id)
+        if ((activeRun && !activeRun.isFinished()) || deps.runs?.isStartReserved(row.id)) {
+          throw new ConflictError('cannot switch branches while a run is active')
+        }
+        const body = asRecord(request.body)
+        const messageId = typeof body.messageId === 'string' ? body.messageId.trim() : ''
+        if (!messageId) throw new BadRequestError('messageId is required')
+
+        const selected = await withTransaction(db, async (tx) => {
+          const locked = await tx.get<{
+            cold_archived_at: string | null
+            active_leaf_message_id: string | null
+          }>(
+            'SELECT cold_archived_at, active_leaf_message_id FROM conversations WHERE id = $1 AND org_id = $2 AND user_id = $3 FOR UPDATE',
+            [row.id, session.org.id, session.user.id],
+          )
+          if (!locked) throw new NotFoundError('conversation not found')
+          if (locked.cold_archived_at) {
+            throw new ConflictError(
+              'this conversation was just compressed by retention; try again and it will be restored first',
+            )
+          }
+          const { rows } = await materializeLegacyChainIfNeeded(tx, session.org.id, row.id)
+          const tree = resolveMessageTree(rows, locked.active_leaf_message_id)
+          if (!tree.byId.has(messageId)) {
+            throw new NotFoundError('message not found')
+          }
+          const targetLeafId = findLatestLeafInSubtree(
+            tree.childrenByParent,
+            tree.orderedIndexById,
+            messageId,
+          )
+          await tx.run(
+            'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
+            [targetLeafId, nowIso(), row.id, session.org.id, session.user.id],
+          )
+          const nextTree = resolveMessageTree(rows, targetLeafId)
+          return {
+            activeLeafMessageId: targetLeafId,
+            messages: toBranchChatMessages(nextTree, { isCreator: true }),
+          }
+        })
+
+        await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
+
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.conversationBranchSelect,
+          targetType: 'conversation',
+          targetId: row.id,
+          metadata: { messageId, activeLeafMessageId: selected.activeLeafMessageId },
+          ip: clientIp(request),
+        })
+
+        return reply.send({
+          ok: true,
+          conversationId: row.id,
+          activeLeafMessageId: selected.activeLeafMessageId,
+          messages: selected.messages,
         })
       } catch (err) {
         return sendError(reply, err)
@@ -1006,7 +1422,8 @@ export function registerConversationRoutes(
         listMessageRows(db, row.id),
       ])
 
-      const activeMessages = messages
+      const tree = resolveMessageTree(messages, row.active_leaf_message_id ?? null)
+      const activeMessages = tree.activePath
         .filter((m) => m.rewound !== 1 && Number(m.hidden_from_context) !== 1)
         .map(rowToMessage)
       const markdown = formatConversationMarkdown(row, activeMessages, {
@@ -1111,14 +1528,15 @@ export function registerConversationRoutes(
       const hasCwd = Object.prototype.hasOwnProperty.call(body, 'cwd')
       const hasPlanMode = Object.prototype.hasOwnProperty.call(body, 'planMode')
       const hasComputerUse = Object.prototype.hasOwnProperty.call(body, 'computerUse')
+      const hasBrowserBridge = Object.prototype.hasOwnProperty.call(body, 'browserBridge')
       const hasEnabledMcps =
         Object.prototype.hasOwnProperty.call(body, 'enabledMcpServers') ||
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
       const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
+      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasBrowserBridge && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'title, model, cwd, planMode, computerUse, enabledMcpServers, enabledConnectors or projectId is required',
+          'title, model, cwd, planMode, computerUse, browserBridge, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
 
@@ -1133,6 +1551,9 @@ export function registerConversationRoutes(
       const computerUse = hasComputerUse
         ? parseConversationComputerUse(body.computerUse)
         : row.computer_use === 1
+      const browserBridge = hasBrowserBridge
+        ? parseConversationBrowserBridge(body.browserBridge)
+        : row.browser_bridge === 1
       if (computerUse || hasModel) {
         const governance = await getOrgGovernancePolicy(db, session.org.id)
         if (computerUse && row.computer_use !== 1 && !governance.allowComputerUse) {
@@ -1244,6 +1665,7 @@ export function registerConversationRoutes(
         cwd === row.cwd &&
         planMode === (row.plan_mode === 1) &&
         computerUse === (row.computer_use === 1) &&
+        browserBridge === (row.browser_bridge === 1) &&
         enabledMcpServersJson === (row.enabled_mcp_servers_json ?? null) &&
         enabledConnectorsJson === (row.enabled_connectors_json ?? null) &&
         projectId === row.project_id
@@ -1253,13 +1675,14 @@ export function registerConversationRoutes(
 
       const now = nowIso()
       await db.run(
-        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, enabled_mcp_servers_json = $6, enabled_connectors_json = $7, project_id = $8, updated_at = $9 WHERE id = $10 AND org_id = $11',
+        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, browser_bridge = $6, enabled_mcp_servers_json = $7, enabled_connectors_json = $8, project_id = $9, updated_at = $10 WHERE id = $11 AND org_id = $12',
         [
           title,
           model,
           cwd,
           planMode ? 1 : 0,
           computerUse ? 1 : 0,
+          browserBridge ? 1 : 0,
           enabledMcpServersJson,
           enabledConnectorsJson,
           projectId,
@@ -1292,6 +1715,26 @@ export function registerConversationRoutes(
       } else if (planMode && row.plan_mode !== 1) {
         interruptComputerUseForPlanMode(session.org.id, row.id)
       }
+      if (!browserBridge && row.browser_bridge === 1) {
+        revokeBrowserBridgeForConversation(session.org.id, row.id)
+      } else if (planMode && row.plan_mode !== 1) {
+        interruptBrowserBridgeForPlanMode(session.org.id, row.id)
+      }
+      if (planMode && row.plan_mode !== 1) {
+        deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
+      }
+      const runtimeConfigChanged =
+        model !== row.model ||
+        cwd !== row.cwd ||
+        planMode !== (row.plan_mode === 1) ||
+        computerUse !== (row.computer_use === 1) ||
+        browserBridge !== (row.browser_bridge === 1) ||
+        enabledMcpServersJson !== (row.enabled_mcp_servers_json ?? null) ||
+        enabledConnectorsJson !== (row.enabled_connectors_json ?? null) ||
+        projectId !== row.project_id
+      if (runtimeConfigChanged) {
+        await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
+      }
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -1304,6 +1747,7 @@ export function registerConversationRoutes(
           ...(cwd !== row.cwd ? { cwd } : {}),
           ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),
           ...(computerUse !== (row.computer_use === 1) ? { computerUse } : {}),
+          ...(browserBridge !== (row.browser_bridge === 1) ? { browserBridge } : {}),
           ...(projectId !== row.project_id ? { projectId } : {}),
         },
         ip: clientIp(request),
@@ -1343,6 +1787,9 @@ export function registerConversationRoutes(
         now,
       ])
       revokeComputerUseGrantsForConversation(session.org.id, row.id, 'revoked')
+      revokeBrowserBridgeForConversation(session.org.id, row.id)
+      deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
+      await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -1514,13 +1961,32 @@ export function registerConversationRoutes(
         clientIp(request),
       )
       const messages = await listMessageRows(db, source.id)
+      const sourceTree = resolveMessageTree(messages, source.active_leaf_message_id ?? null)
       await withTransaction(db, async (tx) => {
-        for (const message of messages) {
+        let prevForkMsgId: string | null = null
+        for (const message of sourceTree.activePath) {
           if (message.rewound === 1 || Number(message.hidden_from_context) === 1) continue
+          const forkedMsgId = newId()
           await tx.run(
-            `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-            [newId(), fork.id, message.role, message.content, message.tool_name, null, message.created_at],
+            `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              forkedMsgId,
+              fork.id,
+              message.role,
+              message.content,
+              message.tool_name,
+              null,
+              prevForkMsgId,
+              message.created_at,
+            ],
+          )
+          prevForkMsgId = forkedMsgId
+        }
+        if (prevForkMsgId) {
+          await tx.run(
+            'UPDATE conversations SET active_leaf_message_id = $1 WHERE id = $2 AND org_id = $3 AND user_id = $4',
+            [prevForkMsgId, fork.id, session.org.id, session.user.id],
           )
         }
       })
@@ -1666,7 +2132,10 @@ export function registerConversationRoutes(
           session.org.id,
         ])
       })
+      revokeBrowserBridgeForConversation(session.org.id, row.id)
+      deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       deps.chatSubscribers?.disconnectConversation?.(row.id)
+      await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -1695,16 +2164,8 @@ export function registerConversationRoutes(
       releaseHold = await acquireConversationWorkHold(db, session.org.id, row.id)
       const isCreator = row.user_id === session.user.id
       const messages = await listMessageRows(db, row.id)
-      return reply.send(
-        messages
-          .filter((m) => isCreator || Number(m.hidden_from_context) !== 1)
-          .map((m) => {
-            const message = rowToMessage(m)
-            return isCreator
-              ? { ...message, hiddenFromContext: Number(m.hidden_from_context) === 1 }
-              : message
-          }),
-      )
+      const tree = resolveMessageTree(messages, row.active_leaf_message_id ?? null)
+      return reply.send(toBranchChatMessages(tree, { isCreator }))
     } catch (err) {
       return sendError(reply, err)
     } finally { releaseHold?.() }
@@ -1784,6 +2245,14 @@ export function parseConversationComputerUse(value: unknown): boolean {
   if (value === undefined) return false
   if (typeof value !== 'boolean') {
     throw new BadRequestError('computerUse must be a boolean')
+  }
+  return value
+}
+
+export function parseConversationBrowserBridge(value: unknown): boolean {
+  if (value === undefined) return false
+  if (typeof value !== 'boolean') {
+    throw new BadRequestError('browserBridge must be a boolean')
   }
   return value
 }
