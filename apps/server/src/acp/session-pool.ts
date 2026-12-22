@@ -48,6 +48,7 @@ export interface AcpConfigFingerprintInput {
   cwd: string | null | undefined
   planMode: boolean
   computerUse: boolean
+  browserBridge?: boolean
   mcpSignature: string
   sharedModelSlug: string | null | undefined
   /**
@@ -123,6 +124,7 @@ export function computeAcpConfigFingerprint(input: AcpConfigFingerprintInput): s
     cwd: input.cwd ?? null,
     planMode: Boolean(input.planMode),
     computerUse: Boolean(input.computerUse),
+    browserBridge: Boolean(input.browserBridge),
     mcpSignature: input.mcpSignature ?? '',
     sharedModelSlug: input.sharedModelSlug ?? null,
     ...(input.envSignature ? { envSignature: input.envSignature } : {}),

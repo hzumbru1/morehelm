@@ -26,6 +26,7 @@ import { hasPendingRecovery } from '../account-recovery.js'
 import { hasAcceptedCurrentTerms, legalAcceptanceEnforcedByDefault } from '../legal-acceptance.js'
 import { enforceRateLimit, enforceUserRateLimit } from '../rate-limit.js'
 import { NotFoundError, requireSession, sendError } from '../tenancy.js'
+import type { AcpSessionPool } from '../acp/session-pool.js'
 import {
   BROWSER_BRIDGE_MCP_PATH,
   BROWSER_BRIDGE_MCP_SERVER_NAME,
@@ -209,6 +210,7 @@ async function runLiveBrowserBridgeChecks(
 export interface BrowserBridgeRouteOptions {
   enforceLegalAcceptance?: boolean
   commandTimeoutMs?: number
+  acpSessionPool?: Pick<AcpSessionPool, 'disposeForUser'>
 }
 
 export function registerBrowserBridgeRoutes(
@@ -264,6 +266,7 @@ export function registerBrowserBridgeRoutes(
         metadata: { label: minted.token.label, tokenPrefix: minted.token.tokenPrefix },
         ip: clientIp(request),
       })
+      await options.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
       return reply.code(201).header('cache-control', 'no-store').send(minted)
     } catch (err) {
       return sendError(reply, err)
@@ -292,6 +295,7 @@ export function registerBrowserBridgeRoutes(
           [now, id, session.org.id, session.user.id],
         )
         registry.revokeForToken(session.org.id, session.user.id, id)
+        await options.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

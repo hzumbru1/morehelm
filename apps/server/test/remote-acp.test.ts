@@ -813,12 +813,9 @@ describe('remote ACP execution', () => {
         expect(messages.some((message) => message.role === 'assistant')).toBe(true)
         expect(messages.some((message) => message.content.includes('hello remote'))).toBe(true)
 
-        // The hub deleted the remote session when the run ended.
+        // With warm ACP session pooling, a same-config follow-up turn reuses
+        // the live remote session without recreating it on the device.
         const firstSessionId = fake.creates[createsBefore]?.sessionId ?? ''
-        await waitFor(() => (fake.deletes.includes(firstSessionId) ? true : null))
-        expect(fake.deletes).toContain(firstSessionId)
-
-        // A second prompt starts a fresh remote session (new request id).
         const second = await openEvents(`http://127.0.0.1:${port}`, user, conversation.id)
         try {
           // A late subscriber replays the previous turn; wait for that
@@ -830,6 +827,28 @@ describe('remote ACP execution', () => {
           await driveHappyTurn(second, app, user, conversation.id)
         } finally {
           second.close()
+        }
+        expect(fake.creates.length).toBe(createsBefore + 1)
+
+        // Changing runtime config disposes and deletes the warm remote session,
+        // so the next turn starts a fresh remote session (new request id).
+        const patchRes = await app.inject({
+          method: 'PATCH',
+          url: `/api/conversations/${conversation.id}`,
+          headers: { cookie: user.cookie },
+          payload: { model: 'openai/gpt-test' },
+        })
+        expect(patchRes.statusCode).toBe(200)
+        await waitFor(() => (fake.deletes.includes(firstSessionId) ? true : null))
+        expect(fake.deletes).toContain(firstSessionId)
+
+        const third = await openEvents(`http://127.0.0.1:${port}`, user, conversation.id)
+        try {
+          await waitForReplay(third)
+          expect(await postPrompt(app, user, conversation.id, 'third turn')).toBe(202)
+          await driveHappyTurn(third, app, user, conversation.id)
+        } finally {
+          third.close()
         }
         expect(fake.creates.length).toBe(createsBefore + 2)
         expect(fake.creates[createsBefore]?.requestId).not.toBe(

@@ -1410,6 +1410,10 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           },
           ip: clientIp(request),
         })
+        await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
+        if (credentialsSaved) {
+          await deps.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
+        }
 
         const servers = await deviceMcpStatuses(db, session.org.id, device.id)
         const thisStatus = servers.find((s) => s.name === name)

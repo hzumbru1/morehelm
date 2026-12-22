@@ -76,6 +76,7 @@ import { gzip, gunzip } from 'node:zlib'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 import { revokeComputerUseGrantsForConversation } from './computer-use.js'
+import { revokeBrowserBridgeForConversation } from './browser-bridge.js'
 import type { RunRegistry } from './runs.js'
 
 const gzipAsync = promisify(gzip)
@@ -505,6 +506,7 @@ export async function coldArchiveConversation(
     })
     if (result) {
       revokeComputerUseGrantsForConversation(orgId, conversationId, 'revoked')
+      revokeBrowserBridgeForConversation(orgId, conversationId)
     }
     return result
   } finally {

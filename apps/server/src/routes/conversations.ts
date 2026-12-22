@@ -2132,6 +2132,7 @@ export function registerConversationRoutes(
           session.org.id,
         ])
       })
+      revokeBrowserBridgeForConversation(session.org.id, row.id)
       deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       deps.chatSubscribers?.disconnectConversation?.(row.id)
       await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)

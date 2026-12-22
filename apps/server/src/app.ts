@@ -344,6 +344,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // stop first so no new run can start while the live ones are cancelled.
   let cancelLiveRuns: (() => Promise<CancelAllResult>) | null = null
   let stopArtifactCollab: (() => void) | null = null
+  let stopBrowserBridge: (() => void) | null = null
   const acpSessionPool = options.acpSessionPool ?? createAcpSessionPool<AcpSession>()
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
@@ -354,6 +355,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopConversationRetention?.()
     stopDeviceGrantSweeper?.()
     stopArtifactCollab?.()
+    stopBrowserBridge?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
       const { cancelled, settled } = await cancelLiveRuns()
@@ -458,6 +460,10 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const runs = createRunRegistry()
     const computerUse = options.computerUse ?? createComputerUseRegistry()
     const browserBridge = options.browserBridge ?? createBrowserBridgeRegistry()
+    stopBrowserBridge = () => {
+      browserBridge.revokeAll()
+      revokeAllBrowserBridgeGrants()
+    }
     const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
     const sharedModelProxy = options.sharedModelProxy ?? createSharedModelProxyRegistry()
     const artifactCollab = options.artifactCollab ?? createArtifactCollabHub()
@@ -640,6 +646,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerComputerUseRoutes(instance, db, computerUse, { enforceLegalAcceptance })
     registerBrowserBridgeRoutes(instance, db, browserBridge, {
       enforceLegalAcceptance,
+      acpSessionPool,
       ...(options.browserBridgeCommandTimeoutMs !== undefined
         ? { commandTimeoutMs: options.browserBridgeCommandTimeoutMs }
         : {}),
@@ -656,7 +663,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerUsageRoutes(instance, db)
     registerContextInspectorRoutes(instance, db)
     registerActivepiecesRoutes(instance, db)
-    registerOAuthConnectorRoutes(instance, db)
+    registerOAuthConnectorRoutes(instance, db, { acpSessionPool })
     registerToolSearchRoutes(instance, db)
     registerMcpImportRoutes(instance, db)
     registerWebSearchRoutes(instance, db, { enforceLegalAcceptance })

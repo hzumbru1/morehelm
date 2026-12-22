@@ -1365,7 +1365,7 @@ describe('[F-U3] project instructions fence escape & scheduledTaskFire exclusion
         meta?: string
       }>
       expect(interactiveBlocks.some((b) => b.id === 'project-instructions')).toBe(true)
-      expect(interactiveBlocks.find((b) => b.id === 'attachments')?.meta).toContain('1 project file(s)')
+      expect(interactiveBlocks.find((b) => b.id === 'project-rag')?.meta).toContain('1 of 1 indexed file(s)')
 
       // Approve mock run so we inspect the echoed prompt text (which contains the assembled prompt)
       runs.answerPermission(conv.id, MOCK_PERMISSION_ID, 'allow')
@@ -1399,6 +1399,7 @@ describe('[F-U3] project instructions fence escape & scheduledTaskFire exclusion
       )
       const schedBlocks = JSON.parse(schedSnap!.blocks_json) as Array<{ id: string }>
       expect(schedBlocks.some((b) => b.id === 'project-instructions')).toBe(false)
+      expect(schedBlocks.some((b) => b.id === 'project-rag')).toBe(false)
       expect(schedBlocks.some((b) => b.id === 'attachments')).toBe(false)
 
       runs.answerPermission(conv.id, MOCK_PERMISSION_ID, 'allow')

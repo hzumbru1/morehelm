@@ -216,11 +216,14 @@ interface RunState {
       options: Array<{ id: string; label: string }>
       isConnectorApproval: boolean
       isComputerUse: boolean
+      isBrowserBridge: boolean
       toolNameVerified: boolean
     }
   >
   /** Request ids originating from hub connector approval gates (never chat-allowlistable). */
   connectorApprovalIds: Set<string>
+  /** Request ids originating from My Chrome browser-bridge approval gates (never chat-allowlistable). */
+  browserBridgeApprovalIds: Set<string>
   /** Whether this run executes in plan mode. */
   planMode: boolean
   /** Current leaf message id for chaining assistant/system segments onto the active branch. */
@@ -517,13 +520,21 @@ export function isChatAllowlistEligibleTool(
   context: {
     isConnectorApproval?: boolean
     isComputerUse?: boolean
+    isBrowserBridge?: boolean
     planMode?: boolean
     harness?: string
     toolNameVerified?: boolean
   } = {},
 ): boolean {
   if (context.toolNameVerified !== true) return false
-  if (context.planMode || context.isConnectorApproval || context.isComputerUse) return false
+  if (
+    context.planMode ||
+    context.isConnectorApproval ||
+    context.isComputerUse ||
+    context.isBrowserBridge
+  ) {
+    return false
+  }
   const normalized = toolName.trim().toLowerCase()
   if (!normalized) return false
   if (isPlanModeMutatingTool(normalized)) return false
@@ -1002,6 +1013,7 @@ export function registerChatRoutes(
     state.pendingDetails.clear()
     state.pendingMeta.clear()
     state.connectorApprovalIds.clear()
+    state.browserBridgeApprovalIds.clear()
 
     let assistantMessageId: string | null = state.lastAssistantMessageId
     try {
@@ -1251,10 +1263,12 @@ export function registerChatRoutes(
       // edit; the tracker dedupes by path, first observation wins.
       queueCheckpointObserve(state, event.tool, event.args ?? {})
       const isConnectorApproval = state.connectorApprovalIds.has(event.id)
+      const isBrowserBridge = state.browserBridgeApprovalIds.has(event.id)
       const toolNameVerified = event.toolNameVerified === true
       const eligible = isChatAllowlistEligibleTool(event.tool, {
         isConnectorApproval,
         isComputerUse: false,
+        isBrowserBridge,
         planMode: state.planMode,
         harness: state.harness,
         toolNameVerified,
@@ -1289,6 +1303,7 @@ export function registerChatRoutes(
           options: event.options,
           isConnectorApproval,
           isComputerUse: false,
+          isBrowserBridge,
           toolNameVerified,
         })
         state.pendingDetails.set(event.id, {
@@ -1356,6 +1371,7 @@ export function registerChatRoutes(
         options: event.options,
         isConnectorApproval: false,
         isComputerUse: true,
+        isBrowserBridge: false,
         toolNameVerified: false,
       })
       state.pendingDetails.set(event.id, {
@@ -1463,6 +1479,7 @@ export function registerChatRoutes(
         !isChatAllowlistEligibleTool(meta.tool, {
           isConnectorApproval: meta.isConnectorApproval,
           isComputerUse: meta.isComputerUse,
+          isBrowserBridge: meta.isBrowserBridge,
           planMode: state.planMode,
           harness: state.harness,
           toolNameVerified: meta.toolNameVerified,
@@ -1544,6 +1561,7 @@ export function registerChatRoutes(
       state.pendingPermissions.delete(requestId)
       state.pendingMeta.delete(requestId)
       state.pendingDetails.delete(requestId)
+      state.browserBridgeApprovalIds.delete(requestId)
       state.writes = state.writes
         .then(() => resolveApprovalNotifications(db, state.conversationId, requestId))
         .catch((err: unknown) => {
@@ -1595,6 +1613,7 @@ export function registerChatRoutes(
     state.pendingMeta.clear()
     state.pendingDetails.clear()
     state.connectorApprovalIds.clear()
+    state.browserBridgeApprovalIds.clear()
     // Dispose any warm pooled ACP session for this conversation immediately so
     // cancelled work never leaves a dirty or half-cancelled session pooled.
     void deps.acpSessionPool?.disposeForConversation(state.orgId, state.conversationId)
@@ -2540,6 +2559,7 @@ export function registerChatRoutes(
           cwd: effectivePoolCwd,
           planMode: conversation.plan_mode === 1,
           computerUse: computerUseEnabled,
+          browserBridge: browserBridgeEnabled,
           mcpSignature,
           sharedModelSlug,
           ...(envSignature ? { envSignature } : {}),
@@ -2551,11 +2571,12 @@ export function registerChatRoutes(
           deviceId: conversation.device_id,
           configFingerprint,
         }
-        // Per-run bearer tokens (computer-use, web-search, hub connectors,
+        // Per-run bearer tokens (computer-use, browser-bridge, web-search, hub connectors,
         // shared-model proxy) are revoked at turn end, so sessions carrying
         // those short-lived grants must not be parked warm for later turns.
         const hasRunScopedRevokedGrant = Boolean(
           revokeComputerUse ||
+            revokeBrowserBridge ||
             revokeWebSearch ||
             issuedConnectorGrants.length > 0 ||
             revokeSharedModel,
@@ -2744,6 +2765,7 @@ export function registerChatRoutes(
         pendingDetails: new Map(),
         pendingMeta: new Map(),
         connectorApprovalIds: new Set(),
+        browserBridgeApprovalIds: new Set(),
         planMode: conversation.plan_mode === 1,
         activeLeafMessageId: userMessage.id,
         userPromptText: text,
@@ -2804,10 +2826,17 @@ export function registerChatRoutes(
         })
       }
       browserBridgeGrant?.bindHost({
-        onPermissionRequest: (event) => emitInto(state, event),
+        onPermissionRequest: (event) => {
+          if (event.type === 'permission.request') {
+            state.browserBridgeApprovalIds.add(event.id)
+          }
+          emitInto(state, event)
+        },
         onPermissionCleared: (requestId) => {
           state.pendingPermissions.delete(requestId)
+          state.pendingMeta.delete(requestId)
           state.pendingDetails.delete(requestId)
+          state.browserBridgeApprovalIds.delete(requestId)
         },
       })
       // Mission Control + notification actions read/answer this run
