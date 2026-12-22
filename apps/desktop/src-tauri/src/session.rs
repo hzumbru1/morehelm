@@ -82,7 +82,7 @@ pub fn stored_session_token(hub: &Url) -> Option<String> {
 pub(crate) fn hub_client() -> Result<Client, String> {
     Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("Overseeker-Desktop/0.2.0")
+        .user_agent(concat!("Overseeker-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("cannot build HTTP client: {e}"))
 }
