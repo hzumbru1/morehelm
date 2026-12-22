@@ -534,7 +534,7 @@ export function registerBrowserBridgeRoutes(
         return rpcOk(reply, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: BROWSER_BRIDGE_MCP_SERVER_NAME, version: '0.3.0' },
+          serverInfo: { name: BROWSER_BRIDGE_MCP_SERVER_NAME, version: '0.3.1' },
         })
 
       case 'ping':

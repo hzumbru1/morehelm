@@ -145,6 +145,7 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig
               apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+              apps/desktop/src-tauri/target/release/bundle/feed-*.json
           - os: windows-latest
             bundle-dir: apps/desktop/src-tauri/target/release/bundle
             artifacts: |
@@ -152,6 +153,7 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/nsis/*.exe.sig
               apps/desktop/src-tauri/target/release/bundle/msi/*.msi
               apps/desktop/src-tauri/target/release/bundle/msi/*.msi.sig
+              apps/desktop/src-tauri/target/release/bundle/feed-*.json
           - os: macos-latest
             bundle-dir: apps/desktop/src-tauri/target/release/bundle
             artifacts: |
@@ -159,6 +161,7 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/macos/*.dmg
               apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz
               apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+              apps/desktop/src-tauri/target/release/bundle/feed-*.json
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -215,10 +218,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+            else
+              BASE_URL="https://127.0.0.1:8787/updates"
+            fi
             node scripts/make-update-feed.mjs \
               --bundle-dir "${{ matrix.bundle-dir }}" \
-              --out-dir "${{ runner.temp }}/feed-check" \
-              --base-url https://127.0.0.1:8787/updates
+              --out-dir "$RUNNER_TEMP/feed-check" \
+              --base-url "$BASE_URL" \
+              --notes "Overseeker ${GITHUB_REF_NAME}"
+            cp "$RUNNER_TEMP/feed-check/latest.json" "${{ matrix.bundle-dir }}/feed-${{ matrix.os }}.json"
           else
             echo "TAURI_SIGNING_PRIVATE_KEY is not configured; skipping signed updater feed validation."
           fi
@@ -256,11 +266,39 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Flatten release assets & compute SHA256SUMS.txt
+      - name: Flatten release assets, merge signed update feed & compute SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-dist
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const feeds = [];
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(full);
+                else if (/^feed-.*\.json$/.test(entry.name)) feeds.push(full);
+              }
+            }
+            walk("release-assets");
+            if (feeds.length > 0) {
+              const platforms = {};
+              let version = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+              let notes = `Overseeker ${process.env.GITHUB_REF_NAME}`;
+              for (const file of feeds.sort()) {
+                const data = JSON.parse(fs.readFileSync(file, "utf8"));
+                if (data.version) version = data.version;
+                if (data.notes) notes = data.notes;
+                Object.assign(platforms, data.platforms || {});
+                fs.unlinkSync(file);
+              }
+              const merged = { version, notes, pub_date: new Date().toISOString(), platforms };
+              fs.writeFileSync(path.join("release-dist", "latest.json"), JSON.stringify(merged, null, 2) + "\n");
+              console.log("Merged latest.json platforms:", Object.keys(platforms).join(", "));
+            }
+          '
           find release-assets -type f -exec mv -t release-dist {} +
           (cd release-dist && sha256sum * > SHA256SUMS.txt)
           ls -lh release-dist

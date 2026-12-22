@@ -109,7 +109,7 @@ function discover(bundleDir, defaultArch) {
   // arch in the name wins over --arch.
   scan('macos', /^(?:Overseeker_.*_([a-z0-9_]+)|Overseeker)\.app\.tar\.gz$/, (arch) => `darwin-${arch}`)
   scan('nsis', /^(?:Overseeker_.*_([a-z0-9_]+)-|Overseeker-)setup\.exe$/, (arch) => `windows-${arch}`)
-  scan('msi', /^(?:Overseeker_.*_([a-z0-9_]+)|Overseeker)\.msi$/, (arch) => `windows-${arch}-msi`)
+  scan('msi', /^(?:Overseeker_.*_(x64|x86_64|aarch64|arm64)(?:_[a-zA-Z0-9-]+)?|Overseeker)\.msi$/, (arch) => `windows-${arch}-msi`)
   scan('appimage', /^(?:Overseeker_.*_([a-z0-9_]+)|Overseeker)\.AppImage$/, (arch) => `linux-${arch}`)
   return found
 }

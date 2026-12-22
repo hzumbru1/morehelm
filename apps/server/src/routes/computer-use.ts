@@ -601,7 +601,7 @@ export function registerComputerUseRoutes(
           capabilities: { tools: {} },
           serverInfo: {
             name: COMPUTER_USE_MCP_SERVER_NAME,
-            version: '0.3.0',
+            version: '0.3.1',
           },
         })
 
