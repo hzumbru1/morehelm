@@ -560,7 +560,7 @@ fn loopback_client(timeout_ms: u64) -> Result<Client, String> {
         .timeout(Duration::from_millis(timeout_ms))
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .user_agent("Overseeker-Desktop/0.2.0")
+        .user_agent(concat!("Overseeker-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("cannot build local probe HTTP client: {e}"))
 }
