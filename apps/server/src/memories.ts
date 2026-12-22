@@ -263,10 +263,14 @@ export function extractMemoryEntries(content: string): ExtractedMemory[] {
       let line = rawLine.trim().replace(/^[-*•]\s+/, '').trim()
       if (!line) continue
       let category: MemoryCategory = 'fact'
-      const tagMatch = /^\[(fact|preference|context)\]\s*:?\s*(.+)$/i.exec(line)
+      const tagMatch = /^\[(fact|preference|context)\]/i.exec(line)
       if (tagMatch) {
-        category = tagMatch[1]!.toLowerCase() as MemoryCategory
-        line = tagMatch[2]!.trim()
+        let rest = line.slice(tagMatch[0].length).trimStart()
+        if (rest.startsWith(':')) rest = rest.slice(1).trimStart()
+        if (rest.length > 0) {
+          category = tagMatch[1]!.toLowerCase() as MemoryCategory
+          line = rest.trim()
+        }
       }
       const normalized = line.replace(/\s+/g, ' ').trim()
       if (!normalized || normalized.length > MAX_MEMORY_CONTENT_LENGTH) continue

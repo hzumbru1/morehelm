@@ -278,11 +278,23 @@ export async function ensureProjectAttachmentsIndexed(
   return newlyIndexed
 }
 
+function trimTokenEdges(tok: string): string {
+  let start = 0
+  let end = tok.length
+  while (start < end && (tok[start] === '.' || tok[start] === '_' || tok[start] === '-')) {
+    start += 1
+  }
+  while (end > start && (tok[end - 1] === '.' || tok[end - 1] === '_' || tok[end - 1] === '-')) {
+    end -= 1
+  }
+  return tok.slice(start, end)
+}
+
 function extractQueryTerms(query: string): string[] {
   const rawTokens = query
     .toLowerCase()
     .split(/[^a-z0-9_.-]+/)
-    .map((tok) => tok.replace(/^[._-]+|[._-]+$/g, ''))
+    .map(trimTokenEdges)
     .filter((tok) => tok.length >= 2)
 
   const seen = new Set<string>()

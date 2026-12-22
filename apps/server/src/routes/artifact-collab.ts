@@ -97,7 +97,11 @@ import {
 } from '../harness.js'
 import { getOrgGovernancePolicy, reserveUserQuotaRun } from '../org-governance.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
-import { enforceUserRateLimit } from '../rate-limit.js'
+import {
+  FixedWindowRateLimiter,
+  RATE_LIMITED_ERROR,
+  enforceUserRateLimit,
+} from '../rate-limit.js'
 import type { DnsLookupFn } from '../ssrf.js'
 import type { SharedModelProxyRegistry } from '../shared-models.js'
 
@@ -451,13 +455,26 @@ export function registerArtifactCollabRoutes(
   const activeOrgRuns = deps.activeOrgRuns ?? new Map<string, number>()
   const activeUserRuns = deps.activeUserRuns ?? new Map<string, number>()
   const reauthMs = deps.reauthIntervalMs ?? DEFAULT_REAUTH_CACHE_MS
+  const wsUpgradeLimiter = new FixedWindowRateLimiter({ max: 120, windowMs: 60_000 })
 
   /* ---------------------------------------------- Live WebSocket room -- */
   app.get<{ Params: { id: string } }>(
     ARTIFACT_COLLAB_WS_PATH,
     {
       websocket: true,
-      preValidation: async (request) => {
+      preValidation: async (request, reply) => {
+        const ip =
+          typeof request.ip === 'string' && request.ip.trim().length > 0
+            ? request.ip.trim()
+            : 'unknown'
+        const decision = wsUpgradeLimiter.check(`${ip}|artifact_collab.ws`)
+        if (!decision.allowed) {
+          void reply
+            .code(429)
+            .header('retry-after', String(decision.retryAfterSeconds))
+            .send({ error: RATE_LIMITED_ERROR })
+          return reply
+        }
         const session = await requireSession(db, request)
         await requireVisibleArtifactRow(db, session, readArtifactId(request))
       },

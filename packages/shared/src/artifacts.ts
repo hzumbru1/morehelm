@@ -245,19 +245,79 @@ export function isMarkdownFenceClose(line: string, char: '`' | '~', length: numb
  * with is exactly the title it is stored under; the panel and library
  * truncate visually.
  */
+function firstMarkdownHeading(content: string): string {
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    let hashes = 0
+    while (hashes < line.length && hashes < 7 && line[hashes] === '#') hashes += 1
+    if (hashes >= 1 && hashes <= 6 && hashes < line.length) {
+      const ch = line[hashes]
+      if (ch === ' ' || ch === '\t') {
+        const rest = line.slice(hashes + 1).trim()
+        if (rest) return rest
+      }
+    }
+  }
+  return ''
+}
+
+function extractHtmlTagText(content: string, tagName: string): string | null {
+  const lower = content.toLowerCase()
+  const openPrefix = `<${tagName}`
+  const closeTag = `</${tagName}>`
+  let pos = 0
+  while (pos < lower.length) {
+    const start = lower.indexOf(openPrefix, pos)
+    if (start === -1) return null
+    const gt = lower.indexOf('>', start + openPrefix.length)
+    if (gt === -1) return null
+    const nextLt = lower.indexOf('<', gt + 1)
+    if (nextLt === -1) return null
+    if (lower.startsWith(closeTag, nextLt)) {
+      return content.slice(gt + 1, nextLt)
+    }
+    pos = nextLt
+  }
+  return null
+}
+
+function normalizeFenceLanguage(info: string): string {
+  let value = info
+  if (value.endsWith('}')) {
+    const openIdx = value.lastIndexOf('{')
+    if (openIdx !== -1 && value.indexOf('}', openIdx + 1) === value.length - 1) {
+      value = value.slice(0, openIdx)
+    }
+  }
+  let end = value.length
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1)
+    const isAllowed =
+      (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      code === 43 ||
+      code === 35 ||
+      code === 46 ||
+      code === 45
+    if (isAllowed) break
+    end -= 1
+  }
+  return value.slice(0, end).toLowerCase()
+}
+
 export function artifactTitle(language: string, kind: ArtifactKind, content: string, index: number): string {
   const fallback = `${language.charAt(0).toUpperCase()}${language.slice(1)} ${index + 1}`
   let candidate = ''
   if (kind === 'markdown' || kind === 'document' || kind === 'slides') {
-    const heading = content.match(/^#{1,6}\s+(.+)$/m)
-    candidate = heading ? heading[1].trim() : firstLine(content)
+    candidate = firstMarkdownHeading(content) || firstLine(content)
   } else if (kind === 'html' || kind === 'app') {
-    const title = content.match(/<title[^>]*>([^<]*)<\/title>/i)
-    const h1 = content.match(/<h1[^>]*>([^<]*)<\/h1>/i)
-    candidate = (title?.[1] ?? h1?.[1] ?? '').trim()
+    const title = extractHtmlTagText(content, 'title')
+    const h1 = extractHtmlTagText(content, 'h1')
+    candidate = (title ?? h1 ?? '').trim()
   } else if (kind === 'svg') {
-    const title = content.match(/<title[^>]*>([^<]*)<\/title>/i)
-    candidate = (title?.[1] ?? '').trim()
+    const title = extractHtmlTagText(content, 'title')
+    candidate = (title ?? '').trim()
   } else if (kind === 'code') {
     candidate = firstLine(content)
   }
@@ -323,7 +383,7 @@ export function extractArtifacts(messageId: string, content: string): Artifact[]
         fenceChar = fence.char
         fenceLen = fence.length
         const info = fence.info.split(/\s+/)[0] ?? ''
-        language = info.replace(/[{][^}]*[}]$/, '').replace(/[^a-zA-Z0-9+#.-]*$/, '').toLowerCase()
+        language = normalizeFenceLanguage(info)
         body = []
       }
       continue
