@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import type {
-  Conversation,
-  ConversationApprovalMode,
-  Device,
-  HarnessId,
-  LegalAcceptanceStatus,
-  Project,
-  RichArtifact,
-  RichArtifactKind,
-  SessionUser,
+import {
+  parseModel3dManifest,
+  type Conversation,
+  type ConversationApprovalMode,
+  type Device,
+  type HarnessId,
+  type LegalAcceptanceStatus,
+  type OrgGovernancePolicy,
+  type Project,
+  type RichArtifact,
+  type RichArtifactKind,
+  type SessionUser,
 } from '@overseeker/shared'
 import {
   WORKSPACE_OPEN_ERROR_PARAM,
@@ -21,6 +23,7 @@ import {
   deleteConversation,
   errorMessage,
   getLegalAcceptance,
+  getOrgGovernance,
   getSession,
   isRunnableDevice,
   listConversations,
@@ -215,6 +218,7 @@ export function App() {
   >(null)
   const [loadingData, setLoadingData] = useState(false)
   const [devicesLoaded, setDevicesLoaded] = useState(false)
+  const [orgGovernance, setOrgGovernance] = useState<OrgGovernancePolicy | null>(null)
   const [firstRunWizardOpen, setFirstRunWizardOpen] = useState(false)
   const [newChatInitialModel, setNewChatInitialModel] = useState<string | null>(null)
   const [newChatProvidersRefreshKey, setNewChatProvidersRefreshKey] = useState(0)
@@ -268,6 +272,32 @@ export function App() {
 
   const handlePendingScreenshotConsumed = useCallback(() => {
     setPendingScreenshotId(null)
+  }, [])
+
+  const handleSharedTokenConsumed = useCallback(() => {
+    setPendingArtifactToken(null)
+  }, [])
+
+  // Handle same-tab `/#artifact=<token>` hash navigation cleanly without full page reload.
+  useEffect(() => {
+    const onHashChange = () => {
+      const token = readArtifactParam()
+      if (token) setPendingArtifactToken(token)
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  // Keep org governance state live when edited in Settings -> Workspace -> Governance.
+  useEffect(() => {
+    const onGovernanceChanged = (event: Event) => {
+      const detail = (event as CustomEvent<OrgGovernancePolicy | undefined>).detail
+      if (detail && typeof detail === 'object') {
+        setOrgGovernance(detail)
+      }
+    }
+    window.addEventListener('overseeker:governance-changed', onGovernanceChanged)
+    return () => window.removeEventListener('overseeker:governance-changed', onGovernanceChanged)
   }, [])
 
   useEffect(() => {
@@ -348,6 +378,7 @@ export function App() {
     if (!session) {
       setDevices([])
       setDevicesLoaded(false)
+      setOrgGovernance(null)
       setFirstRunWizardOpen(false)
       setConversations([])
       setProjects([])
@@ -366,13 +397,19 @@ export function App() {
     let cancelled = false
     setLoadingData(true)
     setDataError('')
-    Promise.all([listDevices(), listConversations(), listProjects()])
-      .then(([loadedDevices, loadedConversations, loadedProjects]) => {
+    Promise.all([
+      listDevices(),
+      listConversations(),
+      listProjects(),
+      getOrgGovernance().catch(() => null),
+    ])
+      .then(([loadedDevices, loadedConversations, loadedProjects, loadedGovernance]) => {
         if (cancelled) return
         setDevices(loadedDevices)
         setDevicesLoaded(true)
         setConversations(loadedConversations)
         setProjects(loadedProjects)
+        setOrgGovernance(loadedGovernance)
         const defaultDevice =
           loadedDevices.find((device) => isRunnableDevice(device, session.user.id)) ??
           loadedDevices.find((device) => !device.disconnectedAt && device.accessLevel === 'read') ??
@@ -392,14 +429,15 @@ export function App() {
 
   // Open the first-run setup wizard automatically once per user when they have
   // 0 paired devices (dismissible and persisted in localStorage, reopenable
-  // from Devices or New Chat).
+  // from Devices or New Chat). Suppress over shared artifact deep links / library.
   useEffect(() => {
     if (!session || !termsAccepted || !devicesLoaded) return
     if (devices.length > 0) return
+    if (pendingArtifactToken || pane === 'library') return
     if (isFirstRunWizardDismissed(session.user.id)) return
     markFirstRunWizardDismissed(session.user.id)
     setFirstRunWizardOpen(true)
-  }, [session?.user.id, termsAccepted, devicesLoaded, devices.length])
+  }, [session?.user.id, termsAccepted, devicesLoaded, devices.length, pendingArtifactToken, pane])
 
   const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
@@ -567,8 +605,7 @@ export function App() {
     const targetDevice =
       runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
     if (!targetDevice) {
-      setDataError('Connect a device first under Devices to edit this artifact with AI.')
-      return
+      throw new Error('Connect a device first under Devices to edit this artifact with AI.')
     }
     const harness: HarnessId = targetDevice.capabilities.harnesses.includes('opencode')
       ? 'opencode'
@@ -578,14 +615,42 @@ export function App() {
       harness,
       ...(artifact.projectId ? { projectId: artifact.projectId } : {}),
     })
-    const snippet =
-      artifact.content.length > 12_000
-        ? `${artifact.content.slice(0, 12_000)}\n...(truncated)`
-        : artifact.content
-    const editPrompt =
-      `I want to improve this existing ${artifact.kind} artifact ("${artifact.title}").\n` +
-      `Please review it, summarize key improvements you can make, and wait for my instructions (or propose an updated \`\`\`${artifact.kind} block when I ask).\n\n` +
-      `\`\`\`${artifact.kind}\n${snippet}\n\`\`\``
+    let editPrompt: string
+    if (artifact.kind === 'model3d') {
+      const parsed = parseModel3dManifest(artifact.content)
+      const engine = parsed?.source.engine ?? 'external'
+      const paramSummary =
+        parsed?.source.parameters && parsed.source.parameters.length > 0
+          ? `\nCurrent parameters:\n${parsed.source.parameters
+              .map(
+                (p) =>
+                  `- ${p.name} (${p.label}): ${p.value}${p.unit ? ` ${p.unit}` : ''} [${p.min}..${p.max}]`,
+              )
+              .join('\n')}`
+          : ''
+      const scriptSnippet = parsed?.source.script?.trim()
+        ? `\n\nCurrent build123d script:\n\`\`\`python\n${
+            parsed.source.script.length > 8_000
+              ? `${parsed.source.script.slice(0, 8_000)}\n# ...(truncated)`
+              : parsed.source.script
+          }\n\`\`\``
+        : ''
+      editPrompt =
+        `I want to iterate on this existing 3D model artifact ("${artifact.title}", artifactId: "${artifact.id}", engine: ${engine}).\n` +
+        `Use the overseeker-cad MCP tool (\`cad_run_build123d\` with \`artifactId: "${artifact.id}"\` to update the parametric build123d model in place, or \`cad_ingest_model\` with \`artifactId: "${artifact.id}"\` to import an updated STEP/STL/3MF/GLB file from the paired device). Do not output raw \`\`\`model3d JSON fences.\n` +
+        `Please summarize what you see and wait for my requested geometry changes.` +
+        paramSummary +
+        scriptSnippet
+    } else {
+      const snippet =
+        artifact.content.length > 12_000
+          ? `${artifact.content.slice(0, 12_000)}\n...(truncated)`
+          : artifact.content
+      editPrompt =
+        `I want to improve this existing ${artifact.kind} artifact ("${artifact.title}").\n` +
+        `Please review it, summarize key improvements you can make, and wait for my instructions (or propose an updated \`\`\`${artifact.kind} block when I ask).\n\n` +
+        `\`\`\`${artifact.kind}\n${snippet}\n\`\`\``
+    }
     setConversations((current) => [created, ...current])
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
@@ -1503,6 +1568,7 @@ export function App() {
                 }
                 onRestoreConversation={(id) => handleRestoreConversation(id)}
                 currentUserId={session.user.id}
+                orgGovernance={orgGovernance}
                 ownDevices={runnableDevices}
                 onForked={(conversation) => void handleForkedConversation(conversation)}
                 onCloseEphemeral={
@@ -1683,7 +1749,7 @@ export function App() {
               currentUserId={session.user.id}
               devices={runnableDevices}
               initialSharedToken={pendingArtifactToken}
-              onSharedTokenConsumed={() => setPendingArtifactToken(null)}
+              onSharedTokenConsumed={handleSharedTokenConsumed}
             />
           ) : null}
 

@@ -13,8 +13,14 @@ import {
   type ArtifactCollabPeer,
   type ArtifactPresenceCursor,
 } from '@overseeker/shared'
-import { artifactBlobUrl } from '../api.js'
-import type { Model3dExportFormat, Model3dPointAnchor } from '../model3d-helpers.js'
+import { artifactBlobUrl, sharedArtifactBlobUrl } from '../api.js'
+import {
+  formatEngineLabel,
+  formatModel3dBoundsMm,
+  formatTriangleCount,
+  type Model3dExportFormat,
+  type Model3dPointAnchor,
+} from '../model3d-helpers.js'
 import { buildSandboxedArtifactDocument } from '../sandboxed-html.js'
 import { MarkdownView } from './MarkdownView.js'
 import {
@@ -22,7 +28,16 @@ import {
   downloadStandaloneAppHtml,
   slugifyAppFilename,
 } from './OfflineDiagrams.js'
-import { Banner, Button, ButtonGroup, Dialog, EmptyState, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  Dialog,
+  EmptyState,
+  ListRow,
+  SectionCard,
+  Tag,
+} from '../ui/index.js'
 
 export type { Model3dExportFormat, Model3dPointAnchor }
 
@@ -958,10 +973,13 @@ export function InteractiveAppView({ content, title }: { content: string; title?
 
 export interface Model3dViewProps {
   artifactId?: string
+  shareToken?: string
   version?: number
   content: string
   editable?: boolean
   rebuilding?: boolean
+  highlightAnchor?: string | null
+  highlightAnchorNonce?: number
   onRebuild?: (params: Record<string, number>) => Promise<void>
   onRequestComment?: (anchor: Model3dPointAnchor) => void
   onExportFormat?: (fmt: Model3dExportFormat) => void
@@ -974,10 +992,13 @@ export interface Model3dViewProps {
  */
 export function Model3dView({
   artifactId,
+  shareToken,
   version,
   content,
   editable = false,
   rebuilding = false,
+  highlightAnchor = null,
+  highlightAnchorNonce,
   onRebuild,
   onRequestComment,
   onExportFormat,
@@ -1004,12 +1025,67 @@ export function Model3dView({
     )
   }
 
-  const glbUrl = artifactId
-    ? artifactBlobUrl(artifactId, manifest.geometry.glbBlobId, version)
-    : ''
+  // Raw ```model3d message fences are not backed by stored binary blobs: render
+  // a clean read-only manifest summary instead of mounting WebGL with a broken Retry button.
+  if (!artifactId && !shareToken) {
+    const boundsLabel = formatModel3dBoundsMm(manifest.geometry.boundsMm)
+    const trianglesLabel = formatTriangleCount(manifest.geometry.triangleCount)
+    const engineLabel = formatEngineLabel(manifest.source.engine)
+    const parts = manifest.geometry.parts ?? []
+    const parameters = manifest.source.parameters ?? []
+    return (
+      <SectionCard
+        title={manifest.title || '3D Model manifest'}
+        description="Read-only inline 3D model manifest summary."
+        layer="02"
+      >
+        <div className="interactive-app-toolbar">
+          <Tag tone="accent">{engineLabel}</Tag>
+          {boundsLabel ? <Tag tone="neutral">{boundsLabel}</Tag> : null}
+          {trianglesLabel ? <Tag tone="neutral">{trianglesLabel}</Tag> : null}
+          {parts.length > 0 ? <Tag tone="neutral">{parts.length} parts</Tag> : null}
+          {parameters.length > 0 ? <Tag tone="neutral">{parameters.length} parameters</Tag> : null}
+        </div>
+        <Banner tone="warn">
+          Interactive 3D geometry is only rendered for stored 3D artifacts created via{' '}
+          <code>overseeker-cad</code> or imported into the Artifacts library. This inline message
+          block contains manifest metadata only.
+        </Banner>
+        {parts.length > 0 ? (
+          <div className="stack">
+            <span className="muted small">Parts ({parts.length})</span>
+            <div className="model3d-invalid">
+              {parts.map((part) => {
+                const partDim = formatModel3dBoundsMm(part.boundsMm)
+                return (
+                  <ListRow
+                    key={part.id}
+                    trailing={partDim ? <Tag tone="neutral">{partDim}</Tag> : undefined}
+                  >
+                    <span>{part.name}</span>
+                  </ListRow>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+      </SectionCard>
+    )
+  }
+
+  const glbUrl = shareToken
+    ? sharedArtifactBlobUrl(shareToken, manifest.geometry.glbBlobId, version)
+    : artifactId
+      ? artifactBlobUrl(artifactId, manifest.geometry.glbBlobId, version)
+      : ''
   const previewBlobId = manifest.previewPngBlobIds?.[0]
-  const previewImageUrl =
-    artifactId && previewBlobId ? artifactBlobUrl(artifactId, previewBlobId, version) : null
+  const previewImageUrl = previewBlobId
+    ? shareToken
+      ? sharedArtifactBlobUrl(shareToken, previewBlobId, version)
+      : artifactId
+        ? artifactBlobUrl(artifactId, previewBlobId, version)
+        : null
+    : null
 
   return (
     <Suspense
@@ -1025,6 +1101,8 @@ export function Model3dView({
         previewImageUrl={previewImageUrl}
         editable={editable}
         rebuilding={rebuilding}
+        highlightAnchor={highlightAnchor}
+        highlightAnchorNonce={highlightAnchorNonce}
         onRebuild={onRebuild}
         onRequestComment={onRequestComment}
         onExportFormat={onExportFormat}

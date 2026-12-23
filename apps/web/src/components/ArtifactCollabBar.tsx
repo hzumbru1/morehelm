@@ -18,6 +18,7 @@ export interface ArtifactCollabBarProps {
   openCommentsCount: number
   commentsOpen: boolean
   onToggleComments: () => void
+  showCommentsButton?: boolean
   busy?: boolean
 }
 
@@ -40,6 +41,7 @@ export function ArtifactCollabBar({
   openCommentsCount,
   commentsOpen,
   onToggleComments,
+  showCommentsButton = true,
   busy = false,
 }: ArtifactCollabBarProps) {
   const editingCount = peers.filter((p) => p.status === 'editing').length
@@ -122,14 +124,16 @@ export function ArtifactCollabBar({
           </Tag>
         )}
 
-        <Button
-          variant={commentsOpen ? 'secondary' : 'ghost'}
-          size="sm"
-          onClick={onToggleComments}
-          aria-expanded={commentsOpen}
-        >
-          Comments{commentsCount > 0 ? ` (${openCommentsCount}/${commentsCount})` : ''}
-        </Button>
+        {showCommentsButton ? (
+          <Button
+            variant={commentsOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            onClick={onToggleComments}
+            aria-expanded={commentsOpen}
+          >
+            Comments{commentsCount > 0 ? ` (${openCommentsCount}/${commentsCount})` : ''}
+          </Button>
+        ) : null}
       </div>
     </div>
   )

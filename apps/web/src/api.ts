@@ -2120,6 +2120,16 @@ export function artifactBlobUrl(artifactId: string, blobId: string, version?: nu
   return version !== undefined ? `${base}?version=${encodeURIComponent(String(version))}` : base
 }
 
+/** Same-origin authenticated URL for a binary 3D model blob accessed via an org share link (`GET /api/artifacts/shared/:token/blobs/:blobId`). */
+export function sharedArtifactBlobUrl(
+  shareToken: string,
+  blobId: string,
+  version?: number,
+): string {
+  const base = `/api/artifacts/shared/${encodeURIComponent(shareToken)}/blobs/${encodeURIComponent(blobId)}`
+  return version !== undefined ? `${base}?version=${encodeURIComponent(String(version))}` : base
+}
+
 /** `POST /api/artifacts/:id/rebuild` — rebuild a parametric `model3d` artifact with updated slider values. */
 export function rebuildModel3dArtifact(
   artifactId: string,

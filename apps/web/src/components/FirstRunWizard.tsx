@@ -19,6 +19,7 @@ import {
   saveSharedModel,
   scanDeviceLocalProviders,
   setDeviceLocalProvider,
+  updateDevice,
 } from '../api.js'
 import {
   Banner,
@@ -281,6 +282,12 @@ export function FirstRunWizard({
   // Step 1 state: sandbox choice, Tauri auto-pair & browser 1-command pair
   const [sandboxChoice, setSandboxChoice] = useState<'workspace' | 'none'>('workspace')
   const [sandboxWorkspaceRoot, setSandboxWorkspaceRoot] = useState('')
+  const [sandboxNetwork, setSandboxNetwork] = useState<'none' | 'full'>(() =>
+    typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
+      ? 'none'
+      : 'full',
+  )
+  const sandboxNetworkTouchedRef = useRef(false)
   const [agentStatus, setAgentStatus] = useState<TauriLocalAgentStatus | null>(null)
   const [agentStatusLoading, setAgentStatusLoading] = useState(false)
   const [autoPairBusy, setAutoPairBusy] = useState(false)
@@ -355,7 +362,12 @@ export function FirstRunWizard({
       setAgentStatusLoading(true)
       void invokeTauri<TauriLocalAgentStatus>('check_local_agent_status')
         .then((status) => {
-          if (!cancelled) setAgentStatus(status)
+          if (cancelled) return
+          setAgentStatus(status)
+          if (!sandboxNetworkTouchedRef.current && status.sandboxCapabilities) {
+            // macOS Seatbelt supports loopback-only `network: 'none'`; Container & Linux bwrap require `'full'`.
+            setSandboxNetwork(status.sandboxCapabilities.seatbelt ? 'none' : 'full')
+          }
         })
         .catch((err: unknown) => {
           if (cancelled) return
@@ -484,7 +496,7 @@ export function FirstRunWizard({
         ? {
             mode: 'workspace',
             backend: 'auto',
-            network: 'none',
+            network: sandboxNetwork,
             workspaceRoot: trimmedRoot,
           }
         : {
@@ -524,7 +536,9 @@ export function FirstRunWizard({
           normalizeUrlKey(d.config.baseUrl) === normalizedTarget,
       )
       if (existing) {
-        setPairedDevice(existing)
+        const updated = await updateDevice(existing.id, { sandbox: sandboxPolicy })
+        await onDevicesChanged()
+        setPairedDevice(updated)
         setStep(2)
         return
       }
@@ -700,13 +714,13 @@ export function FirstRunWizard({
   const missingSandboxRootForPair = sandboxChoice === 'workspace' && !cleanSandboxRoot
   const unixSandboxArgs =
     sandboxChoice === 'workspace' && cleanSandboxRoot
-      ? ` --sandbox workspace --sandbox-root '${cleanSandboxRoot.replace(/'/g, `'\\''`)}'`
+      ? ` --sandbox workspace --sandbox-network ${sandboxNetwork} --sandbox-root '${cleanSandboxRoot.replace(/'/g, `'\\''`)}'`
       : sandboxChoice === 'none'
         ? ' --sandbox none'
         : ''
   const winSandboxArgs =
     sandboxChoice === 'workspace' && cleanSandboxRoot
-      ? ` -Sandbox workspace -SandboxRoot '${cleanSandboxRoot.replace(/'/g, `''`)}'`
+      ? ` -Sandbox workspace -SandboxNetwork full -SandboxRoot '${cleanSandboxRoot.replace(/'/g, `''`)}'`
       : sandboxChoice === 'none'
         ? ' -Sandbox none'
         : ''
@@ -878,25 +892,51 @@ export function FirstRunWizard({
               </div>
 
               {sandboxChoice === 'workspace' ? (
-                <Field
-                  label="Workspace folder"
-                  htmlFor="first-run-sandbox-root"
-                  hint="Absolute folder the agent may access (e.g. /srv/workspace or C:\Projects\workspace)."
-                >
-                  <Input
-                    id="first-run-sandbox-root"
-                    placeholder="/path/to/workspace"
-                    value={sandboxWorkspaceRoot}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => {
-                      setSandboxWorkspaceRoot(event.target.value)
-                      setAutoPairError('')
-                      setPairError('')
-                      setPairCopied(false)
-                    }}
-                  />
-                </Field>
+                <>
+                  <Field
+                    label="Workspace folder"
+                    htmlFor="first-run-sandbox-root"
+                    hint="Absolute folder the agent may access (e.g. /srv/workspace or C:\Projects\workspace)."
+                  >
+                    <Input
+                      id="first-run-sandbox-root"
+                      placeholder="/path/to/workspace"
+                      value={sandboxWorkspaceRoot}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setSandboxWorkspaceRoot(event.target.value)
+                        setAutoPairError('')
+                        setPairError('')
+                        setPairCopied(false)
+                      }}
+                    />
+                  </Field>
+                  <Field
+                    label="Sandbox network"
+                    htmlFor="first-run-sandbox-network"
+                    hint="Loopback-only uses macOS Seatbelt to block internet/LAN access. Full outbound keeps filesystem isolation and works with Container (Docker/Podman), Linux bwrap, and Windows."
+                  >
+                    <Select
+                      id="first-run-sandbox-network"
+                      value={!inTauri && pairOsTab === 'windows' ? 'full' : sandboxNetwork}
+                      onChange={(event) => {
+                        sandboxNetworkTouchedRef.current = true
+                        setSandboxNetwork(event.target.value as 'none' | 'full')
+                        setAutoPairError('')
+                        setPairError('')
+                        setPairCopied(false)
+                      }}
+                    >
+                      <option value="full">
+                        Full outbound (Container / Linux / Windows / macOS)
+                      </option>
+                      <option value="none" disabled={!inTauri && pairOsTab === 'windows'}>
+                        None — loopback-only (macOS Seatbelt only)
+                      </option>
+                    </Select>
+                  </Field>
+                </>
               ) : null}
             </SectionCard>
 
@@ -1018,7 +1058,14 @@ export function FirstRunWizard({
                     </div>
                     <Tabs
                       value={pairOsTab}
-                      onValueChange={(value) => setPairOsTab(value as 'unix' | 'windows')}
+                      onValueChange={(value) => {
+                        const nextOs = value as 'unix' | 'windows'
+                        setPairOsTab(nextOs)
+                        if (nextOs === 'windows' && sandboxNetwork === 'none') {
+                          setSandboxNetwork('full')
+                        }
+                        setPairCopied(false)
+                      }}
                     >
                       <TabsList aria-label="Operating system">
                         <TabsTrigger value="unix">macOS / Linux</TabsTrigger>

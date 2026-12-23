@@ -16,6 +16,8 @@ import {
   formatTriangleCount,
   getAvailableModel3dExports,
   initParameterValues,
+  isAllowedGltfResourceUri,
+  parseModel3dPointAnchor,
   resolveViewportThemePalette,
   sanitizeModel3dPartName,
   type Model3dManifestLike,
@@ -25,6 +27,8 @@ import {
 const PROJECT_ROOT = fileURLToPath(new URL('../', import.meta.url))
 const VIEWER_PATH = join(PROJECT_ROOT, 'apps/web/src/components/Model3dViewer.tsx')
 const HELPERS_PATH = join(PROJECT_ROOT, 'apps/web/src/model3d-helpers.ts')
+const RICH_VIEWS_PATH = join(PROJECT_ROOT, 'apps/web/src/components/RichArtifactViews.tsx')
+const API_PATH = join(PROJECT_ROOT, 'apps/web/src/api.ts')
 const WEB_PKG_PATH = join(PROJECT_ROOT, 'apps/web/package.json')
 
 test('formatModel3dPointAnchor formats part:<partName>@x,y,z rounded to 1 decimal mm', () => {
@@ -47,6 +51,34 @@ test('formatModel3dPointAnchor formats part:<partName>@x,y,z rounded to 1 decima
   assert.equal(fallback.anchorRef, 'part:model@-3.3,0.0,0.0')
   assert.equal(sanitizeModel3dPartName(''), 'model')
   assert.equal(formatCoordMm(-0), '0.0')
+
+  // Round-trip parsing for comment jump-to-pin
+  assert.deepEqual(parseModel3dPointAnchor(anchor.anchorRef), {
+    partName: 'Top_Flange_Main',
+    point: { x: 12.3, y: 0, z: 45.7 },
+  })
+  assert.deepEqual(parseModel3dPointAnchor(fallback.anchorRef), {
+    partName: 'model',
+    point: { x: -3.3, y: 0, z: 0 },
+  })
+  assert.equal(parseModel3dPointAnchor(''), null)
+  assert.equal(parseModel3dPointAnchor('B2:D4'), null)
+  assert.equal(parseModel3dPointAnchor('part:cube@1,2'), null)
+  assert.equal(parseModel3dPointAnchor('part:@1,2,3'), null)
+})
+
+test('isAllowedGltfResourceUri permits only blob: and data: URIs (offline security guard)', () => {
+  assert.equal(isAllowedGltfResourceUri('blob:http://localhost:8787/abc-123'), true)
+  assert.equal(isAllowedGltfResourceUri('data:image/png;base64,AAAA'), true)
+  assert.equal(isAllowedGltfResourceUri('  DATA:application/octet-stream;base64,AA== '), true)
+
+  assert.equal(isAllowedGltfResourceUri('https://attacker.tld/beacon.png'), false)
+  assert.equal(isAllowedGltfResourceUri('http://127.0.0.1:8787/api/secrets'), false)
+  assert.equal(isAllowedGltfResourceUri('//attacker.tld/img.png'), false)
+  assert.equal(isAllowedGltfResourceUri('/api/artifacts/123/blobs/456'), false)
+  assert.equal(isAllowedGltfResourceUri('textures/diffuse.png'), false)
+  assert.equal(isAllowedGltfResourceUri('file:///etc/passwd'), false)
+  assert.equal(isAllowedGltfResourceUri(''), false)
 })
 
 test('computeExplodeOffset returns zero at 0% and expands radially outward monotonically', () => {
@@ -245,8 +277,22 @@ test('Model3dViewer is 100% offline-bundled, lazy-exportable, and implements Web
   assert.match(viewerSrc, /from 'three\/examples\/jsm\/controls\/OrbitControls\.js'/)
   assert.match(viewerSrc, /from 'three\/examples\/jsm\/loaders\/GLTFLoader\.js'/)
   assert.match(viewerSrc, /credentials:\s*'same-origin'/)
+  assert.match(viewerSrc, /new THREE\.LoadingManager\(\)/)
+  assert.match(viewerSrc, /setURLModifier\(/)
+  assert.match(viewerSrc, /isAllowedGltfResourceUri\(/)
+  assert.match(viewerSrc, /new GLTFLoader\(loadingManager\)/)
   assert.match(viewerSrc, /loader\.parse\(/)
+  assert.match(viewerSrc, /explodeCarrier/)
+  assert.match(viewerSrc, /clearLoadedModel\(/)
+  assert.match(viewerSrc, /highlightAnchor/)
   assert.match(viewerSrc, /export default Model3dViewer/)
+
+  // Org-shared model3d blob URL helper is exported and wired into Model3dView
+  const apiSrc = readFileSync(API_PATH, 'utf8')
+  const richViewsSrc = readFileSync(RICH_VIEWS_PATH, 'utf8')
+  assert.match(apiSrc, /export function sharedArtifactBlobUrl\(/)
+  assert.match(richViewsSrc, /sharedArtifactBlobUrl\(/)
+  assert.match(richViewsSrc, /!artifactId && !shareToken/)
 
   // Graceful WebGL fallback + context loss listener + disposal
   assert.match(viewerSrc, /new THREE\.WebGLRenderer\(/)

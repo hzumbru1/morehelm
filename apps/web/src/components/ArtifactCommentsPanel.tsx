@@ -95,6 +95,8 @@ export function ArtifactCommentsPanel({
   const [replyBody, setReplyBody] = useState('')
   const [panelError, setPanelError] = useState('')
 
+  const supportsInlineAiPatch = artifact.kind !== 'model3d'
+
   const effectiveDeviceId =
     selectedDeviceId && devices.some((d) => d.id === selectedDeviceId)
       ? selectedDeviceId
@@ -142,7 +144,7 @@ export function ArtifactCommentsPanel({
       })
       setDraftBody('')
       onClearPendingAnchor()
-      if (triggerAiExplicit || commentMentionsAi(trimmed)) {
+      if (supportsInlineAiPatch && (triggerAiExplicit || commentMentionsAi(trimmed))) {
         setAskingId(created.id)
         try {
           await onAskAi(created.id, effectiveDeviceId ? { deviceId: effectiveDeviceId } : {})
@@ -229,7 +231,7 @@ export function ArtifactCommentsPanel({
   return (
     <aside className="artifact-comments-panel" aria-label="Inline comments and AI patching">
       <div className="artifact-comments-head">
-        <strong>Comments &amp; @ai</strong>
+        <strong>{supportsInlineAiPatch ? 'Comments & @ai' : 'Comments'}</strong>
         {onClose ? (
           <Button variant="ghost" size="sm" onClick={onClose}>
             Hide
@@ -264,7 +266,7 @@ export function ArtifactCommentsPanel({
         </button>
       </div>
 
-      {devices.length > 0 ? (
+      {supportsInlineAiPatch && devices.length > 0 ? (
         <div className="artifact-comments-device">
           <label className="muted small" htmlFor="artifact-ai-device-select">
             @ai device
@@ -302,8 +304,14 @@ export function ArtifactCommentsPanel({
           </div>
         ) : (
           <p className="muted small artifact-anchor-hint">
-            Tip: select text in a document, cells in a sheet, or pin a point on a 3D model to
-            anchor a comment, or mention <code>@ai</code> for a targeted diff.
+            {supportsInlineAiPatch ? (
+              <>
+                Tip: select text in a document, cells in a sheet, or pin a point on a 3D model to
+                anchor a comment, or mention <code>@ai</code> for a targeted diff.
+              </>
+            ) : (
+              'Pin a point on the 3D model to anchor a comment. Use Edit with AI or parametric sliders to update 3D geometry.'
+            )}
           </p>
         )}
 
@@ -311,9 +319,19 @@ export function ArtifactCommentsPanel({
           rows={2}
           value={draftBody}
           onChange={(e) => setDraftBody(e.target.value)}
-          placeholder="Add a comment or write @ai to propose a targeted edit…"
+          placeholder={
+            supportsInlineAiPatch
+              ? 'Add a comment or write @ai to propose a targeted edit…'
+              : 'Add a pinned comment on this 3D model…'
+          }
           aria-label="New comment"
         />
+
+        {!supportsInlineAiPatch && pendingAnchor ? (
+          <p className="muted small artifact-anchor-hint">
+            Use Edit with AI or parametric sliders to update 3D geometry.
+          </p>
+        ) : null}
 
         <ButtonGroup>
           <Button
@@ -324,11 +342,11 @@ export function ArtifactCommentsPanel({
           >
             {submitting
               ? 'Posting…'
-              : commentMentionsAi(draftBody)
+              : supportsInlineAiPatch && commentMentionsAi(draftBody)
                 ? 'Post & Ask AI'
                 : 'Post comment'}
           </Button>
-          {!commentMentionsAi(draftBody) ? (
+          {supportsInlineAiPatch && !commentMentionsAi(draftBody) ? (
             <Button
               variant="secondary"
               size="sm"
@@ -348,7 +366,9 @@ export function ArtifactCommentsPanel({
             description={
               filter === 'resolved'
                 ? 'Resolved inline threads will appear here.'
-                : 'Select lines in a document, a range in a sheet, or pin a point on a 3D model, then post a comment or @ai patch request.'
+                : supportsInlineAiPatch
+                  ? 'Select lines in a document, a range in a sheet, or pin a point on a 3D model, then post a comment or @ai patch request.'
+                  : 'Pin a point on the 3D model to post a comment. Use Edit with AI or parametric sliders to update 3D geometry.'
             }
             className="compact-empty"
           />
@@ -357,7 +377,7 @@ export function ArtifactCommentsPanel({
             const isAuthor = Boolean(currentUserId && comment.authorUserId === currentUserId)
             const canResolve = isAuthor || canEdit
             const canDelete = isAuthor || isCreator
-            const canAsk = isAuthor || canEdit
+            const canAsk = supportsInlineAiPatch && (isAuthor || canEdit)
             const replies = repliesByParent.get(comment.id) ?? []
             const isAsking = askingId === comment.id
             const isApplying = applyingId === comment.id

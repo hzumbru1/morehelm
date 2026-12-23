@@ -16,7 +16,10 @@ import {
   formatTriangleCount,
   getAvailableModel3dExports,
   initParameterValues,
+  isAllowedGltfResourceUri,
+  parseModel3dPointAnchor,
   resolveViewportThemePalette,
+  sanitizeModel3dPartName,
   type Model3dBoundsMm,
   type Model3dCameraPreset,
   type Model3dClipAxis,
@@ -63,6 +66,8 @@ export interface Model3dViewerProps {
   previewImageUrl?: string | null
   editable?: boolean
   rebuilding?: boolean
+  highlightAnchor?: string | null
+  highlightAnchorNonce?: number
   onRebuild?: (params: Record<string, number>) => Promise<void>
   onRequestComment?: (anchor: Model3dPointAnchor) => void
   onExportFormat?: (format: Model3dExportFormat) => void
@@ -88,6 +93,7 @@ interface MeshRecord {
   parentWorldMatrixInv: THREE.Matrix4
   isExplodeTarget: boolean
   explodeIndex: number
+  explodeCarrier?: MeshRecord
   currentWorldDelta: THREE.Vector3
 }
 
@@ -223,6 +229,44 @@ function hasMeshAncestor(mesh: THREE.Mesh, stopAt: THREE.Object3D): boolean {
   return false
 }
 
+function findExplodeCarrier(
+  mesh: THREE.Mesh,
+  stopAt: THREE.Object3D,
+  recordByMesh: ReadonlyMap<THREE.Mesh, MeshRecord>,
+): MeshRecord | undefined {
+  let parent = mesh.parent
+  while (parent && parent !== stopAt) {
+    if (parent instanceof THREE.Mesh) {
+      const rec = recordByMesh.get(parent)
+      if (rec?.isExplodeTarget) return rec
+    }
+    parent = parent.parent
+  }
+  return undefined
+}
+
+function clearLoadedModel(sceneCtrl: SceneController): void {
+  if (sceneCtrl.modelRoot) {
+    const sharedSkip = new Set<THREE.Material>([sceneCtrl.xrayMaterial])
+    sceneCtrl.scene.remove(sceneCtrl.modelRoot)
+    disposeObjectSubtree(sceneCtrl.modelRoot, sharedSkip)
+    const disposedMats = new Set<THREE.Material>()
+    for (const prev of sceneCtrl.meshRecords) {
+      for (const snap of prev.shadedMaterials) {
+        if (!disposedMats.has(snap.material)) {
+          disposedMats.add(snap.material)
+          disposeMaterialWithTextures(snap.material)
+        }
+      }
+    }
+    sceneCtrl.meshRecords = []
+    sceneCtrl.explodeTargetCount = 0
+    sceneCtrl.modelRoot = null
+  }
+  sceneCtrl.activePin = null
+  sceneCtrl.pinGroup.visible = false
+}
+
 function countGeometryTriangles(geom: THREE.BufferGeometry): number {
   if (geom.index) {
     return Math.floor(geom.index.count / 3)
@@ -288,6 +332,8 @@ export function Model3dViewer({
   previewImageUrl,
   editable = false,
   rebuilding = false,
+  highlightAnchor = null,
+  highlightAnchorNonce = 0,
   onRebuild,
   onRequestComment,
   onExportFormat,
@@ -479,7 +525,7 @@ export function Model3dViewer({
         : undefined
       const worldPos = ctrl.activePin.unexplodedWorldPoint.clone()
       if (matched) {
-        worldPos.add(matched.currentWorldDelta)
+        worldPos.add((matched.explodeCarrier ?? matched).currentWorldDelta)
       }
       ctrl.activePin.markerWorldPoint.copy(worldPos)
       ctrl.pinGroup.position.copy(worldPos)
@@ -709,7 +755,7 @@ export function Model3dViewer({
       const partName = matched?.partName ?? 'model'
       const unexplodedPoint = validHit.point.clone()
       if (matched) {
-        unexplodedPoint.sub(matched.currentWorldDelta)
+        unexplodedPoint.sub((matched.explodeCarrier ?? matched).currentWorldDelta)
       }
 
       const anchor = formatModel3dPointAnchor({
@@ -781,20 +827,7 @@ export function Model3dViewer({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost)
       controls.dispose()
 
-      const sharedSkip = new Set<THREE.Material>([ctrl.xrayMaterial])
-      if (ctrl.modelRoot) {
-        scene.remove(ctrl.modelRoot)
-        disposeObjectSubtree(ctrl.modelRoot, sharedSkip)
-      }
-      const disposedMats = new Set<THREE.Material>()
-      for (const rec of ctrl.meshRecords) {
-        for (const snap of rec.shadedMaterials) {
-          if (!disposedMats.has(snap.material)) {
-            disposedMats.add(snap.material)
-            disposeMaterialWithTextures(snap.material)
-          }
-        }
-      }
+      clearLoadedModel(ctrl)
       if (ctrl.gridHelper) {
         scene.remove(ctrl.gridHelper)
         disposeObjectSubtree(ctrl.gridHelper)
@@ -818,6 +851,11 @@ export function Model3dViewer({
     const ctrl = controllerRef.current
     if (!ctrl || isWebglFallback) return
     if (!glbUrl?.trim()) {
+      clearLoadedModel(ctrl)
+      setComputedBounds(null)
+      setComputedTriangles(null)
+      setLoadedPartCount(0)
+      setPinnedAnchor(null)
       setLoadError('No 3D geometry URL is available for this artifact.')
       setLoadingModel(false)
       return
@@ -844,7 +882,15 @@ export function Model3dViewer({
           throw new Error('3D model payload is empty or corrupt.')
         }
 
-        const loader = new GLTFLoader()
+        // Enforce 100% offline parsing: reject any external or same-origin URI referenced inside a GLB.
+        const loadingManager = new THREE.LoadingManager()
+        loadingManager.setURLModifier((url) => {
+          if (!isAllowedGltfResourceUri(url)) {
+            throw new Error('Blocked external or same-origin URI inside 3D GLB asset.')
+          }
+          return url
+        })
+        const loader = new GLTFLoader(loadingManager)
         const gltf = await new Promise<GLTF>((resolve, reject) => {
           loader.parse(
             buffer,
@@ -868,22 +914,7 @@ export function Model3dViewer({
         }
 
         // Clean up any previous loaded model without disposing shared xrayMaterial
-        if (sceneCtrl.modelRoot) {
-          const sharedSkip = new Set<THREE.Material>([sceneCtrl.xrayMaterial])
-          sceneCtrl.scene.remove(sceneCtrl.modelRoot)
-          disposeObjectSubtree(sceneCtrl.modelRoot, sharedSkip)
-          const disposedMats = new Set<THREE.Material>()
-          for (const prev of sceneCtrl.meshRecords) {
-            for (const snap of prev.shadedMaterials) {
-              if (!disposedMats.has(snap.material)) {
-                disposedMats.add(snap.material)
-                disposeMaterialWithTextures(snap.material)
-              }
-            }
-          }
-          sceneCtrl.meshRecords = []
-          sceneCtrl.modelRoot = null
-        }
+        clearLoadedModel(sceneCtrl)
 
         const modelRoot = new THREE.Group()
         modelRoot.add(gltf.scene)
@@ -907,6 +938,7 @@ export function Model3dViewer({
 
         // Snapshot meshes, cloned shaded materials, initial positions, and triangle counts
         const records: MeshRecord[] = []
+        const recordByMesh = new Map<THREE.Mesh, MeshRecord>()
         let totalTriangles = 0
         let explodeIndexCounter = 0
 
@@ -951,8 +983,11 @@ export function Model3dViewer({
 
           const explodeTarget = !hasMeshAncestor(obj, gltf.scene)
           const explodeIdx = explodeTarget ? explodeIndexCounter++ : -1
+          const explodeCarrier = explodeTarget
+            ? undefined
+            : findExplodeCarrier(obj, gltf.scene, recordByMesh)
 
-          records.push({
+          const record: MeshRecord = {
             mesh: obj,
             partName: resolveMeshPartName(
               obj,
@@ -968,8 +1003,11 @@ export function Model3dViewer({
             parentWorldMatrixInv,
             isExplodeTarget: explodeTarget,
             explodeIndex: explodeIdx,
+            explodeCarrier,
             currentWorldDelta: new THREE.Vector3(),
-          })
+          }
+          records.push(record)
+          recordByMesh.set(obj, record)
         })
 
         sceneCtrl.meshRecords = records
@@ -1008,6 +1046,11 @@ export function Model3dViewer({
         setLoadingModel(false)
       } catch (err) {
         if (abortController.signal.aborted) return
+        clearLoadedModel(sceneCtrl)
+        setComputedBounds(null)
+        setComputedTriangles(null)
+        setLoadedPartCount(0)
+        setPinnedAnchor(null)
         setLoadError(err instanceof Error ? err.message : 'Failed to load 3D model.')
         setLoadingModel(false)
       }
@@ -1042,6 +1085,60 @@ export function Model3dViewer({
     if (!ctrl || ctrl.disposed) return
     applyExplode(ctrl, explodePercent)
   }, [explodePercent, applyExplode])
+
+  // Clear pin mode if commenting is disabled (e.g. read-only share link)
+  useEffect(() => {
+    if (!onRequestComment && pinMode) {
+      setPinMode(false)
+    }
+  }, [onRequestComment, pinMode])
+
+  // Focus & highlight a comment's `part:<name>@x,y,z` pin when requested by parent
+  const lastAppliedHighlightRef = useRef<string>('')
+  useEffect(() => {
+    if (!highlightAnchor) {
+      lastAppliedHighlightRef.current = ''
+      return
+    }
+    const ctrl = controllerRef.current
+    if (!ctrl || ctrl.disposed || loadedPartCount === 0) return
+    const key = `${highlightAnchor}#${highlightAnchorNonce}`
+    if (lastAppliedHighlightRef.current === key) return
+    const parsed = parseModel3dPointAnchor(highlightAnchor)
+    if (!parsed) return
+    lastAppliedHighlightRef.current = key
+
+    const matched = ctrl.meshRecords.find(
+      (r) =>
+        sanitizeModel3dPartName(r.partName) === parsed.partName ||
+        r.partName === parsed.partName,
+    )
+    const unexplodedPoint = new THREE.Vector3(parsed.point.x, parsed.point.y, parsed.point.z)
+    const worldPos = unexplodedPoint.clone()
+    if (matched) {
+      worldPos.add((matched.explodeCarrier ?? matched).currentWorldDelta)
+    }
+
+    const anchor = formatModel3dPointAnchor({
+      partName: matched?.partName ?? parsed.partName,
+      point: parsed.point,
+      title: manifestRef.current.title,
+    })
+
+    const markerScale = Math.max(ctrl.modelRadius * 0.024, 0.35)
+    ctrl.pinGroup.scale.setScalar(markerScale)
+    ctrl.pinGroup.position.copy(worldPos)
+    ctrl.pinGroup.visible = true
+    ctrl.activePin = {
+      anchor,
+      mesh: matched?.mesh ?? null,
+      unexplodedWorldPoint: unexplodedPoint,
+      markerWorldPoint: worldPos.clone(),
+    }
+    ctrl.controls.target.copy(worldPos)
+    ctrl.controls.update()
+    setPinnedAnchor(anchor)
+  }, [highlightAnchor, highlightAnchorNonce, loadedPartCount])
 
   function handleCameraPreset(preset: Model3dCameraPreset) {
     setActivePreset(preset)
@@ -1110,15 +1207,15 @@ export function Model3dViewer({
         {displayPartCount > 1 ? <Tag tone="neutral">{displayPartCount} parts</Tag> : null}
 
         <ButtonGroup align="end" style={{ marginLeft: 'auto' }}>
-          {!webglFallbackReason ? (
+          {!webglFallbackReason && onRequestComment ? (
             <Button
               variant={pinMode ? 'tonal' : 'secondary'}
               size="sm"
               aria-pressed={pinMode}
               onClick={() => setPinMode((prev) => !prev)}
-              title="Click any surface on the 3D model to pin a coordinate for @ai comments"
+              title="Click any surface on the 3D model to pin a coordinate for comments"
             >
-              {pinMode ? 'Pin / @ai (Active)' : 'Pin / @ai'}
+              {pinMode ? 'Pin comment (Active)' : 'Pin comment'}
             </Button>
           ) : null}
           {exportDropdown}
@@ -1233,7 +1330,7 @@ export function Model3dViewer({
                   onRequestComment(pinnedAnchor)
                 }}
               >
-                Comment / @ai
+                Comment on pin
               </Button>
             ) : null}
             <Button variant="ghost" size="sm" onClick={clearPin}>
@@ -1241,9 +1338,9 @@ export function Model3dViewer({
             </Button>
           </ButtonGroup>
         </div>
-      ) : pinMode && !webglFallbackReason ? (
+      ) : pinMode && onRequestComment && !webglFallbackReason ? (
         <Banner tone="accent">
-          Click any face on the 3D model to place a coordinate pin for comments or @ai edits. Drag to orbit normally.
+          Click any face on the 3D model to place a coordinate pin for a comment. Drag to orbit normally.
         </Banner>
       ) : null}
 

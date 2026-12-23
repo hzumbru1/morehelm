@@ -147,6 +147,7 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
         return
       }
       hydrate(updated)
+      window.dispatchEvent(new CustomEvent('overseeker:governance-changed', { detail: updated }))
       setSsoReadiness(await getSsoReadiness().catch(() => null))
       // A repointed or cleared webhook drops its old backlog on save,
       // so the delivery line has to be re-read or it keeps describing

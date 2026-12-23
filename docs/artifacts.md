@@ -71,7 +71,7 @@ Rules:
 | `sheet` | sheet, csv, tsv | A grid: header row, numeric cells right-aligned |
 | `slides` | slides | A deck: one slide at a time, prev/next + arrow keys |
 | `app` | app, interactive | Sandboxed iframe (`allow-scripts` only) with reload & `.html` export |
-| `model3d` | model3d | Offline bundled Three.js viewport (orbit, section, explode, parameter sliders, `@ai` 3D pins, STEP/STL/3MF/GLB/PY exports) |
+| `model3d` | model3d | Offline bundled Three.js viewport (orbit, section, explode, parameter sliders, 3D surface pin comments, STEP/STL/3MF/GLB/PY exports) |
 | `svg` | svg | Sandboxed iframe (`srcDoc`), no scripts |
 | `code` | everything else | Plain `<pre>` text |
 
@@ -255,14 +255,20 @@ Two paths, one store:
   blob belonging to a `model3d` artifact (verifies `org_id`, parent artifact
   visibility, and manifest membership via `collectModel3dBlobIds`; returns `404`
   on any cross-org or cross-artifact lookup and serves `X-Content-Type-Options: nosniff`
-  with a `sandbox` CSP).
+  with a `sandbox` CSP and `Cache-Control: no-store`).
+- `GET /api/artifacts/shared/:token/blobs/:blobId` — download a binary CAD blob
+  for an org-shared `model3d` link (`/#artifact=<token>`) with authenticated org
+  session checks, `requireSharedArtifactRow`, manifest blob membership
+  verification (optional `?version=`), and the same `nosniff` / `sandbox` CSP /
+  `no-store` headers.
 - `POST /api/artifacts/:id/rebuild {parameters}` — re-run a `model3d`
   artifact's stored parametric `build123d` script with updated numeric parameter
-  values in the sandboxed CAD runner, store fresh blobs, and append a new
-  artifact version.
+  values in the sandboxed CAD runner, store fresh blobs transactionally, and
+  append a new artifact version (rate-limited per user).
 - `POST /api/artifacts/import-3d` — directly upload a `.glb`, `.step`, `.stp`,
-  `.stl`, or `.3mf` file (validated for magic bytes and the 25 MiB cap, converted
-  to `.glb` when needed) as a new `model3d` artifact.
+  `.stl`, or `.3mf` file (rate-limited per user; validated for magic bytes,
+  GLB v2 JSON URI allowlist, 3MF ZIP EOCD/zip-bomb checks, and the 25 MiB cap;
+  converted to `.glb` when needed) as a new `model3d` artifact.
 - `GET /api/artifacts/:id/export?format=&version=` — download one
   version (below).
 
@@ -343,7 +349,10 @@ on external CDNs or bare host Python execution.
 `apps/web/src/components/Model3dViewer.tsx` is lazy-loaded via `React.lazy`,
 splitting `three` into an on-demand offline Vite chunk (zero external network
 requests). The viewer fetches `.glb` geometry from same-origin
-`GET /api/artifacts/:id/blobs/:blobId` and provides:
+`GET /api/artifacts/:id/blobs/:blobId` (or
+`GET /api/artifacts/shared/:token/blobs/:blobId` when opened from an org share
+link), configures a `THREE.LoadingManager` URL guard blocking any non-`blob:` /
+non-`data:` URI, and provides:
 
 - **Camera & render controls:** orbit/pan/zoom (`OrbitControls`), camera presets
   (`Iso`, `Front`, `Top`, `Right`, `Fit`), and render modes (`Shaded`,
@@ -360,10 +369,14 @@ requests). The viewer fetches `.glb` geometry from same-origin
   numeric `parameters`, labeled sliders let users adjust dimensions and click
   **Rebuild** (`POST /api/artifacts/:id/rebuild`) to generate a new immutable
   version.
-- **Click-to-annotate `@ai` 3D pins:** enable **Pin / @ai** mode and click any
-  mesh face to drop a 3D marker and create a `model3d_point` comment anchor
+- **Click-to-annotate 3D pin comments:** enable **Pin** mode and click any mesh
+  face to drop a 3D marker and create a `model3d_point` comment anchor
   (`part:<partName>@x,y,z` rounded to `0.1 mm`) directly in the artifact comments
-  panel, where teammates or `@ai` can inspect and patch the design.
+  panel (clicking an anchor focuses the camera on that point). Pinned 3D
+  comments are for review and collaboration; inline `@ai` text patching is
+  disabled for `model3d` manifests — update geometry instead via the parametric
+  sliders (`POST /api/artifacts/:id/rebuild`) or by iterating in chat with
+  `overseeker-cad`.
 - **1-click CAD exports:** download `.step`, `.stl`, `.3mf`, `.glb`, or `.py`
   for any version from the viewer toolbar or `GET /api/artifacts/:id/export`.
 - **Graceful WebGL fallback:** if WebGL cannot initialize (headless CI, older
@@ -381,17 +394,31 @@ run strictly inside an isolated container (`deploy/cad-runner/Dockerfile` +
   (multi-arch `linux/amd64` + `linux/arm64`, Python 3.12 + `build123d` +
   `trimesh` + `numpy`, non-root UID `1000` `caduser`), overridable via
   `OVERSEEKER_CAD_RUNNER_IMAGE`.
-- **Fail-closed sandbox flags:** every invocation passes `--rm --network=none`,
-  `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`,
-  `--tmpfs /tmp:rw,noexec,nosuid,size=256m`, `--pids-limit 64`, `--memory 2g`,
-  `--cpus 2`, `--user 1000:1000`, and a hard kill timeout (default 60 s). Bare
+- **Fail-closed sandbox flags & `--stdio` tar streaming (zero host bind mounts):**
+  every invocation passes `--rm -i --network=none`, `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges`, `--read-only`,
+  `--tmpfs /tmp:rw,noexec,nosuid,size=256m`,
+  `--tmpfs /work:rw,nosuid,size=512m,uid=1000,gid=1000`, `--pids-limit 64`,
+  `--memory 2g`, `--cpus 2`, `--user 1000:1000`, `<image> <command> --stdio`,
+  a bounded concurrency semaphore (default 2 active / 8 queued, returning 503 on
+  saturation), and a hard kill timeout (default 60 s). Inputs and `/work/out/*`
+  outputs stream over container `stdin`/`stdout` as bounded POSIX USTAR/PAX tar
+  archives (capped at 102 MiB; script/library stdout redirected to stderr) with
+  zero `-v` host bind mounts — working identically across macOS Colima/Lima,
+  non-UID-1000 Linux hosts, Windows Docker Desktop, and Dockerized hubs. Bare
   host `python3` or shell interpreters are never executed.
-- **Input & output hardening:** validates magic bytes for every format
-  (`glTF` for `.glb`, `ISO-10303-21;` within first 512 bytes for `.step`/`.stp`
-  including non-UTF8 headers, ASCII/binary structure for `.stl`, and ZIP header
-  + entry-count / uncompressed-size / zip-slip checks for `.3mf`), caps every
-  blob at 25 MiB, rejects container-created symlinks via `lstat`, and strips
-  host temporary paths from stderr/errors.
+- **Input & output hardening:** validates magic bytes and binary structure for
+  every format (GLB v2 header, exact declared length, `0x4E4F534A` JSON chunk,
+  and a strict `data:`-only URI allowlist for `buffers[i].uri` and
+  `images[i].uri` so Three.js `GLTFLoader` can never fetch external or
+  same-origin URLs; `ISO-10303-21;` within first 512 bytes for `.step`/`.stp`
+  including non-UTF8 headers; ASCII/binary structure for `.stl`; and ZIP local
+  header + mandatory EOCD `PK\x05\x06` + entry-count / uncompressed-size /
+  zip-slip checks for `.3mf`), caps every blob at 25 MiB, exports GLB directly
+  from `trimesh.Scene` in millimeters (1 mesh per named part), keeps Python
+  builtins (`id`, `min`, `max`, `round`, etc.) unshadowed in `runner.py`,
+  rejects tar symlinks/hardlinks/traversal, and strips host paths from
+  stderr/errors.
 
 ### Run-scoped `overseeker-cad` MCP bridge & SolidWorks / Autodesk interoperability
 
@@ -420,12 +447,14 @@ revoked automatically when the run finishes or cancels) exposing two tools:
 3. After exporting, the agent invokes `cad_ingest_model` with the exported
    `devicePath` (for example `C:\Users\demo\Exports\Main Bracket.step`) and
    `engine: 'solidworks'` or `'autodesk'`.
-4. The hub fetches the raw bytes over the authenticated Open Terminal binary
-   file endpoint (`readOpenTerminalBinaryFile`, handling Windows backslashes,
-   spaces, and non-UTF8 STEP headers without shell interpolation), converts the
-   model to normalized `.glb` inside the `--network=none` CAD runner container,
+4. The hub fetches the raw binary bytes over the authenticated Open Terminal
+   endpoint `GET /files/view?path=...&preview=false` (falling back to
+   `GET /files/read` only on HTTP 404 for legacy servers, handling Windows
+   backslashes, spaces, binary `.glb`/`.3mf`/`.stl`, and non-UTF8 Latin-1 STEP
+   headers without shell interpolation), converts the model to normalized `.glb`
+   inside the `--network=none` CAD runner container via `--stdio` tar streaming,
    and opens the interactive `model3d` artifact right in chat — giving users
-   orbit, cross-section, exploded view, `@ai` 3D pin comments, version history,
+   orbit, cross-section, exploded view, 3D pin comments, version history,
    and 1-click downloads on any browser or mobile device.
 5. Teams can also upload local `.step`, `.stp`, `.stl`, `.3mf`, or `.glb` files
    directly from **Artifacts → Import 3D model** (`POST /api/artifacts/import-3d`).

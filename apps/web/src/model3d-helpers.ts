@@ -63,6 +63,11 @@ export interface Model3dPointAnchor {
   anchorQuote: string
 }
 
+export interface ParsedModel3dPointAnchor {
+  partName: string
+  point: Model3dVec3
+}
+
 export type Model3dExportFormat = 'glb' | 'step' | 'stl' | '3mf' | 'py'
 
 export type Model3dCameraPreset = 'iso' | 'front' | 'top' | 'right' | 'fit'
@@ -151,6 +156,32 @@ export function formatModel3dPointAnchor(input: {
     anchorRef,
     anchorQuote,
   }
+}
+
+/** Parse a `part:<name>@x,y,z` `model3d_point` comment anchor back into part name and mm coordinates. */
+export function parseModel3dPointAnchor(
+  anchorRef: string | null | undefined,
+): ParsedModel3dPointAnchor | null {
+  const trimmed = (anchorRef ?? '').trim()
+  if (!trimmed) return null
+  const match = /^part:([^@]+)@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(trimmed)
+  if (!match) return null
+  const partName = match[1]!.trim()
+  const x = Number(match[2])
+  const y = Number(match[3])
+  const z = Number(match[4])
+  if (!partName || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null
+  return { partName, point: { x, y, z } }
+}
+
+/**
+ * Only `blob:` (internal GLB binary bufferView object URLs) and `data:` URIs
+ * are allowed inside Three.js `GLTFLoader` so crafted `.glb` files can never
+ * trigger external or same-origin network requests.
+ */
+export function isAllowedGltfResourceUri(url: string): boolean {
+  const trimmed = url.trim().toLowerCase()
+  return trimmed.startsWith('blob:') || trimmed.startsWith('data:')
 }
 
 function formatDimensionValue(value: number): string {

@@ -126,6 +126,9 @@ export function ArtifactLibrary({
     maxViewportRatio: 0.5,
   })
 
+  const onSharedTokenConsumedRef = useRef(onSharedTokenConsumed)
+  onSharedTokenConsumedRef.current = onSharedTokenConsumed
+
   useEffect(() => {
     if (!initialSharedToken) return
     let cancelled = false
@@ -143,12 +146,12 @@ export function ArtifactLibrary({
         if (!cancelled) setError(errorMessage(err))
       })
       .finally(() => {
-        onSharedTokenConsumed?.()
+        if (!cancelled) onSharedTokenConsumedRef.current?.()
       })
     return () => {
       cancelled = true
     }
-  }, [initialSharedToken, onSharedTokenConsumed])
+  }, [initialSharedToken])
 
   // Only the latest reload may render: without sequencing, a slow
   // earlier search resolving after a newer one overwrote the list
@@ -686,6 +689,8 @@ function ArtifactDetail({
     endRow: number
     endCol: number
   } | null>(null)
+  const [highlightModel3dAnchor, setHighlightModel3dAnchor] = useState<string | null>(null)
+  const [highlightModel3dNonce, setHighlightModel3dNonce] = useState(0)
 
   const wsRef = useRef<WebSocket | null>(null)
   const collabRevisionRef = useRef<number>(initialDetail?.currentVersion ?? 1)
@@ -733,9 +738,21 @@ function ArtifactDetail({
     }
   }, [artifactId, initialDetail])
 
-  // Load inline comments
+  // Load inline comments (skip for read-only share-link viewers without direct visibility)
   useEffect(() => {
     if (!detail) return
+    const directReadOnlyShare = Boolean(
+      shareToken &&
+        currentUserId &&
+        detail.createdBy &&
+        detail.createdBy !== currentUserId &&
+        !detail.orgEditable,
+    )
+    if (directReadOnlyShare) {
+      setComments([])
+      setCommentsOpen(false)
+      return
+    }
     let cancelled = false
     listArtifactComments(artifactId)
       .then((list) => {
@@ -747,7 +764,7 @@ function ArtifactDetail({
     return () => {
       cancelled = true
     }
-  }, [artifactId, detail?.id])
+  }, [artifactId, detail?.id, shareToken, currentUserId, detail?.createdBy, detail?.orgEditable])
 
   // Live WebSocket room connection with clean backoff & teardown
   useEffect(() => {
@@ -974,7 +991,22 @@ function ArtifactDetail({
 
   const isCreator = !currentUserId || !detail.createdBy || detail.createdBy === currentUserId
   const canEdit = isCreator || Boolean(detail.orgEditable)
+  const directReadOnlyShare = Boolean(shareToken && !isCreator && !detail.orgEditable)
+  const viewerShareToken = shareToken && !isCreator ? shareToken : undefined
   const remotePeers = peers.filter((p) => p.clientId !== collabClientIdRef.current)
+
+  async function handleEditWithAiClick() {
+    if (!onEditWithAi || !detail || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onEditWithAi(detail)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function handleToggleOrgEditable(next: boolean) {
     if (!detail || !isCreator || busy) return
@@ -1254,6 +1286,9 @@ function ArtifactDetail({
     if (anchorKind === 'sheet_range' && anchorRef) {
       const parsed = parseSheetRangeRef(anchorRef)
       if (parsed) setHighlightSheetRange(parsed)
+    } else if (anchorKind === 'model3d_point' && anchorRef) {
+      setHighlightModel3dAnchor(anchorRef)
+      setHighlightModel3dNonce((n) => n + 1)
     }
   }
 
@@ -1390,20 +1425,21 @@ function ArtifactDetail({
         currentUserId={currentUserId}
         commentsCount={rootCommentsCount}
         openCommentsCount={openCommentsCount}
-        commentsOpen={commentsOpen}
+        commentsOpen={commentsOpen && !directReadOnlyShare}
         onToggleComments={() => setCommentsOpen((prev) => !prev)}
+        showCommentsButton={!directReadOnlyShare}
         busy={busy}
       />
 
       {error ? <Banner tone="danger">{error}</Banner> : null}
 
       <div className="artifact-actions-row">
-        {onEditWithAi && !editing ? (
+        {onEditWithAi && !editing && !directReadOnlyShare ? (
           <button
             type="button"
             className="primary small"
             disabled={busy}
-            onClick={() => void onEditWithAi(detail)}
+            onClick={() => void handleEditWithAiClick()}
           >
             Edit with AI
           </button>
@@ -1495,7 +1531,7 @@ function ArtifactDetail({
 
       <div
         className={
-          commentsOpen
+          commentsOpen && !directReadOnlyShare
             ? 'artifact-collab-workspace artifact-collab-workspace-with-comments'
             : 'artifact-collab-workspace'
         }
@@ -1546,6 +1582,7 @@ function ArtifactDetail({
                     <KindView
                       kind={detail.kind}
                       artifactId={detail.id}
+                      shareToken={viewerShareToken}
                       title={detail.title}
                       content={editText}
                     />
@@ -1558,6 +1595,7 @@ function ArtifactDetail({
               <KindView
                 kind={detail.kind}
                 artifactId={detail.id}
+                shareToken={viewerShareToken}
                 version={viewingOld ? shownVersion : undefined}
                 title={detail.title}
                 content={viewContent}
@@ -1569,7 +1607,9 @@ function ArtifactDetail({
                     ? handleRebuildModel3d
                     : undefined
                 }
-                onRequestModel3dComment={!viewingOld ? handleRequestModel3dComment : undefined}
+                onRequestModel3dComment={
+                  !viewingOld && !directReadOnlyShare ? handleRequestModel3dComment : undefined
+                }
                 onExportModel3d={
                   detail.kind === 'model3d'
                     ? (fmt: Model3dExportFormat) => void handleExport(fmt)
@@ -1596,17 +1636,23 @@ function ArtifactDetail({
                     ? handleLiveSheetCellEdit
                     : undefined
                 }
-                onRequestDocumentComment={!viewingOld ? handleRequestDocumentComment : undefined}
-                onRequestSheetComment={!viewingOld ? handleRequestSheetComment : undefined}
+                onRequestDocumentComment={
+                  !viewingOld && !directReadOnlyShare ? handleRequestDocumentComment : undefined
+                }
+                onRequestSheetComment={
+                  !viewingOld && !directReadOnlyShare ? handleRequestSheetComment : undefined
+                }
                 onCursorChange={handleCursorChange}
                 remotePeers={remotePeers}
                 highlightSheetRange={highlightSheetRange}
+                highlightModel3dAnchor={highlightModel3dAnchor}
+                highlightModel3dNonce={highlightModel3dNonce}
               />
             </div>
           )}
         </div>
 
-        {commentsOpen ? (
+        {commentsOpen && !directReadOnlyShare ? (
           <ArtifactCommentsPanel
             artifact={detail}
             comments={comments}
@@ -1696,6 +1742,7 @@ function ArtifactDetail({
 function KindView({
   kind,
   artifactId,
+  shareToken,
   version,
   title,
   content,
@@ -1713,9 +1760,12 @@ function KindView({
   onCursorChange,
   remotePeers = [],
   highlightSheetRange = null,
+  highlightModel3dAnchor = null,
+  highlightModel3dNonce = 0,
 }: {
   kind: RichArtifactKind
   artifactId?: string
+  shareToken?: string
   version?: number
   title?: string
   content: string
@@ -1733,6 +1783,8 @@ function KindView({
   onCursorChange?: (cursor: ArtifactPresenceCursor | null) => void
   remotePeers?: ArtifactCollabPeer[]
   highlightSheetRange?: { startRow: number; startCol: number; endRow: number; endCol: number } | null
+  highlightModel3dAnchor?: string | null
+  highlightModel3dNonce?: number
 }) {
   if (kind === 'document') {
     return (
@@ -1764,10 +1816,13 @@ function KindView({
     return (
       <Model3dView
         artifactId={artifactId}
+        shareToken={shareToken}
         version={version}
         content={content}
         editable={editableModel3d}
         rebuilding={rebuildingModel3d}
+        highlightAnchor={highlightModel3dAnchor}
+        highlightAnchorNonce={highlightModel3dNonce}
         onRebuild={onRebuildModel3d}
         onRequestComment={onRequestModel3dComment}
         onExportFormat={onExportModel3d}
