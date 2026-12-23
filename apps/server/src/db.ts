@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '55'
+export const SCHEMA_VERSION = '56'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1956,6 +1956,29 @@ CREATE INDEX IF NOT EXISTS idx_browser_extension_tokens_org_user
 
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS browser_bridge INTEGER NOT NULL DEFAULT 0;
 -- END schema v55.
+
+-- BEGIN schema v56: device sandbox policy, conversation approval modes, and org sandbox governance flags.
+ALTER TABLE devices
+  ADD COLUMN IF NOT EXISTS sandbox_mode TEXT NOT NULL DEFAULT 'none'
+    CHECK (sandbox_mode IN ('none', 'read-only', 'workspace'));
+ALTER TABLE devices
+  ADD COLUMN IF NOT EXISTS sandbox_backend TEXT NOT NULL DEFAULT 'auto'
+    CHECK (sandbox_backend IN ('auto', 'container', 'os-native'));
+ALTER TABLE devices
+  ADD COLUMN IF NOT EXISTS sandbox_network TEXT NOT NULL DEFAULT 'none'
+    CHECK (sandbox_network IN ('none', 'allowlist', 'full'));
+ALTER TABLE devices
+  ADD COLUMN IF NOT EXISTS sandbox_workspace_root TEXT;
+ALTER TABLE conversations
+  ADD COLUMN IF NOT EXISTS approval_mode TEXT NOT NULL DEFAULT 'ask'
+    CHECK (approval_mode IN ('ask', 'auto_sandbox', 'auto_all'));
+ALTER TABLE org_governance_policies
+  ADD COLUMN IF NOT EXISTS require_sandboxed_devices INTEGER NOT NULL DEFAULT 0
+    CHECK (require_sandboxed_devices IN (0, 1));
+ALTER TABLE org_governance_policies
+  ADD COLUMN IF NOT EXISTS allow_auto_approve_unsandboxed INTEGER NOT NULL DEFAULT 1
+    CHECK (allow_auto_approve_unsandboxed IN (0, 1));
+-- END schema v56.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

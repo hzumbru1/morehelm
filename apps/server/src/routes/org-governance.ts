@@ -155,6 +155,14 @@ export function registerOrgGovernanceRoutes(
           : current.allowOrgArtifactLinks
       const requireSsoLogin =
         typeof body.requireSsoLogin === 'boolean' ? body.requireSsoLogin : current.requireSsoLogin
+      const requireSandboxedDevices =
+        typeof body.requireSandboxedDevices === 'boolean'
+          ? body.requireSandboxedDevices
+          : current.requireSandboxedDevices
+      const allowAutoApproveUnsandboxed =
+        typeof body.allowAutoApproveUnsandboxed === 'boolean'
+          ? body.allowAutoApproveUnsandboxed
+          : current.allowAutoApproveUnsandboxed
       // The SSO transition is checked inside the write transaction
       // below, under the org lock, not here (#36).
 
@@ -325,16 +333,19 @@ export function registerOrgGovernanceRoutes(
         await tx.run(
           `INSERT INTO org_governance_policies
              (org_id, mandatory_instructions, allow_computer_use, allow_ephemeral_chats,
-              allow_org_artifact_links, require_sso_login, allowed_models_json,
+              allow_org_artifact_links, require_sso_login, require_sandboxed_devices,
+              allow_auto_approve_unsandboxed, allowed_models_json,
               per_user_monthly_token_limit, conversation_retention_days,
               siem_webhook_url, siem_webhook_secret_ciphertext, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
            ON CONFLICT (org_id) DO UPDATE
              SET mandatory_instructions = EXCLUDED.mandatory_instructions,
                  allow_computer_use = EXCLUDED.allow_computer_use,
                  allow_ephemeral_chats = EXCLUDED.allow_ephemeral_chats,
                  allow_org_artifact_links = EXCLUDED.allow_org_artifact_links,
                  require_sso_login = EXCLUDED.require_sso_login,
+                 require_sandboxed_devices = EXCLUDED.require_sandboxed_devices,
+                 allow_auto_approve_unsandboxed = EXCLUDED.allow_auto_approve_unsandboxed,
                  allowed_models_json = EXCLUDED.allowed_models_json,
                  per_user_monthly_token_limit = EXCLUDED.per_user_monthly_token_limit,
                  conversation_retention_days = EXCLUDED.conversation_retention_days,
@@ -348,6 +359,8 @@ export function registerOrgGovernanceRoutes(
             allowEphemeralChats ? 1 : 0,
             allowOrgArtifactLinks ? 1 : 0,
             requireSsoLogin ? 1 : 0,
+            requireSandboxedDevices ? 1 : 0,
+            allowAutoApproveUnsandboxed ? 1 : 0,
             allowedModelsJson,
             perUserLimit,
             retentionDays,
@@ -382,6 +395,8 @@ export function registerOrgGovernanceRoutes(
           allowEphemeralChats,
           allowOrgArtifactLinks,
           requireSsoLogin,
+          requireSandboxedDevices,
+          allowAutoApproveUnsandboxed,
           perUserMonthlyTokenLimit: perUserLimit,
           conversationRetentionDays: retentionDays,
           siemConfigured: siemWebhookUrl !== null,

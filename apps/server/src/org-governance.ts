@@ -37,6 +37,8 @@ export interface OrgGovernanceRow {
   allow_ephemeral_chats: number
   allow_org_artifact_links: number
   require_sso_login: number
+  require_sandboxed_devices: number
+  allow_auto_approve_unsandboxed: number
   allowed_models_json: string | null
   per_user_monthly_token_limit: string | number | null
   conversation_retention_days: number | null
@@ -51,6 +53,8 @@ export const DEFAULT_ORG_GOVERNANCE: OrgGovernancePolicy = {
   allowEphemeralChats: true,
   allowOrgArtifactLinks: true,
   requireSsoLogin: false,
+  requireSandboxedDevices: false,
+  allowAutoApproveUnsandboxed: true,
   allowedModels: null,
   perUserMonthlyTokenLimit: null,
   conversationRetentionDays: null,
@@ -88,6 +92,8 @@ export function rowToOrgGovernance(
     allowEphemeralChats: row.allow_ephemeral_chats === 1,
     allowOrgArtifactLinks: row.allow_org_artifact_links === 1,
     requireSsoLogin: row.require_sso_login === 1,
+    requireSandboxedDevices: row.require_sandboxed_devices === 1,
+    allowAutoApproveUnsandboxed: row.allow_auto_approve_unsandboxed === 1,
     allowedModels: parseAllowedModels(row.allowed_models_json),
     perUserMonthlyTokenLimit: toNullableNumber(row.per_user_monthly_token_limit),
     conversationRetentionDays: row.conversation_retention_days ?? null,
@@ -103,7 +109,8 @@ export async function getOrgGovernanceRow(
 ): Promise<OrgGovernanceRow | undefined> {
   return db.get<OrgGovernanceRow>(
     `SELECT org_id, mandatory_instructions, allow_computer_use, allow_ephemeral_chats,
-            allow_org_artifact_links, require_sso_login, allowed_models_json,
+            allow_org_artifact_links, require_sso_login, require_sandboxed_devices,
+            allow_auto_approve_unsandboxed, allowed_models_json,
             per_user_monthly_token_limit, conversation_retention_days,
             siem_webhook_url, siem_webhook_secret_ciphertext, updated_at
        FROM org_governance_policies
