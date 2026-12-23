@@ -2,9 +2,10 @@
 """Sandboxed CAD runner CLI for Overseeker.
 
 Clean-room Apache-2.0 entrypoint executed inside a locked-down `--network=none`
-container. Supports two subcommands:
+container. Supports two subcommands, each runnable either directly against
+`/work` or via `--stdio` tar streaming (zero host bind mounts):
 
-  build
+  build [--stdio]
       Reads `/work/script.py` and optional `/work/params.json`, injects `PARAMS`
       and validated finite numeric globals into the script namespace, executes
       the script expecting `result` (Part, Compound, BuildPart, Shape, or
@@ -15,37 +16,51 @@ container. Supports two subcommands:
         /work/out/model.glb
         /work/out/meta.json
 
-  convert <input_filename>
+  convert [--stdio] <input_filename>
       Imports `.step`/`.stp` (via `build123d.import_step`) or
       `.stl`/`.3mf`/`.glb` (via `trimesh`) from strictly inside `/work` and
       writes normalized `/work/out/model.glb` + `/work/out/meta.json`.
+
+When `--stdio` is supplied, reads a tar stream of input files from stdin into
+`/work` (rejecting traversal, symlinks, and special files), runs the command
+with script/library stdout redirected to stderr, and writes a USTAR tar archive
+of `/work/out/*` to stdout.
 """
 
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import keyword
 import math
 import os
 import re
+import stat
 import sys
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 import xml.etree.ElementTree as ET
 
 WORK_DIR = Path("/work").resolve()
 OUT_SUBDIR = "out"
 ALLOWED_INPUT_EXTENSIONS = frozenset({".step", ".stp", ".stl", ".3mf", ".glb"})
 MAX_INPUT_BYTES = 25 * 1024 * 1024
+MAX_OUTPUT_FILE_BYTES = MAX_INPUT_BYTES
+MAX_META_JSON_BYTES = 1 * 1024 * 1024
+MAX_STDIO_INPUT_TAR_BYTES = MAX_INPUT_BYTES + 2 * 1024 * 1024
+MAX_STDIO_OUTPUT_TAR_BYTES = MAX_OUTPUT_FILE_BYTES * 4 + 2 * 1024 * 1024
+MAX_STDIO_TAR_ENTRIES = 16
 MAX_SCRIPT_CHARS = 200_000
 MAX_PARAMS_COUNT = 200
 MAX_3MF_ZIP_ENTRIES = 2_000
 MAX_3MF_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 
 _PARAM_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_RESERVED_PARAM_NAMES = frozenset({"constructor", "prototype", "__proto__"})
 _SAFE_PART_ID_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
@@ -98,7 +113,9 @@ def is_safe_param_identifier(name: str) -> bool:
         return False
     if keyword.iskeyword(name):
         return False
-    if name in {"PARAMS", "result"}:
+    if hasattr(builtins, name):
+        return False
+    if name in {"PARAMS", "result"} or name in _RESERVED_PARAM_NAMES:
         return False
     return True
 
@@ -114,7 +131,7 @@ def validate_params(raw_params: Any) -> dict[str, float]:
 
     validated: dict[str, float] = {}
     for key, val in raw_params.items():
-        if not isinstance(key, str) or not _PARAM_ID_RE.match(key):
+        if not isinstance(key, str) or not _PARAM_ID_RE.match(key) or key in _RESERVED_PARAM_NAMES:
             raise CadCliError(f"Invalid parameter name: {key!r}", exit_code=2)
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             raise CadCliError(f"Parameter {key!r} must be a finite number.", exit_code=2)
@@ -447,19 +464,26 @@ def _write_3mf_from_scene(scene: Any, dest_path: Path) -> None:
 
 
 def _export_shape_to_glb(shape: Any, glb_path: Path, fallback_scene: Any) -> None:
-    """Export build123d Shape to binary glTF (.glb), falling back to trimesh."""
-    try:
-        from build123d import export_gltf
+    """Export named trimesh.Scene directly to binary glTF (.glb) in millimeters.
 
-        export_gltf(shape, str(glb_path), binary=True)
-        if _is_valid_glb_file(glb_path):
-            return
-    except Exception:
-        pass
+    Avoids `build123d.export_gltf`, which scales millimeter geometry by 0.001x
+    into meters and splits each B-Rep face into separate mesh primitives
+    (breaking viewer camera framing, 3D pinning, sectioning, and Explode).
+    """
+    _ = shape
+    if fallback_scene is None:
+        raise CadCliError("Failed to export valid binary glTF (.glb) geometry: empty scene.")
 
     glb_bytes = fallback_scene.export(file_type="glb")
-    if not isinstance(glb_bytes, (bytes, bytearray)) or len(glb_bytes) < 12 or glb_bytes[:4] != b"glTF":
+    if (
+        not isinstance(glb_bytes, (bytes, bytearray))
+        or len(glb_bytes) < 20
+        or glb_bytes[:4] != b"glTF"
+        or int.from_bytes(glb_bytes[4:8], "little") != 2
+    ):
         raise CadCliError("Failed to export valid binary glTF (.glb) geometry.")
+    if len(glb_bytes) > MAX_OUTPUT_FILE_BYTES:
+        raise CadCliError(f"Exported GLB exceeds {MAX_OUTPUT_FILE_BYTES} byte limit.")
     glb_path.write_bytes(bytes(glb_bytes))
 
 
@@ -500,11 +524,196 @@ def _write_meta_json(
     meta_path.write_text(json.dumps(meta, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def cmd_build() -> None:
+class _BoundedReader:
+    """File-like wrapper capping total bytes read from a stdio tar stream."""
+
+    def __init__(self, raw: BinaryIO, max_bytes: int) -> None:
+        self._raw = raw
+        self._max_bytes = max_bytes
+        self._read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self._max_bytes - self._read + 1
+        if remaining <= 0:
+            raise CadCliError(
+                f"Input tar stream exceeds {self._max_bytes} byte limit.",
+                exit_code=2,
+            )
+        to_read = remaining if size is None or size < 0 else min(size, remaining)
+        chunk = self._raw.read(to_read)
+        self._read += len(chunk)
+        if self._read > self._max_bytes:
+            raise CadCliError(
+                f"Input tar stream exceeds {self._max_bytes} byte limit.",
+                exit_code=2,
+            )
+        return chunk
+
+
+def _sanitize_tar_member_name(raw_name: str) -> str:
+    """Validate a flat input tar entry name strictly inside `/work`."""
+    if not isinstance(raw_name, str) or not raw_name:
+        raise CadCliError("Input tar contains empty entry name.", exit_code=2)
+    if _has_control_chars(raw_name) or "\\" in raw_name:
+        raise CadCliError("Input tar entry contains forbidden characters.", exit_code=2)
+    cleaned = raw_name[2:] if raw_name.startswith("./") else raw_name
+    if not cleaned or cleaned in {".", ".."} or cleaned.startswith("/") or "/" in cleaned:
+        raise CadCliError(f"Input tar entry path is forbidden: {raw_name!r}", exit_code=2)
+    return cleaned
+
+
+def _extract_stdin_tar(stream: BinaryIO, work_dir: Path = WORK_DIR) -> list[str]:
+    """Extract a flat tar stream strictly into `work_dir`, rejecting traversal/symlinks/specials."""
+    base_dir = work_dir.resolve()
+    if base_dir.is_symlink() or not base_dir.is_dir():
+        raise CadCliError("Workspace directory /work is unavailable.", exit_code=2)
+
+    bounded = _BoundedReader(stream, MAX_STDIO_INPUT_TAR_BYTES)
+    extracted: list[str] = []
+    seen: set[str] = set()
+    total_extracted = 0
+
+    try:
+        with tarfile.open(fileobj=bounded, mode="r|*") as tf:
+            for member in tf:
+                if len(extracted) >= MAX_STDIO_TAR_ENTRIES:
+                    raise CadCliError(
+                        f"Input tar contains too many entries (max {MAX_STDIO_TAR_ENTRIES}).",
+                        exit_code=2,
+                    )
+                if member.issym() or member.islnk() or not member.isreg():
+                    raise CadCliError(
+                        f"Input tar entry {member.name!r} must be a regular file (symlinks and special files are forbidden).",
+                        exit_code=2,
+                    )
+                clean_name = _sanitize_tar_member_name(member.name)
+                if clean_name in seen:
+                    raise CadCliError(f"Duplicate input tar entry: {clean_name!r}", exit_code=2)
+                seen.add(clean_name)
+
+                if member.size < 0 or member.size > MAX_INPUT_BYTES:
+                    raise CadCliError(
+                        f"Input tar entry {clean_name!r} exceeds {MAX_INPUT_BYTES} byte limit.",
+                        exit_code=2,
+                    )
+                total_extracted += member.size
+                if total_extracted > MAX_STDIO_INPUT_TAR_BYTES:
+                    raise CadCliError("Input tar total extracted size exceeds limit.", exit_code=2)
+
+                dest = resolve_work_path(clean_name, base_dir)
+                if dest.exists() or dest.is_symlink():
+                    raise CadCliError(
+                        f"Refusing to overwrite existing workspace file: {clean_name!r}",
+                        exit_code=2,
+                    )
+
+                src = tf.extractfile(member)
+                if src is None:
+                    raise CadCliError(f"Unable to read input tar entry: {clean_name!r}", exit_code=2)
+
+                written = 0
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(dest, flags, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as out_fh:
+                        while True:
+                            chunk = src.read(65_536)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > MAX_INPUT_BYTES:
+                                raise CadCliError(
+                                    f"Input tar entry {clean_name!r} exceeds {MAX_INPUT_BYTES} byte limit.",
+                                    exit_code=2,
+                                )
+                            out_fh.write(chunk)
+                except Exception:
+                    try:
+                        dest.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+                extracted.append(clean_name)
+    except CadCliError:
+        raise
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise CadCliError(f"Invalid input tar stream: {exc}", exit_code=2) from exc
+
+    if not extracted:
+        raise CadCliError("Input tar stream contained no files.", exit_code=2)
+    return extracted
+
+
+def _write_out_tar(out_dir: Path, stream: BinaryIO) -> int:
+    """Stream regular files in `out_dir` as a bounded USTAR tar archive to `stream`."""
+    if out_dir.is_symlink() or not out_dir.is_dir():
+        raise CadCliError("CAD output directory /work/out is missing or invalid.")
+
+    entries = sorted(out_dir.iterdir(), key=lambda p: p.name)
+    file_specs: list[tuple[str, Path, int]] = []
+    total_tar_bytes = 1024  # Two 512-byte EOF blocks
+
+    for entry in entries:
+        try:
+            st = os.lstat(entry)
+        except OSError as exc:
+            raise CadCliError(f"Failed to inspect output file {entry.name!r}: {exc}") from exc
+
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise CadCliError(
+                f"CAD output {entry.name!r} must be a regular file (symlinks are forbidden)."
+            )
+        if (
+            _has_control_chars(entry.name)
+            or "/" in entry.name
+            or "\\" in entry.name
+            or entry.name in {".", ".."}
+        ):
+            raise CadCliError(f"Unsafe CAD output filename: {entry.name!r}")
+
+        max_bytes = MAX_META_JSON_BYTES if entry.name == "meta.json" else MAX_OUTPUT_FILE_BYTES
+        if st.st_size <= 0:
+            raise CadCliError(f"CAD output {entry.name!r} is empty.")
+        if st.st_size > max_bytes:
+            raise CadCliError(f"CAD output {entry.name!r} exceeds {max_bytes} byte limit.")
+
+        padded = ((st.st_size + 511) // 512) * 512
+        total_tar_bytes += 512 + padded
+        if total_tar_bytes > MAX_STDIO_OUTPUT_TAR_BYTES:
+            raise CadCliError(
+                f"Combined CAD output tar exceeds {MAX_STDIO_OUTPUT_TAR_BYTES} byte limit."
+            )
+        file_specs.append((entry.name, entry, st.st_size))
+
+    if not file_specs:
+        raise CadCliError("CAD runner produced no output files in /work/out.")
+
+    written_files = 0
+    with tarfile.open(fileobj=stream, mode="w|", format=tarfile.USTAR_FORMAT) as tf:
+        for name, path, size in file_specs:
+            info = tarfile.TarInfo(name=name)
+            info.size = size
+            info.mode = 0o644
+            info.mtime = 0
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            info.type = tarfile.REGTYPE
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags)
+            with os.fdopen(fd, "rb") as src:
+                tf.addfile(info, src)
+            written_files += 1
+    stream.flush()
+    return written_files
+
+
+def cmd_build(work_dir: Path = WORK_DIR) -> None:
     """Execute `/work/script.py` with optional `/work/params.json` and export CAD artifacts."""
     from build123d import export_step, export_stl
 
-    script_path = resolve_work_path("script.py")
+    script_path = resolve_work_path("script.py", work_dir)
     if not script_path.is_file():
         raise CadCliError("Missing /work/script.py.", exit_code=2)
     if script_path.stat().st_size > MAX_SCRIPT_CHARS * 4:
@@ -517,18 +726,15 @@ def cmd_build() -> None:
         raise CadCliError(f"/work/script.py exceeds {MAX_SCRIPT_CHARS} character limit.", exit_code=2)
 
     params: dict[str, float] = {}
-    params_path = resolve_work_path("params.json")
+    params_path = resolve_work_path("params.json", work_dir)
     if params_path.is_file():
-        if params_path.stat().st_size > 1 * 1024 * 1024:
+        if params_path.stat().st_size > MAX_META_JSON_BYTES:
             raise CadCliError("params.json exceeds 1 MiB size limit.", exit_code=2)
         try:
             raw_params = json.loads(params_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise CadCliError(f"Invalid JSON in params.json: {exc.msg}", exit_code=2) from exc
         params = validate_params(raw_params)
-
-    out_dir = resolve_work_path(OUT_SUBDIR)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     namespace: dict[str, Any] = {
         "__name__": "__main__",
@@ -548,6 +754,11 @@ def cmd_build() -> None:
         raise CadCliError(f"build123d script error ({type(exc).__name__}): {exc}") from exc
 
     shape = _extract_build123d_shape(namespace.get("result"))
+
+    out_dir = resolve_work_path(OUT_SUBDIR, work_dir)
+    if out_dir.is_symlink():
+        raise CadCliError("Output directory /work/out must not be a symlink.")
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     step_path = out_dir / "model.step"
     stl_path = out_dir / "model.stl"
@@ -577,9 +788,9 @@ def cmd_build() -> None:
     _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count)
 
 
-def cmd_convert(input_filename: str) -> None:
+def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
     """Convert an input `.step`/`.stp`/`.stl`/`.3mf`/`.glb` inside `/work` to GLB + meta.json."""
-    input_path = resolve_work_path(input_filename)
+    input_path = resolve_work_path(input_filename, work_dir)
     ext = input_path.suffix.lower()
     if ext not in ALLOWED_INPUT_EXTENSIONS:
         raise CadCliError(f"Unsupported CAD input extension: {ext or '(none)'}", exit_code=2)
@@ -591,7 +802,9 @@ def cmd_convert(input_filename: str) -> None:
     if file_size > MAX_INPUT_BYTES:
         raise CadCliError(f"Input CAD file exceeds {MAX_INPUT_BYTES} byte limit.", exit_code=2)
 
-    out_dir = resolve_work_path(OUT_SUBDIR)
+    out_dir = resolve_work_path(OUT_SUBDIR, work_dir)
+    if out_dir.is_symlink():
+        raise CadCliError("Output directory /work/out must not be a symlink.")
     out_dir.mkdir(parents=True, exist_ok=True)
     glb_path = out_dir / "model.glb"
 
@@ -629,8 +842,15 @@ def cmd_convert(input_filename: str) -> None:
 
     bounds_mm, parts_meta, triangle_count = _extract_scene_meta(scene)
     glb_bytes = scene.export(file_type="glb")
-    if not isinstance(glb_bytes, (bytes, bytearray)) or len(glb_bytes) < 12 or glb_bytes[:4] != b"glTF":
+    if (
+        not isinstance(glb_bytes, (bytes, bytearray))
+        or len(glb_bytes) < 20
+        or glb_bytes[:4] != b"glTF"
+        or int.from_bytes(glb_bytes[4:8], "little") != 2
+    ):
         raise CadCliError("Failed to export normalized binary glTF (.glb).")
+    if len(glb_bytes) > MAX_OUTPUT_FILE_BYTES:
+        raise CadCliError(f"Exported GLB exceeds {MAX_OUTPUT_FILE_BYTES} byte limit.")
     glb_path.write_bytes(bytes(glb_bytes))
     _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count)
 
@@ -641,20 +861,61 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Overseeker sandboxed CAD build and conversion runner.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("build", help="Execute /work/script.py and export CAD files.")
+    build_parser = subparsers.add_parser("build", help="Execute /work/script.py and export CAD files.")
+    build_parser.add_argument(
+        "--stdio",
+        action="store_true",
+        help="Read input tar from stdin into /work and write output tar of /work/out/* to stdout.",
+    )
     convert_parser = subparsers.add_parser("convert", help="Convert a CAD file in /work to GLB.")
+    convert_parser.add_argument(
+        "--stdio",
+        action="store_true",
+        help="Read input tar from stdin into /work and write output tar of /work/out/* to stdout.",
+    )
     convert_parser.add_argument("input_filename", help="Filename inside /work to convert.")
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, work_dir: Path = WORK_DIR) -> int:
     parser = build_arg_parser()
     try:
         args = parser.parse_args(argv)
+        if getattr(args, "stdio", False):
+            # Preserve the original stdout file descriptor exclusively for the binary
+            # output tar stream; redirect Python & native library stdout to stderr so
+            # script print() calls or C/C++ logs can never corrupt the tar header.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            orig_stdout = sys.stdout
+            tar_fd = os.dup(1)
+            try:
+                os.dup2(2, 1)
+                sys.stdout = sys.stderr
+                _extract_stdin_tar(sys.stdin.buffer, work_dir)
+                if args.command == "build":
+                    cmd_build(work_dir)
+                elif args.command == "convert":
+                    cmd_convert(args.input_filename, work_dir)
+                else:
+                    raise CadCliError(f"Unknown command: {args.command}", exit_code=2)
+                sys.stderr.flush()
+                with os.fdopen(tar_fd, "wb", closefd=False) as tar_out:
+                    _write_out_tar(resolve_work_path(OUT_SUBDIR, work_dir), tar_out)
+            finally:
+                try:
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+                os.dup2(tar_fd, 1)
+                os.close(tar_fd)
+                sys.stdout = orig_stdout
+            return 0
+
         if args.command == "build":
-            cmd_build()
+            cmd_build(work_dir)
         elif args.command == "convert":
-            cmd_convert(args.input_filename)
+            cmd_convert(args.input_filename, work_dir)
         else:
             raise CadCliError(f"Unknown command: {args.command}", exit_code=2)
         return 0
