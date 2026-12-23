@@ -129,6 +129,22 @@ import { McpExtensionsGallery } from './McpExtensionsGallery.js'
 import { WebSearchPanel } from './WebSearchPanel.js'
 import { ScimProvisioningPanel } from './ScimProvisioningPanel.js'
 import { ReauthFields } from './ReauthFields.js'
+import {
+  DesktopPrefsCard,
+  type DesktopShortcutsState,
+  type DesktopUpdateCheckResult,
+} from './DesktopPrefsCard.js'
+import {
+  DEFAULT_DESKTOP_SHORTCUTS,
+  checkForDesktopUpdates,
+  getAutostartEnabled,
+  getDesktopShortcuts,
+  installDesktopUpdate,
+  isOverseekerDesktop,
+  resetDesktopShortcuts,
+  setAutostartEnabled,
+  setDesktopShortcuts,
+} from '../desktop-bridge.js'
 
 interface SettingsPanelProps {
   onClose: () => void
@@ -145,6 +161,16 @@ interface SettingsPanelProps {
    * `/api/members`.
    */
   canManageMembers?: boolean
+  /** Optional known instance-admin flag so non-admin desktop sessions skip 403 probes. */
+  isInstanceAdmin?: boolean
+  /** Pre-staged `.mcpb` bundle opened via Overseeker Desktop OS file handoff. */
+  stagedMcpbFile?: File | null
+  /** Called once the pre-staged `.mcpb` bundle is approved or dismissed. */
+  onStagedMcpbConsumed?: () => void
+  /** Signed desktop update detected in the background by the native shell. */
+  availableUpdate?: { version: string; notes?: string } | null
+  /** Notify App when a manual desktop update check finds a newer signed release. */
+  onDesktopUpdateFound?: (update: { version: string; notes: string | null }) => void
   /**
    * Called after a successful role change or member removal so the app can
    * re-fetch `/api/auth/me` — the signed-in account's own role/seat may have
@@ -154,7 +180,7 @@ interface SettingsPanelProps {
 }
 
 /** Top-level sections of the Settings drawer, grouped by purpose. */
-export type SettingsTab = 'members' | 'providers' | 'skills' | 'workspace' | 'instance'
+export type SettingsTab = 'members' | 'providers' | 'skills' | 'workspace' | 'instance' | 'desktop'
 
 /** Sub-sections of the Workspace group (quota, governance, SSO defaults, SCIM, audit log). */
 export type WorkspaceTab = 'quota' | 'governance' | 'sso' | 'scim' | 'audit'
@@ -319,18 +345,104 @@ export function SettingsPanel({
   initialWorkspaceTab,
   currentUserId,
   canManageMembers = true,
+  isInstanceAdmin,
+  stagedMcpbFile = null,
+  onStagedMcpbConsumed,
+  availableUpdate = null,
+  onDesktopUpdateFound,
   onSessionChanged,
 }: SettingsPanelProps) {
+  const desktopApp = isOverseekerDesktop()
   // Open on the requested tab, else the first tab this account can actually
   // use: instance-admin-only accounts have no Members tab, so they land on
-  // Instance.
-  const [tab, setTab] = useState<SettingsTab>(
-    initialTab ?? (canManageMembers ? 'members' : 'instance'),
-  )
+  // Instance; non-admin desktop users land on Desktop (or Skills on .mcpb handoff).
+  const defaultTab: SettingsTab = canManageMembers
+    ? 'members'
+    : isInstanceAdmin !== false
+      ? 'instance'
+      : desktopApp
+        ? 'desktop'
+        : 'skills'
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? defaultTab)
   useEffect(() => {
     if (initialTab !== undefined) setTab(initialTab)
   }, [initialTab])
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(initialWorkspaceTab ?? 'quota')
+  useEffect(() => {
+    if (initialWorkspaceTab !== undefined) setWorkspaceTab(initialWorkspaceTab)
+  }, [initialWorkspaceTab])
+
+  // Overseeker Desktop native shell preferences (loaded only inside Tauri).
+  const [desktopAutostart, setDesktopAutostart] = useState(false)
+  const [desktopShortcuts, setDesktopShortcutsState] = useState<DesktopShortcutsState>(() => ({
+    ...DEFAULT_DESKTOP_SHORTCUTS,
+  }))
+  const [desktopPrefsLoading, setDesktopPrefsLoading] = useState(desktopApp)
+  const [desktopPrefsKey, setDesktopPrefsKey] = useState(0)
+
+  useEffect(() => {
+    if (!desktopApp) {
+      setDesktopPrefsLoading(false)
+      return
+    }
+    let cancelled = false
+    setDesktopPrefsLoading(true)
+    Promise.all([getAutostartEnabled(), getDesktopShortcuts()])
+      .then(([autostart, shortcuts]) => {
+        if (cancelled) return
+        setDesktopAutostart(autostart)
+        setDesktopShortcutsState(shortcuts)
+      })
+      .catch(() => {
+        /* keep current defaults if bridge lookup fails */
+      })
+      .finally(() => {
+        if (!cancelled) setDesktopPrefsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [desktopApp, desktopPrefsKey])
+
+  async function handleToggleDesktopAutostart(nextEnabled: boolean) {
+    const saved = await setAutostartEnabled(nextEnabled)
+    setDesktopAutostart(saved)
+  }
+
+  async function handleSaveDesktopShortcuts(next: { quickEntry: string; screenshot: string }) {
+    const saved = await setDesktopShortcuts(next)
+    setDesktopShortcutsState(saved)
+    return saved
+  }
+
+  async function handleResetDesktopShortcuts() {
+    const reset = await resetDesktopShortcuts()
+    setDesktopShortcutsState(reset)
+    return reset
+  }
+
+  async function handleCheckDesktopUpdates(): Promise<DesktopUpdateCheckResult> {
+    const res = await checkForDesktopUpdates()
+    if (res.status === 'available') {
+      onDesktopUpdateFound?.({ version: res.version, notes: res.notes ?? null })
+      return {
+        available: true,
+        version: res.version,
+        ...(res.notes ? { notes: res.notes } : {}),
+      }
+    }
+    if (res.status === 'up_to_date') {
+      return {
+        available: false,
+        version: res.version,
+        message: `Overseeker Desktop v${res.version} is up to date.`,
+      }
+    }
+    return {
+      available: false,
+      message: 'Desktop update feed is not configured on this hub.',
+    }
+  }
 
   // Members tab (unchanged behaviour).
   const [members, setMembers] = useState<Member[] | null>(null)
@@ -393,6 +505,18 @@ export function SettingsPanel({
   // Probe the instance-admin seat on open: a 403 is expected for org admins and
   // simply hides the tab, so a non-admin sees the same panel as before.
   useEffect(() => {
+    if (isInstanceAdmin === false) {
+      setInstanceSettings(null)
+      setInstanceAccess('denied')
+      setInstanceLoading(false)
+      setInstanceError('')
+      setTab((current) => {
+        if (current !== 'instance') return current
+        if (canManageMembers) return 'members'
+        return desktopApp ? 'desktop' : 'skills'
+      })
+      return
+    }
     let cancelled = false
     setInstanceLoading(true)
     setInstanceError('')
@@ -422,14 +546,22 @@ export function SettingsPanel({
     return () => {
       cancelled = true
     }
-  }, [instanceKey, canManageMembers])
+  }, [instanceKey, canManageMembers, isInstanceAdmin, desktopApp])
 
   useEffect(() => {
     // If this account loses member-management rights while the panel is open
     // (e.g. a self-demotion refreshed through onSessionChanged), leave the now
-    // hidden Members tab for Instance.
-    if (!canManageMembers) setTab((current) => (current === 'members' ? 'instance' : current))
-  }, [canManageMembers])
+    // hidden Members tab for Instance (or Desktop on non-admin desktop).
+    if (!canManageMembers) {
+      setTab((current) => {
+        if (current === 'members' || current === 'providers' || current === 'workspace') {
+          if (isInstanceAdmin !== false) return 'instance'
+          return desktopApp ? 'desktop' : 'skills'
+        }
+        return current
+      })
+    }
+  }, [canManageMembers, isInstanceAdmin, desktopApp])
 
   useEffect(() => {
     // `/api/members` is owner/admin-only: an instance-admin-only account has no
@@ -475,17 +607,21 @@ export function SettingsPanel({
   // flight (or after a 403) it is hidden, so no admin control flashes for a
   // plain org admin.
   const canSeeInstanceTab = instanceAccess === 'admin' || instanceAccess === 'unavailable'
+  const canSeeSkillsTab = canManageMembers || desktopApp || Boolean(stagedMcpbFile)
   const refreshing =
     tab === 'instance'
       ? instanceLoading
-      : tab === 'providers' || tab === 'workspace'
-        ? false
-        : loading
+      : tab === 'desktop'
+        ? desktopPrefsLoading
+        : tab === 'providers' || tab === 'workspace' || tab === 'skills'
+          ? false
+          : loading
 
   function handleRefresh() {
     if (refreshing) return
     if (tab === 'instance') reloadInstance()
-    else if (tab === 'providers') setProvidersKey((key) => key + 1)
+    else if (tab === 'desktop') setDesktopPrefsKey((key) => key + 1)
+    else if (tab === 'providers' || tab === 'skills') setProvidersKey((key) => key + 1)
     else if (tab === 'workspace') {
       if (workspaceTab === 'quota') setQuotaKey((key) => key + 1)
       else if (workspaceTab === 'governance') setGovernanceKey((key) => key + 1)
@@ -1164,29 +1300,33 @@ export function SettingsPanel({
   }, [tab, workspaceTab])
 
   const headerDetail =
-    tab === 'instance'
-      ? instanceSettings
-        ? isSsoEnabled(instanceSettings)
-          ? 'instance · SSO enabled'
-          : 'instance · SSO disabled'
-        : 'server-wide configuration'
-      : tab === 'providers'
-        ? 'providers & models'
-        : tab === 'skills'
-          ? 'org skills & plugin bundles'
-          : tab === 'workspace'
-            ? workspaceTab === 'quota'
-              ? 'monthly token limit'
-              : workspaceTab === 'governance'
-                ? 'workspace governance & SIEM'
-                : workspaceTab === 'sso'
-                  ? 'per-org SSO defaults'
-                  : workspaceTab === 'scim'
-                    ? 'SCIM 2.0 provisioning'
-                    : 'workspace audit log'
-            : members && members.length > 0
-              ? `${members.length} member${members.length === 1 ? '' : 's'}`
-              : 'workspace members'
+    tab === 'desktop'
+      ? 'desktop app preferences'
+      : tab === 'instance'
+        ? instanceSettings
+          ? isSsoEnabled(instanceSettings)
+            ? 'instance · SSO enabled'
+            : 'instance · SSO disabled'
+          : 'server-wide configuration'
+        : tab === 'providers'
+          ? 'providers & models'
+          : tab === 'skills'
+            ? canManageMembers
+              ? 'org skills, extensions & plugin bundles'
+              : 'workspace extensions'
+            : tab === 'workspace'
+              ? workspaceTab === 'quota'
+                ? 'monthly token limit'
+                : workspaceTab === 'governance'
+                  ? 'workspace governance & SIEM'
+                  : workspaceTab === 'sso'
+                    ? 'per-org SSO defaults'
+                    : workspaceTab === 'scim'
+                      ? 'SCIM 2.0 provisioning'
+                      : 'workspace audit log'
+              : members && members.length > 0
+                ? `${members.length} member${members.length === 1 ? '' : 's'}`
+                : 'workspace members'
 
   return (
     <section className="drawer settings-drawer" aria-label="Settings">
@@ -1220,10 +1360,10 @@ export function SettingsPanel({
                 Providers &amp; models
               </TabsTrigger>
             ) : null}
-            {canManageMembers ? (
+            {canSeeSkillsTab ? (
               <TabsTrigger
                 value="skills"
-                title="Org-managed SKILL.md skills and plugin bundles"
+                title="Workspace extensions, .mcpb bundles, and org-managed SKILL.md skills"
                 onClick={() => setTab('skills')}
               >
                 Skills &amp; plugins
@@ -1247,6 +1387,15 @@ export function SettingsPanel({
                 Instance
               </TabsTrigger>
             ) : null}
+            {desktopApp ? (
+              <TabsTrigger
+                value="desktop"
+                title="Overseeker Desktop launch behavior, global keyboard shortcuts, and signed updates"
+                onClick={() => setTab('desktop')}
+              >
+                Desktop
+              </TabsTrigger>
+            ) : null}
           </TabsList>
         </Tabs>
         <span className="spacer" />
@@ -1258,23 +1407,25 @@ export function SettingsPanel({
               onClick={handleRefresh}
               disabled={refreshing}
               title={
-                tab === 'instance'
-                  ? 'Reload the instance settings'
-                  : tab === 'providers'
-                    ? 'Reload the providers, models and stored keys'
-                    : tab === 'skills'
-                      ? 'Reload org skills and plugin bundles'
-                      : tab === 'workspace'
-                        ? workspaceTab === 'quota'
-                          ? 'Reload the quota'
-                          : workspaceTab === 'governance'
-                            ? 'Reload governance policy'
-                            : workspaceTab === 'sso'
-                              ? 'Reload the SSO defaults'
-                              : workspaceTab === 'scim'
-                                ? 'Reload SCIM tokens and groups'
-                                : 'Reload the member list'
-                        : 'Reload the member list'
+                tab === 'desktop'
+                  ? 'Reload desktop app preferences'
+                  : tab === 'instance'
+                    ? 'Reload the instance settings'
+                    : tab === 'providers'
+                      ? 'Reload the providers, models and stored keys'
+                      : tab === 'skills'
+                        ? 'Reload extensions, org skills and plugin bundles'
+                        : tab === 'workspace'
+                          ? workspaceTab === 'quota'
+                            ? 'Reload the quota'
+                            : workspaceTab === 'governance'
+                              ? 'Reload governance policy'
+                              : workspaceTab === 'sso'
+                                ? 'Reload the SSO defaults'
+                                : workspaceTab === 'scim'
+                                  ? 'Reload SCIM tokens and groups'
+                                  : 'Reload the member list'
+                          : 'Reload the member list'
               }
             >
               {refreshing && (tab === 'instance' ? instanceSettings : members)
@@ -1289,9 +1440,33 @@ export function SettingsPanel({
       </div>
 
       <div className="settings-body" ref={settingsBodyRef}>
-        {tab === 'instance' || !canManageMembers ? (
+        {tab === 'desktop' && desktopApp ? (
+          <DesktopPrefsCard
+            autostartEnabled={desktopAutostart}
+            loading={desktopPrefsLoading}
+            onToggleAutostart={handleToggleDesktopAutostart}
+            shortcuts={desktopShortcuts}
+            onSaveShortcuts={handleSaveDesktopShortcuts}
+            onResetShortcuts={handleResetDesktopShortcuts}
+            onCheckUpdates={handleCheckDesktopUpdates}
+            onInstallUpdate={() => installDesktopUpdate()}
+            availableUpdate={availableUpdate}
+          />
+        ) : tab === 'skills' && canSeeSkillsTab ? (
+          <>
+            <McpExtensionsGallery
+              currentUserId={currentUserId}
+              refreshKey={providersKey}
+              canManageAllowlist={canManageMembers}
+              stagedMcpbFile={stagedMcpbFile}
+              onStagedMcpbConsumed={onStagedMcpbConsumed}
+              onEnabled={() => setProvidersKey((k) => k + 1)}
+            />
+            {canManageMembers ? <OrgSkillsPlugins /> : null}
+          </>
+        ) : tab === 'instance' || (!canManageMembers && !desktopApp) ? (
           instanceContent
-        ) : tab === 'providers' ? (
+        ) : tab === 'providers' && canManageMembers ? (
           <>
             <ProvidersSettings refreshKey={providersKey} currentUserId={currentUserId} />
             <ActivepiecesPanel canManageOrg={Boolean(canManageMembers)} />
@@ -1299,6 +1474,7 @@ export function SettingsPanel({
             <McpExtensionsGallery
               currentUserId={currentUserId}
               refreshKey={providersKey}
+              canManageAllowlist={canManageMembers}
               onEnabled={() => setProvidersKey((k) => k + 1)}
             />
             <WebSearchPanel canManageOrg={Boolean(canManageMembers)} />
@@ -1306,9 +1482,7 @@ export function SettingsPanel({
               <McpImportPanel onImported={() => setProvidersKey((k) => k + 1)} />
             ) : null}
           </>
-        ) : tab === 'skills' ? (
-          <OrgSkillsPlugins />
-        ) : tab === 'workspace' ? (
+        ) : tab === 'workspace' && canManageMembers ? (
           <>
             <Tabs
               value={workspaceTab}
@@ -1365,8 +1539,22 @@ export function SettingsPanel({
               <AuditPanel embedded onClose={() => setWorkspaceTab('quota')} />
             )}
           </>
-        ) : (
+        ) : canManageMembers ? (
           membersContent
+        ) : desktopApp ? (
+          <DesktopPrefsCard
+            autostartEnabled={desktopAutostart}
+            loading={desktopPrefsLoading}
+            onToggleAutostart={handleToggleDesktopAutostart}
+            shortcuts={desktopShortcuts}
+            onSaveShortcuts={handleSaveDesktopShortcuts}
+            onResetShortcuts={handleResetDesktopShortcuts}
+            onCheckUpdates={handleCheckDesktopUpdates}
+            onInstallUpdate={() => installDesktopUpdate()}
+            availableUpdate={availableUpdate}
+          />
+        ) : (
+          instanceContent
         )}
       </div>
     </section>

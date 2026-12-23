@@ -418,13 +418,13 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       // conversations plus those explicitly shared with them, never another
       // member's private threads in the same org project.
       const rows = await db.all<ConversationRow>(
-        `SELECT c.id, c.org_id, c.user_id, c.device_id, c.harness, c.model, c.cwd, c.plan_mode, c.computer_use, c.enabled_mcp_servers_json, c.project_id, c.title, c.created_at, c.updated_at, c.archived_at
+        `SELECT c.id, c.org_id, c.user_id, c.device_id, c.harness, c.model, c.cwd, c.plan_mode, c.computer_use, c.enabled_mcp_servers_json, c.project_id, c.title, c.created_at, c.updated_at, c.archived_at, c.pinned_at
            FROM conversations c
           WHERE c.org_id = $1 AND c.project_id = $2
             AND (c.user_id = $3 OR EXISTS (
                   SELECT 1 FROM conversation_shares s
                    WHERE s.conversation_id = c.id AND s.shared_with_user_id = $3))
-          ORDER BY c.updated_at DESC, c.ctid DESC`,
+          ORDER BY c.pinned_at DESC NULLS LAST, c.updated_at DESC, c.ctid DESC`,
         [session.org.id, project.id, session.user.id],
       )
       return reply.send(

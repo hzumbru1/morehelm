@@ -10,9 +10,16 @@
     "allow-desktop-logout",
     "allow-continue-without-sign-in",
     "allow-check-for-updates",
+    "allow-install-desktop-update",
     "allow-check-local-agent-status",
     "allow-start-local-agent",
-    "allow-detect-local-model-servers"
+    "allow-detect-local-model-servers",
+    "allow-get-autostart-enabled",
+    "allow-set-autostart-enabled",
+    "allow-get-desktop-shortcuts",
+    "allow-set-desktop-shortcuts",
+    "allow-reset-desktop-shortcuts",
+    "allow-take-pending-desktop-events"
   ],
   "windows": ["main"]
 }

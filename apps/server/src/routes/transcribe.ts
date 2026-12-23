@@ -1,17 +1,24 @@
 /**
- * Composer dictation local transcription routes.
+ * Composer dictation local transcription and optional self-hosted TTS routes.
  *
  *   GET  /api/transcribe/status  — whether the hub has local transcription ready
  *   POST /api/transcribe         — transcribe recorded audio locally (no cloud hop)
+ *   GET  /api/voice/capabilities — whether the hub has server-side TTS configured
+ *   POST /api/voice/speak        — synthesize speech via configured TTS proxy
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
+import { enforceUserRateLimit } from '../rate-limit.js'
 import { requireSession, sendError } from '../tenancy.js'
 import {
   MAX_TRANSCRIBE_BODY_BYTES,
   getLocalTranscribeStatus,
+  getVoiceCapabilities,
   parseAudioBase64,
   parseAudioMimeType,
+  parseTtsText,
+  parseTtsVoice,
+  synthesizeSpeechServer,
   transcribeAudioLocal,
 } from '../transcribe.js'
 
@@ -51,4 +58,34 @@ export function registerTranscribeRoutes(app: FastifyInstance, db: Db): void {
       }
     },
   )
+
+  app.get('/api/voice/capabilities', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      await requireSession(db, request)
+      return reply.send(await getVoiceCapabilities())
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post('/api/voice/speak', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      if (enforceUserRateLimit(request, reply, 'voice.speak', session.user.id)) {
+        return reply
+      }
+      const body = asRecord(request.body)
+      const text = parseTtsText(body.text)
+      const voice = parseTtsVoice(body.voice)
+      const { audio, contentType } = await synthesizeSpeechServer({ text, voice })
+      return reply
+        .code(200)
+        .header('content-type', contentType)
+        .header('cache-control', 'no-store')
+        .header('x-content-type-options', 'nosniff')
+        .send(audio)
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
 }

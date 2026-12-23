@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use url::{Host, Url};
 
-use crate::config::{normalize_hub_url, resolve_hub_url, save_config, DesktopConfig};
+use crate::config::{load_config, normalize_hub_url, resolve_hub_url, save_config};
 use crate::updater::updater_configured;
 
 /// Name of the hub session cookie (`apps/server/src/auth.ts`).
@@ -365,6 +365,7 @@ pub async fn sign_out(app: &AppHandle) -> Result<(), String> {
         }
     }
     let _ = clear_session_cookie(&window, &hub);
+    crate::deep_link::reset_bridge_state(false);
     window
         .navigate(hub.clone())
         .map_err(|e| format!("cannot open hub: {e}"))?;
@@ -404,9 +405,13 @@ pub async fn set_hub_url(app: AppHandle, url: String) -> Result<String, String> 
             if let Ok(entry) = keychain_entry(&old) {
                 let _ = entry.delete_credential();
             }
+            crate::deep_link::reset_bridge_state(true);
+            crate::updater::reset_pending_update_state(&app);
         }
     }
-    save_config(&app, &DesktopConfig { hub_url: Some(normalized.to_string()) })?;
+    let mut cfg = load_config(&app);
+    cfg.hub_url = Some(normalized.to_string());
+    save_config(&app, &cfg)?;
     if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &normalized) {
         eprintln!("[overseeker-desktop] {e}");
     }

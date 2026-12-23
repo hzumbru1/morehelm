@@ -6,9 +6,16 @@ fn main() {
         "desktop_logout",
         "continue_without_sign_in",
         "check_for_updates",
+        "install_desktop_update",
         "check_local_agent_status",
         "start_local_agent",
         "detect_local_model_servers",
+        "get_autostart_enabled",
+        "set_autostart_enabled",
+        "get_desktop_shortcuts",
+        "set_desktop_shortcuts",
+        "reset_desktop_shortcuts",
+        "take_pending_desktop_events",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
         .expect("failed to run tauri-build");

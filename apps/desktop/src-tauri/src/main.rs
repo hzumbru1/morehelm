@@ -2,7 +2,7 @@
 // does not open a blank Windows Terminal window behind the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Overseeker desktop shell (Tauri v2, macOS first).
+//! Overseeker desktop shell (Tauri v2).
 //!
 //! A thin native shell around the existing React SPA: the main window loads
 //! the hub URL directly (in dev, the Vite dev server), so the SPA, its API
@@ -11,6 +11,7 @@
 //! own copy of the UI and never forks it — see `docs/desktop-shell.md`.
 
 mod config;
+mod deep_link;
 mod local_agent;
 mod menu;
 mod notify;
@@ -22,7 +23,6 @@ mod tray;
 mod updater;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
@@ -30,6 +30,15 @@ pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
 
 fn main() {
     let app = tauri::Builder::default()
+        // Register single-instance first so secondary launches forward argv/cwd
+        // to the running instance and exit before initializing tray/shortcuts.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            deep_link::handle_single_instance(app, &argv, &cwd);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -38,13 +47,12 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        if *shortcut == quick_entry::quick_entry_shortcut() {
-                            quick_entry::toggle(app);
-                        } else {
-                            #[cfg(any(target_os = "macos", target_os = "linux"))]
-                            if *shortcut == screenshot::screenshot_shortcut() {
+                        match config::match_active_shortcut(shortcut) {
+                            Some(config::ShortcutAction::QuickEntry) => quick_entry::toggle(app),
+                            Some(config::ShortcutAction::Screenshot) => {
                                 screenshot::capture_and_send(app);
                             }
+                            None => {}
                         }
                     }
                 })
@@ -59,9 +67,16 @@ fn main() {
             session::desktop_logout,
             session::continue_without_sign_in,
             updater::check_for_updates,
+            updater::install_desktop_update,
             local_agent::check_local_agent_status,
             local_agent::start_local_agent,
             local_agent::detect_local_model_servers,
+            config::get_autostart_enabled,
+            config::set_autostart_enabled,
+            config::get_desktop_shortcuts,
+            config::set_desktop_shortcuts,
+            config::reset_desktop_shortcuts,
+            deep_link::take_pending_desktop_events,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -91,41 +106,34 @@ fn main() {
                 .build()?,
             };
 
-            // Closing the window hides the app to the tray instead of
-            // quitting; Quit lives in the tray menu.
+            // Closing the window hides the app to the tray instead of quitting
+            // (Quit lives in the tray menu); native OS folder drops dispatch an
+            // explicit confirmation event to the hub UI.
             let hidden_window = window.clone();
-            window.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            let drag_app = handle.clone();
+            window.on_window_event(move |event| match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = hidden_window.hide();
                 }
+                tauri::WindowEvent::DragDrop(drag_event) => {
+                    deep_link::handle_drag_drop_event(&drag_app, drag_event);
+                }
+                _ => {}
             });
 
+            // Load persisted customizable shortcuts and register them on all
+            // desktop platforms (macOS, Windows, and Linux) before building
+            // the tray so menu accelerators reflect saved preferences.
+            config::init_global_shortcuts(&handle);
             tray::build_tray(&handle)?;
+            menu::refresh_menu_bar(&handle);
 
-            // Quick entry's global shortcut, registered best-effort: if
-            // another app owns the combination the shell still starts,
-            // and the tray menu's Quick Entry item summons the window.
-            if let Err(e) = handle
-                .global_shortcut()
-                .register(quick_entry::quick_entry_shortcut())
-            {
-                eprintln!(
-                    "[overseeker-desktop] cannot register the quick-entry shortcut ({}): {e}",
-                    quick_entry::QUICK_ENTRY_SHORTCUT_LABEL
-                );
-            }
+            // Handle any cold-start .mcpb file paths or overseeker:// URLs.
+            deep_link::handle_startup_args(&handle);
 
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Err(e) = handle
-                .global_shortcut()
-                .register(screenshot::screenshot_shortcut())
-            {
-                eprintln!(
-                    "[overseeker-desktop] cannot register the screenshot shortcut ({}): {e}",
-                    screenshot::SCREENSHOT_SHORTCUT_LABEL
-                );
-            }
+            // Silent startup (+15s) and periodic (6h) signed update checker.
+            updater::spawn_background_update_checker(handle.clone());
 
             // Restore a saved keychain session into the webview in the
             // background (the cookie write blocks on the webview thread),
@@ -145,8 +153,10 @@ fn main() {
         .expect("error while building the Overseeker desktop shell");
 
     // Reopen (macOS dock-icon / notification activation) focuses the main
-    // window and follows the newest notification's conversation deep link.
+    // window and follows the newest notification's conversation deep link;
+    // Opened handles macOS .mcpb file associations and overseeker:// links.
     app.run(|handle, event| {
         notify::handle_run_event(handle, &event);
+        deep_link::handle_run_event(handle, &event);
     });
 }

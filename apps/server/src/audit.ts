@@ -93,6 +93,8 @@ export const AUDIT_ACTIONS = {
   conversationMessageHidden: 'conversation.message_hidden',
   conversationCreate: 'conversation.create',
   conversationUpdate: 'conversation.update',
+  conversationPin: 'conversation.pin',
+  conversationUnpin: 'conversation.unpin',
   conversationArchive: 'conversation.archive',
   conversationRestore: 'conversation.restore',
   conversationDelete: 'conversation.delete',

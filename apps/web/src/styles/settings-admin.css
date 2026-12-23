@@ -176,6 +176,24 @@
   background: var(--layer-02);
 }
 
+.desktop-prefs-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.desktop-prefs-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.desktop-prefs-shortcut-input {
+  font-family: var(--font-mono);
+}
+
 /* Providers tab: one provider block and its model list. */
 .providers-provider {
   display: flex;

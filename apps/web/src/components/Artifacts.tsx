@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Artifact, Device, RichArtifact, RichArtifactSummary } from '@overseeker/shared'
 import {
-  artifactFilename,
   artifactFromFileContent,
+  buildSheetXlsxBytes,
   isRichArtifactKind,
+  parseModel3dManifest,
   richArtifactExceedsStorageCaps,
 } from '@overseeker/shared'
 import {
@@ -15,8 +16,18 @@ import {
   listRichArtifacts,
   readDeviceFile,
   rebuildModel3dArtifact,
+  type RichArtifactExportFormat,
 } from '../api.js'
+import { getAvailableModel3dExports } from '../model3d-helpers.js'
+import {
+  ArtifactDownloadIcon,
+  computeArtifactVersions,
+  downloadArtifactFile,
+  resolveArtifactDownloadMeta,
+  type ArtifactVersionInfo,
+} from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
+import { downloadStandaloneAppHtml } from './OfflineDiagrams.js'
 import {
   DocumentView,
   InteractiveAppView,
@@ -25,7 +36,15 @@ import {
   SlidesView,
   type Model3dExportFormat,
 } from './RichArtifactViews.js'
-import { Banner, EmptyState, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  DropdownMenu,
+  DropdownMenuItem,
+  EmptyState,
+  Tag,
+  Tooltip,
+} from '../ui/index.js'
 
 /**
  * Artifacts panel (docs/artifacts.md): a side panel in the chat view
@@ -54,10 +73,14 @@ import { Banner, EmptyState, Tag } from '../ui/index.js'
  *   exists in the web app today, and none is added here.
  */
 
-interface ArtifactsPanelProps {
+export interface ArtifactsPanelProps {
   /** Message-derived artifacts for the conversation (recomputed by Chat on every render, streaming included). */
   artifacts: Artifact[]
-  /** Optional conversation id so stored 3D CAD artifacts created by overseeker-cad MCP appear live. */
+  /** Optional externally requested artifact ID to select (e.g. from clicking an InlineArtifactCard). */
+  selectedArtifactId?: string | null
+  /** Optional callback notified whenever the user selects a different artifact. */
+  onSelectArtifact?: (artifactId: string | null) => void
+  /** Optional conversation id so stored 3D CAD & rich artifacts appear and support rich exports. */
   conversationId?: string
   /** Signed-in user id for deriving editable permissions on stored 3D artifacts. */
   currentUserId?: string
@@ -79,8 +102,42 @@ interface FileEntry {
   status: string
 }
 
+function downloadSheetXlsxClient(content: string, title?: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return
+  const bytes = buildSheetXlsxBytes(content, title)
+  const blobBytes = new Uint8Array(bytes.byteLength)
+  blobBytes.set(bytes)
+  const blob = new Blob([blobBytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  })
+  const slug =
+    (title ?? 'sheet')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'sheet'
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `${slug}.xlsx`
+  anchor.rel = 'noopener'
+  try {
+    document.body.appendChild(anchor)
+    anchor.click()
+  } finally {
+    anchor.remove()
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      window.setTimeout(() => URL.revokeObjectURL(url), 100)
+    } else {
+      URL.revokeObjectURL(url)
+    }
+  }
+}
+
 export function ArtifactsPanel({
   artifacts,
+  selectedArtifactId,
+  onSelectArtifact,
   conversationId,
   currentUserId,
   device,
@@ -90,16 +147,18 @@ export function ArtifactsPanel({
   onStored3dUpdated,
   onClose,
 }: ArtifactsPanelProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(selectedArtifactId ?? null)
   const [files, setFiles] = useState<FileEntry[]>([])
   const [filesError, setFilesError] = useState('')
   const [fileArtifact, setFileArtifact] = useState<Artifact | null>(null)
   const [fileLoading, setFileLoading] = useState(false)
   const [localStored3dItems, setLocalStored3dItems] = useState<RichArtifactSummary[]>([])
+  const [storedRichItems, setStoredRichItems] = useState<RichArtifactSummary[]>([])
   const [stored3dDetail, setStored3dDetail] = useState<RichArtifact | null>(null)
   const [stored3dLoading, setStored3dLoading] = useState(false)
   const [stored3dError, setStored3dError] = useState('')
   const [stored3dRebuilding, setStored3dRebuilding] = useState(false)
+  const [stored3dExporting, setStored3dExporting] = useState(false)
 
   const stored3dLoadSeqRef = useRef(0)
   const stored3dDetailRef = useRef<RichArtifact | null>(null)
@@ -111,6 +170,19 @@ export function ArtifactsPanel({
 
   const stored3dItems = propStored3dItems ?? localStored3dItems
   const canFiles = device?.kind === 'open-terminal'
+
+  const artifactVersions = useMemo(
+    () => computeArtifactVersions(artifacts),
+    [artifacts],
+  )
+
+  const selectArtifactId = useCallback(
+    (nextId: string | null) => {
+      setSelectedId(nextId)
+      onSelectArtifact?.(nextId)
+    },
+    [onSelectArtifact],
+  )
 
   const loadStored3dDetail = useCallback(async (id: string) => {
     const seq = ++stored3dLoadSeqRef.current
@@ -131,21 +203,39 @@ export function ArtifactsPanel({
     }
   }, [])
 
+  // Sync external selection requests (e.g. clicking an InlineArtifactCard in Chat).
+  useEffect(() => {
+    if (!selectedArtifactId || selectedArtifactId === selectedIdRef.current) return
+    if (selectedArtifactId.startsWith('stored3d:')) {
+      setFileArtifact(null)
+      setSelectedId(selectedArtifactId)
+      void loadStored3dDetail(selectedArtifactId.slice('stored3d:'.length))
+      return
+    }
+    stored3dLoadSeqRef.current += 1
+    setFileArtifact(null)
+    setStored3dDetail(null)
+    setStored3dError('')
+    setSelectedId(selectedArtifactId)
+  }, [selectedArtifactId, loadStored3dDetail])
+
   // Reset stored 3D state cleanly whenever the conversation changes.
   useEffect(() => {
     stored3dLoadSeqRef.current += 1
     seenStored3dIdsRef.current = new Set()
     initializedStored3dRef.current = false
-    selectedIdRef.current = null
+    selectedIdRef.current = selectedArtifactId ?? null
     stored3dDetailRef.current = null
-    setSelectedId(null)
+    setSelectedId(selectedArtifactId ?? null)
     setFileArtifact(null)
     setStored3dDetail(null)
     setStored3dError('')
     setStored3dLoading(false)
+    setStoredRichItems([])
     if (propStored3dItems === undefined) {
       setLocalStored3dItems([])
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId, propStored3dItems === undefined])
 
   // Fetch stored 3D CAD artifacts directly only when parent did not pass them.
@@ -168,13 +258,33 @@ export function ArtifactsPanel({
     }
   }, [conversationId, refreshKey, propStored3dItems])
 
+  // Best-effort lookup of stored conversation rich artifacts (document/slides/sheet)
+  // so rich server exporters (.docx, .pdf, .xlsx) are directly reachable in-canvas.
+  useEffect(() => {
+    if (!conversationId) {
+      setStoredRichItems([])
+      return
+    }
+    let cancelled = false
+    listRichArtifacts({ conversationId })
+      .then((list) => {
+        if (!cancelled) setStoredRichItems(list)
+      })
+      .catch(() => {
+        if (!cancelled) setStoredRichItems([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, refreshKey])
+
   // Auto-select newest stored 3D model when nothing is selected or a brand-new model arrives,
   // and refresh the currently open 3D model if its version/updatedAt changed.
   useEffect(() => {
     if (stored3dItems.length === 0) {
       if (selectedIdRef.current?.startsWith('stored3d:')) {
         stored3dLoadSeqRef.current += 1
-        setSelectedId(null)
+        selectArtifactId(null)
         setStored3dDetail(null)
         setStored3dError('')
       }
@@ -192,14 +302,14 @@ export function ArtifactsPanel({
     const currentSel = selectedIdRef.current
     if (newlyArrived) {
       setFileArtifact(null)
-      setSelectedId(`stored3d:${newlyArrived.id}`)
+      selectArtifactId(`stored3d:${newlyArrived.id}`)
       void loadStored3dDetail(newlyArrived.id)
       return
     }
     if (!currentSel) {
       const newest = stored3dItems[0]!
       setFileArtifact(null)
-      setSelectedId(`stored3d:${newest.id}`)
+      selectArtifactId(`stored3d:${newest.id}`)
       void loadStored3dDetail(newest.id)
       return
     }
@@ -217,7 +327,7 @@ export function ArtifactsPanel({
         void loadStored3dDetail(openId)
       }
     }
-  }, [stored3dItems, loadStored3dDetail])
+  }, [stored3dItems, loadStored3dDetail, selectArtifactId])
 
   // Changed workspace files (the same git report ConversationFiles
   // shows), refreshed whenever a run finishes.
@@ -253,9 +363,29 @@ export function ArtifactsPanel({
     return artifacts.find((artifact) => artifact.id === selectedId) ?? artifacts[artifacts.length - 1] ?? null
   }, [artifacts, selectedId, fileArtifact])
 
+  const selectedVersionInfo = selected ? artifactVersions.get(selected.id) : undefined
+
+  const matchedStoredRich = useMemo(() => {
+    if (!selected || selected.source !== 'message' || !isRichArtifactKind(selected.kind)) {
+      return null
+    }
+    const needle = selected.title.trim().toLowerCase()
+    return (
+      storedRichItems.find(
+        (item) => item.kind === selected.kind && item.title.trim().toLowerCase() === needle,
+      ) ?? null
+    )
+  }, [selected, storedRichItems])
+
+  const stored3dExportOptions = useMemo(() => {
+    if (!stored3dDetail) return []
+    const manifest = parseModel3dManifest(stored3dDetail.content)
+    return manifest ? getAvailableModel3dExports(manifest) : []
+  }, [stored3dDetail])
+
   async function handleOpenStored3d(summary: RichArtifactSummary) {
     setFileArtifact(null)
-    setSelectedId(`stored3d:${summary.id}`)
+    selectArtifactId(`stored3d:${summary.id}`)
     await loadStored3dDetail(summary.id)
   }
 
@@ -289,14 +419,40 @@ export function ArtifactsPanel({
   }
 
   async function handleExportStored3d(fmt: Model3dExportFormat) {
-    if (!stored3dDetail) return
+    if (!stored3dDetail || stored3dExporting) return
+    setStored3dExporting(true)
     setStored3dError('')
     try {
       const file = await exportRichArtifact(stored3dDetail.id, fmt)
       downloadRichArtifactExport(file)
     } catch (err: unknown) {
       setStored3dError(errorMessage(err))
+    } finally {
+      setStored3dExporting(false)
     }
+  }
+
+  function handleDownloadStored3dManifest() {
+    if (!stored3dDetail) return
+    downloadArtifactFile({
+      id: `stored3d:${stored3dDetail.id}`,
+      source: 'message',
+      language: 'model3d',
+      kind: 'model3d',
+      title: stored3dDetail.title,
+      content: stored3dDetail.content,
+    })
+  }
+
+  async function handlePrimaryStored3dDownload() {
+    if (!stored3dDetail) return
+    const glbOption = stored3dExportOptions.find((opt) => opt.format === 'glb')
+    const preferred = glbOption ?? stored3dExportOptions[0]
+    if (preferred) {
+      await handleExportStored3d(preferred.format)
+      return
+    }
+    handleDownloadStored3dManifest()
   }
 
   async function handleOpenFile(entry: FileEntry) {
@@ -311,12 +467,20 @@ export function ArtifactsPanel({
         return
       }
       setFileArtifact(artifact)
-      setSelectedId(artifact.id)
+      selectArtifactId(artifact.id)
     } catch (err: unknown) {
       setFilesError(errorMessage(err))
     } finally {
       setFileLoading(false)
     }
+  }
+
+  function handleSelectMessageArtifact(artifactId: string) {
+    stored3dLoadSeqRef.current += 1
+    setFileArtifact(null)
+    setStored3dDetail(null)
+    setStored3dError('')
+    selectArtifactId(artifactId)
   }
 
   const totalArtifactCount = artifacts.length + stored3dItems.length
@@ -341,9 +505,9 @@ export function ArtifactsPanel({
         <strong>Artifacts</strong>
         <span className="muted small">{headerCountLabel}</span>
         <span className="spacer" />
-        <button type="button" className="ghost" onClick={onClose}>
+        <Button variant="ghost" size="sm" onClick={onClose}>
           Close
-        </button>
+        </Button>
       </div>
 
       <div className="artifacts-list" role="listbox" aria-label="Artifacts in this conversation">
@@ -370,30 +534,32 @@ export function ArtifactsPanel({
                 >
                   <Tag tone="accent">model3d</Tag>
                   <span className="file-name">{item.title}</span>
-                  <span className="muted small">v{item.currentVersion}</span>
+                  <Tag tone="neutral">v{item.currentVersion}</Tag>
                 </button>
               )
             })}
-            {artifacts.map((artifact) => (
-              <button
-                key={artifact.id}
-                type="button"
-                role="option"
-                aria-selected={selected?.id === artifact.id}
-                className={`tree-row${selected?.id === artifact.id ? ' selected' : ''}`}
-                onClick={() => {
-                  stored3dLoadSeqRef.current += 1
-                  setFileArtifact(null)
-                  setStored3dDetail(null)
-                  setStored3dError('')
-                  setSelectedId(artifact.id)
-                }}
-              >
-                <Tag tone="neutral">{artifact.kind}</Tag>
-                <span className="file-name">{artifact.title}</span>
-                <span className="muted small">{artifact.language}</span>
-              </button>
-            ))}
+            {artifacts.map((artifact) => {
+              const ver = artifactVersions.get(artifact.id)
+              return (
+                <button
+                  key={artifact.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected?.id === artifact.id}
+                  className={`tree-row${selected?.id === artifact.id ? ' selected' : ''}`}
+                  onClick={() => handleSelectMessageArtifact(artifact.id)}
+                >
+                  <Tag tone="neutral">{artifact.kind}</Tag>
+                  <span className="file-name">{artifact.title}</span>
+                  {ver && ver.totalVersions > 1 ? (
+                    <Tag tone="accent">
+                      v{ver.version} of {ver.totalVersions}
+                    </Tag>
+                  ) : null}
+                  <span className="muted small">{artifact.language}</span>
+                </button>
+              )
+            })}
           </>
         )}
 
@@ -427,8 +593,46 @@ export function ArtifactsPanel({
           {stored3dDetail && selectedId === `stored3d:${stored3dDetail.id}` ? (
             <div className="artifacts-actions">
               <span className="muted small" title={stored3dDetail.title}>
-                {stored3dDetail.title} · v{stored3dDetail.currentVersion}
+                {stored3dDetail.title}
               </span>
+              <Tag tone="accent">
+                {stored3dDetail.versions.length > 1
+                  ? `v${stored3dDetail.currentVersion} of ${stored3dDetail.versions.length}`
+                  : `v${stored3dDetail.currentVersion}`}
+              </Tag>
+              <span className="spacer" />
+              <div className="artifacts-actions-group">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={stored3dExporting}
+                  onClick={() => void handlePrimaryStored3dDownload()}
+                >
+                  <ArtifactDownloadIcon />
+                  {stored3dExporting ? 'Downloading…' : 'Download'}
+                </Button>
+                <DropdownMenu
+                  align="end"
+                  ariaLabel="3D model export formats"
+                  trigger={
+                    <Button variant="ghost" size="sm" disabled={stored3dExporting}>
+                      Export ▾
+                    </Button>
+                  }
+                >
+                  {stored3dExportOptions.map((opt) => (
+                    <DropdownMenuItem
+                      key={opt.format}
+                      onClick={() => void handleExportStored3d(opt.format)}
+                    >
+                      {opt.label}
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuItem onClick={handleDownloadStored3dManifest}>
+                    Manifest (.model3d.json)
+                  </DropdownMenuItem>
+                </DropdownMenu>
+              </div>
             </div>
           ) : null}
           {stored3dError ? <Banner tone="danger">{stored3dError}</Banner> : null}
@@ -446,16 +650,38 @@ export function ArtifactsPanel({
           ) : null}
         </div>
       ) : selected ? (
-        <ArtifactView key={selected.id} artifact={selected} />
+        <ArtifactView
+          key={selected.id}
+          artifact={selected}
+          versionInfo={selectedVersionInfo}
+          storedRichArtifact={matchedStoredRich}
+          onSelectVersion={handleSelectMessageArtifact}
+        />
       ) : null}
     </aside>
   )
 }
 
-/** One artifact rendered by kind, with copy + download actions. */
-function ArtifactView({ artifact }: { artifact: Artifact }) {
+interface ArtifactViewProps {
+  artifact: Artifact
+  versionInfo?: ArtifactVersionInfo
+  storedRichArtifact?: RichArtifactSummary | null
+  onSelectVersion?: (artifactId: string) => void
+}
+
+/** One artifact rendered by kind, with copy, unified 1-click download, and rich format exports. */
+function ArtifactView({
+  artifact,
+  versionInfo,
+  storedRichArtifact = null,
+  onSelectVersion,
+}: ArtifactViewProps) {
   const [copied, setCopied] = useState(false)
-  const [copyError, setCopyError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [exporting, setExporting] = useState(false)
+
+  const downloadMeta = useMemo(() => resolveArtifactDownloadMeta(artifact), [artifact])
+
   // A message-derived rich artifact over the storage caps renders
   // here but was never saved to the library (the server rejects it at
   // materialization). Say so, rather than letting it look stored.
@@ -465,25 +691,66 @@ function ArtifactView({ artifact }: { artifact: Artifact }) {
     richArtifactExceedsStorageCaps(artifact.kind, artifact.content)
 
   async function handleCopy() {
-    setCopyError('')
+    setActionError('')
     try {
       await navigator.clipboard.writeText(artifact.content)
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch {
-      setCopyError('Copy failed — the browser denied clipboard access.')
+      setActionError('Copy failed — the browser denied clipboard access.')
     }
   }
 
   function handleDownload() {
-    const blob = new Blob([artifact.content], { type: 'text/plain;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = artifactFilename(artifact)
-    anchor.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    setActionError('')
+    downloadArtifactFile(artifact)
   }
+
+  async function handleServerRichExport(format: RichArtifactExportFormat) {
+    if (!storedRichArtifact || exporting) return
+    setExporting(true)
+    setActionError('')
+    try {
+      const file = await exportRichArtifact(storedRichArtifact.id, format)
+      downloadRichArtifactExport(file)
+    } catch (err: unknown) {
+      setActionError(errorMessage(err))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  async function handleExportSheetXlsx() {
+    if (exporting) return
+    setExporting(true)
+    setActionError('')
+    try {
+      if (storedRichArtifact) {
+        const file = await exportRichArtifact(storedRichArtifact.id, 'xlsx')
+        downloadRichArtifactExport(file)
+      } else {
+        downloadSheetXlsxClient(artifact.content, artifact.title)
+      }
+    } catch {
+      // Fall back to client-side Excel generation if server export is unavailable.
+      try {
+        downloadSheetXlsxClient(artifact.content, artifact.title)
+      } catch (fallbackErr: unknown) {
+        setActionError(errorMessage(fallbackErr))
+      }
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const hasRichExportMenu =
+    artifact.kind === 'sheet' ||
+    artifact.kind === 'app' ||
+    artifact.kind === 'html' ||
+    (Boolean(storedRichArtifact) &&
+      (artifact.kind === 'document' || artifact.kind === 'slides'))
+
+  const hasMultipleVersions = Boolean(versionInfo && versionInfo.totalVersions > 1)
 
   return (
     <div className="artifacts-view">
@@ -491,15 +758,121 @@ function ArtifactView({ artifact }: { artifact: Artifact }) {
         <span className="muted small" title={artifact.filePath ?? artifact.title}>
           {artifact.filePath ?? artifact.title}
         </span>
+        {hasMultipleVersions && versionInfo ? (
+          <span className="artifacts-version-nav" role="group" aria-label="Artifact versions">
+            {onSelectVersion ? (
+              <Tooltip content="Previous version" disabled={versionInfo.version <= 1}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label="Previous version"
+                  disabled={versionInfo.version <= 1}
+                  onClick={() => {
+                    const prevId = versionInfo.siblingIds[versionInfo.version - 2]
+                    if (prevId) onSelectVersion(prevId)
+                  }}
+                >
+                  ‹
+                </Button>
+              </Tooltip>
+            ) : null}
+            <Tag tone="accent">
+              v{versionInfo.version} of {versionInfo.totalVersions}
+            </Tag>
+            {onSelectVersion ? (
+              <Tooltip
+                content="Next version"
+                disabled={versionInfo.version >= versionInfo.totalVersions}
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label="Next version"
+                  disabled={versionInfo.version >= versionInfo.totalVersions}
+                  onClick={() => {
+                    const nextId = versionInfo.siblingIds[versionInfo.version]
+                    if (nextId) onSelectVersion(nextId)
+                  }}
+                >
+                  ›
+                </Button>
+              </Tooltip>
+            ) : null}
+          </span>
+        ) : null}
         <span className="spacer" />
-        <button type="button" className="ghost small" onClick={() => void handleCopy()}>
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-        <button type="button" className="ghost small" onClick={handleDownload}>
-          Download
-        </button>
+        <div className="artifacts-actions-group">
+          <Button variant="ghost" size="sm" onClick={() => void handleCopy()}>
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+          <Tooltip content={`Download ${downloadMeta.filename}`}>
+            <Button variant="secondary" size="sm" onClick={handleDownload}>
+              <ArtifactDownloadIcon />
+              Download
+            </Button>
+          </Tooltip>
+          {hasRichExportMenu ? (
+            <DropdownMenu
+              align="end"
+              ariaLabel="Additional export formats"
+              trigger={
+                <Button variant="ghost" size="sm" disabled={exporting}>
+                  {exporting ? 'Exporting…' : 'Export ▾'}
+                </Button>
+              }
+            >
+              {artifact.kind === 'sheet' ? (
+                <>
+                  <DropdownMenuItem onClick={() => void handleExportSheetXlsx()}>
+                    Excel workbook (.xlsx)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleDownload}>
+                    CSV ({downloadMeta.filename})
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+              {artifact.kind === 'document' && storedRichArtifact ? (
+                <>
+                  <DropdownMenuItem onClick={() => void handleServerRichExport('docx')}>
+                    Word document (.docx)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleServerRichExport('pdf')}>
+                    PDF document (.pdf)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleDownload}>
+                    Markdown ({downloadMeta.filename})
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+              {artifact.kind === 'slides' && storedRichArtifact ? (
+                <>
+                  <DropdownMenuItem onClick={() => void handleServerRichExport('pdf')}>
+                    PDF slides (.pdf)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleDownload}>
+                    Markdown ({downloadMeta.filename})
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+              {artifact.kind === 'app' || artifact.kind === 'html' ? (
+                <>
+                  <DropdownMenuItem
+                    onClick={() => downloadStandaloneAppHtml(artifact.content, artifact.title)}
+                  >
+                    Standalone offline app (.html)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleDownload}>
+                    Raw HTML ({downloadMeta.filename})
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenu>
+          ) : null}
+        </div>
       </div>
-      {copyError ? <Banner tone="danger">{copyError}</Banner> : null}
+      {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
       {tooLargeToSave ? (
         <Banner tone="warn" role="status">
           Too large to save to the library — shown in this chat only.
@@ -518,7 +891,13 @@ function ArtifactView({ artifact }: { artifact: Artifact }) {
           <DocumentView content={artifact.content} />
         </div>
       ) : artifact.kind === 'sheet' ? (
-        <SheetGrid content={artifact.content} title={artifact.title} />
+        <SheetGrid
+          content={artifact.content}
+          title={artifact.title}
+          onExportXlsx={
+            storedRichArtifact ? () => handleServerRichExport('xlsx') : undefined
+          }
+        />
       ) : artifact.kind === 'slides' ? (
         <SlidesView content={artifact.content} />
       ) : artifact.kind === 'app' ? (

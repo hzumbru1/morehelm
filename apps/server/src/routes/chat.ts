@@ -15,18 +15,24 @@ import type {
   DeviceSandboxMode,
   GitStatus,
   HarnessId,
+  PromptEffort,
+  PromptResponseStyle,
   RunOutcome,
   StreamEvent,
   Usage,
 } from '@overseeker/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
+  PROMPT_EFFORTS,
+  PROMPT_RESPONSE_STYLES,
   STEERING_NOTE_DEFAULT_BUDGET_TOKENS,
   assemblePromptContext,
   evaluateTriggeredKnowledge,
   formatContextLength,
   isMarkdownFenceClose,
   isNativeOAuthConnectorProvider,
+  isPromptEffort,
+  isPromptResponseStyle,
   matchMarkdownFence,
   type ContextBlockInput,
   type KnowledgeEntry,
@@ -477,6 +483,10 @@ export interface StartConversationRunInput {
   branchTranscriptContext?: string
   /** Dispose any warm pooled ACP session for this conversation before starting. */
   forceColdSession?: boolean
+  /** Optional per-turn thinking / reasoning effort (`low` | `medium` | `high`). */
+  effort?: PromptEffort
+  /** Optional per-turn response style override (`concise` | `normal` | `detailed`). */
+  responseStyle?: PromptResponseStyle
 }
 
 /** Identifiers returned when a conversation run starts. */
@@ -1722,6 +1732,8 @@ export function registerChatRoutes(
       const body = asRecord(request.body)
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       const attachmentIds = parsePromptAttachmentIds(body.attachmentIds)
+      const effort = parsePromptEffort(body.effort)
+      const responseStyle = parsePromptResponseStyle(body.responseStyle)
 
       // Offline queue (see docs/offline-queue.md): when the conversation's
       // device is unhealthy at send time, queue the prompt instead of
@@ -1767,6 +1779,8 @@ export function registerChatRoutes(
         conversation,
         text,
         attachmentIds,
+        ...(effort ? { effort } : {}),
+        ...(responseStyle ? { responseStyle } : {}),
         ip: clientIp(request),
         hubOrigin: resolveHubOrigin(),
       })
@@ -2528,6 +2542,10 @@ export function registerChatRoutes(
       // the agent first, and are never stored on the user message or in
       // the audit log (filenames only ever appear in the project panel).
       const runAttachments = [...projectAttachments, ...promptAttachments]
+      const turnDirectivesBlock = buildTurnDirectivesBlock({
+        effort: input.effort,
+        responseStyle: input.responseStyle,
+      })
 
       // Single source of truth for prompt assembly and the context inspector (Slices 35 & 36).
       const contextInputs: ContextBlockInput[] = [
@@ -2684,6 +2702,16 @@ export function registerChatRoutes(
               content: input.branchTranscriptContext,
             }]
           : []),
+        ...(turnDirectivesBlock
+          ? [{
+              id: 'turn-directives',
+              label: 'Thinking effort & response style',
+              kind: 'guidance' as const,
+              placement: 'body' as const,
+              order: 19,
+              content: turnDirectivesBlock,
+            }]
+          : []),
         {
           id: 'user-message',
           label: 'Message',
@@ -2784,6 +2812,7 @@ export function registerChatRoutes(
           deviceSandboxMode,
           allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
           ...(envSignature ? { envSignature } : {}),
+          ...(input.effort ? { effort: input.effort } : {}),
         })
         const sessionPoolKey: AcpSessionPoolKey = {
           orgId: actor.orgId,
@@ -2818,6 +2847,7 @@ export function registerChatRoutes(
         model: effectiveModel ?? undefined,
         planMode: conversation.plan_mode === 1,
         mcpServers: runMcpServers.length > 0 ? runMcpServers : undefined,
+        ...(input.effort ? { effort: input.effort } : {}),
       }
       if (input.withUserMessage) {
         // Destructive caller (regenerate): agent must prove it can run
@@ -2907,6 +2937,8 @@ export function registerChatRoutes(
             ? { projectAttachmentCount: projectAttachments.length + projectRagAttachmentCount }
             : {}),
           ...(projectRagChunkCount > 0 ? { projectRagChunkCount } : {}),
+          ...(input.effort ? { effort: input.effort } : {}),
+          ...(input.responseStyle ? { responseStyle: input.responseStyle } : {}),
           ...(input.scheduledTaskName ? { scheduledTask: input.scheduledTaskName } : {}),
         },
         ip: input.ip ?? null,
@@ -3807,6 +3839,71 @@ function parsePromptAttachmentIds(value: unknown): string[] {
     ids.push(entry.trim())
   }
   return Array.from(new Set(ids))
+}
+
+/**
+ * Validate the prompt's optional `effort` selector (`low` | `medium` | `high`).
+ * Absent (`undefined`) means no explicit override; any other non-matching value
+ * is rejected with a 400.
+ */
+export function parsePromptEffort(value: unknown): PromptEffort | undefined {
+  if (value === undefined) return undefined
+  if (!isPromptEffort(value)) {
+    throw new BadRequestError(`effort must be one of: ${PROMPT_EFFORTS.join(', ')}`)
+  }
+  return value
+}
+
+/**
+ * Validate the prompt's optional `responseStyle` selector (`concise` | `normal` | `detailed`).
+ * Absent (`undefined`) means no explicit override; any other non-matching value
+ * is rejected with a 400.
+ */
+export function parsePromptResponseStyle(value: unknown): PromptResponseStyle | undefined {
+  if (value === undefined) return undefined
+  if (!isPromptResponseStyle(value)) {
+    throw new BadRequestError(
+      `responseStyle must be one of: ${PROMPT_RESPONSE_STYLES.join(', ')}`,
+    )
+  }
+  return value
+}
+
+const PROMPT_EFFORT_GUIDANCE: Record<PromptEffort, string> = {
+  low: 'Reasoning effort: low — respond directly and efficiently without lengthy deliberation or unnecessary detours.',
+  medium:
+    'Reasoning effort: medium — use balanced reasoning, verify key steps, and provide a clear answer.',
+  high: 'Reasoning effort: high — think deeply and methodically, consider edge cases and trade-offs, and double-check your work before answering.',
+}
+
+const PROMPT_RESPONSE_STYLE_GUIDANCE: Record<Exclude<PromptResponseStyle, 'normal'>, string> = {
+  concise:
+    'Response style: concise — keep this reply brief, focused, and free of unnecessary filler.',
+  detailed:
+    'Response style: detailed — provide a thorough, well-structured explanation with relevant context, examples, and edge cases.',
+}
+
+/**
+ * Build the concise, delimited per-turn instruction block for explicit thinking
+ * effort and non-normal response style, or `null` when neither adds a directive.
+ */
+export function buildTurnDirectivesBlock(options: {
+  effort?: PromptEffort
+  responseStyle?: PromptResponseStyle
+}): string | null {
+  const lines: string[] = []
+  if (options.effort) {
+    lines.push(PROMPT_EFFORT_GUIDANCE[options.effort])
+  }
+  if (options.responseStyle && options.responseStyle !== 'normal') {
+    lines.push(PROMPT_RESPONSE_STYLE_GUIDANCE[options.responseStyle])
+  }
+  if (lines.length === 0) return null
+  return (
+    '[Turn response preferences — apply to this reply:]\n' +
+    lines.join('\n') +
+    '\n[End of turn response preferences]'
+  )
 }
 
 /**

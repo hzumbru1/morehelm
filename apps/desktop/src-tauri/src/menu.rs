@@ -37,12 +37,13 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         true,
         None::<&str>,
     )?;
+    let shortcuts = crate::config::current_desktop_shortcuts();
     let screenshot_item = MenuItem::with_id(
         app,
         SCREENSHOT_MENU_ID,
         "Screenshot to Chat",
         true,
-        Some(crate::screenshot::SCREENSHOT_SHORTCUT_LABEL),
+        Some(shortcuts.screenshot.as_str()),
     )?;
 
     let mut submenus = Vec::new();
@@ -66,6 +67,13 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         submenu.insert(&screenshot_item, position + 1)?;
     }
     Ok(menu)
+}
+
+/// Best-effort rebuild of the native menu bar after customizable shortcuts change.
+pub fn refresh_menu_bar(app: &AppHandle) {
+    if let Ok(menu) = build_menu(app) {
+        let _ = app.set_menu(menu);
+    }
 }
 
 /// Menu-bar event handler, registered on the builder in `main.rs`.

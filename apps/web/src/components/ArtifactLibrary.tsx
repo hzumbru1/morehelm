@@ -94,6 +94,9 @@ interface ArtifactLibraryProps {
   devices?: Device[]
   initialSharedToken?: string | null
   onSharedTokenConsumed?: () => void
+  /** Optional stored artifact UUID to select immediately (e.g. `overseeker://artifact/<uuid>`). */
+  initialArtifactId?: string | null
+  onInitialArtifactIdConsumed?: () => void
 }
 
 export function ArtifactLibrary({
@@ -105,6 +108,8 @@ export function ArtifactLibrary({
   devices = [],
   initialSharedToken,
   onSharedTokenConsumed,
+  initialArtifactId,
+  onInitialArtifactIdConsumed,
 }: ArtifactLibraryProps) {
   const [items, setItems] = useState<RichArtifactSummary[]>([])
   const [loading, setLoading] = useState(true)
@@ -128,6 +133,18 @@ export function ArtifactLibrary({
 
   const onSharedTokenConsumedRef = useRef(onSharedTokenConsumed)
   onSharedTokenConsumedRef.current = onSharedTokenConsumed
+  const onInitialArtifactIdConsumedRef = useRef(onInitialArtifactIdConsumed)
+  onInitialArtifactIdConsumedRef.current = onInitialArtifactIdConsumed
+
+  useEffect(() => {
+    if (!initialArtifactId) return
+    setCreating(false)
+    setSharedDetail(null)
+    setSharedToken(null)
+    setSelectedId(initialArtifactId)
+    setError('')
+    onInitialArtifactIdConsumedRef.current?.()
+  }, [initialArtifactId])
 
   useEffect(() => {
     if (!initialSharedToken) return

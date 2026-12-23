@@ -180,6 +180,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/conversations/:id/export', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
   session('GET', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
   session('PATCH', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
+  session('PATCH', '/api/conversations/:id/pin', 'The caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/archive', 'The caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/restore', 'The caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/share', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
@@ -231,6 +232,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/transcribe.ts
   session('GET', '/api/transcribe/status', 'Audio the caller uploads for transcription; nothing is stored against another user.'),
   session('POST', '/api/transcribe', 'Audio the caller uploads for transcription; nothing is stored against another user.'),
+  session('GET', '/api/voice/capabilities', 'Whether the hub has a self-hosted TTS endpoint configured; never exposes upstream URLs or API keys.'),
+  session('POST', '/api/voice/speak', 'Synthesizes speech for text supplied by the signed-in caller via the configured TTS backend; rate-limited and stores nothing.'),
 
   // routes/artifacts.ts
   session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),

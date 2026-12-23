@@ -230,6 +230,12 @@ export interface Conversation {
    */
   projectId?: string
   /**
+   * When the conversation was pinned/starred by its creator (ISO timestamp),
+   * or null when unpinned. Pinned conversations sort ahead of unpinned ones
+   * so the sidebar can group Starred chats cleanly.
+   */
+  pinnedAt?: string | null
+  /**
    * When the conversation was archived (ISO timestamp), or absent while
    * it is active. Archived conversations are hidden from the default
    * list and refuse new prompts until restored.
@@ -1331,6 +1337,39 @@ export interface TranscribeStatus {
 export interface TranscribeResult {
   text: string
   backend: TranscribeBackend
+}
+
+/** `GET /api/voice/capabilities`: whether server-side TTS synthesis is configured. */
+export interface VoiceCapabilities {
+  serverTtsAvailable: boolean
+  defaultVoice?: string
+}
+
+/* ------------------------------ per-message effort & response style ------ */
+
+/** Per-message thinking / reasoning effort selector for chat prompts. */
+export type PromptEffort = 'low' | 'medium' | 'high'
+
+export const PROMPT_EFFORTS: readonly PromptEffort[] = ['low', 'medium', 'high'] as const
+
+export function isPromptEffort(value: unknown): value is PromptEffort {
+  return typeof value === 'string' && (PROMPT_EFFORTS as readonly string[]).includes(value)
+}
+
+/**
+ * Per-message response style override for chat prompts (distinct from the
+ * account-level `ResponseStyle` preset stored in `UserInstructions`).
+ */
+export type PromptResponseStyle = 'concise' | 'normal' | 'detailed'
+
+export const PROMPT_RESPONSE_STYLES: readonly PromptResponseStyle[] = [
+  'concise',
+  'normal',
+  'detailed',
+] as const
+
+export function isPromptResponseStyle(value: unknown): value is PromptResponseStyle {
+  return typeof value === 'string' && (PROMPT_RESPONSE_STYLES as readonly string[]).includes(value)
 }
 
 /* --------------------------------------------------------- research mode -- */

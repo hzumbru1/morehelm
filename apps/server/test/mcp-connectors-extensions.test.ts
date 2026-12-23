@@ -445,7 +445,7 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
   }
 
   it('exposes shared presets for all 6 native providers, enforces schema v55 provider validation, and adds provider-specific PKCE params', async () => {
-    expect(SCHEMA_VERSION).toBe('57')
+    expect(SCHEMA_VERSION).toBe('58')
     expect(OAUTH_CONNECTOR_PRESETS.map((p) => p.provider)).toEqual([
       'microsoft',
       'google',

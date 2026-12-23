@@ -268,7 +268,7 @@ describe('six-pillars cross-pillar seams', () => {
   })
 
   it('unifies all 5 v55 schema blocks under SCHEMA_VERSION 55 and tears down browserBridge on app.close()', async () => {
-    expect(SCHEMA_VERSION).toBe('57')
+    expect(SCHEMA_VERSION).toBe('58')
 
     const tables = await db.all<{ table_name: string }>(
       `SELECT table_name
