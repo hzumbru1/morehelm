@@ -15,6 +15,7 @@ mod local_agent;
 mod menu;
 mod notify;
 mod quick_entry;
+mod sandbox;
 mod screenshot;
 mod session;
 mod tray;

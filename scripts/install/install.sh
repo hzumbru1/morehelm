@@ -94,6 +94,13 @@ AUTO_CONNECT_HUB_TERMINAL=1
 AUTO_CONNECT_HUB_TERMINAL_EXPLICIT=0
 ALLOW_LOCAL_TERMINAL_OPT=""
 ALLOW_LOCAL_TERMINAL_EXPLICIT=0
+SANDBOX_MODE="${OVERSEEKER_SANDBOX:-none}"
+SANDBOX_BACKEND="${OVERSEEKER_SANDBOX_BACKEND:-auto}"
+SANDBOX_NETWORK="${OVERSEEKER_SANDBOX_NETWORK:-none}"
+SANDBOX_ROOT_RAW="${OVERSEEKER_SANDBOX_ROOT:-}"
+SANDBOX_ROOT=""
+SANDBOX_EFFECTIVE_BACKEND="none"
+SANDBOX_RUNTIME_BIN=""
 
 # Filled in by resolve_prefix / preflight / ensure_node / sync_source.
 OS=""
@@ -463,6 +470,19 @@ Options:
                         string to paste into the Devices panel instead.
   --terminal-bind ADDR  Open Terminal bind address (default 127.0.0.1)
   --terminal-port PORT  Open Terminal port (default 18080)
+  --sandbox MODE        Node sandbox level: none (default, full host — required
+                        for local SolidWorks/Autodesk COM), read-only, or
+                        workspace (env OVERSEEKER_SANDBOX)
+  --sandbox-backend KIND
+                        Sandbox backend: auto (default), container
+                        (Docker/Podman), or os-native (macOS Seatbelt / Linux
+                        bwrap) (env OVERSEEKER_SANDBOX_BACKEND)
+  --sandbox-network MODE
+                        Sandbox outbound network: none (default), allowlist, or
+                        full (env OVERSEEKER_SANDBOX_NETWORK)
+  --sandbox-root DIR    Absolute workspace directory to mount when --sandbox is
+                        read-only or workspace (must not be / or $HOME;
+                        env OVERSEEKER_SANDBOX_ROOT)
   --allow-local-terminal
                         Enable direct hub-host local devices (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1,
                         trusted single-user hub only)
@@ -478,7 +498,8 @@ Options:
 Environment:
   OVERSEEKER_PREFIX, OVERSEEKER_REPO, OVERSEEKER_BRANCH, OVERSEEKER_SOURCE, OVERSEEKER_HOST,
   OVERSEEKER_PORT, OVERSEEKER_PUBLIC_URL, OVERSEEKER_TERMINAL_BIND,
-  OVERSEEKER_TERMINAL_PORT
+  OVERSEEKER_TERMINAL_PORT, OVERSEEKER_SANDBOX, OVERSEEKER_SANDBOX_BACKEND,
+  OVERSEEKER_SANDBOX_NETWORK, OVERSEEKER_SANDBOX_ROOT
 
 The installer never runs sudo and never installs or configures Tailscale.
 See scripts/install/README.md for paths, service management and uninstall.
@@ -602,6 +623,42 @@ parse_args() {
         ;;
       --terminal-port=*)
         TERMINAL_PORT="${1#--terminal-port=}"
+        shift
+        ;;
+      --sandbox)
+        need_value "$1" "${2:-}"
+        SANDBOX_MODE="$2"
+        shift 2
+        ;;
+      --sandbox=*)
+        SANDBOX_MODE="${1#--sandbox=}"
+        shift
+        ;;
+      --sandbox-backend)
+        need_value "$1" "${2:-}"
+        SANDBOX_BACKEND="$2"
+        shift 2
+        ;;
+      --sandbox-backend=*)
+        SANDBOX_BACKEND="${1#--sandbox-backend=}"
+        shift
+        ;;
+      --sandbox-network)
+        need_value "$1" "${2:-}"
+        SANDBOX_NETWORK="$2"
+        shift 2
+        ;;
+      --sandbox-network=*)
+        SANDBOX_NETWORK="${1#--sandbox-network=}"
+        shift
+        ;;
+      --sandbox-root)
+        need_value "$1" "${2:-}"
+        SANDBOX_ROOT_RAW="$2"
+        shift 2
+        ;;
+      --sandbox-root=*)
+        SANDBOX_ROOT_RAW="${1#--sandbox-root=}"
         shift
         ;;
       --allow-local-terminal)
@@ -728,6 +785,100 @@ validate_args() {
   fi
   if [ -z "${PREFIX_RAW:-}" ]; then
     PREFIX_RAW="$HOME/.overseeker"
+  fi
+  case "$SANDBOX_MODE" in
+    none|read-only|workspace) ;;
+    *) die "invalid --sandbox '$SANDBOX_MODE' (expected 'none', 'read-only', or 'workspace')" ;;
+  esac
+  case "$SANDBOX_BACKEND" in
+    auto|container|os-native) ;;
+    *) die "invalid --sandbox-backend '$SANDBOX_BACKEND' (expected 'auto', 'container', or 'os-native')" ;;
+  esac
+  case "$SANDBOX_NETWORK" in
+    none|allowlist|full) ;;
+    *) die "invalid --sandbox-network '$SANDBOX_NETWORK' (expected 'none', 'allowlist', or 'full')" ;;
+  esac
+  if [ "$SANDBOX_MODE" != "none" ]; then
+    validate_sandbox_root_path "$SANDBOX_ROOT_RAW"
+  elif [ -n "$SANDBOX_ROOT_RAW" ]; then
+    validate_sandbox_root_path "$SANDBOX_ROOT_RAW"
+  fi
+}
+
+check_sandbox_root_not_root_or_home() {
+  csr_norm="$1"
+  csr_orig="$2"
+  csr_lower="$(printf '%s' "$csr_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$csr_lower" in
+    "/"|"/root"|"/users"|"/home")
+      die "refusing to mount '$csr_orig' as --sandbox-root; choose a dedicated workspace subdirectory"
+      ;;
+    "/users/"*|"/home/"*)
+      csr_rest="${csr_lower#/users/}"
+      if [ "$csr_rest" = "$csr_lower" ]; then
+        csr_rest="${csr_lower#/home/}"
+      fi
+      case "$csr_rest" in
+        */*) ;;
+        *) die "refusing to mount bare home directory '$csr_orig' as --sandbox-root; choose a dedicated workspace subdirectory" ;;
+      esac
+      ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    csr_home="$HOME"
+    while [ "${csr_home%/}" != "$csr_home" ]; do
+      csr_home="${csr_home%/}"
+    done
+    if [ -z "$csr_home" ]; then csr_home="/"; fi
+    csr_home_lower="$(printf '%s' "$csr_home" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    if [ "$csr_lower" = "$csr_home_lower" ]; then
+      die "refusing to mount \$HOME ('$csr_orig') as --sandbox-root; choose a dedicated workspace subdirectory"
+    fi
+  fi
+}
+
+validate_sandbox_root_path() {
+  vsr_raw="$1"
+  if [ -z "$vsr_raw" ]; then
+    die "--sandbox $SANDBOX_MODE requires --sandbox-root <dir> (choose a dedicated project subdirectory, not / or \$HOME)"
+  fi
+  vsr_ctrl_count="$(printf '%s' "$vsr_raw" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
+  if [ "${vsr_ctrl_count:-0}" -gt 0 ]; then
+    die "--sandbox-root must not contain control characters or newlines"
+  fi
+  case "$vsr_raw" in
+    /*) ;;
+    *) die "--sandbox-root must be an absolute path (got '$vsr_raw'); relative and '~' paths are rejected" ;;
+  esac
+  case "$vsr_raw" in
+    //*) die "--sandbox-root must be a normalized absolute path without leading '//'" ;;
+  esac
+  case "/$vsr_raw/" in
+    */../*) die "--sandbox-root must not contain '..' path traversal components" ;;
+    */./*) die "--sandbox-root must be normalized without '.' path components" ;;
+  esac
+
+  vsr_norm="$vsr_raw"
+  while [ "${vsr_norm%/}" != "$vsr_norm" ]; do
+    vsr_norm="${vsr_norm%/}"
+  done
+  if [ -z "$vsr_norm" ]; then
+    vsr_norm="/"
+  fi
+
+  check_sandbox_root_not_root_or_home "$vsr_norm" "$vsr_raw"
+
+  # If the path or symlink already exists on disk, canonicalize it to reject
+  # symlink escapes pointing to / or $HOME and reject non-directories.
+  if [ -e "$vsr_norm" ] || [ -L "$vsr_norm" ]; then
+    if [ ! -d "$vsr_norm" ]; then
+      die "--sandbox-root '$vsr_raw' exists but is not a directory (or is a broken symlink)"
+    fi
+    vsr_real="$(CDPATH= cd -P -- "$vsr_norm" && pwd -P)"
+    check_sandbox_root_not_root_or_home "$vsr_real" "$vsr_raw"
+    SANDBOX_ROOT="$vsr_real"
+  else
+    SANDBOX_ROOT="$vsr_norm"
   fi
 }
 
@@ -914,6 +1065,80 @@ check_build_tools() {
   fi
 }
 
+resolve_sandbox_backend() {
+  SANDBOX_EFFECTIVE_BACKEND="none"
+  SANDBOX_RUNTIME_BIN=""
+  if [ "$SANDBOX_MODE" = "none" ]; then
+    return 0
+  fi
+
+  rsb_docker="$(command -v docker 2>/dev/null || true)"
+  rsb_podman="$(command -v podman 2>/dev/null || true)"
+  rsb_seatbelt=""
+  if [ "$OS" = "macos" ] && [ -x "/usr/bin/sandbox-exec" ]; then
+    rsb_seatbelt="/usr/bin/sandbox-exec"
+  fi
+  rsb_bwrap=""
+  if [ "$OS" = "linux" ]; then
+    if [ -x "/usr/bin/bwrap" ]; then
+      rsb_bwrap="/usr/bin/bwrap"
+    elif [ -x "/bin/bwrap" ]; then
+      rsb_bwrap="/bin/bwrap"
+    fi
+  fi
+
+  case "$SANDBOX_BACKEND" in
+    container)
+      if [ -n "$rsb_docker" ]; then
+        SANDBOX_EFFECTIVE_BACKEND="container"
+        SANDBOX_RUNTIME_BIN="$rsb_docker"
+      elif [ -n "$rsb_podman" ]; then
+        SANDBOX_EFFECTIVE_BACKEND="container"
+        SANDBOX_RUNTIME_BIN="$rsb_podman"
+      else
+        die "container sandbox requested (--sandbox $SANDBOX_MODE --sandbox-backend container), but neither docker nor podman was found. Install Docker/Podman, pass --sandbox-backend os-native, or re-run with --sandbox none."
+      fi
+      ;;
+    os-native)
+      if [ "$OS" = "macos" ]; then
+        if [ -n "$rsb_seatbelt" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="seatbelt"
+          SANDBOX_RUNTIME_BIN="$rsb_seatbelt"
+        else
+          die "macOS OS-native sandbox (/usr/bin/sandbox-exec) is unavailable. Install Docker/Podman (--sandbox-backend container) or re-run with --sandbox none."
+        fi
+      elif [ "$OS" = "linux" ]; then
+        if [ -n "$rsb_bwrap" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="bwrap"
+          SANDBOX_RUNTIME_BIN="$rsb_bwrap"
+        else
+          die "Linux OS-native sandbox requires bubblewrap (/usr/bin/bwrap), which was not found. Install bubblewrap, pass --sandbox-backend container, or re-run with --sandbox none."
+        fi
+      else
+        die "OS-native sandbox is not supported on '$OS'; select --sandbox-backend container or re-run with --sandbox none."
+      fi
+      ;;
+    auto)
+      if [ -n "$rsb_docker" ]; then
+        SANDBOX_EFFECTIVE_BACKEND="container"
+        SANDBOX_RUNTIME_BIN="$rsb_docker"
+      elif [ -n "$rsb_podman" ]; then
+        SANDBOX_EFFECTIVE_BACKEND="container"
+        SANDBOX_RUNTIME_BIN="$rsb_podman"
+      elif [ -n "$rsb_seatbelt" ]; then
+        SANDBOX_EFFECTIVE_BACKEND="seatbelt"
+        SANDBOX_RUNTIME_BIN="$rsb_seatbelt"
+      elif [ -n "$rsb_bwrap" ]; then
+        SANDBOX_EFFECTIVE_BACKEND="bwrap"
+        SANDBOX_RUNTIME_BIN="$rsb_bwrap"
+      else
+        die "no sandbox backend available for --sandbox $SANDBOX_MODE (docker, podman, and OS-native sandbox were not found). Install Docker/Podman or bubblewrap, or re-run with --sandbox none."
+      fi
+      ;;
+  esac
+  log "sandbox: mode=$SANDBOX_MODE backend=$SANDBOX_EFFECTIVE_BACKEND ($SANDBOX_RUNTIME_BIN) network=$SANDBOX_NETWORK root=$SANDBOX_ROOT"
+}
+
 preflight() {
   step "Checking the host"
   case "$(uname -s)" in
@@ -938,6 +1163,7 @@ preflight() {
     require_tool git
     check_build_tools
   fi
+  resolve_sandbox_backend
 }
 
 ensure_dirs() {
@@ -1350,6 +1576,10 @@ write_open_terminal_env() {
   kvs+=("OPEN_TERMINAL_PORT=$(shq "$TERMINAL_PORT")")
   kvs+=("OPEN_TERMINAL_CORS_ALLOWED_ORIGINS=$(shq "$OT_CORS_ORIGINS")")
   kvs+=("OPEN_TERMINAL_API_KEY=$(shq "$API_KEY")")
+  kvs+=("OVERSEEKER_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
+  kvs+=("OVERSEEKER_SANDBOX_BACKEND=$(shq "$SANDBOX_BACKEND")")
+  kvs+=("OVERSEEKER_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
+  kvs+=("OVERSEEKER_SANDBOX_ROOT=$(shq "$SANDBOX_ROOT")")
   merge_env_file "$OT_ENV_FILE" "# Open Terminal environment for the Overseeker device host.
 # Generated by scripts/install/install.sh. Keep this file private (mode 600):
 # OPEN_TERMINAL_API_KEY grants a shell as this user. The launcher exports it
@@ -1447,7 +1677,8 @@ write_hub_env() {
 }
 
 write_launchers() {
-  write_file "$TERMINAL_LAUNCHER" 755 <<EOF
+  {
+    cat <<EOF
 #!/usr/bin/env bash
 # Open Terminal launcher for this Overseeker device host.
 # Generated by scripts/install/install.sh — re-run the installer to regenerate.
@@ -1455,30 +1686,344 @@ set -euo pipefail
 
 ENV_FILE=$(shq "$OT_ENV_FILE")
 OT_BIN=$(shq "$BIN_DIR/open-terminal")
+OT_PREFIX=$(shq "$PREFIX")
+EOF
+    cat <<'LAUNCHER_BODY'
 
-if [ ! -f "\$ENV_FILE" ]; then
-  echo "overseeker-terminal: missing environment file \$ENV_FILE (re-run the installer)" >&2
+if [ ! -f "$ENV_FILE" ]; then
+  echo "overseeker-terminal: missing environment file $ENV_FILE (re-run the installer)" >&2
   exit 1
 fi
 set -a
 # shellcheck disable=SC1090
-. "\$ENV_FILE"
+. "$ENV_FILE"
 set +a
 
-if [ ! -x "\$OT_BIN" ]; then
-  echo "overseeker-terminal: Open Terminal is not installed at \$OT_BIN (re-run the installer)" >&2
-  exit 1
-fi
-if [ -z "\${OPEN_TERMINAL_API_KEY:-}" ]; then
-  echo "overseeker-terminal: OPEN_TERMINAL_API_KEY is empty in \$ENV_FILE" >&2
+if [ -z "${OPEN_TERMINAL_API_KEY:-}" ]; then
+  echo "overseeker-terminal: OPEN_TERMINAL_API_KEY is empty in $ENV_FILE" >&2
   exit 1
 fi
 
-# The API key travels in the environment (exported from the env file above):
-# Open Terminal reads OPEN_TERMINAL_API_KEY itself. It is deliberately NOT
-# passed as a command-line flag, where any local process could read it.
-exec "\$OT_BIN" run --host "\${OPEN_TERMINAL_HOST:-127.0.0.1}" --port "\${OPEN_TERMINAL_PORT:-18080}"
-EOF
+OT_HOST="${OPEN_TERMINAL_HOST:-127.0.0.1}"
+OT_PORT="${OPEN_TERMINAL_PORT:-18080}"
+SB_MODE="${OVERSEEKER_SANDBOX_MODE:-none}"
+SB_BACKEND="${OVERSEEKER_SANDBOX_BACKEND:-auto}"
+SB_NETWORK="${OVERSEEKER_SANDBOX_NETWORK:-none}"
+SB_ROOT="${OVERSEEKER_SANDBOX_ROOT:-}"
+
+# First-class No Sandbox mode (required for direct host tools / local CAD COM).
+if [ "$SB_MODE" = "none" ]; then
+  if [ ! -x "$OT_BIN" ]; then
+    echo "overseeker-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
+    exit 1
+  fi
+  # The API key travels in the environment (exported from the env file above):
+  # Open Terminal reads OPEN_TERMINAL_API_KEY itself. It is deliberately NOT
+  # passed as a command-line flag, where any local process could read it.
+  exec "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
+fi
+
+case "$SB_MODE" in
+  read-only|workspace) ;;
+  *)
+    echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_MODE '$SB_MODE'; refusing to start unsandboxed" >&2
+    exit 1
+    ;;
+esac
+
+case "$SB_BACKEND" in
+  auto|container|os-native) ;;
+  *)
+    echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_BACKEND '$SB_BACKEND'; refusing to start unsandboxed" >&2
+    exit 1
+    ;;
+esac
+
+case "$SB_NETWORK" in
+  none|allowlist|full) ;;
+  *)
+    echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_NETWORK '$SB_NETWORK'; refusing to start unsandboxed" >&2
+    exit 1
+    ;;
+esac
+
+# Validate OVERSEEKER_SANDBOX_ROOT fail-closed before invoking any backend.
+if [ -z "$SB_ROOT" ]; then
+  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT is required when OVERSEEKER_SANDBOX_MODE=$SB_MODE" >&2
+  exit 1
+fi
+sb_ctrl_count="$(printf '%s' "$SB_ROOT" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
+if [ "${sb_ctrl_count:-0}" -gt 0 ]; then
+  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT contains control characters; refusing to start" >&2
+  exit 1
+fi
+case "$SB_ROOT" in
+  /*) ;;
+  *)
+    echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT must be an absolute path; refusing to start" >&2
+    exit 1
+    ;;
+esac
+case "/$SB_ROOT/" in
+  */../*|*/./*)
+    echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT must not contain '..' or '.'; refusing to start" >&2
+    exit 1
+    ;;
+esac
+while [ "${SB_ROOT%/}" != "$SB_ROOT" ]; do SB_ROOT="${SB_ROOT%/}"; done
+if [ -z "$SB_ROOT" ]; then SB_ROOT="/"; fi
+if [ -e "$SB_ROOT" ] || [ -L "$SB_ROOT" ]; then
+  if [ ! -d "$SB_ROOT" ]; then
+    echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT '$SB_ROOT' is not a directory" >&2
+    exit 1
+  fi
+  SB_ROOT="$(CDPATH= cd -P -- "$SB_ROOT" && pwd -P)"
+fi
+sb_root_lower="$(printf '%s' "$SB_ROOT" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+case "$sb_root_lower" in
+  "/"|"/root"|"/users"|"/home")
+    echo "overseeker-terminal: refusing to mount '$SB_ROOT' as sandbox workspace" >&2
+    exit 1
+    ;;
+  "/users/"*|"/home/"*)
+    sb_rest="${sb_root_lower#/users/}"
+    if [ "$sb_rest" = "$sb_root_lower" ]; then sb_rest="${sb_root_lower#/home/}"; fi
+    case "$sb_rest" in
+      */*) ;;
+      *)
+        echo "overseeker-terminal: refusing to mount bare home directory '$SB_ROOT' as sandbox workspace" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+esac
+if [ -n "${HOME:-}" ]; then
+  sb_home_norm="$HOME"
+  while [ "${sb_home_norm%/}" != "$sb_home_norm" ]; do sb_home_norm="${sb_home_norm%/}"; done
+  if [ -z "$sb_home_norm" ]; then sb_home_norm="/"; fi
+  sb_home_lower="$(printf '%s' "$sb_home_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  if [ "$sb_root_lower" = "$sb_home_lower" ]; then
+    echo "overseeker-terminal: refusing to mount \$HOME as sandbox workspace" >&2
+    exit 1
+  fi
+fi
+
+SB_OS="$(uname -s)"
+DOCKER_BIN="$(command -v docker 2>/dev/null || true)"
+PODMAN_BIN="$(command -v podman 2>/dev/null || true)"
+CONTAINER_BIN="${DOCKER_BIN:-$PODMAN_BIN}"
+BWRAP_BIN=""
+if [ "$SB_OS" = "Linux" ]; then
+  if [ -x "/usr/bin/bwrap" ]; then BWRAP_BIN="/usr/bin/bwrap"; elif [ -x "/bin/bwrap" ]; then BWRAP_BIN="/bin/bwrap"; fi
+fi
+
+CHOSEN=""
+case "$SB_BACKEND" in
+  container)
+    if [ -n "$CONTAINER_BIN" ]; then CHOSEN="container"; fi
+    ;;
+  os-native)
+    if [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
+      CHOSEN="seatbelt"
+    elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
+      CHOSEN="bwrap"
+    fi
+    ;;
+  auto)
+    if [ -n "$CONTAINER_BIN" ]; then
+      CHOSEN="container"
+    elif [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
+      CHOSEN="seatbelt"
+    elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
+      CHOSEN="bwrap"
+    fi
+    ;;
+esac
+
+if [ -z "$CHOSEN" ]; then
+  echo "overseeker-terminal: sandbox mode '$SB_MODE' (backend '$SB_BACKEND') requested, but no supported sandbox backend is available. Refusing to start unsandboxed." >&2
+  exit 1
+fi
+
+if [ "$CHOSEN" = "container" ]; then
+  MOUNT_OPT="rw"
+  if [ "$SB_MODE" = "read-only" ]; then MOUNT_OPT="ro"; fi
+  CONTAINER_HOST="0.0.0.0"
+  if [ "$SB_NETWORK" = "none" ]; then CONTAINER_HOST="127.0.0.1"; fi
+  c_args=(
+    run --rm
+    --cap-drop=ALL
+    --security-opt=no-new-privileges
+    --read-only
+    --tmpfs /tmp:rw,noexec,nosuid,size=512m
+    --pids-limit 256
+    --memory 2g
+  )
+  if [ "$SB_NETWORK" = "none" ]; then
+    c_args+=(--network=none)
+  else
+    c_args+=(-p "${OT_HOST}:${OT_PORT}:${OT_PORT}")
+  fi
+  c_args+=(
+    -v "${SB_ROOT}:/workspace:${MOUNT_OPT}"
+    -w /workspace
+    -e OPEN_TERMINAL_API_KEY
+    -e OPEN_TERMINAL_HOST
+    -e OPEN_TERMINAL_PORT
+  )
+  if [ -n "${OPEN_TERMINAL_CORS_ALLOWED_ORIGINS:-}" ]; then
+    c_args+=(-e OPEN_TERMINAL_CORS_ALLOWED_ORIGINS)
+  fi
+  export OPEN_TERMINAL_HOST="$CONTAINER_HOST"
+  export OPEN_TERMINAL_PORT="$OT_PORT"
+  c_args+=("${OPEN_TERMINAL_IMAGE:-ghcr.io/open-webui/open-terminal:latest}" open-terminal run --host "$CONTAINER_HOST" --port "$OT_PORT")
+  exec "$CONTAINER_BIN" "${c_args[@]}"
+fi
+
+if [ ! -x "$OT_BIN" ]; then
+  echo "overseeker-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
+  exit 1
+fi
+
+if [ "$CHOSEN" = "seatbelt" ]; then
+  assert_no_ctrl_chars() {
+    anc_label="$1"
+    anc_val="$2"
+    anc_count="$(printf '%s' "$anc_val" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
+    if [ "${anc_count:-0}" -gt 0 ]; then
+      echo "overseeker-terminal: $anc_label contains control characters or newlines; refusing to generate Seatbelt profile" >&2
+      exit 1
+    fi
+  }
+  escape_sbpl() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  }
+  SB_TMP="${TMPDIR:-/tmp}"
+  assert_no_ctrl_chars "TMPDIR" "$SB_TMP"
+  case "$SB_TMP" in
+    /*) ;;
+    *)
+      echo "overseeker-terminal: TMPDIR must be an absolute POSIX path; refusing to generate Seatbelt profile" >&2
+      exit 1
+      ;;
+  esac
+  case "$SB_TMP" in
+    //*)
+      echo "overseeker-terminal: TMPDIR must not start with '//'; refusing to generate Seatbelt profile" >&2
+      exit 1
+      ;;
+  esac
+  case "/$SB_TMP/" in
+    */../*|*/./*)
+      echo "overseeker-terminal: TMPDIR must not contain '..' or '.'; refusing to generate Seatbelt profile" >&2
+      exit 1
+      ;;
+  esac
+  while [ "${SB_TMP%/}" != "$SB_TMP" ]; do SB_TMP="${SB_TMP%/}"; done
+  if [ -z "$SB_TMP" ] || [ "$SB_TMP" = "/" ]; then SB_TMP="/tmp"; fi
+  SB_TMP_REAL="$(CDPATH= cd -P -- "$SB_TMP" 2>/dev/null && pwd -P || printf '%s' "$SB_TMP")"
+  assert_no_ctrl_chars "resolved TMPDIR" "$SB_TMP_REAL"
+  if [ -n "${HOME:-}" ]; then
+    assert_no_ctrl_chars "HOME" "$HOME"
+  fi
+  ESC_WS="$(escape_sbpl "$SB_ROOT")"
+  ESC_TMP="$(escape_sbpl "$SB_TMP")"
+  ESC_TMP_REAL="$(escape_sbpl "$SB_TMP_REAL")"
+  OLD_UMASK="$(umask)"
+  umask 077
+  SB_PROFILE="$(mktemp "${SB_TMP}/overseeker-seatbelt.XXXXXX")"
+  chmod 600 "$SB_PROFILE"
+  umask "$OLD_UMASK"
+  {
+    printf '(version 1)\n(deny default)\n'
+    printf '(allow process-exec)\n(allow process-fork)\n(allow signal (target self))\n'
+    printf '(allow sysctl-read)\n(allow mach-lookup)\n(allow ipc-posix-shm)\n'
+    printf '(allow file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))\n'
+    printf '(allow file-read*)\n'
+    printf '(allow file-write*\n'
+    if [ "$SB_MODE" = "workspace" ]; then
+      printf '  (subpath "%s")\n' "$ESC_WS"
+    fi
+    printf '  (subpath "%s")\n' "$ESC_TMP"
+    if [ "$ESC_TMP_REAL" != "$ESC_TMP" ]; then
+      printf '  (subpath "%s")\n' "$ESC_TMP_REAL"
+    fi
+    printf '  (literal "/dev/null")\n  (literal "/dev/zero")\n  (literal "/dev/ptmx")\n  (regex #"^/dev/ttys[0-9]+$"))\n'
+    printf '(deny file-read* file-write*\n'
+    printf '  (regex #"^/Users/[^/]+/\\.ssh(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.aws(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.gnupg(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/Library/Keychains(/|$)")'
+    if [ -n "${HOME:-}" ]; then
+      SB_HOME_NORM="$HOME"
+      while [ "${SB_HOME_NORM%/}" != "$SB_HOME_NORM" ]; do SB_HOME_NORM="${SB_HOME_NORM%/}"; done
+      if [ -n "$SB_HOME_NORM" ] && [ "$SB_HOME_NORM" != "/" ]; then
+        case "$SB_HOME_NORM" in
+          /*)
+            case "$SB_HOME_NORM" in
+              //*) ;;
+              *)
+                SB_HOME_ESC="$(escape_sbpl "$SB_HOME_NORM")"
+                printf '\n  (subpath "%s/.ssh")\n  (subpath "%s/.aws")\n  (subpath "%s/.gnupg")\n  (subpath "%s/Library/Keychains")' "$SB_HOME_ESC" "$SB_HOME_ESC" "$SB_HOME_ESC" "$SB_HOME_ESC"
+                ;;
+            esac
+            ;;
+        esac
+      fi
+    fi
+    printf ')\n'
+    printf '(allow network-bind (local ip))\n(allow network-inbound (local ip))\n(allow network* (local unix))\n'
+    if [ "$SB_NETWORK" = "none" ]; then
+      printf '(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n'
+    else
+      printf '(allow network-outbound)\n'
+    fi
+  } > "$SB_PROFILE"
+  cd "$SB_ROOT"
+  exec /usr/bin/sandbox-exec -f "$SB_PROFILE" "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
+fi
+
+if [ "$CHOSEN" = "bwrap" ]; then
+  SB_HOME="${HOME:-/home/sandbox}"
+  sb_home_ctrl="$(printf '%s' "$SB_HOME" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
+  if [ "${sb_home_ctrl:-0}" -gt 0 ]; then
+    echo "overseeker-terminal: HOME contains control characters or newlines; refusing to start bwrap" >&2
+    exit 1
+  fi
+  while [ "${SB_HOME%/}" != "$SB_HOME" ]; do SB_HOME="${SB_HOME%/}"; done
+  if [ -z "$SB_HOME" ] || [ "$SB_HOME" = "/" ]; then SB_HOME="/home/sandbox"; fi
+  MOUNT_FLAG="--bind"
+  if [ "$SB_MODE" = "read-only" ]; then MOUNT_FLAG="--ro-bind"; fi
+  bwrap_args=(
+    --unshare-pid
+    --unshare-ipc
+    --unshare-uts
+    --die-with-parent
+    --ro-bind / /
+    --dev /dev
+    --proc /proc
+    --tmpfs /tmp
+    --tmpfs "$SB_HOME"
+  )
+  # Keep the installed open-terminal tool read-only inside $HOME without exposing secrets.
+  if [ -d "$OT_PREFIX/bin" ]; then
+    bwrap_args+=(--ro-bind "$OT_PREFIX/bin" "$OT_PREFIX/bin")
+  fi
+  if [ -d "$OT_PREFIX/uv" ]; then
+    bwrap_args+=(--ro-bind "$OT_PREFIX/uv" "$OT_PREFIX/uv")
+  fi
+  bwrap_args+=("$MOUNT_FLAG" "$SB_ROOT" "$SB_ROOT" --chdir "$SB_ROOT")
+  if [ "$SB_NETWORK" = "none" ]; then
+    bwrap_args+=(--unshare-net)
+  fi
+  bwrap_args+=(-- "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT")
+  exec "$BWRAP_BIN" "${bwrap_args[@]}"
+fi
+
+echo "overseeker-terminal: internal error resolving sandbox backend; refusing to start unsandboxed" >&2
+exit 1
+LAUNCHER_BODY
+  } | write_file "$TERMINAL_LAUNCHER" 755
 
   if [ "$MODE" = "hub" ]; then
     write_file "$SERVER_LAUNCHER" 755 <<EOF
@@ -2038,6 +2583,7 @@ print_summary() {
   prefix          $PREFIX
   web UI          $HUB_URL
   device base URL $DEVICE_URL
+  sandbox         $SANDBOX_MODE (backend: $SANDBOX_EFFECTIVE_BACKEND, network: $SANDBOX_NETWORK${SANDBOX_ROOT:+, root: $SANDBOX_ROOT})
   API token       stored in $OT_ENV_FILE (mode 600; not printed - it is a secret)
   source          $source_line
   app             $APP_DIR
@@ -2091,6 +2637,7 @@ EOF
   mode            node (device host only)
   prefix          $PREFIX
   device base URL $DEVICE_URL
+  sandbox         $SANDBOX_MODE (backend: $SANDBOX_EFFECTIVE_BACKEND, network: $SANDBOX_NETWORK${SANDBOX_ROOT:+, root: $SANDBOX_ROOT})
   API token       stored in $OT_ENV_FILE (mode 600; not printed - it is a secret)
   pairing string  $(pairing_string)
                   (SECRET: the pairing string contains the API token —

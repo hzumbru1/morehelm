@@ -31,6 +31,11 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use url::{Host, Url};
 
 use crate::config::resolve_hub_url;
+use crate::sandbox::{
+    build_sandboxed_open_terminal_command, detect_sandbox_capabilities, resolve_sandbox_backend,
+    validate_workspace_root, HostPlatform, ResolvedSandboxBackend, SandboxCapabilities,
+    SandboxConfig, SandboxMode,
+};
 use crate::session::KEYCHAIN_SERVICE;
 
 /// Default bind host for a local Open Terminal agent.
@@ -74,6 +79,7 @@ pub struct LocalAgentStatus {
     pub tailscale_url: Option<String>,
     pub hostname: String,
     pub has_token: bool,
+    pub sandbox_capabilities: SandboxCapabilities,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -294,6 +300,7 @@ pub fn candidate_bin_dirs(
     } else {
         push(PathBuf::from("/opt/homebrew/bin"));
         push(PathBuf::from("/usr/local/bin"));
+        push(PathBuf::from("/Applications/Docker.app/Contents/Resources/bin"));
         push(PathBuf::from("/usr/bin"));
         push(PathBuf::from("/bin"));
     }
@@ -922,13 +929,14 @@ pub async fn check_local_agent_status(
 ) -> Result<LocalAgentStatus, String> {
     assert_authorized_caller(&app, &window)?;
     let hub = resolve_hub_url(&app);
-    let (uv, open_terminal, opencode, tailscale_ipv4, hostname, has_token) =
+    let (uv, open_terminal, opencode, sandbox_capabilities, tailscale_ipv4, hostname, has_token) =
         tokio::task::spawn_blocking(move || {
             let dirs = current_candidate_bin_dirs();
             (
                 tool_status("uv", &dirs),
                 tool_status("open-terminal", &dirs),
                 tool_status("opencode", &dirs),
+                detect_sandbox_capabilities(&dirs),
                 detect_tailscale_ipv4(),
                 detect_hostname(),
                 has_stored_local_agent_token(),
@@ -959,6 +967,7 @@ pub async fn check_local_agent_status(
         tailscale_url,
         hostname,
         has_token,
+        sandbox_capabilities,
     })
 }
 
@@ -969,8 +978,10 @@ pub async fn check_local_agent_status(
 pub async fn start_local_agent(
     app: AppHandle,
     window: WebviewWindow,
+    sandbox: Option<SandboxConfig>,
 ) -> Result<StartLocalAgentResult, String> {
     assert_authorized_caller(&app, &window)?;
+    let sandbox_cfg = sandbox.unwrap_or_default();
     let hub = resolve_hub_url(&app);
     let cors_origin = hub.as_ref().map(|u| {
         let mut origin = format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""));
@@ -980,13 +991,14 @@ pub async fn start_local_agent(
         origin
     });
 
-    let (dirs, open_terminal_path, tailscale_ipv4, hostname) =
+    let (dirs, open_terminal_path, sandbox_caps, tailscale_ipv4, hostname) =
         tokio::task::spawn_blocking(move || {
             let dirs = current_candidate_bin_dirs();
             let ot = find_tool_in_dirs("open-terminal", &dirs, cfg!(windows));
+            let caps = detect_sandbox_capabilities(&dirs);
             let ts = detect_tailscale_ipv4();
             let host = detect_hostname();
-            (dirs, ot, ts, host)
+            (dirs, ot, caps, ts, host)
         })
         .await
         .map_err(|e| format!("failed to inspect local environment: {e}"))?;
@@ -997,19 +1009,74 @@ pub async fn start_local_agent(
         DEFAULT_LOCAL_AGENT_PORT,
     );
 
-    let Some(binary) = open_terminal_path else {
-        return Ok(StartLocalAgentResult {
-            ok: false,
-            base_url,
-            token: None,
-            hostname,
-            tailscale_url,
-            installed: false,
-            running: false,
-            error: Some(
-                "Open Terminal is not installed on this computer yet. Run the 1-command installer below to install and pair it.".to_string(),
-            ),
-        });
+    // Fail closed on invalid sandbox workspace or missing backend before doing
+    // anything else (never silently downgrade to unsandboxed execution).
+    let resolved_backend = if sandbox_cfg.mode != SandboxMode::None {
+        let Some(raw_root) = sandbox_cfg.workspace_root.as_deref() else {
+            return Ok(StartLocalAgentResult {
+                ok: false,
+                base_url,
+                token: None,
+                hostname,
+                tailscale_url,
+                installed: open_terminal_path.is_some(),
+                running: false,
+                error: Some(
+                    "Sandbox mode requires a workspace root directory; configure workspaceRoot or switch this device to No Sandbox."
+                        .to_string(),
+                ),
+            });
+        };
+        if let Err(err) = validate_workspace_root(raw_root) {
+            return Ok(StartLocalAgentResult {
+                ok: false,
+                base_url,
+                token: None,
+                hostname,
+                tailscale_url,
+                installed: open_terminal_path.is_some(),
+                running: false,
+                error: Some(err),
+            });
+        }
+        match resolve_sandbox_backend(&sandbox_cfg, &sandbox_caps, HostPlatform::current()) {
+            Ok(backend) => backend,
+            Err(err) => {
+                return Ok(StartLocalAgentResult {
+                    ok: false,
+                    base_url,
+                    token: None,
+                    hostname,
+                    tailscale_url,
+                    installed: open_terminal_path.is_some(),
+                    running: false,
+                    error: Some(err),
+                });
+            }
+        }
+    } else {
+        ResolvedSandboxBackend::None
+    };
+
+    let binary = match (&resolved_backend, open_terminal_path) {
+        (ResolvedSandboxBackend::Container(_), existing) => {
+            existing.unwrap_or_else(|| PathBuf::from("open-terminal"))
+        }
+        (_, Some(path)) => path,
+        (_, None) => {
+            return Ok(StartLocalAgentResult {
+                ok: false,
+                base_url,
+                token: None,
+                hostname,
+                tailscale_url,
+                installed: false,
+                running: false,
+                error: Some(
+                    "Open Terminal is not installed on this computer yet. Run the 1-command installer below to install and pair it.".to_string(),
+                ),
+            });
+        }
     };
 
     let token = match tokio::task::spawn_blocking(get_or_create_local_agent_token).await {
@@ -1041,11 +1108,31 @@ pub async fn start_local_agent(
     };
 
     let client = loopback_client(HEALTH_REQUEST_TIMEOUT_MS)?;
-    if let Some(existing) =
-        check_already_running_agent(&client, &base_url, &token, &hostname, tailscale_url.clone())
-            .await
-    {
-        return Ok(existing);
+    if sandbox_cfg.mode == SandboxMode::None {
+        if let Some(existing) = check_already_running_agent(
+            &client,
+            &base_url,
+            &token,
+            &hostname,
+            tailscale_url.clone(),
+        )
+        .await
+        {
+            return Ok(existing);
+        }
+    } else if check_health_url(&client, &base_url).await {
+        return Ok(StartLocalAgentResult {
+            ok: false,
+            base_url: base_url.clone(),
+            token: None,
+            hostname,
+            tailscale_url,
+            installed: true,
+            running: true,
+            error: Some(format!(
+                "An Open Terminal service is already listening at {base_url}. Stop it before launching in sandboxed mode so sandbox isolation is enforced."
+            )),
+        });
     }
 
     let spec = OpenTerminalLaunchSpec {
@@ -1058,7 +1145,8 @@ pub async fn start_local_agent(
     };
 
     let spawn_result = tokio::task::spawn_blocking(move || {
-        let mut cmd = build_open_terminal_command(&spec);
+        let mut cmd =
+            build_sandboxed_open_terminal_command(&spec, &sandbox_cfg, &sandbox_caps)?;
         cmd.spawn()
             .map_err(|e| format!("cannot start Open Terminal in background: {e}"))
     })
@@ -1509,6 +1597,38 @@ mod tests {
         assert_eq!(value["installed"], false);
         assert_eq!(value["running"], false);
         assert_eq!(value["error"], "not installed");
+
+        let status = LocalAgentStatus {
+            uv: ToolStatus {
+                installed: true,
+                path: Some("/usr/local/bin/uv".to_string()),
+            },
+            open_terminal: ToolStatus {
+                installed: true,
+                path: Some("/usr/local/bin/open-terminal".to_string()),
+            },
+            opencode: ToolStatus {
+                installed: false,
+                path: None,
+            },
+            running: true,
+            healthy: true,
+            base_url: "http://127.0.0.1:18080".to_string(),
+            tailscale_url: None,
+            hostname: "workstation".to_string(),
+            has_token: true,
+            sandbox_capabilities: SandboxCapabilities {
+                docker: Some(PathBuf::from("/usr/local/bin/docker")),
+                podman: None,
+                seatbelt: true,
+                bwrap: None,
+            },
+        };
+        let status_json = serde_json::to_value(&status).unwrap();
+        assert_eq!(status_json["sandboxCapabilities"]["docker"], "/usr/local/bin/docker");
+        assert_eq!(status_json["sandboxCapabilities"]["seatbelt"], true);
+        assert!(status_json["sandboxCapabilities"]["podman"].is_null());
+        assert!(status_json["sandboxCapabilities"]["bwrap"].is_null());
     }
 
     #[test]
