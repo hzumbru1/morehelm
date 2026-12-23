@@ -4,12 +4,15 @@ A side panel in the chat view that renders artifact-worthy assistant
 output — self-contained HTML, Markdown, SVG, and code — next to the
 transcript, instead of leaving it as raw fenced text in a bubble.
 
-Four further kinds — **documents**, **sheets**, **slides**, and interactive
-**apps** — are *rich* artifacts: when a finished assistant reply contains their
-fences, the hub also stores them server-side (versioned, editable,
-exportable, and optionally publishable via org-internal share links
-`GET /api/artifacts/shared/:token`) and lists them in the **Artifacts library**
-(left sidebar → **Artifacts**). See "Stored rich artifacts" below.
+Five further kinds — **documents**, **sheets**, **slides**, interactive
+**apps**, and **3D models** (`model3d`) — are *rich* artifacts: stored
+server-side (versioned, editable, exportable, and optionally publishable via
+org-internal share links `GET /api/artifacts/shared/:token`) and listed in the
+**Artifacts library** (left sidebar → **Artifacts**). Documents, sheets, slides,
+and apps are materialized from fenced assistant output; `model3d` artifacts are
+created by the sandboxed `overseeker-cad` MCP tools (`cad_run_build123d`,
+`cad_ingest_model`) or direct 3D model upload (`POST /api/artifacts/import-3d`).
+See "Stored rich artifacts" and "3D CAD & Model Artifacts (`model3d`)" below.
 
 Open the in-chat preview from the top-right **Workspace Panel** toggle (the icon
 shows the artifact count) and select the **Artifacts** tab. The panel lists every artifact in the
@@ -68,6 +71,7 @@ Rules:
 | `sheet` | sheet, csv, tsv | A grid: header row, numeric cells right-aligned |
 | `slides` | slides | A deck: one slide at a time, prev/next + arrow keys |
 | `app` | app, interactive | Sandboxed iframe (`allow-scripts` only) with reload & `.html` export |
+| `model3d` | model3d | Offline bundled Three.js viewport (orbit, section, explode, parameter sliders, `@ai` 3D pins, STEP/STL/3MF/GLB/PY exports) |
 | `svg` | svg | Sandboxed iframe (`srcDoc`), no scripts |
 | `code` | everything else | Plain `<pre>` text |
 
@@ -178,25 +182,32 @@ content can never execute in, or reach into, the hub origin:
 
 ## Stored rich artifacts
 
-The rich kinds (`document`, `sheet`, `slides`) additionally live
-server-side, so they can be versioned, edited, exported and browsed
+The rich kinds (`document`, `sheet`, `slides`, `app`, `model3d`) additionally
+live server-side, so they can be versioned, edited, exported and browsed
 across conversations. Everything else about detection is unchanged:
 the chat panel still derives and renders every kind ephemerally,
 including rich kinds whose stored form was rejected (see below).
 
 ### Data model
 
-Schema version 22 (`apps/server/src/db.ts`):
+Schema version 22 introduced rich artifacts, and schema version 57
+(`apps/server/src/db.ts`) extended them with binary CAD blobs and 3D point
+comment anchors (`model3d_point`):
 
 - `rich_artifacts(id, org_id, conversation_id, project_id,
   source_message_id, source_ref, kind, title, origin, created_by,
   current_version, created_at, updated_at)` — one row per artifact.
-  `origin` is `run` (materialized from a reply) or `user` (created
-  through the API).
+  `origin` is `run` (materialized from a reply or CAD MCP tool) or `user`
+  (created or imported through the API).
 - `rich_artifact_versions(id, artifact_id, version, content,
   created_by, created_at)` — append-only: version 1 is the original
-  content and every edit inserts the next version. Rows are never
-  rewritten, so history cannot be silently overwritten.
+  content and every edit or parametric rebuild inserts the next version. Rows
+  are never rewritten, so history cannot be silently overwritten.
+- `artifact_blobs(id, org_id, sha256, mime_type, filename, byte_length, data,
+  created_by, created_at)` — org-scoped immutable binary payloads (`.glb`,
+  `.step`, `.stl`, `.3mf`, preview `.png`, capped at 25 MiB per blob) referenced
+  by compact `overseeker.model3d.v1` JSON manifests so binary payloads never
+  bloat `rich_artifact_versions.content`.
 
 Caps: content ≤ 1,000,000 characters per version; title ≤ 200
 characters; sheets ≤ 10,000 rows × 100 columns. Deleting a
@@ -240,6 +251,18 @@ Two paths, one store:
 - `POST /api/artifacts/:id/versions {content}` — append an edit as a
   new version (validated exactly like creation).
 - `GET /api/artifacts/:id/versions/:version` — one version's content.
+- `GET /api/artifacts/:id/blobs/:blobId` — download an org-scoped binary CAD
+  blob belonging to a `model3d` artifact (verifies `org_id`, parent artifact
+  visibility, and manifest membership via `collectModel3dBlobIds`; returns `404`
+  on any cross-org or cross-artifact lookup and serves `X-Content-Type-Options: nosniff`
+  with a `sandbox` CSP).
+- `POST /api/artifacts/:id/rebuild {parameters}` — re-run a `model3d`
+  artifact's stored parametric `build123d` script with updated numeric parameter
+  values in the sandboxed CAD runner, store fresh blobs, and append a new
+  artifact version.
+- `POST /api/artifacts/import-3d` — directly upload a `.glb`, `.step`, `.stp`,
+  `.stl`, or `.3mf` file (validated for magic bytes and the 25 MiB cap, converted
+  to `.glb` when needed) as a new `model3d` artifact.
 - `GET /api/artifacts/:id/export?format=&version=` — download one
   version (below).
 
@@ -285,7 +308,11 @@ version (`apps/server/src/artifact-export.ts`):
 
 - document → source (`.md`), **PDF**, **DOCX**;
 - slides → source (`.md`), **PDF** (one page per slide);
-- sheet → **CSV** (the stored form, byte-identical to the source).
+- sheet → **CSV** (the stored form, byte-identical to the source);
+- app → self-contained **HTML** (`.html`);
+- model3d → **GLB** (`.glb`), **STEP** (`.step`), **STL** (`.stl`), **3MF**
+  (`.3mf`), and **Python** (`.py` parametric source script) — only available
+  formats for that version are offered.
 
 A format a kind does not support is a 400 listing the supported
 formats — never a silent fallback. PDF is generated with `pdfkit` and DOCX with `docx` (small, maintained,
@@ -299,9 +326,106 @@ and Sheets unchanged.
 ### Library
 
 The sidebar's **Artifacts** library view (`components/ArtifactLibrary.tsx`)
-lists every stored artifact in the org: filter chips by kind, title
-search, and per-artifact conversation/project context with a link
-back to the conversation. Opening one shows the same renderers as
-the chat panel, plus version history, editing and exports. Together with
-Projects as the grouping layer, the Artifacts library organizes shared org
-output.
+lists every stored artifact in the org: filter chips by kind (including
+**3D Models**), title search, direct **Import 3D model** upload, and
+per-artifact conversation/project context with a link back to the conversation.
+Opening one shows the same renderers as the chat panel, plus version history,
+editing, `@ai` comments, and exports. Together with Projects as the grouping
+layer, the Artifacts library organizes shared org output.
+
+## 3D CAD & Model Artifacts (`model3d`)
+
+Overseeker provides native Tier 2 3D design and CAD inspection without relying
+on external CDNs or bare host Python execution.
+
+### Offline bundled Three.js viewport
+
+`apps/web/src/components/Model3dViewer.tsx` is lazy-loaded via `React.lazy`,
+splitting `three` into an on-demand offline Vite chunk (zero external network
+requests). The viewer fetches `.glb` geometry from same-origin
+`GET /api/artifacts/:id/blobs/:blobId` and provides:
+
+- **Camera & render controls:** orbit/pan/zoom (`OrbitControls`), camera presets
+  (`Iso`, `Front`, `Top`, `Right`, `Fit`), and render modes (`Shaded`,
+  `Wireframe`, `X-Ray`).
+- **Cross-section clipping plane:** toggle clipping axis (`Off`, `X`, `Y`, `Z`)
+  and slide the section plane across the part (`renderer.localClippingEnabled`)
+  to inspect internal bores, ribs, and clearances.
+- **Exploded assembly view:** drag the explode slider (`0%`–`100%`) to separate
+  multi-part assemblies radially from their centroid.
+- **Dimensions & metadata readout:** displays bounding-box dimensions
+  (`X × Y × Z mm`), source engine badge (`build123d`, `solidworks`, `autodesk`,
+  `external`), and triangle count.
+- **Live parametric sliders:** when a `build123d` artifact manifest declares
+  numeric `parameters`, labeled sliders let users adjust dimensions and click
+  **Rebuild** (`POST /api/artifacts/:id/rebuild`) to generate a new immutable
+  version.
+- **Click-to-annotate `@ai` 3D pins:** enable **Pin / @ai** mode and click any
+  mesh face to drop a 3D marker and create a `model3d_point` comment anchor
+  (`part:<partName>@x,y,z` rounded to `0.1 mm`) directly in the artifact comments
+  panel, where teammates or `@ai` can inspect and patch the design.
+- **1-click CAD exports:** download `.step`, `.stl`, `.3mf`, `.glb`, or `.py`
+  for any version from the viewer toolbar or `GET /api/artifacts/:id/export`.
+- **Graceful WebGL fallback:** if WebGL cannot initialize (headless CI, older
+  GPUs) or emits `webglcontextlost`, the viewer renders a clean summary card
+  with dimensions, parts list, preview PNG (when available), and export buttons
+  instead of crashing.
+
+### Hardened `--network=none` parametric `build123d` runner
+
+Parametric CAD generation and `.step`/`.stp`/`.stl`/`.3mf`/`.glb` normalization
+run strictly inside an isolated container (`deploy/cad-runner/Dockerfile` +
+`deploy/cad-runner/runner.py`, orchestrated by `apps/server/src/cad-runner.ts`):
+
+- **Default image:** `ghcr.io/hzumbru1/overseeker-cad-runner:latest`
+  (multi-arch `linux/amd64` + `linux/arm64`, Python 3.12 + `build123d` +
+  `trimesh` + `numpy`, non-root UID `1000` `caduser`), overridable via
+  `OVERSEEKER_CAD_RUNNER_IMAGE`.
+- **Fail-closed sandbox flags:** every invocation passes `--rm --network=none`,
+  `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`,
+  `--tmpfs /tmp:rw,noexec,nosuid,size=256m`, `--pids-limit 64`, `--memory 2g`,
+  `--cpus 2`, `--user 1000:1000`, and a hard kill timeout (default 60 s). Bare
+  host `python3` or shell interpreters are never executed.
+- **Input & output hardening:** validates magic bytes for every format
+  (`glTF` for `.glb`, `ISO-10303-21;` within first 512 bytes for `.step`/`.stp`
+  including non-UTF8 headers, ASCII/binary structure for `.stl`, and ZIP header
+  + entry-count / uncompressed-size / zip-slip checks for `.3mf`), caps every
+  blob at 25 MiB, rejects container-created symlinks via `lstat`, and strips
+  host temporary paths from stderr/errors.
+
+### Run-scoped `overseeker-cad` MCP bridge & SolidWorks / Autodesk interoperability
+
+During eligible chat runs, the hub mints a short-lived SHA-256-hashed bearer
+grant for the run-scoped MCP endpoint `POST /api/cad/mcp` (`overseeker-cad`,
+revoked automatically when the run finishes or cancels) exposing two tools:
+
+- `cad_run_build123d({ title, script, parameters?, artifactId? })` — runs a
+  parametric `build123d` script in the `--network=none` CAD container, stores
+  `.glb`, `.step`, `.stl`, and `.3mf` in `artifact_blobs`, and creates or
+  updates a live `model3d` artifact in the conversation.
+- `cad_ingest_model({ devicePath, title?, engine?, artifactId? })` — ingests a
+  `.step`, `.stp`, `.stl`, `.3mf`, or `.glb` file exported on the run's paired
+  Open Terminal workstation into the unified 3D viewer.
+
+**Connecting SolidWorks and Autodesk (Fusion / Inventor / AutoCAD) MCP servers:**
+
+1. Pair the Windows or macOS workstation running SolidWorks or Autodesk CAD as
+   an Overseeker device. Because desktop CAD COM/IPC automation talks directly
+   to the local CAD application, configure that workstation's sandbox mode as
+   `none` (**No Sandbox**) — see
+   [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](AGENT-SETUP-SECURITY-TROUBLESHOOT.md).
+2. Configure your SolidWorks MCP or Autodesk Fusion / Inventor / AutoCAD MCP
+   server in Overseeker so your AI agent can drive native CAD modeling and
+   export a `.step` / `.stp` / `.stl` / `.3mf` / `.glb` file on that machine.
+3. After exporting, the agent invokes `cad_ingest_model` with the exported
+   `devicePath` (for example `C:\Users\demo\Exports\Main Bracket.step`) and
+   `engine: 'solidworks'` or `'autodesk'`.
+4. The hub fetches the raw bytes over the authenticated Open Terminal binary
+   file endpoint (`readOpenTerminalBinaryFile`, handling Windows backslashes,
+   spaces, and non-UTF8 STEP headers without shell interpolation), converts the
+   model to normalized `.glb` inside the `--network=none` CAD runner container,
+   and opens the interactive `model3d` artifact right in chat — giving users
+   orbit, cross-section, exploded view, `@ai` 3D pin comments, version history,
+   and 1-click downloads on any browser or mobile device.
+5. Teams can also upload local `.step`, `.stp`, `.stl`, `.3mf`, or `.glb` files
+   directly from **Artifacts → Import 3D model** (`POST /api/artifacts/import-3d`).
