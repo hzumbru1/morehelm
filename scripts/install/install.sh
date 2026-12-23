@@ -478,8 +478,10 @@ Options:
                         (Docker/Podman), or os-native (macOS Seatbelt / Linux
                         bwrap) (env OVERSEEKER_SANDBOX_BACKEND)
   --sandbox-network MODE
-                        Sandbox outbound network: none (default), allowlist, or
-                        full (env OVERSEEKER_SANDBOX_NETWORK)
+                        Sandbox outbound network: none (default, macOS Seatbelt
+                        loopback-only) or full (filesystem-isolated; required
+                        for Container and Linux bwrap). allowlist is rejected
+                        until enforced (env OVERSEEKER_SANDBOX_NETWORK)
   --sandbox-root DIR    Absolute workspace directory to mount when --sandbox is
                         read-only or workspace (must not be / or $HOME;
                         env OVERSEEKER_SANDBOX_ROOT)
@@ -795,8 +797,11 @@ validate_args() {
     *) die "invalid --sandbox-backend '$SANDBOX_BACKEND' (expected 'auto', 'container', or 'os-native')" ;;
   esac
   case "$SANDBOX_NETWORK" in
-    none|allowlist|full) ;;
-    *) die "invalid --sandbox-network '$SANDBOX_NETWORK' (expected 'none', 'allowlist', or 'full')" ;;
+    none|full) ;;
+    allowlist)
+      die "Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)."
+      ;;
+    *) die "invalid --sandbox-network '$SANDBOX_NETWORK' (expected 'none' or 'full')" ;;
   esac
   if [ "$SANDBOX_MODE" != "none" ]; then
     validate_sandbox_root_path "$SANDBOX_ROOT_RAW"
@@ -878,6 +883,9 @@ validate_sandbox_root_path() {
     check_sandbox_root_not_root_or_home "$vsr_real" "$vsr_raw"
     SANDBOX_ROOT="$vsr_real"
   else
+    if [ "$DRY_RUN" -eq 0 ] && [ "$SANDBOX_MODE" != "none" ]; then
+      die "--sandbox-root '$vsr_raw' does not exist; create the directory first or choose an existing project directory"
+    fi
     SANDBOX_ROOT="$vsr_norm"
   fi
 }
@@ -993,7 +1001,11 @@ resolve_urls() {
     HUB_URL="http://127.0.0.1:$HUB_PORT"
   fi
   DEVICE_HOST="$(advertised_host)"
-  DEVICE_URL="http://$DEVICE_HOST:$TERMINAL_PORT"
+  case "$DEVICE_HOST" in
+    '['*) DEVICE_URL="http://$DEVICE_HOST:$TERMINAL_PORT" ;;
+    *:*) DEVICE_URL="http://[$DEVICE_HOST]:$TERMINAL_PORT" ;;
+    *) DEVICE_URL="http://$DEVICE_HOST:$TERMINAL_PORT" ;;
+  esac
 }
 
 advertised_host() {
@@ -1065,6 +1077,44 @@ check_build_tools() {
   fi
 }
 
+container_daemon_ready() {
+  local rt="$1"
+  [ -n "$rt" ] || return 1
+  if command -v timeout >/dev/null 2>&1; then
+    if timeout 2 "$rt" info >/dev/null 2>&1; then
+      return 0
+    fi
+    return 1
+  fi
+  "$rt" info >/dev/null 2>&1 &
+  local pid=$!
+  local tries=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$tries" -ge 20 ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+    tries=$((tries + 1))
+  done
+  if wait "$pid" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+cleanup_stale_open_terminal_container() {
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  local rt_name rt_bin
+  for rt_name in docker podman; do
+    rt_bin="$(command -v "$rt_name" 2>/dev/null || true)"
+    if [ -n "$rt_bin" ] && container_daemon_ready "$rt_bin"; then
+      "$rt_bin" rm -f overseeker-open-terminal >/dev/null 2>&1 || true
+    fi
+  done
+}
+
 resolve_sandbox_backend() {
   SANDBOX_EFFECTIVE_BACKEND="none"
   SANDBOX_RUNTIME_BIN=""
@@ -1072,8 +1122,20 @@ resolve_sandbox_backend() {
     return 0
   fi
 
-  rsb_docker="$(command -v docker 2>/dev/null || true)"
-  rsb_podman="$(command -v podman 2>/dev/null || true)"
+  if [ "$SANDBOX_NETWORK" = "allowlist" ]; then
+    die "Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)."
+  fi
+
+  rsb_docker_bin="$(command -v docker 2>/dev/null || true)"
+  rsb_podman_bin="$(command -v podman 2>/dev/null || true)"
+  rsb_docker=""
+  rsb_podman=""
+  if [ -n "$rsb_docker_bin" ] && container_daemon_ready "$rsb_docker_bin"; then
+    rsb_docker="$rsb_docker_bin"
+  fi
+  if [ -n "$rsb_podman_bin" ] && container_daemon_ready "$rsb_podman_bin"; then
+    rsb_podman="$rsb_podman_bin"
+  fi
   rsb_seatbelt=""
   if [ "$OS" = "macos" ] && [ -x "/usr/bin/sandbox-exec" ]; then
     rsb_seatbelt="/usr/bin/sandbox-exec"
@@ -1095,8 +1157,13 @@ resolve_sandbox_backend() {
       elif [ -n "$rsb_podman" ]; then
         SANDBOX_EFFECTIVE_BACKEND="container"
         SANDBOX_RUNTIME_BIN="$rsb_podman"
+      elif [ -n "$rsb_docker_bin" ] || [ -n "$rsb_podman_bin" ]; then
+        die "container sandbox requested (--sandbox $SANDBOX_MODE --sandbox-backend container), but the Docker/Podman daemon is not running (info probe failed). Start Docker Desktop / Podman, pass --sandbox-backend os-native, or re-run with --sandbox none."
       else
         die "container sandbox requested (--sandbox $SANDBOX_MODE --sandbox-backend container), but neither docker nor podman was found. Install Docker/Podman, pass --sandbox-backend os-native, or re-run with --sandbox none."
+      fi
+      if [ "$SANDBOX_NETWORK" = "none" ]; then
+        die "Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use --sandbox-network full (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt (--sandbox-backend os-native) for loopback-only network 'none'."
       fi
       ;;
     os-native)
@@ -1109,6 +1176,9 @@ resolve_sandbox_backend() {
         fi
       elif [ "$OS" = "linux" ]; then
         if [ -n "$rsb_bwrap" ]; then
+          if [ "$SANDBOX_NETWORK" = "none" ]; then
+            die "Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use --sandbox-network full (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'."
+          fi
           SANDBOX_EFFECTIVE_BACKEND="bwrap"
           SANDBOX_RUNTIME_BIN="$rsb_bwrap"
         else
@@ -1119,20 +1189,33 @@ resolve_sandbox_backend() {
       fi
       ;;
     auto)
-      if [ -n "$rsb_docker" ]; then
-        SANDBOX_EFFECTIVE_BACKEND="container"
-        SANDBOX_RUNTIME_BIN="$rsb_docker"
-      elif [ -n "$rsb_podman" ]; then
-        SANDBOX_EFFECTIVE_BACKEND="container"
-        SANDBOX_RUNTIME_BIN="$rsb_podman"
-      elif [ -n "$rsb_seatbelt" ]; then
-        SANDBOX_EFFECTIVE_BACKEND="seatbelt"
-        SANDBOX_RUNTIME_BIN="$rsb_seatbelt"
-      elif [ -n "$rsb_bwrap" ]; then
-        SANDBOX_EFFECTIVE_BACKEND="bwrap"
-        SANDBOX_RUNTIME_BIN="$rsb_bwrap"
+      if [ "$SANDBOX_NETWORK" = "none" ]; then
+        if [ "$OS" = "macos" ] && [ -n "$rsb_seatbelt" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="seatbelt"
+          SANDBOX_RUNTIME_BIN="$rsb_seatbelt"
+        elif [ -n "$rsb_docker" ] || [ -n "$rsb_podman" ]; then
+          die "Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use --sandbox-network full (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'."
+        elif [ -n "$rsb_bwrap" ]; then
+          die "Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use --sandbox-network full (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'."
+        else
+          die "no sandbox backend available for --sandbox $SANDBOX_MODE (docker, podman, and OS-native sandbox were not found). Install Docker/Podman or bubblewrap, or re-run with --sandbox none."
+        fi
       else
-        die "no sandbox backend available for --sandbox $SANDBOX_MODE (docker, podman, and OS-native sandbox were not found). Install Docker/Podman or bubblewrap, or re-run with --sandbox none."
+        if [ -n "$rsb_docker" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="container"
+          SANDBOX_RUNTIME_BIN="$rsb_docker"
+        elif [ -n "$rsb_podman" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="container"
+          SANDBOX_RUNTIME_BIN="$rsb_podman"
+        elif [ -n "$rsb_seatbelt" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="seatbelt"
+          SANDBOX_RUNTIME_BIN="$rsb_seatbelt"
+        elif [ -n "$rsb_bwrap" ]; then
+          SANDBOX_EFFECTIVE_BACKEND="bwrap"
+          SANDBOX_RUNTIME_BIN="$rsb_bwrap"
+        else
+          die "no sandbox backend available for --sandbox $SANDBOX_MODE (docker, podman, and OS-native sandbox were not found). Install Docker/Podman or bubblewrap, or re-run with --sandbox none."
+        fi
       fi
       ;;
   esac
@@ -1649,6 +1732,14 @@ write_hub_env() {
     kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_URL=$(shq "$DEVICE_URL")")
     kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN=$(shq "$API_KEY")")
     kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_NAME=$(shq "$hub_ot_name")")
+    kvs+=("OVERSEEKER_HUB_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
+    kvs+=("OVERSEEKER_HUB_SANDBOX_BACKEND=$(shq "$(sandbox_schema_backend)")")
+    kvs+=("OVERSEEKER_HUB_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
+    if [ "$SANDBOX_MODE" != "none" ]; then
+      kvs+=("OVERSEEKER_HUB_SANDBOX_ROOT=$(shq "$SANDBOX_ROOT")")
+    else
+      kvs+=("OVERSEEKER_HUB_SANDBOX_ROOT=$(shq "")")
+    fi
   fi
   if [ -n "$SETUP_TOKEN" ]; then
     kvs+=("OVERSEEKER_SETUP_TOKEN=$(shq "$SETUP_TOKEN")")
@@ -1740,7 +1831,11 @@ case "$SB_BACKEND" in
 esac
 
 case "$SB_NETWORK" in
-  none|allowlist|full) ;;
+  none|full) ;;
+  allowlist)
+    echo "overseeker-terminal: Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)." >&2
+    exit 1
+    ;;
   *)
     echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_NETWORK '$SB_NETWORK'; refusing to start unsandboxed" >&2
     exit 1
@@ -1772,46 +1867,88 @@ case "/$SB_ROOT/" in
 esac
 while [ "${SB_ROOT%/}" != "$SB_ROOT" ]; do SB_ROOT="${SB_ROOT%/}"; done
 if [ -z "$SB_ROOT" ]; then SB_ROOT="/"; fi
-if [ -e "$SB_ROOT" ] || [ -L "$SB_ROOT" ]; then
-  if [ ! -d "$SB_ROOT" ]; then
-    echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT '$SB_ROOT' is not a directory" >&2
-    exit 1
+
+check_runtime_root_not_root_or_home() {
+  local candidate="$1"
+  local lower rest home_norm home_lower
+  lower="$(printf '%s' "$candidate" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    "/"|"/root"|"/users"|"/home")
+      echo "overseeker-terminal: refusing to mount '$candidate' as sandbox workspace" >&2
+      exit 1
+      ;;
+    "/users/"*|"/home/"*)
+      rest="${lower#/users/}"
+      if [ "$rest" = "$lower" ]; then rest="${lower#/home/}"; fi
+      case "$rest" in
+        */*) ;;
+        *)
+          echo "overseeker-terminal: refusing to mount bare home directory '$candidate' as sandbox workspace" >&2
+          exit 1
+          ;;
+      esac
+      ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    home_norm="$HOME"
+    while [ "${home_norm%/}" != "$home_norm" ]; do home_norm="${home_norm%/}"; done
+    if [ -z "$home_norm" ]; then home_norm="/"; fi
+    home_lower="$(printf '%s' "$home_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    if [ "$lower" = "$home_lower" ]; then
+      echo "overseeker-terminal: refusing to mount \$HOME as sandbox workspace" >&2
+      exit 1
+    fi
   fi
-  SB_ROOT="$(CDPATH= cd -P -- "$SB_ROOT" && pwd -P)"
+}
+
+check_runtime_root_not_root_or_home "$SB_ROOT"
+if [ ! -e "$SB_ROOT" ] && [ ! -L "$SB_ROOT" ]; then
+  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT '$SB_ROOT' does not exist; create the directory first" >&2
+  exit 1
 fi
-sb_root_lower="$(printf '%s' "$SB_ROOT" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-case "$sb_root_lower" in
-  "/"|"/root"|"/users"|"/home")
-    echo "overseeker-terminal: refusing to mount '$SB_ROOT' as sandbox workspace" >&2
-    exit 1
-    ;;
-  "/users/"*|"/home/"*)
-    sb_rest="${sb_root_lower#/users/}"
-    if [ "$sb_rest" = "$sb_root_lower" ]; then sb_rest="${sb_root_lower#/home/}"; fi
-    case "$sb_rest" in
-      */*) ;;
-      *)
-        echo "overseeker-terminal: refusing to mount bare home directory '$SB_ROOT' as sandbox workspace" >&2
-        exit 1
-        ;;
-    esac
-    ;;
-esac
-if [ -n "${HOME:-}" ]; then
-  sb_home_norm="$HOME"
-  while [ "${sb_home_norm%/}" != "$sb_home_norm" ]; do sb_home_norm="${sb_home_norm%/}"; done
-  if [ -z "$sb_home_norm" ]; then sb_home_norm="/"; fi
-  sb_home_lower="$(printf '%s' "$sb_home_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-  if [ "$sb_root_lower" = "$sb_home_lower" ]; then
-    echo "overseeker-terminal: refusing to mount \$HOME as sandbox workspace" >&2
-    exit 1
+if [ ! -d "$SB_ROOT" ]; then
+  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT '$SB_ROOT' is not a directory" >&2
+  exit 1
+fi
+SB_ROOT="$(CDPATH= cd -P -- "$SB_ROOT" && pwd -P)"
+check_runtime_root_not_root_or_home "$SB_ROOT"
+
+launcher_container_daemon_ready() {
+  local rt="$1"
+  [ -n "$rt" ] || return 1
+  if command -v timeout >/dev/null 2>&1; then
+    if timeout 2 "$rt" info >/dev/null 2>&1; then
+      return 0
+    fi
+    return 1
   fi
-fi
+  "$rt" info >/dev/null 2>&1 &
+  local pid=$!
+  local tries=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$tries" -ge 20 ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+    tries=$((tries + 1))
+  done
+  if wait "$pid" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
 
 SB_OS="$(uname -s)"
 DOCKER_BIN="$(command -v docker 2>/dev/null || true)"
 PODMAN_BIN="$(command -v podman 2>/dev/null || true)"
-CONTAINER_BIN="${DOCKER_BIN:-$PODMAN_BIN}"
+CONTAINER_BIN=""
+if [ -n "$DOCKER_BIN" ] && launcher_container_daemon_ready "$DOCKER_BIN"; then
+  CONTAINER_BIN="$DOCKER_BIN"
+elif [ -n "$PODMAN_BIN" ] && launcher_container_daemon_ready "$PODMAN_BIN"; then
+  CONTAINER_BIN="$PODMAN_BIN"
+fi
 BWRAP_BIN=""
 if [ "$SB_OS" = "Linux" ]; then
   if [ -x "/usr/bin/bwrap" ]; then BWRAP_BIN="/usr/bin/bwrap"; elif [ -x "/bin/bwrap" ]; then BWRAP_BIN="/bin/bwrap"; fi
@@ -1820,22 +1957,44 @@ fi
 CHOSEN=""
 case "$SB_BACKEND" in
   container)
-    if [ -n "$CONTAINER_BIN" ]; then CHOSEN="container"; fi
+    if [ -n "$CONTAINER_BIN" ]; then
+      if [ "$SB_NETWORK" = "none" ]; then
+        echo "overseeker-terminal: Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use network 'full' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        exit 1
+      fi
+      CHOSEN="container"
+    fi
     ;;
   os-native)
     if [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
       CHOSEN="seatbelt"
     elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
+      if [ "$SB_NETWORK" = "none" ]; then
+        echo "overseeker-terminal: Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use network 'full' (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        exit 1
+      fi
       CHOSEN="bwrap"
     fi
     ;;
   auto)
-    if [ -n "$CONTAINER_BIN" ]; then
-      CHOSEN="container"
-    elif [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
-      CHOSEN="seatbelt"
-    elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
-      CHOSEN="bwrap"
+    if [ "$SB_NETWORK" = "none" ]; then
+      if [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
+        CHOSEN="seatbelt"
+      elif [ -n "$CONTAINER_BIN" ]; then
+        echo "overseeker-terminal: Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use network 'full' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        exit 1
+      elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
+        echo "overseeker-terminal: Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use network 'full' (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        exit 1
+      fi
+    else
+      if [ -n "$CONTAINER_BIN" ]; then
+        CHOSEN="container"
+      elif [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
+        CHOSEN="seatbelt"
+      elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
+        CHOSEN="bwrap"
+      fi
     fi
     ;;
 esac
@@ -1846,27 +2005,38 @@ if [ -z "$CHOSEN" ]; then
 fi
 
 if [ "$CHOSEN" = "container" ]; then
+  if [ "$SB_NETWORK" != "full" ]; then
+    echo "overseeker-terminal: Container sandbox requires OVERSEEKER_SANDBOX_NETWORK=full; refusing to start." >&2
+    exit 1
+  fi
   MOUNT_OPT="rw"
   if [ "$SB_MODE" = "read-only" ]; then MOUNT_OPT="ro"; fi
   CONTAINER_HOST="0.0.0.0"
-  if [ "$SB_NETWORK" = "none" ]; then CONTAINER_HOST="127.0.0.1"; fi
+  PUBLISH_HOST="$OT_HOST"
+  case "$PUBLISH_HOST" in
+    '['*) ;;
+    *:*) PUBLISH_HOST="[$PUBLISH_HOST]" ;;
+  esac
+  # Stop/remove any stale container from a previous run so restarts never leak orphans.
+  "$CONTAINER_BIN" rm -f overseeker-open-terminal >/dev/null 2>&1 || true
   c_args=(
     run --rm
+    --name overseeker-open-terminal
+    --entrypoint open-terminal
     --cap-drop=ALL
     --security-opt=no-new-privileges
     --read-only
     --tmpfs /tmp:rw,noexec,nosuid,size=512m
+    --tmpfs /home/user:rw,nosuid,size=256m
     --pids-limit 256
     --memory 2g
-  )
-  if [ "$SB_NETWORK" = "none" ]; then
-    c_args+=(--network=none)
-  else
-    c_args+=(-p "${OT_HOST}:${OT_PORT}:${OT_PORT}")
-  fi
-  c_args+=(
+    -p "${PUBLISH_HOST}:${OT_PORT}:${OT_PORT}"
     -v "${SB_ROOT}:/workspace:${MOUNT_OPT}"
     -w /workspace
+    -e HOME=/tmp
+    -e XDG_DATA_HOME=/tmp/.local/share
+    -e XDG_STATE_HOME=/tmp/.local/state
+    -e XDG_CACHE_HOME=/tmp/.cache
     -e OPEN_TERMINAL_API_KEY
     -e OPEN_TERMINAL_HOST
     -e OPEN_TERMINAL_PORT
@@ -1876,7 +2046,7 @@ if [ "$CHOSEN" = "container" ]; then
   fi
   export OPEN_TERMINAL_HOST="$CONTAINER_HOST"
   export OPEN_TERMINAL_PORT="$OT_PORT"
-  c_args+=("${OPEN_TERMINAL_IMAGE:-ghcr.io/open-webui/open-terminal:latest}" open-terminal run --host "$CONTAINER_HOST" --port "$OT_PORT")
+  c_args+=("${OPEN_TERMINAL_IMAGE:-ghcr.io/open-webui/open-terminal:latest}" run --host "$CONTAINER_HOST" --port "$OT_PORT")
   exec "$CONTAINER_BIN" "${c_args[@]}"
 fi
 
@@ -1926,19 +2096,46 @@ if [ "$CHOSEN" = "seatbelt" ]; then
   if [ -n "${HOME:-}" ]; then
     assert_no_ctrl_chars "HOME" "$HOME"
   fi
+  if [ -n "${OT_PREFIX:-}" ]; then
+    assert_no_ctrl_chars "OT_PREFIX" "$OT_PREFIX"
+  fi
+
+  # Redirect XDG writable data/state/cache into private 0700 dirs under TMPDIR
+  # so opencode writes logs/state cleanly while still reading ~/.config/opencode.
+  SB_XDG_BASE="${SB_TMP}/overseeker-sandbox-xdg"
+  for sb_xdg_dir in "$SB_XDG_BASE" "$SB_XDG_BASE/data" "$SB_XDG_BASE/state" "$SB_XDG_BASE/cache"; do
+    if [ -L "$sb_xdg_dir" ]; then
+      echo "overseeker-terminal: refusing to use symlinked XDG directory '$sb_xdg_dir'" >&2
+      exit 1
+    fi
+  done
+  OLD_UMASK="$(umask)"
+  umask 077
+  mkdir -p "$SB_XDG_BASE/data" "$SB_XDG_BASE/state" "$SB_XDG_BASE/cache"
+  chmod 700 "$SB_XDG_BASE" "$SB_XDG_BASE/data" "$SB_XDG_BASE/state" "$SB_XDG_BASE/cache"
+
+  # Write Seatbelt profile atomically to a fixed 0600 path so restarts never
+  # leak temp files in TMPDIR.
+  SB_PROFILE_DIR="$OT_PREFIX/run"
+  SB_PROFILE="$SB_PROFILE_DIR/seatbelt.sb"
+  if [ -L "$SB_PROFILE_DIR" ] || ! mkdir -p "$SB_PROFILE_DIR" 2>/dev/null; then
+    SB_PROFILE_DIR="$SB_TMP"
+    SB_PROFILE="${SB_TMP}/overseeker-seatbelt-$(id -u).sb"
+  else
+    chmod 700 "$SB_PROFILE_DIR" 2>/dev/null || true
+  fi
+  SB_PROFILE_TMP="$(mktemp "${SB_PROFILE_DIR}/.seatbelt.tmp.XXXXXX")"
+  chmod 600 "$SB_PROFILE_TMP"
+  umask "$OLD_UMASK"
+
   ESC_WS="$(escape_sbpl "$SB_ROOT")"
   ESC_TMP="$(escape_sbpl "$SB_TMP")"
   ESC_TMP_REAL="$(escape_sbpl "$SB_TMP_REAL")"
-  OLD_UMASK="$(umask)"
-  umask 077
-  SB_PROFILE="$(mktemp "${SB_TMP}/overseeker-seatbelt.XXXXXX")"
-  chmod 600 "$SB_PROFILE"
-  umask "$OLD_UMASK"
   {
     printf '(version 1)\n(deny default)\n'
-    printf '(allow process-exec)\n(allow process-fork)\n(allow signal (target self))\n'
+    printf '(allow process-exec)\n(allow process-fork)\n(allow signal (target same-sandbox))\n'
     printf '(allow sysctl-read)\n(allow mach-lookup)\n(allow ipc-posix-shm)\n'
-    printf '(allow file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))\n'
+    printf '(allow file-ioctl (literal "/dev/ptmx") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))\n'
     printf '(allow file-read*)\n'
     printf '(allow file-write*\n'
     if [ "$SB_MODE" = "workspace" ]; then
@@ -1948,12 +2145,20 @@ if [ "$CHOSEN" = "seatbelt" ]; then
     if [ "$ESC_TMP_REAL" != "$ESC_TMP" ]; then
       printf '  (subpath "%s")\n' "$ESC_TMP_REAL"
     fi
-    printf '  (literal "/dev/null")\n  (literal "/dev/zero")\n  (literal "/dev/ptmx")\n  (regex #"^/dev/ttys[0-9]+$"))\n'
+    printf '  (literal "/dev/null")\n  (literal "/dev/zero")\n  (literal "/dev/tty")\n  (literal "/dev/ptmx")\n  (regex #"^/dev/ttys[0-9]+$"))\n'
     printf '(deny file-read* file-write*\n'
     printf '  (regex #"^/Users/[^/]+/\\.ssh(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/\\.aws(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/\\.gnupg(/|$)")\n'
-    printf '  (regex #"^/Users/[^/]+/Library/Keychains(/|$)")'
+    printf '  (regex #"^/Users/[^/]+/Library/Keychains(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.overseeker/etc(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.overseeker/data(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.kube(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.docker(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.config/gh(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.netrc(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.npmrc(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.pypirc(/|$)")'
     if [ -n "${HOME:-}" ]; then
       SB_HOME_NORM="$HOME"
       while [ "${SB_HOME_NORM%/}" != "$SB_HOME_NORM" ]; do SB_HOME_NORM="${SB_HOME_NORM%/}"; done
@@ -1964,7 +2169,26 @@ if [ "$CHOSEN" = "seatbelt" ]; then
               //*) ;;
               *)
                 SB_HOME_ESC="$(escape_sbpl "$SB_HOME_NORM")"
-                printf '\n  (subpath "%s/.ssh")\n  (subpath "%s/.aws")\n  (subpath "%s/.gnupg")\n  (subpath "%s/Library/Keychains")' "$SB_HOME_ESC" "$SB_HOME_ESC" "$SB_HOME_ESC" "$SB_HOME_ESC"
+                for sb_sec_sub in .ssh .aws .gnupg Library/Keychains .overseeker/etc .overseeker/data .kube .docker .config/gh .netrc .npmrc .pypirc; do
+                  printf '\n  (subpath "%s/%s")' "$SB_HOME_ESC" "$sb_sec_sub"
+                done
+                ;;
+            esac
+            ;;
+        esac
+      fi
+    fi
+    if [ -n "${OT_PREFIX:-}" ]; then
+      SB_PREF_NORM="$OT_PREFIX"
+      while [ "${SB_PREF_NORM%/}" != "$SB_PREF_NORM" ]; do SB_PREF_NORM="${SB_PREF_NORM%/}"; done
+      if [ -n "$SB_PREF_NORM" ] && [ "$SB_PREF_NORM" != "/" ]; then
+        case "$SB_PREF_NORM" in
+          /*)
+            case "$SB_PREF_NORM" in
+              //*) ;;
+              *)
+                SB_PREF_ESC="$(escape_sbpl "$SB_PREF_NORM")"
+                printf '\n  (subpath "%s/etc")\n  (subpath "%s/data")' "$SB_PREF_ESC" "$SB_PREF_ESC"
                 ;;
             esac
             ;;
@@ -1972,18 +2196,27 @@ if [ "$CHOSEN" = "seatbelt" ]; then
       fi
     fi
     printf ')\n'
-    printf '(allow network-bind (local ip))\n(allow network-inbound (local ip))\n(allow network* (local unix))\n'
+    printf '(allow network-bind)\n(allow network-inbound)\n(allow network* (local unix))\n'
     if [ "$SB_NETWORK" = "none" ]; then
-      printf '(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n'
+      printf '(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n(allow network-outbound (remote ip "localhost:*"))\n'
     else
       printf '(allow network-outbound)\n'
     fi
-  } > "$SB_PROFILE"
+  } > "$SB_PROFILE_TMP"
+  chmod 600 "$SB_PROFILE_TMP"
+  mv -f "$SB_PROFILE_TMP" "$SB_PROFILE"
+  export XDG_DATA_HOME="$SB_XDG_BASE/data"
+  export XDG_STATE_HOME="$SB_XDG_BASE/state"
+  export XDG_CACHE_HOME="$SB_XDG_BASE/cache"
   cd "$SB_ROOT"
   exec /usr/bin/sandbox-exec -f "$SB_PROFILE" "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
 fi
 
 if [ "$CHOSEN" = "bwrap" ]; then
+  if [ "$SB_NETWORK" != "full" ]; then
+    echo "overseeker-terminal: Linux bubblewrap (bwrap) sandbox requires OVERSEEKER_SANDBOX_NETWORK=full; refusing to start." >&2
+    exit 1
+  fi
   SB_HOME="${HOME:-/home/sandbox}"
   sb_home_ctrl="$(printf '%s' "$SB_HOME" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
   if [ "${sb_home_ctrl:-0}" -gt 0 ]; then
@@ -2003,20 +2236,69 @@ if [ "$CHOSEN" = "bwrap" ]; then
     --dev /dev
     --proc /proc
     --tmpfs /tmp
+    --dir /tmp/overseeker-sandbox-xdg
+    --dir /tmp/overseeker-sandbox-xdg/data
+    --dir /tmp/overseeker-sandbox-xdg/state
+    --dir /tmp/overseeker-sandbox-xdg/cache
     --tmpfs "$SB_HOME"
   )
-  # Keep the installed open-terminal tool read-only inside $HOME without exposing secrets.
-  if [ -d "$OT_PREFIX/bin" ]; then
-    bwrap_args+=(--ro-bind "$OT_PREFIX/bin" "$OT_PREFIX/bin")
+  # Collect read-only tool/uv/opencode directories under $HOME while keeping
+  # ~/.ssh, ~/.aws, ~/.gnupg, ~/.overseeker/etc, and ~/.overseeker/data masked.
+  bwrap_ro_seen=""
+  add_bwrap_ro_dir() {
+    local d="$1"
+    [ -n "$d" ] && [ -d "$d" ] || return 0
+    while [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+    [ -n "$d" ] && [ "$d" != "/" ] && [ "$d" != "$SB_HOME" ] || return 0
+    case "$d" in
+      "$SB_ROOT"|"$SB_ROOT"/*) return 0 ;;
+      "$SB_HOME/.ssh"|"$SB_HOME/.ssh"/*|"$SB_HOME/.aws"|"$SB_HOME/.aws"/*|"$SB_HOME/.gnupg"|"$SB_HOME/.gnupg"/*) return 0 ;;
+      "$SB_HOME/.overseeker/etc"|"$SB_HOME/.overseeker/etc"/*|"$SB_HOME/.overseeker/data"|"$SB_HOME/.overseeker/data"/*) return 0 ;;
+      "$OT_PREFIX/etc"|"$OT_PREFIX/etc"/*|"$OT_PREFIX/data"|"$OT_PREFIX/data"/*) return 0 ;;
+    esac
+    case ":$bwrap_ro_seen:" in
+      *":$d:"*) return 0 ;;
+    esac
+    bwrap_ro_seen="${bwrap_ro_seen:+$bwrap_ro_seen:}$d"
+    bwrap_args+=(--ro-bind "$d" "$d")
+  }
+  add_bwrap_ro_dir "$(dirname "$OT_BIN")"
+  OT_BIN_REAL="$(readlink -f "$OT_BIN" 2>/dev/null || true)"
+  if [ -n "$OT_BIN_REAL" ]; then
+    case "$OT_BIN_REAL" in
+      "$SB_HOME/.overseeker/uv"/*) add_bwrap_ro_dir "$SB_HOME/.overseeker/uv" ;;
+      "$OT_PREFIX/uv"/*) add_bwrap_ro_dir "$OT_PREFIX/uv" ;;
+      "$SB_HOME/.local/share/uv"/*) add_bwrap_ro_dir "$SB_HOME/.local/share/uv" ;;
+      "$SB_HOME"/*)
+        ot_real_dir="$(dirname "$OT_BIN_REAL")"
+        if [ "$(basename "$ot_real_dir")" = "bin" ]; then
+          ot_real_parent="$(dirname "$ot_real_dir")"
+          case "$ot_real_parent" in
+            "$SB_HOME"|"$SB_HOME/.overseeker"|"$SB_HOME/.local"|"$SB_HOME/.local/share"|"$SB_HOME/.config")
+              add_bwrap_ro_dir "$ot_real_dir"
+              ;;
+            *) add_bwrap_ro_dir "$ot_real_parent" ;;
+          esac
+        else
+          add_bwrap_ro_dir "$ot_real_dir"
+        fi
+        ;;
+    esac
   fi
-  if [ -d "$OT_PREFIX/uv" ]; then
-    bwrap_args+=(--ro-bind "$OT_PREFIX/uv" "$OT_PREFIX/uv")
-  fi
+  add_bwrap_ro_dir "$OT_PREFIX/bin"
+  add_bwrap_ro_dir "$OT_PREFIX/uv"
+  add_bwrap_ro_dir "$SB_HOME/.overseeker/uv"
+  add_bwrap_ro_dir "$SB_HOME/.local/bin"
+  add_bwrap_ro_dir "$SB_HOME/.local/share/uv"
+  add_bwrap_ro_dir "$SB_HOME/.opencode/bin"
+  add_bwrap_ro_dir "$SB_HOME/.config/opencode"
+
   bwrap_args+=("$MOUNT_FLAG" "$SB_ROOT" "$SB_ROOT" --chdir "$SB_ROOT")
-  if [ "$SB_NETWORK" = "none" ]; then
-    bwrap_args+=(--unshare-net)
-  fi
   bwrap_args+=(-- "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT")
+  export TMPDIR="/tmp"
+  export XDG_DATA_HOME="/tmp/overseeker-sandbox-xdg/data"
+  export XDG_STATE_HOME="/tmp/overseeker-sandbox-xdg/state"
+  export XDG_CACHE_HOME="/tmp/overseeker-sandbox-xdg/cache"
   exec "$BWRAP_BIN" "${bwrap_args[@]}"
 fi
 
@@ -2465,6 +2747,7 @@ install_services() {
     return 0
   fi
   ensure_templates
+  cleanup_stale_open_terminal_container
   if [ "$OS" = "macos" ]; then
     launchd_install "$TERMINAL_LABEL" "$HOME" "$LOG_DIR/open-terminal.log" /bin/bash "$TERMINAL_LAUNCHER"
     if [ "$MODE" = "hub" ]; then
@@ -2495,10 +2778,13 @@ wait_for_http() {
   return 1
 }
 
-# Address to probe for a service bound to $1 (wildcards answer on loopback).
+# Address to probe for a service bound to $1 (wildcards answer on loopback;
+# IPv6 literals are bracketed for HTTP URLs).
 probe_host() {
   case "$1" in
     0.0.0.0|::|'') printf '%s' "127.0.0.1" ;;
+    '['*) printf '%s' "$1" ;;
+    *:*) printf '[%s]' "$1" ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -2521,10 +2807,14 @@ probe_services() {
   fi
   step "Waiting for services"
   terminal_probe_host="$(probe_host "$TERMINAL_BIND")"
-  if wait_for_http "http://$terminal_probe_host:$TERMINAL_PORT/health" 30; then
-    ok "Open Terminal is answering on http://$TERMINAL_BIND:$TERMINAL_PORT"
+  terminal_wait_secs=30
+  if [ "$SANDBOX_EFFECTIVE_BACKEND" = "container" ]; then
+    terminal_wait_secs=120
+  fi
+  if wait_for_http "http://$terminal_probe_host:$TERMINAL_PORT/health" "$terminal_wait_secs"; then
+    ok "Open Terminal is answering on http://$terminal_probe_host:$TERMINAL_PORT"
   else
-    warn "Open Terminal did not answer on port $TERMINAL_PORT within 30s; check $LOG_DIR/open-terminal.log"
+    warn "Open Terminal did not answer on port $TERMINAL_PORT within ${terminal_wait_secs}s; check $LOG_DIR/open-terminal.log"
   fi
   if [ "$MODE" = "hub" ]; then
     hub_probe_host="$(probe_host "$HUB_HOST")"
@@ -2679,11 +2969,37 @@ node_display_name() {
   hostname 2>/dev/null | cut -d. -f1
 }
 
+# Map effective backend name to the hub API schema ('auto' | 'container' | 'os-native').
+sandbox_schema_backend() {
+  case "$SANDBOX_EFFECTIVE_BACKEND" in
+    container) printf '%s' "container" ;;
+    seatbelt|bwrap) printf '%s' "os-native" ;;
+    *) printf '%s' "$SANDBOX_BACKEND" ;;
+  esac
+}
+
+sandbox_policy_json() {
+  local sb_backend_schema
+  sb_backend_schema="$(sandbox_schema_backend)"
+  if [ "$SANDBOX_MODE" != "none" ] && [ -n "$SANDBOX_ROOT" ]; then
+    printf '{"mode":"%s","backend":"%s","network":"%s","workspaceRoot":"%s"}' \
+      "$(json_escape "$SANDBOX_MODE")" \
+      "$(json_escape "$sb_backend_schema")" \
+      "$(json_escape "$SANDBOX_NETWORK")" \
+      "$(json_escape "$SANDBOX_ROOT")"
+  else
+    printf '{"mode":"%s","backend":"%s","network":"%s"}' \
+      "$(json_escape "$SANDBOX_MODE")" \
+      "$(json_escape "$sb_backend_schema")" \
+      "$(json_escape "$SANDBOX_NETWORK")"
+  fi
+}
+
 # A self-contained registration blob the user can paste into the hub's
 # Devices panel instead of filling the form (the wizard decodes it).
 pairing_string() {
   local payload
-  payload="{\"v\":1,\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\"}"
+  payload="{\"v\":1,\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
   printf 'overseeker-pair:%s' "$(printf '%s' "$payload" | base64 | tr -d '\n')"
 }
 
@@ -2693,11 +3009,11 @@ pairing_string() {
 register_with_hub() {
   [ "$MODE" = "node" ] && [ -n "$PAIR_CODE" ] || return 0
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim with the pairing code, this host's name, $DEVICE_URL and the API token"
+    log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim with the pairing code, this host's name, $DEVICE_URL, sandbox policy, and the API token"
     return 0
   fi
   local payload
-  payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\"}"
+  payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
   if curl -fsS -m 20 -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' -d "$payload" >/dev/null 2>&1; then
     PAIRED=1
     log "Paired with $PAIR_HUB_URL — this device now appears in the hub's Devices panel as \"$(node_display_name)\"."

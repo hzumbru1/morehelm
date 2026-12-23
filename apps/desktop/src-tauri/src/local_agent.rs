@@ -32,9 +32,9 @@ use url::{Host, Url};
 
 use crate::config::resolve_hub_url;
 use crate::sandbox::{
-    build_sandboxed_open_terminal_command, detect_sandbox_capabilities, resolve_sandbox_backend,
-    validate_workspace_root, HostPlatform, ResolvedSandboxBackend, SandboxCapabilities,
-    SandboxConfig, SandboxMode,
+    build_sandboxed_open_terminal_command, cleanup_stale_open_terminal_container,
+    detect_sandbox_capabilities, resolve_sandbox_backend, validate_existing_workspace_root,
+    HostPlatform, ResolvedSandboxBackend, SandboxCapabilities, SandboxConfig, SandboxMode,
 };
 use crate::session::KEYCHAIN_SERVICE;
 
@@ -50,12 +50,14 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const TOKEN_BYTES: usize = 32;
 const HEALTH_POLL_INTERVAL_MS: u64 = 250;
-const HEALTH_POLL_ATTEMPTS: usize = 40;
+const HEALTH_POLL_ATTEMPTS: usize = 40; // 10s for local binary / OS-native sandbox
+const CONTAINER_HEALTH_POLL_ATTEMPTS: usize = 480; // 120s for container image pull & startup
 const HEALTH_REQUEST_TIMEOUT_MS: u64 = 1_500;
 const MODEL_PROBE_TIMEOUT_MS: u64 = 1_500;
 const MAX_PROBE_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DETECTED_MODELS: usize = 200;
 const MAX_MODEL_ID_LEN: usize = 200;
+const MAX_STDERR_SNIPPET_CHARS: usize = 600;
 
 static CAPABILITY_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -971,6 +973,93 @@ pub async fn check_local_agent_status(
     })
 }
 
+fn health_poll_attempts_for_backend(backend: &ResolvedSandboxBackend) -> usize {
+    match backend {
+        ResolvedSandboxBackend::Container(_) => CONTAINER_HEALTH_POLL_ATTEMPTS,
+        _ => HEALTH_POLL_ATTEMPTS,
+    }
+}
+
+fn open_local_agent_stderr_log() -> Option<(PathBuf, std::fs::File)> {
+    let base_tmp = std::env::temp_dir();
+    #[cfg(unix)]
+    let file_name = match crate::sandbox::current_process_uid() {
+        Some(uid) => format!("overseeker-local-agent-stderr-{uid}.log"),
+        None => "overseeker-local-agent-stderr.log".to_string(),
+    };
+    #[cfg(not(unix))]
+    let file_name = "overseeker-local-agent-stderr.log".to_string();
+
+    let path = base_tmp.join(file_name);
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let file = opts.open(&path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Some((path, file))
+}
+
+fn sanitize_stderr_snippet(raw: &str, token: &str, max_chars: usize) -> Option<String> {
+    let redacted = if !token.is_empty() {
+        raw.replace(token, "[redacted]")
+    } else {
+        raw.to_string()
+    };
+    let lines: Vec<String> = redacted
+        .lines()
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join(" | ");
+    let char_count = joined.chars().count();
+    if char_count <= max_chars {
+        Some(joined)
+    } else {
+        let tail: String = joined.chars().skip(char_count - max_chars).collect();
+        Some(format!("...{tail}"))
+    }
+}
+
+fn read_sanitized_stderr_snippet(path: Option<&Path>, token: &str) -> Option<String> {
+    let path = path?;
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    // Bound in-memory decoding to the last 8 KiB.
+    let slice = if bytes.len() > 8192 {
+        &bytes[bytes.len() - 8192..]
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(slice);
+    sanitize_stderr_snippet(&text, token, MAX_STDERR_SNIPPET_CHARS)
+}
+
 /// Retrieve/generate the persistent keychain bearer token, spawn `open-terminal`
 /// silently in the background with zero visible terminal windows, wait for
 /// `/health`, and return connection info so the SPA can register this computer.
@@ -1009,8 +1098,8 @@ pub async fn start_local_agent(
         DEFAULT_LOCAL_AGENT_PORT,
     );
 
-    // Fail closed on invalid sandbox workspace or missing backend before doing
-    // anything else (never silently downgrade to unsandboxed execution).
+    // Fail closed on invalid/nonexistent sandbox workspace or unsupported
+    // network/backend before doing anything else (never silently downgrade).
     let resolved_backend = if sandbox_cfg.mode != SandboxMode::None {
         let Some(raw_root) = sandbox_cfg.workspace_root.as_deref() else {
             return Ok(StartLocalAgentResult {
@@ -1027,7 +1116,7 @@ pub async fn start_local_agent(
                 ),
             });
         };
-        if let Err(err) = validate_workspace_root(raw_root) {
+        if let Err(err) = validate_existing_workspace_root(raw_root) {
             return Ok(StartLocalAgentResult {
                 ok: false,
                 base_url,
@@ -1135,6 +1224,13 @@ pub async fn start_local_agent(
         });
     }
 
+    let poll_attempts = health_poll_attempts_for_backend(&resolved_backend);
+    let timeout_secs = (poll_attempts as u64 * HEALTH_POLL_INTERVAL_MS) / 1000;
+    let container_runtime = match &resolved_backend {
+        ResolvedSandboxBackend::Container(rt) => Some(rt.clone()),
+        _ => None,
+    };
+
     let spec = OpenTerminalLaunchSpec {
         binary,
         host: bind_host,
@@ -1144,17 +1240,29 @@ pub async fn start_local_agent(
         augmented_path: build_augmented_path(&dirs),
     };
 
+    let cleanup_rt_before_spawn = container_runtime.clone();
     let spawn_result = tokio::task::spawn_blocking(move || {
+        if let Some(rt) = cleanup_rt_before_spawn.as_deref() {
+            cleanup_stale_open_terminal_container(rt);
+        }
         let mut cmd =
             build_sandboxed_open_terminal_command(&spec, &sandbox_cfg, &sandbox_caps)?;
-        cmd.spawn()
-            .map_err(|e| format!("cannot start Open Terminal in background: {e}"))
+        let stderr_log_path = if let Some((path, file)) = open_local_agent_stderr_log() {
+            cmd.stderr(Stdio::from(file));
+            Some(path)
+        } else {
+            None
+        };
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot start Open Terminal in background: {e}"))?;
+        Ok::<_, String>((child, stderr_log_path))
     })
     .await
     .map_err(|e| format!("background spawn task failed: {e}"))?;
 
-    let mut child = match spawn_result {
-        Ok(child) => child,
+    let (mut child, stderr_log_path) = match spawn_result {
+        Ok(pair) => pair,
         Err(err) => {
             return Ok(StartLocalAgentResult {
                 ok: false,
@@ -1169,7 +1277,7 @@ pub async fn start_local_agent(
         }
     };
 
-    for _ in 0..HEALTH_POLL_ATTEMPTS {
+    for _ in 0..poll_attempts {
         if check_health_url(&client, &base_url).await {
             match verify_open_terminal_auth(&client, &base_url, &token).await {
                 OpenTerminalAuthCheck::Authenticated => {
@@ -1187,6 +1295,12 @@ pub async fn start_local_agent(
                 OpenTerminalAuthCheck::Unauthorized => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(rt) = container_runtime.clone() {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            cleanup_stale_open_terminal_container(&rt);
+                        })
+                        .await;
+                    }
                     return Ok(StartLocalAgentResult {
                         ok: false,
                         base_url,
@@ -1204,6 +1318,12 @@ pub async fn start_local_agent(
                 OpenTerminalAuthCheck::UnexpectedStatus(code) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(rt) = container_runtime.clone() {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            cleanup_stale_open_terminal_container(&rt);
+                        })
+                        .await;
+                    }
                     return Ok(StartLocalAgentResult {
                         ok: false,
                         base_url,
@@ -1221,6 +1341,16 @@ pub async fn start_local_agent(
             }
         }
         if let Ok(Some(status)) = child.try_wait() {
+            let stderr_detail = read_sanitized_stderr_snippet(stderr_log_path.as_deref(), &token);
+            let error_msg = match stderr_detail {
+                Some(detail) => format!(
+                    "Open Terminal exited early (status: {status}): {detail}"
+                ),
+                None => format!(
+                    "Open Terminal exited early (status: {status}). Check that port {} is free.",
+                    DEFAULT_LOCAL_AGENT_PORT
+                ),
+            };
             return Ok(StartLocalAgentResult {
                 ok: false,
                 base_url,
@@ -1229,18 +1359,33 @@ pub async fn start_local_agent(
                 tailscale_url,
                 installed: true,
                 running: false,
-                error: Some(format!(
-                    "Open Terminal exited early (status: {status}). Check that port {} is free.",
-                    DEFAULT_LOCAL_AGENT_PORT
-                )),
+                error: Some(error_msg),
             });
         }
         tokio::time::sleep(Duration::from_millis(HEALTH_POLL_INTERVAL_MS)).await;
     }
 
-    // Do not leak an orphaned background child if startup failed to become healthy.
+    // Do not leak an orphaned background child or container if startup failed to become healthy.
     let _ = child.kill();
     let _ = child.wait();
+    if let Some(rt) = container_runtime {
+        let _ = tokio::task::spawn_blocking(move || {
+            cleanup_stale_open_terminal_container(&rt);
+        })
+        .await;
+    }
+
+    let stderr_detail = read_sanitized_stderr_snippet(stderr_log_path.as_deref(), &token);
+    let timeout_msg = match stderr_detail {
+        Some(detail) => format!(
+            "Open Terminal did not become healthy on port {} within {timeout_secs} seconds ({detail}).",
+            DEFAULT_LOCAL_AGENT_PORT
+        ),
+        None => format!(
+            "Open Terminal did not become healthy on port {} within {timeout_secs} seconds.",
+            DEFAULT_LOCAL_AGENT_PORT
+        ),
+    };
 
     Ok(StartLocalAgentResult {
         ok: false,
@@ -1250,10 +1395,7 @@ pub async fn start_local_agent(
         tailscale_url,
         installed: true,
         running: false,
-        error: Some(format!(
-            "Open Terminal did not become healthy on port {} within 10 seconds.",
-            DEFAULT_LOCAL_AGENT_PORT
-        )),
+        error: Some(timeout_msg),
     })
 }
 
@@ -1634,6 +1776,38 @@ mod tests {
     #[test]
     fn windows_no_window_flag_matches_win32_constant() {
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn health_poll_window_extends_to_120s_for_containers_and_redacts_stderr_token() {
+        assert_eq!(
+            health_poll_attempts_for_backend(&ResolvedSandboxBackend::None),
+            HEALTH_POLL_ATTEMPTS
+        );
+        assert_eq!(
+            health_poll_attempts_for_backend(&ResolvedSandboxBackend::MacOsSeatbelt),
+            HEALTH_POLL_ATTEMPTS
+        );
+        assert_eq!(
+            health_poll_attempts_for_backend(&ResolvedSandboxBackend::Container(PathBuf::from(
+                "/usr/local/bin/docker"
+            ))),
+            CONTAINER_HEALTH_POLL_ATTEMPTS
+        );
+        assert_eq!(
+            (CONTAINER_HEALTH_POLL_ATTEMPTS as u64 * HEALTH_POLL_INTERVAL_MS) / 1000,
+            120
+        );
+
+        let token = "secret-bearer-token-9876543210abcdef";
+        let raw = format!("docker: Error response from daemon\nwith token {token}\x07\nCannot connect\n");
+        let snippet = sanitize_stderr_snippet(&raw, token, 200).expect("stderr snippet");
+        assert!(snippet.contains("Error response from daemon"));
+        assert!(snippet.contains("Cannot connect"));
+        assert!(snippet.contains("[redacted]"));
+        assert!(!snippet.contains(token));
+        assert!(!snippet.contains('\x07'));
+        assert!(sanitize_stderr_snippet("   \n\t\n", token, 200).is_none());
     }
 
     #[tokio::test]
