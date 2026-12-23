@@ -329,10 +329,14 @@ test('install.sh resolves backends with live daemon probe, rejects container+non
   assert.match(out, /sandbox: mode=read-only backend=container/)
   assert.match(out, /sandbox\s+read-only/)
 
-  // Stopped docker stub (`docker info` exits 1).
-  const stoppedDocker = join(stoppedBin, 'docker')
-  writeFileSync(stoppedDocker, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
-  chmodSync(stoppedDocker, 0o755)
+  // Stopped docker + podman stubs (`info` exits 1) so hosts with pre-installed
+  // /usr/bin/podman (such as GitHub Actions ubuntu-latest) also test the
+  // stopped-daemon fail-closed path deterministically.
+  for (const rt of ['docker', 'podman']) {
+    const stub = join(stoppedBin, rt)
+    writeFileSync(stub, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    chmodSync(stub, 0o755)
+  }
 
   const stoppedExplicit = run(
     'bash',
