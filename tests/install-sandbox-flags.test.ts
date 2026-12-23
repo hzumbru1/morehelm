@@ -264,10 +264,14 @@ test('install.sh resolves backends with live daemon probe, rejects container+non
   assert.equal(noneRes.status, 0, combinedOutput(noneRes))
   assert.match(combinedOutput(noneRes), /sandbox\s+none/)
 
-  // Healthy docker stub (`docker info` exits 0).
+  // Healthy docker stub (`docker info` exits 0) + stopped podman stub so Linux
+  // CI runners with pre-installed rootless podman never touch temp HOME.
   const dockerStub = join(fakeBin, 'docker')
   writeFileSync(dockerStub, '#!/bin/sh\n[ "$1" = "info" ] && exit 0\nexit 0\n', { mode: 0o755 })
   chmodSync(dockerStub, 0o755)
+  const podmanStub = join(fakeBin, 'podman')
+  writeFileSync(podmanStub, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  chmodSync(podmanStub, 0o755)
 
   // Container + network=none MUST fail closed before spawning.
   const containerNoneFail = run(

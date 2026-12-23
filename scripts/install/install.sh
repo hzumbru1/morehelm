@@ -1132,8 +1132,7 @@ resolve_sandbox_backend() {
   rsb_podman=""
   if [ -n "$rsb_docker_bin" ] && container_daemon_ready "$rsb_docker_bin"; then
     rsb_docker="$rsb_docker_bin"
-  fi
-  if [ -n "$rsb_podman_bin" ] && container_daemon_ready "$rsb_podman_bin"; then
+  elif [ -n "$rsb_podman_bin" ] && container_daemon_ready "$rsb_podman_bin"; then
     rsb_podman="$rsb_podman_bin"
   fi
   rsb_seatbelt=""
