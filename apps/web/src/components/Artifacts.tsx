@@ -1,14 +1,30 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Artifact, Device } from '@overseeker/shared'
+import type { Artifact, Device, RichArtifact, RichArtifactSummary } from '@overseeker/shared'
 import {
   artifactFilename,
   artifactFromFileContent,
   isRichArtifactKind,
   richArtifactExceedsStorageCaps,
 } from '@overseeker/shared'
-import { errorMessage, getDeviceGitStatus, readDeviceFile } from '../api.js'
+import {
+  downloadRichArtifactExport,
+  errorMessage,
+  exportRichArtifact,
+  getDeviceGitStatus,
+  getRichArtifact,
+  listRichArtifacts,
+  readDeviceFile,
+  rebuildModel3dArtifact,
+} from '../api.js'
 import { MarkdownView } from './MarkdownView.js'
-import { DocumentView, InteractiveAppView, SheetGrid, SlidesView } from './RichArtifactViews.js'
+import {
+  DocumentView,
+  InteractiveAppView,
+  Model3dView,
+  SheetGrid,
+  SlidesView,
+  type Model3dExportFormat,
+} from './RichArtifactViews.js'
 import { Banner, EmptyState, Tag } from '../ui/index.js'
 
 /**
@@ -41,6 +57,8 @@ import { Banner, EmptyState, Tag } from '../ui/index.js'
 interface ArtifactsPanelProps {
   /** Message-derived artifacts for the conversation (recomputed by Chat on every render, streaming included). */
   artifacts: Artifact[]
+  /** Optional conversation id so stored 3D CAD artifacts created by overseeker-cad MCP appear live. */
+  conversationId?: string
   /** Device for the file-artifacts section; null hides it. */
   device: Device | null
   /** Conversation working directory on the device (file section root). */
@@ -55,14 +73,55 @@ interface FileEntry {
   status: string
 }
 
-export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClose }: ArtifactsPanelProps) {
+export function ArtifactsPanel({
+  artifacts,
+  conversationId,
+  device,
+  rootPath,
+  refreshKey,
+  onClose,
+}: ArtifactsPanelProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [files, setFiles] = useState<FileEntry[]>([])
   const [filesError, setFilesError] = useState('')
   const [fileArtifact, setFileArtifact] = useState<Artifact | null>(null)
   const [fileLoading, setFileLoading] = useState(false)
+  const [stored3dItems, setStored3dItems] = useState<RichArtifactSummary[]>([])
+  const [stored3dDetail, setStored3dDetail] = useState<RichArtifact | null>(null)
+  const [stored3dError, setStored3dError] = useState('')
+  const [stored3dRebuilding, setStored3dRebuilding] = useState(false)
 
   const canFiles = device?.kind === 'open-terminal'
+
+  // Stored 3D CAD artifacts created inside this conversation (e.g. via overseeker-cad MCP).
+  useEffect(() => {
+    if (!conversationId) {
+      setStored3dItems([])
+      setStored3dDetail(null)
+      return
+    }
+    let cancelled = false
+    listRichArtifacts({ kind: 'model3d', conversationId })
+      .then((list) => {
+        if (cancelled) return
+        setStored3dItems(list)
+        if (stored3dDetail && list.some((item) => item.id === stored3dDetail.id)) {
+          void getRichArtifact(stored3dDetail.id)
+            .then((fresh) => {
+              if (!cancelled) setStored3dDetail(fresh)
+            })
+            .catch(() => {
+              /* ignore refresh error */
+            })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setStored3dItems([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, refreshKey])
 
   // Changed workspace files (the same git report ConversationFiles
   // shows), refreshed whenever a run finishes.
@@ -93,9 +152,49 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
   // Keep the selection valid as artifacts stream in: keep the current
   // pick when it still exists, otherwise select the newest artifact.
   const selected = useMemo(() => {
+    if (stored3dDetail && selectedId === `stored3d:${stored3dDetail.id}`) return null
     if (fileArtifact && selectedId === fileArtifact.id) return fileArtifact
     return artifacts.find((artifact) => artifact.id === selectedId) ?? artifacts[artifacts.length - 1] ?? null
-  }, [artifacts, selectedId, fileArtifact])
+  }, [artifacts, selectedId, fileArtifact, stored3dDetail])
+
+  async function handleOpenStored3d(summary: RichArtifactSummary) {
+    setStored3dError('')
+    setFileArtifact(null)
+    setSelectedId(`stored3d:${summary.id}`)
+    try {
+      const loaded = await getRichArtifact(summary.id)
+      setStored3dDetail(loaded)
+    } catch (err: unknown) {
+      setStored3dError(errorMessage(err))
+    }
+  }
+
+  async function handleRebuildStored3d(params: Record<string, number>) {
+    if (!stored3dDetail || stored3dRebuilding) return
+    setStored3dRebuilding(true)
+    setStored3dError('')
+    try {
+      const updated = await rebuildModel3dArtifact(
+        stored3dDetail.id,
+        params,
+        stored3dDetail.currentVersion,
+      )
+      setStored3dDetail(updated)
+    } finally {
+      setStored3dRebuilding(false)
+    }
+  }
+
+  async function handleExportStored3d(fmt: Model3dExportFormat) {
+    if (!stored3dDetail) return
+    setStored3dError('')
+    try {
+      const file = await exportRichArtifact(stored3dDetail.id, fmt)
+      downloadRichArtifactExport(file)
+    } catch (err: unknown) {
+      setStored3dError(errorMessage(err))
+    }
+  }
 
   async function handleOpenFile(entry: FileEntry) {
     if (!device) return
@@ -129,32 +228,52 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
       </div>
 
       <div className="artifacts-list" role="listbox" aria-label="Artifacts in this conversation">
-        {artifacts.length === 0 ? (
+        {artifacts.length === 0 && stored3dItems.length === 0 ? (
           <div className="cowork-pane-empty">
             <EmptyState
               title="No artifacts yet"
-              description="When the assistant replies with a fenced code block (HTML, Markdown, a document, sheet, slides, SVG, or code), it appears here as a renderable artifact."
+              description="When the assistant replies with a fenced code block (HTML, Markdown, a document, sheet, slides, SVG, or code) or generates a 3D model, it appears here as a renderable artifact."
               className="compact-empty"
             />
           </div>
         ) : (
-          artifacts.map((artifact) => (
-            <button
-              key={artifact.id}
-              type="button"
-              role="option"
-              aria-selected={selected?.id === artifact.id}
-              className={`tree-row${selected?.id === artifact.id ? ' selected' : ''}`}
-              onClick={() => {
-                setFileArtifact(null)
-                setSelectedId(artifact.id)
-              }}
-            >
-              <Tag tone="neutral">{artifact.kind}</Tag>
-              <span className="file-name">{artifact.title}</span>
-              <span className="muted small">{artifact.language}</span>
-            </button>
-          ))
+          <>
+            {stored3dItems.map((item) => {
+              const rowKey = `stored3d:${item.id}`
+              return (
+                <button
+                  key={rowKey}
+                  type="button"
+                  role="option"
+                  aria-selected={selectedId === rowKey}
+                  className={`tree-row${selectedId === rowKey ? ' selected' : ''}`}
+                  onClick={() => void handleOpenStored3d(item)}
+                >
+                  <Tag tone="accent">model3d</Tag>
+                  <span className="file-name">{item.title}</span>
+                  <span className="muted small">v{item.currentVersion}</span>
+                </button>
+              )
+            })}
+            {artifacts.map((artifact) => (
+              <button
+                key={artifact.id}
+                type="button"
+                role="option"
+                aria-selected={selected?.id === artifact.id}
+                className={`tree-row${selected?.id === artifact.id ? ' selected' : ''}`}
+                onClick={() => {
+                  setFileArtifact(null)
+                  setStored3dDetail(null)
+                  setSelectedId(artifact.id)
+                }}
+              >
+                <Tag tone="neutral">{artifact.kind}</Tag>
+                <span className="file-name">{artifact.title}</span>
+                <span className="muted small">{artifact.language}</span>
+              </button>
+            ))}
+          </>
         )}
 
         {canFiles ? (
@@ -182,7 +301,26 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
         ) : null}
       </div>
 
-      {selected ? <ArtifactView key={selected.id} artifact={selected} /> : null}
+      {stored3dDetail && selectedId === `stored3d:${stored3dDetail.id}` ? (
+        <div className="artifacts-view">
+          <div className="artifacts-actions">
+            <span className="muted small" title={stored3dDetail.title}>
+              {stored3dDetail.title} · v{stored3dDetail.currentVersion}
+            </span>
+          </div>
+          {stored3dError ? <Banner tone="danger">{stored3dError}</Banner> : null}
+          <Model3dView
+            artifactId={stored3dDetail.id}
+            content={stored3dDetail.content}
+            editable
+            rebuilding={stored3dRebuilding}
+            onRebuild={handleRebuildStored3d}
+            onExportFormat={(fmt) => void handleExportStored3d(fmt)}
+          />
+        </div>
+      ) : selected ? (
+        <ArtifactView key={selected.id} artifact={selected} />
+      ) : null}
     </aside>
   )
 }
@@ -258,6 +396,8 @@ function ArtifactView({ artifact }: { artifact: Artifact }) {
         <SlidesView content={artifact.content} />
       ) : artifact.kind === 'app' ? (
         <InteractiveAppView content={artifact.content} title={artifact.title} />
+      ) : artifact.kind === 'model3d' ? (
+        <Model3dView content={artifact.content} />
       ) : (
         <pre className="artifacts-code">{artifact.content}</pre>
       )}

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Device, DiscoveredModelServer, HubOpenTerminalStatus, LocalProviderKind } from '@overseeker/shared'
+import type {
+  Device,
+  DeviceSandboxPolicy,
+  DiscoveredModelServer,
+  HubOpenTerminalStatus,
+  LocalProviderKind,
+} from '@overseeker/shared'
 import {
   connectHubOpenTerminal,
   createDevice,
@@ -59,6 +65,13 @@ interface TauriToolStatus {
   path?: string | null
 }
 
+interface TauriSandboxCapabilities {
+  docker?: string | null
+  podman?: string | null
+  seatbelt?: boolean
+  bwrap?: string | null
+}
+
 interface TauriLocalAgentStatus {
   uv: TauriToolStatus
   openTerminal: TauriToolStatus
@@ -69,6 +82,7 @@ interface TauriLocalAgentStatus {
   tailscaleUrl?: string | null
   hostname: string
   hasToken: boolean
+  sandboxCapabilities?: TauriSandboxCapabilities
 }
 
 interface TauriStartLocalAgentResult {
@@ -264,7 +278,9 @@ export function FirstRunWizard({
   const inTauri = useMemo(() => isTauriDesktop(), [])
   const [step, setStep] = useState<WizardStep>(1)
 
-  // Step 1 state: Tauri auto-pair & browser 1-command pair
+  // Step 1 state: sandbox choice, Tauri auto-pair & browser 1-command pair
+  const [sandboxChoice, setSandboxChoice] = useState<'workspace' | 'none'>('workspace')
+  const [sandboxWorkspaceRoot, setSandboxWorkspaceRoot] = useState('')
   const [agentStatus, setAgentStatus] = useState<TauriLocalAgentStatus | null>(null)
   const [agentStatusLoading, setAgentStatusLoading] = useState(false)
   const [autoPairBusy, setAutoPairBusy] = useState(false)
@@ -456,11 +472,34 @@ export function FirstRunWizard({
 
   async function handleAutoConnectTauri() {
     if (autoPairBusy) return
+    const trimmedRoot = sandboxWorkspaceRoot.trim()
+    if (sandboxChoice === 'workspace' && !trimmedRoot) {
+      setAutoPairError(
+        'Enter an absolute workspace folder path for Workspace sandbox, or select No Sandbox (full machine / desktop CAD).',
+      )
+      return
+    }
+    const sandboxPolicy: DeviceSandboxPolicy =
+      sandboxChoice === 'workspace'
+        ? {
+            mode: 'workspace',
+            backend: 'auto',
+            network: 'none',
+            workspaceRoot: trimmedRoot,
+          }
+        : {
+            mode: 'none',
+            backend: 'auto',
+            network: 'none',
+          }
+
     setAutoPairBusy(true)
     setAutoPairError('')
     setAutoPairNeedsInstall(false)
     try {
-      const result = await invokeTauri<TauriStartLocalAgentResult>('start_local_agent')
+      const result = await invokeTauri<TauriStartLocalAgentResult>('start_local_agent', {
+        sandbox: sandboxPolicy,
+      })
       if (!result.installed) {
         setAutoPairNeedsInstall(true)
         setShowManualPairInTauri(true)
@@ -495,6 +534,7 @@ export function FirstRunWizard({
         kind: 'open-terminal',
         baseUrl: result.baseUrl,
         token: result.token,
+        sandbox: sandboxPolicy,
       })
       onDeviceCreated(created)
       setPairedDevice(created)
@@ -529,6 +569,12 @@ export function FirstRunWizard({
 
   async function handleMintPairingCode() {
     if (pairBusy) return
+    if (sandboxChoice === 'workspace' && !sandboxWorkspaceRoot.trim()) {
+      setPairError(
+        'Enter an absolute workspace folder path for Workspace sandbox, or select No Sandbox (full machine / desktop CAD).',
+      )
+      return
+    }
     setPairBusy(true)
     setPairError('')
     setPairExpired(false)
@@ -650,12 +696,26 @@ export function FirstRunWizard({
   }
 
   const cleanHub = pairHubUrl.trim().replace(/\/+$/, '')
-  const pairCommand =
-    pairing && pairOsTab === 'unix'
-      ? `curl -fsSL ${cleanHub}/install.sh | bash -s -- --mode node --hub ${cleanHub} --pair-code ${pairing.code}`
-      : pairing
-        ? `irm ${cleanHub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${cleanHub} -PairCode ${pairing.code}`
+  const cleanSandboxRoot = sandboxWorkspaceRoot.trim().replace(/[\r\n]/g, '')
+  const missingSandboxRootForPair = sandboxChoice === 'workspace' && !cleanSandboxRoot
+  const unixSandboxArgs =
+    sandboxChoice === 'workspace' && cleanSandboxRoot
+      ? ` --sandbox workspace --sandbox-root '${cleanSandboxRoot.replace(/'/g, `'\\''`)}'`
+      : sandboxChoice === 'none'
+        ? ' --sandbox none'
         : ''
+  const winSandboxArgs =
+    sandboxChoice === 'workspace' && cleanSandboxRoot
+      ? ` -Sandbox workspace -SandboxRoot '${cleanSandboxRoot.replace(/'/g, `''`)}'`
+      : sandboxChoice === 'none'
+        ? ' -Sandbox none'
+        : ''
+  const pairCommand =
+    !pairing || missingSandboxRootForPair
+      ? ''
+      : pairOsTab === 'unix'
+        ? `curl -fsSL ${cleanHub}/install.sh | bash -s -- --mode node --hub ${cleanHub} --pair-code ${pairing.code}${unixSandboxArgs}`
+        : `irm ${cleanHub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${cleanHub} -PairCode ${pairing.code}${winSandboxArgs}`
   const secondsLeft = pairing
     ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000))
     : 0
@@ -756,6 +816,90 @@ export function FirstRunWizard({
 
         {step === 1 ? (
           <div className="first-run-section">
+            <SectionCard
+              layer="02"
+              title="Execution sandbox"
+              description="Choose how tightly the local agent is isolated on this computer. You can change this later under Devices."
+            >
+              <div
+                className="first-run-sandbox-options"
+                role="radiogroup"
+                aria-label="Execution sandbox level"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={sandboxChoice === 'workspace'}
+                  className={
+                    sandboxChoice === 'workspace'
+                      ? 'first-run-sandbox-choice active'
+                      : 'first-run-sandbox-choice'
+                  }
+                  onClick={() => {
+                    setSandboxChoice('workspace')
+                    setAutoPairError('')
+                    setPairError('')
+                    setPairCopied(false)
+                  }}
+                >
+                  <span className="first-run-sandbox-title">
+                    <strong>Workspace sandbox</strong>
+                    <Tag tone="ok">Recommended</Tag>
+                  </span>
+                  <span className="muted small first-run-sandbox-desc">
+                    Isolated to one workspace folder (Container or OS sandbox).
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={sandboxChoice === 'none'}
+                  className={
+                    sandboxChoice === 'none'
+                      ? 'first-run-sandbox-choice active'
+                      : 'first-run-sandbox-choice'
+                  }
+                  onClick={() => {
+                    setSandboxChoice('none')
+                    setAutoPairError('')
+                    setPairError('')
+                    setPairCopied(false)
+                  }}
+                >
+                  <span className="first-run-sandbox-title">
+                    <strong>No Sandbox (full machine / desktop CAD)</strong>
+                    <Tag tone="warn">Full host</Tag>
+                  </span>
+                  <span className="muted small first-run-sandbox-desc">
+                    Direct host access; required for local SolidWorks / Autodesk COM.
+                  </span>
+                </button>
+              </div>
+
+              {sandboxChoice === 'workspace' ? (
+                <Field
+                  label="Workspace folder"
+                  htmlFor="first-run-sandbox-root"
+                  hint="Absolute folder the agent may access (e.g. /srv/workspace or C:\Projects\workspace)."
+                >
+                  <Input
+                    id="first-run-sandbox-root"
+                    placeholder="/path/to/workspace"
+                    value={sandboxWorkspaceRoot}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      setSandboxWorkspaceRoot(event.target.value)
+                      setAutoPairError('')
+                      setPairError('')
+                      setPairCopied(false)
+                    }}
+                  />
+                </Field>
+              ) : null}
+            </SectionCard>
+
             {inTauri ? (
               <SectionCard
                 layer="02"
@@ -778,6 +922,29 @@ export function FirstRunWizard({
                     <Tag tone={agentStatus.uv.installed ? 'ok' : 'neutral'}>
                       uv: {agentStatus.uv.installed ? 'ready' : 'not found'}
                     </Tag>
+                    {agentStatus.sandboxCapabilities ? (
+                      <Tag
+                        tone={
+                          agentStatus.sandboxCapabilities.docker ||
+                          agentStatus.sandboxCapabilities.podman ||
+                          agentStatus.sandboxCapabilities.seatbelt ||
+                          agentStatus.sandboxCapabilities.bwrap
+                            ? 'ok'
+                            : 'warn'
+                        }
+                      >
+                        Sandbox:{' '}
+                        {agentStatus.sandboxCapabilities.docker
+                          ? 'Docker'
+                          : agentStatus.sandboxCapabilities.podman
+                            ? 'Podman'
+                            : agentStatus.sandboxCapabilities.seatbelt
+                              ? 'macOS Seatbelt'
+                              : agentStatus.sandboxCapabilities.bwrap
+                                ? 'Linux bwrap'
+                                : 'none detected'}
+                      </Tag>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -858,12 +1025,21 @@ export function FirstRunWizard({
                         <TabsTrigger value="windows">Windows</TabsTrigger>
                       </TabsList>
                     </Tabs>
-                    <code className="settings-code-block">{pairCommand}</code>
+                    {missingSandboxRootForPair ? (
+                      <Banner tone="warn" role="alert">
+                        Enter an absolute workspace folder above (or switch to No Sandbox) to
+                        generate the sandboxed pairing command.
+                      </Banner>
+                    ) : (
+                      <code className="settings-code-block">{pairCommand}</code>
+                    )}
                     <ButtonGroup>
                       <Button
                         variant="primary"
                         size="sm"
+                        disabled={!pairCommand}
                         onClick={() => {
+                          if (!pairCommand) return
                           void navigator.clipboard?.writeText(pairCommand)
                           setPairCopied(true)
                         }}

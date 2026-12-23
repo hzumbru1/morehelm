@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type {
   Conversation,
+  ConversationApprovalMode,
   Device,
   HarnessId,
   LegalAcceptanceStatus,
@@ -543,7 +544,9 @@ export function App() {
           ? 'Format the deck inside a fenced ```slides Markdown block using --- between slides.'
           : input.kind === 'app'
             ? 'Format the interactive app as a self-contained HTML/CSS/JS document inside a fenced ```app block.'
-            : 'Format the document in rich Markdown inside a fenced ```document block.'
+            : input.kind === 'model3d'
+              ? 'Use the overseeker-cad MCP tool (`cad_run_build123d`) to build a parametric 3D model artifact with adjustable parameters, or `cad_ingest_model` to import an exported STEP/STL/3MF/GLB file from the paired device.'
+              : 'Format the document in rich Markdown inside a fenced ```document block.'
     const fullPrompt = `Create a ${fenceTag} artifact${titleHint}.\n\n${formatNote}\n\nRequest:\n${input.prompt}`
     setConversations((current) => [created, ...current])
     setSelectedDeviceId(created.deviceId)
@@ -907,6 +910,17 @@ export function App() {
         else delete next.planMode
         return next
       }),
+    )
+  }
+
+  function handleConversationApprovalModeChanged(
+    id: string,
+    approvalMode: ConversationApprovalMode,
+  ) {
+    setConversations((current) =>
+      current.map((conversation) =>
+        conversation.id === id ? { ...conversation, approvalMode } : conversation,
+      ),
     )
   }
 
@@ -1465,6 +1479,9 @@ export function App() {
                 }
                 onPlanModeChanged={(planMode) =>
                   handleConversationPlanModeChanged(selectedConversation.id, planMode)
+                }
+                onApprovalModeChanged={(approvalMode) =>
+                  handleConversationApprovalModeChanged(selectedConversation.id, approvalMode)
                 }
                 onComputerUseChanged={(computerUse) =>
                   handleConversationComputerUseChanged(selectedConversation.id, computerUse)

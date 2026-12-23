@@ -5,6 +5,10 @@ import type {
   DeviceAccessLevel,
   DeviceAgentHealth,
   DeviceKind,
+  DeviceSandboxBackend,
+  DeviceSandboxMode,
+  DeviceSandboxNetwork,
+  DeviceSandboxPolicy,
   HubOpenTerminalStatus,
 } from '@overseeker/shared'
 import {
@@ -23,7 +27,20 @@ import {
 import type { CreateDeviceInput, UpdateDeviceInput } from '../api.js'
 import { Hint } from './Hint.js'
 import { DeviceSharing } from './DeviceSharing.js'
-import { Banner, Button, ButtonGroup, EmptyState, Tabs, TabsList, TabsTrigger } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  EmptyState,
+  Field,
+  FieldGrid,
+  Input,
+  Select,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Tag,
+} from '../ui/index.js'
 
 interface DevicesProps {
   /** Bumped by shell shortcuts ("Add a device") to reveal the add form. */
@@ -51,6 +68,177 @@ const DEVICE_KINDS: DeviceKind[] = ['open-terminal', 'local']
 /** Base URLs must be absolute http(s), exactly like `POST /api/devices`. */
 const BASE_URL_PATTERN = /^https?:\/\/\S+$/i
 
+const SANDBOX_MODE_DESCRIPTIONS: Record<DeviceSandboxMode, string> = {
+  none: 'Direct host access; required for local SolidWorks / Autodesk COM.',
+  workspace: 'Isolated to one workspace folder (Container or OS sandbox).',
+  'read-only': 'Inspect workspace files without write or network access.',
+}
+
+function sandboxBadgeInfo(sandbox?: DeviceSandboxPolicy): {
+  label: string
+  tone: 'ok' | 'warn'
+  title: string
+} {
+  const mode = sandbox?.mode ?? 'none'
+  if (mode === 'workspace') {
+    const details = [
+      `backend: ${sandbox?.backend ?? 'auto'}`,
+      `network: ${sandbox?.network ?? 'none'}`,
+      sandbox?.workspaceRoot ? `root: ${sandbox.workspaceRoot}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ')
+    return {
+      label: 'Sandboxed: Workspace',
+      tone: 'ok',
+      title: `${SANDBOX_MODE_DESCRIPTIONS.workspace} (${details})`,
+    }
+  }
+  if (mode === 'read-only') {
+    const details = [
+      `backend: ${sandbox?.backend ?? 'auto'}`,
+      `network: ${sandbox?.network ?? 'none'}`,
+      sandbox?.workspaceRoot ? `root: ${sandbox.workspaceRoot}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ')
+    return {
+      label: 'Sandboxed: Read-only',
+      tone: 'ok',
+      title: `${SANDBOX_MODE_DESCRIPTIONS['read-only']} (${details})`,
+    }
+  }
+  return {
+    label: 'No Sandbox',
+    tone: 'warn',
+    title: SANDBOX_MODE_DESCRIPTIONS.none,
+  }
+}
+
+function buildSandboxPolicy(
+  mode: DeviceSandboxMode,
+  backend: DeviceSandboxBackend,
+  network: DeviceSandboxNetwork,
+  workspaceRoot: string,
+): DeviceSandboxPolicy {
+  if (mode === 'none') {
+    return { mode: 'none', backend: 'auto', network: 'none' }
+  }
+  return {
+    mode,
+    backend,
+    network,
+    workspaceRoot: workspaceRoot.trim(),
+  }
+}
+
+function sandboxPoliciesMatch(
+  a: DeviceSandboxPolicy | undefined,
+  b: DeviceSandboxPolicy,
+): boolean {
+  const aMode = a?.mode ?? 'none'
+  const aBackend = a?.backend ?? 'auto'
+  const aNetwork = a?.network ?? 'none'
+  const aRoot = (a?.workspaceRoot ?? '').trim()
+  return (
+    aMode === b.mode &&
+    aBackend === b.backend &&
+    aNetwork === b.network &&
+    aRoot === (b.workspaceRoot ?? '').trim()
+  )
+}
+
+function DeviceSandboxFields({
+  idPrefix,
+  mode,
+  backend,
+  network,
+  workspaceRoot,
+  onModeChange,
+  onBackendChange,
+  onNetworkChange,
+  onWorkspaceRootChange,
+}: {
+  idPrefix: string
+  mode: DeviceSandboxMode
+  backend: DeviceSandboxBackend
+  network: DeviceSandboxNetwork
+  workspaceRoot: string
+  onModeChange: (next: DeviceSandboxMode) => void
+  onBackendChange: (next: DeviceSandboxBackend) => void
+  onNetworkChange: (next: DeviceSandboxNetwork) => void
+  onWorkspaceRootChange: (next: string) => void
+}) {
+  return (
+    <div className="device-sandbox-section">
+      <Field
+        label="Sandbox level"
+        htmlFor={`${idPrefix}-sandbox-mode`}
+        hint={SANDBOX_MODE_DESCRIPTIONS[mode]}
+      >
+        <Select
+          id={`${idPrefix}-sandbox-mode`}
+          value={mode}
+          onChange={(event) => onModeChange(event.target.value as DeviceSandboxMode)}
+        >
+          <option value="none">No Sandbox (Full host)</option>
+          <option value="workspace">Workspace sandbox</option>
+          <option value="read-only">Read-only sandbox</option>
+        </Select>
+      </Field>
+
+      {mode !== 'none' ? (
+        <>
+          <FieldGrid minColWidth={180}>
+            <Field label="Sandbox backend" htmlFor={`${idPrefix}-sandbox-backend`}>
+              <Select
+                id={`${idPrefix}-sandbox-backend`}
+                value={backend}
+                onChange={(event) =>
+                  onBackendChange(event.target.value as DeviceSandboxBackend)
+                }
+              >
+                <option value="auto">Auto (Container, else OS-native)</option>
+                <option value="container">Container (Docker / Podman)</option>
+                <option value="os-native">OS-native (Seatbelt / bwrap)</option>
+              </Select>
+            </Field>
+            <Field label="Sandbox network" htmlFor={`${idPrefix}-sandbox-network`}>
+              <Select
+                id={`${idPrefix}-sandbox-network`}
+                value={network}
+                onChange={(event) =>
+                  onNetworkChange(event.target.value as DeviceSandboxNetwork)
+                }
+              >
+                <option value="none">None (offline)</option>
+                <option value="allowlist">Allowlist</option>
+                <option value="full">Full outbound network</option>
+              </Select>
+            </Field>
+          </FieldGrid>
+
+          <Field
+            label="Workspace root (required)"
+            htmlFor={`${idPrefix}-sandbox-root`}
+            hint="Absolute workspace folder on the device (e.g. /srv/workspace or C:\Projects\workspace). Filesystem roots and bare home directories are rejected."
+          >
+            <Input
+              id={`${idPrefix}-sandbox-root`}
+              placeholder="/path/to/workspace"
+              value={workspaceRoot}
+              required
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => onWorkspaceRootChange(event.target.value)}
+            />
+          </Field>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 export function Devices({
   revealTick,
   devices,
@@ -66,6 +254,10 @@ export function Devices({
   const [kind, setKind] = useState<DeviceKind>('open-terminal')
   const [baseUrl, setBaseUrl] = useState('')
   const [token, setToken] = useState('')
+  const [sandboxMode, setSandboxMode] = useState<DeviceSandboxMode>('none')
+  const [sandboxBackend, setSandboxBackend] = useState<DeviceSandboxBackend>('auto')
+  const [sandboxNetwork, setSandboxNetwork] = useState<DeviceSandboxNetwork>('none')
+  const [sandboxWorkspaceRoot, setSandboxWorkspaceRoot] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // The add form stays collapsed behind its button: the sidebar is narrow
@@ -86,6 +278,10 @@ export function Devices({
   const [editName, setEditName] = useState('')
   const [editBaseUrl, setEditBaseUrl] = useState('')
   const [editToken, setEditToken] = useState('')
+  const [editSandboxMode, setEditSandboxMode] = useState<DeviceSandboxMode>('none')
+  const [editSandboxBackend, setEditSandboxBackend] = useState<DeviceSandboxBackend>('auto')
+  const [editSandboxNetwork, setEditSandboxNetwork] = useState<DeviceSandboxNetwork>('none')
+  const [editSandboxWorkspaceRoot, setEditSandboxWorkspaceRoot] = useState('')
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState('')
 
@@ -192,6 +388,18 @@ export function Devices({
       }
     }
 
+    if (sandboxMode !== 'none' && !sandboxWorkspaceRoot.trim()) {
+      setError('Enter an absolute workspace root directory for sandboxed mode, or select No Sandbox.')
+      return
+    }
+
+    const sandbox = buildSandboxPolicy(
+      sandboxMode,
+      sandboxBackend,
+      sandboxNetwork,
+      sandboxWorkspaceRoot,
+    )
+
     setBusy(true)
     setError('')
     try {
@@ -200,10 +408,15 @@ export function Devices({
         kind,
         baseUrl: isRemote ? baseUrl.trim() : undefined,
         token: isRemote ? token.trim() : undefined,
+        sandbox,
       })
       setName('')
       setBaseUrl('')
       setToken('')
+      setSandboxMode('none')
+      setSandboxBackend('auto')
+      setSandboxNetwork('none')
+      setSandboxWorkspaceRoot('')
       setAdding(false)
     } catch (err) {
       setError(errorMessage(err))
@@ -218,6 +431,10 @@ export function Devices({
     setEditName(device.name)
     setEditBaseUrl(device.kind === 'open-terminal' ? (device.config?.baseUrl ?? '') : '')
     setEditToken('')
+    setEditSandboxMode(device.sandbox?.mode ?? 'none')
+    setEditSandboxBackend(device.sandbox?.backend ?? 'auto')
+    setEditSandboxNetwork(device.sandbox?.network ?? 'none')
+    setEditSandboxWorkspaceRoot(device.sandbox?.workspaceRoot ?? '')
     setEditError('')
     setRowError(null)
     setConfirmingId(null)
@@ -228,6 +445,10 @@ export function Devices({
     setEditName('')
     setEditBaseUrl('')
     setEditToken('')
+    setEditSandboxMode('none')
+    setEditSandboxBackend('auto')
+    setEditSandboxNetwork('none')
+    setEditSandboxWorkspaceRoot('')
     setEditError('')
   }
 
@@ -269,6 +490,22 @@ export function Devices({
         }
         input.token = trimmedToken
       }
+    }
+
+    if (editSandboxMode !== 'none' && !editSandboxWorkspaceRoot.trim()) {
+      setEditError(
+        'Enter an absolute workspace root directory for sandboxed mode, or select No Sandbox.',
+      )
+      return
+    }
+    const nextSandbox = buildSandboxPolicy(
+      editSandboxMode,
+      editSandboxBackend,
+      editSandboxNetwork,
+      editSandboxWorkspaceRoot,
+    )
+    if (!sandboxPoliciesMatch(device.sandbox, nextSandbox)) {
+      input.sandbox = nextSandbox
     }
 
     setEditBusy(true)
@@ -495,6 +732,30 @@ export function Devices({
                       </>
                     ) : null}
 
+                    <DeviceSandboxFields
+                      idPrefix={`edit-device-${device.id}`}
+                      mode={editSandboxMode}
+                      backend={editSandboxBackend}
+                      network={editSandboxNetwork}
+                      workspaceRoot={editSandboxWorkspaceRoot}
+                      onModeChange={(next) => {
+                        setEditSandboxMode(next)
+                        setEditError('')
+                      }}
+                      onBackendChange={(next) => {
+                        setEditSandboxBackend(next)
+                        setEditError('')
+                      }}
+                      onNetworkChange={(next) => {
+                        setEditSandboxNetwork(next)
+                        setEditError('')
+                      }}
+                      onWorkspaceRootChange={(next) => {
+                        setEditSandboxWorkspaceRoot(next)
+                        setEditError('')
+                      }}
+                    />
+
                     {editError ? <Banner tone="danger">{editError}</Banner> : null}
 
                     <div className="device-inline-actions">
@@ -537,6 +798,14 @@ export function Devices({
                     >
                       {device.kind}
                     </span>
+                    {(() => {
+                      const sb = sandboxBadgeInfo(device.sandbox)
+                      return (
+                        <Tag tone={sb.tone} title={sb.title}>
+                          {sb.label}
+                        </Tag>
+                      )
+                    })()}
                     {device.disconnectedAt ? (
                       <span
                         className="badge badge-warn"
@@ -921,6 +1190,30 @@ export function Devices({
                 </div>
               </>
             ) : null}
+
+            <DeviceSandboxFields
+              idPrefix="create-device"
+              mode={sandboxMode}
+              backend={sandboxBackend}
+              network={sandboxNetwork}
+              workspaceRoot={sandboxWorkspaceRoot}
+              onModeChange={(next) => {
+                setSandboxMode(next)
+                setError('')
+              }}
+              onBackendChange={(next) => {
+                setSandboxBackend(next)
+                setError('')
+              }}
+              onNetworkChange={(next) => {
+                setSandboxNetwork(next)
+                setError('')
+              }}
+              onWorkspaceRootChange={(next) => {
+                setSandboxWorkspaceRoot(next)
+                setError('')
+              }}
+            />
 
             {error ? <Banner tone="danger">{error}</Banner> : null}
             <div className="device-inline-actions">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   buildSheetXlsxBytes,
@@ -6,12 +6,15 @@ import {
   evaluateSheetGrid,
   formatSheetRangeRef,
   parseCsv,
+  parseModel3dManifest,
   serializeCsv,
   sheetGridWindow,
   splitSlides,
   type ArtifactCollabPeer,
   type ArtifactPresenceCursor,
 } from '@overseeker/shared'
+import { artifactBlobUrl } from '../api.js'
+import type { Model3dExportFormat, Model3dPointAnchor } from '../model3d-helpers.js'
 import { buildSandboxedArtifactDocument } from '../sandboxed-html.js'
 import { MarkdownView } from './MarkdownView.js'
 import {
@@ -20,6 +23,10 @@ import {
   slugifyAppFilename,
 } from './OfflineDiagrams.js'
 import { Banner, Button, ButtonGroup, Dialog, EmptyState, Tag } from '../ui/index.js'
+
+export type { Model3dExportFormat, Model3dPointAnchor }
+
+const LazyModel3dViewer = lazy(() => import('./Model3dViewer.js'))
 
 /**
  * Renderers for the rich artifact kinds (docs/artifacts.md): a
@@ -946,5 +953,82 @@ export function InteractiveAppView({ content, title }: { content: string; title?
         </div>
       </Dialog>
     </div>
+  )
+}
+
+export interface Model3dViewProps {
+  artifactId?: string
+  version?: number
+  content: string
+  editable?: boolean
+  rebuilding?: boolean
+  onRebuild?: (params: Record<string, number>) => Promise<void>
+  onRequestComment?: (anchor: Model3dPointAnchor) => void
+  onExportFormat?: (fmt: Model3dExportFormat) => void
+}
+
+/**
+ * Interactive 3D CAD / mesh artifact viewer (docs/artifacts.md): lazy-loads
+ * the 100% offline bundled Three.js viewport so `three` stays in its own Vite
+ * chunk until a `model3d` artifact is opened.
+ */
+export function Model3dView({
+  artifactId,
+  version,
+  content,
+  editable = false,
+  rebuilding = false,
+  onRebuild,
+  onRequestComment,
+  onExportFormat,
+}: Model3dViewProps) {
+  const manifest = useMemo(() => parseModel3dManifest(content), [content])
+
+  if (!content.trim()) {
+    return (
+      <EmptyState
+        title="Empty 3D model"
+        description="This 3D model artifact does not contain geometry metadata yet."
+      />
+    )
+  }
+
+  if (!manifest) {
+    return (
+      <div className="model3d-invalid">
+        <Banner tone="danger">
+          Invalid 3D model manifest — expected a valid overseeker.model3d.v1 JSON payload.
+        </Banner>
+        <pre className="artifacts-code">{content}</pre>
+      </div>
+    )
+  }
+
+  const glbUrl = artifactId
+    ? artifactBlobUrl(artifactId, manifest.geometry.glbBlobId, version)
+    : ''
+  const previewBlobId = manifest.previewPngBlobIds?.[0]
+  const previewImageUrl =
+    artifactId && previewBlobId ? artifactBlobUrl(artifactId, previewBlobId, version) : null
+
+  return (
+    <Suspense
+      fallback={
+        <div className="model3d-loading" role="status">
+          Loading 3D viewer…
+        </div>
+      }
+    >
+      <LazyModel3dViewer
+        manifest={manifest}
+        glbUrl={glbUrl}
+        previewImageUrl={previewImageUrl}
+        editable={editable}
+        rebuilding={rebuilding}
+        onRebuild={onRebuild}
+        onRequestComment={onRequestComment}
+        onExportFormat={onExportFormat}
+      />
+    </Suspense>
   )
 }

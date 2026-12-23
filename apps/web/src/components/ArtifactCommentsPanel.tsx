@@ -45,6 +45,7 @@ type CommentFilter = 'open' | 'resolved' | 'all'
 function anchorLabel(kind: ArtifactCommentAnchorKind, ref?: string): string {
   if (kind === 'document_lines' && ref) return `Lines ${ref}`
   if (kind === 'sheet_range' && ref) return `Cells ${ref}`
+  if (kind === 'model3d_point' && ref) return `3D ${ref}`
   return 'General'
 }
 
@@ -301,8 +302,8 @@ export function ArtifactCommentsPanel({
           </div>
         ) : (
           <p className="muted small artifact-anchor-hint">
-            Tip: select text in a document or cells in a sheet to anchor a comment, or mention{' '}
-            <code>@ai</code> for a targeted diff.
+            Tip: select text in a document, cells in a sheet, or pin a point on a 3D model to
+            anchor a comment, or mention <code>@ai</code> for a targeted diff.
           </p>
         )}
 
@@ -347,7 +348,7 @@ export function ArtifactCommentsPanel({
             description={
               filter === 'resolved'
                 ? 'Resolved inline threads will appear here.'
-                : 'Select lines in a document or a range in a sheet, then post a comment or @ai patch request.'
+                : 'Select lines in a document, a range in a sheet, or pin a point on a 3D model, then post a comment or @ai patch request.'
             }
             className="compact-empty"
           />

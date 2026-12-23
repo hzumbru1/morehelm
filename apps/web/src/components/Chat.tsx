@@ -6,12 +6,14 @@ import type {
   ChatAttachment,
   ChatMessage,
   Conversation,
+  ConversationApprovalMode,
   ConversationContext,
   ModelSwitchWarning,
   ComputerUseFirstAction,
   ConversationCheckpoint,
   Device,
   DeviceProviders,
+  DeviceSandboxMode,
   McpServer,
   MemoryCategory,
   OrgPlugin,
@@ -99,6 +101,7 @@ import {
   DropdownMenuSeparator,
   Popover,
   ResizeHandle,
+  Select,
   Tag,
   Textarea,
   Tooltip,
@@ -131,6 +134,8 @@ interface ChatProps {
   onCwdChanged?: (cwd: string | null) => void
   /** Plan mode changed; the parent keeps its copy in step. */
   onPlanModeChanged?: (planMode: boolean) => void
+  /** Approval mode changed; the parent keeps its copy in step. */
+  onApprovalModeChanged?: (approvalMode: ConversationApprovalMode) => void
   /** Computer use changed; the parent keeps its copy in step. */
   onComputerUseChanged?: (computerUse: boolean) => void
   /** My Chrome browser bridge changed; the parent keeps its copy in step. */
@@ -190,6 +195,10 @@ interface ToolCallState {
   args: unknown
   ok?: boolean
   result?: unknown
+  autoApproved?: {
+    approvalMode: ConversationApprovalMode
+    sandboxMode: DeviceSandboxMode
+  }
 }
 
 interface TurnActivity {
@@ -345,6 +354,7 @@ export function Chat({
   onModelChanged,
   onCwdChanged,
   onPlanModeChanged,
+  onApprovalModeChanged,
   onComputerUseChanged,
   onBrowserBridgeChanged,
   onEnabledMcpServersChanged,
@@ -380,6 +390,9 @@ export function Chat({
   const [activityByMessageId, setActivityByMessageId] = useState<Record<string, TurnActivity>>({})
   const thinkingRef = useRef('')
   const toolsRef = useRef<ToolCallState[]>([])
+  const autoApprovedByToolCallIdRef = useRef<
+    Map<string, { approvalMode: ConversationApprovalMode; sandboxMode: DeviceSandboxMode }>
+  >(new Map())
   const pendingActivityRef = useRef<{ optimisticId: string; activity: TurnActivity } | null>(null)
   const [permission, setPermission] = useState<PermissionState | null>(null)
   /** The hub's own desktop-approval card, while a run waits on it. */
@@ -645,6 +658,10 @@ export function Chat({
   const [dragOver, setDragOver] = useState(false)
   const [planMode, setPlanMode] = useState<boolean>(conversation.planMode ?? false)
   const [planBusy, setPlanBusy] = useState(false)
+  const [approvalMode, setApprovalMode] = useState<ConversationApprovalMode>(
+    conversation.approvalMode ?? 'ask',
+  )
+  const [approvalModeBusy, setApprovalModeBusy] = useState(false)
   const [computerUse, setComputerUse] = useState<boolean>(conversation.computerUse ?? false)
   const [computerUseBusy, setComputerUseBusy] = useState(false)
   const [browserBridge, setBrowserBridge] = useState<boolean>(conversation.browserBridge ?? false)
@@ -757,6 +774,7 @@ export function Chat({
     setTools([])
     thinkingRef.current = ''
     toolsRef.current = []
+    autoApprovedByToolCallIdRef.current.clear()
     pendingActivityRef.current = null
     setActivityByMessageId({})
     setPermission(null)
@@ -773,6 +791,7 @@ export function Chat({
     setEditingBusy(false)
     setBranchSwitchingId(null)
     setPlanMode(conversation.planMode ?? false)
+    setApprovalMode(conversation.approvalMode ?? 'ask')
     setComputerUse(conversation.computerUse ?? false)
     setBrowserBridge(conversation.browserBridge ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
@@ -914,6 +933,11 @@ export function Chat({
     setPlanMode(conversation.planMode ?? false)
   }, [conversation.id, conversation.planMode])
 
+  // Same for tool approval mode.
+  useEffect(() => {
+    setApprovalMode(conversation.approvalMode ?? 'ask')
+  }, [conversation.id, conversation.approvalMode])
+
   // Same for Chrome extension bridge.
   useEffect(() => {
     setBrowserBridge(conversation.browserBridge ?? false)
@@ -1047,6 +1071,25 @@ export function Chat({
       setError(errorMessage(err))
     } finally {
       setPlanBusy(false)
+    }
+  }
+
+  async function handleApprovalModeChange(next: ConversationApprovalMode) {
+    if (approvalModeBusy || running || conversation.ephemeral || conversation.sharedWithMe) return
+    const previous = approvalMode
+    if (next === previous) return
+    setApprovalModeBusy(true)
+    setApprovalMode(next)
+    try {
+      const updated = await updateConversation(conversation.id, { approvalMode: next })
+      const resolved = updated.approvalMode ?? 'ask'
+      setApprovalMode(resolved)
+      onApprovalModeChanged?.(resolved)
+    } catch (err) {
+      setApprovalMode(previous)
+      setError(errorMessage(err))
+    } finally {
+      setApprovalModeBusy(false)
     }
   }
 
@@ -1417,6 +1460,7 @@ export function Chat({
         }
         thinkingRef.current = ''
         toolsRef.current = []
+        autoApprovedByToolCallIdRef.current.clear()
         setThinking('')
         setTools([])
       }
@@ -1458,19 +1502,40 @@ export function Chat({
         thinkingRef.current += event.text
         setThinking(thinkingRef.current)
         break
-      case 'tool.call':
+      case 'tool.call': {
+        const pendingAuto = autoApprovedByToolCallIdRef.current.get(event.id)
+        if (pendingAuto) autoApprovedByToolCallIdRef.current.delete(event.id)
         toolsRef.current = [
           ...toolsRef.current,
-          { id: event.id, name: event.name, args: event.args },
+          {
+            id: event.id,
+            name: event.name,
+            args: event.args,
+            ...(pendingAuto ? { autoApproved: pendingAuto } : {}),
+          },
         ]
         setTools(toolsRef.current)
         break
+      }
       case 'tool.result':
         toolsRef.current = toolsRef.current.map((tool) =>
           tool.id === event.id ? { ...tool, ok: event.ok, result: event.result } : tool,
         )
         setTools(toolsRef.current)
         break
+      case 'permission.auto_approved': {
+        const info = { approvalMode: event.approvalMode, sandboxMode: event.sandboxMode }
+        const matched = toolsRef.current.some((tool) => tool.id === event.toolCallId)
+        if (matched) {
+          toolsRef.current = toolsRef.current.map((tool) =>
+            tool.id === event.toolCallId ? { ...tool, autoApproved: info } : tool,
+          )
+          setTools(toolsRef.current)
+        } else {
+          autoApprovedByToolCallIdRef.current.set(event.toolCallId, info)
+        }
+        break
+      }
       case 'permission.request':
         setPermission({
           id: event.id,
@@ -1838,6 +1903,7 @@ export function Chat({
     setError('')
     thinkingRef.current = ''
     toolsRef.current = []
+    autoApprovedByToolCallIdRef.current.clear()
     setThinking('')
     setTools([])
     setPermission(null)
@@ -2652,6 +2718,14 @@ export function Chat({
                       <details key={tool.id} className="tool">
                         <summary>
                           {tool.name}
+                          {tool.autoApproved ? (
+                            <Tag
+                              tone="neutral"
+                              title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
+                            >
+                              Auto-approved
+                            </Tag>
+                          ) : null}
                           {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
                           {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
                         </summary>
@@ -2886,6 +2960,14 @@ export function Chat({
           <details key={tool.id} className="tool">
             <summary>
               {tool.name}
+              {tool.autoApproved ? (
+                <Tag
+                  tone="neutral"
+                  title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
+                >
+                  Auto-approved
+                </Tag>
+              ) : null}
               {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
               {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
             </summary>
@@ -3621,6 +3703,66 @@ export function Chat({
             )}
           </div>
         </div>
+
+        {(() => {
+          const deviceSandboxMode: DeviceSandboxMode = device?.sandbox?.mode ?? 'none'
+          const deviceIsSandboxed =
+            deviceSandboxMode === 'workspace' || deviceSandboxMode === 'read-only'
+          const deviceSandboxLabel =
+            deviceSandboxMode === 'workspace'
+              ? 'Sandboxed: Workspace'
+              : deviceSandboxMode === 'read-only'
+                ? 'Sandboxed: Read-only'
+                : 'No Sandbox'
+          const deviceSandboxTitle =
+            deviceSandboxMode === 'workspace'
+              ? 'Isolated to one workspace folder (Container or OS sandbox).'
+              : deviceSandboxMode === 'read-only'
+                ? 'Inspect workspace files without write or network access.'
+                : 'Direct host access; required for local SolidWorks / Autodesk COM.'
+          const approvalOverrideNote = planMode
+            ? 'Plan mode overrides approvals (writes blocked).'
+            : deviceSandboxMode === 'read-only' && approvalMode !== 'ask'
+              ? 'Read-only sandbox blocks write tools.'
+              : approvalMode === 'auto_sandbox' && !deviceIsSandboxed
+                ? 'Auto (sandbox) falls back to Ask on a No Sandbox device.'
+                : ''
+          return (
+            <div
+              className="composer-policy-strip"
+              aria-label="Device sandbox and tool approval policy"
+            >
+              {device ? (
+                <Tag tone={deviceIsSandboxed ? 'ok' : 'warn'} title={deviceSandboxTitle}>
+                  {deviceSandboxLabel}
+                </Tag>
+              ) : null}
+              {!conversation.ephemeral && !conversation.sharedWithMe ? (
+                <label className="composer-approval-group">
+                  <span className="muted small">Approvals</span>
+                  <Select
+                    className="composer-approval-select"
+                    aria-label="Tool approval mode"
+                    value={approvalMode}
+                    disabled={approvalModeBusy || running || Boolean(conversation.archivedAt)}
+                    onChange={(event) =>
+                      void handleApprovalModeChange(event.target.value as ConversationApprovalMode)
+                    }
+                  >
+                    <option value="ask">Ask</option>
+                    <option value="auto_sandbox">Auto (sandbox)</option>
+                    <option value="auto_all">Auto (all)</option>
+                  </Select>
+                </label>
+              ) : null}
+              {approvalOverrideNote ? (
+                <span className="muted small composer-policy-note" role="status">
+                  {approvalOverrideNote}
+                </span>
+              ) : null}
+            </div>
+          )
+        })()}
       </form>
       </div>
       )}
@@ -3934,6 +4076,7 @@ export function Chat({
             ) : (
               <ArtifactsPanel
                 artifacts={artifacts}
+                conversationId={conversation.ephemeral ? undefined : conversation.id}
                 device={device}
                 rootPath={conversation.cwd}
                 refreshKey={filesRefreshKey}

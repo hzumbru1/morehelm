@@ -38,6 +38,8 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
   const [allowEphemeralChats, setAllowEphemeralChats] = useState(true)
   const [allowOrgArtifactLinks, setAllowOrgArtifactLinks] = useState(true)
   const [requireSsoLogin, setRequireSsoLogin] = useState(false)
+  const [requireSandboxedDevices, setRequireSandboxedDevices] = useState(false)
+  const [allowAutoApproveUnsandboxed, setAllowAutoApproveUnsandboxed] = useState(true)
   const [allowedModelsText, setAllowedModelsText] = useState('')
   const [perUserLimitText, setPerUserLimitText] = useState('')
   const [retentionDaysText, setRetentionDaysText] = useState('')
@@ -54,6 +56,8 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
     setAllowEphemeralChats(next.allowEphemeralChats)
     setAllowOrgArtifactLinks(next.allowOrgArtifactLinks)
     setRequireSsoLogin(next.requireSsoLogin)
+    setRequireSandboxedDevices(next.requireSandboxedDevices ?? false)
+    setAllowAutoApproveUnsandboxed(next.allowAutoApproveUnsandboxed ?? true)
     setAllowedModelsText(next.allowedModels ? next.allowedModels.join(', ') : '')
     setPerUserLimitText(
       next.perUserMonthlyTokenLimit !== null ? String(next.perUserMonthlyTokenLimit) : '',
@@ -120,6 +124,8 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
         allowEphemeralChats,
         allowOrgArtifactLinks,
         requireSsoLogin,
+        requireSandboxedDevices,
+        allowAutoApproveUnsandboxed,
         allowedModels: parseModelList(allowedModelsText),
         perUserMonthlyTokenLimit: perUserLimit,
         conversationRetentionDays: retentionDays,
@@ -233,6 +239,18 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
           {ssoReadiness && !policy?.requireSsoLogin ? (
             <SsoReadinessNote readiness={ssoReadiness} armed={requireSsoLogin} />
           ) : null}
+          <Switch
+            checked={requireSandboxedDevices}
+            onCheckedChange={setRequireSandboxedDevices}
+            label="Require sandboxed devices"
+            description="Block chat runs on No Sandbox devices; members must configure a workspace or read-only sandbox."
+          />
+          <Switch
+            checked={allowAutoApproveUnsandboxed}
+            onCheckedChange={setAllowAutoApproveUnsandboxed}
+            label="Allow auto-approve on unsandboxed devices"
+            description="When disabled, Auto (all) conversations fall back to asking for approval on No Sandbox devices."
+          />
         </fieldset>
 
         <div className="field">
