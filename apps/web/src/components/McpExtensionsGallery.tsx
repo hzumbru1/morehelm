@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type {
   Device,
   DeviceMcpStatus,
+  McpBundleStats,
   McpImportError,
   McpServer,
   McpUserConfigField,
+  NativeOAuthConnectorProvider,
+  OrgPermitDevice,
   ParsedMcpImportEntry,
+  StarterCatalogItem,
   UserMcpCredentialSummary,
 } from '@overseeker/shared'
+import { STARTER_MCP_CATALOG } from '@overseeker/shared'
 import {
   ApiError,
   enableDeviceMcpServer,
@@ -16,10 +21,13 @@ import {
   getDeviceMcpStatus,
   isOwnedDevice,
   listDevices,
+  listMcpPermitDevices,
   listMcpServers,
   listUserMcpCredentials,
   previewMcpImport,
   saveMcpServer,
+  updateMcpServerDevicePermits,
+  uploadMcpServerBundle,
 } from '../api.js'
 import {
   Banner,
@@ -33,6 +41,12 @@ import {
   Select,
   Tag,
 } from '../ui/index.js'
+import { DEFAULT_MCPB_MAX_BYTES, McpbDropzone } from './McpbDropzone.js'
+import {
+  McpDevicePermitsDialog,
+  type McpDevicePermitScope,
+} from './McpDevicePermitsDialog.js'
+import { McpStarterCatalogGrid } from './McpStarterCatalogGrid.js'
 
 interface StagedMcpbEntry {
   key: string
@@ -42,6 +56,13 @@ interface StagedMcpbEntry {
   description?: string
   userConfig?: McpUserConfigField[]
   selected: boolean
+}
+
+interface OwnerDeviceGroup {
+  ownerUserId: string
+  ownerName: string
+  ownerEmail?: string | null
+  devices: OrgPermitDevice[]
 }
 
 function normalizeMcpSlug(raw: string): string {
@@ -69,6 +90,28 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function comparePermitDevices(a: OrgPermitDevice, b: OrgPermitDevice): number {
+  const ownerCmp = a.ownerName.localeCompare(b.ownerName, undefined, { sensitivity: 'base' })
+  if (ownerCmp !== 0) return ownerCmp
+  const aDisc = Boolean(a.disconnectedAt)
+  const bDisc = Boolean(b.disconnectedAt)
+  if (aDisc !== bDisc) return aDisc ? 1 : -1
+  return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+}
+
+function isServerPermittedOnDevice(
+  server: McpServer,
+  deviceId: string | null | undefined,
+  devStatus?: DeviceMcpStatus,
+): boolean {
+  if (!deviceId) return true
+  if (devStatus?.permitted === false) return false
+  if (server.deviceScope === 'selected') {
+    return server.allowedDeviceIds.includes(deviceId)
+  }
+  return true
+}
+
 export interface McpExtensionsGalleryProps {
   currentUserId?: string
   refreshKey?: number
@@ -79,15 +122,32 @@ export interface McpExtensionsGalleryProps {
   onStagedMcpbConsumed?: () => void
   /** True only for org owners/admins allowed to review and add entries to the workspace allowlist. */
   canManageAllowlist?: boolean
+  /**
+   * Optional callback invoked when an admin selects a hub-connector starter
+   * (Microsoft 365, Google Workspace, Activepieces, etc.) from the catalog.
+   */
+  onNavigateToConnector?: (
+    section: 'oauth-connectors' | 'activepieces',
+    oauthPresetProvider?: NativeOAuthConnectorProvider,
+  ) => void
+  /** Whether to render the 1-click Starter Connector Catalog sub-section (default: true). */
+  showStarterCatalog?: boolean
+  /** Whether the Starter Connector Catalog sub-section starts expanded (default: true). */
+  defaultStarterCatalogOpen?: boolean
 }
 
 /**
  * One-click Workspace Extensions & `.mcpb` Gallery.
  *
- * Shows enabled org-approved MCP servers and `.mcpb` bundles with their
- * preserved `user_config` metadata. Clicking Enable opens a focused modal
- * asking ONLY for that extension's declared personal API keys/env vars (if any)
- * and activates + syncs it onto the member's active desktop device in one call.
+ * - Admins can upload or drag-and-drop `.mcpb` archives (up to 25 MiB) or
+ *   `manifest.json` files directly at the top, inspect `bundleStats`, choose
+ *   initial device permits (`all` vs `selected`), approve, and upload the
+ *   self-contained archive to the hub in one flow.
+ * - Approved extensions display bundle badges, device permit scope tags, a
+ *   **Device access** button for admins, and 1-click **Enable** / **Configure**
+ *   on paired devices (automatically disabled when a device lacks admin permit).
+ * - Includes the filterable 1-click Starter Connector Catalog below approved
+ *   extensions.
  */
 export function McpExtensionsGallery({
   currentUserId,
@@ -96,7 +156,13 @@ export function McpExtensionsGallery({
   stagedMcpbFile = null,
   onStagedMcpbConsumed,
   canManageAllowlist = false,
+  onNavigateToConnector,
+  showStarterCatalog = true,
+  defaultStarterCatalogOpen = true,
 }: McpExtensionsGalleryProps) {
+  const stagedScopeRadioName = useId()
+  const stagedDeviceSearchId = useId()
+
   const [servers, setServers] = useState<McpServer[]>([])
   const [creds, setCreds] = useState<UserMcpCredentialSummary[]>([])
   const [devices, setDevices] = useState<Device[]>([])
@@ -106,18 +172,39 @@ export function McpExtensionsGallery({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
+  // Staged file from either local dropzone upload or desktop OS file handoff.
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null)
   const [stagedEntries, setStagedEntries] = useState<StagedMcpbEntry[]>([])
   const [stagedErrors, setStagedErrors] = useState<McpImportError[]>([])
+  const [stagedBundleStats, setStagedBundleStats] = useState<McpBundleStats | null>(null)
+  const [stagedArchiveBase64, setStagedArchiveBase64] = useState<string | null>(null)
+  const [stagedIsArchive, setStagedIsArchive] = useState(false)
   const [stagedPreviewBusy, setStagedPreviewBusy] = useState(false)
   const [stagedSaveBusy, setStagedSaveBusy] = useState(false)
   const [stagedForbidden, setStagedForbidden] = useState(false)
   const [stagedError, setStagedError] = useState('')
+  const [stagedScope, setStagedScope] = useState<McpDevicePermitScope>('all')
+  const [stagedAllowedDeviceIds, setStagedAllowedDeviceIds] = useState<string[]>([])
+  const [stagedDeviceSearch, setStagedDeviceSearch] = useState('')
   const stagedPreviewSeqRef = useRef(0)
 
+  // Admin per-device permits state (shared between staged approval picker & Device access dialog).
+  const [permitDevices, setPermitDevices] = useState<OrgPermitDevice[]>([])
+  const [permitDevicesLoading, setPermitDevicesLoading] = useState(false)
+  const [permitDevicesError, setPermitDevicesError] = useState('')
+  const [permitsServer, setPermitsServer] = useState<McpServer | null>(null)
+  const [permitsSaving, setPermitsSaving] = useState(false)
+  const [permitsError, setPermitsError] = useState('')
+
+  // 1-click enable modal state.
   const [activeServer, setActiveServer] = useState<McpServer | null>(null)
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({})
   const [modalError, setModalError] = useState('')
   const [enabling, setEnabling] = useState(false)
+
+  // Starter connector catalog state.
+  const [starterCatalogOpen, setStarterCatalogOpen] = useState(defaultStarterCatalogOpen)
+  const [starterBusySlug, setStarterBusySlug] = useState<string | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -160,15 +247,46 @@ export function McpExtensionsGallery({
     void reload()
   }, [reload, refreshKey])
 
-  // Inspect a desktop-handed `.mcpb` archive strictly for org owners/admins;
+  const loadPermitDevices = useCallback(async () => {
+    if (!canManageAllowlist) return
+    setPermitDevicesLoading(true)
+    setPermitDevicesError('')
+    try {
+      const list = await listMcpPermitDevices()
+      setPermitDevices(list)
+    } catch (err: unknown) {
+      setPermitDevicesError(errorMessage(err))
+    } finally {
+      setPermitDevicesLoading(false)
+    }
+  }, [canManageAllowlist])
+
+  // If Overseeker Desktop delivers a fresh OS-opened `.mcpb` file, prioritize it
+  // over any previous local upload selection.
+  useEffect(() => {
+    if (stagedMcpbFile) {
+      setUploadedFile(null)
+    }
+  }, [stagedMcpbFile])
+
+  const activeStagedFile = uploadedFile ?? stagedMcpbFile
+  const stagedSource: 'upload' | 'desktop' = uploadedFile ? 'upload' : 'desktop'
+
+  // Inspect staged `.mcpb` archive or `manifest.json` strictly for org owners/admins;
   // non-admins never invoke admin preview/save endpoints and see a read-only notice.
   useEffect(() => {
     const seq = ++stagedPreviewSeqRef.current
     setStagedEntries([])
     setStagedErrors([])
+    setStagedBundleStats(null)
+    setStagedArchiveBase64(null)
+    setStagedIsArchive(false)
     setStagedError('')
     setStagedForbidden(false)
-    if (!stagedMcpbFile) {
+    setStagedScope('all')
+    setStagedAllowedDeviceIds([])
+    setStagedDeviceSearch('')
+    if (!activeStagedFile) {
       setStagedPreviewBusy(false)
       return
     }
@@ -177,16 +295,47 @@ export function McpExtensionsGallery({
       setStagedForbidden(true)
       return
     }
+    if (activeStagedFile.size === 0) {
+      setStagedPreviewBusy(false)
+      setStagedError(`"${activeStagedFile.name}" is empty. Choose a valid .mcpb or .json file.`)
+      return
+    }
+    if (activeStagedFile.size > DEFAULT_MCPB_MAX_BYTES) {
+      setStagedPreviewBusy(false)
+      setStagedError(
+        `"${activeStagedFile.name}" (${formatByteSize(activeStagedFile.size)}) exceeds the 25 MiB upload limit.`,
+      )
+      return
+    }
+
     let cancelled = false
     setStagedPreviewBusy(true)
     void (async () => {
       try {
-        const buffer = await stagedMcpbFile.arrayBuffer()
-        if (cancelled || seq !== stagedPreviewSeqRef.current) return
-        const res = await previewMcpImport({
-          format: 'mcpb-archive',
-          archiveBase64: arrayBufferToBase64(buffer),
-        })
+        const lower = activeStagedFile.name.toLowerCase()
+        const isArchive = lower.endsWith('.mcpb') || lower.endsWith('.zip')
+        let archiveBase64: string | null = null
+        let res
+        if (isArchive) {
+          const buffer = await activeStagedFile.arrayBuffer()
+          if (cancelled || seq !== stagedPreviewSeqRef.current) return
+          archiveBase64 = arrayBufferToBase64(buffer)
+          res = await previewMcpImport({
+            format: 'mcpb-archive',
+            archiveBase64,
+          })
+        } else {
+          const text = await activeStagedFile.text()
+          if (cancelled || seq !== stagedPreviewSeqRef.current) return
+          const inferredFormat: 'mcpServers' | 'mcpb' =
+            lower.includes('manifest') || text.includes('"manifest_version"')
+              ? 'mcpb'
+              : 'mcpServers'
+          res = await previewMcpImport({
+            format: inferredFormat,
+            content: text,
+          })
+        }
         if (cancelled || seq !== stagedPreviewSeqRef.current) return
         const nextEntries: StagedMcpbEntry[] = []
         const nextErrors: McpImportError[] = [...res.errors]
@@ -195,7 +344,7 @@ export function McpExtensionsGallery({
           if (!slug || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
             nextErrors.push({
               name: entry.name,
-              message: `${stagedMcpbFile.name}: could not derive a valid lowercase org MCP slug`,
+              message: `${activeStagedFile.name}: could not derive a valid lowercase org MCP slug`,
             })
             continue
           }
@@ -209,7 +358,7 @@ export function McpExtensionsGallery({
           const displayName = entry.displayName ?? res.manifest?.displayName
           const description = entry.description ?? res.manifest?.description
           nextEntries.push({
-            key: `${stagedMcpbFile.name}:${slug}:${entry.type}:${entry.url ?? entry.command ?? ''}`,
+            key: `${activeStagedFile.name}:${slug}:${entry.type}:${entry.url ?? entry.command ?? ''}`,
             slug,
             entry: patchedEntry,
             ...(displayName ? { displayName } : {}),
@@ -218,6 +367,9 @@ export function McpExtensionsGallery({
             selected: true,
           })
         }
+        setStagedIsArchive(isArchive)
+        setStagedArchiveBase64(archiveBase64)
+        setStagedBundleStats(res.bundleStats ?? null)
         setStagedEntries(nextEntries)
         setStagedErrors(nextErrors)
       } catch (err: unknown) {
@@ -236,15 +388,40 @@ export function McpExtensionsGallery({
     return () => {
       cancelled = true
     }
-  }, [stagedMcpbFile, canManageAllowlist])
+  }, [activeStagedFile, canManageAllowlist])
+
+  function handleDropzoneFileSelected(file: File) {
+    if (!canManageAllowlist || stagedSaveBusy) return
+    setNotice('')
+    setError('')
+    setUploadedFile(file)
+  }
+
+  function handleStagedScopeChange(nextScope: McpDevicePermitScope) {
+    if (stagedSaveBusy) return
+    setStagedScope(nextScope)
+    if (nextScope === 'selected') {
+      void loadPermitDevices()
+    }
+  }
 
   function dismissStagedMcpb() {
     if (stagedSaveBusy) return
     setStagedEntries([])
     setStagedErrors([])
+    setStagedBundleStats(null)
+    setStagedArchiveBase64(null)
+    setStagedIsArchive(false)
     setStagedError('')
     setStagedForbidden(false)
-    onStagedMcpbConsumed?.()
+    setStagedScope('all')
+    setStagedAllowedDeviceIds([])
+    setStagedDeviceSearch('')
+    if (uploadedFile) {
+      setUploadedFile(null)
+    } else if (stagedMcpbFile) {
+      onStagedMcpbConsumed?.()
+    }
   }
 
   async function handleApproveStagedMcpb() {
@@ -255,8 +432,21 @@ export function McpExtensionsGallery({
     setStagedError('')
     setError('')
     setNotice('')
-    const savedSlugs: string[] = []
+
+    const fullyApprovedSlugs: string[] = []
     const saveErrors: McpImportError[] = []
+    let anyDefinitionSaved = false
+    let anyBundleUploaded = false
+
+    const scopePayload =
+      stagedScope === 'selected'
+        ? {
+            deviceScope: 'selected' as const,
+            allowedDeviceIds: stagedAllowedDeviceIds,
+          }
+        : {
+            deviceScope: 'all' as const,
+          }
 
     for (const item of chosen) {
       try {
@@ -277,7 +467,9 @@ export function McpExtensionsGallery({
             url: item.entry.url,
             enabled: true,
             ...metaPayload,
+            ...scopePayload,
           })
+          anyDefinitionSaved = true
         } else {
           const cmd = [item.entry.command ?? '', ...(item.entry.args ?? [])].filter(Boolean)
           if (cmd.length === 0) {
@@ -289,9 +481,33 @@ export function McpExtensionsGallery({
             command: cmd,
             enabled: true,
             ...metaPayload,
+            ...scopePayload,
           })
+          anyDefinitionSaved = true
+
+          if (stagedIsArchive && stagedArchiveBase64) {
+            try {
+              await uploadMcpServerBundle(item.slug, {
+                archiveBase64: stagedArchiveBase64,
+                filename: activeStagedFile?.name ?? `${item.slug}.mcpb`,
+              })
+              anyBundleUploaded = true
+            } catch (bundleErr: unknown) {
+              if (bundleErr instanceof ApiError && bundleErr.status === 403) {
+                setStagedForbidden(true)
+                setStagedEntries([])
+                setStagedSaveBusy(false)
+                return
+              }
+              saveErrors.push({
+                name: item.slug,
+                message: `Saved extension definition, but uploading the .mcpb bundle archive failed: ${errorMessage(bundleErr)}. Click Approve again to retry bundle upload.`,
+              })
+              continue
+            }
+          }
         }
-        savedSlugs.push(item.slug)
+        fullyApprovedSlugs.push(item.slug)
       } catch (err: unknown) {
         if (err instanceof ApiError && err.status === 403) {
           setStagedForbidden(true)
@@ -303,18 +519,38 @@ export function McpExtensionsGallery({
       }
     }
 
-    if (savedSlugs.length > 0) {
+    if (anyDefinitionSaved) {
       await reload()
       onEnabled?.()
+    }
+
+    if (fullyApprovedSlugs.length > 0) {
+      const scopeSummary =
+        stagedScope === 'selected'
+          ? `permitted on ${stagedAllowedDeviceIds.length} device${stagedAllowedDeviceIds.length === 1 ? '' : 's'}`
+          : 'available on all workspace devices'
+      const bundleSuffix = anyBundleUploaded
+        ? ' Self-contained .mcpb bundle stored for automatic device unpacking.'
+        : ''
       setNotice(
-        `Approved ${savedSlugs.length} extension${savedSlugs.length === 1 ? '' : 's'} from ${stagedMcpbFile?.name ?? '.mcpb bundle'} (${savedSlugs.join(', ')}). Enable below to sync onto your desktop device.`,
+        `Approved ${fullyApprovedSlugs.length} extension${fullyApprovedSlugs.length === 1 ? '' : 's'} from ${activeStagedFile?.name ?? '.mcpb bundle'} (${fullyApprovedSlugs.join(', ')}) — ${scopeSummary}.${bundleSuffix}`,
       )
       if (saveErrors.length === 0) {
+        const wasDesktop = stagedSource === 'desktop'
+        setUploadedFile(null)
         setStagedEntries([])
         setStagedErrors([])
-        onStagedMcpbConsumed?.()
+        setStagedBundleStats(null)
+        setStagedArchiveBase64(null)
+        setStagedIsArchive(false)
+        setStagedScope('all')
+        setStagedAllowedDeviceIds([])
+        setStagedDeviceSearch('')
+        if (wasDesktop) {
+          onStagedMcpbConsumed?.()
+        }
       } else {
-        const savedSet = new Set(savedSlugs)
+        const savedSet = new Set(fullyApprovedSlugs)
         setStagedEntries((prev) => prev.filter((item) => !savedSet.has(item.slug)))
       }
     }
@@ -324,10 +560,175 @@ export function McpExtensionsGallery({
     setStagedSaveBusy(false)
   }
 
+  function openPermitsDialog(server: McpServer) {
+    if (!canManageAllowlist) return
+    setPermitsServer(server)
+    setPermitsError('')
+    setError('')
+    setNotice('')
+    void loadPermitDevices()
+  }
+
+  async function handleSaveDevicePermits(scope: McpDevicePermitScope, deviceIds: string[]) {
+    if (!permitsServer || permitsSaving) return
+    setPermitsSaving(true)
+    setPermitsError('')
+    try {
+      await updateMcpServerDevicePermits(
+        permitsServer.name,
+        scope === 'selected'
+          ? { deviceScope: 'selected', deviceIds }
+          : { deviceScope: 'all' },
+      )
+      const label = permitsServer.displayName ?? permitsServer.name
+      setPermitsServer(null)
+      await reload()
+      onEnabled?.()
+      setNotice(
+        scope === 'all'
+          ? `Updated device access for "${label}": permitted on all workspace devices.`
+          : `Updated device access for "${label}": permitted on ${deviceIds.length} device${deviceIds.length === 1 ? '' : 's'}.`,
+      )
+    } catch (err: unknown) {
+      setPermitsError(errorMessage(err))
+    } finally {
+      setPermitsSaving(false)
+    }
+  }
+
+  const handleApproveStarter = useCallback(
+    async (item: StarterCatalogItem) => {
+      if (!canManageAllowlist) return
+      if (item.execution === 'hub-connector') {
+        const section = item.setupSection ?? 'oauth-connectors'
+        if (onNavigateToConnector) {
+          onNavigateToConnector(section, item.oauthPresetProvider)
+          return
+        }
+        if (section === 'oauth-connectors' && item.oauthPresetProvider) {
+          window.dispatchEvent(
+            new CustomEvent('overseeker:select-oauth-preset', {
+              detail: item.oauthPresetProvider,
+            }),
+          )
+        }
+        const targetId =
+          section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'
+        const targetEl = document.getElementById(targetId)
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        } else {
+          setNotice(
+            `Configure "${item.name}" under Settings → Providers & models (${section === 'activepieces' ? 'Activepieces' : 'OAuth Connectors'}).`,
+          )
+        }
+        return
+      }
+      if (!item.mcp) return
+      const slug = item.mcp.slug
+      setStarterBusySlug(slug)
+      setError('')
+      setNotice('')
+      try {
+        await saveMcpServer(slug, {
+          type: 'local',
+          command: [item.mcp.command, ...item.mcp.args],
+          enabled: true,
+          displayName: item.name,
+          description: item.description,
+          ...(item.mcp.userConfig && item.mcp.userConfig.length > 0
+            ? { userConfig: item.mcp.userConfig }
+            : {}),
+        })
+        await reload()
+        onEnabled?.()
+        setNotice(
+          `Approved "${item.name}" (${slug}) for workspace devices. Click Enable above or adjust Device access.`,
+        )
+      } catch (err: unknown) {
+        throw new Error(errorMessage(err))
+      } finally {
+        setStarterBusySlug(null)
+      }
+    },
+    [canManageAllowlist, onEnabled, onNavigateToConnector, reload],
+  )
+
   const activeDevice = devices.find((d) => d.id === selectedDeviceId) ?? devices[0] ?? null
   const activeDeviceStatuses = activeDevice ? (statuses[activeDevice.id] ?? []) : []
 
+  const existingSlugs = useMemo(
+    () => new Set(servers.map((server) => server.name)),
+    [servers],
+  )
+
+  const sortedPermitDevices = useMemo(
+    () => [...permitDevices].sort(comparePermitDevices),
+    [permitDevices],
+  )
+
+  const stagedAllowedSet = useMemo(
+    () => new Set(stagedAllowedDeviceIds),
+    [stagedAllowedDeviceIds],
+  )
+
+  const trimmedStagedSearch = stagedDeviceSearch.trim().toLowerCase()
+
+  const filteredStagedPermitDevices = useMemo(() => {
+    if (!trimmedStagedSearch) return sortedPermitDevices
+    return sortedPermitDevices.filter((device) =>
+      [device.ownerName, device.ownerEmail ?? '', device.name, device.kind, device.id]
+        .join(' ')
+        .toLowerCase()
+        .includes(trimmedStagedSearch),
+    )
+  }, [sortedPermitDevices, trimmedStagedSearch])
+
+  const groupedStagedPermitDevices = useMemo<OwnerDeviceGroup[]>(() => {
+    const groups = new Map<string, OwnerDeviceGroup>()
+    for (const device of filteredStagedPermitDevices) {
+      const existing = groups.get(device.ownerUserId)
+      if (existing) {
+        existing.devices.push(device)
+      } else {
+        groups.set(device.ownerUserId, {
+          ownerUserId: device.ownerUserId,
+          ownerName: device.ownerName,
+          ownerEmail: device.ownerEmail,
+          devices: [device],
+        })
+      }
+    }
+    return Array.from(groups.values())
+  }, [filteredStagedPermitDevices])
+
+  function toggleStagedPermitDevice(deviceId: string) {
+    if (stagedSaveBusy) return
+    setStagedAllowedDeviceIds((prev) =>
+      prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId],
+    )
+  }
+
+  function handleSelectAllVisibleStagedDevices() {
+    if (stagedSaveBusy || filteredStagedPermitDevices.length === 0) return
+    setStagedAllowedDeviceIds((prev) => {
+      const next = new Set(prev)
+      for (const device of filteredStagedPermitDevices) next.add(device.id)
+      return sortedPermitDevices.filter((d) => next.has(d.id)).map((d) => d.id)
+    })
+  }
+
+  function handleClearVisibleStagedDevices() {
+    if (stagedSaveBusy || filteredStagedPermitDevices.length === 0) return
+    const visibleIds = new Set(filteredStagedPermitDevices.map((d) => d.id))
+    setStagedAllowedDeviceIds((prev) => prev.filter((id) => !visibleIds.has(id)))
+  }
+
   function openEnableModal(server: McpServer) {
+    const devStatus = activeDeviceStatuses.find((s) => s.name === server.name)
+    if (!isServerPermittedOnDevice(server, activeDevice?.id, devStatus)) {
+      return
+    }
     const initial: Record<string, string> = {}
     for (const field of server.userConfig ?? []) {
       initial[field.key] = ''
@@ -346,9 +747,16 @@ export function McpExtensionsGallery({
     setModalError('')
   }
 
+  const activeServerDevStatus = activeServer
+    ? activeDeviceStatuses.find((s) => s.name === activeServer.name)
+    : undefined
+  const activeServerPermittedOnDevice = activeServer
+    ? isServerPermittedOnDevice(activeServer, activeDevice?.id, activeServerDevStatus)
+    : true
+
   async function handleConfirmEnable(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!activeServer || !activeDevice || enabling) return
+    if (!activeServer || !activeDevice || enabling || !activeServerPermittedOnDevice) return
     const declared: readonly McpUserConfigField[] = activeServer.userConfig ?? []
     const existingCred = creds.find((c) => c.serverName === activeServer.name)
     const hasSavedCred = Boolean(
@@ -402,6 +810,13 @@ export function McpExtensionsGallery({
     activeCred && (activeCred.hasEnvironment || activeCred.hasHeaders),
   )
 
+  const allVisibleStagedSelected =
+    filteredStagedPermitDevices.length > 0 &&
+    filteredStagedPermitDevices.every((device) => stagedAllowedSet.has(device.id))
+  const anyVisibleStagedSelected = filteredStagedPermitDevices.some((device) =>
+    stagedAllowedSet.has(device.id),
+  )
+
   return (
     <SectionCard
       title="Workspace Extensions & .mcpb Gallery"
@@ -411,7 +826,16 @@ export function McpExtensionsGallery({
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
-      {stagedMcpbFile ? (
+      {canManageAllowlist ? (
+        <McpbDropzone
+          busy={stagedPreviewBusy}
+          disabled={stagedSaveBusy}
+          maxBytes={DEFAULT_MCPB_MAX_BYTES}
+          onFileSelected={handleDropzoneFileSelected}
+        />
+      ) : null}
+
+      {activeStagedFile ? (
         !canManageAllowlist || stagedForbidden ? (
           <Banner
             tone="warn"
@@ -423,18 +847,31 @@ export function McpExtensionsGallery({
             }
           >
             <strong>
-              Admin approval required for <code>{stagedMcpbFile.name}</code>.
+              Admin approval required for <code>{activeStagedFile.name}</code>.
             </strong>{' '}
             Only workspace owners and admins can add new <code>.mcpb</code> extension bundles to
             the organization allowlist. Share this bundle with an administrator; once approved, it
             will appear below for 1-click setup.
           </Banner>
         ) : (
-          <div className="settings-subbox" role="region" aria-label="Staged desktop .mcpb bundle review">
+          <div className="settings-subbox" role="region" aria-label="Staged .mcpb bundle review">
             <div className="settings-inline-row-between">
               <div className="settings-item-title-row">
-                <strong className="small">Staged .mcpb bundle: {stagedMcpbFile.name}</strong>
-                <Tag tone="accent">{formatByteSize(stagedMcpbFile.size)}</Tag>
+                <strong className="small">
+                  Staged {stagedIsArchive ? '.mcpb bundle' : 'manifest'}: {activeStagedFile.name}
+                </strong>
+                <Tag tone="accent">
+                  {formatByteSize(stagedBundleStats?.sizeBytes ?? activeStagedFile.size)}
+                </Tag>
+                {stagedBundleStats ? (
+                  <Tag tone="neutral">
+                    {stagedBundleStats.entryCount} file
+                    {stagedBundleStats.entryCount === 1 ? '' : 's'}
+                  </Tag>
+                ) : null}
+                {stagedBundleStats?.usesDirname ? (
+                  <Tag tone="accent">Self-contained bundle</Tag>
+                ) : null}
                 <Tag tone="neutral">Admin review required</Tag>
               </div>
               <Button
@@ -448,8 +885,16 @@ export function McpExtensionsGallery({
             </div>
 
             <p className="muted small settings-zero-margin">
-              Opened from Overseeker Desktop. Review the extracted manifest below before adding this
-              extension to the workspace allowlist — nothing is installed or executed until approved.
+              {stagedSource === 'desktop'
+                ? 'Opened from Overseeker Desktop.'
+                : 'Selected for upload.'}{' '}
+              Review the extracted manifest below before adding this extension to the workspace
+              allowlist — nothing is installed or executed until approved.
+              {stagedBundleStats?.usesDirname
+                ? ' Uses ${__dirname}: approving stores the verified .mcpb archive on the hub and unpacks it onto each enabled device.'
+                : stagedIsArchive
+                  ? ' Approving stores the verified .mcpb archive on the hub for device sync.'
+                  : ''}
             </p>
 
             {stagedPreviewBusy ? (
@@ -459,51 +904,271 @@ export function McpExtensionsGallery({
             {stagedError ? <Banner tone="danger">{stagedError}</Banner> : null}
 
             {stagedEntries.length > 0 ? (
-              <div className="settings-stack-sm">
-                {stagedEntries.map((item) => (
-                  <div key={item.key} className="mcp-preview-entry small">
-                    <div className="settings-item-title-row">
-                      <label className="settings-inline-row">
-                        <input
-                          type="checkbox"
-                          checked={item.selected}
-                          disabled={stagedSaveBusy}
-                          onChange={(e) => {
-                            const checked = e.target.checked
-                            setStagedEntries((prev) =>
-                              prev.map((row) =>
-                                row.key === item.key ? { ...row, selected: checked } : row,
-                              ),
-                            )
-                          }}
-                        />
-                        <strong>{item.displayName ?? item.slug}</strong>
-                      </label>
-                      <code className="small muted">{item.slug}</code>
-                      <Tag tone="neutral">{item.entry.type}</Tag>
-                      {item.userConfig && item.userConfig.length > 0 ? (
-                        <Tag tone="accent">
-                          {item.userConfig.length} user field{item.userConfig.length === 1 ? '' : 's'}
-                        </Tag>
-                      ) : null}
-                      {item.entry.url ? (
-                        <code className="settings-break-all">{item.entry.url}</code>
-                      ) : item.entry.command ? (
-                        <code className="settings-break-all">
-                          {[item.entry.command, ...(item.entry.args ?? [])].join(' ')}
-                        </code>
-                      ) : null}
-                    </div>
-                    {item.description ? (
-                      <div className="muted small">{item.description}</div>
-                    ) : null}
-                    {item.entry.warnings.map((w, idx) => (
-                      <div key={`${item.key}-w-${idx}`} className="muted small">
-                        Warning ({w.code}): {w.message}
+              <div className="settings-stack">
+                <div className="settings-stack-sm">
+                  {stagedEntries.map((item) => (
+                    <div key={item.key} className="mcp-preview-entry small">
+                      <div className="settings-item-title-row">
+                        <label className="settings-inline-row">
+                          <input
+                            type="checkbox"
+                            className="native-check"
+                            checked={item.selected}
+                            disabled={stagedSaveBusy}
+                            onChange={(e) => {
+                              const checked = e.target.checked
+                              setStagedEntries((prev) =>
+                                prev.map((row) =>
+                                  row.key === item.key ? { ...row, selected: checked } : row,
+                                ),
+                              )
+                            }}
+                          />
+                          <strong>{item.displayName ?? item.slug}</strong>
+                        </label>
+                        <code className="small muted">{item.slug}</code>
+                        <Tag tone="neutral">{item.entry.type}</Tag>
+                        {item.userConfig && item.userConfig.length > 0 ? (
+                          <Tag tone="accent">
+                            {item.userConfig.length} user field
+                            {item.userConfig.length === 1 ? '' : 's'}
+                          </Tag>
+                        ) : null}
+                        {item.entry.url ? (
+                          <code className="settings-break-all">{item.entry.url}</code>
+                        ) : item.entry.command ? (
+                          <code className="settings-break-all">
+                            {[item.entry.command, ...(item.entry.args ?? [])].join(' ')}
+                          </code>
+                        ) : null}
                       </div>
-                    ))}
+                      {item.description ? (
+                        <div className="muted small">{item.description}</div>
+                      ) : null}
+                      {item.entry.warnings.map((w, idx) => (
+                        <div key={`${item.key}-w-${idx}`} className="muted small">
+                          Warning ({w.code}): {w.message}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="settings-stack-sm">
+                  <span className="small">
+                    <strong>Initial device access</strong>{' '}
+                    <span className="muted">(adjustable anytime via Device access)</span>
+                  </span>
+                  <div
+                    className="mcp-permits-scope-group"
+                    role="radiogroup"
+                    aria-label="Initial device access scope"
+                  >
+                    <label
+                      className={[
+                        'mcp-permits-scope-option',
+                        stagedScope === 'all' ? 'mcp-permits-scope-option-active' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      <input
+                        type="radio"
+                        className="sr-only"
+                        name={stagedScopeRadioName}
+                        value="all"
+                        checked={stagedScope === 'all'}
+                        disabled={stagedSaveBusy}
+                        onChange={() => handleStagedScopeChange('all')}
+                      />
+                      <span className="mcp-permits-scope-title">All workspace devices</span>
+                      <span className="muted small">
+                        Any workspace member can enable and sync this extension on their devices.
+                      </span>
+                    </label>
+
+                    <label
+                      className={[
+                        'mcp-permits-scope-option',
+                        stagedScope === 'selected' ? 'mcp-permits-scope-option-active' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      <input
+                        type="radio"
+                        className="sr-only"
+                        name={stagedScopeRadioName}
+                        value="selected"
+                        checked={stagedScope === 'selected'}
+                        disabled={stagedSaveBusy}
+                        onChange={() => handleStagedScopeChange('selected')}
+                      />
+                      <span className="mcp-permits-scope-title">Specific user devices</span>
+                      <span className="muted small">
+                        Restrict syncing and execution to the individual devices selected below.
+                      </span>
+                    </label>
                   </div>
-                ))}
+
+                  {stagedScope === 'selected' ? (
+                    <div className="settings-stack-sm">
+                      {permitDevicesError ? (
+                        <Banner tone="danger">{permitDevicesError}</Banner>
+                      ) : null}
+
+                      {!permitDevicesLoading &&
+                      permitDevices.length > 0 &&
+                      stagedAllowedDeviceIds.length === 0 ? (
+                        <Banner tone="warn">
+                          No devices are selected yet. You can approve now and grant device access
+                          later, or pick permitted devices below.
+                        </Banner>
+                      ) : null}
+
+                      <div className="mcp-permits-toolbar">
+                        <div className="mcp-permits-search">
+                          <label className="sr-only" htmlFor={stagedDeviceSearchId}>
+                            Filter workspace devices
+                          </label>
+                          <Input
+                            id={stagedDeviceSearchId}
+                            type="search"
+                            placeholder="Search by owner, email, or device name…"
+                            value={stagedDeviceSearch}
+                            disabled={permitDevicesLoading || stagedSaveBusy}
+                            onChange={(e) => setStagedDeviceSearch(e.target.value)}
+                          />
+                        </div>
+                        <ButtonGroup>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={
+                              permitDevicesLoading ||
+                              stagedSaveBusy ||
+                              filteredStagedPermitDevices.length === 0 ||
+                              allVisibleStagedSelected
+                            }
+                            onClick={handleSelectAllVisibleStagedDevices}
+                          >
+                            Select all
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={
+                              permitDevicesLoading || stagedSaveBusy || !anyVisibleStagedSelected
+                            }
+                            onClick={handleClearVisibleStagedDevices}
+                          >
+                            Clear
+                          </Button>
+                        </ButtonGroup>
+                      </div>
+
+                      <div className="mcp-permits-summary" aria-live="polite">
+                        <span>
+                          Permitted on {stagedAllowedDeviceIds.length} of {permitDevices.length}{' '}
+                          device{permitDevices.length === 1 ? '' : 's'}
+                        </span>
+                        {trimmedStagedSearch ? (
+                          <span>Showing {filteredStagedPermitDevices.length} matching</span>
+                        ) : null}
+                      </div>
+
+                      {permitDevicesLoading ? (
+                        <p className="muted small settings-zero-margin">
+                          Loading workspace devices…
+                        </p>
+                      ) : permitDevices.length === 0 ? (
+                        <EmptyState
+                          title="No workspace devices found"
+                          description="Pair at least one desktop device before granting device-specific permits."
+                        />
+                      ) : filteredStagedPermitDevices.length === 0 ? (
+                        <EmptyState
+                          title="No matching devices"
+                          description={`No workspace devices match "${stagedDeviceSearch.trim()}".`}
+                          action={
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setStagedDeviceSearch('')}
+                            >
+                              Reset filter
+                            </Button>
+                          }
+                        />
+                      ) : (
+                        <div
+                          className="mcp-permits-list"
+                          role="group"
+                          aria-label="Initial permitted workspace devices"
+                        >
+                          {groupedStagedPermitDevices.map((group) => {
+                            const groupSelectedCount = group.devices.filter((d) =>
+                              stagedAllowedSet.has(d.id),
+                            ).length
+                            return (
+                              <div key={group.ownerUserId} className="mcp-permits-owner-group">
+                                <div className="mcp-permits-owner-header">
+                                  <div className="settings-inline-row">
+                                    <span>{group.ownerName}</span>
+                                    {group.ownerEmail ? (
+                                      <span className="muted">{group.ownerEmail}</span>
+                                    ) : null}
+                                  </div>
+                                  <span>
+                                    {groupSelectedCount} / {group.devices.length}
+                                  </span>
+                                </div>
+                                {group.devices.map((device) => {
+                                  const checked = stagedAllowedSet.has(device.id)
+                                  const disconnected = Boolean(device.disconnectedAt)
+                                  return (
+                                    <label
+                                      key={device.id}
+                                      className={[
+                                        'mcp-permits-device-row',
+                                        checked ? 'mcp-permits-device-row-selected' : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' ')}
+                                    >
+                                      <span className="mcp-permits-device-label">
+                                        <input
+                                          type="checkbox"
+                                          className="native-check"
+                                          checked={checked}
+                                          disabled={stagedSaveBusy}
+                                          onChange={() => toggleStagedPermitDevice(device.id)}
+                                        />
+                                        <span className="mcp-permits-device-meta">
+                                          <span className="settings-item-title-row">
+                                            <strong>
+                                              {device.ownerName} — {device.name}
+                                            </strong>
+                                            <span className="muted small">({device.kind})</span>
+                                          </span>
+                                        </span>
+                                      </span>
+                                      {disconnected ? (
+                                        <Tag tone="warn">Disconnected</Tag>
+                                      ) : (
+                                        <Tag tone="ok">Connected</Tag>
+                                      )}
+                                    </label>
+                                  )
+                                })}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
 
                 <ButtonGroup>
                   <Button
@@ -517,8 +1182,12 @@ export function McpExtensionsGallery({
                     onClick={() => void handleApproveStagedMcpb()}
                   >
                     {stagedSaveBusy
-                      ? 'Approving…'
-                      : 'Approve & add to workspace allowlist'}
+                      ? stagedIsArchive
+                        ? 'Approving & uploading bundle…'
+                        : 'Approving…'
+                      : stagedIsArchive
+                        ? 'Approve & upload .mcpb bundle'
+                        : 'Approve & add to workspace allowlist'}
                   </Button>
                   <Button
                     variant="ghost"
@@ -535,7 +1204,7 @@ export function McpExtensionsGallery({
             {stagedErrors.length > 0 ? (
               <Banner tone="danger">
                 <div className="settings-stack-sm">
-                  <strong>Rejected entries ({stagedErrors.length}):</strong>
+                  <strong>Issues ({stagedErrors.length}):</strong>
                   {stagedErrors.map((errItem, idx) => (
                     <div key={`${errItem.name}-se-${idx}`}>
                       <code>{errItem.name}</code>: {errItem.message}
@@ -578,7 +1247,11 @@ export function McpExtensionsGallery({
       ) : servers.length === 0 ? (
         <EmptyState
           title="No approved extensions yet"
-          description="Workspace owners and admins can import .mcpb bundles or stage starter MCP servers under Settings → Providers & models."
+          description={
+            canManageAllowlist
+              ? 'Upload a .mcpb bundle above or approve a starter connector from the catalog below.'
+              : 'Workspace owners and admins can upload .mcpb bundles or approve starter connectors to make them available here.'
+          }
         />
       ) : (
         <ul className="list settings-list-flush">
@@ -586,11 +1259,17 @@ export function McpExtensionsGallery({
             const cred = creds.find((c) => c.serverName === server.name)
             const hasPersonal = Boolean(cred && (cred.hasEnvironment || cred.hasHeaders))
             const devStatus = activeDeviceStatuses.find((s) => s.name === server.name)
+            const devicePermitted = isServerPermittedOnDevice(server, activeDevice?.id, devStatus)
             const isActiveOnDevice = Boolean(
-              devStatus && devStatus.selected && devStatus.delivered && !devStatus.credentialsStale,
+              devicePermitted &&
+                devStatus &&
+                devStatus.selected &&
+                devStatus.delivered &&
+                !devStatus.credentialsStale,
             )
             const declaredFields = server.userConfig ?? []
             const requiredCount = declaredFields.filter((f) => f.required).length
+            const permittedCount = server.allowedDeviceIds.length
             return (
               <li key={server.name} className="settings-item-row">
                 <div className="settings-item-main">
@@ -600,6 +1279,36 @@ export function McpExtensionsGallery({
                       <code className="small muted">{server.name}</code>
                     ) : null}
                     <Tag tone="neutral">{server.type}</Tag>
+                    {server.hasBundle ? (
+                      <Tag tone="accent">
+                        Self-contained bundle
+                        {server.bundleSizeBytes
+                          ? ` (${formatByteSize(server.bundleSizeBytes)})`
+                          : ''}
+                      </Tag>
+                    ) : null}
+                    {canManageAllowlist ? (
+                      server.deviceScope === 'selected' ? (
+                        <Tag tone={permittedCount > 0 ? 'accent' : 'warn'}>
+                          Permitted on {permittedCount} device{permittedCount === 1 ? '' : 's'}
+                        </Tag>
+                      ) : (
+                        <Tag tone="neutral">All devices</Tag>
+                      )
+                    ) : activeDevice && !devicePermitted ? (
+                      <Tag tone="warn">Admin permit required for this device</Tag>
+                    ) : server.deviceScope === 'selected' ? (
+                      <Tag tone={activeDevice ? 'ok' : 'neutral'}>
+                        {activeDevice
+                          ? `Permitted on ${activeDevice.name}`
+                          : 'Admin-permitted devices'}
+                      </Tag>
+                    ) : (
+                      <Tag tone="neutral">All devices</Tag>
+                    )}
+                    {canManageAllowlist && activeDevice && !devicePermitted ? (
+                      <Tag tone="warn">Admin permit required for this device</Tag>
+                    ) : null}
                     {declaredFields.length > 0 ? (
                       <Tag tone="accent">
                         {requiredCount > 0
@@ -611,7 +1320,7 @@ export function McpExtensionsGallery({
                     )}
                     {isActiveOnDevice ? (
                       <Tag tone="ok">Enabled on {activeDevice?.name}</Tag>
-                    ) : devStatus?.selected ? (
+                    ) : devicePermitted && devStatus?.selected ? (
                       <Tag tone="warn">Selected (sync pending)</Tag>
                     ) : null}
                     {hasPersonal ? <Tag tone="ok">Key saved</Tag> : null}
@@ -624,22 +1333,101 @@ export function McpExtensionsGallery({
                       ? `Endpoint: ${server.url ?? '(none)'}`
                       : `Command: ${server.command?.join(' ') ?? '(none)'}`}
                   </div>
+                  {activeDevice && !devicePermitted ? (
+                    <div className="mcp-gallery-permit-note">
+                      {canManageAllowlist
+                        ? `Not permitted on ${activeDevice.name}. Use Device access to grant this device permission before enabling.`
+                        : `Restricted by workspace policy on ${activeDevice.name}. Ask a workspace admin to grant device access for this extension.`}
+                    </div>
+                  ) : null}
                 </div>
                 <ButtonGroup>
-                  <button
-                    type="button"
-                    className={isActiveOnDevice ? 'secondary small' : 'primary small'}
-                    disabled={!activeDevice}
+                  {canManageAllowlist ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openPermitsDialog(server)}
+                    >
+                      Device access
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant={isActiveOnDevice ? 'secondary' : 'primary'}
+                    size="sm"
+                    disabled={!activeDevice || !devicePermitted}
+                    title={
+                      activeDevice && !devicePermitted
+                        ? 'Admin permit required before enabling this extension on the selected device.'
+                        : undefined
+                    }
                     onClick={() => openEnableModal(server)}
                   >
                     {isActiveOnDevice ? 'Configure' : 'Enable'}
-                  </button>
+                  </Button>
                 </ButtonGroup>
               </li>
             )
           })}
         </ul>
       )}
+
+      {showStarterCatalog ? (
+        <div className="mcp-starter-section">
+          <div className="settings-inline-row-between">
+            <div className="settings-item-title-row">
+              <strong className="mcp-starter-heading">Starter Connector Catalog</strong>
+              <Tag tone="neutral">{STARTER_MCP_CATALOG.length} templates</Tag>
+              {canManageAllowlist ? (
+                <Tag tone="accent">1-click approve</Tag>
+              ) : (
+                <Tag tone="neutral">Browse templates</Tag>
+              )}
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-expanded={starterCatalogOpen}
+              onClick={() => setStarterCatalogOpen((open) => !open)}
+            >
+              {starterCatalogOpen ? 'Hide catalog' : 'Show catalog'}
+            </Button>
+          </div>
+          <p className="muted small settings-zero-margin">
+            Curated opt-in MCP servers and hub OAuth connectors including Microsoft 365, Google
+            Workspace, GitHub, Filesystem, Playwright, and SolidWorks / CAD Bridge.
+          </p>
+          {starterCatalogOpen ? (
+            <McpStarterCatalogGrid
+              items={STARTER_MCP_CATALOG}
+              existingSlugs={existingSlugs}
+              canManageAllowlist={canManageAllowlist}
+              busySlug={starterBusySlug}
+              onApproveStarter={handleApproveStarter}
+            />
+          ) : null}
+        </div>
+      ) : null}
+
+      {canManageAllowlist ? (
+        <McpDevicePermitsDialog
+          open={permitsServer !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !permitsSaving) {
+              setPermitsServer(null)
+              setPermitsError('')
+            }
+          }}
+          serverName={permitsServer?.name ?? ''}
+          serverDisplayName={permitsServer?.displayName}
+          initialScope={permitsServer?.deviceScope ?? 'all'}
+          initialDeviceIds={permitsServer?.allowedDeviceIds ?? []}
+          devices={permitDevices}
+          loadingDevices={permitDevicesLoading}
+          saving={permitsSaving}
+          error={permitsError || permitDevicesError}
+          onSave={handleSaveDevicePermits}
+        />
+      ) : null}
 
       <Dialog
         open={activeServer !== null}
@@ -659,22 +1447,17 @@ export function McpExtensionsGallery({
         size="md"
         footer={
           <ButtonGroup align="end">
-            <button
-              type="button"
-              className="ghost"
-              disabled={enabling}
-              onClick={closeModal}
-            >
+            <Button variant="ghost" disabled={enabling} onClick={closeModal}>
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="primary"
               type="submit"
               form="mcp-extension-enable-form"
-              className="primary"
-              disabled={enabling || !activeDevice}
+              disabled={enabling || !activeDevice || !activeServerPermittedOnDevice}
             >
               {enabling ? 'Enabling…' : 'Enable & sync'}
-            </button>
+            </Button>
           </ButtonGroup>
         }
       >
@@ -685,6 +1468,13 @@ export function McpExtensionsGallery({
             onSubmit={(e) => void handleConfirmEnable(e)}
           >
             {modalError ? <Banner tone="danger">{modalError}</Banner> : null}
+
+            {activeDevice && !activeServerPermittedOnDevice ? (
+              <Banner tone="warn">
+                Admin permit required for <strong>{activeDevice.name}</strong>. Select a permitted
+                device or ask a workspace admin to grant device access for this extension.
+              </Banner>
+            ) : null}
 
             {activeServer.description ? (
               <p className="muted small settings-zero-margin">{activeServer.description}</p>
@@ -716,9 +1506,10 @@ export function McpExtensionsGallery({
                 ) : null}
                 {(activeServer.userConfig ?? []).map((field) => {
                   const inputId = `mcp-ext-field-${field.key}`
-                  const labelText = field.required && !activeHasSavedCred
-                    ? `${field.label} (required)`
-                    : field.label
+                  const labelText =
+                    field.required && !activeHasSavedCred
+                      ? `${field.label} (required)`
+                      : field.label
                   const targetHint =
                     field.targetKey && field.targetKey !== field.key
                       ? `Maps to ${field.targetKey}`

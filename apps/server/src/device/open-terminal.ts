@@ -557,6 +557,53 @@ export async function writeOpenTerminalFile(
 }
 
 /**
+ * `POST /files/upload?directory=…` — upload raw binary bytes for one file to
+ * the device as `multipart/form-data`. Used exclusively by `.mcpb` bundle
+ * delivery for non-UTF-8/binary archive entries (`src/device/mcp.ts`).
+ */
+export async function uploadOpenTerminalFile(
+  config: OpenTerminalConfig,
+  filePath: string,
+  content: Buffer,
+): Promise<{ path: string }> {
+  if (typeof filePath !== 'string' || filePath.length === 0) {
+    throw new OpenTerminalRequestError('bad_request', 'path is required')
+  }
+  if (filePath.includes('\0') || /[\r\n]/.test(filePath)) {
+    throw new OpenTerminalRequestError('bad_request', 'path contains an invalid character')
+  }
+  const normalized = filePath.replace(/\\/g, '/')
+  const lastSlash = normalized.lastIndexOf('/')
+  const directory = lastSlash > 0 ? normalized.slice(0, lastSlash) : lastSlash === 0 ? '/' : '.'
+  const fileName = lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized
+  if (!fileName || fileName === '.' || fileName === '..') {
+    throw new OpenTerminalRequestError('bad_request', 'invalid target file name')
+  }
+  const safeFileName = fileName.replace(/["\\\r\n]/g, '_')
+  const boundary = `----OverseekerMcpb${randomUUID().replace(/-/g, '')}`
+  const headerPart = Buffer.from(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="${safeFileName}"\r\n` +
+      `Content-Type: application/octet-stream\r\n\r\n`,
+    'utf8',
+  )
+  const footerPart = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
+  const body = Buffer.concat([headerPart, content, footerPart])
+
+  const response = await request(config, '/files/upload', {
+    method: 'POST',
+    query: { directory },
+    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    body,
+    timeoutMs: BINARY_FILE_READ_TIMEOUT_MS,
+    discardResponseBody: true,
+  })
+  await ensureOk(response, 'file upload', config.token)
+  await discardBody(response)
+  return { path: filePath }
+}
+
+/**
  * `DELETE /files/delete?path=…` — delete a file (or empty directory) on
  * the device. Used only by checkpoint rewind, to remove files an undone
  * run created (see `src/checkpoints.ts`); like the write half, it is not
@@ -1444,7 +1491,7 @@ interface RequestOptions {
   headers?: Record<string, string>
   query?: Record<string, string>
   /** Raw request body (already serialized); callers set content-type. */
-  body?: string
+  body?: string | Buffer
   timeoutMs?: number
   /**
    * Wire cap for a successful answer to this call, matched to what its

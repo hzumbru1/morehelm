@@ -22,7 +22,7 @@
         "ext": [
           "mcpb"
         ],
-        "name": "MCP Bundle",
+        "name": "Overseeker.mcpb",
         "description": "Overseeker MCP Extension Bundle",
         "role": "Viewer",
         "mimeType": "application/vnd.overseeker.mcpb+zip",
@@ -42,6 +42,11 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     },
     "targets": [
       "app",

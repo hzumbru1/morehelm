@@ -112,17 +112,22 @@ export function mcpServerTargetHash(
     url: string | null
     environment: Record<string, string>
     headers: Record<string, string>
+    bundleSha256?: string | null
   },
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const canonical = JSON.stringify([
+  const tuple: unknown[] = [
     'overseeker-mcp-target-v2',
     target.type,
     target.command ?? null,
     target.url ?? null,
     Object.entries(target.environment).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     Object.entries(target.headers).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-  ])
+  ]
+  if (typeof target.bundleSha256 === 'string' && target.bundleSha256.length > 0) {
+    tuple.push(target.bundleSha256)
+  }
+  const canonical = JSON.stringify(tuple)
   const key = resolveInstanceSecretKey(env)
   if (key) return createHmac('sha256', key).update(canonical, 'utf8').digest('hex')
   if (Object.keys(target.environment).length > 0 || Object.keys(target.headers).length > 0) {
@@ -232,8 +237,37 @@ export interface McpServerRow {
   headers_ciphertext: string | null
   enabled: number
   user_config_json?: string | null
+  device_scope?: string | null
+  /** Optional joined `mcp_server_bundles.sha256` for target-hash & consent binding. */
+  bundle_sha256?: string | null
   created_at: string
   updated_at: string
+}
+
+/** Stored metadata for an uploaded `.mcpb` archive in `mcp_server_bundles`. */
+export interface McpServerBundleMetaRow {
+  org_id: string
+  server_name: string
+  sha256: string
+  size_bytes: number
+  filename: string
+  created_at: string
+  updated_at: string
+}
+
+/** Full `mcp_server_bundles` row including binary `archive_data`. */
+export interface McpServerBundleRow extends McpServerBundleMetaRow {
+  archive_data: unknown
+}
+
+/** Convert a Postgres/PGlite BYTEA column value to a Node `Buffer`. */
+export function toMcpBundleBuffer(raw: unknown): Buffer {
+  if (Buffer.isBuffer(raw)) return raw
+  if (raw instanceof Uint8Array) return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+  if (typeof raw === 'string' && raw.startsWith('\\x')) {
+    return Buffer.from(raw.slice(2), 'hex')
+  }
+  throw new Error('unexpected binary representation for mcp_server_bundles.archive_data')
 }
 
 export const MAX_MCP_USER_CONFIG_FIELDS = 32
@@ -407,6 +441,10 @@ export interface McpServerDefinition {
   environment: Record<string, string>
   headers: Record<string, string>
   enabled: boolean
+  /** Device permit policy ('all' or 'selected'). */
+  deviceScope?: 'all' | 'selected'
+  /** SHA-256 of the attached `.mcpb` bundle (local servers only), bound into target hashes. */
+  bundleSha256?: string | null
 }
 
 /**
@@ -692,6 +730,10 @@ export function openMcpServerDefinition(
     }
     if (row.type === 'local' && command === null) return null
   }
+  const bundleSha256 =
+    row.type === 'local' && typeof row.bundle_sha256 === 'string' && row.bundle_sha256.length > 0
+      ? row.bundle_sha256
+      : null
   return {
     name: row.name,
     type: row.type,
@@ -700,6 +742,8 @@ export function openMcpServerDefinition(
     environment,
     headers,
     enabled: row.enabled === 1,
+    deviceScope: row.device_scope === 'selected' ? 'selected' : 'all',
+    ...(bundleSha256 ? { bundleSha256 } : {}),
   }
 }
 
@@ -721,9 +765,10 @@ export async function currentMcpServerConsents(
   if (names.length === 0) return []
   const wanted = new Set(names)
   const rows = await db.all<McpServerRow>(
-    `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-       FROM mcp_servers
-      WHERE org_id = $1`,
+    `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+       FROM mcp_servers s
+       LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+      WHERE s.org_id = $1`,
     [orgId],
   )
   const byName = new Map<string, McpServerConsent>()
@@ -886,10 +931,19 @@ export function applyMcpSelectionChange(
  * got, instead of the picker caching a transient outage as policy.
  */
 export function hubLocalMcpUnavailableReason(
-  server: { type: string; enabled: boolean },
+  server: {
+    type: string
+    enabled: boolean
+    deviceScope?: string | null
+    device_scope?: string | null
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   if (!server.enabled) return 'disabled by a workspace admin'
+  const deviceScope = server.deviceScope ?? server.device_scope ?? 'all'
+  if (deviceScope === 'selected') {
+    return 'restricted to specific permitted open-terminal devices by a workspace admin'
+  }
   if (server.type === 'local' && !isHubLocalOrgMcpAllowed(env)) {
     return (
       'local (stdio) org MCP servers don\'t run on the hub host unless the operator sets ' +
@@ -1196,10 +1250,11 @@ export async function resolveEffectiveMcpDefinitionsDetailed(
 
   const [serverRows, credRows] = await Promise.all([
     db.all<McpServerRow>(
-      `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-         FROM mcp_servers
-        WHERE org_id = $1
-        ORDER BY name ASC`,
+      `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+         FROM mcp_servers s
+         LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+        WHERE s.org_id = $1
+        ORDER BY s.name ASC`,
       [orgId],
     ),
     db.all<UserMcpCredentialRow>(
@@ -1222,6 +1277,13 @@ export async function resolveEffectiveMcpDefinitionsDetailed(
     }
     if (row.enabled !== 1) {
       unavailable.push({ name, reason: 'disabled by a workspace admin' })
+      continue
+    }
+    if (row.device_scope === 'selected') {
+      unavailable.push({
+        name,
+        reason: 'restricted to specific permitted open-terminal devices by a workspace admin',
+      })
       continue
     }
     const base = openMcpServerDefinition(row, env)

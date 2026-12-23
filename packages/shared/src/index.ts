@@ -580,6 +580,20 @@ export interface ProviderCredential {
 /** An MCP server type as OpenCode configures it (`mcp.servers.<name>`). */
 export type McpServerType = 'local' | 'remote'
 
+/** Whether an org MCP server / `.mcpb` bundle is allowed on all workspace devices or only selected devices. */
+export type McpDeviceScope = 'all' | 'selected'
+
+/** Workspace `open-terminal` device entry returned to org admins for MCP device-permit selection. */
+export interface OrgPermitDevice {
+  id: string
+  name: string
+  kind: string
+  ownerUserId: string
+  ownerName: string
+  ownerEmail?: string | null
+  disconnectedAt: string | null
+}
+
 /**
  * A hub-managed MCP server definition as the API exposes it: the command
  * (local) or URL (remote) is shown, but environment variables and headers
@@ -599,6 +613,22 @@ export interface McpServer {
   /** Whether any headers (remote) are stored for this server. */
   hasHeaders: boolean
   updatedAt: string
+  /** Whether any workspace device may run this server ('all') or only permitted devices ('selected'). */
+  deviceScope: McpDeviceScope
+  /**
+   * Permitted device IDs when `deviceScope === 'selected'` (empty when `'all'`).
+   * Org owners/admins receive all permitted devices; non-admin members only see
+   * device IDs they personally own (never leaking other members' device IDs).
+   */
+  allowedDeviceIds: string[]
+  /** True when a self-contained `.mcpb` archive bundle is stored for this server. */
+  hasBundle?: boolean
+  /** SHA-256 hex digest of the stored `.mcpb` archive, or null when no bundle is attached. */
+  bundleSha256?: string | null
+  /** Size in bytes of the stored `.mcpb` archive, or null when no bundle is attached. */
+  bundleSizeBytes?: number | null
+  /** Original filename of the stored `.mcpb` archive, or null when no bundle is attached. */
+  bundleFilename?: string | null
   /** Optional display name preserved from `.mcpb` bundle metadata. */
   displayName?: string
   /** Optional description preserved from `.mcpb` bundle metadata. */
@@ -646,6 +676,11 @@ export interface DeviceMcpStatus {
    * under them) reads as not selected, exactly like a chat opt-in.
    */
   selected: boolean
+  /**
+   * Present and `false` when `deviceScope === 'selected'` and this device is
+   * not permitted by a workspace admin (omitted when permitted).
+   */
+  permitted?: boolean
   /**
    * The delivered entry still holds credentials the hub has since
    * rotated, deleted, disabled or repointed (#48), because the device

@@ -359,7 +359,11 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/mcp.ts
   session('GET', '/api/mcp/servers', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.'),
+  session('GET', '/api/mcp/permit-devices', 'Workspace open-terminal devices with owner name/email for admin MCP device-permit selection; owners/admins only.', ['org-admin']),
   session('PUT', '/api/mcp/servers/:name', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.', ['org-admin']),
+  session('PUT', '/api/mcp/servers/:name/device-permits', 'Update org-wide vs per-device permit scope for an MCP server and revoke unpermitted devices; owners/admins only.', ['org-admin']),
+  session('PUT', '/api/mcp/servers/:name/bundle', 'Upload a validated .mcpb ZIP archive bundle (up to 25 MiB) for an org MCP server; owners/admins only.', ['org-admin']),
+  session('DELETE', '/api/mcp/servers/:name/bundle', 'Delete the stored .mcpb ZIP archive bundle from an org MCP server; owners/admins only.', ['org-admin']),
   session('DELETE', '/api/mcp/servers/:name', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.', ['org-admin']),
   session('GET', '/api/devices/:deviceId/mcp', 'The caller\'s own device through the device-use gate.'),
   session('PUT', '/api/devices/:deviceId/mcp/selection', 'The caller\'s own device through the device-use gate.'),

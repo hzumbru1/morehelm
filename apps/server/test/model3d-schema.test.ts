@@ -244,7 +244,7 @@ describe('schema v57 artifact_blobs, model3d rich artifacts, and model3d_point c
   it('creates artifact_blobs, widens CHECK constraints idempotently, and survives re-migration with model3d rows', async () => {
     const db = await createTestDb()
     try {
-      expect(SCHEMA_VERSION).toBe('58')
+      expect(SCHEMA_VERSION).toBe('59')
 
       const migrations = await db.all<{ version: string }>(
         'SELECT version FROM schema_migrations ORDER BY version',

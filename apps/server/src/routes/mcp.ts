@@ -34,16 +34,19 @@
  * credential, environment value or header value.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type {
-  DeviceMcpStatus,
-  McpDelivery,
-  McpExtensionEnableResult,
-  McpServer,
-  McpServerType,
-  McpSyncResult,
-  McpUserConfigField,
-  Role,
-  UserMcpCredentialSummary,
+import {
+  parseMcpbManifest,
+  type DeviceMcpStatus,
+  type McpDelivery,
+  type McpDeviceScope,
+  type McpExtensionEnableResult,
+  type McpServer,
+  type McpServerType,
+  type McpSyncResult,
+  type McpUserConfigField,
+  type OrgPermitDevice,
+  type Role,
+  type UserMcpCredentialSummary,
 } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { nowIso, withTransaction } from '../db.js'
@@ -64,7 +67,16 @@ import {
   deliverMcpServerToDevice,
   mcpServerHash,
   removeDeliveredMcpServerFromDevice,
+  type McpBundleDeliveryPayload,
 } from '../device/mcp.js'
+import {
+  MAX_MCPB_ARCHIVE_BYTES,
+  extractMcpbEntriesFromZip,
+  extractMcpbManifestFromZip,
+  resolveMcpbDirnamePlaceholders,
+  validateMcpbArchiveForInstall,
+} from '../mcpb-archive.js'
+import { MAX_MCPB_BODY_LIMIT_BYTES } from './mcp-import.js'
 import {
   BadRequestError,
   ForbiddenError,
@@ -101,9 +113,12 @@ import {
   sealMcpServerMap,
   serializeMcpUserConfigMetadata,
   suspendMcpServerConsents,
+  toMcpBundleBuffer,
   userMcpCredentialsPinnedTo,
   userMcpCredentialAad,
   type DeviceMcpServerRow,
+  type McpServerBundleMetaRow,
+  type McpServerBundleRow,
   type McpServerConsent,
   type DnsLookupFn,
   type McpServerRow,
@@ -120,6 +135,18 @@ interface McpDeviceRow {
   config_json: string | null
 }
 
+/** Exact 403 message when a device is not permitted to use a device-scoped MCP server. */
+export const MCP_DEVICE_NOT_PERMITTED_MESSAGE =
+  'This extension is not permitted on this device by a workspace admin.'
+
+const MAX_PERMIT_DEVICE_IDS = 500
+const MAX_BUNDLE_BASE64_CHARS = Math.ceil((MAX_MCPB_ARCHIVE_BYTES * 4) / 3) + 64
+const MAX_BUNDLE_FILENAME_LENGTH = 255
+
+function normalizeDeviceScope(raw: string | null | undefined): McpDeviceScope {
+  return raw === 'selected' ? 'selected' : 'all'
+}
+
 /** A hub MCP server as the API exposes it (no secrets, ever). */
 function toMcpServer(view: {
   name: string
@@ -130,10 +157,14 @@ function toMcpServer(view: {
   hasEnvironment: boolean
   hasHeaders: boolean
   updatedAt: string
+  deviceScope: McpDeviceScope
+  allowedDeviceIds: string[]
+  bundle?: { sha256: string; sizeBytes: number; filename: string } | null
   displayName?: string
   description?: string
   userConfig?: McpUserConfigField[]
 }): McpServer {
+  const bundle = view.bundle ?? null
   return {
     name: view.name,
     type: view.type,
@@ -143,6 +174,12 @@ function toMcpServer(view: {
     hasEnvironment: view.hasEnvironment,
     hasHeaders: view.hasHeaders,
     updatedAt: view.updatedAt,
+    deviceScope: view.deviceScope,
+    allowedDeviceIds: view.deviceScope === 'selected' ? [...view.allowedDeviceIds] : [],
+    hasBundle: bundle !== null,
+    bundleSha256: bundle ? bundle.sha256 : null,
+    bundleSizeBytes: bundle ? bundle.sizeBytes : null,
+    bundleFilename: bundle ? bundle.filename : null,
     ...(view.displayName ? { displayName: view.displayName } : {}),
     ...(view.description ? { description: view.description } : {}),
     ...(view.userConfig && view.userConfig.length > 0 ? { userConfig: view.userConfig } : {}),
@@ -154,6 +191,237 @@ function toMcpServer(view: {
       ? { hubLocalUnavailableReason: hubLocalMcpUnavailableReason(view) as string }
       : {}),
   }
+}
+
+function parseDeviceScopeField(value: unknown): McpDeviceScope {
+  if (value === 'all' || value === 'selected') return value
+  throw new BadRequestError('deviceScope must be "all" or "selected"')
+}
+
+function parseRawDeviceIdList(value: unknown, fieldName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new BadRequestError(`${fieldName} must be an array of device IDs`)
+  }
+  if (value.length > MAX_PERMIT_DEVICE_IDS) {
+    throw new BadRequestError(`${fieldName} cannot exceed ${MAX_PERMIT_DEVICE_IDS} devices`)
+  }
+  const unique = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim().length === 0 || item.length > 128) {
+      throw new BadRequestError(`${fieldName} must contain non-empty device ID strings`)
+    }
+    unique.add(item.trim())
+  }
+  return [...unique].sort()
+}
+
+/**
+ * Validate that every requested device ID belongs to `orgId` and is an
+ * `open-terminal` device. Rejects cross-org, unknown, or `local` IDs with 400
+ * without revealing whether an ID exists in another workspace.
+ */
+async function validateOrgPermitDeviceIds(
+  db: Db,
+  orgId: string,
+  deviceIds: readonly string[],
+): Promise<string[]> {
+  if (deviceIds.length === 0) return []
+  const rows = await db.all<{ id: string }>(
+    `SELECT id FROM devices
+      WHERE org_id = $1
+        AND kind = 'open-terminal'
+        AND id = ANY($2::text[])`,
+    [orgId, deviceIds],
+  )
+  if (rows.length !== deviceIds.length) {
+    throw new BadRequestError(
+      'one or more device IDs are invalid, belong to another workspace, or are not open-terminal devices',
+    )
+  }
+  return [...deviceIds]
+}
+
+async function isDevicePermittedForServer(
+  db: Db,
+  orgId: string,
+  serverName: string,
+  deviceScope: string | null | undefined,
+  deviceId: string,
+): Promise<boolean> {
+  if (normalizeDeviceScope(deviceScope) !== 'selected') return true
+  const row = await db.get<{ device_id: string }>(
+    `SELECT device_id FROM mcp_server_device_permits
+      WHERE org_id = $1 AND server_name = $2 AND device_id = $3`,
+    [orgId, serverName, deviceId],
+  )
+  return row !== undefined
+}
+
+async function loadPermittedServerNamesForDevice(
+  db: Db,
+  orgId: string,
+  deviceId: string,
+): Promise<Set<string>> {
+  const rows = await db.all<{ server_name: string }>(
+    `SELECT server_name FROM mcp_server_device_permits
+      WHERE org_id = $1 AND device_id = $2`,
+    [orgId, deviceId],
+  )
+  return new Set(rows.map((r) => r.server_name))
+}
+
+/** Admin-only helper: list permitted device IDs for one MCP server within an org. */
+async function loadServerPermittedDeviceIds(
+  db: Db,
+  orgId: string,
+  serverName: string,
+): Promise<string[]> {
+  const rows = await db.all<{ device_id: string }>(
+    'SELECT device_id FROM mcp_server_device_permits WHERE org_id = $1 AND server_name = $2 ORDER BY device_id ASC',
+    [orgId, serverName],
+  )
+  return rows.map((r) => r.device_id)
+}
+
+async function loadBundlePayload(
+  db: Db,
+  orgId: string,
+  serverName: string,
+): Promise<McpBundleDeliveryPayload | null> {
+  const row = await db.get<McpServerBundleRow>(
+    `SELECT org_id, server_name, sha256, size_bytes, filename, archive_data, created_at, updated_at
+       FROM mcp_server_bundles
+      WHERE org_id = $1 AND server_name = $2`,
+    [orgId, serverName],
+  )
+  if (!row) return null
+  return {
+    sha256: row.sha256,
+    archive: toMcpBundleBuffer(row.archive_data),
+  }
+}
+
+async function loadBundleMeta(
+  db: Db,
+  orgId: string,
+  serverName: string,
+): Promise<{ sha256: string; sizeBytes: number; filename: string } | null> {
+  const row = await db.get<McpServerBundleMetaRow>(
+    `SELECT org_id, server_name, sha256, size_bytes, filename, created_at, updated_at
+       FROM mcp_server_bundles
+      WHERE org_id = $1 AND server_name = $2`,
+    [orgId, serverName],
+  )
+  return row ? { sha256: row.sha256, sizeBytes: row.size_bytes, filename: row.filename } : null
+}
+
+/**
+ * Inside the caller's org-locked transaction: replace `mcp_server_device_permits`
+ * for `(orgId, serverName)` and revoke any devices that lost permission (removing
+ * `serverName` from their `device_mcp_selections` and flagging any delivered
+ * `device_mcp_servers` rows as revoked). Returns the list of revoked device IDs
+ * that currently hold a delivery row so the caller can strip them post-commit.
+ */
+async function applyMcpDevicePermitsInTx(
+  tx: Db,
+  input: {
+    orgId: string
+    serverName: string
+    actorUserId: string
+    deviceScope: McpDeviceScope
+    deviceIds: readonly string[]
+    now: string
+  },
+): Promise<{ revokedSelectionCount: number; revokedDeliveredDeviceIds: string[] }> {
+  await tx.run(
+    'DELETE FROM mcp_server_device_permits WHERE org_id = $1 AND server_name = $2',
+    [input.orgId, input.serverName],
+  )
+  const permittedSet = new Set<string>()
+  if (input.deviceScope === 'selected') {
+    for (const deviceId of input.deviceIds) {
+      permittedSet.add(deviceId)
+      await tx.run(
+        `INSERT INTO mcp_server_device_permits (org_id, server_name, device_id, granted_by_user_id, created_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [input.orgId, input.serverName, deviceId, input.actorUserId, input.now],
+      )
+    }
+  }
+
+  if (input.deviceScope !== 'selected') {
+    return { revokedSelectionCount: 0, revokedDeliveredDeviceIds: [] }
+  }
+
+  // Remove `serverName` from selections on any device not in `permittedSet`.
+  let revokedSelectionCount = 0
+  const selectionRows = await tx.all<{ device_id: string; selection_json: string }>(
+    'SELECT device_id, selection_json FROM device_mcp_selections WHERE org_id = $1',
+    [input.orgId],
+  )
+  for (const row of selectionRows) {
+    if (permittedSet.has(row.device_id)) continue
+    let parsed: McpServerConsent[] = []
+    try {
+      const raw = JSON.parse(row.selection_json) as unknown
+      if (Array.isArray(raw)) {
+        parsed = raw.filter(
+          (entry): entry is McpServerConsent =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof (entry as Record<string, unknown>).name === 'string',
+        )
+      }
+    } catch {
+      continue
+    }
+    const filtered = parsed.filter((entry) => entry.name !== input.serverName)
+    if (filtered.length === parsed.length) continue
+    revokedSelectionCount += 1
+    await tx.run(
+      'UPDATE device_mcp_selections SET selection_json = $1, updated_at = $2 WHERE org_id = $3 AND device_id = $4',
+      [JSON.stringify(filtered), input.now, input.orgId, row.device_id],
+    )
+  }
+
+  // Flag delivered copies on any unpermitted device as revoked so pre-run
+  // checks block until stripped and post-commit strip removes them immediately.
+  const deliveryRows = await tx.all<{ device_id: string }>(
+    'SELECT device_id FROM device_mcp_servers WHERE org_id = $1 AND name = $2',
+    [input.orgId, input.serverName],
+  )
+  const revokedDeliveredDeviceIds: string[] = []
+  for (const row of deliveryRows) {
+    if (permittedSet.has(row.device_id)) continue
+    revokedDeliveredDeviceIds.push(row.device_id)
+    await markMcpDeliveryStale(
+      tx,
+      input.orgId,
+      row.device_id,
+      input.serverName,
+      MCP_DEVICE_NOT_PERMITTED_MESSAGE,
+    )
+  }
+
+  return { revokedSelectionCount, revokedDeliveredDeviceIds }
+}
+
+function parseBundleFilename(raw: unknown, serverName: string): string {
+  if (raw === undefined || raw === null) return `${serverName}.mcpb`
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('filename must be a string')
+  }
+  const trimmed = raw.trim()
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_BUNDLE_FILENAME_LENGTH ||
+    /[\\/\0\x00-\x1f\x7f]/.test(trimmed) ||
+    trimmed === '.' ||
+    trimmed === '..'
+  ) {
+    throw new BadRequestError('filename must be a plain filename without path separators')
+  }
+  return trimmed
 }
 
 /**
@@ -184,17 +452,55 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
   app.get('/api/mcp/servers', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
-      const rows = await db.all<McpServerRow>(
-        `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
-           FROM mcp_servers
-          WHERE org_id = $1
-          ORDER BY name ASC`,
-        [session.org.id],
+      const isAdmin = session.role === 'owner' || session.role === 'admin'
+      const [rows, bundleRows, permitRows] = await Promise.all([
+        db.all<McpServerRow>(
+          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+             FROM mcp_servers
+            WHERE org_id = $1
+            ORDER BY name ASC`,
+          [session.org.id],
+        ),
+        db.all<McpServerBundleMetaRow>(
+          `SELECT org_id, server_name, sha256, size_bytes, filename, created_at, updated_at
+             FROM mcp_server_bundles
+            WHERE org_id = $1`,
+          [session.org.id],
+        ),
+        isAdmin
+          ? db.all<{ server_name: string; device_id: string }>(
+              `SELECT server_name, device_id
+                 FROM mcp_server_device_permits
+                WHERE org_id = $1
+                ORDER BY server_name ASC, device_id ASC`,
+              [session.org.id],
+            )
+          : db.all<{ server_name: string; device_id: string }>(
+              `SELECT p.server_name, p.device_id
+                 FROM mcp_server_device_permits p
+                 JOIN devices d ON d.id = p.device_id AND d.org_id = p.org_id
+                WHERE p.org_id = $1 AND d.owner_user_id = $2
+                ORDER BY p.server_name ASC, p.device_id ASC`,
+              [session.org.id, session.user.id],
+            ),
+      ])
+      const bundleByName = new Map(
+        bundleRows.map((b) => [
+          b.server_name,
+          { sha256: b.sha256, sizeBytes: b.size_bytes, filename: b.filename },
+        ]),
       )
+      const permitsByName = new Map<string, string[]>()
+      for (const permit of permitRows) {
+        const list = permitsByName.get(permit.server_name) ?? []
+        list.push(permit.device_id)
+        permitsByName.set(permit.server_name, list)
+      }
       return reply.send(
         rows.map((row) => {
           const type: McpServerType = row.type === 'remote' ? 'remote' : 'local'
           const meta = parseStoredMcpUserConfigMetadata(row.user_config_json, type)
+          const deviceScope = normalizeDeviceScope(row.device_scope)
           return toMcpServer({
             name: row.name,
             type,
@@ -204,10 +510,52 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             hasEnvironment: row.environment_ciphertext !== null,
             hasHeaders: row.headers_ciphertext !== null,
             updatedAt: row.updated_at,
+            deviceScope,
+            allowedDeviceIds:
+              deviceScope === 'selected' ? (permitsByName.get(row.name) ?? []) : [],
+            bundle: bundleByName.get(row.name) ?? null,
             ...meta,
           })
         }),
       )
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.get('/api/mcp/permit-devices', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      requireMcpManager(session.role)
+      const rows = await db.all<{
+        id: string
+        name: string
+        kind: string
+        owner_user_id: string
+        owner_name: string | null
+        owner_email: string | null
+        disconnected_at: string | null
+      }>(
+        `SELECT d.id, d.name, d.kind, d.owner_user_id, d.disconnected_at,
+                u.name AS owner_name, u.email AS owner_email
+           FROM devices d
+           LEFT JOIN users u ON u.id = d.owner_user_id
+          WHERE d.org_id = $1
+            AND d.kind = 'open-terminal'
+            AND d.owner_user_id IS NOT NULL
+          ORDER BY COALESCE(u.name, '') ASC, d.name ASC, d.id ASC`,
+        [session.org.id],
+      )
+      const devices: OrgPermitDevice[] = rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        ownerUserId: row.owner_user_id,
+        ownerName: row.owner_name ?? 'Workspace member',
+        ownerEmail: row.owner_email ?? null,
+        disconnectedAt: row.disconnected_at ?? null,
+      }))
+      return reply.send(devices)
     } catch (err) {
       return sendError(reply, err)
     }
@@ -220,9 +568,10 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       const name = mcpNameParam(request)
       const body = asRecord(request.body)
       const existing = await db.get<McpServerRow>(
-        `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
-           FROM mcp_servers
-          WHERE org_id = $1 AND name = $2`,
+        `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+           FROM mcp_servers s
+           LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+          WHERE s.org_id = $1 AND s.name = $2`,
         [session.org.id, name],
       )
 
@@ -427,11 +776,38 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         userConfigJson = existing?.user_config_json ?? null
       }
 
+      // Optional device permit scope & allowed devices.
+      const hasDeviceScopeField = Object.prototype.hasOwnProperty.call(body, 'deviceScope')
+      const hasAllowedDeviceIdsField = Object.prototype.hasOwnProperty.call(
+        body,
+        'allowedDeviceIds',
+      )
+      const prevDeviceScope = normalizeDeviceScope(existing?.device_scope)
+      const nextDeviceScope: McpDeviceScope = hasDeviceScopeField
+        ? parseDeviceScopeField(body.deviceScope)
+        : prevDeviceScope
+      let parsedAllowedDeviceIds: string[] | undefined
+      if (hasAllowedDeviceIdsField) {
+        parsedAllowedDeviceIds = parseRawDeviceIdList(body.allowedDeviceIds, 'allowedDeviceIds')
+        if (nextDeviceScope === 'all' && parsedAllowedDeviceIds.length > 0) {
+          throw new BadRequestError('allowedDeviceIds can only be set when deviceScope is "selected"')
+        }
+      }
+      const permitsUpdating = hasDeviceScopeField || hasAllowedDeviceIdsField
+
+      const nextBundleSha256 = type === 'local' ? (existing?.bundle_sha256 ?? null) : null
       const targetChanged =
         existing !== undefined &&
         (prevDefinition === null ||
           mcpServerTargetHash(prevDefinition) !==
-            mcpServerTargetHash({ type, command, url, environment, headers }))
+            mcpServerTargetHash({
+              type,
+              command,
+              url,
+              environment,
+              headers,
+              bundleSha256: nextBundleSha256,
+            }))
 
       const now = nowIso()
       // The definition, the consents it invalidates and the marker on
@@ -448,7 +824,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         : existing && existing.enabled === 1 && !enabled
           ? 'the server was disabled by a workspace admin'
           : null
-      await withTransaction(db, async (tx) => {
+      const txOutcome = await withTransaction(db, async (tx) => {
         await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
         // The row this write was computed from, re-read under the lock.
         // A partial update carries stored fields forward, so applying
@@ -457,9 +833,10 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         // target comparison above would be answering about a server
         // that no longer exists.
         const current = await tx.get<McpServerRow>(
-          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
-             FROM mcp_servers
-            WHERE org_id = $1 AND name = $2`,
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+            WHERE s.org_id = $1 AND s.name = $2`,
           [session.org.id, name],
         )
         const unchanged =
@@ -473,6 +850,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             current.headers_ciphertext === existing.headers_ciphertext &&
             current.enabled === existing.enabled &&
             (current.user_config_json ?? null) === (existing.user_config_json ?? null) &&
+            normalizeDeviceScope(current.device_scope) === normalizeDeviceScope(existing.device_scope) &&
+            (current.bundle_sha256 ?? null) === (existing.bundle_sha256 ?? null) &&
             current.updated_at === existing.updated_at)
         if (!unchanged) {
           throw new HttpError(
@@ -480,9 +859,17 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             'this MCP server changed while you were editing it; reload it and make the change again',
           )
         }
+        let validatedDeviceIds: string[] | undefined
+        if (parsedAllowedDeviceIds !== undefined) {
+          validatedDeviceIds = await validateOrgPermitDeviceIds(
+            tx,
+            session.org.id,
+            parsedAllowedDeviceIds,
+          )
+        }
         await tx.run(
-          `INSERT INTO mcp_servers (org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          `INSERT INTO mcp_servers (org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (org_id, name) DO UPDATE
                SET type = EXCLUDED.type,
                    command_json = EXCLUDED.command_json,
@@ -491,6 +878,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
                    headers_ciphertext = EXCLUDED.headers_ciphertext,
                    enabled = EXCLUDED.enabled,
                    user_config_json = EXCLUDED.user_config_json,
+                   device_scope = EXCLUDED.device_scope,
                    updated_at = EXCLUDED.updated_at`,
           [
             session.org.id,
@@ -502,10 +890,39 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             headersCiphertext,
             enabled ? 1 : 0,
             userConfigJson,
+            nextDeviceScope,
             now,
             now,
           ],
         )
+        let allowedDeviceIds: string[] = []
+        let revokedDeliveredDeviceIds: string[] = []
+        if (permitsUpdating) {
+          const effectiveIds =
+            nextDeviceScope === 'all'
+              ? []
+              : validatedDeviceIds !== undefined
+                ? validatedDeviceIds
+                : await loadServerPermittedDeviceIds(tx, session.org.id, name)
+          const applied = await applyMcpDevicePermitsInTx(tx, {
+            orgId: session.org.id,
+            serverName: name,
+            actorUserId: session.user.id,
+            deviceScope: nextDeviceScope,
+            deviceIds: effectiveIds,
+            now,
+          })
+          allowedDeviceIds = effectiveIds
+          revokedDeliveredDeviceIds = applied.revokedDeliveredDeviceIds
+        } else if (nextDeviceScope === 'selected') {
+          allowedDeviceIds = await loadServerPermittedDeviceIds(tx, session.org.id, name)
+        }
+        if (typeChanged && type !== 'local') {
+          await tx.run(
+            'DELETE FROM mcp_server_bundles WHERE org_id = $1 AND server_name = $2',
+            [session.org.id, name],
+          )
+        }
         if (targetChanged) {
           // Invalidate members' personal sealed credentials and chat
           // opt-ins pinned to the old target (#42/#43), so changing the
@@ -520,6 +937,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           await suspendMcpServerConsents(tx, session.org.id, name)
         }
         if (stripReason) await markMcpDeliveriesRevoked(tx, session.org.id, name, stripReason)
+        const bundle = await loadBundleMeta(tx, session.org.id, name)
+        return { allowedDeviceIds, revokedDeliveredDeviceIds, bundle }
       })
       // The delivered copies are the part the old code only flagged,
       // and only when they held personal credentials (#48). A device
@@ -534,7 +953,15 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       // back.
       const deviceStrip = stripReason
         ? await stripDeliveredMcpServerEverywhere(db, session.org.id, name, stripReason)
-        : undefined
+        : txOutcome.revokedDeliveredDeviceIds.length > 0
+          ? await stripDeliveredMcpServerEverywhere(
+              db,
+              session.org.id,
+              name,
+              MCP_DEVICE_NOT_PERMITTED_MESSAGE,
+              txOutcome.revokedDeliveredDeviceIds,
+            )
+          : undefined
       await deps.acpSessionPool?.disposeForOrg(session.org.id)
       await writeAudit(db, {
         orgId: session.org.id,
@@ -546,6 +973,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           name,
           type,
           enabled,
+          deviceScope: nextDeviceScope,
           ...(deviceStrip
             ? {
                 devicesStripped: deviceStrip.removed.length,
@@ -565,6 +993,9 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           hasEnvironment,
           hasHeaders,
           updatedAt: now,
+          deviceScope: nextDeviceScope,
+          allowedDeviceIds: txOutcome.allowedDeviceIds,
+          bundle: txOutcome.bundle,
           ...parseStoredMcpUserConfigMetadata(userConfigJson, type),
         }),
         ...(deviceStrip ? { deviceStrip } : {}),
@@ -573,6 +1004,380 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       return sendError(reply, err)
     }
   })
+
+  app.put(
+    '/api/mcp/servers/:name/device-permits',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        requireMcpManager(session.role)
+        const name = mcpNameParam(request)
+        const body = asRecord(request.body)
+        const deviceScope = parseDeviceScopeField(body.deviceScope)
+        const hasDeviceIds = Object.prototype.hasOwnProperty.call(body, 'deviceIds')
+        const rawDeviceIds =
+          hasDeviceIds && body.deviceIds !== undefined
+            ? parseRawDeviceIdList(body.deviceIds, 'deviceIds')
+            : []
+        if (deviceScope === 'all' && rawDeviceIds.length > 0) {
+          throw new BadRequestError('deviceIds must be empty or omitted when deviceScope is "all"')
+        }
+
+        const now = nowIso()
+        const txResult = await withTransaction(db, async (tx) => {
+          await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
+          const serverRow = await tx.get<McpServerRow>(
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+               FROM mcp_servers
+              WHERE org_id = $1 AND name = $2`,
+            [session.org.id, name],
+          )
+          if (!serverRow) throw new NotFoundError('no MCP server is defined with this name')
+          const validatedDeviceIds =
+            deviceScope === 'selected'
+              ? await validateOrgPermitDeviceIds(tx, session.org.id, rawDeviceIds)
+              : []
+          await tx.run(
+            'UPDATE mcp_servers SET device_scope = $1, updated_at = $2 WHERE org_id = $3 AND name = $4',
+            [deviceScope, now, session.org.id, name],
+          )
+          const applied = await applyMcpDevicePermitsInTx(tx, {
+            orgId: session.org.id,
+            serverName: name,
+            actorUserId: session.user.id,
+            deviceScope,
+            deviceIds: validatedDeviceIds,
+            now,
+          })
+          const bundle = await loadBundleMeta(tx, session.org.id, name)
+          return { serverRow, validatedDeviceIds, applied, bundle }
+        })
+
+        const deviceStrip =
+          txResult.applied.revokedDeliveredDeviceIds.length > 0
+            ? await stripDeliveredMcpServerEverywhere(
+                db,
+                session.org.id,
+                name,
+                MCP_DEVICE_NOT_PERMITTED_MESSAGE,
+                txResult.applied.revokedDeliveredDeviceIds,
+              )
+            : undefined
+        await deps.acpSessionPool?.disposeForOrg(session.org.id)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.mcpServerDevicePermitsUpdate,
+          targetType: 'mcp_server',
+          targetId: name,
+          metadata: {
+            name,
+            deviceScope,
+            permittedCount: txResult.validatedDeviceIds.length,
+            revokedSelections: txResult.applied.revokedSelectionCount,
+            ...(deviceStrip
+              ? {
+                  devicesStripped: deviceStrip.removed.length,
+                  devicesPending: deviceStrip.pending.length,
+                }
+              : {}),
+          },
+          ip: clientIp(request),
+        })
+
+        const row = txResult.serverRow
+        const type: McpServerType = row.type === 'remote' ? 'remote' : 'local'
+        return reply.send({
+          ...toMcpServer({
+            name: row.name,
+            type,
+            command: row.command_json === null ? null : parseStoredCommand(row.command_json),
+            url: row.url,
+            enabled: row.enabled === 1,
+            hasEnvironment: row.environment_ciphertext !== null,
+            hasHeaders: row.headers_ciphertext !== null,
+            updatedAt: now,
+            deviceScope,
+            allowedDeviceIds: txResult.validatedDeviceIds,
+            bundle: txResult.bundle,
+            ...parseStoredMcpUserConfigMetadata(row.user_config_json, type),
+          }),
+          ...(deviceStrip ? { deviceStrip } : {}),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  app.put(
+    '/api/mcp/servers/:name/bundle',
+    { bodyLimit: MAX_MCPB_BODY_LIMIT_BYTES },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        requireMcpManager(session.role)
+        const name = mcpNameParam(request)
+        const body = asRecord(request.body)
+        if (typeof body.archiveBase64 !== 'string' || body.archiveBase64.trim().length === 0) {
+          throw new BadRequestError('archiveBase64 must be a non-empty base64 string')
+        }
+        const cleaned = body.archiveBase64.replace(/\s+/g, '')
+        if (cleaned.length > MAX_BUNDLE_BASE64_CHARS) {
+          throw new BadRequestError(
+            `archive exceeds maximum size of ${MAX_MCPB_ARCHIVE_BYTES} bytes`,
+          )
+        }
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+          throw new BadRequestError('archiveBase64 must be valid base64')
+        }
+        const filename = parseBundleFilename(body.filename, name)
+        const archiveBuf = Buffer.from(cleaned, 'base64')
+        let validation: ReturnType<typeof validateMcpbArchiveForInstall>
+        try {
+          validation = validateMcpbArchiveForInstall(archiveBuf)
+          const manifestJson = extractMcpbManifestFromZip(archiveBuf)
+          const parsedManifest = parseMcpbManifest(manifestJson)
+          if (parsedManifest.errors.length > 0) {
+            throw new Error(
+              `invalid manifest.json: ${parsedManifest.errors.map((e) => e.message).join('; ')}`,
+            )
+          }
+          // Verify actual decompressed payloads do not spoof sizes or exceed 100 MiB.
+          extractMcpbEntriesFromZip(archiveBuf)
+        } catch (err) {
+          throw new BadRequestError(err instanceof Error ? err.message : 'invalid .mcpb archive')
+        }
+
+        const now = nowIso()
+        const bundleUpdateStripReason =
+          'the .mcpb bundle for this server changed, so the delivered entry and personal credentials were revoked until you re-enable it'
+        const txResult = await withTransaction(db, async (tx) => {
+          await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
+          const serverRow = await tx.get<McpServerRow>(
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+               FROM mcp_servers
+              WHERE org_id = $1 AND name = $2`,
+            [session.org.id, name],
+          )
+          if (!serverRow) throw new NotFoundError('no MCP server is defined with this name')
+          if (serverRow.type !== 'local') {
+            throw new BadRequestError('.mcpb bundles can only be attached to local MCP servers')
+          }
+          const prevBundle = await tx.get<{ sha256: string }>(
+            'SELECT sha256 FROM mcp_server_bundles WHERE org_id = $1 AND server_name = $2',
+            [session.org.id, name],
+          )
+          const bundleChanged = !prevBundle || prevBundle.sha256 !== validation.sha256
+          await tx.run(
+            `INSERT INTO mcp_server_bundles
+               (org_id, server_name, sha256, size_bytes, filename, archive_data, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+             ON CONFLICT (org_id, server_name) DO UPDATE
+               SET sha256 = EXCLUDED.sha256,
+                   size_bytes = EXCLUDED.size_bytes,
+                   filename = EXCLUDED.filename,
+                   archive_data = EXCLUDED.archive_data,
+                   updated_at = EXCLUDED.updated_at`,
+            [
+              session.org.id,
+              name,
+              validation.sha256,
+              archiveBuf.byteLength,
+              filename,
+              archiveBuf,
+              now,
+            ],
+          )
+          await tx.run(
+            'UPDATE mcp_servers SET updated_at = $1 WHERE org_id = $2 AND name = $3',
+            [now, session.org.id, name],
+          )
+          if (bundleChanged) {
+            // Code-swap protection (#42/#43/#45/#48): replacing or attaching a
+            // bundle changes the executable payload unpacked at `${__dirname}`,
+            // so invalidate personal credentials, tombstone all consents &
+            // device selections, and revoke existing deliveries atomically.
+            await tx.run(
+              'DELETE FROM user_mcp_credentials WHERE org_id = $1 AND server_name = $2',
+              [session.org.id, name],
+            )
+            await suspendMcpServerConsents(tx, session.org.id, name)
+            await markMcpDeliveriesRevoked(tx, session.org.id, name, bundleUpdateStripReason)
+          }
+          const deviceScope = normalizeDeviceScope(serverRow.device_scope)
+          const allowedDeviceIds =
+            deviceScope === 'selected'
+              ? await loadServerPermittedDeviceIds(tx, session.org.id, name)
+              : []
+          return {
+            serverRow,
+            bundleChanged,
+            deviceScope,
+            allowedDeviceIds,
+          }
+        })
+
+        const deviceStrip = txResult.bundleChanged
+          ? await stripDeliveredMcpServerEverywhere(
+              db,
+              session.org.id,
+              name,
+              bundleUpdateStripReason,
+            )
+          : undefined
+        await deps.acpSessionPool?.disposeForOrg(session.org.id)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.mcpServerBundleUpload,
+          targetType: 'mcp_server',
+          targetId: name,
+          metadata: {
+            name,
+            sha256: validation.sha256,
+            sizeBytes: archiveBuf.byteLength,
+            entryCount: validation.entryCount,
+            filename,
+            ...(deviceStrip
+              ? {
+                  devicesStripped: deviceStrip.removed.length,
+                  devicesPending: deviceStrip.pending.length,
+                }
+              : {}),
+          },
+          ip: clientIp(request),
+        })
+
+        const row = txResult.serverRow
+        return reply.send({
+          ...toMcpServer({
+            name: row.name,
+            type: 'local',
+            command: row.command_json === null ? null : parseStoredCommand(row.command_json),
+            url: row.url,
+            enabled: row.enabled === 1,
+            hasEnvironment: row.environment_ciphertext !== null,
+            hasHeaders: row.headers_ciphertext !== null,
+            updatedAt: now,
+            deviceScope: txResult.deviceScope,
+            allowedDeviceIds: txResult.allowedDeviceIds,
+            bundle: {
+              sha256: validation.sha256,
+              sizeBytes: archiveBuf.byteLength,
+              filename,
+            },
+            ...parseStoredMcpUserConfigMetadata(row.user_config_json, 'local'),
+          }),
+          ...(deviceStrip ? { deviceStrip } : {}),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  app.delete(
+    '/api/mcp/servers/:name/bundle',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        requireMcpManager(session.role)
+        const name = mcpNameParam(request)
+        const now = nowIso()
+        const bundleDeleteStripReason =
+          'the .mcpb bundle for this server was removed, so the delivered entry and personal credentials were revoked'
+
+        const txResult = await withTransaction(db, async (tx) => {
+          await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
+          const serverRow = await tx.get<McpServerRow>(
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+               FROM mcp_servers
+              WHERE org_id = $1 AND name = $2`,
+            [session.org.id, name],
+          )
+          if (!serverRow) throw new NotFoundError('no MCP server is defined with this name')
+          const deleted = await tx.run(
+            'DELETE FROM mcp_server_bundles WHERE org_id = $1 AND server_name = $2',
+            [session.org.id, name],
+          )
+          await tx.run(
+            'UPDATE mcp_servers SET updated_at = $1 WHERE org_id = $2 AND name = $3',
+            [now, session.org.id, name],
+          )
+          if (deleted > 0) {
+            await tx.run(
+              'DELETE FROM user_mcp_credentials WHERE org_id = $1 AND server_name = $2',
+              [session.org.id, name],
+            )
+            await suspendMcpServerConsents(tx, session.org.id, name)
+            await markMcpDeliveriesRevoked(tx, session.org.id, name, bundleDeleteStripReason)
+          }
+          const deviceScope = normalizeDeviceScope(serverRow.device_scope)
+          const allowedDeviceIds =
+            deviceScope === 'selected'
+              ? await loadServerPermittedDeviceIds(tx, session.org.id, name)
+              : []
+          return {
+            serverRow,
+            deleted: deleted > 0,
+            deviceScope,
+            allowedDeviceIds,
+          }
+        })
+
+        const deviceStrip = txResult.deleted
+          ? await stripDeliveredMcpServerEverywhere(
+              db,
+              session.org.id,
+              name,
+              bundleDeleteStripReason,
+            )
+          : undefined
+        await deps.acpSessionPool?.disposeForOrg(session.org.id)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.mcpServerBundleDelete,
+          targetType: 'mcp_server',
+          targetId: name,
+          metadata: {
+            name,
+            hadBundle: txResult.deleted,
+            ...(deviceStrip
+              ? {
+                  devicesStripped: deviceStrip.removed.length,
+                  devicesPending: deviceStrip.pending.length,
+                }
+              : {}),
+          },
+          ip: clientIp(request),
+        })
+
+        const row = txResult.serverRow
+        const type: McpServerType = row.type === 'remote' ? 'remote' : 'local'
+        return reply.send({
+          ...toMcpServer({
+            name: row.name,
+            type,
+            command: row.command_json === null ? null : parseStoredCommand(row.command_json),
+            url: row.url,
+            enabled: row.enabled === 1,
+            hasEnvironment: row.environment_ciphertext !== null,
+            hasHeaders: row.headers_ciphertext !== null,
+            updatedAt: now,
+            deviceScope: txResult.deviceScope,
+            allowedDeviceIds: txResult.allowedDeviceIds,
+            bundle: null,
+            ...parseStoredMcpUserConfigMetadata(row.user_config_json, type),
+          }),
+          ...(deviceStrip ? { deviceStrip } : {}),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   app.delete('/api/mcp/servers/:name', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -679,15 +1484,26 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         await mutateDeviceMcpSelection(db, session.org.id, device.id, async (tx, selection) => {
           let consent = null
           if (change.selected) {
+            const serverRow = await tx.get<{ name: string; device_scope: string | null }>(
+              'SELECT name, device_scope FROM mcp_servers WHERE org_id = $1 AND name = $2',
+              [session.org.id, change.name],
+            )
+            if (!serverRow) {
+              throw new NotFoundError('no MCP server is defined with this name')
+            }
+            const permitted = await isDevicePermittedForServer(
+              tx,
+              session.org.id,
+              change.name,
+              serverRow.device_scope,
+              device.id,
+            )
+            if (!permitted) {
+              throw new ForbiddenError(MCP_DEVICE_NOT_PERMITTED_MESSAGE)
+            }
             const [current] = await currentMcpServerConsents(tx, session.org.id, [change.name])
             if (!current) {
-              const exists = await tx.get(
-                'SELECT name FROM mcp_servers WHERE org_id = $1 AND name = $2',
-                [session.org.id, change.name],
-              )
-              throw exists
-                ? new HttpError(502, 'the stored secrets for this MCP server cannot be decrypted')
-                : new NotFoundError('no MCP server is defined with this name')
+              throw new HttpError(502, 'the stored secrets for this MCP server cannot be decrypted')
             }
             consent = current
           }
@@ -765,12 +1581,24 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         const config = parseOpenTerminalConfig(device.config_json)
         if (!config) throw new HttpError(400, 'device has no baseUrl configured')
         const row = await db.get<McpServerRow>(
-          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-             FROM mcp_servers
-            WHERE org_id = $1 AND name = $2`,
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+            WHERE s.org_id = $1 AND s.name = $2`,
           [session.org.id, name],
         )
         if (!row) throw new NotFoundError('no MCP server is defined with this name')
+        if (
+          !(await isDevicePermittedForServer(
+            db,
+            session.org.id,
+            name,
+            row.device_scope,
+            device.id,
+          ))
+        ) {
+          throw new ForbiddenError(MCP_DEVICE_NOT_PERMITTED_MESSAGE)
+        }
         if (row.enabled !== 1) {
           // Delivering a disabled server used to be the documented way
           // to turn it off on a device, and it left the plaintext
@@ -817,6 +1645,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             (userCred.environment_ciphertext !== null || userCred.headers_ciphertext !== null),
         )
         const entry = buildDeviceMcpServerConfig(definition)
+        const bundle =
+          definition.type === 'local' ? await loadBundlePayload(db, session.org.id, name) : null
         const existing = await db.get<DeviceMcpServerRow>(
           `SELECT org_id, device_id, name, type, config_sha256, enabled, delivered_at, updated_at
              FROM device_mcp_servers
@@ -824,14 +1654,14 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           [session.org.id, device.id, name],
         )
         const force = forceRequested(request)
-        let delivered: { configPath: string; status: 'merged' | 'already-present'; overrode?: boolean }
+        let delivered: Awaited<ReturnType<typeof deliverMcpServerToDevice>>
         try {
           delivered = await deliverMcpServerToDevice(
             config,
             name,
             entry,
             existing?.config_sha256 ?? null,
-            { force },
+            { force, bundle },
           )
         } catch (err) {
           if (err instanceof DeviceMcpConfigError) {
@@ -849,7 +1679,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           )
         }
         const now = nowIso()
-        const hash = mcpServerHash(entry)
+        const hash = delivered.deliveredHash
         // Recheck under the org lock before recording anything. The
         // device write took as long as it took, and an admin disabling
         // or repointing this server in that window must not be undone
@@ -865,6 +1695,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             targetSha256: mcpServerTargetHash(baseDefinition),
             entryHash: hash,
             requireSelection: false,
+            extensionDir: delivered.extensionDir,
+            bundleSha256: bundle?.sha256 ?? null,
           })
           await recordMcpDelivery(tx, {
             orgId: session.org.id,
@@ -1134,12 +1966,24 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         if (!otConfig) throw new HttpError(400, 'device has no baseUrl configured')
 
         const orgServer = await db.get<McpServerRow>(
-          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, created_at, updated_at
-             FROM mcp_servers
-            WHERE org_id = $1 AND name = $2`,
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+            WHERE s.org_id = $1 AND s.name = $2`,
           [session.org.id, name],
         )
         if (!orgServer) throw new NotFoundError('no MCP server is defined with this name')
+        if (
+          !(await isDevicePermittedForServer(
+            db,
+            session.org.id,
+            name,
+            orgServer.device_scope,
+            device.id,
+          ))
+        ) {
+          throw new ForbiddenError(MCP_DEVICE_NOT_PERMITTED_MESSAGE)
+        }
         if (orgServer.enabled !== 1) {
           throw new HttpError(409, 'this MCP server is disabled by a workspace admin')
         }
@@ -1309,9 +2153,10 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         await withTransaction(db, async (tx) => {
           await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
           const current = await tx.get<McpServerRow>(
-            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-               FROM mcp_servers
-              WHERE org_id = $1 AND name = $2`,
+            `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+               FROM mcp_servers s
+               LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+              WHERE s.org_id = $1 AND s.name = $2`,
             [session.org.id, name],
           )
           const currentDefinition = current ? openMcpServerDefinition(current) : null
@@ -1325,6 +2170,17 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
               409,
               'this MCP server changed or was disabled while enabling it; reload and try again',
             )
+          }
+          if (
+            !(await isDevicePermittedForServer(
+              tx,
+              session.org.id,
+              name,
+              current.device_scope,
+              device.id,
+            ))
+          ) {
+            throw new ForbiddenError(MCP_DEVICE_NOT_PERMITTED_MESSAGE)
           }
           if (credentialsSaved) {
             await tx.run(
@@ -1475,8 +2331,10 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         const session = await requireSession(db, request)
         const name = mcpNameParam(request)
         const orgServer = await db.get<McpServerRow>(
-          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-             FROM mcp_servers WHERE org_id = $1 AND name = $2`,
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+            WHERE s.org_id = $1 AND s.name = $2`,
           [session.org.id, name],
         )
         if (!orgServer) throw new NotFoundError('no org MCP server is defined with this name')
@@ -1581,8 +2439,10 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         await withTransaction(db, async (tx) => {
           await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
           const current = await tx.get<McpServerRow>(
-            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-               FROM mcp_servers WHERE org_id = $1 AND name = $2`,
+            `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+               FROM mcp_servers s
+               LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+              WHERE s.org_id = $1 AND s.name = $2`,
             [session.org.id, name],
           )
           const currentDefinition = current ? openMcpServerDefinition(current) : null
@@ -1875,11 +2735,15 @@ async function mcpDeliveryRevokedReason(
     entryHash: string
     /** False only for an explicit delivery, which is itself the choice. */
     requireSelection?: boolean
+    /** Extension directory used to resolve `${__dirname}` when a bundle was delivered. */
+    extensionDir?: string
+    /** SHA-256 of the bundle delivered, or null when no bundle was attached. */
+    bundleSha256?: string | null
   },
 ): Promise<string | null> {
   const { orgId, userId, deviceId, name } = input
   const row = await tx.get<McpServerRow>(
-    `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
+    `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, device_scope, created_at, updated_at
        FROM mcp_servers
       WHERE org_id = $1 AND name = $2`,
     [orgId, name],
@@ -1888,7 +2752,20 @@ async function mcpDeliveryRevokedReason(
   if (row.enabled !== 1) {
     return 'the server was disabled by a workspace admin while this entry was being delivered'
   }
-  const base = openMcpServerDefinition(row)
+  if (!(await isDevicePermittedForServer(tx, orgId, name, row.device_scope, deviceId))) {
+    return MCP_DEVICE_NOT_PERMITTED_MESSAGE
+  }
+  const currentBundle = await tx.get<{ sha256: string }>(
+    'SELECT sha256 FROM mcp_server_bundles WHERE org_id = $1 AND server_name = $2',
+    [orgId, name],
+  )
+  if ((currentBundle?.sha256 ?? null) !== (input.bundleSha256 ?? null)) {
+    return 'the .mcpb bundle for this server changed while this entry was being delivered'
+  }
+  const base = openMcpServerDefinition({
+    ...row,
+    bundle_sha256: currentBundle?.sha256 ?? null,
+  })
   if (!base || mcpServerTargetHash(base) !== input.targetSha256) {
     return "the server's command, URL or org environment changed while this entry was being delivered"
   }
@@ -1910,7 +2787,14 @@ async function mcpDeliveryRevokedReason(
   // the lazy AAD upgrade reseals a credential row in place during a
   // sync, and that must not read as its owner rotating the token.
   const merged = mergeUserMcpCredentials(base, credential)
-  return merged && mcpServerHash(buildDeviceMcpServerConfig(merged)) === input.entryHash
+  if (!merged) {
+    return 'your personal credentials for this server changed while this entry was being delivered'
+  }
+  const rebuilt = buildDeviceMcpServerConfig(merged)
+  const expected = input.extensionDir
+    ? resolveMcpbDirnamePlaceholders(rebuilt, input.extensionDir)
+    : rebuilt
+  return mcpServerHash(expected) === input.entryHash
     ? null
     : 'your personal credentials for this server changed while this entry was being delivered'
 }
@@ -2004,12 +2888,13 @@ async function deviceMcpStatuses(
   orgId: string,
   deviceId: string,
 ): Promise<DeviceMcpStatus[]> {
-  const [definitions, deliveries, selection] = await Promise.all([
+  const [definitions, deliveries, selection, permittedServerNames] = await Promise.all([
     db.all<McpServerRow>(
-      `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-         FROM mcp_servers
-        WHERE org_id = $1
-        ORDER BY name ASC`,
+      `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+         FROM mcp_servers s
+         LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+        WHERE s.org_id = $1
+        ORDER BY s.name ASC`,
       [orgId],
     ),
     db.all<DeviceMcpServerRow>(
@@ -2019,6 +2904,7 @@ async function deviceMcpStatuses(
       [orgId, deviceId],
     ),
     loadDeviceMcpSelection(db, orgId, deviceId),
+    loadPermittedServerNamesForDevice(db, orgId, deviceId),
   ])
   const live = new Map(
     selection.filter((entry) => !entry.suspended).map((entry) => [entry.name, entry.targetSha256]),
@@ -2039,13 +2925,16 @@ async function deviceMcpStatuses(
     const delivery = deliveries.find((entry) => entry.name === row.name)
     const consented = live.get(row.name)
     const def = consented === undefined ? null : openMcpServerDefinition(row)
+    const permitted =
+      normalizeDeviceScope(row.device_scope) !== 'selected' || permittedServerNames.has(row.name)
     return withDelivery(
       {
         name: row.name,
         type: row.type === 'remote' ? 'remote' : 'local',
         enabled: row.enabled === 1,
         delivered: delivery !== undefined,
-        selected: Boolean(def && mcpServerTargetHash(def) === consented),
+        selected: Boolean(permitted && def && mcpServerTargetHash(def) === consented),
+        ...(!permitted ? { permitted: false } : {}),
       },
       delivery,
     )
@@ -2131,28 +3020,32 @@ export async function reconcileDeviceMcpServers(
   const { orgId, userId, deviceId, config } = input
   const force = input.force === true
   const deps = input.deps ?? {}
-  const [serverRows, credRows, deliveries, storedSelection] = await Promise.all([
-    db.all<McpServerRow>(
-      `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
-         FROM mcp_servers
-        WHERE org_id = $1
-        ORDER BY name ASC`,
-      [orgId],
-    ),
-    db.all<UserMcpCredentialRow>(
-      `SELECT org_id, user_id, server_name, environment_ciphertext, headers_ciphertext, definition_sha256, updated_at
-         FROM user_mcp_credentials
-        WHERE org_id = $1 AND user_id = $2`,
-      [orgId, userId],
-    ),
-    db.all<DeviceMcpServerRow>(
-      `SELECT org_id, device_id, name, type, config_sha256, enabled, has_personal_credentials, credentials_stale, credentials_stale_reason, credentials_stale_kind, delivered_at, updated_at
-         FROM device_mcp_servers
-        WHERE org_id = $1 AND device_id = $2`,
-      [orgId, deviceId],
-    ),
-    loadDeviceMcpSelection(db, orgId, deviceId),
-  ])
+  const [serverRows, credRows, deliveries, storedSelection, permittedServerNames] = await Promise.all(
+    [
+      db.all<McpServerRow>(
+        `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+           FROM mcp_servers s
+           LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+          WHERE s.org_id = $1
+          ORDER BY s.name ASC`,
+        [orgId],
+      ),
+      db.all<UserMcpCredentialRow>(
+        `SELECT org_id, user_id, server_name, environment_ciphertext, headers_ciphertext, definition_sha256, updated_at
+           FROM user_mcp_credentials
+          WHERE org_id = $1 AND user_id = $2`,
+        [orgId, userId],
+      ),
+      db.all<DeviceMcpServerRow>(
+        `SELECT org_id, device_id, name, type, config_sha256, enabled, has_personal_credentials, credentials_stale, credentials_stale_reason, credentials_stale_kind, delivered_at, updated_at
+           FROM device_mcp_servers
+          WHERE org_id = $1 AND device_id = $2`,
+        [orgId, deviceId],
+      ),
+      loadDeviceMcpSelection(db, orgId, deviceId),
+      loadPermittedServerNamesForDevice(db, orgId, deviceId),
+    ],
+  )
 
   const rowsByName = new Map(serverRows.map((row) => [row.name, row]))
   const credsByName = new Map(credRows.map((row) => [row.server_name, row]))
@@ -2170,6 +3063,8 @@ export async function reconcileDeviceMcpServers(
     hasPersonalCreds: boolean
     /** What this entry was built from, rechecked under the lock before it's recorded. */
     targetSha256: string
+    /** Verified `.mcpb` archive payload to unpack before writing `opencode.json`. */
+    bundle: McpBundleDeliveryPayload | null
   }
   const desired = new Map<string, Desired>()
   // Selected servers the hub couldn't validate this time. Their entries
@@ -2180,6 +3075,8 @@ export async function reconcileDeviceMcpServers(
   // Applied as a delta to the selection as it stands under the lock,
   // never by writing this pass's whole snapshot back.
   const repointed = new Map<string, string>()
+  // Selected servers that are no longer permitted on this device.
+  const unpermittedSelected = new Set<string>()
 
   for (const consent of storedSelection) {
     if (consent.suspended) continue
@@ -2188,6 +3085,14 @@ export async function reconcileDeviceMcpServers(
     // takes any delivered copy off. The selection itself survives a
     // disable, so re-enabling the same target and syncing restores it.
     if (!row || row.enabled !== 1) continue
+    if (
+      normalizeDeviceScope(row.device_scope) === 'selected' &&
+      !permittedServerNames.has(row.name)
+    ) {
+      unpermittedSelected.add(row.name)
+      skipped.push({ name: row.name, reason: MCP_DEVICE_NOT_PERMITTED_MESSAGE })
+      continue
+    }
     const base = openMcpServerDefinition(row)
     if (!base) {
       failed.push({ name: row.name, error: 'org MCP secrets cannot be decrypted' })
@@ -2222,6 +3127,7 @@ export async function reconcileDeviceMcpServers(
     }
     if (credRow) await maybeUpgradeUserMcpCredentialAad(db, credRow)
     const entry = buildDeviceMcpServerConfig(merged)
+    const bundle = merged.type === 'local' ? await loadBundlePayload(db, orgId, row.name) : null
     desired.set(row.name, {
       name: row.name,
       type: merged.type,
@@ -2233,23 +3139,20 @@ export async function reconcileDeviceMcpServers(
           (credRow.environment_ciphertext !== null || credRow.headers_ciphertext !== null),
       ),
       targetSha256: consent.targetSha256,
+      bundle,
     })
   }
-  if (repointed.size > 0) {
-    // A delta under the org lock, and only over an entry that still
-    // holds the hash this pass judged. Writing the whole snapshot
-    // back is how a sync resurrected a tombstone: an admin deleted
-    // and recreated another server at the identical target while this
-    // pass was validating DNS, and the snapshot still had that server
-    // live, with a hash that matched. An owner who has already
-    // re-consented to the new target keeps their choice, because
-    // their hash isn't the one in `repointed`.
+  if (repointed.size > 0 || unpermittedSelected.size > 0) {
+    // A delta under the org lock, and only over entries that still match
+    // what this pass judged.
     await mutateDeviceMcpSelection(db, orgId, deviceId, async (_tx, selection) => ({
-      selection: selection.map((entry) =>
-        repointed.get(entry.name) === entry.targetSha256 && !entry.suspended
-          ? { ...entry, suspended: true as const }
-          : entry,
-      ),
+      selection: selection
+        .filter((entry) => !unpermittedSelected.has(entry.name))
+        .map((entry) =>
+          repointed.get(entry.name) === entry.targetSha256 && !entry.suspended
+            ? { ...entry, suspended: true as const }
+            : entry,
+        ),
       result: undefined,
     }))
   }
@@ -2306,13 +3209,14 @@ export async function reconcileDeviceMcpServers(
 
   for (const want of desired.values()) {
     const prev = deliveriesByName.get(want.name)
+    let delivered: Awaited<ReturnType<typeof deliverMcpServerToDevice>>
     try {
-      const delivered = await deliverMcpServerToDevice(
+      delivered = await deliverMcpServerToDevice(
         config,
         want.name,
         want.entry,
         prev?.config_sha256 ?? null,
-        { force },
+        { force, bundle: want.bundle },
       )
       if (delivered.status === 'already-present') {
         const reason = prev
@@ -2335,11 +3239,12 @@ export async function reconcileDeviceMcpServers(
           // Re-delivering the identical entry and not getting through
           // isn't a revocation. A different entry is: the copy on the
           // device holds credentials the hub has moved on from.
-          prev.config_sha256 === want.hash ? 'unvalidatable' : 'revoked',
+          !want.bundle && prev.config_sha256 === want.hash ? 'unvalidatable' : 'revoked',
         )
       }
       continue
     }
+    const effectiveHash = delivered.deliveredHash
     // The device write is done; whether the hub still wants that
     // entry there is a separate question, and it gets asked under
     // the org lock. A sync in flight while an admin disabled or
@@ -2357,14 +3262,16 @@ export async function reconcileDeviceMcpServers(
         deviceId,
         name: want.name,
         targetSha256: want.targetSha256,
-        entryHash: want.hash,
+        entryHash: effectiveHash,
+        extensionDir: delivered.extensionDir,
+        bundleSha256: want.bundle?.sha256 ?? null,
       })
       await recordMcpDelivery(tx, {
         orgId,
         deviceId,
         name: want.name,
         type: want.type,
-        hash: want.hash,
+        hash: effectiveHash,
         hasPersonalCreds: want.hasPersonalCreds,
         revokedReason: reason,
       })
@@ -2375,7 +3282,7 @@ export async function reconcileDeviceMcpServers(
         orgId,
         deviceId,
         name: want.name,
-        hash: want.hash,
+        hash: effectiveHash,
         config,
       })
       if (withdrawn) removed.push(want.name)
@@ -2417,8 +3324,9 @@ export async function stripDeliveredMcpServerEverywhere(
   orgId: string,
   name: string,
   reason: string,
+  onlyDeviceIds?: readonly string[],
 ): Promise<McpDeviceStripResult> {
-  const rows = await db.all<DeliveredUserDeviceRow & { kind: string }>(
+  const allRows = await db.all<DeliveredUserDeviceRow & { kind: string }>(
     `SELECT d.id AS device_id,
             d.name AS device_name,
             d.kind,
@@ -2431,6 +3339,8 @@ export async function stripDeliveredMcpServerEverywhere(
       ORDER BY d.id ASC`,
     [orgId, name],
   )
+  const filterSet = onlyDeviceIds ? new Set(onlyDeviceIds) : null
+  const rows = filterSet ? allRows.filter((row) => filterSet.has(row.device_id)) : allRows
   const removed: string[] = []
   const pending: UserMcpDeviceSyncPending[] = []
   await Promise.all(
@@ -2603,7 +3513,7 @@ async function resyncUserMcpServerDevices(
 
   const [orgServerRow, userCredRow] = await Promise.all([
     db.get<McpServerRow>(
-      `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, created_at, updated_at
+      `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, device_scope, created_at, updated_at
          FROM mcp_servers
         WHERE org_id = $1 AND name = $2`,
       [orgId, serverName],
@@ -2615,6 +3525,10 @@ async function resyncUserMcpServerDevices(
       [orgId, userId, serverName],
     ),
   ])
+  const bundle =
+    orgServerRow && orgServerRow.type === 'local'
+      ? await loadBundlePayload(db, orgId, serverName)
+      : null
 
   // Compute target config when the org definition still exists.
   let targetEntry: ReturnType<typeof buildDeviceMcpServerConfig> | null = null
@@ -2631,7 +3545,10 @@ async function resyncUserMcpServerDevices(
     // re-delivered it as `disabled: true`, token and all.
     removeOnly = true
   } else if (orgServerRow) {
-    const base = openMcpServerDefinition(orgServerRow)
+    const base = openMcpServerDefinition({
+      ...orgServerRow,
+      bundle_sha256: bundle?.sha256 ?? null,
+    })
     if (base) baseTargetHash = mcpServerTargetHash(base)
     if (!base) {
       // Can't verify the target is the consented one, so on deletion
@@ -2711,8 +3628,24 @@ async function resyncUserMcpServerDevices(
       (entry) =>
         entry.name === serverName && !entry.suspended && entry.targetSha256 === baseTargetHash,
     )
+    const stillPermitted = orgServerRow
+      ? await isDevicePermittedForServer(
+          db,
+          orgId,
+          serverName,
+          orgServerRow.device_scope,
+          row.device_id,
+        )
+      : false
     try {
-      if (removeOnly || !stillChosen || !orgServerRow || !targetEntry || !targetHash) {
+      if (
+        removeOnly ||
+        !stillChosen ||
+        !stillPermitted ||
+        !orgServerRow ||
+        !targetEntry ||
+        !targetHash
+      ) {
         const removal = await removeDeliveredMcpServerFromDevice(
           otConfig,
           serverName,
@@ -2736,12 +3669,13 @@ async function resyncUserMcpServerDevices(
         serverName,
         targetEntry,
         row.config_sha256,
-        { force: false },
+        { force: false, bundle },
       )
       if (delivered.status === 'already-present') {
         await markStale('on-device MCP config was modified locally; re-sync with force to update')
         continue
       }
+      const effectiveHash = delivered.deliveredHash
       // Same recheck as reconcile: a credential resync in flight
       // while the server was disabled, deselected or rotated again
       // must not record what it wrote as clean.
@@ -2753,14 +3687,16 @@ async function resyncUserMcpServerDevices(
           deviceId: row.device_id,
           name: serverName,
           targetSha256: baseTargetHash as string,
-          entryHash: targetHash,
+          entryHash: effectiveHash,
+          extensionDir: delivered.extensionDir,
+          bundleSha256: bundle?.sha256 ?? null,
         })
         await recordMcpDelivery(tx, {
           orgId,
           deviceId: row.device_id,
           name: serverName,
           type: targetType,
-          hash: targetHash,
+          hash: effectiveHash,
           hasPersonalCreds,
           revokedReason: reason,
         })
@@ -2771,7 +3707,7 @@ async function resyncUserMcpServerDevices(
           orgId,
           deviceId: row.device_id,
           name: serverName,
-          hash: targetHash,
+          hash: effectiveHash,
           config: otConfig,
         })
         if (!withdrawn) {

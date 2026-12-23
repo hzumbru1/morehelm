@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import type {
+  McpBundleStats,
   McpImportError,
   McpUserConfigField,
   NativeOAuthConnectorProvider,
@@ -8,8 +9,14 @@ import type {
   StarterCatalogItem,
 } from '@overseeker/shared'
 import { STARTER_MCP_CATALOG } from '@overseeker/shared'
-import { errorMessage, previewMcpImport, saveMcpServer } from '../api.js'
+import {
+  errorMessage,
+  previewMcpImport,
+  saveMcpServer,
+  uploadMcpServerBundle,
+} from '../api.js'
 import { Banner, ButtonGroup, SectionCard, Tag } from '../ui/index.js'
+import { DEFAULT_MCPB_MAX_BYTES } from './McpbDropzone.js'
 
 interface StagedImportEntry {
   key: string
@@ -19,6 +26,9 @@ interface StagedImportEntry {
   displayName?: string
   description?: string
   userConfig?: McpUserConfigField[]
+  archiveBase64?: string
+  archiveFilename?: string
+  bundleStats?: McpBundleStats
   selected: boolean
 }
 
@@ -39,6 +49,12 @@ function bufferToBase64(buffer: ArrayBuffer): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
   }
   return btoa(binary)
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 export interface McpImportPanelProps {
@@ -68,8 +84,10 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
         description?: string
         userConfig?: McpUserConfigField[]
       }
+      bundleStats?: McpBundleStats
     },
     replace: boolean,
+    archive?: { archiveBase64: string; filename: string },
   ) {
     const nextEntries: StagedImportEntry[] = []
     const nextErrors: McpImportError[] = [...res.errors]
@@ -100,6 +118,10 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
         ...(displayName ? { displayName } : {}),
         ...(description ? { description } : {}),
         ...(userConfig && userConfig.length > 0 ? { userConfig } : {}),
+        ...(archive && entry.type === 'local'
+          ? { archiveBase64: archive.archiveBase64, archiveFilename: archive.filename }
+          : {}),
+        ...(res.bundleStats ? { bundleStats: res.bundleStats } : {}),
         selected: true,
       })
     }
@@ -138,14 +160,29 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
     const newErrors: McpImportError[] = []
     for (const file of files) {
       try {
+        if (file.size === 0) {
+          newErrors.push({
+            name: file.name,
+            message: 'file is empty; choose a valid .mcpb or .json file',
+          })
+          continue
+        }
+        if (file.size > DEFAULT_MCPB_MAX_BYTES) {
+          newErrors.push({
+            name: file.name,
+            message: `file (${formatByteSize(file.size)}) exceeds the 25 MiB upload limit`,
+          })
+          continue
+        }
         const lower = file.name.toLowerCase()
         if (lower.endsWith('.mcpb') || lower.endsWith('.zip')) {
           const buf = await file.arrayBuffer()
+          const archiveBase64 = bufferToBase64(buf)
           const res = await previewMcpImport({
             format: 'mcpb-archive',
-            archiveBase64: bufferToBase64(buf),
+            archiveBase64,
           })
-          appendResult(file.name, res, false)
+          appendResult(file.name, res, false, { archiveBase64, filename: file.name })
         } else {
           const text = await file.text()
           const inferredFormat: 'mcpServers' | 'mcpb' =
@@ -173,6 +210,8 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
     setNotice('')
     const savedSlugs: string[] = []
     const saveErrors: McpImportError[] = []
+    let anyDefinitionSaved = false
+    let uploadedBundleCount = 0
 
     for (const item of chosen) {
       try {
@@ -194,6 +233,7 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
             enabled: true,
             ...metaPayload,
           })
+          anyDefinitionSaved = true
         } else {
           const cmd = [item.entry.command ?? '', ...(item.entry.args ?? [])].filter(Boolean)
           if (cmd.length === 0) {
@@ -206,6 +246,23 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
             enabled: true,
             ...metaPayload,
           })
+          anyDefinitionSaved = true
+
+          if (item.archiveBase64) {
+            try {
+              await uploadMcpServerBundle(item.slug, {
+                archiveBase64: item.archiveBase64,
+                filename: item.archiveFilename ?? `${item.slug}.mcpb`,
+              })
+              uploadedBundleCount += 1
+            } catch (bundleErr: unknown) {
+              saveErrors.push({
+                name: item.slug,
+                message: `Saved server definition, but uploading the .mcpb bundle failed: ${errorMessage(bundleErr)}. Click Import & save again to retry.`,
+              })
+              continue
+            }
+          }
         }
         savedSlugs.push(item.slug)
       } catch (err: unknown) {
@@ -213,13 +270,19 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
       }
     }
 
+    if (anyDefinitionSaved) {
+      onImported?.()
+    }
     if (savedSlugs.length > 0) {
       const savedSet = new Set(savedSlugs)
       setStaged((prev) => prev.filter((item) => !savedSet.has(item.slug)))
+      const bundleNote =
+        uploadedBundleCount > 0
+          ? ` Uploaded ${uploadedBundleCount} self-contained .mcpb bundle${uploadedBundleCount === 1 ? '' : 's'} for automatic device unpacking.`
+          : ''
       setNotice(
-        `Added ${savedSlugs.length} MCP server${savedSlugs.length === 1 ? '' : 's'} to the org allowlist (${savedSlugs.join(', ')}). Members can enable them in 1 click from the Extensions Gallery.`,
+        `Added ${savedSlugs.length} MCP server${savedSlugs.length === 1 ? '' : 's'} to the org allowlist (${savedSlugs.join(', ')}).${bundleNote} Members can enable them in 1 click from the Extensions Gallery.`,
       )
-      onImported?.()
     }
     if (saveErrors.length > 0) {
       setErrors(saveErrors)
@@ -286,7 +349,7 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
   return (
     <SectionCard
       title="Import MCP configs, .mcpb bundles, or starter catalog (admins only)"
-      description="Stage curated starter integrations, upload one or more .mcpb bundle archives / JSON files, or paste mcpServers JSON or manifest.json. Nothing is auto-enabled until an admin saves it to the workspace allowlist."
+      description="Stage curated starter integrations, upload one or more .mcpb bundle archives (up to 25 MiB) / JSON files, or paste mcpServers JSON or manifest.json. Nothing is auto-enabled until an admin saves it to the workspace allowlist."
     >
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
@@ -446,6 +509,15 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
                 </label>
                 <Tag tone="neutral">{item.entry.type}</Tag>
                 <Tag tone="neutral">{item.sourceLabel}</Tag>
+                {item.bundleStats ? (
+                  <Tag tone="neutral">
+                    {formatByteSize(item.bundleStats.sizeBytes)} · {item.bundleStats.entryCount}{' '}
+                    file{item.bundleStats.entryCount === 1 ? '' : 's'}
+                  </Tag>
+                ) : null}
+                {item.bundleStats?.usesDirname ? (
+                  <Tag tone="accent">Self-contained bundle</Tag>
+                ) : null}
                 {item.userConfig && item.userConfig.length > 0 ? (
                   <Tag tone="accent">
                     {item.userConfig.length} user field{item.userConfig.length === 1 ? '' : 's'}

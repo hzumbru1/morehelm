@@ -357,17 +357,93 @@ pub fn validate_deep_link_url(raw: &str) -> Result<String, String> {
     }
 }
 
+fn is_windows_verbatim_drive_path(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && !rest.contains('/')
+}
+
+fn is_windows_absolute_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    raw.starts_with(r"\\?\")
+        || raw.starts_with('\\')
+        || raw.starts_with('/')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'))
+}
+
+/// Validate `.mcpb` path syntax across platforms.
+///
+/// On Windows, allows regular local drive paths (including spaces and Unicode)
+/// and local verbatim paths (`\\?\C:\...`), while rejecting UNC network paths
+/// (`\\server\share\...`, `//server/share/...`, `\\?\UNC\...`), Win32 device
+/// namespace paths (`\\.\...`, `\??\...`), and non-drive verbatim paths.
+pub fn validate_mcpb_path_syntax(raw: &str, is_windows: bool) -> Result<(), String> {
+    if raw.is_empty() || contains_forbidden_path_chars(raw) {
+        return Err(".mcpb file path contains forbidden characters".to_string());
+    }
+    if is_windows {
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            let lower_prefix = rest.get(..4).map(str::to_ascii_lowercase);
+            if rest.eq_ignore_ascii_case("unc")
+                || lower_prefix.as_deref() == Some(r"unc\")
+                || lower_prefix.as_deref() == Some("unc/")
+            {
+                return Err("UNC network paths are not allowed for .mcpb bundles".to_string());
+            }
+            if !is_windows_verbatim_drive_path(rest) {
+                return Err(
+                    "unsupported Windows verbatim path for .mcpb bundle".to_string(),
+                );
+            }
+            return Ok(());
+        }
+        if raw.starts_with(r"\\.\") || raw.starts_with(r"\??\") {
+            return Err("Windows device paths are not allowed for .mcpb bundles".to_string());
+        }
+        if raw.starts_with(r"\\") || raw.starts_with("//") {
+            return Err("UNC network paths are not allowed for .mcpb bundles".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn normalize_cli_mcpb_arg(raw: &str, is_windows: bool) -> &str {
+    let trimmed = raw.trim();
+    if is_windows && trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+fn path_has_mcpb_extension(raw: &str, is_windows: bool) -> bool {
+    let sep = |c: char| if is_windows { c == '\\' || c == '/' } else { c == '/' };
+    if raw.ends_with(sep) {
+        return false;
+    }
+    let name = raw.rsplit(sep).next().unwrap_or("");
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && ext.eq_ignore_ascii_case("mcpb")
+}
+
 /// Validate and load a `.mcpb` bundle file from disk into `(filename, base64, size_bytes)`.
 ///
-/// Rejects wrong extensions, symlinks, directories/special files, empty files,
-/// and files larger than `MAX_MCPB_BYTES` (25 MiB).
+/// Rejects wrong extensions, UNC/device paths, symlinks/junctions,
+/// directories/special files, empty files, and files larger than
+/// `MAX_MCPB_BYTES` (25 MiB).
 pub fn load_mcpb_file(path: &Path) -> Result<(String, String, usize), String> {
     let raw_str = path
         .to_str()
         .ok_or_else(|| ".mcpb file path is not valid UTF-8".to_string())?;
-    if raw_str.is_empty() || contains_forbidden_path_chars(raw_str) {
-        return Err(".mcpb file path contains forbidden characters".to_string());
-    }
+    validate_mcpb_path_syntax(raw_str, cfg!(windows))?;
     let ext_ok = path
         .extension()
         .and_then(|e| e.to_str())
@@ -381,7 +457,8 @@ pub fn load_mcpb_file(path: &Path) -> Result<(String, String, usize), String> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| "cannot determine .mcpb filename".to_string())?;
     if filename.is_empty()
-        || filename.len() > 255
+        || filename.chars().count() > 255
+        || filename.len() > 1024
         || contains_forbidden_path_chars(filename)
         || filename.contains('/')
         || filename.contains('\\')
@@ -391,6 +468,10 @@ pub fn load_mcpb_file(path: &Path) -> Result<(String, String, usize), String> {
 
     let lmeta = std::fs::symlink_metadata(path)
         .map_err(|e| format!("cannot inspect .mcpb file: {e}"))?;
+    // On Windows, `is_symlink()` + `!is_file()` rejects NTFS symlinks and
+    // directory junctions without blanket-blocking Windows 10/11 OneDrive
+    // Known Folder Move cloud-backed regular files (which carry
+    // `FILE_ATTRIBUTE_REPARSE_POINT` even when locally hydrated).
     if lmeta.file_type().is_symlink() {
         return Err("symlinks are not allowed for .mcpb bundles".to_string());
     }
@@ -409,6 +490,10 @@ pub fn load_mcpb_file(path: &Path) -> Result<(String, String, usize), String> {
 
     let canonical = std::fs::canonicalize(path)
         .map_err(|e| format!("cannot canonicalize .mcpb file path: {e}"))?;
+    let canonical_str = canonical
+        .to_str()
+        .ok_or_else(|| "resolved .mcpb path is not valid UTF-8".to_string())?;
+    validate_mcpb_path_syntax(canonical_str, cfg!(windows))?;
     let canonical_ext_ok = canonical
         .extension()
         .and_then(|e| e.to_str())
@@ -428,6 +513,16 @@ pub fn load_mcpb_file(path: &Path) -> Result<(String, String, usize), String> {
     {
         use std::os::unix::fs::MetadataExt;
         if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
+            return Err(".mcpb file changed while opening".to_string());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if lmeta.creation_time() != fmeta.creation_time()
+            || lmeta.last_write_time() != fmeta.last_write_time()
+            || lmeta.file_size() != fmeta.file_size()
+        {
             return Err(".mcpb file changed while opening".to_string());
         }
     }
@@ -485,6 +580,10 @@ pub fn classify_opened_url(url: &Url) -> Option<ExternalTarget> {
                 }
             }
             let path = url.to_file_path().ok()?;
+            let path_str = path.to_str()?;
+            if validate_mcpb_path_syntax(path_str, cfg!(windows)).is_err() {
+                return None;
+            }
             let ext_ok = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -502,12 +601,20 @@ pub fn classify_opened_url(url: &Url) -> Option<ExternalTarget> {
 /// Extract `.mcpb` file paths and `overseeker://` URLs from CLI argv
 /// (skipping `argv[0]`, the executable name).
 pub fn parse_cli_external_targets(argv: &[String], cwd: &str) -> Vec<ExternalTarget> {
+    parse_cli_external_targets_for_platform(argv, cwd, cfg!(windows))
+}
+
+fn parse_cli_external_targets_for_platform(
+    argv: &[String],
+    cwd: &str,
+    is_windows: bool,
+) -> Vec<ExternalTarget> {
     let mut out = Vec::new();
     for raw in argv.iter().skip(1) {
         if out.len() >= MAX_TARGETS_PER_INVOCATION {
             break;
         }
-        let arg = raw.trim();
+        let arg = normalize_cli_mcpb_arg(raw, is_windows);
         if arg.is_empty() || arg.starts_with('-') {
             continue;
         }
@@ -526,24 +633,36 @@ pub fn parse_cli_external_targets(argv: &[String], cwd: &str) -> Vec<ExternalTar
             }
             continue;
         }
-        let candidate = Path::new(arg);
-        let is_mcpb = candidate
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("mcpb"));
-        if is_mcpb {
-            let resolved = if candidate.is_relative() && !cwd.is_empty() {
-                Path::new(cwd).join(candidate)
-            } else {
-                candidate.to_path_buf()
-            };
-            out.push(ExternalTarget::McpbFile(resolved));
+        if !path_has_mcpb_extension(arg, is_windows) {
+            continue;
         }
+        if validate_mcpb_path_syntax(arg, is_windows).is_err() {
+            continue;
+        }
+        let is_abs = if is_windows {
+            is_windows_absolute_path(arg)
+        } else {
+            Path::new(arg).is_absolute()
+        };
+        let resolved = if !is_abs && !cwd.is_empty() {
+            let joined = Path::new(cwd).join(arg);
+            if joined
+                .to_str()
+                .is_some_and(|s| validate_mcpb_path_syntax(s, is_windows).is_ok())
+            {
+                joined
+            } else {
+                continue;
+            }
+        } else {
+            PathBuf::from(arg)
+        };
+        out.push(ExternalTarget::McpbFile(resolved));
     }
     out
 }
 
-fn focus_main_window(app: &AppHandle) {
+pub(crate) fn focus_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -752,6 +871,16 @@ mod tests {
         drop(f);
         assert!(load_mcpb_file(&big).is_err());
 
+        // Valid .mcpb bundle with spaces and Unicode characters
+        let unicode_dir = dir.join("My Extensions 日本語");
+        std::fs::create_dir_all(&unicode_dir).unwrap();
+        let unicode_path = unicode_dir.join("日本語 ツール (v1).mcpb");
+        std::fs::write(&unicode_path, b"PK\x03\x04unicode-mcpb").unwrap();
+        let (u_name, u_b64, u_size) = load_mcpb_file(&unicode_path).expect("unicode mcpb");
+        assert_eq!(u_name, "日本語 ツール (v1).mcpb");
+        assert_eq!(u_size, 16);
+        assert_eq!(u_b64, encode_base64(b"PK\x03\x04unicode-mcpb"));
+
         // Symlink .mcpb must be rejected
         #[cfg(unix)]
         {
@@ -762,6 +891,119 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_mcpb_paths_allow_spaces_unicode_and_verbatim_drives_while_rejecting_unc() {
+        // Local Windows drive paths with spaces, Unicode, OneDrive Known Folder paths,
+        // and \\?\ verbatim prefix are accepted.
+        for valid in [
+            r"C:\Users\demo\My Extensions\日本語 ツール.mcpb",
+            r"\\?\C:\Users\demo\My Extensions\日本語 ツール.mcpb",
+            r"C:\Users\demo\OneDrive\Documents\My Bundles\tool.mcpb",
+            r"\\?\D:\Bundles\café extension (2).MCPB",
+        ] {
+            assert!(
+                validate_mcpb_path_syntax(valid, true).is_ok(),
+                "expected valid Windows .mcpb path: {valid}"
+            );
+        }
+
+        // UNC network paths, \\?\UNC\ paths, Win32 device paths, and non-drive verbatim paths are rejected.
+        for rejected in [
+            r"\\?\UNC\fileserver\share\bundle.mcpb",
+            r"\\?\unc\fileserver\share\bundle.mcpb",
+            r"\\fileserver\share\bundle.mcpb",
+            "//fileserver/share/bundle.mcpb",
+            r"\\.\C:\Users\demo\bundle.mcpb",
+            r"\\.\pipe\bundle.mcpb",
+            r"\??\C:\Users\demo\bundle.mcpb",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\bundle.mcpb",
+            r"\\?\C:/Users/demo/bundle.mcpb",
+        ] {
+            assert!(
+                validate_mcpb_path_syntax(rejected, true).is_err(),
+                "expected rejected Windows .mcpb path: {rejected}"
+            );
+        }
+
+        // Windows Explorer argv parsing preserves spaces/Unicode/verbatim local paths and filters UNC.
+        let argv = vec![
+            r"C:\Users\demo\AppData\Local\Overseeker\overseeker-desktop.exe".to_string(),
+            r"C:\Users\demo\My Extensions\日本語 ツール.mcpb".to_string(),
+            r"\\?\C:\Users\demo\Long Path\café bundle.mcpb".to_string(),
+            r#""C:\Users\demo\Quoted Folder\tool.mcpb""#.to_string(),
+            r"\\?\UNC\evil\share\remote.mcpb".to_string(),
+            r"\\evil\share\remote.mcpb".to_string(),
+            r"C:\Users\demo\wrong.zip".to_string(),
+            r"C:\Users\demo\.mcpb".to_string(),
+        ];
+        let parsed = parse_cli_external_targets_for_platform(&argv, r"C:\Users\demo", true);
+        assert_eq!(
+            parsed,
+            vec![
+                ExternalTarget::McpbFile(PathBuf::from(
+                    r"C:\Users\demo\My Extensions\日本語 ツール.mcpb"
+                )),
+                ExternalTarget::McpbFile(PathBuf::from(
+                    r"\\?\C:\Users\demo\Long Path\café bundle.mcpb"
+                )),
+                ExternalTarget::McpbFile(PathBuf::from(
+                    r"C:\Users\demo\Quoted Folder\tool.mcpb"
+                )),
+            ]
+        );
+    }
+
+    #[test]
+    fn tauri_conf_windows_file_association_uses_valid_progid_and_installers() {
+        let raw = include_str!("../tauri.conf.json");
+        let conf: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+
+        let assocs = conf["bundle"]["fileAssociations"]
+            .as_array()
+            .expect("bundle.fileAssociations array");
+        let mcpb = assocs
+            .iter()
+            .find(|entry| {
+                entry["ext"]
+                    .as_array()
+                    .is_some_and(|exts| exts.iter().any(|e| e.as_str() == Some("mcpb")))
+            })
+            .expect("mcpb file association");
+
+        // Windows Registry ProgID (used by NSIS APP_ASSOCIATE and WiX MSI) must
+        // be <= 39 chars, start with an ASCII letter, and contain no whitespace.
+        let prog_id = mcpb["name"].as_str().expect("file association name");
+        assert!(!prog_id.is_empty() && prog_id.len() <= 39, "{prog_id}");
+        assert!(prog_id.as_bytes()[0].is_ascii_alphabetic(), "{prog_id}");
+        assert!(
+            prog_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.'),
+            "Windows ProgID must not contain spaces or punctuation other than '.': {prog_id}"
+        );
+        assert!(
+            mcpb["description"]
+                .as_str()
+                .is_some_and(|d| !d.trim().is_empty()),
+            "Windows Explorer Type column description must be non-empty"
+        );
+
+        let targets = conf["bundle"]["targets"]
+            .as_array()
+            .expect("bundle.targets array");
+        assert!(targets.iter().any(|t| t.as_str() == Some("nsis")));
+        assert!(targets.iter().any(|t| t.as_str() == Some("msi")));
+        assert_eq!(
+            conf["bundle"]["windows"]["nsis"]["installMode"].as_str(),
+            Some("currentUser")
+        );
+        let icons = conf["bundle"]["icon"]
+            .as_array()
+            .expect("bundle.icon array");
+        assert!(icons.iter().any(|i| i.as_str() == Some("icons/icon.ico")));
     }
 
     #[test]

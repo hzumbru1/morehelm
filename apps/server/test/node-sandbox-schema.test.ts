@@ -35,7 +35,7 @@ describe('schema v56 node sandboxing & auto-approval', () => {
   it('adds device sandbox columns, conversation approval_mode, and org governance flags with safe defaults', async () => {
     const db = await createTestDb()
     try {
-      expect(SCHEMA_VERSION).toBe('58')
+      expect(SCHEMA_VERSION).toBe('59')
 
       const migrations = await db.all<{ version: string }>(
         'SELECT version FROM schema_migrations ORDER BY version',

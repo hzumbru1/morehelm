@@ -151,7 +151,7 @@ async fn poll_once(app: &AppHandle, seen: &mut Option<HashSet<String>>) {
 
 /// Handle app-level run events for notification click-through.
 pub fn handle_run_event(app: &AppHandle, event: &tauri::RunEvent) {
-    let _ = event;
+    let _ = (app, event);
     #[cfg(target_os = "macos")]
     if matches!(event, tauri::RunEvent::Reopen { .. }) {
         focus_main_window(app, true);
@@ -183,6 +183,7 @@ fn focus_main_window(app: &AppHandle, open_pending: bool) {
             }
         }
     }
+    let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
 }

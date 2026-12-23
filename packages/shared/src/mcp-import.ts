@@ -57,6 +57,13 @@ export interface McpImportError {
   message: string
 }
 
+export interface McpBundleStats {
+  sha256: string
+  sizeBytes: number
+  entryCount: number
+  usesDirname: boolean
+}
+
 export interface McpImportPreviewResult {
   format: 'mcpServers' | 'mcpb'
   entries: ParsedMcpImportEntry[]
@@ -71,6 +78,8 @@ export interface McpImportPreviewResult {
     userConfigKeys: Array<{ key: string; sensitive: boolean; required: boolean }>
     userConfig?: McpUserConfigField[]
   }
+  /** Present when previewing a self-contained `.mcpb` ZIP archive (`format: 'mcpb-archive'`). */
+  bundleStats?: McpBundleStats
 }
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/

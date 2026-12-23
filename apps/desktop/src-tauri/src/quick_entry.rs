@@ -141,10 +141,7 @@ pub fn toggle(app: &AppHandle) {
 }
 
 fn focus_main(app: &AppHandle) {
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.set_focus();
-    }
+    crate::deep_link::focus_main_window(app);
 }
 
 fn hide_quick_entry(app: &AppHandle) {
