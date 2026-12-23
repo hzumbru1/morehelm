@@ -118,6 +118,8 @@ export interface ConversationRow {
    * docs/cowork-ux.md "Archiving and deleting conversations".
    */
   archived_at: string | null
+  /** When the conversation was pinned/starred by its creator (schema v58), or null when unpinned. */
+  pinned_at?: string | null
   /**
    * When retention cold-archived the conversation (schema v42), or
    * null/absent while it's hot. A cold chat's payload is compressed in
@@ -136,7 +138,7 @@ export interface ConversationRow {
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id, approval_mode`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, pinned_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id, approval_mode`
 
 export interface MessageRow {
   id: string
@@ -229,6 +231,7 @@ export function rowToConversation(row: ConversationRow): Conversation {
   const enabledConnectors = parseStoredEnabledConnectors(row.enabled_connectors_json)
   if (enabledConnectors.length > 0) conversation.enabledConnectors = enabledConnectors
   if (row.project_id) conversation.projectId = row.project_id
+  conversation.pinnedAt = row.pinned_at ?? null
   if (row.archived_at) conversation.archivedAt = row.archived_at
   if (row.cold_archived_at) conversation.coldArchivedAt = row.cold_archived_at
   conversation.approvalMode =
@@ -954,6 +957,7 @@ export async function createConversation(
     userId: actor.userId,
     deviceId,
     harness: harness as HarnessId,
+    pinnedAt: null,
     title,
     createdAt: now,
     updatedAt: now,
@@ -1220,7 +1224,7 @@ export function registerConversationRoutes(
         `SELECT ${CONVERSATION_SELECT}
            FROM conversations
           WHERE org_id = $1 AND user_id = $2 AND ${archivedClause} ${deviceClause}
-          ORDER BY updated_at DESC, ctid DESC`,
+          ORDER BY pinned_at DESC NULLS LAST, updated_at DESC, ctid DESC`,
         [session.org.id, session.user.id, ...deviceParams],
       )
       const shared = await db.all<ConversationRow>(
@@ -1230,7 +1234,7 @@ export function registerConversationRoutes(
             AND EXISTS (
                   SELECT 1 FROM conversation_shares s
                    WHERE s.conversation_id = c.id AND s.shared_with_user_id = $2)
-          ORDER BY c.updated_at DESC, c.ctid DESC`,
+          ORDER BY c.pinned_at DESC NULLS LAST, c.updated_at DESC, c.ctid DESC`,
         [session.org.id, session.user.id, ...deviceParams],
       )
       const conversations = own.map(rowToConversation)
@@ -1256,7 +1260,16 @@ export function registerConversationRoutes(
         conversation.sharedWithMe = true
         conversations.push(conversation)
       }
-      conversations.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+      conversations.sort((a, b) => {
+        const aPinned = a.pinnedAt ?? ''
+        const bPinned = b.pinnedAt ?? ''
+        if (aPinned !== bPinned) {
+          if (!aPinned) return 1
+          if (!bPinned) return -1
+          return aPinned < bPinned ? 1 : -1
+        }
+        return a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0
+      })
       return reply.send(conversations)
     } catch (err) {
       return sendError(reply, err)
@@ -1786,6 +1799,62 @@ export function registerConversationRoutes(
       })
       const updated = await requireConversationRow(db, session.org.id, row.id)
       return reply.send(rowToConversation(updated))
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  /**
+   * Star / pin or unstar / unpin a conversation (`{ pinned: boolean }`).
+   * Creator-only (same auth/org/ownership/access checks as rename and archive);
+   * idempotent so pinning an already-pinned chat preserves its original
+   * `pinnedAt` timestamp and unpinning an unpinned chat is a clean no-op.
+   */
+  app.patch('/api/conversations/:id/pin', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const row = await requireCreatorConversationRow(
+        db,
+        session.org.id,
+        session.user.id,
+        conversationIdParam(request),
+      )
+      const body = asRecord(request.body)
+      if (typeof body.pinned !== 'boolean') {
+        throw new BadRequestError('pinned must be a boolean')
+      }
+      const pinned = body.pinned
+      const alreadyPinned = Boolean(row.pinned_at)
+      if (pinned === alreadyPinned) {
+        const current = rowToConversation(row)
+        const sharedWith = await listConversationShareUserIds(db, row.id)
+        if (sharedWith.length > 0) current.sharedWithUserIds = sharedWith
+        return reply.send(current)
+      }
+      const nextPinnedAt = pinned ? nowIso() : null
+      await db.run(
+        'UPDATE conversations SET pinned_at = $1 WHERE id = $2 AND org_id = $3 AND user_id = $4',
+        [nextPinnedAt, row.id, session.org.id, session.user.id],
+      )
+      await writeAudit(db, {
+        orgId: session.org.id,
+        actorUserId: session.user.id,
+        action: pinned ? AUDIT_ACTIONS.conversationPin : AUDIT_ACTIONS.conversationUnpin,
+        targetType: 'conversation',
+        targetId: row.id,
+        metadata: { pinned },
+        ip: clientIp(request),
+      })
+      const updated = await db.get<ConversationRow>(
+        `SELECT ${CONVERSATION_SELECT}
+           FROM conversations
+          WHERE id = $1 AND org_id = $2 AND user_id = $3`,
+        [row.id, session.org.id, session.user.id],
+      )
+      const conversation = rowToConversation(updated ?? { ...row, pinned_at: nextPinnedAt })
+      const sharedWith = await listConversationShareUserIds(db, row.id)
+      if (sharedWith.length > 0) conversation.sharedWithUserIds = sharedWith
+      return reply.send(conversation)
     } catch (err) {
       return sendError(reply, err)
     }

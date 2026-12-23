@@ -25,7 +25,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { McpServer } from '@agentclientprotocol/sdk'
-import type { ConversationApprovalMode, DeviceSandboxMode } from '@overseeker/shared'
+import type { ConversationApprovalMode, DeviceSandboxMode, PromptEffort } from '@overseeker/shared'
 
 /** Default maximum number of warm ACP sessions retained in memory. */
 export const DEFAULT_ACP_POOL_MAX_SESSIONS = 20
@@ -64,6 +64,8 @@ export interface AcpConfigFingerprintInput {
    * changes immediately invalidate cached local processes.
    */
   envSignature?: string
+  /** Optional per-turn thinking / reasoning effort (`low` | `medium` | `high`). */
+  effort?: PromptEffort | null
 }
 
 /** Strict isolation key for a warm ACP session. */
@@ -138,6 +140,7 @@ export function computeAcpConfigFingerprint(input: AcpConfigFingerprintInput): s
     deviceSandboxMode: input.deviceSandboxMode ?? 'none',
     allowAutoApproveUnsandboxed: input.allowAutoApproveUnsandboxed ?? true,
     ...(input.envSignature ? { envSignature: input.envSignature } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
   })
   return sha256Hex(canonical)
 }

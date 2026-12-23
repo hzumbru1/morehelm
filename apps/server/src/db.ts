@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '57'
+export const SCHEMA_VERSION = '58'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -198,6 +198,9 @@ CREATE TABLE IF NOT EXISTS conversations (
   -- "Archiving and deleting conversations"). NULL means active.
   -- Added in schema version 24.
   archived_at TEXT,
+  -- When the conversation was pinned/starred by its creator. NULL means unpinned.
+  -- Added in schema version 58.
+  pinned_at TEXT,
   title      TEXT NOT NULL,
   -- Full-text search vector over the title (see docs/chat-search.md).
   -- A STORED generated column: Postgres maintains it on every write, so
@@ -2005,6 +2008,12 @@ ALTER TABLE artifact_comments
   ADD CONSTRAINT artifact_comments_anchor_kind_check
   CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'model3d_point', 'general'));
 -- END schema v57.
+
+-- BEGIN schema v58: starred / pinned conversations.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TEXT;
+CREATE INDEX IF NOT EXISTS idx_conversations_org_user_pinned
+  ON conversations (org_id, user_id, pinned_at DESC NULLS LAST, updated_at DESC);
+-- END schema v58.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

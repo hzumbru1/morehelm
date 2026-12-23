@@ -16,17 +16,22 @@
 //! the version the feed announces, so a tampered feed cannot pair an
 //! inflated version with an older signed artifact and force a downgrade.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use reqwest::Client;
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Updater, UpdaterExt};
 use url::Url;
 
 use crate::config::{self, DEV_HUB_URL};
+use crate::deep_link::{emit_or_buffer_event, PendingDesktopEvent};
+use crate::local_agent::assert_authorized_caller;
 
 const GITHUB_RELEASES_API_URL: &str =
     "https://api.github.com/repos/hzumbru1/overseeker/releases?per_page=5";
@@ -34,6 +39,97 @@ const GITHUB_FEED_PREFIX: &str = "/hzumbru1/overseeker/releases/download/";
 const GITHUB_TAG_PREFIX: &str = "/hzumbru1/overseeker/releases/tag/";
 const GITHUB_TIMEOUT_SECS: u64 = 10;
 const MAX_GITHUB_RESPONSE_BYTES: usize = 512 * 1024;
+
+/// Wait briefly after startup before running the first silent background check.
+pub const INITIAL_BACKGROUND_CHECK_DELAY_SECS: u64 = 15;
+/// Periodic interval between silent background update checks (6 hours).
+pub const BACKGROUND_CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingSignedUpdate {
+    version: String,
+    notes: Option<String>,
+    endpoint: Url,
+}
+
+#[derive(Debug, Default)]
+struct UpdateAnnouncementTracker {
+    announced_versions: HashSet<String>,
+}
+
+impl UpdateAnnouncementTracker {
+    fn should_announce(&mut self, version: &str) -> bool {
+        let normalized = version.trim();
+        if normalized.is_empty() {
+            return false;
+        }
+        self.announced_versions.insert(normalized.to_string())
+    }
+
+    fn clear(&mut self) {
+        self.announced_versions.clear();
+    }
+}
+
+static PENDING_SIGNED_UPDATE: OnceLock<Mutex<Option<PendingSignedUpdate>>> = OnceLock::new();
+static ANNOUNCEMENT_TRACKER: OnceLock<Mutex<UpdateAnnouncementTracker>> = OnceLock::new();
+static UPDATE_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+fn pending_update_lock() -> &'static Mutex<Option<PendingSignedUpdate>> {
+    PENDING_SIGNED_UPDATE.get_or_init(|| Mutex::new(None))
+}
+
+fn announcement_tracker_lock() -> &'static Mutex<UpdateAnnouncementTracker> {
+    ANNOUNCEMENT_TRACKER.get_or_init(|| Mutex::new(UpdateAnnouncementTracker::default()))
+}
+
+struct InstallGuard;
+impl Drop for InstallGuard {
+    fn drop(&mut self) {
+        UPDATE_INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+fn set_pending_signed_update(update: Option<PendingSignedUpdate>) {
+    if let Ok(mut guard) = pending_update_lock().lock() {
+        *guard = update;
+    }
+}
+
+fn get_pending_signed_update() -> Option<PendingSignedUpdate> {
+    pending_update_lock()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Version string of a verified pending signed update discovered in this session,
+/// used by the tray menu to show a non-intrusive "Restart to Update" option.
+pub fn pending_update_version() -> Option<String> {
+    get_pending_signed_update().map(|u| u.version)
+}
+
+fn should_announce_update(version: &str) -> bool {
+    announcement_tracker_lock()
+        .lock()
+        .map(|mut tracker| tracker.should_announce(version))
+        .unwrap_or(false)
+}
+
+/// Clear any cached pending signed update endpoint and session announcement
+/// dedup state (called when switching hubs via `set_hub_url`), and refresh the
+/// tray menu so stale update triggers from a previous hub are removed.
+pub fn reset_pending_update_state(app: &AppHandle) {
+    clear_pending_update_caches();
+    crate::tray::refresh_tray_menu(app);
+}
+
+fn clear_pending_update_caches() {
+    set_pending_signed_update(None);
+    if let Ok(mut tracker) = announcement_tracker_lock().lock() {
+        tracker.clear();
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -277,20 +373,134 @@ async fn resolve_update(app: &AppHandle) -> Result<ResolvedUpdate, String> {
     }
 }
 
+/// Run one silent background update check: record any signed update, refresh
+/// the tray menu, and emit `'overseeker:update-available'` once per version per
+/// session without interrupting active work.
+async fn run_background_update_check_once(app: &AppHandle) {
+    match resolve_update(app).await {
+        Ok(ResolvedUpdate::SignedAvailable {
+            version,
+            notes,
+            endpoint,
+        }) => {
+            set_pending_signed_update(Some(PendingSignedUpdate {
+                version: version.clone(),
+                notes: notes.clone(),
+                endpoint,
+            }));
+            crate::tray::refresh_tray_menu(app);
+            if should_announce_update(&version) {
+                emit_or_buffer_event(
+                    app,
+                    PendingDesktopEvent::UpdateAvailable { version, notes },
+                );
+            }
+        }
+        Ok(ResolvedUpdate::UpToDate { .. }) => {
+            if pending_update_version().is_some() {
+                set_pending_signed_update(None);
+                crate::tray::refresh_tray_menu(app);
+            }
+        }
+        Ok(ResolvedUpdate::NotConfigured | ResolvedUpdate::ManualAvailable { .. }) | Err(_) => {}
+    }
+}
+
+/// Spawn the silent startup + periodic (6-hour) update checker.
+///
+/// Waits ~15 seconds after startup so launch and session restore finish cleanly,
+/// then checks immediately and repeats every 6 hours using `resolve_update`.
+pub fn spawn_background_update_checker(handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(INITIAL_BACKGROUND_CHECK_DELAY_SECS)).await;
+        loop {
+            run_background_update_check_once(&handle).await;
+            tokio::time::sleep(Duration::from_secs(BACKGROUND_CHECK_INTERVAL_SECS)).await;
+        }
+    });
+}
+
 /// Check for an update. Returns `NotConfigured` until a hub is configured;
 /// never downloads anything on its own.
 #[tauri::command]
-pub async fn check_for_updates(app: AppHandle) -> Result<UpdateStatus, String> {
+pub async fn check_for_updates(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<UpdateStatus, String> {
+    assert_authorized_caller(&app, &window)?;
     match resolve_update(&app).await? {
         ResolvedUpdate::NotConfigured => Ok(UpdateStatus::NotConfigured),
-        ResolvedUpdate::UpToDate { version } => Ok(UpdateStatus::UpToDate { version }),
-        ResolvedUpdate::SignedAvailable { version, notes, .. } => {
+        ResolvedUpdate::UpToDate { version } => {
+            if pending_update_version().is_some() {
+                set_pending_signed_update(None);
+                crate::tray::refresh_tray_menu(&app);
+            }
+            Ok(UpdateStatus::UpToDate { version })
+        }
+        ResolvedUpdate::SignedAvailable {
+            version,
+            notes,
+            endpoint,
+        } => {
+            set_pending_signed_update(Some(PendingSignedUpdate {
+                version: version.clone(),
+                notes: notes.clone(),
+                endpoint,
+            }));
+            crate::tray::refresh_tray_menu(&app);
             Ok(UpdateStatus::Available { version, notes })
         }
         ResolvedUpdate::ManualAvailable { version, .. } => Ok(UpdateStatus::Available {
             version,
             notes: Some("Download this release from GitHub Releases.".to_string()),
         }),
+    }
+}
+
+/// Download, verify (minisign signature against configured pubkey), install,
+/// and restart into a pending signed desktop update on explicit user action.
+#[tauri::command]
+pub async fn install_desktop_update(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    assert_authorized_caller(&app, &window)?;
+    if UPDATE_INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("an update installation is already in progress".to_string());
+    }
+    let _guard = InstallGuard;
+
+    let endpoint = if let Some(pending) = get_pending_signed_update() {
+        pending.endpoint
+    } else {
+        match resolve_update(&app).await? {
+            ResolvedUpdate::SignedAvailable { endpoint, .. } => endpoint,
+            ResolvedUpdate::UpToDate { version } => {
+                return Err(format!("Overseeker {version} is already up to date"));
+            }
+            ResolvedUpdate::NotConfigured => {
+                return Err("automatic updates are not configured for this hub".to_string());
+            }
+            ResolvedUpdate::ManualAvailable { version, .. } => {
+                return Err(format!(
+                    "Overseeker {version} must be downloaded manually from GitHub Releases"
+                ));
+            }
+        }
+    };
+
+    install_update_checked(&app, endpoint).await
+}
+
+/// Tray trigger for the non-intrusive "Restart to Update" item.
+pub async fn install_pending_update_interactive(app: AppHandle) {
+    if let Some(pending) = get_pending_signed_update() {
+        install_update(app, pending.endpoint).await;
+    } else {
+        check_for_updates_interactive(app).await;
     }
 }
 
@@ -389,28 +599,43 @@ fn plain_check_failure_message(error: &str) -> String {
     }
 }
 
+async fn install_update_checked(app: &AppHandle, endpoint: Url) -> Result<(), String> {
+    if !updater_configured(app) {
+        return Err("automatic updates are not configured".to_string());
+    }
+    let updater = build_updater_for_endpoint(app, endpoint)?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("update verification failed: {e}"))?
+    else {
+        set_pending_signed_update(None);
+        crate::tray::refresh_tray_menu(app);
+        return Err("no newer signed update is currently available".to_string());
+    };
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("update download failed: {e}"))?;
+    app.restart();
+}
+
 /// Download, verify (signature against the configured pubkey) and install an
-/// available update, then restart into it. Only called after the user
-/// confirms in the dialog above.
+/// available update, then restart into it. Only called after explicit user action.
 async fn install_update(app: AppHandle, endpoint: Url) {
-    if !updater_configured(&app) {
+    if UPDATE_INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return;
     }
-    let Ok(updater) = build_updater_for_endpoint(&app, endpoint) else {
-        return;
-    };
-    let Ok(Some(update)) = updater.check().await else {
-        return;
-    };
-    match update.download_and_install(|_, _| {}, || {}).await {
-        Ok(()) => app.restart(),
-        Err(e) => {
-            eprintln!("[overseeker-desktop] update install failed: {e}");
-            app.dialog()
-                .message(format!("Update download failed: {e}"))
-                .title("Overseeker — Updates")
-                .show(|_| {});
-        }
+    let _guard = InstallGuard;
+    if let Err(e) = install_update_checked(&app, endpoint).await {
+        eprintln!("[overseeker-desktop] update install failed: {e}");
+        app.dialog()
+            .message(e)
+            .title("Overseeker — Updates")
+            .show(|_| {});
     }
 }
 
@@ -509,5 +734,45 @@ mod tests {
         assert!(is_newer_version("0.3.1", "0.3.0"));
         assert!(!is_newer_version("0.3.0", "0.3.0"));
         assert!(!is_newer_version("0.2.9", "0.3.0"));
+    }
+
+    #[test]
+    fn background_update_announcements_dedupe_per_version_per_session() {
+        let mut tracker = UpdateAnnouncementTracker::default();
+        assert!(!tracker.should_announce(""));
+        assert!(!tracker.should_announce("   "));
+        assert!(tracker.should_announce("0.5.0"));
+        assert!(!tracker.should_announce("0.5.0"));
+        assert!(!tracker.should_announce(" 0.5.0 "));
+        // A newer release published later in the same session announces once.
+        assert!(tracker.should_announce("0.5.1"));
+        assert!(!tracker.should_announce("0.5.1"));
+        // Clearing tracker (e.g. on hub switch) allows re-announcing from the new hub.
+        tracker.clear();
+        assert!(tracker.should_announce("0.5.0"));
+    }
+
+    #[test]
+    fn clear_pending_update_caches_drops_stale_hub_endpoint_and_dedup() {
+        let endpoint = Url::parse("https://old-hub.example.com/updates/latest.json").unwrap();
+        set_pending_signed_update(Some(PendingSignedUpdate {
+            version: "0.5.0".to_string(),
+            notes: Some("Old hub notes".to_string()),
+            endpoint,
+        }));
+        assert_eq!(pending_update_version().as_deref(), Some("0.5.0"));
+        assert!(should_announce_update("0.5.0"));
+        assert!(!should_announce_update("0.5.0"));
+
+        clear_pending_update_caches();
+        assert!(pending_update_version().is_none());
+        assert!(should_announce_update("0.5.0"));
+        clear_pending_update_caches();
+    }
+
+    #[test]
+    fn background_check_schedule_matches_expected_cadence() {
+        assert_eq!(INITIAL_BACKGROUND_CHECK_DELAY_SECS, 15);
+        assert_eq!(BACKGROUND_CHECK_INTERVAL_SECS, 6 * 60 * 60);
     }
 }

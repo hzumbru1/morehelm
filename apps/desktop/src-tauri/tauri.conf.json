@@ -17,6 +17,24 @@
     "active": true,
     "category": "DeveloperTool",
     "createUpdaterArtifacts": true,
+    "fileAssociations": [
+      {
+        "ext": [
+          "mcpb"
+        ],
+        "name": "MCP Bundle",
+        "description": "Overseeker MCP Extension Bundle",
+        "role": "Viewer",
+        "mimeType": "application/vnd.overseeker.mcpb+zip",
+        "exportedType": {
+          "identifier": "dev.overseeker.mcpb",
+          "conformsTo": [
+            "public.zip-archive",
+            "public.data"
+          ]
+        }
+      }
+    ],
     "icon": [
       "icons/icon.png",
       "icons/icon.icns",
@@ -48,5 +66,5 @@
     }
   },
   "productName": "Overseeker",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

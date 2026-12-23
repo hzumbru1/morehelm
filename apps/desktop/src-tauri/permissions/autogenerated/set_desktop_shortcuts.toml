@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-desktop-shortcuts"
+description = "Enables the set_desktop_shortcuts command without any pre-configured scope."
+commands.allow = ["set_desktop_shortcuts"]
+
+[[permission]]
+identifier = "deny-set-desktop-shortcuts"
+description = "Denies the set_desktop_shortcuts command without any pre-configured scope."
+commands.deny = ["set_desktop_shortcuts"]

@@ -30,10 +30,22 @@ import {
   listDevices,
   listProjects,
   logout,
+  pinConversation,
   restoreConversation,
   updateConversation,
 } from './api.js'
 import type { CreateDeviceInput } from './api.js'
+import {
+  installDesktopUpdate,
+  isOverseekerDesktop,
+  onDesktopDeepLink,
+  onDesktopFolderDrop,
+  onDesktopMcpbOpen,
+  onDesktopUpdateAvailable,
+  takePendingDesktopEvents,
+  type DesktopMcpbOpenDetail,
+  type DesktopUpdateAvailableDetail,
+} from './desktop-bridge.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
@@ -70,6 +82,7 @@ import {
   AppearanceControls,
   Banner,
   Button,
+  ButtonGroup,
   Dialog,
   DropdownMenu,
   DropdownMenuItem,
@@ -198,6 +211,7 @@ export function App() {
   const [pendingArtifactToken, setPendingArtifactToken] = useState<string | null>(() =>
     readArtifactParam(),
   )
+  const [pendingArtifactId, setPendingArtifactId] = useState<string | null>(null)
   // Message a search deep link wants scrolled to (and flashed) in the chat;
   // cleared by the chat once it has scrolled there.
   const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null)
@@ -227,6 +241,16 @@ export function App() {
   const [legalCheckError, setLegalCheckError] = useState('')
   const [legalRetryNonce, setLegalRetryNonce] = useState(0)
   const [legalViewerOpen, setLegalViewerOpen] = useState(false)
+  const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateAvailableDetail | null>(null)
+  const [desktopUpdateDismissedVersion, setDesktopUpdateDismissedVersion] = useState<string | null>(
+    null,
+  )
+  const [desktopUpdateInstalling, setDesktopUpdateInstalling] = useState(false)
+  const [desktopUpdateError, setDesktopUpdateError] = useState('')
+  const [pendingDeepLink, setPendingDeepLink] = useState<string | null>(null)
+  const [pendingMcpbFile, setPendingMcpbFile] = useState<File | null>(null)
+  const [pendingDroppedFolder, setPendingDroppedFolder] = useState<string | null>(null)
+  const desktopApp = isOverseekerDesktop()
   // Offline banner: the app shell can load from the service-worker cache while
   // the API is unreachable, so say so instead of looking mysteriously broken.
   const online = useOnlineStatus()
@@ -270,12 +294,57 @@ export function App() {
     return () => window.removeEventListener('overseeker:screenshot', onDesktopScreenshot)
   }, [])
 
+  // Subscribe to Overseeker Desktop native bridge events (signed updates,
+  // allowlisted overseeker:// deep links, .mcpb file associations, and OS
+  // folder drops) and flush any events buffered before React mounted.
+  useEffect(() => {
+    if (!desktopApp) return
+    const unsubUpdate = onDesktopUpdateAvailable((detail) => {
+      setDesktopUpdate(detail)
+      setDesktopUpdateError('')
+    })
+    const unsubDeepLink = onDesktopDeepLink((detail) => {
+      setPendingDeepLink(detail.url)
+    })
+    const unsubMcpb = onDesktopMcpbOpen((detail) => {
+      const file = decodeMcpbDetailToFile(detail)
+      if (file) setPendingMcpbFile(file)
+    })
+    const unsubFolderDrop = onDesktopFolderDrop((detail) => {
+      setPendingDroppedFolder(detail.path)
+    })
+    void takePendingDesktopEvents().catch(() => {})
+    return () => {
+      unsubUpdate()
+      unsubDeepLink()
+      unsubMcpb()
+      unsubFolderDrop()
+    }
+  }, [desktopApp])
+
+  async function handleInstallDesktopUpdate() {
+    if (desktopUpdateInstalling) return
+    setDesktopUpdateInstalling(true)
+    setDesktopUpdateError('')
+    try {
+      await installDesktopUpdate()
+    } catch (err: unknown) {
+      setDesktopUpdateError(errorMessage(err))
+    } finally {
+      setDesktopUpdateInstalling(false)
+    }
+  }
+
   const handlePendingScreenshotConsumed = useCallback(() => {
     setPendingScreenshotId(null)
   }, [])
 
   const handleSharedTokenConsumed = useCallback(() => {
     setPendingArtifactToken(null)
+  }, [])
+
+  const handleInitialArtifactIdConsumed = useCallback(() => {
+    setPendingArtifactId(null)
   }, [])
 
   // Handle same-tab `/#artifact=<token>` hash navigation cleanly without full page reload.
@@ -370,7 +439,8 @@ export function App() {
   // The panel's Instance tab is gated separately: it is only offered once
   // GET /api/admin/settings succeeds for the deployment's instance admin (the
   // first account that registered), so org admins without that seat never see it.
-  const canViewSettings = canViewAudit || session?.instanceAdmin === true
+  const canViewSettings =
+    canViewAudit || session?.instanceAdmin === true || desktopApp || pendingMcpbFile !== null
 
   // Load org data once signed in AND legal terms are accepted (#5).
   const termsAccepted = legalAcceptance?.accepted === true
@@ -407,7 +477,7 @@ export function App() {
         if (cancelled) return
         setDevices(loadedDevices)
         setDevicesLoaded(true)
-        setConversations(loadedConversations)
+        setConversations(sortConversationsPinnedFirst(loadedConversations))
         setProjects(loadedProjects)
         setOrgGovernance(loadedGovernance)
         const defaultDevice =
@@ -433,11 +503,19 @@ export function App() {
   useEffect(() => {
     if (!session || !termsAccepted || !devicesLoaded) return
     if (devices.length > 0) return
-    if (pendingArtifactToken || pane === 'library') return
+    if (pendingArtifactToken || pendingArtifactId || pane === 'library') return
     if (isFirstRunWizardDismissed(session.user.id)) return
     markFirstRunWizardDismissed(session.user.id)
     setFirstRunWizardOpen(true)
-  }, [session?.user.id, termsAccepted, devicesLoaded, devices.length, pendingArtifactToken, pane])
+  }, [
+    session?.user.id,
+    termsAccepted,
+    devicesLoaded,
+    devices.length,
+    pendingArtifactToken,
+    pendingArtifactId,
+    pane,
+  ])
 
   const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
@@ -586,7 +664,7 @@ export function App() {
               ? 'Use the overseeker-cad MCP tool (`cad_run_build123d`) to build a parametric 3D model artifact with adjustable parameters, or `cad_ingest_model` to import an exported STEP/STL/3MF/GLB file from the paired device.'
               : 'Format the document in rich Markdown inside a fenced ```document block.'
     const fullPrompt = `Create a ${fenceTag} artifact${titleHint}.\n\n${formatNote}\n\nRequest:\n${input.prompt}`
-    setConversations((current) => [created, ...current])
+    setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setUsageKey((key) => key + 1)
@@ -651,7 +729,7 @@ export function App() {
         `Please review it, summarize key improvements you can make, and wait for my instructions (or propose an updated \`\`\`${artifact.kind} block when I ask).\n\n` +
         `\`\`\`${artifact.kind}\n${snippet}\n\`\`\``
     }
-    setConversations((current) => [created, ...current])
+    setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setUsageKey((key) => key + 1)
@@ -700,10 +778,20 @@ export function App() {
   /** Refetch the conversation list after a project delete unassigns some. */
   async function refreshConversations() {
     try {
-      setConversations(await listConversations(archivedView))
+      setConversations(sortConversationsPinnedFirst(await listConversations(archivedView)))
     } catch (err: unknown) {
       setDataError(errorMessage(err))
     }
+  }
+
+  /** Star or unstar a conversation and keep the list sorted pinned-first. */
+  async function handleTogglePinConversation(conversation: Conversation, pinned: boolean) {
+    const updated = await pinConversation(conversation.id, pinned)
+    setConversations((current) =>
+      sortConversationsPinnedFirst(
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      ),
+    )
   }
 
   // Sequence for the Active/Archived toggle below (C14), incremented per
@@ -718,7 +806,9 @@ export function App() {
     void (async () => {
       try {
         const loaded = await listConversations(archived)
-        if (seq === conversationListSeq.current) setConversations(loaded)
+        if (seq === conversationListSeq.current) {
+          setConversations(sortConversationsPinnedFirst(loaded))
+        }
       } catch (err: unknown) {
         if (seq === conversationListSeq.current) setDataError(errorMessage(err))
       }
@@ -747,7 +837,7 @@ export function App() {
     if (archivedView) {
       setArchivedView(false)
       try {
-        setConversations(await listConversations(false))
+        setConversations(sortConversationsPinnedFirst(await listConversations(false)))
       } catch (err: unknown) {
         setDataError(errorMessage(err))
       }
@@ -897,7 +987,7 @@ export function App() {
         /* conversation still created cleanly; user can toggle mode inside chat */
       }
     }
-    setConversations((current) => [created, ...current])
+    setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setNewChatProjectId(null)
@@ -1124,6 +1214,125 @@ export function App() {
     setPendingConversationId(null)
   }, [pendingConversationId, conversations])
 
+  // Route an OS `.mcpb` desktop file handoff to Settings -> Skills & plugins
+  // once signed in and legal terms are accepted. Non-admins still see only the
+  // read-only admin-required notice inside McpExtensionsGallery.
+  useEffect(() => {
+    if (!session || !termsAccepted || !pendingMcpbFile) return
+    setSettingsInitialTab('skills')
+    setPane('settings')
+    setNavOpen(false)
+  }, [session?.user.id, termsAccepted, pendingMcpbFile])
+
+  // Focus Chat whenever a native OS folder drop arrives from the desktop shell.
+  useEffect(() => {
+    if (!session || !termsAccepted || !pendingDroppedFolder) return
+    setPane(null)
+    setNavOpen(false)
+  }, [session?.user.id, termsAccepted, pendingDroppedFolder])
+
+  // Route strictly allowlisted `overseeker://` deep links once signed in,
+  // legal terms are accepted, and initial workspace data has finished loading.
+  useEffect(() => {
+    if (!session || !termsAccepted || !pendingDeepLink || loadingData) return
+    const parsed = parseDesktopDeepLink(pendingDeepLink)
+    setPendingDeepLink(null)
+    if (!parsed) return
+    setNavOpen(false)
+
+    switch (parsed.kind) {
+      case 'chat': {
+        if (parsed.id) {
+          if (conversations.some((c) => c.id === parsed.id)) {
+            handleSelectConversation(parsed.id)
+          } else {
+            setPane(null)
+          }
+        } else {
+          setPane(null)
+        }
+        break
+      }
+      case 'artifact': {
+        if (UUID_RE.test(parsed.id)) {
+          setPendingArtifactId(parsed.id)
+        } else {
+          setPendingArtifactToken(parsed.id)
+        }
+        setPane('library')
+        break
+      }
+      case 'extensions': {
+        if (canViewSettings) {
+          setSettingsInitialTab('skills')
+          setPane('settings')
+        } else {
+          setPane('account')
+        }
+        break
+      }
+      case 'settings': {
+        if (parsed.section === 'account') {
+          setPane('account')
+          break
+        }
+        if (!canViewSettings) {
+          setPane('account')
+          break
+        }
+        const section = parsed.section?.toLowerCase()
+        if (!section) {
+          setSettingsInitialTab(
+            canViewAudit ? 'members' : session.instanceAdmin ? 'instance' : 'desktop',
+          )
+        } else if ((section === 'members' || section === 'people') && canViewAudit) {
+          setSettingsInitialTab('members')
+        } else if ((section === 'providers' || section === 'models') && canViewAudit) {
+          setSettingsInitialTab('providers')
+        } else if (section === 'skills' || section === 'plugins' || section === 'extensions') {
+          setSettingsInitialTab('skills')
+        } else if (section === 'workspace' && canViewAudit) {
+          setSettingsInitialTab('workspace')
+        } else if (
+          (section === 'quota' ||
+            section === 'governance' ||
+            section === 'sso' ||
+            section === 'scim' ||
+            section === 'audit') &&
+          canViewAudit
+        ) {
+          setSettingsInitialTab('workspace')
+          setSettingsInitialWorkspaceTab(section)
+        } else if (section === 'instance' && session.instanceAdmin === true) {
+          setSettingsInitialTab('instance')
+        } else if (section === 'desktop' && desktopApp) {
+          setSettingsInitialTab('desktop')
+        }
+        setPane('settings')
+        break
+      }
+      case 'projects': {
+        if (parsed.id && projects.some((p) => p.id === parsed.id)) {
+          handleOpenProject(parsed.id)
+        } else if (projects.length > 0 && !parsed.id) {
+          handleOpenProject(projects[0]!.id)
+        }
+        break
+      }
+    }
+  }, [
+    session?.user.id,
+    session?.instanceAdmin,
+    termsAccepted,
+    pendingDeepLink,
+    loadingData,
+    conversations,
+    projects,
+    canViewAudit,
+    canViewSettings,
+    desktopApp,
+  ])
+
   /** Deep-link from Mission Control / a notification: select and show the chat. */
   function handleOpenConversation(id: string) {
     handleSelectConversation(id)
@@ -1147,12 +1356,46 @@ export function App() {
     )
   }
 
+  const desktopUpdateBanner =
+    desktopUpdate && desktopUpdate.version !== desktopUpdateDismissedVersion ? (
+      <Banner
+        tone="accent"
+        role="status"
+        className="desktop-update-banner"
+        action={
+          <ButtonGroup>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={desktopUpdateInstalling}
+              onClick={() => void handleInstallDesktopUpdate()}
+            >
+              {desktopUpdateInstalling ? 'Installing…' : 'Restart to update'}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={desktopUpdateInstalling}
+              onClick={() => setDesktopUpdateDismissedVersion(desktopUpdate.version)}
+            >
+              Later
+            </Button>
+          </ButtonGroup>
+        }
+      >
+        <strong>Overseeker v{desktopUpdate.version} is available.</strong>
+        {desktopUpdate.notes ? ` ${desktopUpdate.notes}` : ''}
+        {desktopUpdateError ? ` (${desktopUpdateError})` : ''}
+      </Banner>
+    ) : null
+
   if (!session) {
     return (
       <TooltipProvider>
         <div className="auth-shell">
           <OfflineBanner online={online} />
           <UpdateBanner />
+          {desktopUpdateBanner}
           <Login onAuthenticated={handleSignedIn} />
         </div>
       </TooltipProvider>
@@ -1167,6 +1410,7 @@ export function App() {
       <div className="app">
       <OfflineBanner online={online} />
       <UpdateBanner />
+      {desktopUpdateBanner}
       <SsoLinkBanner />
       <div className="shell">
       <div
@@ -1371,6 +1615,7 @@ export function App() {
               onSelect={handleSelectConversation}
               archivedView={archivedView}
               onShowArchivedChange={handleShowArchivedChange}
+              onTogglePin={handleTogglePinConversation}
               onArchive={handleArchiveConversation}
               onRestore={handleRestoreConversation}
               onRename={handleRenameConversation}
@@ -1594,13 +1839,42 @@ export function App() {
                 onOpenSidebar={handleOpenSidebar}
                 onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
                 onOpenDevices={() => setPane('devices')}
+                onOpenResearch={() => setPane('research')}
+                droppedFolderPath={pendingDroppedFolder}
+                onDroppedFolderConsumed={() => setPendingDroppedFolder(null)}
+                onDeviceUpdated={(updatedDevice) =>
+                  setDevices((current) =>
+                    current.map((entry) => (entry.id === updatedDevice.id ? updatedDevice : entry)),
+                  )
+                }
                 terminalAvailable={terminalAvailable}
                 filesAvailable={filesAvailable}
                 browserAvailable={browserAvailable}
                 desktopAvailable={desktopAvailable}
               />
             ) : (
-              <NewChatCanvas
+              <>
+                {pendingDroppedFolder ? (
+                  <Banner
+                    tone="accent"
+                    role="status"
+                    className="new-chat-folder-banner"
+                    action={
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setPendingDroppedFolder(null)}
+                      >
+                        Dismiss
+                      </Button>
+                    }
+                  >
+                    <strong>Folder dropped:</strong>{' '}
+                    <code className="chat-folder-drop-path">{pendingDroppedFolder}</code> — open or
+                    start a conversation to confirm binding it as the working folder.
+                  </Banner>
+                ) : null}
+                <NewChatCanvas
                 key={newChatProjectId ?? 'default'}
                 devices={runnableDevices}
                 selectedDeviceId={selectedDeviceId}
@@ -1622,6 +1896,7 @@ export function App() {
                 initialEphemeral={newChatEphemeral}
                 initialProjectId={newChatProjectId}
               />
+              </>
             )}
           </div>
 
@@ -1750,6 +2025,8 @@ export function App() {
               devices={runnableDevices}
               initialSharedToken={pendingArtifactToken}
               onSharedTokenConsumed={handleSharedTokenConsumed}
+              initialArtifactId={pendingArtifactId}
+              onInitialArtifactIdConsumed={handleInitialArtifactIdConsumed}
             />
           ) : null}
 
@@ -1778,6 +2055,21 @@ export function App() {
               onClose={() => setPane(null)}
               currentUserId={session.user.id}
               canManageMembers={canViewAudit}
+              isInstanceAdmin={session.instanceAdmin === true}
+              stagedMcpbFile={pendingMcpbFile}
+              onStagedMcpbConsumed={() => setPendingMcpbFile(null)}
+              availableUpdate={
+                desktopUpdate
+                  ? {
+                      version: desktopUpdate.version,
+                      ...(desktopUpdate.notes ? { notes: desktopUpdate.notes } : {}),
+                    }
+                  : null
+              }
+              onDesktopUpdateFound={(update) => {
+                setDesktopUpdate(update)
+                setDesktopUpdateDismissedVersion(null)
+              }}
               onSessionChanged={() => void handleSessionChanged()}
             />
           ) : null}
@@ -2126,4 +2418,77 @@ function clearConversationParam(): void {
   } catch {
     /* history is best-effort */
   }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SAFE_ROUTE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
+
+type ParsedDesktopDeepLink =
+  | { kind: 'chat'; id?: string }
+  | { kind: 'artifact'; id: string }
+  | { kind: 'extensions' }
+  | { kind: 'settings'; section?: string }
+  | { kind: 'projects'; id?: string }
+
+/** Strictly parse an allowlisted `overseeker://` desktop deep link. */
+function parseDesktopDeepLink(rawUrl: string): ParsedDesktopDeepLink | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed.startsWith('overseeker://') || trimmed.length > 512) return null
+  if (/[\s\x00-\x1f\x7f?#\\]/.test(trimmed) || trimmed.includes('%') || trimmed.includes('..')) {
+    return null
+  }
+  const rest = trimmed.slice('overseeker://'.length)
+  const parts = rest.split('/').filter((segment) => segment.length > 0)
+  const route = parts[0]?.toLowerCase()
+  const param = parts[1]
+  if (!route || parts.length > 2) return null
+  if (param !== undefined && !SAFE_ROUTE_ID_RE.test(param)) return null
+
+  switch (route) {
+    case 'chat':
+      return param ? { kind: 'chat', id: param } : { kind: 'chat' }
+    case 'artifact':
+      return param ? { kind: 'artifact', id: param } : null
+    case 'extensions':
+      return param ? null : { kind: 'extensions' }
+    case 'settings':
+      return param ? { kind: 'settings', section: param } : { kind: 'settings' }
+    case 'projects':
+      return param ? { kind: 'projects', id: param } : { kind: 'projects' }
+    default:
+      return null
+  }
+}
+
+/** Decode a desktop `.mcpb` base64 payload into a `File` for McpExtensionsGallery staging. */
+function decodeMcpbDetailToFile(detail: DesktopMcpbOpenDetail): File | null {
+  try {
+    const binary = atob(detail.base64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i)
+    }
+    const safeName = detail.filename.trim() || 'extension.mcpb'
+    return new File([bytes], safeName, { type: 'application/octet-stream' })
+  } catch {
+    return null
+  }
+}
+
+/** Sort conversations pinned-first (`pinnedAt DESC NULLS LAST, updatedAt DESC`). */
+function sortConversationsPinnedFirst(items: Conversation[]): Conversation[] {
+  return [...items].sort((a, b) => {
+    const aPin = typeof a.pinnedAt === 'string' && a.pinnedAt.trim().length > 0 ? a.pinnedAt : null
+    const bPin = typeof b.pinnedAt === 'string' && b.pinnedAt.trim().length > 0 ? b.pinnedAt : null
+    if (aPin && !bPin) return -1
+    if (!aPin && bPin) return 1
+    if (aPin && bPin && aPin !== bPin) {
+      const diff = Date.parse(bPin) - Date.parse(aPin)
+      if (!Number.isNaN(diff) && diff !== 0) return diff
+      return bPin.localeCompare(aPin)
+    }
+    const aTime = Date.parse(a.updatedAt || a.createdAt) || 0
+    const bTime = Date.parse(b.updatedAt || b.createdAt) || 0
+    return bTime - aTime
+  })
 }

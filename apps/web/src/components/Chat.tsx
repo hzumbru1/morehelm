@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
+  Artifact,
   AtMentionItem,
   BrowserBridgeStatus,
   ChatAttachment,
@@ -14,6 +15,7 @@ import type {
   Device,
   DeviceProviders,
   DeviceSandboxMode,
+  DeviceSandboxNetwork,
   McpServer,
   MemoryCategory,
   OrgGovernancePolicy,
@@ -30,6 +32,8 @@ import type {
   Usage,
   UserMemory,
   UserOrgSkillSettings,
+  VoiceCapabilities,
+  WebSearchSettingsView,
 } from '@overseeker/shared'
 import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
 import {
@@ -54,6 +58,9 @@ import {
   getDeviceProviders,
   getMemories,
   getUserOrgSkillSettings,
+  getVoiceCapabilities,
+  getWebSearchSettings,
+  isOwnedDevice,
   isRunnableDevice,
   listAssistants,
   listAvailablePrompts,
@@ -74,9 +81,11 @@ import {
   setMessageHidden,
   subscribeEphemeralEvents,
   subscribeEvents,
+  synthesizeSpeech,
   regenerateConversationMessage,
   selectConversationBranch,
   updateConversation,
+  updateDevice,
   updateMemory,
   updateUserOrgSkillSettings,
   uploadAttachment,
@@ -86,14 +95,22 @@ import { DiffPreview, isDiffTool } from './DiffView.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
 import { BrowserPanel } from './Browser.js'
+import {
+  ComposerControls,
+  type ComposerConnectorItem,
+  type ComposerEffort,
+  type ComposerResponseStyle,
+} from './ComposerControls.js'
 import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ContextInspector } from './ContextInspector.js'
+import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TerminalPanel } from './Terminal.js'
+import { VoiceModeControls, VoiceModeToggleButton } from './VoiceModeControls.js'
 import { extractArtifactsFromMessages } from '@overseeker/shared'
 import {
   Banner,
@@ -188,6 +205,14 @@ interface ChatProps {
   onStartNewChatOnDevice?: (deviceId: string) => void
   /** Open the Devices management view. */
   onOpenDevices?: () => void
+  /** Open the Deep Research panel from the composer Tools menu. */
+  onOpenResearch?: () => void
+  /** Native OS folder dropped onto the desktop app awaiting explicit user confirmation. */
+  droppedFolderPath?: string | null
+  /** Called once the user confirms or dismisses the dropped folder banner. */
+  onDroppedFolderConsumed?: () => void
+  /** Called when Chat updates the active device's sandbox policy after user confirmation. */
+  onDeviceUpdated?: (device: Device) => void
   /** Device tool availability flags for the right-side Workspace Panel. */
   terminalAvailable?: boolean
   filesAvailable?: boolean
@@ -385,6 +410,10 @@ export function Chat({
   onOpenSidebar,
   onStartNewChatOnDevice,
   onOpenDevices,
+  onOpenResearch,
+  droppedFolderPath = null,
+  onDroppedFolderConsumed,
+  onDeviceUpdated,
   terminalAvailable = false,
   filesAvailable = false,
   browserAvailable = false,
@@ -707,6 +736,28 @@ export function Chat({
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
+  const userClosedArtifactsRef = useRef(false)
+  const messagesHydratedForConvRef = useRef<string | null>(null)
+  const stored3dHydratedForConvRef = useRef<string | null>(null)
+  const seenArtifactIdsRef = useRef<Set<string>>(new Set())
+  const seenStored3dIdsRef = useRef<Set<string>>(new Set())
+  const turnSeqRef = useRef(0)
+  const autoOpenedTurnRef = useRef<number | null>(null)
+
+  const [effort, setEffort] = useState<ComposerEffort>('medium')
+  const [responseStyle, setResponseStyle] = useState<ComposerResponseStyle>('normal')
+  const [webSearchSettings, setWebSearchSettings] = useState<WebSearchSettingsView | null>(null)
+  const [voiceCaps, setVoiceCaps] = useState<VoiceCapabilities>({ serverTtsAvailable: false })
+  const [voiceModeEnabled, setVoiceModeEnabled] = useState(false)
+  const [folderDropBusy, setFolderDropBusy] = useState(false)
+  const [folderDropError, setFolderDropError] = useState('')
+  const stableVoiceMessageRef = useRef<{ turnSeq: number; content: string; id: string } | null>(
+    null,
+  )
+  const inputRef = useRef(input)
+  inputRef.current = input
+
   const sidePane = useResizablePane({
     storageKey: 'overseeker-pane-chat-side',
     defaultWidth: 476,
@@ -716,7 +767,21 @@ export function Chat({
     maxViewportRatio: 0.58,
   })
   function openWorkspaceTab(tab: WorkspaceRightTab) {
+    if (tab === 'artifacts') userClosedArtifactsRef.current = false
     setWorkspaceTab(tab)
+    setWorkspaceOpen(true)
+  }
+  function handleCloseWorkspacePanel() {
+    if (workspaceTab === 'artifacts') {
+      userClosedArtifactsRef.current = true
+    }
+    setWorkspaceOpen(false)
+    setWorkspaceExpanded(false)
+  }
+  function handleOpenArtifact(artifact: Artifact) {
+    userClosedArtifactsRef.current = false
+    setSelectedArtifactId(artifact.id)
+    setWorkspaceTab('artifacts')
     setWorkspaceOpen(true)
   }
   /** Message currently flashed by a search deep link. */
@@ -727,6 +792,8 @@ export function Chat({
   const [queueBusyId, setQueueBusyId] = useState<string | null>(null)
   /** Attachments uploaded for the next prompt (sent with it, then cleared). */
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
+  const pendingAttachmentsRef = useRef(pendingAttachments)
+  pendingAttachmentsRef.current = pendingAttachments
   const [attachError, setAttachError] = useState('')
   const [attaching, setAttaching] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -777,12 +844,17 @@ export function Chat({
     const seq = ++stored3dListSeqRef.current
     if (conversation.ephemeral) {
       setStored3dItems([])
+      stored3dHydratedForConvRef.current = conversation.id
       return
     }
     let cancelled = false
     listRichArtifacts({ kind: 'model3d', conversationId: conversation.id })
       .then((list) => {
         if (!cancelled && seq === stored3dListSeqRef.current) {
+          if (stored3dHydratedForConvRef.current !== conversation.id) {
+            seenStored3dIdsRef.current = new Set(list.map((item) => item.id))
+            stored3dHydratedForConvRef.current = conversation.id
+          }
           setStored3dItems(list)
         }
       })
@@ -795,6 +867,128 @@ export function Chat({
       cancelled = true
     }
   }, [conversation.id, conversation.ephemeral, filesRefreshKey, stored3dRefreshKey])
+
+  // Load workspace Web Search settings (best-effort) for the Composer Tools menu.
+  useEffect(() => {
+    if (conversation.ephemeral || conversation.sharedWithMe) {
+      setWebSearchSettings(null)
+      return
+    }
+    let cancelled = false
+    getWebSearchSettings()
+      .then((loaded) => {
+        if (!cancelled) setWebSearchSettings(loaded)
+      })
+      .catch(() => {
+        if (!cancelled) setWebSearchSettings(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversation.orgId, conversation.ephemeral, conversation.sharedWithMe])
+
+  // Check hub server-side TTS capabilities for Voice Mode (falls back to browser speechSynthesis).
+  useEffect(() => {
+    let cancelled = false
+    getVoiceCapabilities()
+      .then((caps) => {
+        if (!cancelled) setVoiceCaps(caps)
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceCaps({ serverTtsAvailable: false })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Clear stale dropped-folder error whenever a new drop path arrives or is cleared.
+  useEffect(() => {
+    setFolderDropError('')
+  }, [droppedFolderPath])
+
+  // Sync active artifact selection across streaming -> persisted ID transitions,
+  // and auto-open the right-hand Artifacts canvas when a brand-new artifact
+  // appears during streaming/completion (respecting explicit user close).
+  useEffect(() => {
+    if (messagesHydratedForConvRef.current !== conversation.id) return
+
+    if (
+      selectedArtifactId &&
+      !selectedArtifactId.startsWith('stored3d:') &&
+      !artifacts.some((item) => item.id === selectedArtifactId)
+    ) {
+      const suffixIdx = selectedArtifactId.indexOf('#artifact-')
+      if (suffixIdx >= 0) {
+        const suffix = selectedArtifactId.slice(suffixIdx)
+        const replacement = [...artifacts].reverse().find((item) => item.id.endsWith(suffix))
+        if (replacement) {
+          setSelectedArtifactId(replacement.id)
+        }
+      }
+    }
+
+    const brandNew: Artifact[] = []
+    for (const artifact of artifacts) {
+      if (!seenArtifactIdsRef.current.has(artifact.id)) {
+        seenArtifactIdsRef.current.add(artifact.id)
+        if (isAutoOpenableArtifact(artifact)) {
+          brandNew.push(artifact)
+        }
+      }
+    }
+
+    if (brandNew.length === 0) return
+    if (turnSeqRef.current === 0 && !running) return
+    if (userClosedArtifactsRef.current) return
+
+    const newest = brandNew[brandNew.length - 1]!
+    if (autoOpenedTurnRef.current !== turnSeqRef.current) {
+      autoOpenedTurnRef.current = turnSeqRef.current
+      setSelectedArtifactId(newest.id)
+      setWorkspaceTab('artifacts')
+      setWorkspaceOpen(true)
+    } else if (workspaceOpen && workspaceTab === 'artifacts') {
+      setSelectedArtifactId(newest.id)
+    }
+  }, [artifacts, conversation.id, running, selectedArtifactId, workspaceOpen, workspaceTab])
+
+  // Auto-open Artifacts canvas when a brand-new stored 3D CAD artifact arrives mid-run.
+  useEffect(() => {
+    if (stored3dHydratedForConvRef.current !== conversation.id) return
+    const brandNew: RichArtifactSummary[] = []
+    for (const item of stored3dItems) {
+      if (!seenStored3dIdsRef.current.has(item.id)) {
+        seenStored3dIdsRef.current.add(item.id)
+        brandNew.push(item)
+      }
+    }
+    if (brandNew.length === 0) return
+    if (userClosedArtifactsRef.current) return
+    const newest = brandNew[0]!
+    setSelectedArtifactId(`stored3d:${newest.id}`)
+    setWorkspaceTab('artifacts')
+    setWorkspaceOpen(true)
+  }, [stored3dItems, conversation.id])
+
+  // Latest completed assistant message with stable ID across optimistic -> DB reload
+  // so Voice Mode speaks each completed assistant turn exactly once.
+  const latestAssistantMessage = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i]
+      if (msg && msg.role === 'assistant' && !msg.rewound && msg.content.trim().length > 0) {
+        const trimmed = msg.content.trim()
+        const prev = stableVoiceMessageRef.current
+        if (prev && prev.turnSeq === turnSeqRef.current && prev.content === trimmed) {
+          return { id: prev.id, content: msg.content }
+        }
+        const resolved = { turnSeq: turnSeqRef.current, content: trimmed, id: msg.id }
+        stableVoiceMessageRef.current = resolved
+        return { id: msg.id, content: msg.content }
+      }
+    }
+    return null
+  }, [messages])
 
   const totalArtifactsCount = artifacts.length + stored3dItems.length
 
@@ -845,6 +1039,17 @@ export function Chat({
     setMcpPickerOpen(false)
     setWorkspaceOpen(false)
     setWorkspaceExpanded(false)
+    setSelectedArtifactId(null)
+    userClosedArtifactsRef.current = false
+    messagesHydratedForConvRef.current = null
+    stored3dHydratedForConvRef.current = null
+    seenArtifactIdsRef.current = new Set()
+    seenStored3dIdsRef.current = new Set()
+    turnSeqRef.current = 0
+    autoOpenedTurnRef.current = null
+    stableVoiceMessageRef.current = null
+    setEffort('medium')
+    setResponseStyle('normal')
     streamTextRef.current = ''
     runningRef.current = false
     setRunning(false)
@@ -852,10 +1057,19 @@ export function Chat({
     const isEphemeral = conversation.ephemeral === true
     ;(isEphemeral ? listEphemeralMessages(conversation.id) : listMessages(conversation.id))
       .then((loaded) => {
-        if (!cancelled) setMessages(loaded)
+        if (!cancelled) {
+          seenArtifactIdsRef.current = new Set(
+            extractArtifactsFromMessages(loaded).map((item) => item.id),
+          )
+          messagesHydratedForConvRef.current = conversation.id
+          setMessages(loaded)
+        }
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(errorMessage(err))
+        if (!cancelled) {
+          messagesHydratedForConvRef.current = conversation.id
+          setError(errorMessage(err))
+        }
       })
 
     setQueuedPrompts([])
@@ -2036,6 +2250,7 @@ export function Chat({
     ])
 
     runningRef.current = true
+    turnSeqRef.current += 1
     setRunning(true)
     const sendGeneration = streamGenerationRef.current
     try {
@@ -2049,6 +2264,7 @@ export function Chat({
           conversation.id,
           text,
           attachments.map((attachment) => attachment.id),
+          { effort, responseStyle },
         )
         if (result.queued) {
           // The device is down and the prompt was queued server-side (not
@@ -2394,6 +2610,116 @@ export function Chat({
   const canShowFilesTab = Boolean(device && (filesAvailable || device.kind === 'open-terminal'))
   const canShowDiffTab = Boolean(device && (device.kind === 'open-terminal' || device.kind === 'local'))
 
+  const canBindWorkingFolder = Boolean(
+    !conversation.ephemeral &&
+      !conversation.sharedWithMe &&
+      !conversation.archivedAt &&
+      canPickFolder,
+  )
+  const canBindWorkspaceSandbox = Boolean(
+    canBindWorkingFolder &&
+      device &&
+      device.kind === 'open-terminal' &&
+      isOwnedDevice(device, currentUserId) &&
+      !device.disconnectedAt,
+  )
+
+  const webSearchConfigured = Boolean(
+    webSearchSettings && webSearchSettings.provider !== 'disabled',
+  )
+  const browserTtsAvailable =
+    typeof window !== 'undefined' &&
+    typeof window.speechSynthesis !== 'undefined' &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  const voiceModeAvailable = voiceCaps.serverTtsAvailable || browserTtsAvailable
+
+  const composerConnectors: ComposerConnectorItem[] = [
+    ...visibleMcps.map((srv) => {
+      const target = srv.type === 'local' ? (srv.command ?? []).join(' ') : (srv.url ?? '')
+      const unavailable = mcpRemoteDevice ? undefined : srv.hubLocalUnavailableReason
+      return {
+        id: `mcp:${srv.name}`,
+        name: srv.displayName ?? srv.name,
+        description: mcpRemoteDevice
+          ? 'Managed on device (Settings → Skills & plugins)'
+          : `${srv.type}${target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''}`,
+        enabled: (enabledMcps ?? []).includes(srv.name),
+        disabled: mcpRemoteDevice || conversation.harness !== 'opencode',
+        unavailableReason: unavailable,
+      }
+    }),
+    ...deletedMcps.map((name) => ({
+      id: `mcp:${name}`,
+      name,
+      description: 'Definition deleted — switch off to run',
+      enabled: true,
+      disabled: conversation.harness !== 'opencode',
+    })),
+    ...connectedHubConnectors.map((conn) => ({
+      id: `connector:${conn.key}`,
+      name: conn.name,
+      description: conn.description,
+      enabled: enabledConnectors.includes(conn.key),
+    })),
+  ]
+
+  async function handleToggleComposerConnector(id: string) {
+    if (id.startsWith('mcp:')) {
+      await handleToggleMcpServer(id.slice(4))
+    } else if (id.startsWith('connector:')) {
+      await handleToggleConnector(id.slice(10))
+    }
+  }
+
+  function handleVoiceTranscript(spoken: string, options: { autoSend: boolean }) {
+    const trimmed = spoken.trim()
+    if (!trimmed) return
+    if (options.autoSend && !runningRef.current && !conversation.archivedAt) {
+      const currentDraft = inputRef.current.trim()
+      const combined = currentDraft ? `${currentDraft} ${trimmed}` : trimmed
+      const currentAttachments = pendingAttachmentsRef.current
+      setInput('')
+      setPendingAttachments([])
+      void submitPromptText(combined, currentAttachments)
+      return
+    }
+    setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')} ${trimmed}` : trimmed))
+    requestAnimationFrame(() => composerRef.current?.focus())
+  }
+
+  async function handleConfirmDroppedFolder(withSandbox: boolean) {
+    if (!droppedFolderPath || folderDropBusy || running) return
+    setFolderDropBusy(true)
+    setFolderDropError('')
+    try {
+      if (withSandbox && device && canBindWorkspaceSandbox) {
+        const resolvedNetwork: DeviceSandboxNetwork =
+          device.sandbox?.mode !== 'none' &&
+          (device.sandbox?.network === 'none' || device.sandbox?.network === 'full')
+            ? device.sandbox.network
+            : 'full'
+        const updatedDevice = await updateDevice(device.id, {
+          sandbox: {
+            mode: 'workspace',
+            backend: device.sandbox?.backend ?? 'auto',
+            network: resolvedNetwork,
+            workspaceRoot: droppedFolderPath,
+          },
+        })
+        onDeviceUpdated?.(updatedDevice)
+      }
+      const updatedConv = await updateConversation(conversation.id, { cwd: droppedFolderPath })
+      const resolvedPath = updatedConv.cwd ?? droppedFolderPath
+      setCwd(resolvedPath)
+      onCwdChanged?.(resolvedPath)
+      onDroppedFolderConsumed?.()
+    } catch (err: unknown) {
+      setFolderDropError(errorMessage(err))
+    } finally {
+      setFolderDropBusy(false)
+    }
+  }
+
   async function handleSelectMode(nextMode: 'standard' | 'plan' | 'computer_use') {
     if (nextMode === activeMode) return
     if (nextMode === 'plan') {
@@ -2570,7 +2896,14 @@ export function Chat({
               className={workspaceOpen ? 'chat-topbar-btn active' : 'chat-topbar-btn'}
               aria-label="Toggle workspace panel"
               aria-pressed={workspaceOpen}
-              onClick={() => setWorkspaceOpen((open) => !open)}
+              onClick={() => {
+                if (workspaceOpen) {
+                  handleCloseWorkspacePanel()
+                } else {
+                  userClosedArtifactsRef.current = false
+                  setWorkspaceOpen(true)
+                }
+              }}
             >
               <svg
                 viewBox="0 0 24 24"
@@ -2900,7 +3233,18 @@ export function Chat({
                 ) : (
                   <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
                     {message.role === 'assistant' ? (
-                      <MarkdownView source={message.content} />
+                      <MarkdownView
+                        source={message.content}
+                        artifacts={artifacts}
+                        activeArtifactId={
+                          workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
+                        }
+                        onOpenArtifact={handleOpenArtifact}
+                        onDownloadArtifact={downloadArtifactFile}
+                        collapseArtifacts
+                        streaming={false}
+                        messageId={message.id}
+                      />
                     ) : (
                       message.content
                     )}
@@ -3231,7 +3575,18 @@ export function Chat({
                 <span className="msg-role">assistant</span>
               </div>
               <div className="msg-content msg-markdown">
-                <MarkdownView source={streamText} />
+                <MarkdownView
+                  source={streamText}
+                  artifacts={artifacts}
+                  activeArtifactId={
+                    workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
+                  }
+                  onOpenArtifact={handleOpenArtifact}
+                  onDownloadArtifact={downloadArtifactFile}
+                  collapseArtifacts
+                  streaming={true}
+                  messageId="streaming"
+                />
               </div>
               {(() => {
                 const liveSources = extractWebSearchCitations(tools)
@@ -3307,6 +3662,62 @@ export function Chat({
         </div>
       ) : (
       <div className="composer-shell">
+      {droppedFolderPath ? (
+        <Banner
+          tone="accent"
+          role="status"
+          className="chat-folder-drop-banner"
+          action={
+            <ButtonGroup>
+              {canBindWorkspaceSandbox ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={folderDropBusy || running}
+                  onClick={() => void handleConfirmDroppedFolder(true)}
+                >
+                  {folderDropBusy ? 'Binding…' : 'Bind folder + Workspace sandbox'}
+                </Button>
+              ) : null}
+              {canBindWorkingFolder ? (
+                <Button
+                  variant={canBindWorkspaceSandbox ? 'secondary' : 'primary'}
+                  size="sm"
+                  disabled={folderDropBusy || running}
+                  onClick={() => void handleConfirmDroppedFolder(false)}
+                >
+                  Working folder only
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={folderDropBusy}
+                onClick={() => {
+                  setFolderDropError('')
+                  onDroppedFolderConsumed?.()
+                }}
+              >
+                Dismiss
+              </Button>
+            </ButtonGroup>
+          }
+        >
+          <strong>Bind dropped folder?</strong>{' '}
+          <code className="chat-folder-drop-path">{droppedFolderPath}</code>
+          {!canBindWorkingFolder ? (
+            <span> — Cannot bind a working folder on this conversation.</span>
+          ) : !canBindWorkspaceSandbox ? (
+            <span>
+              {' '}
+              {device?.kind !== 'open-terminal'
+                ? '— Working folder only (workspace sandboxing requires a paired open-terminal device).'
+                : '— Working folder only (only the device owner can change workspace sandbox mode).'}
+            </span>
+          ) : null}
+          {folderDropError ? <div className="error small">{folderDropError}</div> : null}
+        </Banner>
+      ) : null}
       <form
         className={dragOver ? 'composer composer-card drag-over' : 'composer composer-card'}
         onSubmit={handleSend}
@@ -3498,6 +3909,21 @@ export function Chat({
           onPaste={handleComposerPaste}
         />
 
+        <VoiceModeControls
+          hideToggle
+          enabled={voiceModeEnabled}
+          onEnabledChange={setVoiceModeEnabled}
+          disabled={Boolean(conversation.archivedAt)}
+          conversationId={conversation.id}
+          isResponding={running}
+          latestAssistantMessage={latestAssistantMessage}
+          serverTtsAvailable={voiceCaps.serverTtsAvailable}
+          defaultVoice={voiceCaps.defaultVoice}
+          onSpeakText={synthesizeSpeech}
+          onTranscript={handleVoiceTranscript}
+          onError={(msg) => setAttachError(msg)}
+        />
+
         <div className="composer-bar">
           <div className="composer-bar-left">
             <DropdownMenu
@@ -3682,37 +4108,53 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
-            {conversation.harness === 'opencode' &&
-            !conversation.ephemeral &&
-            (browserBridgeStatus?.paired || browserBridge) ? (
-              <button
-                type="button"
-                className={browserBridge ? 'composer-chip-btn active' : 'composer-chip-btn'}
-                aria-pressed={browserBridge}
-                aria-label={
-                  browserBridge
-                    ? 'Disable My Chrome extension bridge for this conversation'
-                    : 'Enable My Chrome extension bridge for this conversation'
-                }
-                title={
-                  browserBridgeStatus?.online
-                    ? `My Chrome online (${browserBridgeStatus.approvedTabs.length} approved tab(s))`
-                    : 'My Chrome extension paired (currently offline)'
-                }
-                disabled={
-                  browserBridgeBusy ||
-                  Boolean(conversation.archivedAt) ||
-                  (running && !browserBridge)
-                }
-                onClick={() => void handleBrowserBridgeChange(!browserBridge)}
-              >
-                <span
-                  className={`dot ${browserBridgeStatus?.online ? 'online' : 'offline'}`}
-                  aria-hidden="true"
-                />
-                <span className="composer-chip-label">My Chrome</span>
-              </button>
-            ) : null}
+            <ComposerControls
+              disabled={Boolean(conversation.archivedAt)}
+              running={running}
+              webSearchAvailable={webSearchConfigured}
+              webSearchEnabled={webSearchConfigured && !planMode}
+              onToggleWebSearch={webSearchConfigured ? undefined : () => {}}
+              deepResearchAvailable={Boolean(onOpenResearch) && !conversation.ephemeral}
+              onOpenDeepResearch={onOpenResearch}
+              computerUseAvailable={
+                conversation.harness === 'opencode' && device?.kind === 'open-terminal'
+              }
+              computerUseEnabled={computerUse}
+              computerUseBusy={computerUseBusy}
+              onToggleComputerUse={(enabled) =>
+                handleSelectMode(enabled ? 'computer_use' : 'standard')
+              }
+              browserBridgeAvailable={
+                conversation.harness === 'opencode' &&
+                !conversation.ephemeral &&
+                Boolean(browserBridgeStatus?.paired || browserBridge)
+              }
+              browserBridgeEnabled={browserBridge}
+              browserBridgeOnline={Boolean(browserBridgeStatus?.online)}
+              browserBridgeBusy={browserBridgeBusy}
+              onToggleBrowserBridge={handleBrowserBridgeChange}
+              connectors={!conversation.ephemeral ? composerConnectors : undefined}
+              connectorsBusy={mcpBusy}
+              connectorsDisabledNote={
+                planMode
+                  ? 'Plan mode is on — org MCP servers and write connectors are paused.'
+                  : undefined
+              }
+              onToggleConnector={(id) => handleToggleComposerConnector(id)}
+              onOpenConnectorsDialog={
+                !conversation.ephemeral && hasMcpOrConnectors
+                  ? () => setMcpPickerOpen(true)
+                  : undefined
+              }
+              workingFolder={canPickFolder ? cwd : undefined}
+              canPickWorkingFolder={canPickFolder && Boolean(device) && !conversation.ephemeral}
+              workingFolderBusy={cwdBusy}
+              onPickWorkingFolder={() => setFolderPickerOpen(true)}
+              effort={effort}
+              onEffortChange={setEffort}
+              responseStyle={responseStyle}
+              onResponseStyleChange={setResponseStyle}
+            />
 
             {conversation.harness === 'opencode' ? (
               <DropdownMenu
@@ -3758,6 +4200,14 @@ export function Chat({
                 ) : null}
               </DropdownMenu>
             ) : null}
+
+            <VoiceModeToggleButton
+              enabled={voiceModeEnabled}
+              available={voiceModeAvailable}
+              disabled={Boolean(conversation.archivedAt)}
+              phase={running ? 'thinking' : 'idle'}
+              onToggle={() => setVoiceModeEnabled((v) => !v)}
+            />
 
             <DictationButton
               compact
@@ -3997,10 +4447,7 @@ export function Chat({
                 className="chat-topbar-btn"
                 aria-label="Close workspace panel"
                 title="Close workspace panel"
-                onClick={() => {
-                  setWorkspaceOpen(false)
-                  setWorkspaceExpanded(false)
-                }}
+                onClick={handleCloseWorkspacePanel}
               >
                 ×
               </button>
@@ -4152,7 +4599,11 @@ export function Chat({
                           <button
                             type="button"
                             className="workspace-artifact-item"
-                            onClick={() => setWorkspaceTab('artifacts')}
+                            onClick={() => {
+                              userClosedArtifactsRef.current = false
+                              setSelectedArtifactId(`stored3d:${item.id}`)
+                              setWorkspaceTab('artifacts')
+                            }}
                           >
                             <span className="workspace-artifact-title">{item.title}</span>
                             <Tag tone="accent">model3d</Tag>
@@ -4164,7 +4615,7 @@ export function Chat({
                           <button
                             type="button"
                             className="workspace-artifact-item"
-                            onClick={() => setWorkspaceTab('artifacts')}
+                            onClick={() => handleOpenArtifact(artifact)}
                           >
                             <span className="workspace-artifact-title">{artifact.title}</span>
                             <Tag tone="neutral">{artifact.kind}</Tag>
@@ -4210,6 +4661,8 @@ export function Chat({
             ) : (
               <ArtifactsPanel
                 artifacts={artifacts}
+                selectedArtifactId={selectedArtifactId}
+                onSelectArtifact={setSelectedArtifactId}
                 conversationId={conversation.ephemeral ? undefined : conversation.id}
                 currentUserId={currentUserId}
                 device={device}
@@ -4230,7 +4683,7 @@ export function Chat({
                     ),
                   )
                 }}
-                onClose={() => setWorkspaceOpen(false)}
+                onClose={handleCloseWorkspacePanel}
               />
             )}
           </div>
@@ -4668,6 +5121,12 @@ export function Chat({
       ) : null}
     </div>
   )
+}
+
+function isAutoOpenableArtifact(artifact: Artifact): boolean {
+  if (artifact.kind !== 'code') return true
+  const lineCount = artifact.content.length === 0 ? 0 : artifact.content.split('\n').length
+  return lineCount >= 10 || artifact.content.length >= 360
 }
 
 function shortChatPath(path: string): string {

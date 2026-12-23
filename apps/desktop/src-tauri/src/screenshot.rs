@@ -2,14 +2,18 @@
 //!
 //! Captures a user-selected screen region or window using the OS native tool
 //! (`screencapture -i -x` on macOS, `grim`/`slurp` or `gnome-screenshot` on
-//! Linux), uploads the PNG to the hub's single-use `/api/account/pending-screenshot`
-//! staging route with the keychain session cookie + CSRF token, deletes the
-//! temp file immediately, and navigates the main window to `/?screenshot=<id>`
-//! so the active chat composer attaches it without exposing any Tauri IPC to
-//! the remote webview.
+//! Linux, or Windows native snipping via `explorer.exe ms-screenclip:` +
+//! clipboard image polling on Windows), uploads the PNG to the hub's single-use
+//! `/api/account/pending-screenshot` staging route with the keychain session
+//! cookie + CSRF token, deletes the temp file immediately in all exit paths,
+//! and navigates the main or quick-entry window to `/?screenshot=<id>` or
+//! `/?quick=1&screenshot=<id>` (preferring a same-origin CustomEvent when the
+//! webview is already on the hub origin).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(any(target_os = "windows", test))]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -110,6 +114,7 @@ pub fn encode_base64(input: &[u8]) -> String {
 }
 
 static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Mode-0700 per-capture private directory under `app_cache_dir()` (fallback
 /// temp_dir) that automatically deletes itself and any captured PNG on drop
@@ -328,6 +333,241 @@ fn capture_linux_png(cache_base: &Path) -> Result<Option<Vec<u8>>, String> {
     })
 }
 
+/// Maximum timeout (in milliseconds) to wait for a Windows snipping clipboard
+/// image update before treating the capture as cancelled.
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_CAPTURE_TIMEOUT_MS: u64 = 60_000;
+
+/// Encode a PowerShell script as UTF-16LE standard Base64 for
+/// `powershell.exe -EncodedCommand`, eliminating all Windows `CreateProcessW`
+/// newline/quote escaping hazards.
+#[cfg(any(target_os = "windows", test))]
+fn encode_powershell_command(script: &str) -> String {
+    let mut utf16le = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        utf16le.extend_from_slice(&unit.to_le_bytes());
+    }
+    encode_base64(&utf16le)
+}
+
+/// PowerShell script that captures the baseline Win32 clipboard sequence number,
+/// signals `READY`, polls `GetClipboardSequenceNumber()` +
+/// `System.Windows.Forms.Clipboard::GetImage()` for up to 60s (with early
+/// cancel detection when `ScreenClippingHost` or a newly launched
+/// `SnippingTool` overlay exits), and saves the PNG to
+/// `$env:OVERSEEKER_SCREENSHOT_OUT` without interpolating any path into script
+/// source.
+#[cfg(any(target_os = "windows", test))]
+fn windows_powershell_clipboard_script() -> &'static str {
+    concat!(
+        "$ErrorActionPreference = 'Stop'\n",
+        "Add-Type -AssemblyName System.Windows.Forms\n",
+        "Add-Type -AssemblyName System.Drawing\n",
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class OverseekerClipSeq { [DllImport(\"user32.dll\")] public static extern uint GetClipboardSequenceNumber(); }'\n",
+        "$outPath = $env:OVERSEEKER_SCREENSHOT_OUT\n",
+        "if ([string]::IsNullOrWhiteSpace($outPath)) { exit 2 }\n",
+        "$timeoutMs = 60000\n",
+        "if ($env:OVERSEEKER_SCREENSHOT_TIMEOUT_MS) { [void][int]::TryParse($env:OVERSEEKER_SCREENSHOT_TIMEOUT_MS, [ref]$timeoutMs) }\n",
+        "$initialSeq = [OverseekerClipSeq]::GetClipboardSequenceNumber()\n",
+        "$initialSnipIds = @(Get-Process -Name SnippingTool -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)\n",
+        "[Console]::Out.WriteLine('READY')\n",
+        "[Console]::Out.Flush()\n",
+        "$seenOverlay = $false\n",
+        "$overlayGoneTicks = 0\n",
+        "$sw = [System.Diagnostics.Stopwatch]::StartNew()\n",
+        "while ($sw.ElapsedMilliseconds -lt $timeoutMs) {\n",
+        "  Start-Sleep -Milliseconds 150\n",
+        "  $seq = [OverseekerClipSeq]::GetClipboardSequenceNumber()\n",
+        "  if ($seq -ne $initialSeq) {\n",
+        "    try {\n",
+        "      if ([System.Windows.Forms.Clipboard]::ContainsImage()) {\n",
+        "        $img = [System.Windows.Forms.Clipboard]::GetImage()\n",
+        "        if ($null -ne $img) {\n",
+        "          try {\n",
+        "            $img.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)\n",
+        "          } finally {\n",
+        "            $img.Dispose()\n",
+        "          }\n",
+        "          [Console]::Out.WriteLine('CAPTURED')\n",
+        "          [Console]::Out.Flush()\n",
+        "          exit 0\n",
+        "        }\n",
+        "      }\n",
+        "    } catch {\n",
+        "    }\n",
+        "  }\n",
+        "  $overlay = @(Get-Process -Name ScreenClippingHost -ErrorAction SilentlyContinue)\n",
+        "  $newSnip = @(Get-Process -Name SnippingTool -ErrorAction SilentlyContinue | Where-Object { $initialSnipIds -notcontains $_.Id })\n",
+        "  if ($overlay.Count -gt 0 -or $newSnip.Count -gt 0) {\n",
+        "    $seenOverlay = $true\n",
+        "    $overlayGoneTicks = 0\n",
+        "  } elseif ($seenOverlay) {\n",
+        "    $overlayGoneTicks++\n",
+        "    if ($overlayGoneTicks -ge 10) { break }\n",
+        "  }\n",
+        "}\n",
+        "[Console]::Out.WriteLine('TIMEOUT')\n",
+        "[Console]::Out.Flush()\n",
+        "exit 0\n"
+    )
+}
+
+/// Build the `explorer.exe ms-screenclip:` launch command with
+/// `CREATE_NO_WINDOW` on Windows.
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_snip_launch_command() -> Command {
+    let mut cmd = Command::new("explorer.exe");
+    cmd.arg("ms-screenclip:");
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::local_agent::CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Build the hidden STA PowerShell clipboard-polling command using
+/// `-EncodedCommand` (UTF-16LE Base64), passing the private PNG destination
+/// strictly via `OVERSEEKER_SCREENSHOT_OUT`.
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_clipboard_poll_command(out_path: &Path, timeout_ms: u64) -> Command {
+    let encoded = encode_powershell_command(windows_powershell_clipboard_script());
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-STA",
+        "-EncodedCommand",
+        &encoded,
+    ]);
+    cmd.env("OVERSEEKER_SCREENSHOT_OUT", out_path);
+    cmd.env("OVERSEEKER_SCREENSHOT_TIMEOUT_MS", timeout_ms.to_string());
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::local_agent::CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum WindowsCaptureOutcome {
+    Captured,
+    Cancelled,
+    Failed(String),
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn classify_windows_poll_output(
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> WindowsCaptureOutcome {
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    if success && lines.iter().any(|&line| line == "CAPTURED") {
+        return WindowsCaptureOutcome::Captured;
+    }
+    if success && lines.iter().any(|&line| line == "TIMEOUT") {
+        return WindowsCaptureOutcome::Cancelled;
+    }
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        WindowsCaptureOutcome::Failed(
+            "Windows clipboard screenshot capture exited unexpectedly".to_string(),
+        )
+    } else {
+        WindowsCaptureOutcome::Failed(format!(
+            "Windows clipboard screenshot capture failed: {}",
+            detail.chars().take(240).collect::<String>()
+        ))
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn capture_windows_png_with_runner(
+    cache_base: &Path,
+    runner: impl FnOnce(&Path) -> Result<WindowsCaptureOutcome, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let capture_dir = PrivateCaptureDir::create(cache_base)?;
+    let out_path = capture_dir.file_path();
+    match runner(&out_path)? {
+        WindowsCaptureOutcome::Captured => {
+            let data = std::fs::read(&out_path)
+                .map_err(|e| format!("cannot read captured Windows screenshot: {e}"))?;
+            validate_png_bytes(&data)?;
+            Ok(Some(data))
+        }
+        WindowsCaptureOutcome::Cancelled => Ok(None),
+        WindowsCaptureOutcome::Failed(err) => Err(err),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn capture_windows_png(cache_base: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::{BufRead, BufReader, Read};
+
+    capture_windows_png_with_runner(cache_base, |out_path| {
+        let mut child = build_windows_clipboard_poll_command(out_path, WINDOWS_CAPTURE_TIMEOUT_MS)
+            .spawn()
+            .map_err(|e| format!("cannot start Windows clipboard watcher: {e}"))?;
+
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Windows clipboard watcher stdout unavailable".to_string());
+        };
+        let mut reader = BufReader::new(stdout);
+        let mut ready_line = String::new();
+        let read_bytes = reader
+            .read_line(&mut ready_line)
+            .map_err(|e| format!("cannot read Windows clipboard watcher readiness: {e}"))?;
+        if read_bytes == 0 || ready_line.trim() != "READY" {
+            let status = child.wait();
+            let mut err_text = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err_text);
+            }
+            return Ok(classify_windows_poll_output(
+                status.map(|s| s.success()).unwrap_or(false),
+                &ready_line,
+                &err_text,
+            ));
+        }
+
+        // Launch the native Windows Snipping Tool overlay after baseline
+        // clipboard sequence capture so there is no race condition.
+        if let Err(e) = build_windows_snip_launch_command().spawn() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("cannot launch Windows Snipping Tool (ms-screenclip:): {e}"));
+        }
+
+        let mut rest_stdout = String::new();
+        let _ = reader.read_to_string(&mut rest_stdout);
+        let status = child
+            .wait()
+            .map_err(|e| format!("Windows clipboard watcher wait failed: {e}"))?;
+        let mut err_text = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut err_text);
+        }
+        Ok(classify_windows_poll_output(
+            status.success(),
+            &rest_stdout,
+            &err_text,
+        ))
+    })
+}
+
 /// Run the platform's interactive region/window capture.
 /// Returns `Ok(None)` when the user cancels (Esc) without capturing.
 fn capture_interactive_png(cache_base: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -339,7 +579,11 @@ fn capture_interactive_png(cache_base: &Path) -> Result<Option<Vec<u8>>, String>
     {
         capture_linux_png(cache_base)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        capture_windows_png(cache_base)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = cache_base;
         Err("native screenshot capture is not implemented on this OS yet".to_string())
@@ -425,6 +669,7 @@ pub fn capture_and_open_screenshot(app: &AppHandle) {
 }
 
 fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_cancel: bool) {
+    let my_gen = ACTIVE_CAPTURE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(hub) = resolve_hub_url(&handle) else {
@@ -448,7 +693,7 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
             match tokio::task::spawn_blocking(move || capture_interactive_png(&cache_base)).await {
                 Ok(Ok(Some(bytes))) => bytes,
                 Ok(Ok(None)) => {
-                    if restore_on_cancel {
+                    if restore_on_cancel && ACTIVE_CAPTURE_GEN.load(Ordering::SeqCst) == my_gen {
                         if let Some(window) = handle.get_webview_window(target_window) {
                             let _ = window.show();
                             let _ = window.set_focus();
@@ -458,7 +703,7 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
                 }
                 Ok(Err(e)) => {
                     eprintln!("[overseeker-desktop] screenshot capture failed: {e}");
-                    if restore_on_cancel {
+                    if restore_on_cancel && ACTIVE_CAPTURE_GEN.load(Ordering::SeqCst) == my_gen {
                         if let Some(window) = handle.get_webview_window(target_window) {
                             let _ = window.show();
                             let _ = window.set_focus();
@@ -471,6 +716,10 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
                     return;
                 }
             };
+
+        if ACTIVE_CAPTURE_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
 
         let id = match upload_pending_screenshot(&hub, &token, &captured).await {
             Ok(id) => id,
@@ -703,5 +952,124 @@ mod tests {
             _ => Ok(command_output(true, b"not a png at all")),
         });
         assert!(outcome.is_err(), "{outcome:?}");
+    }
+
+    #[test]
+    fn windows_snip_and_clipboard_commands_are_silent_sta_and_safe() {
+        use std::ffi::OsStr;
+
+        let snip = build_windows_snip_launch_command();
+        assert_eq!(snip.get_program(), OsStr::new("explorer.exe"));
+        let snip_args: Vec<&OsStr> = snip.get_args().collect();
+        assert_eq!(snip_args, vec![OsStr::new("ms-screenclip:")]);
+
+        let out_path = PathBuf::from(r"C:\Users\demo\AppData\Local\overseeker\capture'test.png");
+        let ps = build_windows_clipboard_poll_command(&out_path, WINDOWS_CAPTURE_TIMEOUT_MS);
+        assert_eq!(ps.get_program(), OsStr::new("powershell.exe"));
+        let ps_args: Vec<String> = ps
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(ps_args.contains(&"-NoProfile".to_string()));
+        assert!(ps_args.contains(&"-NonInteractive".to_string()));
+        assert!(ps_args.contains(&"-WindowStyle".to_string()));
+        assert!(ps_args.contains(&"Hidden".to_string()));
+        assert!(ps_args.contains(&"-STA".to_string()));
+        assert!(ps_args.contains(&"-EncodedCommand".to_string()));
+        assert!(!ps_args.contains(&"-Command".to_string()));
+
+        // EncodedCommand must be pure ASCII Base64 UTF-16LE with no raw newlines or quotes.
+        let encoded_idx = ps_args
+            .iter()
+            .position(|a| a == "-EncodedCommand")
+            .expect("-EncodedCommand flag");
+        let encoded_arg = &ps_args[encoded_idx + 1];
+        assert!(encoded_arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')));
+        assert_eq!(
+            encoded_arg,
+            &encode_powershell_command(windows_powershell_clipboard_script())
+        );
+        // Verify UTF-16LE encoding vector: "A" (0x41, 0x00) -> "QQA="
+        assert_eq!(encode_powershell_command("A"), "QQA=");
+
+        let script = windows_powershell_clipboard_script();
+        assert!(script.contains("GetClipboardSequenceNumber"));
+        assert!(script.contains("System.Windows.Forms.Clipboard]::GetImage()"));
+        assert!(script.contains("OVERSEEKER_SCREENSHOT_OUT"));
+        assert!(script.contains("ScreenClippingHost"));
+        assert!(script.contains("SnippingTool"));
+        // Output path must come via env var, never interpolated into script text.
+        assert!(!script.contains("capture'test.png"));
+
+        let envs: std::collections::HashMap<_, _> = ps
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(OsStr::new("OVERSEEKER_SCREENSHOT_OUT"))
+                .and_then(|v| v.as_deref()),
+            Some(out_path.as_os_str())
+        );
+        assert_eq!(
+            envs.get(OsStr::new("OVERSEEKER_SCREENSHOT_TIMEOUT_MS"))
+                .and_then(|v| v.as_deref()),
+            Some(OsStr::new("60000"))
+        );
+    }
+
+    #[test]
+    fn windows_capture_runner_validates_png_enforces_size_and_cleans_temp_file_on_all_paths() {
+        let base = std::env::temp_dir();
+
+        // 1. Successful valid PNG capture -> returns bytes and removes temp dir.
+        let mut seen_path = None;
+        let captured = capture_windows_png_with_runner(&base, |path| {
+            seen_path = Some(path.to_path_buf());
+            std::fs::write(path, png_bytes()).unwrap();
+            Ok(WindowsCaptureOutcome::Captured)
+        })
+        .expect("valid windows png");
+        assert_eq!(captured, Some(png_bytes()));
+        let path1 = seen_path.unwrap();
+        assert!(!path1.exists());
+        assert!(!path1.parent().unwrap().exists());
+
+        // 2. Timeout / cancel -> returns Ok(None) and removes temp dir.
+        let mut cancel_path = None;
+        let cancelled = capture_windows_png_with_runner(&base, |path| {
+            cancel_path = Some(path.to_path_buf());
+            Ok(WindowsCaptureOutcome::Cancelled)
+        })
+        .expect("timeout is cancellation");
+        assert!(cancelled.is_none());
+        assert!(!cancel_path.unwrap().parent().unwrap().exists());
+
+        // 3. Oversized (> MAX_SCREENSHOT_BYTES) -> returns Err and removes temp dir.
+        let mut big_path = None;
+        let oversized = capture_windows_png_with_runner(&base, |path| {
+            big_path = Some(path.to_path_buf());
+            let mut buf = PNG_MAGIC.to_vec();
+            buf.resize(MAX_SCREENSHOT_BYTES + 1, 0);
+            std::fs::write(path, buf).unwrap();
+            Ok(WindowsCaptureOutcome::Captured)
+        });
+        assert!(oversized.is_err());
+        assert!(!big_path.unwrap().parent().unwrap().exists());
+
+        // 4. Output classifier handles CAPTURED, TIMEOUT, and error paths.
+        assert_eq!(
+            classify_windows_poll_output(true, "READY\nCAPTURED\n", ""),
+            WindowsCaptureOutcome::Captured
+        );
+        assert_eq!(
+            classify_windows_poll_output(true, "TIMEOUT\n", ""),
+            WindowsCaptureOutcome::Cancelled
+        );
+        assert!(matches!(
+            classify_windows_poll_output(false, "", "clipboard error"),
+            WindowsCaptureOutcome::Failed(_)
+        ));
     }
 }

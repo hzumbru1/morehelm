@@ -6,7 +6,7 @@
  * harness is deterministic and is limited to tests or explicitly enabled
  * development; the ACP harness is the real agent bridge and stays optional.
  */
-import type { HarnessId, StreamEvent } from '@overseeker/shared'
+import type { HarnessId, PromptEffort, StreamEvent } from '@overseeker/shared'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import {
   AcpHarness,
@@ -101,6 +101,12 @@ export interface HarnessStartInput {
    * the mock harness.
    */
   mcpServers?: McpServer[]
+  /**
+   * Optional per-turn thinking / reasoning effort (`low` | `medium` | `high`).
+   * Applied best-effort via ACP `thought_level` / `effort` session config
+   * option when advertised by the agent; ignored by the mock harness.
+   */
+  effort?: PromptEffort
 }
 
 export interface HarnessRun {

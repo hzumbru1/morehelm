@@ -80,6 +80,8 @@ import type {
   OrgSkill,
   Project,
   ProjectSearchResponse,
+  PromptEffort,
+  PromptResponseStyle,
   PromptResult,
   SavedPrompt,
   ProviderCredential,
@@ -115,6 +117,7 @@ import type {
   StreamEvent,
   Usage,
   UserSession,
+  VoiceCapabilities,
 } from '@overseeker/shared'
 
 /** Error thrown for non-2xx responses (and network failures, with status 0). */
@@ -1654,6 +1657,17 @@ export function updateConversation(
 }
 
 /**
+ * `PATCH /api/conversations/:id/pin` — star/pin or unstar/unpin a conversation
+ * (creator only).
+ */
+export function pinConversation(id: string, pinned: boolean): Promise<Conversation> {
+  return request<Conversation>(`/api/conversations/${encodeURIComponent(id)}/pin`, {
+    method: 'PATCH',
+    body: JSON.stringify({ pinned }),
+  })
+}
+
+/**
  * `POST /api/conversations/:id/archive` — archive a conversation: it
  * keeps everything but leaves the default list and refuses new prompts
  * until restored. Creator only (per-user visibility round).
@@ -2453,14 +2467,22 @@ export function runWebSearch(query: string, limit = 6): Promise<WebSearchRespons
   return post<WebSearchResponse>('/api/web-search', { query, limit })
 }
 
+export interface SendPromptOptions {
+  effort?: PromptEffort
+  responseStyle?: PromptResponseStyle
+}
+
 export function sendPrompt(
   conversationId: string,
   text: string,
   attachmentIds?: string[],
+  options?: SendPromptOptions,
 ): Promise<PromptResult> {
   return post<PromptResult>(`/api/conversations/${encodeURIComponent(conversationId)}/prompt`, {
     text,
     ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+    ...(options?.effort ? { effort: options.effort } : {}),
+    ...(options?.responseStyle ? { responseStyle: options.responseStyle } : {}),
   })
 }
 
@@ -5501,6 +5523,49 @@ export function transcribeAudio(input: {
   language?: string
 }): Promise<TranscribeResult> {
   return post<TranscribeResult>('/api/transcribe', input)
+}
+
+/** `GET /api/voice/capabilities` — whether hub server-side TTS synthesis is configured. */
+export function getVoiceCapabilities(): Promise<VoiceCapabilities> {
+  return request<VoiceCapabilities>('/api/voice/capabilities')
+}
+
+/**
+ * `POST /api/voice/speak` — synthesize speech audio via the hub's configured
+ * OpenAI-compatible TTS backend. Returns the raw `audio/*` Blob.
+ */
+export async function synthesizeSpeech(
+  text: string,
+  opts?: { voice?: string; signal?: AbortSignal },
+): Promise<Blob> {
+  let response: Response
+  try {
+    response = await doFetch('/api/voice/speak', {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        ...(opts?.voice ? { voice: opts.voice } : {}),
+      }),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+    })
+  } catch (err) {
+    if (opts?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err
+    }
+    throw new ApiError(0, 'network error — is the server running on :8787?')
+  }
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => '')
+    let message = `request failed (${response.status})`
+    try {
+      const data: unknown = JSON.parse(bodyText)
+      if (isRecord(data) && typeof data.error === 'string' && data.error) message = data.error
+    } catch {
+      /* keep fallback */
+    }
+    throw new ApiError(response.status, message)
+  }
+  return response.blob()
 }
 
 /* ----------------------------------------------------- diff / PR pane -- */

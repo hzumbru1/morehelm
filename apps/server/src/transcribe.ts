@@ -29,7 +29,15 @@ import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import type { TranscribeResult, TranscribeStatus } from '@overseeker/shared'
+import type { TranscribeResult, TranscribeStatus, VoiceCapabilities } from '@overseeker/shared'
+import {
+  SsrfBlockedError,
+  SsrfRedirectError,
+  SsrfResponseTooLargeError,
+  ssrfSafeFetch,
+  validateOutboundUrl,
+  type DnsLookupFn,
+} from './ssrf.js'
 import { BadRequestError, HttpError } from './tenancy.js'
 
 const execFileAsync = promisify(execFile)
@@ -660,4 +668,189 @@ async function transcribeWithConfig(
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Optional self-hosted TTS proxy for hands-free voice mode                  */
+/* ------------------------------------------------------------------------- */
+
+export const OVERSEEKER_TTS_BASE_URL_ENV = 'OVERSEEKER_TTS_BASE_URL'
+export const OVERSEEKER_TTS_API_KEY_ENV = 'OVERSEEKER_TTS_API_KEY'
+export const OVERSEEKER_TTS_MODEL_ENV = 'OVERSEEKER_TTS_MODEL'
+export const OVERSEEKER_TTS_VOICE_ENV = 'OVERSEEKER_TTS_VOICE'
+export const OVERSEEKER_TTS_TIMEOUT_MS_ENV = 'OVERSEEKER_TTS_TIMEOUT_MS'
+
+export const MAX_TTS_TEXT_LENGTH = 4_000
+export const MAX_TTS_VOICE_LENGTH = 64
+export const MAX_TTS_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MiB
+export const DEFAULT_TTS_MODEL = 'tts-1'
+export const DEFAULT_TTS_VOICE = 'alloy'
+const DEFAULT_TTS_TIMEOUT_MS = 30_000
+const MAX_TTS_TIMEOUT_MS = 60_000
+
+const TTS_VOICE_RE = /^[A-Za-z0-9_-]{1,64}$/
+const AUDIO_CONTENT_TYPE_RE = /^audio\/[a-z0-9.+-]+$/i
+
+/** Validate TTS input text: non-empty trimmed string bounded to {@link MAX_TTS_TEXT_LENGTH}. */
+export function parseTtsText(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('text must be a non-empty string')
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    throw new BadRequestError('text must not be empty')
+  }
+  if (trimmed.length > MAX_TTS_TEXT_LENGTH) {
+    throw new BadRequestError(`text must be ${MAX_TTS_TEXT_LENGTH} characters or fewer`)
+  }
+  return trimmed
+}
+
+/** Validate optional TTS voice identifier (strictly `[A-Za-z0-9_-]{1,64}`). */
+export function parseTtsVoice(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || !TTS_VOICE_RE.test(raw)) {
+    throw new BadRequestError(
+      `voice must be 1..${MAX_TTS_VOICE_LENGTH} alphanumeric, dash, or underscore characters`,
+    )
+  }
+  return raw
+}
+
+function buildTtsSpeechEndpoint(rawBaseUrl: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(rawBaseUrl.trim())
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  parsed.pathname = cleanPath.endsWith('/audio/speech') ? cleanPath : `${cleanPath}/audio/speech`
+  parsed.hash = ''
+  return parsed.toString()
+}
+
+function resolveDefaultTtsVoice(env: NodeJS.ProcessEnv): string {
+  const configured = env[OVERSEEKER_TTS_VOICE_ENV]?.trim()
+  return configured && TTS_VOICE_RE.test(configured) ? configured : DEFAULT_TTS_VOICE
+}
+
+function resolveTtsTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const raw = Number(env[OVERSEEKER_TTS_TIMEOUT_MS_ENV])
+  return Number.isInteger(raw) && raw > 0 ? Math.min(raw, MAX_TTS_TIMEOUT_MS) : DEFAULT_TTS_TIMEOUT_MS
+}
+
+function normalizeAudioContentType(rawHeader: string | string[] | null | undefined): string | null {
+  const first = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  if (typeof first !== 'string') return null
+  const base = first.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  return AUDIO_CONTENT_TYPE_RE.test(base) ? base : null
+}
+
+/**
+ * Report whether server-side OpenAI-compatible TTS synthesis is configured and
+ * passes static URL/SSRF validation. Never exposes upstream URLs or API keys.
+ */
+export async function getVoiceCapabilities(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<VoiceCapabilities> {
+  const rawBaseUrl = env[OVERSEEKER_TTS_BASE_URL_ENV]?.trim()
+  if (!rawBaseUrl) return { serverTtsAvailable: false }
+  const endpoint = buildTtsSpeechEndpoint(rawBaseUrl)
+  if (!endpoint) return { serverTtsAvailable: false }
+  try {
+    await validateOutboundUrl(endpoint, {
+      policy: 'device',
+      resolveDns: false,
+      label: OVERSEEKER_TTS_BASE_URL_ENV,
+    })
+  } catch {
+    return { serverTtsAvailable: false }
+  }
+  return {
+    serverTtsAvailable: true,
+    defaultVoice: resolveDefaultTtsVoice(env),
+  }
+}
+
+/**
+ * Proxy text-to-speech synthesis to `${OVERSEEKER_TTS_BASE_URL}/audio/speech`
+ * through IP-pinned `ssrfSafeFetch` (`policy: 'device'`), enforcing `audio/*`
+ * responses and a 10 MiB hard cap without ever leaking upstream keys or raw
+ * internal errors.
+ */
+export async function synthesizeSpeechServer(
+  input: { text: string; voice?: string },
+  options: { env?: NodeJS.ProcessEnv; lookup?: DnsLookupFn } = {},
+): Promise<{ audio: Buffer; contentType: string }> {
+  const env = options.env ?? process.env
+  const rawBaseUrl = env[OVERSEEKER_TTS_BASE_URL_ENV]?.trim()
+  if (!rawBaseUrl) {
+    throw new HttpError(503, 'server text-to-speech is not configured on this hub')
+  }
+  const endpoint = buildTtsSpeechEndpoint(rawBaseUrl)
+  if (!endpoint) {
+    throw new HttpError(502, 'speech synthesis endpoint is not a valid http(s) URL')
+  }
+
+  const model = env[OVERSEEKER_TTS_MODEL_ENV]?.trim() || DEFAULT_TTS_MODEL
+  const voice = input.voice ?? resolveDefaultTtsVoice(env)
+  const apiKey = env[OVERSEEKER_TTS_API_KEY_ENV]?.trim()
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'audio/*',
+  }
+  if (apiKey) {
+    headers.authorization = `Bearer ${apiKey}`
+  }
+
+  let response: Response
+  try {
+    response = await ssrfSafeFetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        input: input.text,
+        voice,
+        response_format: 'mp3',
+      }),
+      policy: 'device',
+      timeoutMs: resolveTtsTimeoutMs(env),
+      label: OVERSEEKER_TTS_BASE_URL_ENV,
+      ...(options.lookup ? { lookup: options.lookup } : {}),
+      maxResponseBytes: ({ status, headers: resHeaders }) => {
+        if (status < 200 || status >= 300) return 'discard'
+        if (!normalizeAudioContentType(resHeaders['content-type'])) return 'discard'
+        return MAX_TTS_AUDIO_BYTES
+      },
+    })
+  } catch (err) {
+    if (err instanceof SsrfResponseTooLargeError) {
+      throw new HttpError(502, 'speech synthesis response exceeded maximum audio size')
+    }
+    if (err instanceof SsrfRedirectError || err instanceof SsrfBlockedError) {
+      throw new HttpError(502, 'speech synthesis endpoint is blocked or unreachable')
+    }
+    throw new HttpError(502, 'speech synthesis service is unreachable')
+  }
+
+  if (!response.ok) {
+    throw new HttpError(502, 'speech synthesis service returned an error')
+  }
+  const contentType = normalizeAudioContentType(response.headers.get('content-type'))
+  if (!contentType) {
+    throw new HttpError(502, 'speech synthesis service returned an invalid content type')
+  }
+  const audio = Buffer.from(await response.arrayBuffer())
+  if (audio.length === 0) {
+    throw new HttpError(502, 'speech synthesis service returned empty audio')
+  }
+  if (audio.length > MAX_TTS_AUDIO_BYTES) {
+    throw new HttpError(502, 'speech synthesis response exceeded maximum audio size')
+  }
+  return { audio, contentType }
 }

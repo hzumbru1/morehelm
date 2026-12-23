@@ -1,17 +1,22 @@
-//! System tray / menu-bar presence (macOS conventions).
+//! System tray / menu-bar presence (macOS, Windows, and Linux).
 //!
 //! The app keeps running in the tray when its window is closed; Quit lives
 //! in the tray menu. Menu actions are handled in Rust — the hub SPA never
 //! sees them.
 
 use tauri::image::Image;
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::config::resolve_hub_url;
-use crate::updater::check_for_updates_interactive;
+use crate::config::{current_desktop_shortcuts, resolve_hub_url};
+use crate::updater::{
+    check_for_updates_interactive, install_pending_update_interactive, pending_update_version,
+};
+
+const TRAY_ID: &str = "main";
 
 /// Decode the bundled tray PNG into a Tauri image.
 fn load_tray_icon() -> Result<Image<'static>, String> {
@@ -23,16 +28,24 @@ fn load_tray_icon() -> Result<Image<'static>, String> {
     Ok(Image::new_owned(rgba.into_raw(), width, height))
 }
 
-pub fn build_tray(app: &AppHandle) -> Result<(), String> {
+fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
+    let shortcuts = current_desktop_shortcuts();
+    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let pending_update = pending_update_version();
+
     let show = MenuItemBuilder::with_id("show", "Show Overseeker")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let quick_entry = MenuItemBuilder::with_id("quick-entry", "Quick Entry")
-        .accelerator(crate::quick_entry::QUICK_ENTRY_SHORTCUT_LABEL)
+        .accelerator(&shortcuts.quick_entry)
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let screenshot = MenuItemBuilder::with_id("screenshot", "Screenshot to Chat")
-        .accelerator(crate::screenshot::SCREENSHOT_SHORTCUT_LABEL)
+        .accelerator(&shortcuts.screenshot)
+        .build(app)
+        .map_err(|e| format!("cannot build tray menu: {e}"))?;
+    let launch_at_login = CheckMenuItemBuilder::with_id("launch-at-login", "Launch at Login")
+        .checked(autostart_enabled)
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let open_hub = MenuItemBuilder::with_id("open-hub", "Open Hub in Browser")
@@ -48,43 +61,96 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
 
-    let menu = MenuBuilder::new(app)
+    let mut builder = MenuBuilder::new(app)
         .item(&show)
         .item(&quick_entry)
         .item(&screenshot)
         .separator()
-        .item(&open_hub)
+        .item(&launch_at_login)
+        .item(&open_hub);
+
+    if let Some(version) = pending_update {
+        let install_update = MenuItemBuilder::with_id(
+            "install-update",
+            format!("Restart to Update (v{version})"),
+        )
+        .build(app)
+        .map_err(|e| format!("cannot build tray menu: {e}"))?;
+        builder = builder.item(&install_update);
+    }
+
+    builder
         .item(&check_updates)
         .separator()
         .item(&sign_out)
         .item(&quit)
         .build()
-        .map_err(|e| format!("cannot build tray menu: {e}"))?;
+        .map_err(|e| format!("cannot build tray menu: {e}"))
+}
+
+/// Rebuild and replace the tray menu so updated shortcut accelerators,
+/// Launch-at-Login state, and pending update actions stay in sync.
+pub fn refresh_tray_menu(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    match build_tray_menu(app) {
+        Ok(menu) => {
+            if let Err(e) = tray.set_menu(Some(menu)) {
+                eprintln!("[overseeker-desktop] cannot update tray menu: {e}");
+            }
+        }
+        Err(e) => eprintln!("[overseeker-desktop] {e}"),
+    }
+}
+
+pub fn build_tray(app: &AppHandle) -> Result<(), String> {
+    let menu = build_tray_menu(app)?;
 
     // The @2x asset (44px) so the menu-bar icon stays sharp on Retina;
     // `icon_templated` makes macOS render it as a monochrome template
     // image that follows light/dark menu-bar appearance.
     let icon = load_tray_icon()?;
 
-    TrayIconBuilder::with_id("main")
+    TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon)
         .tooltip("Overseeker")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
                 if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
             }
             "quick-entry" => crate::quick_entry::toggle(app),
             "screenshot" => crate::screenshot::capture_and_send(app),
+            "launch-at-login" => {
+                let manager = app.autolaunch();
+                let currently_enabled = manager.is_enabled().unwrap_or(false);
+                let result = if currently_enabled {
+                    manager.disable()
+                } else {
+                    manager.enable()
+                };
+                if let Err(e) = result {
+                    eprintln!("[overseeker-desktop] cannot toggle launch at login: {e}");
+                }
+                refresh_tray_menu(app);
+            }
             "open-hub" => {
                 if let Some(hub) = resolve_hub_url(app) {
                     if let Err(e) = app.opener().open_url(hub.as_str(), None::<String>) {
                         eprintln!("[overseeker-desktop] cannot open hub in browser: {e}");
                     }
                 }
+            }
+            "install-update" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    install_pending_update_interactive(handle).await;
+                });
             }
             "check-updates" => {
                 let handle = app.clone();
@@ -111,6 +177,7 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
             } = event
             {
                 if let Some(window) = tray.app_handle().get_webview_window("main") {
+                    let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
                 }

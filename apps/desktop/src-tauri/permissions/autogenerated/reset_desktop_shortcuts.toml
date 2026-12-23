@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reset-desktop-shortcuts"
+description = "Enables the reset_desktop_shortcuts command without any pre-configured scope."
+commands.allow = ["reset_desktop_shortcuts"]
+
+[[permission]]
+identifier = "deny-reset-desktop-shortcuts"
+description = "Denies the reset_desktop_shortcuts command without any pre-configured scope."
+commands.deny = ["reset_desktop_shortcuts"]

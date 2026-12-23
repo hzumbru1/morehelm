@@ -1,14 +1,23 @@
-//! Desktop-shell configuration: which hub this shell talks to.
+//! Desktop-shell configuration: hub URL, customizable global shortcuts, and
+//! launch-at-login controls.
 //!
-//! The hub URL is not a secret, so it lives in a plain JSON file under the
-//! app config directory
-//! (`~/Library/Application Support/dev.overseeker.desktop/hub.json` on macOS).
-//! The session token is never stored here — see `session.rs`.
+//! Non-secret shell preferences live in a plain JSON file under the app config
+//! directory (`~/Library/Application Support/dev.overseeker.desktop/hub.json`
+//! on macOS). Session tokens and local-agent bearer tokens are never stored
+//! here — see `session.rs` and `local_agent.rs`.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 use url::Url;
+
+use crate::local_agent::assert_authorized_caller;
+use crate::quick_entry::{quick_entry_shortcut, QUICK_ENTRY_SHORTCUT_LABEL};
+use crate::screenshot::{screenshot_shortcut, SCREENSHOT_SHORTCUT_LABEL};
 
 /// Environment override for the hub URL (dev convenience; wins over the file).
 pub const HUB_URL_ENV: &str = "OVERSEEKER_HUB_URL";
@@ -17,9 +26,56 @@ pub const FORCE_SETUP_ENV: &str = "OVERSEEKER_DESKTOP_FORCE_SETUP";
 /// Debug default: the web Vite dev server (proxies `/api` to the hub on :8787).
 pub const DEV_HUB_URL: &str = "http://127.0.0.1:5173";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+const MAX_SHORTCUT_LEN: usize = 64;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesktopConfig {
     pub hub_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_entry_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_shortcut: Option<String>,
+}
+
+/// Active & default global shortcuts exposed to the configured hub UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopShortcuts {
+    pub quick_entry: String,
+    pub screenshot: String,
+    pub default_quick_entry: String,
+    pub default_screenshot: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    QuickEntry,
+    Screenshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveShortcuts {
+    quick_entry_label: String,
+    quick_entry: Shortcut,
+    screenshot_label: String,
+    screenshot: Shortcut,
+}
+
+impl Default for ActiveShortcuts {
+    fn default() -> Self {
+        Self {
+            quick_entry_label: QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
+            quick_entry: quick_entry_shortcut(),
+            screenshot_label: SCREENSHOT_SHORTCUT_LABEL.to_string(),
+            screenshot: screenshot_shortcut(),
+        }
+    }
+}
+
+static ACTIVE_SHORTCUTS: OnceLock<Mutex<ActiveShortcuts>> = OnceLock::new();
+
+fn active_shortcuts_lock() -> &'static Mutex<ActiveShortcuts> {
+    ACTIVE_SHORTCUTS.get_or_init(|| Mutex::new(ActiveShortcuts::default()))
 }
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -96,4 +152,653 @@ pub fn resolve_hub_url(app: &AppHandle) -> Option<Url> {
         return Url::parse(DEV_HUB_URL).ok();
     }
     None
+}
+
+fn parse_key_token(token: &str) -> Option<(Code, &'static str)> {
+    let upper = token.to_ascii_uppercase();
+    match upper.as_str() {
+        "A" | "KEYA" => Some((Code::KeyA, "A")),
+        "B" | "KEYB" => Some((Code::KeyB, "B")),
+        "C" | "KEYC" => Some((Code::KeyC, "C")),
+        "D" | "KEYD" => Some((Code::KeyD, "D")),
+        "E" | "KEYE" => Some((Code::KeyE, "E")),
+        "F" | "KEYF" => Some((Code::KeyF, "F")),
+        "G" | "KEYG" => Some((Code::KeyG, "G")),
+        "H" | "KEYH" => Some((Code::KeyH, "H")),
+        "I" | "KEYI" => Some((Code::KeyI, "I")),
+        "J" | "KEYJ" => Some((Code::KeyJ, "J")),
+        "K" | "KEYK" => Some((Code::KeyK, "K")),
+        "L" | "KEYL" => Some((Code::KeyL, "L")),
+        "M" | "KEYM" => Some((Code::KeyM, "M")),
+        "N" | "KEYN" => Some((Code::KeyN, "N")),
+        "O" | "KEYO" => Some((Code::KeyO, "O")),
+        "P" | "KEYP" => Some((Code::KeyP, "P")),
+        "Q" | "KEYQ" => Some((Code::KeyQ, "Q")),
+        "R" | "KEYR" => Some((Code::KeyR, "R")),
+        "S" | "KEYS" => Some((Code::KeyS, "S")),
+        "T" | "KEYT" => Some((Code::KeyT, "T")),
+        "U" | "KEYU" => Some((Code::KeyU, "U")),
+        "V" | "KEYV" => Some((Code::KeyV, "V")),
+        "W" | "KEYW" => Some((Code::KeyW, "W")),
+        "X" | "KEYX" => Some((Code::KeyX, "X")),
+        "Y" | "KEYY" => Some((Code::KeyY, "Y")),
+        "Z" | "KEYZ" => Some((Code::KeyZ, "Z")),
+        "0" | "DIGIT0" => Some((Code::Digit0, "0")),
+        "1" | "DIGIT1" => Some((Code::Digit1, "1")),
+        "2" | "DIGIT2" => Some((Code::Digit2, "2")),
+        "3" | "DIGIT3" => Some((Code::Digit3, "3")),
+        "4" | "DIGIT4" => Some((Code::Digit4, "4")),
+        "5" | "DIGIT5" => Some((Code::Digit5, "5")),
+        "6" | "DIGIT6" => Some((Code::Digit6, "6")),
+        "7" | "DIGIT7" => Some((Code::Digit7, "7")),
+        "8" | "DIGIT8" => Some((Code::Digit8, "8")),
+        "9" | "DIGIT9" => Some((Code::Digit9, "9")),
+        "F1" => Some((Code::F1, "F1")),
+        "F2" => Some((Code::F2, "F2")),
+        "F3" => Some((Code::F3, "F3")),
+        "F4" => Some((Code::F4, "F4")),
+        "F5" => Some((Code::F5, "F5")),
+        "F6" => Some((Code::F6, "F6")),
+        "F7" => Some((Code::F7, "F7")),
+        "F8" => Some((Code::F8, "F8")),
+        "F9" => Some((Code::F9, "F9")),
+        "F10" => Some((Code::F10, "F10")),
+        "F11" => Some((Code::F11, "F11")),
+        "F12" => Some((Code::F12, "F12")),
+        "SPACE" => Some((Code::Space, "Space")),
+        "TAB" => Some((Code::Tab, "Tab")),
+        "ENTER" | "RETURN" => Some((Code::Enter, "Enter")),
+        "ESC" | "ESCAPE" => Some((Code::Escape, "Escape")),
+        "BACKSPACE" => Some((Code::Backspace, "Backspace")),
+        "DELETE" => Some((Code::Delete, "Delete")),
+        "HOME" => Some((Code::Home, "Home")),
+        "END" => Some((Code::End, "End")),
+        "PAGEUP" => Some((Code::PageUp, "PageUp")),
+        "PAGEDOWN" => Some((Code::PageDown, "PageDown")),
+        "UP" | "ARROWUP" => Some((Code::ArrowUp, "Up")),
+        "DOWN" | "ARROWDOWN" => Some((Code::ArrowDown, "Down")),
+        "LEFT" | "ARROWLEFT" => Some((Code::ArrowLeft, "Left")),
+        "RIGHT" | "ARROWRIGHT" => Some((Code::ArrowRight, "Right")),
+        "MINUS" | "-" => Some((Code::Minus, "-")),
+        "EQUAL" | "=" => Some((Code::Equal, "=")),
+        "BRACKETLEFT" | "[" => Some((Code::BracketLeft, "[")),
+        "BRACKETRIGHT" | "]" => Some((Code::BracketRight, "]")),
+        "SEMICOLON" | ";" => Some((Code::Semicolon, ";")),
+        "QUOTE" | "'" => Some((Code::Quote, "'")),
+        "COMMA" | "," => Some((Code::Comma, ",")),
+        "PERIOD" | "." => Some((Code::Period, ".")),
+        "SLASH" | "/" => Some((Code::Slash, "/")),
+        "BACKSLASH" | "\\" => Some((Code::Backslash, "\\")),
+        "BACKQUOTE" | "`" => Some((Code::Backquote, "`")),
+        _ => None,
+    }
+}
+
+/// Strictly parse and canonicalize a user-configured global shortcut string
+/// (e.g. `"CmdOrCtrl+Shift+O"`, `"Ctrl+Alt+K"`, `"Alt+Shift+Space"`).
+///
+/// Requires at least one primary modifier (`CmdOrCtrl`, `Ctrl`, `Alt`, or
+/// `Super`) plus exactly one key so a global binding can never hijack bare
+/// typing or Shift+letter capitals across the OS.
+pub fn parse_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SHORTCUT_LEN {
+        return Err("shortcut must be between 1 and 64 characters".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("shortcut contains invalid control characters".to_string());
+    }
+
+    let mut has_cmd_or_ctrl = false;
+    let mut has_ctrl = false;
+    let mut has_super = false;
+    let mut has_alt = false;
+    let mut has_shift = false;
+    let mut key: Option<(Code, &'static str)> = None;
+
+    for part in trimmed.split('+') {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(format!("invalid shortcut syntax: {trimmed}"));
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "cmdorctrl" | "commandorcontrol" | "cmdorcontrol" | "commandorctrl" => {
+                if has_cmd_or_ctrl || has_ctrl || has_super {
+                    return Err(format!("duplicate primary modifier in shortcut: {trimmed}"));
+                }
+                has_cmd_or_ctrl = true;
+            }
+            "ctrl" | "control" => {
+                if has_ctrl || has_cmd_or_ctrl {
+                    return Err(format!("duplicate Ctrl modifier in shortcut: {trimmed}"));
+                }
+                has_ctrl = true;
+            }
+            "cmd" | "command" | "super" | "meta" => {
+                if has_super || has_cmd_or_ctrl {
+                    return Err(format!("duplicate Super/Cmd modifier in shortcut: {trimmed}"));
+                }
+                has_super = true;
+            }
+            "alt" | "option" | "opt" => {
+                if has_alt {
+                    return Err(format!("duplicate Alt modifier in shortcut: {trimmed}"));
+                }
+                has_alt = true;
+            }
+            "shift" => {
+                if has_shift {
+                    return Err(format!("duplicate Shift modifier in shortcut: {trimmed}"));
+                }
+                has_shift = true;
+            }
+            _ => {
+                if key.is_some() {
+                    return Err(format!("shortcut must specify only one key: {trimmed}"));
+                }
+                let parsed = parse_key_token(token)
+                    .ok_or_else(|| format!("unsupported key in shortcut: {token}"))?;
+                key = Some(parsed);
+            }
+        }
+    }
+
+    let (code, key_label) =
+        key.ok_or_else(|| format!("shortcut is missing a key: {trimmed}"))?;
+
+    if !has_cmd_or_ctrl && !has_ctrl && !has_super && !has_alt {
+        return Err(
+            "shortcut must include at least one primary modifier (CmdOrCtrl, Ctrl, Alt, or Super)"
+                .to_string(),
+        );
+    }
+
+    let mut mods = Modifiers::empty();
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if has_cmd_or_ctrl {
+        #[cfg(target_os = "macos")]
+        {
+            mods |= Modifiers::SUPER;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            mods |= Modifiers::CONTROL;
+        }
+        parts.push("CmdOrCtrl");
+    } else {
+        if has_ctrl {
+            mods |= Modifiers::CONTROL;
+            parts.push("Ctrl");
+        }
+        if has_super {
+            mods |= Modifiers::SUPER;
+            parts.push("Super");
+        }
+    }
+    if has_alt {
+        mods |= Modifiers::ALT;
+        parts.push("Alt");
+    }
+    if has_shift {
+        mods |= Modifiers::SHIFT;
+        parts.push("Shift");
+    }
+    parts.push(key_label);
+
+    Ok((Shortcut::new(Some(mods), code), parts.join("+")))
+}
+
+fn resolve_configured_shortcuts(cfg: &DesktopConfig) -> ActiveShortcuts {
+    let mut active = ActiveShortcuts::default();
+    if let Some(raw) = cfg.quick_entry_shortcut.as_deref() {
+        if let Ok((sc, label)) = parse_shortcut(raw) {
+            active.quick_entry = sc;
+            active.quick_entry_label = label;
+        }
+    }
+    if let Some(raw) = cfg.screenshot_shortcut.as_deref() {
+        if let Ok((sc, label)) = parse_shortcut(raw) {
+            if sc != active.quick_entry {
+                active.screenshot = sc;
+                active.screenshot_label = label;
+            }
+        }
+    }
+    active
+}
+
+/// Return the currently active & default desktop shortcuts.
+pub fn current_desktop_shortcuts() -> DesktopShortcuts {
+    let guard = active_shortcuts_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    DesktopShortcuts {
+        quick_entry: guard.quick_entry_label.clone(),
+        screenshot: guard.screenshot_label.clone(),
+        default_quick_entry: QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
+        default_screenshot: SCREENSHOT_SHORTCUT_LABEL.to_string(),
+    }
+}
+
+/// Match a triggered OS global shortcut against the active configured bindings.
+pub fn match_active_shortcut(shortcut: &Shortcut) -> Option<ShortcutAction> {
+    let guard = active_shortcuts_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if *shortcut == guard.quick_entry {
+        Some(ShortcutAction::QuickEntry)
+    } else if *shortcut == guard.screenshot {
+        Some(ShortcutAction::Screenshot)
+    } else {
+        None
+    }
+}
+
+/// Load persisted shortcut preferences and register both Quick Entry and
+/// Screenshot-to-Chat global shortcuts best-effort on all desktop OSes
+/// (macOS, Windows, and Linux).
+pub fn init_global_shortcuts(app: &AppHandle) {
+    let cfg = load_config(app);
+    let active = resolve_configured_shortcuts(&cfg);
+    {
+        let mut guard = active_shortcuts_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = active.clone();
+    }
+
+    if let Err(e) = app.global_shortcut().register(active.quick_entry) {
+        eprintln!(
+            "[overseeker-desktop] cannot register the quick-entry shortcut ({}): {e}",
+            active.quick_entry_label
+        );
+    }
+    if let Err(e) = app.global_shortcut().register(active.screenshot) {
+        eprintln!(
+            "[overseeker-desktop] cannot register the screenshot shortcut ({}): {e}",
+            active.screenshot_label
+        );
+    }
+}
+
+/// Atomically unregister old shortcuts and register new shortcuts, rolling back
+/// to the previous registrations if any registration step fails.
+fn apply_shortcut_transition<R, U>(
+    old: &ActiveShortcuts,
+    next: &ActiveShortcuts,
+    mut register_fn: R,
+    mut unregister_fn: U,
+) -> Result<(), String>
+where
+    R: FnMut(Shortcut) -> Result<(), String>,
+    U: FnMut(Shortcut),
+{
+    if next.quick_entry == next.screenshot {
+        return Err("Quick Entry and Screenshot shortcuts cannot be identical".to_string());
+    }
+
+    let qe_changed = next.quick_entry != old.quick_entry;
+    let ss_changed = next.screenshot != old.screenshot;
+
+    // If the two shortcuts are being swapped with each other, unregister both first.
+    let swapping = qe_changed
+        && ss_changed
+        && (next.quick_entry == old.screenshot || next.screenshot == old.quick_entry);
+
+    if swapping {
+        unregister_fn(old.quick_entry);
+        unregister_fn(old.screenshot);
+        if let Err(e) = register_fn(next.quick_entry) {
+            let _ = register_fn(old.quick_entry);
+            let _ = register_fn(old.screenshot);
+            return Err(format!(
+                "cannot register Quick Entry shortcut ({}): {e}",
+                next.quick_entry_label
+            ));
+        }
+        if let Err(e) = register_fn(next.screenshot) {
+            unregister_fn(next.quick_entry);
+            let _ = register_fn(old.quick_entry);
+            let _ = register_fn(old.screenshot);
+            return Err(format!(
+                "cannot register Screenshot shortcut ({}): {e}",
+                next.screenshot_label
+            ));
+        }
+        return Ok(());
+    }
+
+    if qe_changed {
+        unregister_fn(old.quick_entry);
+        if let Err(e) = register_fn(next.quick_entry) {
+            let _ = register_fn(old.quick_entry);
+            return Err(format!(
+                "cannot register Quick Entry shortcut ({}): {e}",
+                next.quick_entry_label
+            ));
+        }
+    }
+
+    if ss_changed {
+        unregister_fn(old.screenshot);
+        if let Err(e) = register_fn(next.screenshot) {
+            let _ = register_fn(old.screenshot);
+            if qe_changed {
+                unregister_fn(next.quick_entry);
+                let _ = register_fn(old.quick_entry);
+            }
+            return Err(format!(
+                "cannot register Screenshot shortcut ({}): {e}",
+                next.screenshot_label
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn update_shortcuts_inner(
+    app: &AppHandle,
+    next: ActiveShortcuts,
+) -> Result<DesktopShortcuts, String> {
+    let mut guard = active_shortcuts_lock()
+        .lock()
+        .map_err(|_| "shortcut state unavailable".to_string())?;
+    let old = guard.clone();
+
+    let gs = app.global_shortcut();
+    apply_shortcut_transition(
+        &old,
+        &next,
+        |sc| gs.register(sc).map_err(|e| e.to_string()),
+        |sc| {
+            let _ = gs.unregister(sc);
+        },
+    )?;
+
+    let mut cfg = load_config(app);
+    cfg.quick_entry_shortcut = if next.quick_entry_label == QUICK_ENTRY_SHORTCUT_LABEL {
+        None
+    } else {
+        Some(next.quick_entry_label.clone())
+    };
+    cfg.screenshot_shortcut = if next.screenshot_label == SCREENSHOT_SHORTCUT_LABEL {
+        None
+    } else {
+        Some(next.screenshot_label.clone())
+    };
+
+    if let Err(save_err) = save_config(app, &cfg) {
+        // Roll back OS registrations if persisting the config file fails.
+        let _ = apply_shortcut_transition(
+            &next,
+            &old,
+            |sc| gs.register(sc).map_err(|e| e.to_string()),
+            |sc| {
+                let _ = gs.unregister(sc);
+            },
+        );
+        return Err(save_err);
+    }
+
+    *guard = next.clone();
+    drop(guard);
+
+    crate::tray::refresh_tray_menu(app);
+    crate::menu::refresh_menu_bar(app);
+
+    Ok(DesktopShortcuts {
+        quick_entry: next.quick_entry_label,
+        screenshot: next.screenshot_label,
+        default_quick_entry: QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
+        default_screenshot: SCREENSHOT_SHORTCUT_LABEL.to_string(),
+    })
+}
+
+/// Return whether Launch at Login (OS autostart) is currently enabled.
+#[tauri::command]
+pub async fn get_autostart_enabled(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<bool, String> {
+    assert_authorized_caller(&app, &window)?;
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("cannot check launch-at-login status: {e}"))
+}
+
+/// Enable or disable Launch at Login (OS autostart) and keep the tray checkbox in sync.
+#[tauri::command]
+pub async fn set_autostart_enabled(
+    app: AppHandle,
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<bool, String> {
+    assert_authorized_caller(&app, &window)?;
+    let manager = app.autolaunch();
+    if enabled {
+        manager
+            .enable()
+            .map_err(|e| format!("cannot enable launch at login: {e}"))?;
+    } else {
+        manager
+            .disable()
+            .map_err(|e| format!("cannot disable launch at login: {e}"))?;
+    }
+    let resulting = manager.is_enabled().unwrap_or(enabled);
+    crate::tray::refresh_tray_menu(&app);
+    Ok(resulting)
+}
+
+/// Return the active and default desktop global shortcuts.
+#[tauri::command]
+pub async fn get_desktop_shortcuts(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<DesktopShortcuts, String> {
+    assert_authorized_caller(&app, &window)?;
+    Ok(current_desktop_shortcuts())
+}
+
+/// Update one or both customizable global shortcuts with safe parsing and
+/// automatic rollback if OS shortcut registration fails.
+#[tauri::command]
+pub async fn set_desktop_shortcuts(
+    app: AppHandle,
+    window: WebviewWindow,
+    quick_entry: Option<String>,
+    screenshot: Option<String>,
+) -> Result<DesktopShortcuts, String> {
+    assert_authorized_caller(&app, &window)?;
+    let current = active_shortcuts_lock()
+        .lock()
+        .map_err(|_| "shortcut state unavailable".to_string())?
+        .clone();
+
+    let (qe_sc, qe_label) = match quick_entry {
+        Some(raw) if raw.trim().is_empty() => (
+            quick_entry_shortcut(),
+            QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
+        ),
+        Some(raw) => parse_shortcut(&raw)?,
+        None => (current.quick_entry, current.quick_entry_label),
+    };
+    let (ss_sc, ss_label) = match screenshot {
+        Some(raw) if raw.trim().is_empty() => {
+            (screenshot_shortcut(), SCREENSHOT_SHORTCUT_LABEL.to_string())
+        }
+        Some(raw) => parse_shortcut(&raw)?,
+        None => (current.screenshot, current.screenshot_label),
+    };
+
+    let next = ActiveShortcuts {
+        quick_entry_label: qe_label,
+        quick_entry: qe_sc,
+        screenshot_label: ss_label,
+        screenshot: ss_sc,
+    };
+
+    update_shortcuts_inner(&app, next)
+}
+
+/// Reset both global shortcuts back to their defaults with rollback safety.
+#[tauri::command]
+pub async fn reset_desktop_shortcuts(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<DesktopShortcuts, String> {
+    assert_authorized_caller(&app, &window)?;
+    update_shortcuts_inner(&app, ActiveShortcuts::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn desktop_config_deserializes_legacy_hub_json_and_persists_shortcuts() {
+        let legacy: DesktopConfig =
+            serde_json::from_str(r#"{"hub_url":"https://hub.example.com/"}"#).unwrap();
+        assert_eq!(legacy.hub_url.as_deref(), Some("https://hub.example.com/"));
+        assert!(legacy.quick_entry_shortcut.is_none());
+        assert!(legacy.screenshot_shortcut.is_none());
+
+        let with_shortcuts = DesktopConfig {
+            hub_url: Some("https://hub.example.com/".to_string()),
+            quick_entry_shortcut: Some("Ctrl+Alt+O".to_string()),
+            screenshot_shortcut: Some("CmdOrCtrl+Shift+X".to_string()),
+        };
+        let encoded = serde_json::to_string(&with_shortcuts).unwrap();
+        let round_trip: DesktopConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(round_trip, with_shortcuts);
+    }
+
+    #[test]
+    fn parse_shortcut_normalizes_valid_combos_and_rejects_unsafe_ones() {
+        let (sc, label) = parse_shortcut("commandorcontrol + shift + o").unwrap();
+        assert_eq!(label, "CmdOrCtrl+Shift+O");
+        assert_eq!(sc, quick_entry_shortcut());
+
+        let (ss, ss_label) = parse_shortcut("CmdOrCtrl+Shift+S").unwrap();
+        assert_eq!(ss_label, "CmdOrCtrl+Shift+S");
+        assert_eq!(ss, screenshot_shortcut());
+
+        let (alt_sc, alt_label) = parse_shortcut("shift+option+k").unwrap();
+        assert_eq!(alt_label, "Alt+Shift+K");
+        assert_eq!(alt_sc, Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyK));
+
+        let (fn_sc, fn_label) = parse_shortcut("ctrl+f8").unwrap();
+        assert_eq!(fn_label, "Ctrl+F8");
+        assert_eq!(fn_sc, Shortcut::new(Some(Modifiers::CONTROL), Code::F8));
+
+        for invalid in [
+            "",
+            "   ",
+            "O",
+            "Shift+O",
+            "Ctrl+",
+            "Ctrl+Shift",
+            "Ctrl+Ctrl+K",
+            "CmdOrCtrl+Ctrl+K",
+            "Ctrl+A+B",
+            "Ctrl+UnknownKey",
+            "Ctrl+Shift+\nO",
+        ] {
+            assert!(
+                parse_shortcut(invalid).is_err(),
+                "expected shortcut error for {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shortcut_transition_rolls_back_on_first_or_second_failure_and_supports_swap() {
+        let old = ActiveShortcuts::default();
+        let (qe2, qe2_lbl) = parse_shortcut("Ctrl+Alt+J").unwrap();
+        let (ss2, ss2_lbl) = parse_shortcut("Ctrl+Alt+K").unwrap();
+        let next = ActiveShortcuts {
+            quick_entry: qe2,
+            quick_entry_label: qe2_lbl,
+            screenshot: ss2,
+            screenshot_label: ss2_lbl,
+        };
+
+        // Reject identical bindings before touching OS shortcuts.
+        let identical = ActiveShortcuts {
+            quick_entry: qe2,
+            quick_entry_label: "Ctrl+Alt+J".to_string(),
+            screenshot: qe2,
+            screenshot_label: "Ctrl+Alt+J".to_string(),
+        };
+        assert!(apply_shortcut_transition(&old, &identical, |_| Ok(()), |_| {}).is_err());
+
+        // Second registration fails -> both old shortcuts must be restored.
+        let registered = std::cell::RefCell::new(HashSet::from([old.quick_entry, old.screenshot]));
+        let err = apply_shortcut_transition(
+            &old,
+            &next,
+            |sc| {
+                if sc == ss2 {
+                    Err("already taken by another app".to_string())
+                } else {
+                    registered.borrow_mut().insert(sc);
+                    Ok(())
+                }
+            },
+            |sc| {
+                registered.borrow_mut().remove(&sc);
+            },
+        )
+        .expect_err("second shortcut failure should error");
+        assert!(err.contains("Screenshot"), "{err}");
+        let registered = registered.into_inner();
+        assert!(registered.contains(&old.quick_entry));
+        assert!(registered.contains(&old.screenshot));
+        assert!(!registered.contains(&qe2));
+        assert!(!registered.contains(&ss2));
+
+        // Swapping quick_entry and screenshot succeeds cleanly.
+        let swapped = ActiveShortcuts {
+            quick_entry: old.screenshot,
+            quick_entry_label: old.screenshot_label.clone(),
+            screenshot: old.quick_entry,
+            screenshot_label: old.quick_entry_label.clone(),
+        };
+        let active_set = std::cell::RefCell::new(HashSet::from([old.quick_entry, old.screenshot]));
+        apply_shortcut_transition(
+            &old,
+            &swapped,
+            |sc| {
+                if active_set.borrow().contains(&sc) {
+                    Err("conflict".to_string())
+                } else {
+                    active_set.borrow_mut().insert(sc);
+                    Ok(())
+                }
+            },
+            |sc| {
+                active_set.borrow_mut().remove(&sc);
+            },
+        )
+        .expect("swap should succeed");
+        let active_set = active_set.into_inner();
+        assert!(active_set.contains(&swapped.quick_entry));
+        assert!(active_set.contains(&swapped.screenshot));
+    }
+
+    #[test]
+    fn desktop_shortcuts_serializes_camel_case() {
+        let sc = DesktopShortcuts {
+            quick_entry: "Ctrl+Alt+O".to_string(),
+            screenshot: "Ctrl+Alt+S".to_string(),
+            default_quick_entry: QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
+            default_screenshot: SCREENSHOT_SHORTCUT_LABEL.to_string(),
+        };
+        let val = serde_json::to_value(&sc).unwrap();
+        assert_eq!(val["quickEntry"], "Ctrl+Alt+O");
+        assert_eq!(val["screenshot"], "Ctrl+Alt+S");
+        assert_eq!(val["defaultQuickEntry"], QUICK_ENTRY_SHORTCUT_LABEL);
+        assert_eq!(val["defaultScreenshot"], SCREENSHOT_SHORTCUT_LABEL);
+    }
 }

@@ -135,8 +135,9 @@ pub fn hub_remote_url_pattern(hub: &Url) -> String {
     format!("{origin}/*")
 }
 
-/// Build the runtime Tauri capability granting ONLY the 3 local-agent
-/// commands to the exact configured hub origin on the `main` window.
+/// Build the runtime Tauri capability granting ONLY the hub-authorized desktop
+/// commands (local agent, updates, autostart, shortcuts, pending desktop events)
+/// to the exact configured hub origin on the `main` window — never wildcards.
 pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
     let seq = CAPABILITY_SEQ.fetch_add(1, Ordering::Relaxed);
     CapabilityBuilder::new(format!("hub-local-agent-{seq}"))
@@ -146,6 +147,14 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .permission("allow-check-local-agent-status")
         .permission("allow-start-local-agent")
         .permission("allow-detect-local-model-servers")
+        .permission("allow-check-for-updates")
+        .permission("allow-install-desktop-update")
+        .permission("allow-get-autostart-enabled")
+        .permission("allow-set-autostart-enabled")
+        .permission("allow-get-desktop-shortcuts")
+        .permission("allow-set-desktop-shortcuts")
+        .permission("allow-reset-desktop-shortcuts")
+        .permission("allow-take-pending-desktop-events")
 }
 
 /// Register a runtime Tauri capability granting ONLY the 3 local-agent
@@ -177,16 +186,19 @@ fn is_tauri_local_url(url: &Url) -> bool {
     }
 }
 
-fn assert_authorized_caller(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn assert_authorized_caller(
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Result<(), String> {
     if window.label() != "main" {
-        return Err("local agent commands are restricted to the main window".to_string());
+        return Err("desktop bridge commands are restricted to the main window".to_string());
     }
     let current_url = window
         .url()
         .map_err(|e| format!("cannot inspect calling window origin: {e}"))?;
     let configured_hub = resolve_hub_url(app);
     if !is_authorized_origin(&current_url, configured_hub.as_ref()) {
-        return Err("local agent commands are not authorized for this page origin".to_string());
+        return Err("desktop bridge commands are not authorized for this page origin".to_string());
     }
     Ok(())
 }
@@ -1972,29 +1984,50 @@ mod tests {
                 "check_local_agent_status",
                 "start_local_agent",
                 "detect_local_model_servers",
+                "check_for_updates",
+                "install_desktop_update",
+                "get_autostart_enabled",
+                "set_autostart_enabled",
+                "get_desktop_shortcuts",
+                "set_desktop_shortcuts",
+                "reset_desktop_shortcuts",
+                "take_pending_desktop_events",
             ] {
                 assert!(
                     authority.resolve_access(cmd, "main", "main", &origin).is_some(),
                     "expected {cmd} allowed on {raw}"
                 );
             }
-            // Non-local-agent commands must stay denied on remote hub origins.
-            assert!(
-                authority
-                    .resolve_access("desktop_login", "main", "main", &origin)
-                    .is_none(),
-                "desktop_login must not be allowed on remote origin {raw}"
-            );
+            // Setup/session commands must stay denied on remote hub origins.
+            for denied in [
+                "desktop_login",
+                "desktop_logout",
+                "set_hub_url",
+                "continue_without_sign_in",
+                "get_desktop_status",
+            ] {
+                assert!(
+                    authority.resolve_access(denied, "main", "main", &origin).is_none(),
+                    "{denied} must not be allowed on remote origin {raw}"
+                );
+            }
         }
 
         let foreign = tauri::ipc::Origin::Remote {
             url: Url::parse("https://evil.example/").unwrap(),
         };
-        assert!(
-            authority
-                .resolve_access("start_local_agent", "main", "main", &foreign)
-                .is_none()
-        );
+        for cmd in [
+            "start_local_agent",
+            "install_desktop_update",
+            "set_autostart_enabled",
+            "set_desktop_shortcuts",
+            "take_pending_desktop_events",
+        ] {
+            assert!(
+                authority.resolve_access(cmd, "main", "main", &foreign).is_none(),
+                "{cmd} must be denied on foreign origin"
+            );
+        }
 
         let local_hub = Url::parse("http://127.0.0.1:8787/").unwrap();
         authority
