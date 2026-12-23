@@ -1757,6 +1757,7 @@ export function registerConversationRoutes(
         model !== row.model ||
         cwd !== row.cwd ||
         planMode !== (row.plan_mode === 1) ||
+        approvalMode !== currentApprovalMode ||
         computerUse !== (row.computer_use === 1) ||
         browserBridge !== (row.browser_bridge === 1) ||
         enabledMcpServersJson !== (row.enabled_mcp_servers_json ?? null) ||

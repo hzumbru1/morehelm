@@ -45,6 +45,27 @@ export const DEFAULT_DEVICE_SANDBOX_POLICY: Readonly<DeviceSandboxPolicy> = Obje
   network: 'none',
 })
 
+/** Standard 403 message when workspace governance requires a sandboxed device. */
+export const SANDBOX_REQUIRED_ERROR =
+  'Organization policy requires a sandboxed device; configure a workspace or read-only sandbox on this device.'
+
+/**
+ * Effective runtime sandbox mode for a device row.
+ *
+ * `kind: 'local'` executes directly on the hub host with zero OS/container
+ * isolation, so it is ALWAYS forced to `'none'` at runtime regardless of any
+ * stored `sandbox_mode` value.
+ */
+export function effectiveDeviceSandboxMode(
+  device: { kind?: string | null; sandbox_mode?: string | null } | null | undefined,
+): DeviceSandboxMode {
+  if (!device || device.kind === 'local') return 'none'
+  if (device.sandbox_mode === 'read-only' || device.sandbox_mode === 'workspace') {
+    return device.sandbox_mode
+  }
+  return 'none'
+}
+
 const MAX_WORKSPACE_ROOT_LENGTH = 1024
 
 /** ASCII control characters (0x00–0x1f, 0x7f) and Unicode line separators. */
@@ -225,6 +246,12 @@ export function parseDeviceSandboxPolicy(raw: unknown): DeviceSandboxPolicy {
       throw new BadRequestError('sandbox.workspaceRoot must be a string')
     }
     return { mode, backend, network }
+  }
+
+  if (network === 'allowlist') {
+    throw new BadRequestError(
+      "Network allowlist mode is not yet enforced; choose 'none' or 'full'.",
+    )
   }
 
   if (typeof rec.workspaceRoot !== 'string') {

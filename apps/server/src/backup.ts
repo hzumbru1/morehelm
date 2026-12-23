@@ -223,13 +223,16 @@ export async function describeSchema(db: Db): Promise<TableInfo[]> {
 }
 
 /** JSON-safe copy of one DB value (bigint -> string, Date -> ISO, BYTEA -> base64). */
-function normalizeValue(value: unknown): unknown {
+export function normalizeBackupValue(value: unknown, dataType?: string): unknown {
   if (value === null || value === undefined) return null
   if (typeof value === 'bigint') return value.toString()
   if (value instanceof Date) return value.toISOString()
   if (Buffer.isBuffer(value)) return value.toString('base64')
   if (value instanceof Uint8Array) {
     return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+  }
+  if (dataType === 'bytea' && typeof value === 'string' && value.startsWith('\\x')) {
+    return Buffer.from(value.slice(2), 'hex').toString('base64')
   }
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value
   throw new Error('backup export hit a non-JSON value in the database')
@@ -254,7 +257,7 @@ export async function exportBackup(db: Db): Promise<BackupArchive> {
     )
     tables[table.name] = raw.map((row) => {
       const out: Record<string, unknown> = {}
-      for (const col of table.columns) out[col.name] = normalizeValue(row[col.name])
+      for (const col of table.columns) out[col.name] = normalizeBackupValue(row[col.name], col.dataType)
       return out
     })
     rows += raw.length
@@ -956,11 +959,8 @@ export async function restoreBackup(db: Db, archive: BackupArchive): Promise<{ t
   assertBackupSecretsReadable(archive)
   const schema = await describeSchema(db)
   const ordered = await orderTablesForRestore(db, schema)
-  // Pre-restore safety snapshot, in memory only for this request's duration.
-  // The transactional rollback below is the actual guarantee; the snapshot is
-  // never persisted or returned (it contains sealed secrets).
-  const snapshot = await exportBackup(db)
-  void snapshot
+  // `withTransaction` below provides atomic rollback without duplicating full
+  // base64-encoded `artifact_blobs` payloads in memory prior to restore.
   let inserted = 0
   const archiveVersion = parseSchemaVersion(archive.manifest.schemaVersion) ?? 0
   await withTransaction(db, async (tx) => {

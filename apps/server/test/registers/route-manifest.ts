@@ -239,6 +239,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/artifacts/shared/:token', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/versions/:version', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/export', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
+  session('GET', '/api/artifacts/shared/:token/blobs/:blobId', 'Org-scoped binary blob referenced by an org-shared model3d artifact version manifest; verifies active share token, org_id, and manifest membership.'),
   session('POST', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('DELETE', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),

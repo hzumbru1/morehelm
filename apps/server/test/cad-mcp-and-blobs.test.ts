@@ -20,6 +20,7 @@ import {
   type RichArtifact,
 } from '@overseeker/shared'
 import { buildApp } from '../src/app.js'
+import { AUDIT_ACTIONS } from '../src/audit.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
 import { CAD_MCP_PATH, CAD_MCP_SERVER_NAME, createCadMcpRegistry, type CadMcpRegistry } from '../src/cad-mcp.js'
 import type { CadRunOutput, CadRunner } from '../src/cad-runner.js'
@@ -27,6 +28,8 @@ import { newId, nowIso, type Db } from '../src/db.js'
 import { MOCK_PERMISSION_ID } from '../src/acp/mock.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { createRichArtifact, getArtifactBlob, storeArtifactBlob } from '../src/rich-artifacts.js'
+import { CAD_WRITE_RATE_LIMIT_MAX, resetCadWriteRateLimits } from '../src/routes/artifacts.js'
+import { hasCadPromptIntent } from '../src/routes/chat.js'
 import { createTestDb } from './helpers/db.js'
 
 interface TestUser {
@@ -36,18 +39,23 @@ interface TestUser {
 }
 
 function makeFakeGlb(tag = 1): Buffer {
-  const buf = Buffer.alloc(32)
+  const rawJson = JSON.stringify({ asset: { version: '2.0' } })
+  const padLen = (4 - (rawJson.length % 4)) % 4
+  const jsonBuf = Buffer.from(rawJson + ' '.repeat(padLen), 'utf8')
+  // BIN chunk carries arbitrary non-UTF8 bytes to verify raw binary fidelity.
+  const binBuf = Buffer.from([tag & 0xff, 0x00, 0x80, 0xff, 0xfe, 0xc0, 0xaf, 0x00])
+  const totalLen = 12 + 8 + jsonBuf.length + 8 + binBuf.length
+  const buf = Buffer.alloc(totalLen)
   buf.write('glTF', 0, 'ascii')
   buf.writeUInt32LE(2, 4)
-  buf.writeUInt32LE(32, 8)
-  // Include arbitrary non-UTF8 bytes to verify raw binary fidelity.
-  buf[12] = tag & 0xff
-  buf[13] = 0x00
-  buf[14] = 0x80
-  buf[15] = 0xff
-  buf[16] = 0xfe
-  buf[17] = 0xc0
-  buf[18] = 0xaf
+  buf.writeUInt32LE(totalLen, 8)
+  buf.writeUInt32LE(jsonBuf.length, 12)
+  buf.writeUInt32LE(0x4e4f534a, 16) // JSON
+  jsonBuf.copy(buf, 20)
+  const binOffset = 20 + jsonBuf.length
+  buf.writeUInt32LE(binBuf.length, binOffset)
+  buf.writeUInt32LE(0x004e4942, binOffset + 4) // BIN\0
+  binBuf.copy(buf, binOffset + 8)
   return buf
 }
 
@@ -66,15 +74,30 @@ function makeFakeAsciiStl(): Buffer {
 }
 
 function makeFake3mf(): Buffer {
-  // Minimal valid ZIP local file header (`PK\x03\x04`) with 0-byte payload.
-  const buf = Buffer.alloc(34, 0)
-  buf[0] = 0x50
-  buf[1] = 0x4b
-  buf[2] = 0x03
-  buf[3] = 0x04
-  buf.writeUInt16LE(4, 26) // filename len
-  buf.write('a.xml', 30, 4, 'ascii')
-  return buf
+  // Minimal valid ZIP archive (local header + central directory + EOCD) for a.xml.
+  const name = Buffer.from('a.xml', 'ascii')
+  const local = Buffer.alloc(30 + name.length, 0)
+  local.writeUInt32LE(0x04034b50, 0) // PK\x03\x04
+  local.writeUInt16LE(20, 4)
+  local.writeUInt16LE(name.length, 26)
+  name.copy(local, 30)
+
+  const cd = Buffer.alloc(46 + name.length, 0)
+  cd.writeUInt32LE(0x02014b50, 0) // PK\x01\x02
+  cd.writeUInt16LE(20, 4)
+  cd.writeUInt16LE(20, 6)
+  cd.writeUInt16LE(name.length, 28)
+  cd.writeUInt32LE(0, 42) // local header offset
+  name.copy(cd, 46)
+
+  const eocd = Buffer.alloc(22, 0)
+  eocd.writeUInt32LE(0x06054b50, 0) // PK\x05\x06
+  eocd.writeUInt16LE(1, 8) // entries on disk
+  eocd.writeUInt16LE(1, 10) // total entries
+  eocd.writeUInt32LE(cd.length, 12) // cd size
+  eocd.writeUInt32LE(local.length, 16) // cd offset
+
+  return Buffer.concat([local, cd, eocd])
 }
 
 function sessionCookie(res: { headers: Record<string, unknown> }): string {
@@ -173,6 +196,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
 
   beforeEach(async () => {
     resetRateLimits()
+    resetCadWriteRateLimits()
     clock = 10_000_000
     buildCalls = []
     convertCalls = []
@@ -1248,5 +1272,458 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     })
     expect(delMem.statusCode).toBe(200)
     expect(cadMcp.resolveGrant(gBob.token)).toBeNull()
+  })
+
+  it('GET /api/artifacts/shared/:token/blobs/:blobId serves org-shared model3d blobs with strict security headers and manifest membership checks', async () => {
+    const alice = await registerUser(app, 'alice-shareblob@example.com', 'Alice', 'Share Org')
+    const bob = await addOrgMember(app, alice, 'bob-shareblob@example.com', 'Bob')
+    const mallory = await registerUser(app, 'mallory-shareblob@example.com', 'Mallory', 'Foreign Org')
+
+    const glbV1 = makeFakeGlb(61)
+    const pngV1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+    const glbV2 = makeFakeGlb(62)
+    const unrelatedBlob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'unrelated.glb',
+      data: makeFakeGlb(99),
+      createdBy: alice.id,
+    })
+
+    const blobGlb1 = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'v1.glb',
+      data: glbV1,
+      createdBy: alice.id,
+    })
+    const blobPng1 = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'image/png',
+      filename: 'v1.png',
+      data: pngV1,
+      createdBy: alice.id,
+    })
+    const blobGlb2 = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'v2.glb',
+      data: glbV2,
+      createdBy: alice.id,
+    })
+
+    const art = (await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'Shared 3D Link Part',
+      content: JSON.stringify({
+        schema: 'overseeker.model3d.v1',
+        title: 'Shared 3D Link Part',
+        source: { engine: 'external' },
+        geometry: { glbBlobId: blobGlb1.id },
+        previewPngBlobIds: [blobPng1.id],
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    }))!
+
+    // Append v2 with a different GLB so ?version=1 vs current (v2) can be verified.
+    const v2Res = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${art.id}/versions`,
+      headers: { cookie: alice.cookie },
+      payload: {
+        content: JSON.stringify({
+          schema: 'overseeker.model3d.v1',
+          title: 'Shared 3D Link Part',
+          source: { engine: 'external' },
+          geometry: { glbBlobId: blobGlb2.id },
+        }),
+      },
+    })
+    expect(v2Res.statusCode).toBe(200)
+
+    const pubRes = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${art.id}/publish`,
+      headers: { cookie: alice.cookie },
+      payload: {},
+    })
+    expect(pubRes.statusCode).toBe(200)
+    const { orgShareToken } = pubRes.json() as { orgShareToken: string }
+
+    // Bob cannot access directly by artifact ID (404), proving link-only visibility.
+    const directRead = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/${art.id}/blobs/${blobGlb2.id}`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(directRead.statusCode).toBe(404)
+
+    // Anonymous gets 401.
+    const anonRes = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/shared/${orgShareToken}/blobs/${blobGlb2.id}`,
+    })
+    expect(anonRes.statusCode).toBe(401)
+
+    // Foreign-org Mallory gets 404.
+    const foreignRes = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/shared/${orgShareToken}/blobs/${blobGlb2.id}`,
+      headers: { cookie: mallory.cookie },
+    })
+    expect(foreignRes.statusCode).toBe(404)
+
+    // Same-org teammate Bob gets current v2 GLB + security headers.
+    const sharedV2 = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/shared/${orgShareToken}/blobs/${blobGlb2.id}`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(sharedV2.statusCode).toBe(200)
+    expect(sharedV2.headers['content-type']).toBe('model/gltf-binary')
+    expect(sharedV2.headers['x-content-type-options']).toBe('nosniff')
+    expect(sharedV2.headers['cache-control']).toBe('no-store')
+    expect(String(sharedV2.headers['content-security-policy'])).toContain('sandbox')
+    expect(sharedV2.rawPayload.equals(glbV2)).toBe(true)
+
+    // Bob can also fetch v1 GLB & preview PNG via ?version=1.
+    const sharedV1Png = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/shared/${orgShareToken}/blobs/${blobPng1.id}?version=1`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(sharedV1Png.statusCode).toBe(200)
+    expect(sharedV1Png.headers['content-type']).toBe('image/png')
+    expect(sharedV1Png.rawPayload.equals(pngV1)).toBe(true)
+
+    // Unreferenced same-org blob ID is refused with 404 (no IDOR).
+    const unrelatedRes = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/shared/${orgShareToken}/blobs/${unrelatedBlob.id}`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(unrelatedRes.statusCode).toBe(404)
+
+    // Shared blob read is audited.
+    const sharedAudits = await db.all<{ metadata_json: string | null }>(
+      `SELECT metadata_json FROM audit_events WHERE org_id = $1 AND action = $2`,
+      [alice.orgId, AUDIT_ACTIONS.artifactSharedRead],
+    )
+    expect(
+      sharedAudits.some((r) => JSON.parse(r.metadata_json ?? '{}').via === 'shared_blob'),
+    ).toBe(true)
+
+    // Disabling allowOrgArtifactLinks blocks shared blob reads with 403.
+    const disableLinks = await app.inject({
+      method: 'PUT',
+      url: '/api/org/governance',
+      headers: { cookie: alice.cookie },
+      payload: { allowOrgArtifactLinks: false },
+    })
+    expect(disableLinks.statusCode).toBe(200)
+
+    const blockedByGov = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/shared/${orgShareToken}/blobs/${blobGlb2.id}`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(blockedByGov.statusCode).toBe(403)
+  })
+
+  it('garbage-collects unreferenced artifact_blobs on DELETE and leaks zero blobs on stale/racing 409 rebuilds', async () => {
+    const alice = await registerUser(app, 'alice-gc@example.com', 'Alice', 'GC Org')
+
+    const sharedBlob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'shared.glb',
+      data: makeFakeGlb(70),
+      createdBy: alice.id,
+    })
+    // Another artifact also references sharedBlob -> must NOT be deleted when the first artifact is deleted.
+    await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'Keeper Model',
+      content: JSON.stringify({
+        schema: 'overseeker.model3d.v1',
+        title: 'Keeper Model',
+        source: { engine: 'external' },
+        geometry: { glbBlobId: sharedBlob.id },
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    })
+
+    const exclusiveV1Blob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'application/step',
+      filename: 'exclusive-v1.step',
+      data: makeFakeStep('exclusive-v1'),
+      createdBy: alice.id,
+    })
+    const target = (await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'Rebuildable Part',
+      content: JSON.stringify({
+        schema: 'overseeker.model3d.v1',
+        title: 'Rebuildable Part',
+        source: {
+          engine: 'build123d',
+          script: 'result = Box(PARAMS["width"], 20, 10)',
+          parameters: [{ name: 'width', label: 'Width', value: 40, min: 10, max: 100, step: 1 }],
+        },
+        geometry: { glbBlobId: sharedBlob.id, stepBlobId: exclusiveV1Blob.id },
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    }))!
+
+    // Rebuild v1 -> v2 creates 4 new blobs.
+    const rebuildV2 = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${target.id}/rebuild`,
+      headers: { cookie: alice.cookie },
+      payload: { parameters: { width: 60 }, baseVersion: 1 },
+    })
+    expect(rebuildV2.statusCode).toBe(200)
+    const v2Artifact = rebuildV2.json() as RichArtifact
+    const v2Manifest = parseModel3dManifest(v2Artifact.content)!
+    expect(await getArtifactBlob(db, alice.orgId, v2Manifest.geometry.glbBlobId)).toBeDefined()
+
+    const countBlobs = async () => {
+      const row = await db.get<{ n: string }>(
+        'SELECT COUNT(*)::text AS n FROM artifact_blobs WHERE org_id = $1',
+        [alice.orgId],
+      )
+      return Number(row?.n ?? 0)
+    }
+    const blobsAfterV2 = await countBlobs()
+    expect(blobsAfterV2).toBe(6) // sharedBlob + exclusiveV1Blob + 4 v2 outputs
+
+    // Stale baseVersion=1 returns 409 WITHOUT invoking cadRunner and creates 0 orphan blobs.
+    const buildCallsBefore = buildCalls.length
+    const staleRebuild = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${target.id}/rebuild`,
+      headers: { cookie: alice.cookie },
+      payload: { parameters: { width: 70 }, baseVersion: 1 },
+    })
+    expect(staleRebuild.statusCode).toBe(409)
+    expect(buildCalls.length).toBe(buildCallsBefore)
+    expect(await countBlobs()).toBe(blobsAfterV2)
+
+    // DELETE removes exclusive v1 + all v2 blobs, while keeping sharedBlob (still referenced by Keeper Model).
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/artifacts/${target.id}`,
+      headers: { cookie: alice.cookie },
+    })
+    expect(delRes.statusCode).toBe(200)
+    expect(await getArtifactBlob(db, alice.orgId, sharedBlob.id)).toBeDefined()
+    expect(await getArtifactBlob(db, alice.orgId, exclusiveV1Blob.id)).toBeUndefined()
+    expect(await getArtifactBlob(db, alice.orgId, v2Manifest.geometry.glbBlobId)).toBeUndefined()
+    expect(await countBlobs()).toBe(1)
+  })
+
+  it('enforces per-user rate limits on import-3d and rebuild and rejects invalid CAD parameter names', async () => {
+    const alice = await registerUser(app, 'alice-rl@example.com', 'Alice', 'RateLimit Org')
+    const devRes = await app.inject({
+      method: 'POST',
+      url: '/api/devices',
+      headers: { cookie: alice.cookie },
+      payload: { name: 'rl-local', kind: 'local' },
+    })
+    const device = devRes.json() as { id: string }
+    const conv = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/conversations',
+        headers: { cookie: alice.cookie },
+        payload: { deviceId: device.id, harness: 'mock', title: 'Param check' },
+      })
+    ).json() as { id: string }
+
+    // Invalid parameter names are rejected cleanly in cad_run_build123d before running cadRunner.
+    const grant = cadMcp.issueGrant({
+      orgId: alice.orgId,
+      userId: alice.id,
+      deviceId: device.id,
+      conversationId: conv.id,
+      runId: 'run-param-check',
+    })
+    for (const badName of ['wall-thickness', 'has space', '1bad', 'constructor', '__proto__']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: CAD_MCP_PATH,
+        headers: { authorization: `Bearer ${grant.token}` },
+        payload: {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'cad_run_build123d',
+            arguments: {
+              title: 'Bad Param',
+              script: 'result = Box(10, 10, 10)',
+              parameters: [{ name: badName, label: 'Bad', value: 10, min: 1, max: 20, step: 1 }],
+            },
+          },
+        },
+      })
+      expect(res.statusCode).toBe(200)
+      expect(res.json().result.isError).toBe(true)
+    }
+    expect(buildCalls).toHaveLength(0)
+
+    // Rate limiter triggers 429 on import-3d after CAD_WRITE_RATE_LIMIT_MAX requests.
+    const glbB64 = makeFakeGlb(5).toString('base64')
+    for (let i = 0; i < CAD_WRITE_RATE_LIMIT_MAX; i += 1) {
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/api/artifacts/import-3d',
+        headers: { cookie: alice.cookie },
+        payload: { filename: `part-${i}.glb`, dataBase64: glbB64 },
+      })
+      expect(okRes.statusCode).toBe(200)
+    }
+    const limitedImport = await app.inject({
+      method: 'POST',
+      url: '/api/artifacts/import-3d',
+      headers: { cookie: alice.cookie },
+      payload: { filename: 'part-extra.glb', dataBase64: glbB64 },
+    })
+    expect(limitedImport.statusCode).toBe(429)
+    expect(limitedImport.headers['retry-after']).toBeDefined()
+
+    // Rate limiter triggers 429 on rebuild as well.
+    const rebuildTarget = (await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'RL Rebuild Part',
+      content: JSON.stringify({
+        schema: 'overseeker.model3d.v1',
+        title: 'RL Rebuild Part',
+        source: {
+          engine: 'build123d',
+          script: 'result = Box(PARAMS["width"], 20, 10)',
+          parameters: [{ name: 'width', label: 'Width', value: 40, min: 10, max: 100, step: 1 }],
+        },
+        geometry: { glbBlobId: (await storeArtifactBlob(db, { orgId: alice.orgId, mimeType: 'model/gltf-binary', filename: 'x.glb', data: makeFakeGlb(6), createdBy: alice.id })).id },
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    }))!
+    for (let i = 0; i < CAD_WRITE_RATE_LIMIT_MAX; i += 1) {
+      const okRebuild = await app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${rebuildTarget.id}/rebuild`,
+        headers: { cookie: alice.cookie },
+        payload: { parameters: { width: 50 } },
+      })
+      expect(okRebuild.statusCode).toBe(200)
+    }
+    const limitedRebuild = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${rebuildTarget.id}/rebuild`,
+      headers: { cookie: alice.cookie },
+      payload: { parameters: { width: 55 } },
+    })
+    expect(limitedRebuild.statusCode).toBe(429)
+  })
+
+  it('attaches overseeker-cad on local everyday 3D prompts without OVERSEEKER_CAD_RUNNER_IMAGE while skipping ordinary coding prompts', async () => {
+    // Pure intent detector checks.
+    for (const positive of [
+      'design a 3d bracket',
+      'build me a phone stand',
+      'design an enclosure for my board',
+      'export this as stl',
+      'load my step file',
+      'save as 3mf',
+      'convert from solidworks',
+      'open in fusion',
+      'import from inventor',
+      'export from autocad',
+      'write a build123d script',
+      'make a cad mounting plate',
+    ]) {
+      expect(hasCadPromptIntent(positive), positive).toBe(true)
+    }
+    for (const negative of [
+      'hello remote',
+      'second turn',
+      'fix the login bug',
+      'create a test case for auth',
+      'build a React dashboard',
+    ]) {
+      expect(hasCadPromptIntent(negative), negative).toBe(false)
+    }
+
+    // Build an app WITHOUT cadRunner override and with OVERSEEKER_CAD_RUNNER_IMAGE unset.
+    const savedImageEnv = process.env.OVERSEEKER_CAD_RUNNER_IMAGE
+    delete process.env.OVERSEEKER_CAD_RUNNER_IMAGE
+    const localDb = await createTestDb()
+    const localCadMcp = createCadMcpRegistry({ now: () => clock })
+    const localApp = buildApp(localDb, { cadMcp: localCadMcp, enforceLegalAcceptance: false })
+    await localApp.ready()
+    try {
+      const alice = await registerUser(localApp, 'alice-intent@example.com', 'Alice')
+      const dev = (
+        await localApp.inject({
+          method: 'POST',
+          url: '/api/devices',
+          headers: { cookie: alice.cookie },
+          payload: { name: 'local-mac', kind: 'local' },
+        })
+      ).json() as { id: string }
+      const conv = (
+        await localApp.inject({
+          method: 'POST',
+          url: '/api/conversations',
+          headers: { cookie: alice.cookie },
+          payload: { deviceId: dev.id, harness: 'mock', title: 'Everyday Chat' },
+        })
+      ).json() as { id: string }
+
+      // Ordinary prompt does NOT attach overseeker-cad.
+      const normalPrompt = await localApp.inject({
+        method: 'POST',
+        url: `/api/conversations/${conv.id}/prompt`,
+        headers: { cookie: alice.cookie },
+        payload: { text: 'hello remote' },
+      })
+      expect(normalPrompt.statusCode).toBe(202)
+      expect(localCadMcp.activeCount()).toBe(0)
+      await localApp.inject({
+        method: 'POST',
+        url: `/api/conversations/${conv.id}/cancel`,
+        headers: { cookie: alice.cookie },
+      })
+
+      // Everyday 3D prompt on local device DOES attach overseeker-cad.
+      const cadPrompt = await localApp.inject({
+        method: 'POST',
+        url: `/api/conversations/${conv.id}/prompt`,
+        headers: { cookie: alice.cookie },
+        payload: { text: 'build me a phone stand' },
+      })
+      expect(cadPrompt.statusCode).toBe(202)
+      expect(localCadMcp.activeCount()).toBe(1)
+      await localApp.inject({
+        method: 'POST',
+        url: `/api/conversations/${conv.id}/cancel`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(localCadMcp.activeCount()).toBe(0)
+    } finally {
+      await localApp.close()
+      await localDb.close()
+      if (savedImageEnv === undefined) delete process.env.OVERSEEKER_CAD_RUNNER_IMAGE
+      else process.env.OVERSEEKER_CAD_RUNNER_IMAGE = savedImageEnv
+    }
   })
 })

@@ -45,6 +45,7 @@ import {
 } from '../org-governance.js'
 import { buildOrgSkillsAndPluginsPromptBlock } from '../org-skills.js'
 import { loadDeviceForUse } from '../device-access.js'
+import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import {
   ensureLocalWorkspaceDir,
   resolveAndAssertLocalWorkspaceCwd,
@@ -530,6 +531,9 @@ export function registerEphemeralRoutes(
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
       if (!deviceId) throw new BadRequestError('deviceId is required')
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceId, 'full')
+      if (governance.requireSandboxedDevices && effectiveDeviceSandboxMode(device) === 'none') {
+        throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
+      }
 
       const harness = typeof body.harness === 'string' ? body.harness.trim() : ''
       if (!CONVERSATION_HARNESSES.includes(harness as HarnessId)) {
@@ -722,6 +726,17 @@ export function registerEphemeralRoutes(
         if (!governance.allowEphemeralChats) {
           throw new ForbiddenError('temporary chats are disabled by workspace governance policy')
         }
+        const promptDevice = await loadDeviceForUse(
+          db,
+          session.org.id,
+          session.user.id,
+          entry.row.device_id,
+          'full',
+        )
+        const deviceSandboxMode = effectiveDeviceSandboxMode(promptDevice)
+        if (governance.requireSandboxedDevices && deviceSandboxMode === 'none') {
+          throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
+        }
         const allowedModels = governance.allowedModels
         if (allowedModels && allowedModels.length > 0) {
           if (entry.row.model && !allowedModels.includes(entry.row.model)) {
@@ -781,10 +796,13 @@ export function registerEphemeralRoutes(
         entry.conversation.updatedAt = now
         entry.lastTouchedAt = Date.now()
 
-        let effectiveHarnessOptions: CreateHarnessOptions =
-          allowedModels && allowedModels.length > 0
-            ? { ...harnessOptions, allowedModels }
-            : harnessOptions
+        let effectiveHarnessOptions: CreateHarnessOptions = {
+          ...harnessOptions,
+          ...(allowedModels && allowedModels.length > 0 ? { allowedModels } : {}),
+          approvalMode: 'ask',
+          deviceSandboxMode,
+          allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
+        }
         const sharedAttachment = await attachSharedModelForRun(db, {
           orgId: session.org.id,
           userId: session.user.id,

@@ -129,6 +129,12 @@ export interface AcpHarnessOptions {
   deviceSandboxMode?: DeviceSandboxMode
   /** Org governance flag permitting `auto_all` on `none` devices (default `true`). */
   allowAutoApproveUnsandboxed?: boolean
+  /**
+   * Optional live governance check consulted before auto-approving on an
+   * unsandboxed (`none`) device so tightening org governance takes effect
+   * immediately even during in-flight turns.
+   */
+  isAutoApproveUnsandboxedAllowed?: () => Promise<boolean> | boolean
   /** Audit callback invoked whenever the harness auto-approves a tool permission request. */
   onAutoApprovedTool?: (info: {
     tool: string
@@ -1694,9 +1700,9 @@ export class AcpHarness implements HarnessRun {
 
   // -- ACP callbacks ------------------------------------------------------
 
-  private onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  private async onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     if (this.finished || this.cancelled) {
-      return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      return { outcome: { outcome: 'cancelled' } }
     }
     const requestId = `perm-${++this.permissionSeq}`
     this.diagnostics.permissionRequests += 1
@@ -1718,12 +1724,28 @@ export class AcpHarness implements HarnessRun {
         !isPlanModeToolAllowed(toolCall.name, { desktopMcpAttached: this.desktopMcpAttached }))
     ) {
       this.diagnostics.planModeBlocked += 1
-      return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      return { outcome: { outcome: 'cancelled' } }
     }
 
     const approvalMode: ConversationApprovalMode = this.options.approvalMode ?? 'ask'
     const deviceSandboxMode: DeviceSandboxMode = this.options.deviceSandboxMode ?? 'none'
-    const allowAutoApproveUnsandboxed = this.options.allowAutoApproveUnsandboxed ?? true
+    let allowAutoApproveUnsandboxed = this.options.allowAutoApproveUnsandboxed ?? true
+    if (
+      allowAutoApproveUnsandboxed &&
+      deviceSandboxMode === 'none' &&
+      approvalMode === 'auto_all' &&
+      this.options.isAutoApproveUnsandboxedAllowed
+    ) {
+      try {
+        allowAutoApproveUnsandboxed = Boolean(await this.options.isAutoApproveUnsandboxedAllowed())
+      } catch {
+        // Fail closed when the live governance check cannot confirm permission.
+        allowAutoApproveUnsandboxed = false
+      }
+      if (this.finished || this.cancelled) {
+        return { outcome: { outcome: 'cancelled' } }
+      }
+    }
     const isReadOnlyTool = Boolean(
       toolCall.name &&
         isPlanModeToolAllowed(toolCall.name, { desktopMcpAttached: this.desktopMcpAttached }),
@@ -1741,7 +1763,7 @@ export class AcpHarness implements HarnessRun {
         desktopMcpAttached: this.desktopMcpAttached,
       })
       if (hubDesktopOption) {
-        return Promise.resolve({ outcome: { outcome: 'selected', optionId: hubDesktopOption } })
+        return { outcome: { outcome: 'selected', optionId: hubDesktopOption } }
       }
     }
 
@@ -1761,7 +1783,7 @@ export class AcpHarness implements HarnessRun {
     })
     if (approvalDecision === 'deny_plan' || approvalDecision === 'deny_readonly') {
       if (approvalDecision === 'deny_plan') this.diagnostics.planModeBlocked += 1
-      return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      return { outcome: { outcome: 'cancelled' } }
     }
     if (approvalDecision === 'auto_approve') {
       const allowOnceOptionId = findAllowOnceOption(params.options)
@@ -1783,7 +1805,7 @@ export class AcpHarness implements HarnessRun {
         } catch {
           /* audit hook failures must never break the run */
         }
-        return Promise.resolve({ outcome: { outcome: 'selected', optionId: allowOnceOptionId } })
+        return { outcome: { outcome: 'selected', optionId: allowOnceOptionId } }
       }
     }
 
@@ -1841,9 +1863,13 @@ export class AcpHarness implements HarnessRun {
     // `emitEvent` already drops transcript events once cancelled, so
     // nothing reaches the chat either way.
     if (this.cancelled) return true
-    if (!this.diagnostics.planMode) return false
+    const planModeActive = this.diagnostics.planMode
+    const readOnlySandbox = this.options.deviceSandboxMode === 'read-only'
+    if (!planModeActive && !readOnlySandbox) return false
     if (isPlanModeToolAllowed(name, { desktopMcpAttached: this.desktopMcpAttached })) return false
-    this.diagnostics.planModeBlocked += 1
+    if (planModeActive) {
+      this.diagnostics.planModeBlocked += 1
+    }
     // The name is agent-controlled and lands in the transcript and
     // the logs, so only a bounded, tool-shaped one is quoted back.
     // Anything else -- a descriptive title, control characters, a
@@ -1851,14 +1877,23 @@ export class AcpHarness implements HarnessRun {
     const shown = /^[A-Za-z0-9_.:/-]{1,80}$/.test(name.trim())
       ? name.trim()
       : 'a tool outside the read-only allowlist'
-    this.fail(
-      new Error(
-        `Plan mode is on: the agent tried to use "${shown}", which isn't one of the read and search tools plan mode allows, so the hub stopped the run. ` +
-          'MCP tools are never on that list, including any from a server in this device\'s own OpenCode config. ' +
-          'If this device lets tools run without asking first, the call may already have started before the hub heard about it, so check what it did. ' +
-          'Turn plan mode off to allow edits and MCP tools, or ask the agent to propose the change in its reply instead.',
-      ),
-    )
+    if (planModeActive) {
+      this.fail(
+        new Error(
+          `Plan mode is on: the agent tried to use "${shown}", which isn't one of the read and search tools plan mode allows, so the hub stopped the run. ` +
+            'MCP tools are never on that list, including any from a server in this device\'s own OpenCode config. ' +
+            'If this device lets tools run without asking first, the call may already have started before the hub heard about it, so check what it did. ' +
+            'Turn plan mode off to allow edits and MCP tools, or ask the agent to propose the change in its reply instead.',
+        ),
+      )
+    } else {
+      this.fail(
+        new Error(
+          `Read-only sandbox is active on this device: the agent tried to use "${shown}", which isn't one of the read-only tools allowed in read-only sandbox mode, so the hub stopped the run. ` +
+            'Switch the device to a workspace sandbox to allow file edits or mutating tools.',
+        ),
+      )
+    }
     return true
   }
 

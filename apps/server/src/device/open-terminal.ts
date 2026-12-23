@@ -420,13 +420,17 @@ export async function readOpenTerminalFile(
 }
 
 /**
- * `GET /files/read` — raw binary file download from an Open Terminal device.
+ * `GET /files/view?path=...&preview=false` (with HTTP 404 fallback to
+ * `GET /files/read?path=...` for legacy/mock servers) — raw binary file
+ * download from an Open Terminal device.
  *
- * Preserves binary bytes (`.glb`, `.3mf`, binary `.stl`, `.png`, etc.) without
- * UTF-8 loss while also handling Open Terminal's JSON responses (both base64-
- * encoded binary envelopes and plain-text JSON `{ content }` for ASCII `.step`
- * / `.stl` files). Always routes through `ssrfSafeFetch` (`policy: 'device'`)
- * and strictly enforces `maxBytes` on both the wire and decoded payload.
+ * Open Terminal 0.18.9 rejects binary `.glb`/`.3mf`/`.stl` and Latin-1 `.step`
+ * files with HTTP 415 on `/files/read` (`BINARY_FILE_MIME_PREFIXES` defaults to
+ * `["image"]`), while `/files/view?preview=false` serves arbitrary raw file
+ * bytes via `FileResponse`. Still handles JSON responses (base64 envelopes or
+ * plain-text `{ content }`) from the `/files/read` fallback. Always routes
+ * through `ssrfSafeFetch` (`policy: 'device'`) and strictly enforces `maxBytes`
+ * on both the wire and decoded payload.
  */
 export async function readOpenTerminalBinaryFile(
   config: OpenTerminalConfig,
@@ -451,13 +455,22 @@ export async function readOpenTerminalBinaryFile(
   // CAD text (.step/.stl); keep a tight wire cap for JSON envelopes while
   // capping raw binary responses at `limit` bytes directly.
   const jsonWireCap = Math.ceil(limit * 1.5) + 4_096
+  const maxResponseBytes = (contentType: string) =>
+    contentType.toLowerCase().includes('application/json') ? jsonWireCap : limit
 
-  const response = await request(config, '/files/read', {
-    query: { path: filePath },
+  let response = await request(config, '/files/view', {
+    query: { path: filePath, preview: 'false' },
     timeoutMs: BINARY_FILE_READ_TIMEOUT_MS,
-    maxResponseBytes: (contentType) =>
-      contentType.toLowerCase().includes('application/json') ? jsonWireCap : limit,
+    maxResponseBytes,
   })
+  if (response.status === 404) {
+    await discardBody(response)
+    response = await request(config, '/files/read', {
+      query: { path: filePath },
+      timeoutMs: BINARY_FILE_READ_TIMEOUT_MS,
+      maxResponseBytes,
+    })
+  }
   await ensureOk(response, 'binary file read', config.token)
 
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase()

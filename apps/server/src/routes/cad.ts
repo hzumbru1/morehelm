@@ -14,10 +14,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   MAX_MODEL3D_SCRIPT_LENGTH,
   MAX_RICH_ARTIFACT_TITLE_LENGTH,
+  isValidModel3dParamName,
   type Model3dParameter,
   type Model3dSourceEngine,
 } from '@overseeker/shared'
 import type { Db } from '../db.js'
+import { withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { hasPendingRecovery } from '../account-recovery.js'
 import { hasAcceptedCurrentTerms, legalAcceptanceEnforcedByDefault } from '../legal-acceptance.js'
@@ -211,8 +213,10 @@ function parseParameterDefs(
     const rec = item as Record<string, unknown>
     const name = typeof rec.name === 'string' ? rec.name.trim() : ''
     const label = typeof rec.label === 'string' ? rec.label.trim() : ''
-    if (!name || name.length > 100 || hasControlChar(name)) {
-      throw new Error('each parameter requires a valid name')
+    if (!isValidModel3dParamName(name)) {
+      throw new Error(
+        'each parameter name must start with a letter and contain only letters, digits, or underscores (max 64 chars)',
+      )
     }
     if (seen.has(name)) throw new Error(`duplicate parameter name "${name}"`)
     if (!label || label.length > 120 || hasControlChar(label)) {
@@ -375,28 +379,44 @@ export function registerCadRoutes(
             })
 
             const effectiveTitle = target ? target.title : rawTitle
-            const persisted = await persistModel3dOutputs(db, {
-              orgId: grant.orgId,
-              createdBy: grant.userId,
-              title: effectiveTitle,
-              source: {
-                engine: 'build123d',
-                script,
-                ...(parsedParams.parameters ? { parameters: parsedParams.parameters } : {}),
-              },
-              output,
+            const { persisted, artifact } = await withTransaction(db, async (tx) => {
+              const nextPersisted = await persistModel3dOutputs(tx, {
+                orgId: grant.orgId,
+                createdBy: grant.userId,
+                title: effectiveTitle,
+                source: {
+                  engine: 'build123d',
+                  script,
+                  ...(parsedParams.parameters ? { parameters: parsedParams.parameters } : {}),
+                },
+                output,
+              })
+              if (target) {
+                const updated = await appendRichArtifactVersion(
+                  tx,
+                  grant.orgId,
+                  target.id,
+                  nextPersisted.content,
+                  grant.userId,
+                )
+                if (!updated) throw new Error('Target artifact not found')
+                return { persisted: nextPersisted, artifact: updated }
+              }
+              const created = await createRichArtifact(tx, {
+                orgId: grant.orgId,
+                kind: 'model3d',
+                title: effectiveTitle,
+                content: nextPersisted.content,
+                origin: 'run',
+                createdBy: grant.userId,
+                conversationId: live.conversation.id,
+                projectId: live.conversation.projectId,
+              })
+              if (!created) throw new Error('Failed to create model3d artifact')
+              return { persisted: nextPersisted, artifact: created }
             })
 
-            let artifact
             if (target) {
-              artifact = await appendRichArtifactVersion(
-                db,
-                grant.orgId,
-                target.id,
-                persisted.content,
-                grant.userId,
-              )
-              if (!artifact) return rpcOk(reply, id, toolError('Target artifact not found'))
               options.collabHub?.notifyExternalVersion(
                 grant.orgId,
                 artifact.id,
@@ -421,17 +441,6 @@ export function registerCadRoutes(
                 ip: clientIp(request),
               })
             } else {
-              artifact = await createRichArtifact(db, {
-                orgId: grant.orgId,
-                kind: 'model3d',
-                title: effectiveTitle,
-                content: persisted.content,
-                origin: 'run',
-                createdBy: grant.userId,
-                conversationId: live.conversation.id,
-                projectId: live.conversation.projectId,
-              })
-              if (!artifact) return rpcOk(reply, id, toolError('Failed to create model3d artifact'))
               await writeAudit(db, {
                 orgId: grant.orgId,
                 actorUserId: grant.userId,
@@ -588,24 +597,40 @@ export function registerCadRoutes(
             }
 
             const effectiveTitle = target ? target.title : rawTitle
-            const persisted = await persistModel3dOutputs(db, {
-              orgId: grant.orgId,
-              createdBy: grant.userId,
-              title: effectiveTitle,
-              source: { engine, sourcePath: devicePath },
-              output,
+            const { persisted, artifact } = await withTransaction(db, async (tx) => {
+              const nextPersisted = await persistModel3dOutputs(tx, {
+                orgId: grant.orgId,
+                createdBy: grant.userId,
+                title: effectiveTitle,
+                source: { engine, sourcePath: devicePath },
+                output,
+              })
+              if (target) {
+                const updated = await appendRichArtifactVersion(
+                  tx,
+                  grant.orgId,
+                  target.id,
+                  nextPersisted.content,
+                  grant.userId,
+                )
+                if (!updated) throw new Error('Target artifact not found')
+                return { persisted: nextPersisted, artifact: updated }
+              }
+              const created = await createRichArtifact(tx, {
+                orgId: grant.orgId,
+                kind: 'model3d',
+                title: effectiveTitle,
+                content: nextPersisted.content,
+                origin: 'run',
+                createdBy: grant.userId,
+                conversationId: live.conversation.id,
+                projectId: live.conversation.projectId,
+              })
+              if (!created) throw new Error('Failed to create model3d artifact')
+              return { persisted: nextPersisted, artifact: created }
             })
 
-            let artifact
             if (target) {
-              artifact = await appendRichArtifactVersion(
-                db,
-                grant.orgId,
-                target.id,
-                persisted.content,
-                grant.userId,
-              )
-              if (!artifact) return rpcOk(reply, id, toolError('Target artifact not found'))
               options.collabHub?.notifyExternalVersion(
                 grant.orgId,
                 artifact.id,
@@ -632,17 +657,6 @@ export function registerCadRoutes(
                 ip: clientIp(request),
               })
             } else {
-              artifact = await createRichArtifact(db, {
-                orgId: grant.orgId,
-                kind: 'model3d',
-                title: effectiveTitle,
-                content: persisted.content,
-                origin: 'run',
-                createdBy: grant.userId,
-                conversationId: live.conversation.id,
-                projectId: live.conversation.projectId,
-              })
-              if (!artifact) return rpcOk(reply, id, toolError('Failed to create model3d artifact'))
               await writeAudit(db, {
                 orgId: grant.orgId,
                 actorUserId: grant.userId,

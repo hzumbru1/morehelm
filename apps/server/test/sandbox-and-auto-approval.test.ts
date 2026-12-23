@@ -5,8 +5,12 @@
  */
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import WebSocket, { WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type {
   Conversation,
@@ -17,15 +21,22 @@ import type {
 } from '@overseeker/shared'
 import type { Db } from '../src/db.js'
 import { AUDIT_ACTIONS } from '../src/audit.js'
-import { AcpHarness, findAllowOnceOption, type AcpHarnessOptions } from '../src/acp/acp.js'
+import { AcpHarness, findAllowOnceOption, type AcpHarnessOptions, type AcpSession } from '../src/acp/acp.js'
+import { computeAcpConfigFingerprint, createAcpSessionPool } from '../src/acp/session-pool.js'
+import { createCadMcpRegistry } from '../src/cad-mcp.js'
 import { ALLOW_LOCAL_TERMINAL_ENV } from '../src/device/local.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { registerAuthRoutes, ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { registerChatRoutes } from '../src/routes/chat.js'
 import { registerConversationRoutes } from '../src/routes/conversations.js'
-import { registerDeviceRoutes, rowToDeviceSummary } from '../src/routes/devices.js'
+import {
+  connectHubOpenTerminalDevice,
+  registerDeviceRoutes,
+  rowToDeviceSummary,
+} from '../src/routes/devices.js'
 import { registerOrgGovernanceRoutes } from '../src/routes/org-governance.js'
 import {
+  deviceSandboxPolicyFromRow,
   isHubGuiToolName,
   parseConversationApprovalMode,
   parseDeviceSandboxPolicy,
@@ -249,11 +260,35 @@ describe('sandbox-policy validation helpers', () => {
       parseDeviceSandboxPolicy({
         mode: 'read-only',
         backend: 'container',
-        network: 'allowlist',
+        network: 'full',
         workspaceRoot: '/opt/repos/app',
       }),
     ).toEqual({
       mode: 'read-only',
+      backend: 'container',
+      network: 'full',
+      workspaceRoot: '/opt/repos/app',
+    })
+
+    // Unimplemented network='allowlist' is rejected on write when mode != 'none',
+    // while existing DB reads remain resilient.
+    expect(() =>
+      parseDeviceSandboxPolicy({
+        mode: 'read-only',
+        backend: 'container',
+        network: 'allowlist',
+        workspaceRoot: '/opt/repos/app',
+      }),
+    ).toThrow("Network allowlist mode is not yet enforced; choose 'none' or 'full'.")
+    expect(
+      deviceSandboxPolicyFromRow({
+        sandbox_mode: 'workspace',
+        sandbox_backend: 'container',
+        sandbox_network: 'allowlist',
+        sandbox_workspace_root: '/opt/repos/app',
+      }),
+    ).toEqual({
+      mode: 'workspace',
       backend: 'container',
       network: 'allowlist',
       workspaceRoot: '/opt/repos/app',
@@ -564,6 +599,49 @@ describe('AcpHarness auto-approval enforcement', () => {
     expect(unsandboxedRun.events.some((e) => e.type === 'permission.auto_approved')).toBe(false)
     expect(audited).toHaveLength(0)
   })
+
+  it('AcpHarness read-only tool_call / tool_call_update backstop stops mutating tools even when agent skips session/request_permission', async () => {
+    for (const scenario of ['terminal-only', 'late-args'] as const) {
+      const { events } = await runHarness({
+        command: fixtureCommand(scenario),
+        planMode: false,
+        approvalMode: 'auto_all',
+        deviceSandboxMode: 'read-only',
+        allowAutoApproveUnsandboxed: true,
+      })
+      expect(events.some((e) => e.type === 'tool.result'), scenario).toBe(false)
+      const err = events.find(
+        (e): e is Extract<StreamEvent, { type: 'error' }> => e.type === 'error',
+      )
+      expect(err?.message, scenario).toMatch(/Read-only sandbox/i)
+    }
+  })
+
+  it('AcpHarness consults live isAutoApproveUnsandboxedAllowed on in-flight permission requests', async () => {
+    let liveAllowed = true
+    const audited: unknown[] = []
+    const events: StreamEvent[] = []
+    const harness = new AcpHarness({
+      command: fixtureCommand('edit'),
+      approvalMode: 'auto_all',
+      deviceSandboxMode: 'none',
+      allowAutoApproveUnsandboxed: true,
+      isAutoApproveUnsandboxedAllowed: async () => liveAllowed,
+      onAutoApprovedTool: (info) => audited.push(info),
+    })
+
+    // Flip governance BEFORE the tool permission request arrives during this in-flight turn.
+    liveAllowed = false
+    await harness.start({ conversationId: 'conv-live-gov', text: 'edit now' }, (event) => {
+      events.push(event)
+      if (event.type === 'permission.request') {
+        harness.respondPermission(event.id, 'reject_once')
+      }
+    })
+    expect(events.some((e) => e.type === 'permission.request')).toBe(true)
+    expect(events.some((e) => e.type === 'permission.auto_approved')).toBe(false)
+    expect(audited).toHaveLength(0)
+  })
 })
 
 /* ------------------------------------------------------------------ */
@@ -632,7 +710,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
         sandbox: {
           mode: 'workspace',
           backend: 'container',
-          network: 'allowlist',
+          network: 'full',
           workspaceRoot: `${secretWorkspacePath}/`,
         },
       },
@@ -642,7 +720,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
     expect(created.sandbox).toEqual({
       mode: 'workspace',
       backend: 'container',
-      network: 'allowlist',
+      network: 'full',
       workspaceRoot: secretWorkspacePath,
     })
 
@@ -656,7 +734,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
     expect(listed.find((d) => d.id === created.id)?.sandbox).toEqual({
       mode: 'workspace',
       backend: 'container',
-      network: 'allowlist',
+      network: 'full',
       workspaceRoot: secretWorkspacePath,
     })
 
@@ -827,7 +905,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
       method: 'POST',
       url: '/api/devices',
       headers: { cookie: alice.cookie },
-      payload: { name: 'Unsandboxed Laptop', kind: 'local' },
+      payload: { name: 'Unsandboxed Node', kind: 'open-terminal' },
     })
     expect(devRes.statusCode).toBe(200)
     const device = devRes.json() as Device
@@ -863,7 +941,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
       'Organization policy requires a sandboxed device; configure a workspace or read-only sandbox on this device.',
     )
 
-    // Configuring a workspace sandbox on the device allows the run to proceed.
+    // Configuring a workspace sandbox on the open-terminal device allows the run to proceed.
     const patchDev = await app.inject({
       method: 'PATCH',
       url: `/api/devices/${device.id}`,
@@ -889,147 +967,597 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
   })
 
   it('routes/chat.ts forwards permission.auto_approved over SSE, audits chat.tool_auto_approved without args, and enforces mid-conversation allowAutoApproveUnsandboxed=false', async () => {
-    process.env.ACP_COMMAND = fixtureCommand('edit')
-    const address = await app.listen({ port: 0, host: '127.0.0.1' })
-    const alice = await registerUser(app, 'alice-sse@example.com', 'Alice')
+    const fakeOt = await startMiniFakeOpenTerminal('edit')
+    try {
+      const address = await app.listen({ port: 0, host: '127.0.0.1' })
+      const alice = await registerUser(app, 'alice-sse@example.com', 'Alice')
 
-    const devRes = await app.inject({
+      const devRes = await app.inject({
+        method: 'POST',
+        url: '/api/devices',
+        headers: { cookie: alice.cookie },
+        payload: {
+          name: 'Sandboxed Remote',
+          kind: 'open-terminal',
+          baseUrl: fakeOt.baseUrl,
+          token: fakeOt.token,
+          sandbox: {
+            mode: 'workspace',
+            backend: 'os-native',
+            network: 'none',
+            workspaceRoot: '/opt/overseeker/sandbox-project',
+          },
+        },
+      })
+      expect(devRes.statusCode).toBe(200)
+      const device = devRes.json() as Device
+
+      const convRes = await app.inject({
+        method: 'POST',
+        url: '/api/conversations',
+        headers: { cookie: alice.cookie },
+        payload: {
+          deviceId: device.id,
+          harness: 'opencode',
+          approvalMode: 'auto_sandbox',
+        },
+      })
+      expect(convRes.statusCode).toBe(200)
+      const conv = convRes.json() as Conversation
+
+      const sse = await openEvents(address, alice, conv.id)
+      try {
+        const promptRes = await app.inject({
+          method: 'POST',
+          url: `/api/conversations/${conv.id}/prompt`,
+          headers: { cookie: alice.cookie },
+          payload: { text: 'edit notes.txt with secret-prompt-canary' },
+        })
+        expect(promptRes.statusCode).toBe(202)
+        await sse.done
+      } finally {
+        sse.close()
+      }
+
+      // SSE stream forwarded permission.auto_approved cleanly and completed without permission.request.
+      expect(sse.events.some((e) => e.type === 'permission.request')).toBe(false)
+      expect(sse.events).toContainEqual({
+        type: 'permission.auto_approved',
+        tool: 'edit',
+        toolCallId: 'tool-1',
+        approvalMode: 'auto_sandbox',
+        sandboxMode: 'workspace',
+      })
+
+      // Audit row recorded chat.tool_auto_approved with metadata only (no args/prompts).
+      const audits = await db.all<{ action: string; metadata_json: string | null }>(
+        `SELECT action, metadata_json FROM audit_events
+          WHERE org_id = $1 AND action = $2`,
+        [alice.orgId, AUDIT_ACTIONS.toolAutoApproved],
+      )
+      expect(audits).toHaveLength(1)
+      expect(JSON.parse(audits[0]!.metadata_json ?? '{}')).toEqual({
+        conversationId: conv.id,
+        deviceId: device.id,
+        tool: 'edit',
+        approvalMode: 'auto_sandbox',
+        sandboxMode: 'workspace',
+      })
+      expect(audits[0]!.metadata_json).not.toContain('notes.txt')
+      expect(audits[0]!.metadata_json).not.toContain('secret-prompt-canary')
+
+      // Review Focus #4: switch device to 'none' and conversation to 'auto_all', then
+      // admin disables allowAutoApproveUnsandboxed mid-conversation -> next turn must prompt!
+      const patchDevNone = await app.inject({
+        method: 'PATCH',
+        url: `/api/devices/${device.id}`,
+        headers: { cookie: alice.cookie },
+        payload: { sandbox: { mode: 'none', backend: 'auto', network: 'none' } },
+      })
+      expect(patchDevNone.statusCode).toBe(200)
+
+      const patchConvAutoAll = await app.inject({
+        method: 'PATCH',
+        url: `/api/conversations/${conv.id}`,
+        headers: { cookie: alice.cookie },
+        payload: { approvalMode: 'auto_all' },
+      })
+      expect(patchConvAutoAll.statusCode).toBe(200)
+
+      const disableUnsandboxed = await app.inject({
+        method: 'PUT',
+        url: '/api/org/governance',
+        headers: { cookie: alice.cookie },
+        payload: { allowAutoApproveUnsandboxed: false },
+      })
+      expect(disableUnsandboxed.statusCode).toBe(200)
+
+      // Send prompt2 first so Turn 1's finished-run replay buffer is cleared before opening SSE.
+      const prompt2 = await app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conv.id}/prompt`,
+        headers: { cookie: alice.cookie },
+        payload: { text: 'try editing after governance downgrade' },
+      })
+      expect(prompt2.statusCode).toBe(202)
+
+      const sse2 = await openEvents(address, alice, conv.id)
+      try {
+        // Must pause on an interactive permission.request (NOT auto-approve).
+        await waitFor(() => sse2.events.some((e) => e.type === 'permission.request'))
+        expect(sse2.events.some((e) => e.type === 'permission.auto_approved')).toBe(false)
+
+        const perm = sse2.events.find(
+          (e): e is Extract<StreamEvent, { type: 'permission.request' }> =>
+            e.type === 'permission.request',
+        )!
+        const answerRes = await app.inject({
+          method: 'POST',
+          url: `/api/conversations/${conv.id}/permissions/${perm.id}`,
+          headers: { cookie: alice.cookie },
+          payload: { optionId: 'reject_once' },
+        })
+        expect(answerRes.statusCode).toBe(200)
+        await sse2.done
+      } finally {
+        sse2.close()
+      }
+
+      // No additional chat.tool_auto_approved audit row was written for Turn 2.
+      const auditsAfter = await db.all<{ action: string }>(
+        `SELECT action FROM audit_events WHERE org_id = $1 AND action = $2`,
+        [alice.orgId, AUDIT_ACTIONS.toolAutoApproved],
+      )
+      expect(auditsAfter).toHaveLength(1)
+    } finally {
+      await fakeOt.close()
+    }
+  })
+
+  it('rejects sandbox.mode != none on kind=local, forces local runtime mode to none, gates read-only git writes & mutating MCPs, supports sandbox in pair/claim + hub env, and fingerprints warm ACP policy changes', async () => {
+    const alice = await registerUser(app, 'alice-hardening@example.com', 'Alice')
+
+    // 1. POST & PATCH reject sandbox.mode != 'none' for kind='local'.
+    const badLocalCreate = await app.inject({
       method: 'POST',
       url: '/api/devices',
       headers: { cookie: alice.cookie },
       payload: {
-        name: 'Sandboxed Local',
+        name: 'Bad Local',
         kind: 'local',
         sandbox: {
           mode: 'workspace',
           backend: 'os-native',
           network: 'none',
-          workspaceRoot: '/opt/overseeker/sandbox-project',
+          workspaceRoot: '/opt/overseeker/local-work',
         },
       },
     })
-    expect(devRes.statusCode).toBe(200)
-    const device = devRes.json() as Device
+    expect(badLocalCreate.statusCode).toBe(400)
 
-    const convRes = await app.inject({
-      method: 'POST',
-      url: '/api/conversations',
+    const localDev = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/devices',
+        headers: { cookie: alice.cookie },
+        payload: { name: 'Real Local', kind: 'local' },
+      })
+    ).json() as Device
+    const badLocalPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/devices/${localDev.id}`,
       headers: { cookie: alice.cookie },
       payload: {
-        deviceId: device.id,
-        harness: 'opencode',
-        approvalMode: 'auto_sandbox',
+        sandbox: {
+          mode: 'read-only',
+          backend: 'os-native',
+          network: 'none',
+          workspaceRoot: '/opt/overseeker/local-work',
+        },
       },
     })
-    expect(convRes.statusCode).toBe(200)
-    const conv = convRes.json() as Conversation
+    expect(badLocalPatch.statusCode).toBe(400)
 
-    const sse = await openEvents(address, alice, conv.id)
-    try {
-      const promptRes = await app.inject({
-        method: 'POST',
-        url: `/api/conversations/${conv.id}/prompt`,
-        headers: { cookie: alice.cookie },
-        payload: { text: 'edit notes.txt with secret-prompt-canary' },
-      })
-      expect(promptRes.statusCode).toBe(202)
-      await sse.done
-    } finally {
-      sse.close()
-    }
-
-    // SSE stream forwarded permission.auto_approved cleanly and completed without permission.request.
-    expect(sse.events.some((e) => e.type === 'permission.request')).toBe(false)
-    expect(sse.events).toContainEqual({
-      type: 'permission.auto_approved',
-      tool: 'edit',
-      toolCallId: 'tool-1',
-      approvalMode: 'auto_sandbox',
-      sandboxMode: 'workspace',
-    })
-
-    // Audit row recorded chat.tool_auto_approved with metadata only (no args/prompts).
-    const audits = await db.all<{ action: string; metadata_json: string | null }>(
-      `SELECT action, metadata_json FROM audit_events
-        WHERE org_id = $1 AND action = $2`,
-      [alice.orgId, AUDIT_ACTIONS.toolAutoApproved],
+    // Even if a legacy DB row has kind='local' with sandbox_mode='workspace', runtime forces 'none'.
+    await db.run(
+      `UPDATE devices SET sandbox_mode = 'workspace', sandbox_workspace_root = '/opt/legacy' WHERE id = $1`,
+      [localDev.id],
     )
-    expect(audits).toHaveLength(1)
-    expect(JSON.parse(audits[0]!.metadata_json ?? '{}')).toEqual({
-      conversationId: conv.id,
-      deviceId: device.id,
-      tool: 'edit',
-      approvalMode: 'auto_sandbox',
-      sandboxMode: 'workspace',
-    })
-    expect(audits[0]!.metadata_json).not.toContain('notes.txt')
-    expect(audits[0]!.metadata_json).not.toContain('secret-prompt-canary')
-
-    // Review Focus #4: switch device to 'none' and conversation to 'auto_all', then
-    // admin disables allowAutoApproveUnsandboxed mid-conversation -> next turn must prompt!
-    const patchDevNone = await app.inject({
-      method: 'PATCH',
-      url: `/api/devices/${device.id}`,
-      headers: { cookie: alice.cookie },
-      payload: { sandbox: { mode: 'none', backend: 'auto', network: 'none' } },
-    })
-    expect(patchDevNone.statusCode).toBe(200)
-
-    const patchConvAutoAll = await app.inject({
-      method: 'PATCH',
-      url: `/api/conversations/${conv.id}`,
-      headers: { cookie: alice.cookie },
-      payload: { approvalMode: 'auto_all' },
-    })
-    expect(patchConvAutoAll.statusCode).toBe(200)
-
-    const disableUnsandboxed = await app.inject({
+    const convLocal = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/conversations',
+        headers: { cookie: alice.cookie },
+        payload: { deviceId: localDev.id, harness: 'mock' },
+      })
+    ).json() as Conversation
+    await app.inject({
       method: 'PUT',
       url: '/api/org/governance',
       headers: { cookie: alice.cookie },
-      payload: { allowAutoApproveUnsandboxed: false },
+      payload: { requireSandboxedDevices: true },
     })
-    expect(disableUnsandboxed.statusCode).toBe(200)
-
-    // Send prompt2 first so Turn 1's finished-run replay buffer is cleared before opening SSE.
-    const prompt2 = await app.inject({
+    const refusedLegacyLocal = await app.inject({
       method: 'POST',
-      url: `/api/conversations/${conv.id}/prompt`,
+      url: `/api/conversations/${convLocal.id}/prompt`,
       headers: { cookie: alice.cookie },
-      payload: { text: 'try editing after governance downgrade' },
+      payload: { text: 'hello legacy local' },
     })
-    expect(prompt2.statusCode).toBe(202)
+    expect(refusedLegacyLocal.statusCode).toBe(403)
+    await app.inject({
+      method: 'PUT',
+      url: '/api/org/governance',
+      headers: { cookie: alice.cookie },
+      payload: { requireSandboxedDevices: false },
+    })
 
-    const sse2 = await openEvents(address, alice, conv.id)
-    try {
-      // Must pause on an interactive permission.request (NOT auto-approve).
-      await waitFor(() => sse2.events.some((e) => e.type === 'permission.request'))
-      expect(sse2.events.some((e) => e.type === 'permission.auto_approved')).toBe(false)
-
-      const perm = sse2.events.find(
-        (e): e is Extract<StreamEvent, { type: 'permission.request' }> =>
-          e.type === 'permission.request',
-      )!
-      const answerRes = await app.inject({
+    // 2. Read-only open-terminal device blocks git commit & git PR with 403 and skips overseeker-cad.
+    const roDev = (
+      await app.inject({
         method: 'POST',
-        url: `/api/conversations/${conv.id}/permissions/${perm.id}`,
+        url: '/api/devices',
         headers: { cookie: alice.cookie },
-        payload: { optionId: 'reject_once' },
+        payload: {
+          name: 'RO Node',
+          kind: 'open-terminal',
+          baseUrl: 'http://127.0.0.1:18080',
+          token: 'ro-token',
+          sandbox: {
+            mode: 'read-only',
+            backend: 'os-native',
+            network: 'none',
+            workspaceRoot: '/opt/overseeker/ro-repo',
+          },
+        },
       })
-      expect(answerRes.statusCode).toBe(200)
-      await sse2.done
+    ).json() as Device
+    const roCommit = await app.inject({
+      method: 'POST',
+      url: `/api/devices/${roDev.id}/git/commit`,
+      headers: { cookie: alice.cookie },
+      payload: { message: 'nope' },
+    })
+    expect(roCommit.statusCode).toBe(403)
+    const roPr = await app.inject({
+      method: 'POST',
+      url: `/api/devices/${roDev.id}/git/pr`,
+      headers: { cookie: alice.cookie },
+      payload: { title: 'nope' },
+    })
+    expect(roPr.statusCode).toBe(403)
+
+    // Verify read-only device does not attach overseeker-cad in routes/chat.ts.
+    const cadMcp = createCadMcpRegistry()
+    const pool = createAcpSessionPool<AcpSession>({ sweepIntervalMs: 0 })
+    let disposedConvIds: string[] = []
+    const origDispose = pool.disposeForConversation.bind(pool)
+    pool.disposeForConversation = async (orgId, convId) => {
+      disposedConvIds.push(convId)
+      return origDispose(orgId, convId)
+    }
+    const appWithCad = Fastify({ forceCloseConnections: true })
+    await appWithCad.register(cookie)
+    registerAuthRoutes(appWithCad, db)
+    registerDeviceRoutes(appWithCad, db)
+    registerConversationRoutes(appWithCad, db, { acpSessionPool: pool })
+    registerChatRoutes(appWithCad, db, {
+      cadMcp,
+      cadRunnerAvailable: true,
+      acpSessionPool: pool,
+      enforceLegalAcceptance: false,
+    })
+    await appWithCad.ready()
+    try {
+      const roConv = (
+        await appWithCad.inject({
+          method: 'POST',
+          url: '/api/conversations',
+          headers: { cookie: alice.cookie },
+          payload: { deviceId: roDev.id, harness: 'mock' },
+        })
+      ).json() as Conversation
+      const roCadPrompt = await appWithCad.inject({
+        method: 'POST',
+        url: `/api/conversations/${roConv.id}/prompt`,
+        headers: { cookie: alice.cookie },
+        payload: { text: 'design a 3d bracket' },
+      })
+      expect(roCadPrompt.statusCode).toBe(202)
+      expect(cadMcp.activeCount()).toBe(0)
+
+      // 3. PATCH /api/conversations/:id changing approvalMode disposes pooled warm ACP session.
+      disposedConvIds = []
+      const patchMode = await appWithCad.inject({
+        method: 'PATCH',
+        url: `/api/conversations/${roConv.id}`,
+        headers: { cookie: alice.cookie },
+        payload: { approvalMode: 'auto_all' },
+      })
+      expect(patchMode.statusCode).toBe(200)
+      expect(disposedConvIds).toContain(roConv.id)
     } finally {
-      sse2.close()
+      await appWithCad.close()
+      await pool.disposeAll()
     }
 
-    // No additional chat.tool_auto_approved audit row was written for Turn 2.
-    const auditsAfter = await db.all<{ action: string }>(
-      `SELECT action FROM audit_events WHERE org_id = $1 AND action = $2`,
-      [alice.orgId, AUDIT_ACTIONS.toolAutoApproved],
-    )
-    expect(auditsAfter).toHaveLength(1)
+    // 4. POST /api/pair/claim accepts & validates sandbox policy (without burning code on 400).
+    const mintRes = await app.inject({
+      method: 'POST',
+      url: '/api/devices/pairing-codes',
+      headers: { cookie: alice.cookie },
+    })
+    expect(mintRes.statusCode).toBe(200)
+    const { code } = mintRes.json() as { code: string }
+
+    const badClaim = await app.inject({
+      method: 'POST',
+      url: '/api/pair/claim',
+      payload: {
+        code,
+        name: 'Paired Bad',
+        baseUrl: 'http://127.0.0.1:18081',
+        token: 'pair-tok-1',
+        sandbox: {
+          mode: 'workspace',
+          backend: 'os-native',
+          network: 'allowlist',
+          workspaceRoot: '/opt/overseeker/paired',
+        },
+      },
+    })
+    expect(badClaim.statusCode).toBe(400)
+
+    const goodClaim = await app.inject({
+      method: 'POST',
+      url: '/api/pair/claim',
+      payload: {
+        code,
+        name: 'Paired Good',
+        baseUrl: 'http://127.0.0.1:18081',
+        token: 'pair-tok-1',
+        sandbox: {
+          mode: 'workspace',
+          backend: 'os-native',
+          network: 'full',
+          workspaceRoot: '/opt/overseeker/paired',
+        },
+      },
+    })
+    expect(goodClaim.statusCode).toBe(200)
+    const { deviceId: pairedDeviceId } = goodClaim.json() as { deviceId: string }
+    const listedDevices = (
+      await app.inject({ method: 'GET', url: '/api/devices', headers: { cookie: alice.cookie } })
+    ).json() as Device[]
+    expect(listedDevices.find((d) => d.id === pairedDeviceId)?.sandbox).toEqual({
+      mode: 'workspace',
+      backend: 'os-native',
+      network: 'full',
+      workspaceRoot: '/opt/overseeker/paired',
+    })
+
+    // 5. connectHubOpenTerminalDevice reads OVERSEEKER_HUB_SANDBOX_* env vars.
+    const hubDev = await connectHubOpenTerminalDevice(db, alice.orgId, alice.id, null, {
+      OVERSEEKER_HUB_OPEN_TERMINAL_URL: 'http://127.0.0.1:18082',
+      OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN: 'hub-ot-token',
+      OVERSEEKER_HUB_OPEN_TERMINAL_NAME: 'Hub Sandbox Node',
+      OVERSEEKER_HUB_SANDBOX_MODE: 'workspace',
+      OVERSEEKER_HUB_SANDBOX_BACKEND: 'container',
+      OVERSEEKER_HUB_SANDBOX_NETWORK: 'full',
+      OVERSEEKER_HUB_SANDBOX_ROOT: '/srv/overseeker/hub-work',
+    })
+    expect(hubDev?.sandbox).toEqual({
+      mode: 'workspace',
+      backend: 'container',
+      network: 'full',
+      workspaceRoot: '/srv/overseeker/hub-work',
+    })
+
+    // 6. computeAcpConfigFingerprint changes on approvalMode, deviceSandboxMode, and allowAutoApproveUnsandboxed.
+    const baseFp = computeAcpConfigFingerprint({
+      model: 'openai/gpt-test',
+      cwd: '/work',
+      planMode: false,
+      computerUse: false,
+      mcpSignature: '',
+      sharedModelSlug: null,
+      approvalMode: 'ask',
+      deviceSandboxMode: 'none',
+      allowAutoApproveUnsandboxed: true,
+    })
+    expect(
+      computeAcpConfigFingerprint({
+        model: 'openai/gpt-test',
+        cwd: '/work',
+        planMode: false,
+        computerUse: false,
+        mcpSignature: '',
+        sharedModelSlug: null,
+        approvalMode: 'auto_all',
+        deviceSandboxMode: 'none',
+        allowAutoApproveUnsandboxed: true,
+      }),
+    ).not.toBe(baseFp)
+    expect(
+      computeAcpConfigFingerprint({
+        model: 'openai/gpt-test',
+        cwd: '/work',
+        planMode: false,
+        computerUse: false,
+        mcpSignature: '',
+        sharedModelSlug: null,
+        approvalMode: 'ask',
+        deviceSandboxMode: 'workspace',
+        allowAutoApproveUnsandboxed: true,
+      }),
+    ).not.toBe(baseFp)
+    expect(
+      computeAcpConfigFingerprint({
+        model: 'openai/gpt-test',
+        cwd: '/work',
+        planMode: false,
+        computerUse: false,
+        mcpSignature: '',
+        sharedModelSlug: null,
+        approvalMode: 'ask',
+        deviceSandboxMode: 'none',
+        allowAutoApproveUnsandboxed: false,
+      }),
+    ).not.toBe(baseFp)
   })
 })
+
+async function startMiniFakeOpenTerminal(scenario: string): Promise<{
+  baseUrl: string
+  token: string
+  close(): Promise<void>
+}> {
+  const token = 'mini-fake-ot-token'
+  const children = new Set<ChildProcess>()
+  const sessions = new Map<
+    string,
+    {
+      child: ChildProcess
+      output: Array<{ sequence: number; data: string }>
+      nextOutputSequence: number
+      peer: WebSocket | null
+      stdoutBuffer: string
+    }
+  >()
+  const wss = new WebSocketServer({ noServer: true })
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'GET' && url.pathname === '/agents') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          protocol_version: 1,
+          agents: [
+            {
+              id: 'opencode',
+              name: 'OpenCode',
+              available: true,
+              models: [{ id: 'anthropic/claude-test', name: 'Anthropic / Claude Test' }],
+            },
+          ],
+        }),
+      )
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/agents/opencode/sessions') {
+      const sid = `sid-${sessions.size + 1}`
+      const child = spawn(process.execPath, [FIXTURE, `--scenario=${scenario}`], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      children.add(child)
+      const rec = {
+        child,
+        output: [] as Array<{ sequence: number; data: string }>,
+        nextOutputSequence: 0,
+        peer: null as WebSocket | null,
+        stdoutBuffer: '',
+      }
+      child.stdout?.on('data', (chunk: Buffer) => {
+        rec.stdoutBuffer += chunk.toString('utf8')
+        let nl = rec.stdoutBuffer.indexOf('\n')
+        while (nl !== -1) {
+          const line = rec.stdoutBuffer.slice(0, nl + 1)
+          rec.stdoutBuffer = rec.stdoutBuffer.slice(nl + 1)
+          rec.nextOutputSequence += 1
+          rec.output.push({ sequence: rec.nextOutputSequence, data: line })
+          if (rec.peer && rec.peer.readyState === WebSocket.OPEN) {
+            rec.peer.send(JSON.stringify({ type: 'output', sequence: rec.nextOutputSequence, data: line }))
+          }
+          nl = rec.stdoutBuffer.indexOf('\n')
+        }
+      })
+      child.stderr?.on('data', () => undefined)
+      child.on('exit', (code) => {
+        if (rec.peer && rec.peer.readyState === WebSocket.OPEN) {
+          rec.peer.send(JSON.stringify({ type: 'exit', code: code ?? null, error: null }))
+          rec.peer.close(1000, 'agent exited')
+        }
+      })
+      sessions.set(sid, rec)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: sid,
+          agent: 'opencode',
+          cwd: process.cwd(),
+          running: true,
+          resume_at: null,
+          fork: false,
+          protocol_version: 1,
+        }),
+      )
+      return
+    }
+    const delMatch = /^\/agents\/sessions\/([^/]+)$/.exec(url.pathname)
+    if (delMatch && req.method === 'DELETE') {
+      const sid = decodeURIComponent(delMatch[1]!)
+      const rec = sessions.get(sid)
+      if (rec) {
+        rec.child.kill('SIGKILL')
+        sessions.delete(sid)
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ status: true }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const m = /^\/agents\/sessions\/([^/]+)\/connect$/.exec(url.pathname)
+    const rec = m ? sessions.get(decodeURIComponent(m[1]!)) : undefined
+    if (!rec) {
+      socket.destroy()
+      return
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      let authed = false
+      ws.on('message', (raw) => {
+        const frame = JSON.parse(raw.toString()) as Record<string, unknown>
+        if (!authed) {
+          if (frame.type === 'auth' && frame.token === token) {
+            authed = true
+            rec.peer = ws
+            for (const out of rec.output) {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'output', sequence: out.sequence, data: out.data }))
+              }
+            }
+          } else {
+            ws.close(4401, 'bad token')
+          }
+          return
+        }
+        if (frame.type === 'input' && typeof frame.data === 'string') {
+          rec.child.stdin?.write(`${frame.data.replace(/\n$/, '')}\n`)
+          ws.send(JSON.stringify({ type: 'ack', sequence: frame.sequence }))
+        } else if (frame.type === 'eof') {
+          rec.child.stdin?.end()
+        }
+      })
+    })
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    token,
+    close: async () => {
+      for (const ws of wss.clients) ws.terminate()
+      wss.close()
+      for (const child of children) child.kill('SIGKILL')
+      children.clear()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
 
 function restoreEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name]

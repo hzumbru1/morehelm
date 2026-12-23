@@ -16,6 +16,7 @@ import {
   artifactTitle,
   collectModel3dBlobIds,
   isRichArtifactKind,
+  isValidModel3dParamName,
   parseModel3dManifest,
   type ArtifactCommentAnchorKind,
   type Model3dManifest,
@@ -187,7 +188,20 @@ describe('shared model3d manifest, kinds, and helpers', () => {
         { name: 'w', label: 'Width 1', value: 50, min: 20, max: 200, step: 1 },
         { name: 'w', label: 'Width 2', value: 60, min: 20, max: 200, step: 1 },
       ],
+      [{ name: 'wall-thickness', label: 'Wall', value: 50, min: 20, max: 200, step: 1 }],
+      [{ name: 'has space', label: 'Space', value: 50, min: 20, max: 200, step: 1 }],
+      [{ name: '1startsWithDigit', label: 'Digit', value: 50, min: 20, max: 200, step: 1 }],
+      [{ name: 'constructor', label: 'Proto', value: 50, min: 20, max: 200, step: 1 }],
+      [{ name: 'prototype', label: 'Proto', value: 50, min: 20, max: 200, step: 1 }],
+      [{ name: '__proto__', label: 'Proto', value: 50, min: 20, max: 200, step: 1 }],
+      [{ name: 'a'.repeat(65), label: 'Too long', value: 50, min: 20, max: 200, step: 1 }],
     ]
+    expect(isValidModel3dParamName('wall_thickness_1')).toBe(true)
+    expect(isValidModel3dParamName('a'.repeat(64))).toBe(true)
+    expect(isValidModel3dParamName('wall-thickness')).toBe(false)
+    expect(isValidModel3dParamName('constructor')).toBe(false)
+    expect(isValidModel3dParamName('prototype')).toBe(false)
+    expect(isValidModel3dParamName('__proto__')).toBe(false)
     for (const parameters of badParamsCases) {
       const m = {
         ...sampleManifest(),
@@ -518,6 +532,98 @@ describe('readOpenTerminalBinaryFile', () => {
       kind: 'bad_request',
     })
   })
+
+  it('fetches raw binary .glb and Latin-1 .step via GET /files/view?preview=false first (avoiding Open Terminal 0.18.9 /files/read HTTP 415) and falls back to /files/read ONLY on HTTP 404', async () => {
+    const glbBytes = Buffer.from([
+      0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00,
+      0x20, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfe, 0x80,
+    ])
+    const latin1Step = Buffer.concat([
+      Buffer.from('ISO-10303-21;\n/* SolidWorks ', 'latin1'),
+      Buffer.from([0xd8, 0xb0, 0xb1]), // Ø ° ± (invalid UTF-8)
+      Buffer.from(' */\nEND-ISO-10303-21;\n', 'latin1'),
+    ])
+    const seenRequests: Array<{ pathname: string; path: string | null; preview: string | null }> = []
+    const ot0189 = await startFakeOpenTerminal((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      seenRequests.push({
+        pathname: url.pathname,
+        path: url.searchParams.get('path'),
+        preview: url.searchParams.get('preview'),
+      })
+      if (url.pathname === '/files/view') {
+        const p = url.searchParams.get('path') ?? ''
+        if (p === '/error-415.glb') {
+          res.writeHead(415, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ detail: 'Unsupported binary file type' }))
+          return
+        }
+        if (p.endsWith('.glb')) {
+          res.writeHead(200, { 'content-type': 'model/gltf-binary' })
+          res.end(glbBytes)
+          return
+        }
+        if (p.endsWith('.step')) {
+          res.writeHead(200, { 'content-type': 'application/octet-stream' })
+          res.end(latin1Step)
+          return
+        }
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ detail: 'Not found' }))
+        return
+      }
+      if (url.pathname === '/files/read') {
+        // Real Open Terminal 0.18.9 rejects binary .glb and Latin-1 .step with HTTP 415 on /files/read.
+        res.writeHead(415, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ detail: 'Unsupported binary file type' }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    const gotGlb = await readOpenTerminalBinaryFile(ot0189, '/cad/bracket.glb', 1024)
+    expect(gotGlb.equals(glbBytes)).toBe(true)
+    const gotStep = await readOpenTerminalBinaryFile(ot0189, '/cad/housing.step', 1024)
+    expect(gotStep.equals(latin1Step)).toBe(true)
+    expect(seenRequests).toEqual([
+      { pathname: '/files/view', path: '/cad/bracket.glb', preview: 'false' },
+      { pathname: '/files/view', path: '/cad/housing.step', preview: 'false' },
+    ])
+
+    // Non-404 status on /files/view (e.g. 415) must NOT fall back to /files/read.
+    seenRequests.length = 0
+    await expect(readOpenTerminalBinaryFile(ot0189, '/error-415.glb', 1024)).rejects.toMatchObject({
+      name: 'OpenTerminalRequestError',
+      kind: 'bad_request',
+    })
+    expect(seenRequests).toEqual([
+      { pathname: '/files/view', path: '/error-415.glb', preview: 'false' },
+    ])
+
+    // Legacy/mock server without /files/view (404) falls back cleanly to /files/read.
+    const legacyRequests: string[] = []
+    const legacyServer = await startFakeOpenTerminal((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      legacyRequests.push(url.pathname)
+      if (url.pathname === '/files/view') {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ detail: 'Not Found' }))
+        return
+      }
+      if (url.pathname === '/files/read') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        res.end(glbBytes)
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    const legacyGot = await readOpenTerminalBinaryFile(legacyServer, '/legacy/part.glb', 1024)
+    expect(legacyGot.equals(glbBytes)).toBe(true)
+    expect(legacyRequests).toEqual(['/files/view', '/files/read'])
+  })
 })
 
 describe('createCadMcpRegistry and CAD MCP constants', () => {
@@ -530,6 +636,14 @@ describe('createCadMcpRegistry and CAD MCP constants', () => {
     for (const tool of CAD_MCP_TOOLS) {
       expect(tool.inputSchema).toMatchObject({ type: 'object', additionalProperties: false })
     }
+    const buildTool = CAD_MCP_TOOLS.find((t) => t.name === 'cad_run_build123d')!
+    const props = buildTool.inputSchema.properties as Record<string, any>
+    expect(props.parameters.items.properties.name).toMatchObject({
+      type: 'string',
+      minLength: 1,
+      maxLength: 64,
+      pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$',
+    })
   })
 
   it('manages SHA-256-hashed run grants, TTL expiry, scoped revocations, and bearer parsing', () => {

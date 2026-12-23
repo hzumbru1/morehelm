@@ -68,8 +68,10 @@ export const CAD_MCP_TOOLS: readonly CadMcpToolDefinition[] = [
               name: {
                 type: 'string',
                 minLength: 1,
-                maxLength: 100,
-                description: 'Parameter key exposed inside PARAMS.',
+                maxLength: 64,
+                pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$',
+                description:
+                  'Parameter identifier exposed inside PARAMS (letters, digits, underscores; starts with a letter; max 64 chars).',
               },
               label: {
                 type: 'string',

@@ -756,6 +756,19 @@ function parseBoundsMm(value: unknown): { x: number; y: number; z: number } | nu
   return { x, y, z }
 }
 
+/** Allowed parametric CAD parameter identifier: Python/JS-safe ASCII identifier, 1–64 chars. */
+export const MODEL3D_PARAM_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
+const FORBIDDEN_MODEL3D_PARAM_NAMES: ReadonlySet<string> = new Set([
+  'constructor',
+  'prototype',
+  '__proto__',
+])
+
+/** True when `name` is a valid `model3d` parameter identifier. */
+export function isValidModel3dParamName(name: string): boolean {
+  return MODEL3D_PARAM_NAME_RE.test(name) && !FORBIDDEN_MODEL3D_PARAM_NAMES.has(name)
+}
+
 function isModel3dSourceEngine(value: unknown): value is Model3dSourceEngine {
   return (
     value === 'build123d' ||
@@ -822,9 +835,7 @@ export function parseModel3dManifest(raw: string): Model3dManifest | null {
       const name = item.name.trim()
       const label = item.label.trim()
       if (
-        name.length === 0 ||
-        name.length > 100 ||
-        hasControlChar(name) ||
+        !isValidModel3dParamName(name) ||
         seenNames.has(name) ||
         label.length === 0 ||
         label.length > 120 ||

@@ -170,6 +170,7 @@ import {
   type CadMcpRegistry,
 } from '../cad-mcp.js'
 import { CAD_RUNNER_IMAGE_ENV } from '../cad-runner.js'
+import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import {
   SHARED_MODEL_PROXY_BASE_PATH,
   buildSharedModelOpencodeProviderEntry,
@@ -836,6 +837,22 @@ export function compactionNote(event: Extract<StreamEvent, { type: 'compaction' 
     : `The agent compacted this run's context${numbers} so it could keep going. ` +
         'The transcript here is unchanged — compaction only shrinks what the agent carries ' +
         "inside its own session, and the hub doesn't keep the summary it wrote for itself."
+}
+
+const EXPLICIT_CAD_INTENT_RE =
+  /\b(?:3d|cad|build123d|openscad|solidworks|autodesk|autocad|fusion(?:\s*360)?|inventor|freecad|onshape|catia|rhino3d|model3d|step|stp|stl|3mf|glb|gltf|parametric|extrude|fillet|chamfer|loft|revolve|3d[\s-]*print(?:able|ing)?)\b/i
+
+const PHYSICAL_CAD_DESIGN_INTENT_RE =
+  /\b(?:design|build|model|create|make|generate|draw|sketch|draft|export)\b[^.\n]{0,60}\b(?:enclosure|housing|bracket|mount|mounting\s+plate|holder|chassis|gear|spur\s+gear|pulley|flange|spacer|washer|hinge|clamp|jig|fixture|coupler|nozzle|impeller|heatsink|heat\s+sink|keycap|bushing|gasket|manifold|propeller|stator|rotor|turntable|(?:phone|laptop|tablet|monitor|desk|headphone|mic(?:rophone)?|charging|display)\s+stand|cable\s+clip|cable\s+organizer|desk\s+organizer|battery\s+tray|(?:phone|pi|raspberry\s+pi|pcb|electronics?)\s+case|(?:project|junction)\s+box)\b/i
+
+/**
+ * Detect whether a user prompt is requesting 3D / CAD design or file ingestion
+ * so `overseeker-cad` can attach on demand (both local and remote) without
+ * perturbing ordinary software-engineering prompts.
+ */
+export function hasCadPromptIntent(text: string): boolean {
+  if (!text) return false
+  return EXPLICIT_CAD_INTENT_RE.test(text) || PHYSICAL_CAD_DESIGN_INTENT_RE.test(text)
 }
 
 export function registerChatRoutes(
@@ -1691,18 +1708,16 @@ export function registerChatRoutes(
       // offline unsandboxed device fails closed with 403 instead of queueing.
       const [promptGovernance, promptDeviceRow] = await Promise.all([
         getOrgGovernancePolicy(db, session.org.id),
-        db.get<{ sandbox_mode: DeviceSandboxMode | null }>(
-          'SELECT sandbox_mode FROM devices WHERE id = $1 AND org_id = $2',
+        db.get<{ kind: string; sandbox_mode: DeviceSandboxMode | null }>(
+          'SELECT kind, sandbox_mode FROM devices WHERE id = $1 AND org_id = $2',
           [conversation.device_id, session.org.id],
         ),
       ])
       if (
         promptGovernance.requireSandboxedDevices &&
-        (promptDeviceRow?.sandbox_mode ?? 'none') === 'none'
+        effectiveDeviceSandboxMode(promptDeviceRow) === 'none'
       ) {
-        throw new ForbiddenError(
-          'Organization policy requires a sandboxed device; configure a workspace or read-only sandbox on this device.',
-        )
+        throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
       }
       const body = asRecord(request.body)
       const text = typeof body.text === 'string' ? body.text.trim() : ''
@@ -2127,20 +2142,15 @@ export function registerChatRoutes(
       const governance = await getOrgGovernancePolicy(db, actor.orgId)
       const deviceSandboxRow = await db.get<{
         name: string
+        kind: string
         sandbox_mode: DeviceSandboxMode | null
       }>(
-        'SELECT name, sandbox_mode FROM devices WHERE id = $1 AND org_id = $2',
+        'SELECT name, kind, sandbox_mode FROM devices WHERE id = $1 AND org_id = $2',
         [conversation.device_id, actor.orgId],
       )
-      const deviceSandboxMode: DeviceSandboxMode =
-        deviceSandboxRow?.sandbox_mode === 'read-only' ||
-        deviceSandboxRow?.sandbox_mode === 'workspace'
-          ? deviceSandboxRow.sandbox_mode
-          : 'none'
+      const deviceSandboxMode: DeviceSandboxMode = effectiveDeviceSandboxMode(deviceSandboxRow)
       if (governance.requireSandboxedDevices && deviceSandboxMode === 'none') {
-        throw new ForbiddenError(
-          'Organization policy requires a sandboxed device; configure a workspace or read-only sandbox on this device.',
-        )
+        throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
       }
       const allowedModels = governance.allowedModels
       if (allowedModels && allowedModels.length > 0) {
@@ -2195,6 +2205,10 @@ export function registerChatRoutes(
         approvalMode: conversationApprovalMode,
         deviceSandboxMode,
         allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
+        isAutoApproveUnsandboxedAllowed: async () => {
+          const liveGovernance = await getOrgGovernancePolicy(db, actor.orgId)
+          return liveGovernance.allowAutoApproveUnsandboxed && !liveGovernance.requireSandboxedDevices
+        },
         onAutoApprovedTool,
       }
       const sharedAttachment = await attachSharedModelForRun(db, {
@@ -2232,12 +2246,14 @@ export function registerChatRoutes(
         governance.allowComputerUse &&
         Boolean(deps.computerUse) &&
         (harnessOptions.remote !== undefined || conversation.harness === 'mock')
+      const effectiveReadOnlyMode =
+        conversation.plan_mode === 1 || deviceSandboxMode === 'read-only'
       let runMcpServers: McpServer[] = []
       if (!harnessOptions.remote && conversation.harness === 'opencode') {
-        // Plan mode attaches no org MCP server at all, and outside plan
-        // mode an opted-in server either attaches or refuses the prompt
-        // with the reason (#50/#71) — buildChatOrgMcpServers holds both
-        // rules, along with the consent hash check (#42/#43) and the
+        // Plan mode and read-only sandboxes attach no org MCP server at all,
+        // and outside read-only mode an opted-in server either attaches or
+        // refuses the prompt with the reason (#50/#71) — buildChatOrgMcpServers
+        // holds both rules, along with the consent hash check (#42/#43) and the
         // fail-closed remote URL check (#44). All of it happens here,
         // before quota or the user message, so a refusal costs nothing.
         runMcpServers.push(
@@ -2245,7 +2261,7 @@ export function registerChatRoutes(
             orgId: actor.orgId,
             userId: actor.userId,
             consents: parseStoredMcpConsents(conversation.enabled_mcp_servers_json),
-            planMode: conversation.plan_mode === 1,
+            planMode: effectiveReadOnlyMode,
             ...(deps.mcpDnsLookup ? { lookup: deps.mcpDnsLookup } : {}),
           })),
         )
@@ -2276,7 +2292,7 @@ export function registerChatRoutes(
           deviceId: conversation.device_id,
           conversationId: conversation.id,
           runId,
-          planMode: conversation.plan_mode === 1,
+          planMode: effectiveReadOnlyMode,
           ip: input.ip ?? null,
         })
         computerUseGrant = grant
@@ -2308,7 +2324,7 @@ export function registerChatRoutes(
           userId: actor.userId,
           conversationId: conversation.id,
           runId,
-          planMode: conversation.plan_mode === 1,
+          planMode: effectiveReadOnlyMode,
           ip: input.ip ?? null,
         })
         browserBridgeGrant = grant
@@ -2326,13 +2342,14 @@ export function registerChatRoutes(
         Boolean(harnessOptions.remote) &&
         isLoopbackOrUnspecifiedOrigin(webSearchOrigin) &&
         !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
-      // Do not attach web-search on plan mode, unattended scheduled runs, or remote
-      // runs where a loopback URL would point at the remote device itself (#113).
+      // Do not attach web-search on plan mode, read-only devices, unattended
+      // scheduled runs, or remote runs where a loopback URL would point at the
+      // remote device itself (#113).
       if (
         webSearchSettings &&
         webSearchSettings.provider !== 'disabled' &&
         webSearchOrigin &&
-        conversation.plan_mode !== 1 &&
+        !effectiveReadOnlyMode &&
         !input.scheduledTaskFire &&
         !webSearchUnreachableFromRemote
       ) {
@@ -2358,17 +2375,14 @@ export function registerChatRoutes(
         !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
       const cadRunnerConfigured =
         Boolean(deps.cadRunnerAvailable) || Boolean(process.env[CAD_RUNNER_IMAGE_ENV]?.trim())
-      let cadRequestedOnRemote = false
-      if (!cadRunnerConfigured && harnessOptions.remote !== undefined) {
-        const hasCadIntent =
-          /\b(?:3d|cad|build123d|openscad|solidworks|autodesk|autocad|fusion|inventor|model3d|step|stp|stl|3mf|glb|gltf|parametric)\b/i.test(
-            input.text,
-          )
+      let cadIntentDetected = false
+      if (!cadRunnerConfigured) {
+        const hasCadIntent = hasCadPromptIntent(input.text)
         const hasExternalCadMcp = runMcpServers.some((server) =>
           /solidworks|autodesk|fusion|inventor|autocad|\bcad\b/i.test(server.name),
         )
         if (hasCadIntent || hasExternalCadMcp) {
-          cadRequestedOnRemote = true
+          cadIntentDetected = true
         } else {
           const existingModel3d = await db.get<{ id: string }>(
             `SELECT id
@@ -2380,15 +2394,28 @@ export function registerChatRoutes(
               LIMIT 1`,
             [actor.orgId, conversation.id, actor.userId],
           )
-          cadRequestedOnRemote = Boolean(existingModel3d)
+          cadIntentDetected = Boolean(existingModel3d)
         }
       }
-      const cadAvailable = cadRunnerConfigured || cadRequestedOnRemote
+      const cadAvailable = cadRunnerConfigured || cadIntentDetected
+      const cadRemoteLoopbackNotice =
+        Boolean(deps.cadMcp) &&
+        cadAvailable &&
+        cadUnreachableFromRemote &&
+        !effectiveReadOnlyMode &&
+        !input.scheduledTaskFire &&
+        (cadIntentDetected || hasCadPromptIntent(input.text))
+      if (cadRemoteLoopbackNotice) {
+        app.log.warn(
+          { conversationId: conversation.id, cadOrigin },
+          'overseeker-cad MCP skipped on remote device because PUBLIC_URL is loopback; configure PUBLIC_URL to a non-loopback hub origin to enable live 3D CAD tools',
+        )
+      }
       const cadMcpEnabled =
         Boolean(deps.cadMcp) &&
         cadAvailable &&
         Boolean(cadOrigin) &&
-        conversation.plan_mode !== 1 &&
+        !effectiveReadOnlyMode &&
         !input.scheduledTaskFire &&
         !cadUnreachableFromRemote
       if (cadMcpEnabled && deps.cadMcp) {
@@ -2413,9 +2440,15 @@ export function registerChatRoutes(
       // Hub-terminated MCP proxy for per-conversation opted-in Activepieces and
       // OAuth 2.1 Connectors (e.g. Microsoft 365 / Entra ID). Raw OAuth/API tokens
       // remain sealed on the hub and never reach device processes; write/action
-      // tools require explicit per-call approval in the live chat stream.
+      // tools require explicit per-call approval in the live chat stream. Read-only
+      // sandboxed devices do not attach mutating connector MCPs.
       const optedInConnectors = parseStoredEnabledConnectors(conversation.enabled_connectors_json)
-      if (optedInConnectors.length > 0 && deps.connectorProxy && !input.scheduledTaskFire) {
+      if (
+        optedInConnectors.length > 0 &&
+        deps.connectorProxy &&
+        !input.scheduledTaskFire &&
+        deviceSandboxMode !== 'read-only'
+      ) {
         const connectorOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
         if (
           isLoopbackOrUnspecifiedOrigin(connectorOrigin) &&
@@ -2442,7 +2475,7 @@ export function registerChatRoutes(
               targetKind: 'activepieces',
               slug: 'activepieces',
               label: 'Activepieces',
-              planMode: conversation.plan_mode === 1,
+              planMode: effectiveReadOnlyMode,
               ip: input.ip ?? null,
             })
             issuedConnectorGrants.push(grant)
@@ -2478,7 +2511,7 @@ export function registerChatRoutes(
               appId: appRow.id,
               slug: appRow.slug,
               label: appRow.name,
-              planMode: conversation.plan_mode === 1,
+              planMode: effectiveReadOnlyMode,
               ip: input.ip ?? null,
             })
             issuedConnectorGrants.push(grant)
@@ -2586,6 +2619,17 @@ export function registerChatRoutes(
               placement: 'preamble' as const,
               order: 53,
               content: CAD_MCP_PROMPT_GUIDANCE,
+            }]
+          : []),
+        ...(cadRemoteLoopbackNotice
+          ? [{
+              id: 'cad-mcp-unreachable-hint',
+              label: '3D CAD hub origin notice',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 54,
+              content:
+                'Note: The hub overseeker-cad 3D CAD tool server could not be attached for this remote device because PUBLIC_URL is currently a loopback address. Inform the user that setting PUBLIC_URL on the hub to a LAN, Tailscale, or HTTPS origin reachable from this remote device will enable live 3D CAD generation and interactive previews.',
             }]
           : []),
         ...(revokeWebSearch
@@ -2736,6 +2780,9 @@ export function registerChatRoutes(
           browserBridge: browserBridgeEnabled,
           mcpSignature,
           sharedModelSlug,
+          approvalMode: conversationApprovalMode,
+          deviceSandboxMode,
+          allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
           ...(envSignature ? { envSignature } : {}),
         })
         const sessionPoolKey: AcpSessionPoolKey = {

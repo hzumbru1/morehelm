@@ -231,7 +231,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   // device-access.ts
   { file: 'device-access.ts', functionName: 'loadActiveDeviceGrant', table: 'device_grants', fingerprint: '8931fed743', category: 'post-check', reason: 'The delegated grant gate: requires matching org_id, grantee_user_id, active membership, non-null device owner, ended_at IS NULL, and expires_at > now.' },
   { file: 'device-access.ts', functionName: 'loadActiveDeviceGrant', table: 'devices', fingerprint: '8931fed743', category: 'post-check', reason: 'Joins devices inside loadActiveDeviceGrant to require d.owner_user_id IS NOT NULL and same org_id.' },
-  { file: 'device-access.ts', functionName: 'loadDeviceForUse', table: 'devices', fingerprint: '7c424562ff', category: 'post-check', reason: 'This IS the device-use gate (owner path or active grant via loadActiveDeviceGrant); callers receive 404 without either and 403 for read grant requesting full.' },
+  { file: 'device-access.ts', functionName: 'loadDeviceForUse', table: 'devices', fingerprint: 'c357d36563', category: 'post-check', reason: 'This IS the device-use gate (owner path or active grant via loadActiveDeviceGrant); callers receive 404 without either and 403 for read grant requesting full.' },
   { file: 'device-access.ts', functionName: 'assertLocalDeviceAllowed', table: 'instance_admins', fingerprint: '6e1068ebd9', category: 'existence-or-lock', reason: 'Hub-host execution gate checks whether the device owner holds an instance-admin seat; returns boolean only.' },
 
   // device-grants.ts
@@ -382,6 +382,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'conversations', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: joined conversation supplies title only; callers enforce isArtifactVisible or creator check.' },
   { file: 'rich-artifacts.ts', functionName: 'getRichArtifactRow', table: 'projects', fingerprint: '0fe2e893db', category: 'post-check', reason: 'Post-check helper: joined org project supplies name only; callers enforce isArtifactVisible or creator check.' },
   { file: 'rich-artifacts.ts', functionName: 'materializeRichArtifacts', table: 'conversations', fingerprint: '3b58bfbd06', category: 'maintenance', reason: 'Run completion materializing artifacts for the conversation the run already belonged to.' },
+  { file: 'rich-artifacts.ts', functionName: 'assertModel3dBlobReferencesAllowed', table: 'rich_artifact_versions', fingerprint: '03875714c6', category: 'existence-or-lock', reason: 'Validates that blob IDs referenced by an edited model3d manifest already belonged to prior versions of the caller-authorized artifact or were uploaded by the caller; returns no version content.' },
 
   // routes/activity.ts
   { file: 'routes/activity.ts', functionName: 'GET /api/activity', table: 'finished_runs', fingerprint: 'a93d0437b2', category: 'maintenance', reason: 'Opportunistic retention prune deleting finished_runs rows older than PRUNE_AFTER_MS on read.' },
@@ -389,6 +390,8 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   // routes/artifacts.ts
   { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'rich_artifacts', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'Org-scoped list restricts rows to creator, org_editable = 1 workspace artifacts, shared-conversation artifacts, or standalone user project artifacts, and redacts private conversation metadata.', mustContain: 'a.org_editable = 1' },
   { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'conversations', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'LEFT JOIN supplies conversation title only; canSeeArtifactConversation redacts private conversation metadata from org_editable teammates.', mustContain: 'canSeeArtifactConversation' },
+  { file: 'routes/artifacts.ts', functionName: 'DELETE /api/artifacts/:id', table: 'rich_artifact_versions', fingerprint: '75481e1303', category: 'maintenance', reason: 'After requireOwnedArtifactRow deletes the owned model3d artifact, scans remaining org model3d manifests inside the transaction strictly to garbage-collect unreferenced artifact_blobs; returns nothing to callers.', mustContain: 'requireOwnedArtifactRow' },
+  { file: 'routes/artifacts.ts', functionName: 'DELETE /api/artifacts/:id', table: 'rich_artifacts', fingerprint: '75481e1303', category: 'maintenance', reason: 'After requireOwnedArtifactRow deletes the owned model3d artifact, scans remaining org model3d manifests inside the transaction strictly to garbage-collect unreferenced artifact_blobs; returns nothing to callers.', mustContain: 'requireOwnedArtifactRow' },
 
   // routes/attachments.ts
   { file: 'routes/attachments.ts', functionName: 'DELETE /api/conversations/:id/attachments/:attachmentId', table: 'chat_attachments', fingerprint: '38d903a965', category: 'post-check', reason: 'Deletes the attachment after requireCreatorConversationRow and loadAttachmentRow verify the caller owns the conversation and the attachment belongs to it.', mustContain: 'loadAttachmentRow' },

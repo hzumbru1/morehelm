@@ -136,6 +136,7 @@ import { retryPendingBrowserSessionCloses, type DeviceGrantDeps } from '../devic
 import {
   DEFAULT_DEVICE_SANDBOX_POLICY,
   deviceSandboxPolicyFromRow,
+  effectiveDeviceSandboxMode,
   parseDeviceSandboxPolicy,
   sandboxPoliciesEqual,
 } from '../sandbox-policy.js'
@@ -252,7 +253,10 @@ export function rowToDevice(row: DeviceRow): Device {
   if (row.owner_user_id) device.ownerUserId = row.owner_user_id
   if (row.disconnected_at) device.disconnectedAt = row.disconnected_at
   if (row.requestable !== undefined) device.requestable = row.requestable === 1
-  device.sandbox = deviceSandboxPolicyFromRow(row)
+  device.sandbox =
+    row.kind === 'local'
+      ? { ...DEFAULT_DEVICE_SANDBOX_POLICY }
+      : deviceSandboxPolicyFromRow(row)
   // Local devices keep the original response shape (no config/hasToken keys).
   if (row.kind === 'open-terminal') {
     // Listing remains available after a key rotation/misconfiguration, but
@@ -322,14 +326,33 @@ async function insertDeviceRow(db: Db, device: Device, configJson: string | null
 /** Read optional installer-configured hub Open Terminal settings from env (never exposed in plaintext). */
 export function readHubOpenTerminalEnv(
   env: NodeJS.ProcessEnv = process.env,
-): { name: string; baseUrl: string; token: string } | null {
+): { name: string; baseUrl: string; token: string; sandbox: DeviceSandboxPolicy } | null {
   const baseUrl = normaliseOpenTerminalBaseUrl(env.OVERSEEKER_HUB_OPEN_TERMINAL_URL)
   const token = (env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN ?? '').trim()
   if (!baseUrl || !token || token.length > MAX_TOKEN_LENGTH) return null
   const rawName = (env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME ?? '').trim()
   const fallbackName = osHostname().split('.')[0]?.trim() || 'This hub'
   const name = (rawName || fallbackName).slice(0, MAX_DEVICE_NAME_LENGTH)
-  return { name, baseUrl, token }
+
+  const rawMode = env.OVERSEEKER_HUB_SANDBOX_MODE?.trim()
+  const rawBackend = env.OVERSEEKER_HUB_SANDBOX_BACKEND?.trim()
+  const rawNetwork = env.OVERSEEKER_HUB_SANDBOX_NETWORK?.trim()
+  const rawRoot = env.OVERSEEKER_HUB_SANDBOX_ROOT?.trim()
+  let sandbox: DeviceSandboxPolicy = { ...DEFAULT_DEVICE_SANDBOX_POLICY }
+  if (rawMode || rawBackend || rawNetwork || rawRoot) {
+    try {
+      sandbox = parseDeviceSandboxPolicy({
+        mode: rawMode || 'none',
+        ...(rawBackend ? { backend: rawBackend } : {}),
+        ...(rawNetwork ? { network: rawNetwork } : {}),
+        ...(rawRoot ? { workspaceRoot: rawRoot } : {}),
+      })
+    } catch {
+      // Fail closed to unsandboxed ('none') if hub sandbox env vars are malformed.
+      sandbox = { ...DEFAULT_DEVICE_SANDBOX_POLICY }
+    }
+  }
+  return { name, baseUrl, token, sandbox }
 }
 
 function matchHubOpenTerminalRow(rows: DeviceRow[], baseUrl: string): DeviceRow | null {
@@ -367,7 +390,7 @@ export async function connectHubOpenTerminalDevice(
     capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
     config: { baseUrl: cfg.baseUrl },
     hasToken: true,
-    sandbox: { ...DEFAULT_DEVICE_SANDBOX_POLICY },
+    sandbox: { ...cfg.sandbox },
     createdAt: nowIso(),
   }
   await insertDeviceRow(db, device, configJson)
@@ -608,6 +631,12 @@ export function registerDeviceRoutes(
         body.sandbox !== undefined
           ? parseDeviceSandboxPolicy(body.sandbox)
           : { ...DEFAULT_DEVICE_SANDBOX_POLICY }
+      if (kind === 'local' && sandbox.mode !== 'none') {
+        throw new HttpError(
+          400,
+          'Local hub devices execute directly on the hub host and cannot use a sandbox mode; use an open-terminal node for workspace or read-only sandboxing.',
+        )
+      }
       // Encryption is deliberately completed before INSERT and before audit.
       const configJson = config ? serializeOpenTerminalConfig(config) : null
       const capabilities =
@@ -755,6 +784,10 @@ export function registerDeviceRoutes(
       const config = parseCreateConfig(body)
       if (!config) throw new HttpError(400, 'baseUrl must be an http(s) URL')
       if (!config.token) throw new HttpError(400, 'token is required')
+      const sandbox =
+        body.sandbox !== undefined
+          ? parseDeviceSandboxPolicy(body.sandbox)
+          : { ...DEFAULT_DEVICE_SANDBOX_POLICY }
 
       const row = await db.get<PairingCodeRow>(
         `SELECT id, org_id, code_hash, created_by, created_at, expires_at, claimed_at, device_id
@@ -791,6 +824,7 @@ export function registerDeviceRoutes(
         kind: 'open-terminal',
         status: 'unknown',
         capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
+        sandbox,
         createdAt: claimedAt,
         config: { baseUrl: config.baseUrl },
         hasToken: true,
@@ -1542,6 +1576,9 @@ export function registerDeviceRoutes(
     try {
       const session = await requireSession(db, request)
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, readDeviceId(request), 'full')
+      if (effectiveDeviceSandboxMode(device) === 'read-only') {
+        throw new ForbiddenError('git commit is disabled on read-only sandboxed devices')
+      }
       const body = asRecord(request.body)
       const path = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined
       const message = typeof body.message === 'string' ? body.message.trim() : ''
@@ -1586,6 +1623,9 @@ export function registerDeviceRoutes(
     try {
       const session = await requireSession(db, request)
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, readDeviceId(request), 'full')
+      if (effectiveDeviceSandboxMode(device) === 'read-only') {
+        throw new ForbiddenError('creating pull requests is disabled on read-only sandboxed devices')
+      }
       const body = asRecord(request.body)
       const path = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined
       const title = typeof body.title === 'string' ? body.title.trim() : ''
@@ -1766,6 +1806,12 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
       throw new HttpError(400, 'local devices only support editing the name and sandbox')
     }
     if (!has('name') && !has('sandbox')) throw new HttpError(400, 'name or sandbox is required')
+    if (sandbox.mode !== 'none') {
+      throw new HttpError(
+        400,
+        'Local hub devices execute directly on the hub host and cannot use a sandbox mode; use an open-terminal node for workspace or read-only sandboxing.',
+      )
+    }
     return {
       name,
       configJson: null,

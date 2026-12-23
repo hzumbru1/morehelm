@@ -14,6 +14,7 @@ import {
   MAX_RICH_ARTIFACT_CONTENT_LENGTH,
   MAX_RICH_ARTIFACT_TITLE_LENGTH,
   artifactTitle,
+  collectModel3dBlobIds,
   extractArtifacts,
   isRichArtifactKind,
   parseModel3dManifest,
@@ -24,7 +25,7 @@ import {
   type RichArtifactVersionMeta,
 } from '@overseeker/shared'
 import type { Db } from './db.js'
-import { newId, nowIso, withTransaction } from './db.js'
+import { newId, nowIso, withTransactionOrJoin } from './db.js'
 import { BadRequestError, ConflictError } from './tenancy.js'
 
 export interface RichArtifactRow {
@@ -358,6 +359,53 @@ export async function getArtifactBlob(
   }
 }
 
+/**
+ * Verify that every `artifact_blobs` ID referenced by a `model3d` manifest is
+ * either already referenced by an existing version of `artifactId` (allowing
+ * co-editing of `org_editable` artifacts without re-uploading blobs) or was
+ * uploaded by `userId` within `orgId`. Prevents same-org cross-user blob IDOR
+ * across REST creation/versioning, collab checkpoints, and `@ai` comment apply.
+ */
+export async function assertModel3dBlobReferencesAllowed(
+  db: Db,
+  orgId: string,
+  userId: string,
+  artifactId: string | null,
+  content: string,
+): Promise<void> {
+  const manifest = parseModel3dManifest(content)
+  if (!manifest) throw new BadRequestError('Invalid model3d manifest JSON')
+  const requestedBlobIds = [...collectModel3dBlobIds(manifest)]
+  if (requestedBlobIds.length === 0) return
+
+  let newBlobIds = requestedBlobIds
+  if (artifactId) {
+    const priorVersions = await db.all<{ content: string }>(
+      'SELECT content FROM rich_artifact_versions WHERE artifact_id = $1',
+      [artifactId],
+    )
+    const existingBlobIds = new Set<string>()
+    for (const prior of priorVersions) {
+      const parsedPrior = parseModel3dManifest(prior.content)
+      if (parsedPrior) {
+        for (const id of collectModel3dBlobIds(parsedPrior)) existingBlobIds.add(id)
+      }
+    }
+    newBlobIds = requestedBlobIds.filter((id) => !existingBlobIds.has(id))
+  }
+  if (newBlobIds.length === 0) return
+
+  const owned = await db.all<{ id: string }>(
+    `SELECT id
+       FROM artifact_blobs
+      WHERE org_id = $1 AND created_by = $2 AND id = ANY($3::text[])`,
+    [orgId, userId, newBlobIds],
+  )
+  if (owned.length !== newBlobIds.length) {
+    throw new BadRequestError('One or more referenced 3D model blobs are unavailable')
+  }
+}
+
 /** Validate an explicit title, or derive one from the content. */
 export function resolveRichArtifactTitle(
   kind: RichArtifactKind,
@@ -403,7 +451,7 @@ export async function createRichArtifact(
   // together or not at all. As two separate statements, a failure in
   // between left a permanently content-less artifact whose claimed
   // source_ref made re-materialization a no-op (review round 3, Q-A2).
-  return withTransaction(db, async (tx) => {
+  return withTransactionOrJoin(db, async (tx) => {
     const inserted = await tx.run(
       `INSERT INTO rich_artifacts
          (id, org_id, conversation_id, project_id, source_message_id, source_ref,
@@ -451,7 +499,7 @@ export async function appendRichArtifactVersion(
   // their edits were lost (review round 3, Q-A1). The same lock also
   // serializes an append against the delete route, which takes it too,
   // so a racing append can never orphan version rows (Q-A3).
-  return withTransaction(db, async (tx) => {
+  return withTransactionOrJoin(db, async (tx) => {
     const locked = await tx.get<{ current_version: number }>(
       'SELECT current_version FROM rich_artifacts WHERE id = $1 AND org_id = $2 FOR UPDATE',
       [artifactId, orgId],

@@ -528,4 +528,118 @@ describe('ephemeral conversations (#9)', () => {
     const seg3 = appendCappedAssistantText('', 'c'.repeat(50), remainingCap, seg2.truncated)
     expect(seg3).toEqual({ text: '', retainedDelta: '', truncated: true })
   })
+
+  it('enforces governance.requireSandboxedDevices on ephemeral create and every prompt', async () => {
+    const db = await createTestDb()
+    const app = buildApp(db)
+    await app.ready()
+    try {
+      const alice = await signup(app, 'eph-sandbox@example.com', 'Alice', 'Sandbox Eph Org')
+      const localDev = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/devices',
+          headers: alice.headers,
+          payload: { name: 'Local Unsandboxed', kind: 'local' },
+        })
+      ).json() as { id: string }
+      const otDev = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/devices',
+          headers: alice.headers,
+          payload: {
+            name: 'Sandboxed Node',
+            kind: 'open-terminal',
+            sandbox: {
+              mode: 'workspace',
+              backend: 'os-native',
+              network: 'none',
+              workspaceRoot: '/opt/overseeker/eph-work',
+            },
+          },
+        })
+      ).json() as { id: string }
+
+      // Create an ephemeral session on local device BEFORE enabling requireSandboxedDevices.
+      const preSession = await app.inject({
+        method: 'POST',
+        url: '/api/ephemeral/conversations',
+        headers: alice.headers,
+        payload: { deviceId: localDev.id, harness: 'mock' },
+      })
+      expect(preSession.statusCode).toBe(200)
+      const preConv = preSession.json() as { id: string }
+
+      // Enable requireSandboxedDevices.
+      const govRes = await app.inject({
+        method: 'PUT',
+        url: '/api/org/governance',
+        headers: alice.headers,
+        payload: { requireSandboxedDevices: true },
+      })
+      expect(govRes.statusCode).toBe(200)
+
+      // New ephemeral session on unsandboxed device is refused (403).
+      const refusedCreate = await app.inject({
+        method: 'POST',
+        url: '/api/ephemeral/conversations',
+        headers: alice.headers,
+        payload: { deviceId: localDev.id, harness: 'mock' },
+      })
+      expect(refusedCreate.statusCode).toBe(403)
+
+      // Prompt on previously created unsandboxed ephemeral session is also refused (403).
+      const refusedPrompt = await app.inject({
+        method: 'POST',
+        url: `/api/ephemeral/conversations/${preConv.id}/prompt`,
+        headers: alice.headers,
+        payload: { text: 'should be blocked' },
+      })
+      expect(refusedPrompt.statusCode).toBe(403)
+
+      // Ephemeral session on a sandboxed open-terminal device succeeds.
+      const sandboxCreate = await app.inject({
+        method: 'POST',
+        url: '/api/ephemeral/conversations',
+        headers: alice.headers,
+        payload: { deviceId: otDev.id, harness: 'mock' },
+      })
+      expect(sandboxCreate.statusCode).toBe(200)
+      const sandboxConv = sandboxCreate.json() as { id: string }
+
+      const sandboxPrompt = await app.inject({
+        method: 'POST',
+        url: `/api/ephemeral/conversations/${sandboxConv.id}/prompt`,
+        headers: alice.headers,
+        payload: { text: 'allowed in sandbox' },
+      })
+      expect(sandboxPrompt.statusCode).toBe(202)
+
+      // Cancel run, downgrade device to unsandboxed 'none' -> next prompt fails 403.
+      await app.inject({
+        method: 'POST',
+        url: `/api/ephemeral/conversations/${sandboxConv.id}/cancel`,
+        headers: alice.headers,
+      })
+      const downgrade = await app.inject({
+        method: 'PATCH',
+        url: `/api/devices/${otDev.id}`,
+        headers: alice.headers,
+        payload: { sandbox: { mode: 'none', backend: 'auto', network: 'none' } },
+      })
+      expect(downgrade.statusCode).toBe(200)
+
+      const refusedAfterDowngrade = await app.inject({
+        method: 'POST',
+        url: `/api/ephemeral/conversations/${sandboxConv.id}/prompt`,
+        headers: alice.headers,
+        payload: { text: 'blocked after downgrade' },
+      })
+      expect(refusedAfterDowngrade.statusCode).toBe(403)
+    } finally {
+      await app.close()
+      await db.close()
+    }
+  })
 })
