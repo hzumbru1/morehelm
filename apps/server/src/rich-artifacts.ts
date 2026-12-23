@@ -9,12 +9,15 @@
  * and any org member may view and edit them. Version rows are
  * append-only; an edit is a new version, never a rewrite.
  */
+import { createHash } from 'node:crypto'
 import {
   MAX_RICH_ARTIFACT_CONTENT_LENGTH,
   MAX_RICH_ARTIFACT_TITLE_LENGTH,
   artifactTitle,
+  collectModel3dBlobIds,
   extractArtifacts,
   isRichArtifactKind,
+  parseModel3dManifest,
   validateSheetContent,
   type RichArtifact,
   type RichArtifactKind,
@@ -22,7 +25,7 @@ import {
   type RichArtifactVersionMeta,
 } from '@overseeker/shared'
 import type { Db } from './db.js'
-import { newId, nowIso, withTransaction } from './db.js'
+import { newId, nowIso, withTransactionOrJoin } from './db.js'
 import { BadRequestError, ConflictError } from './tenancy.js'
 
 export interface RichArtifactRow {
@@ -220,7 +223,187 @@ export function validateRichArtifactContent(kind: RichArtifactKind, content: unk
       throw new BadRequestError(err instanceof Error ? err.message : 'Invalid sheet content')
     }
   }
+  if (kind === 'model3d') {
+    if (!parseModel3dManifest(content)) {
+      throw new BadRequestError('Invalid model3d manifest JSON')
+    }
+  }
   return content
+}
+
+/** Maximum byte size for a single stored binary artifact blob (25 MiB). */
+export const MAX_ARTIFACT_BLOB_BYTES = 25 * 1024 * 1024
+
+export interface ArtifactBlobRecord {
+  id: string
+  orgId: string
+  sha256: string
+  mimeType: string
+  filename: string
+  byteLength: number
+  data: Buffer
+  createdBy: string | null
+  createdAt: string
+}
+
+export interface StoreArtifactBlobInput {
+  orgId: string
+  mimeType: string
+  filename: string
+  data: Buffer | Uint8Array
+  createdBy?: string | null
+}
+
+interface ArtifactBlobRow {
+  id: string
+  org_id: string
+  sha256: string
+  mime_type: string
+  filename: string
+  byte_length: number
+  data: unknown
+  created_by: string | null
+  created_at: string
+}
+
+function toBlobBuffer(raw: unknown): Buffer {
+  if (Buffer.isBuffer(raw)) return raw
+  if (raw instanceof Uint8Array) return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+  if (typeof raw === 'string' && raw.startsWith('\\x')) {
+    return Buffer.from(raw.slice(2), 'hex')
+  }
+  throw new Error('Unexpected binary blob representation from database')
+}
+
+function hasDisallowedControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
+/**
+ * Store one immutable org-scoped binary artifact blob (`.glb`, `.step`, `.stl`,
+ * `.3mf`, preview `.png`). Enforces the 25 MiB single-blob cap and records a
+ * SHA-256 digest of the stored payload.
+ */
+export async function storeArtifactBlob(
+  db: Db,
+  input: StoreArtifactBlobInput,
+): Promise<ArtifactBlobRecord> {
+  if (typeof input.orgId !== 'string' || !input.orgId.trim()) {
+    throw new BadRequestError('orgId is required')
+  }
+  const mimeType = typeof input.mimeType === 'string' ? input.mimeType.trim() : ''
+  if (!mimeType || mimeType.length > 200 || hasDisallowedControlChars(mimeType)) {
+    throw new BadRequestError('mimeType is required')
+  }
+  const filename = typeof input.filename === 'string' ? input.filename.trim() : ''
+  if (!filename || filename.length > 255 || hasDisallowedControlChars(filename)) {
+    throw new BadRequestError('filename is required')
+  }
+  const buf = Buffer.isBuffer(input.data) ? input.data : Buffer.from(input.data)
+  if (buf.byteLength === 0) {
+    throw new BadRequestError('blob data must not be empty')
+  }
+  if (buf.byteLength > MAX_ARTIFACT_BLOB_BYTES) {
+    throw new BadRequestError(`blob exceeds the ${MAX_ARTIFACT_BLOB_BYTES} byte limit`)
+  }
+  const id = newId()
+  const sha256 = createHash('sha256').update(buf).digest('hex')
+  const createdAt = nowIso()
+  const createdBy = input.createdBy ?? null
+  await db.run(
+    `INSERT INTO artifact_blobs
+       (id, org_id, sha256, mime_type, filename, byte_length, data, created_by, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [id, input.orgId, sha256, mimeType, filename, buf.byteLength, buf, createdBy, createdAt],
+  )
+  return {
+    id,
+    orgId: input.orgId,
+    sha256,
+    mimeType,
+    filename,
+    byteLength: buf.byteLength,
+    data: Buffer.from(buf),
+    createdBy,
+    createdAt,
+  }
+}
+
+/** Fetch one org-scoped binary artifact blob, or undefined when missing or foreign-org. */
+export async function getArtifactBlob(
+  db: Db,
+  orgId: string,
+  blobId: string,
+): Promise<ArtifactBlobRecord | undefined> {
+  const row = await db.get<ArtifactBlobRow>(
+    `SELECT id, org_id, sha256, mime_type, filename, byte_length, data, created_by, created_at
+       FROM artifact_blobs
+      WHERE id = $1 AND org_id = $2`,
+    [blobId, orgId],
+  )
+  if (!row) return undefined
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    sha256: row.sha256,
+    mimeType: row.mime_type,
+    filename: row.filename,
+    byteLength: row.byte_length,
+    data: toBlobBuffer(row.data),
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+  }
+}
+
+/**
+ * Verify that every `artifact_blobs` ID referenced by a `model3d` manifest is
+ * either already referenced by an existing version of `artifactId` (allowing
+ * co-editing of `org_editable` artifacts without re-uploading blobs) or was
+ * uploaded by `userId` within `orgId`. Prevents same-org cross-user blob IDOR
+ * across REST creation/versioning, collab checkpoints, and `@ai` comment apply.
+ */
+export async function assertModel3dBlobReferencesAllowed(
+  db: Db,
+  orgId: string,
+  userId: string,
+  artifactId: string | null,
+  content: string,
+): Promise<void> {
+  const manifest = parseModel3dManifest(content)
+  if (!manifest) throw new BadRequestError('Invalid model3d manifest JSON')
+  const requestedBlobIds = [...collectModel3dBlobIds(manifest)]
+  if (requestedBlobIds.length === 0) return
+
+  let newBlobIds = requestedBlobIds
+  if (artifactId) {
+    const priorVersions = await db.all<{ content: string }>(
+      'SELECT content FROM rich_artifact_versions WHERE artifact_id = $1',
+      [artifactId],
+    )
+    const existingBlobIds = new Set<string>()
+    for (const prior of priorVersions) {
+      const parsedPrior = parseModel3dManifest(prior.content)
+      if (parsedPrior) {
+        for (const id of collectModel3dBlobIds(parsedPrior)) existingBlobIds.add(id)
+      }
+    }
+    newBlobIds = requestedBlobIds.filter((id) => !existingBlobIds.has(id))
+  }
+  if (newBlobIds.length === 0) return
+
+  const owned = await db.all<{ id: string }>(
+    `SELECT id
+       FROM artifact_blobs
+      WHERE org_id = $1 AND created_by = $2 AND id = ANY($3::text[])`,
+    [orgId, userId, newBlobIds],
+  )
+  if (owned.length !== newBlobIds.length) {
+    throw new BadRequestError('One or more referenced 3D model blobs are unavailable')
+  }
 }
 
 /** Validate an explicit title, or derive one from the content. */
@@ -268,7 +451,7 @@ export async function createRichArtifact(
   // together or not at all. As two separate statements, a failure in
   // between left a permanently content-less artifact whose claimed
   // source_ref made re-materialization a no-op (review round 3, Q-A2).
-  return withTransaction(db, async (tx) => {
+  return withTransactionOrJoin(db, async (tx) => {
     const inserted = await tx.run(
       `INSERT INTO rich_artifacts
          (id, org_id, conversation_id, project_id, source_message_id, source_ref,
@@ -316,7 +499,7 @@ export async function appendRichArtifactVersion(
   // their edits were lost (review round 3, Q-A1). The same lock also
   // serializes an append against the delete route, which takes it too,
   // so a racing append can never orphan version rows (Q-A3).
-  return withTransaction(db, async (tx) => {
+  return withTransactionOrJoin(db, async (tx) => {
     const locked = await tx.get<{ current_version: number }>(
       'SELECT current_version FROM rich_artifacts WHERE id = $1 AND org_id = $2 FOR UPDATE',
       [artifactId, orgId],
@@ -361,8 +544,8 @@ export async function materializeRichArtifacts(
   db: Db,
   input: { conversationId: string; messageId: string; content: string },
 ): Promise<RichArtifact[]> {
-  const found = extractArtifacts(input.messageId, input.content).filter((artifact) =>
-    isRichArtifactKind(artifact.kind),
+  const found = extractArtifacts(input.messageId, input.content).filter(
+    (artifact) => isRichArtifactKind(artifact.kind) && artifact.kind !== 'model3d',
   )
   if (found.length === 0) return []
   const conversation = await db.get<{ org_id: string; project_id: string | null; user_id: string }>(

@@ -12,6 +12,16 @@ import type { ProviderModel } from './model-facts.js'
 export type Role = 'owner' | 'admin' | 'member'
 export type DeviceKind = 'local' | 'open-terminal'
 export type DeviceAccessLevel = 'read' | 'full'
+export type DeviceSandboxMode = 'none' | 'read-only' | 'workspace'
+export type DeviceSandboxBackend = 'auto' | 'container' | 'os-native'
+export type DeviceSandboxNetwork = 'none' | 'allowlist' | 'full'
+export type ConversationApprovalMode = 'ask' | 'auto_sandbox' | 'auto_all'
+export interface DeviceSandboxPolicy {
+  mode: DeviceSandboxMode
+  backend: DeviceSandboxBackend
+  network: DeviceSandboxNetwork
+  workspaceRoot?: string
+}
 export type DeviceGrantEndReason =
   | 'revoked'
   | 'expired'
@@ -84,6 +94,8 @@ export interface Device {
   ownerName?: string
   /** Whether non-admin org members may request access to this device. */
   requestable?: boolean
+  /** Execution sandbox policy enforced for this device (schema v56). */
+  sandbox?: DeviceSandboxPolicy
   createdAt: string
 }
 
@@ -249,6 +261,8 @@ export interface Conversation {
    * listed in Mission Control, and discarded immediately when closed.
    */
   ephemeral?: boolean
+  /** Tool approval mode for this conversation (schema v56). */
+  approvalMode?: ConversationApprovalMode
   title: string
   createdAt: string
   updatedAt: string
@@ -929,6 +943,13 @@ export type StreamEvent =
       allowForChatEligible?: boolean
     }
   | {
+      type: 'permission.auto_approved'
+      tool: string
+      toolCallId: string
+      approvalMode: ConversationApprovalMode
+      sandboxMode: DeviceSandboxMode
+    }
+  | {
       /**
        * The hub itself is asking, before it dispatches the first
        * mutating desktop tool of a run. Unlike `permission.request`
@@ -1586,6 +1607,8 @@ export interface OrgGovernancePolicy {
   allowEphemeralChats: boolean
   allowOrgArtifactLinks: boolean
   requireSsoLogin: boolean
+  requireSandboxedDevices: boolean
+  allowAutoApproveUnsandboxed: boolean
   allowedModels: string[] | null
   perUserMonthlyTokenLimit: number | null
   conversationRetentionDays: number | null

@@ -24,6 +24,7 @@ import type {
   ChatAttachment,
   ChatMessage,
   Conversation,
+  ConversationApprovalMode,
   ConversationContext,
   ContextBlockEntry,
   ContextSnapshot,
@@ -41,6 +42,7 @@ import type {
   DeviceMcpStatus,
   DeviceKind,
   DeviceProviders,
+  DeviceSandboxPolicy,
   DeviceSharingDisclosure,
   DeviceSharingOverview,
   GitCommitResult,
@@ -53,6 +55,7 @@ import type {
   LegalDocuments,
   LocalProviderKind,
   LocalProviderProbe,
+  Model3dSourceEngine,
   ModelServerScanResult,
   OrgGroup,
   OrgSharedModel,
@@ -451,6 +454,8 @@ export interface CreateDeviceInput {
   baseUrl?: string
   /** Required for `open-terminal` devices; never returned by the API. */
   token?: string
+  /** Execution sandbox policy for this device (`none`, `workspace`, `read-only`). */
+  sandbox?: DeviceSandboxPolicy
 }
 
 export function createDevice(input: CreateDeviceInput): Promise<Device> {
@@ -459,6 +464,7 @@ export function createDevice(input: CreateDeviceInput): Promise<Device> {
   const token = input.token?.trim()
   if (baseUrl) body.baseUrl = baseUrl
   if (token) body.token = token
+  if (input.sandbox !== undefined) body.sandbox = input.sandbox
   return post<Device>('/api/devices', body)
 }
 
@@ -501,6 +507,8 @@ export interface UpdateDeviceInput {
   baseUrl?: string
   /** `open-terminal` only; replaces the stored token when present. */
   token?: string
+  /** Execution sandbox policy update (`none`, `workspace`, `read-only`). */
+  sandbox?: DeviceSandboxPolicy
 }
 
 /** `PATCH /api/devices/:id` — rename a device and/or update its connection settings. */
@@ -512,6 +520,7 @@ export function updateDevice(deviceId: string, input: UpdateDeviceInput): Promis
   if (baseUrl) body.baseUrl = baseUrl
   const token = input.token?.trim()
   if (token) body.token = token
+  if (input.sandbox !== undefined) body.sandbox = input.sandbox
   return request<Device>(`/api/devices/${encodeURIComponent(deviceId)}`, {
     method: 'PATCH',
     body: JSON.stringify(body),
@@ -1578,7 +1587,7 @@ export function getConversation(id: string): Promise<Conversation> {
   return request<Conversation>(`/api/conversations/${encodeURIComponent(id)}`)
 }
 
-export function createConversation(input: {
+export interface CreateConversationInput {
   deviceId: string
   harness: HarnessId
   title?: string
@@ -1596,39 +1605,47 @@ export function createConversation(input: {
   enabledMcpServers?: string[] | null
   /** Project to create the conversation in; absent means ungrouped. */
   projectId?: string
-}): Promise<Conversation> {
+  /** Tool approval mode for this conversation (`ask`, `auto_sandbox`, `auto_all`). */
+  approvalMode?: ConversationApprovalMode
+}
+
+export function createConversation(input: CreateConversationInput): Promise<Conversation> {
   return post<unknown>('/api/conversations', input).then((data) =>
     unwrapItem<Conversation>(data, 'conversation'),
   )
 }
 
+export interface UpdateConversationInput {
+  title?: string
+  model?: string | null
+  cwd?: string | null
+  planMode?: boolean
+  computerUse?: boolean
+  browserBridge?: boolean
+  enabledMcpServers?: string[] | null
+  /** Per-conversation opted-in hub connectors (e.g. `activepieces`, `oauth:<slug>`). */
+  enabledConnectors?: string[] | null
+  /**
+   * The one server this write deliberately toggled. The hub binds a
+   * fresh consent only for that server, so a tab that loaded before
+   * an admin repointed another server can't re-consent to the new
+   * target by sending its stale full list back.
+   */
+  mcpConsentChange?: { name: string; enabled: boolean }
+  projectId?: string | null
+  /** Tool approval mode for this conversation (`ask`, `auto_sandbox`, `auto_all`). */
+  approvalMode?: ConversationApprovalMode
+}
+
 /**
  * `PATCH /api/conversations/:id` — change the model (`null` = device
  * default), the working directory (`null` = the default workspace
- * folder), plan mode, and/or the project (`null` = remove from its
- * project). Only the keys present are changed.
+ * folder), plan mode, approval mode, and/or the project (`null` = remove
+ * from its project). Only the keys present are changed.
  */
 export function updateConversation(
   id: string,
-  input: {
-    title?: string
-    model?: string | null
-    cwd?: string | null
-    planMode?: boolean
-    computerUse?: boolean
-    browserBridge?: boolean
-    enabledMcpServers?: string[] | null
-    /** Per-conversation opted-in hub connectors (e.g. `activepieces`, `oauth:<slug>`). */
-    enabledConnectors?: string[] | null
-    /**
-     * The one server this write deliberately toggled. The hub binds a
-     * fresh consent only for that server, so a tab that loaded before
-     * an admin repointed another server can't re-consent to the new
-     * target by sending its stale full list back.
-     */
-    mcpConsentChange?: { name: string; enabled: boolean }
-    projectId?: string | null
-  },
+  input: UpdateConversationInput,
 ): Promise<Conversation> {
   return request<Conversation>(`/api/conversations/${encodeURIComponent(id)}`, {
     method: 'PATCH',
@@ -2097,7 +2114,68 @@ export function deleteRichArtifact(id: string): Promise<void> {
   return request<void>(`/api/artifacts/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-export type RichArtifactExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'xlsx' | 'html'
+/** Same-origin authenticated URL for a binary 3D model blob (`GET /api/artifacts/:id/blobs/:blobId`). */
+export function artifactBlobUrl(artifactId: string, blobId: string, version?: number): string {
+  const base = `/api/artifacts/${encodeURIComponent(artifactId)}/blobs/${encodeURIComponent(blobId)}`
+  return version !== undefined ? `${base}?version=${encodeURIComponent(String(version))}` : base
+}
+
+/** Same-origin authenticated URL for a binary 3D model blob accessed via an org share link (`GET /api/artifacts/shared/:token/blobs/:blobId`). */
+export function sharedArtifactBlobUrl(
+  shareToken: string,
+  blobId: string,
+  version?: number,
+): string {
+  const base = `/api/artifacts/shared/${encodeURIComponent(shareToken)}/blobs/${encodeURIComponent(blobId)}`
+  return version !== undefined ? `${base}?version=${encodeURIComponent(String(version))}` : base
+}
+
+/** `POST /api/artifacts/:id/rebuild` — rebuild a parametric `model3d` artifact with updated slider values. */
+export function rebuildModel3dArtifact(
+  artifactId: string,
+  parameters: Record<string, number>,
+  baseVersion?: number,
+): Promise<RichArtifact> {
+  return post<RichArtifact>(`/api/artifacts/${encodeURIComponent(artifactId)}/rebuild`, {
+    parameters,
+    ...(baseVersion !== undefined ? { baseVersion } : {}),
+  })
+}
+
+/** `POST /api/artifacts/import-3d` — import a `.glb`, `.step`, `.stp`, `.stl`, or `.3mf` CAD file as a `model3d` artifact. */
+export async function importModel3dArtifact(
+  file: File,
+  opts?: {
+    title?: string
+    engine?: Model3dSourceEngine
+    projectId?: string
+    conversationId?: string
+  },
+): Promise<RichArtifact> {
+  const dataBase64 = await readFileAsBase64(file)
+  const body: Record<string, unknown> = {
+    filename: file.name,
+    dataBase64,
+  }
+  if (opts?.title?.trim()) body.title = opts.title.trim()
+  if (opts?.engine) body.engine = opts.engine
+  if (opts?.projectId) body.projectId = opts.projectId
+  if (opts?.conversationId) body.conversationId = opts.conversationId
+  return post<RichArtifact>('/api/artifacts/import-3d', body)
+}
+
+export type RichArtifactExportFormat =
+  | 'source'
+  | 'pdf'
+  | 'docx'
+  | 'csv'
+  | 'xlsx'
+  | 'html'
+  | 'glb'
+  | 'step'
+  | 'stl'
+  | '3mf'
+  | 'py'
 
 /** A fetched artifact export: the bytes plus the server-suggested filename. */
 export interface RichArtifactExport {
@@ -2126,7 +2204,9 @@ export async function exportRichArtifact(
     throw new ApiError(0, 'network error — is the server running on :8787?')
   }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
-  if (!response.ok || contentType.includes('application/json')) {
+  const contentDisposition = (response.headers.get('content-disposition') ?? '').toLowerCase()
+  const isAttachment = /\battachment\b/.test(contentDisposition)
+  if (!response.ok || (contentType.includes('application/json') && !isAttachment)) {
     throw await errorFromResponse(response)
   }
   const blob = await response.blob()
@@ -5571,7 +5651,9 @@ export async function exportSharedRichArtifact(
     throw new ApiError(0, 'network error — is the server running on :8787?')
   }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
-  if (!response.ok || contentType.includes('application/json')) {
+  const contentDisposition = (response.headers.get('content-disposition') ?? '').toLowerCase()
+  const isAttachment = /\battachment\b/.test(contentDisposition)
+  if (!response.ok || (contentType.includes('application/json') && !isAttachment)) {
     throw await errorFromResponse(response)
   }
   const blob = await response.blob()
@@ -5811,7 +5893,11 @@ export type OrgGovernancePatch = Partial<
   Omit<OrgGovernancePolicy, 'hasSiemWebhookSecret' | 'updatedAt'>
 > & {
   siemWebhookSecret?: string | null
+  requireSandboxedDevices?: boolean
+  allowAutoApproveUnsandboxed?: boolean
 }
+
+export type UpdateOrgGovernanceInput = OrgGovernancePatch
 
 export function getOrgGovernance(): Promise<OrgGovernancePolicy> {
   return request<OrgGovernancePolicy>('/api/org/governance')

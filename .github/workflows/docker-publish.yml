@@ -1,5 +1,7 @@
 # Publish Overseeker multi-arch Docker images (linux/amd64, linux/arm64) to
-# GitHub Container Registry (ghcr.io/hzumbru1/overseeker).
+# GitHub Container Registry:
+#   - ghcr.io/hzumbru1/overseeker (hub server + web SPA)
+#   - ghcr.io/hzumbru1/overseeker-cad-runner (sandboxed offline build123d CAD runner)
 #
 # Tagging policy:
 #   - A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y`, `latest`, and `sha-<sha>`.
@@ -107,5 +109,85 @@ jobs:
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/overseeker
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  build-and-push-cad-runner:
+    name: Build & push CAD runner multi-arch image (amd64 + arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate version tag format
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$tag' is not a valid vX.Y.Z semver tag; refusing to publish."
+            exit 1
+          fi
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract CAD runner Docker metadata (tags & OCI labels)
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/overseeker-cad-runner
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=Overseeker CAD Runner
+            org.opencontainers.image.description=Sandboxed offline build123d and STEP/STL/3MF-to-GLB CAD runner for Overseeker
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push multi-arch CAD runner image
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./deploy/cad-runner
+          file: ./deploy/cad-runner/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=cad-runner
+          cache-to: type=gha,mode=max,scope=cad-runner
+
+      - name: Record the published CAD runner digest
+        shell: bash
+        run: |
+          {
+            echo "### Published CAD runner image"
+            echo
+            echo '```'
+            echo "ghcr.io/${{ github.repository_owner }}/overseeker-cad-runner@${{ steps.build.outputs.digest }}"
+            echo '```'
+            echo
+            echo "Set OVERSEEKER_CAD_RUNNER_IMAGE to this pinned digest in high-assurance or air-gapped deployments."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest CAD runner build provenance (SLSA)
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/overseeker-cad-runner
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true

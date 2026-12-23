@@ -522,6 +522,14 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       author_user_id: 'Comment author attribution and author-only edit/delete gate; visibility is inherited from the parent rich_artifacts row.',
     },
   }),
+  org('artifact_blobs', 'org_id', {
+    access: 'Never served directly by blob ID; only readable through a parent rich_artifacts row whose org_id matches and whose manifest references the blob ID.',
+    retention: 'Immutable binary geometry and preview blobs scoped to the org; deleted automatically with the org (ON DELETE CASCADE).',
+    offboarding: kept('Binary CAD blobs belong to their referencing rich_artifacts in the org; created_by clears to NULL on user delete.'),
+    explainedColumns: {
+      created_by: 'Uploader attribution only; visibility is governed by the referencing rich_artifacts row within the same org.',
+    },
+  }),
   parent('conversation_shares', 'conversations', 'conversation_id', 'org_id', {
     access: 'The conversation creator managing shares, and the visibility checks that consult them.',
     retention: 'Until the creator unshares or the conversation is deleted.',

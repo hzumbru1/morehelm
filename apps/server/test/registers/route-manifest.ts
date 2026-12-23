@@ -235,9 +235,11 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/artifacts.ts
   session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
   session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('POST', '/api/artifacts/import-3d', 'Import a validated .glb/.step/.stp/.stl/.3mf file into a new model3d artifact owned by the signed-in caller in their org.'),
   session('GET', '/api/artifacts/shared/:token', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/versions/:version', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/export', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
+  session('GET', '/api/artifacts/shared/:token/blobs/:blobId', 'Org-scoped binary blob referenced by an org-shared model3d artifact version manifest; verifies active share token, org_id, and manifest membership.'),
   session('POST', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('DELETE', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
@@ -245,6 +247,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('DELETE', '/api/artifacts/:id', 'Delete the caller\'s own artifact (creator-only even when org_editable is enabled).'),
   session('POST', '/api/artifacts/:id/versions', 'Append a version to an artifact the caller may edit (creator or same-org teammate when org_editable = 1).'),
   session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts/:id/blobs/:blobId', 'Org-scoped binary blob referenced by a visible model3d artifact version manifest; verifies parent visibility, org_id, and manifest membership.'),
+  session('POST', '/api/artifacts/:id/rebuild', 'Re-run a parametric build123d model3d artifact in the sandboxed CAD runner and append a new version (creator or org_editable teammate only).'),
   session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
 
   // routes/artifact-collab.ts
@@ -524,4 +528,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   route('POST', '/api/browser-bridge/extension/result', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; submits bounded command results.'),
   route('DELETE', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s overseeker-chrome MCP handle.'),
   route('POST', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant for overseeker-chrome MCP tools; enforces approved tabs, Plan mode, live chat write approval, and untrusted framing.'),
+
+  // routes/cad.ts
+  route('DELETE', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s overseeker-cad MCP handle.'),
+  route('POST', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant for overseeker-cad MCP tools (cad_run_build123d, cad_ingest_model); live re-checks membership, recovery, terms, conversation ownership, and device access.'),
 ]

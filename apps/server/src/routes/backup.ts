@@ -96,8 +96,25 @@ async function requireBackupReauth(
   return true
 }
 
+/** Env override for the JSON body limit on `POST /api/admin/backup/restore`. */
+export const RESTORE_BODY_LIMIT_ENV = 'OVERSEEKER_RESTORE_BODY_LIMIT_BYTES'
+/** Default restore upload cap (256 MiB) — accommodates multi-version `model3d` BYTEA blobs. */
+export const DEFAULT_RESTORE_BODY_LIMIT = 256 * 1024 * 1024
+const MIN_RESTORE_BODY_LIMIT = 1024 * 1024
+const MAX_RESTORE_BODY_LIMIT = 2 * 1024 * 1024 * 1024
+
+export function resolveRestoreBodyLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env[RESTORE_BODY_LIMIT_ENV]?.trim()
+  if (!raw) return DEFAULT_RESTORE_BODY_LIMIT
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < MIN_RESTORE_BODY_LIMIT) {
+    return DEFAULT_RESTORE_BODY_LIMIT
+  }
+  return Math.min(Math.trunc(parsed), MAX_RESTORE_BODY_LIMIT)
+}
+
 /** Restore uploads are whole-hub JSON: allow far more than Fastify's 1 MiB default. */
-export const RESTORE_BODY_LIMIT = 64 * 1024 * 1024
+export const RESTORE_BODY_LIMIT = resolveRestoreBodyLimit()
 
 /** Live-runtime teardown hooks invoked around a validated backup restore. */
 export interface BackupRouteDeps {
@@ -148,7 +165,7 @@ export function registerBackupRoutes(
 
   app.post(
     ADMIN_RESTORE_PATH,
-    { bodyLimit: RESTORE_BODY_LIMIT },
+    { bodyLimit: resolveRestoreBodyLimit() },
     async (request: FastifyRequest, reply: FastifyReply) => {
       let orgId: string | null = null
       let actorUserId: string | null = null

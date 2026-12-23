@@ -6,12 +6,13 @@ import type { RichArtifactKind } from './artifacts.js'
 import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, parseCsv } from './artifacts.js'
 import { columnIndexToLabel, parseCellRef, serializeCsv } from './sheets.js'
 
-export type ArtifactCommentAnchorKind = 'document_lines' | 'sheet_range' | 'general'
+export type ArtifactCommentAnchorKind = 'document_lines' | 'sheet_range' | 'model3d_point' | 'general'
 export type ArtifactCommentStatus = 'open' | 'resolved'
 
 export const ARTIFACT_COMMENT_ANCHOR_KINDS: readonly ArtifactCommentAnchorKind[] = [
   'document_lines',
   'sheet_range',
+  'model3d_point',
   'general',
 ] as const
 

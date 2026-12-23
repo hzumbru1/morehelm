@@ -25,6 +25,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { McpServer } from '@agentclientprotocol/sdk'
+import type { ConversationApprovalMode, DeviceSandboxMode } from '@overseeker/shared'
 
 /** Default maximum number of warm ACP sessions retained in memory. */
 export const DEFAULT_ACP_POOL_MAX_SESSIONS = 20
@@ -51,6 +52,12 @@ export interface AcpConfigFingerprintInput {
   browserBridge?: boolean
   mcpSignature: string
   sharedModelSlug: string | null | undefined
+  /** Conversation tool approval mode (`ask` | `auto_sandbox` | `auto_all`). */
+  approvalMode?: ConversationApprovalMode
+  /** Effective device sandbox mode (`none` | `read-only` | `workspace`). */
+  deviceSandboxMode?: DeviceSandboxMode
+  /** Org governance flag permitting `auto_all` on unsandboxed (`none`) devices. */
+  allowAutoApproveUnsandboxed?: boolean
   /**
    * Optional secret-free SHA-256 hash of local child environment overrides
    * (e.g. sealed org provider keys or local provider endpoints) so credential
@@ -127,6 +134,9 @@ export function computeAcpConfigFingerprint(input: AcpConfigFingerprintInput): s
     browserBridge: Boolean(input.browserBridge),
     mcpSignature: input.mcpSignature ?? '',
     sharedModelSlug: input.sharedModelSlug ?? null,
+    approvalMode: input.approvalMode ?? 'ask',
+    deviceSandboxMode: input.deviceSandboxMode ?? 'none',
+    allowAutoApproveUnsandboxed: input.allowAutoApproveUnsandboxed ?? true,
     ...(input.envSignature ? { envSignature: input.envSignature } : {}),
   })
   return sha256Hex(canonical)

@@ -140,6 +140,13 @@ import {
   revokeAllBrowserBridgeGrants,
   type BrowserBridgeRegistry,
 } from './browser-bridge.js'
+import { registerCadRoutes } from './routes/cad.js'
+import {
+  createCadMcpRegistry,
+  revokeAllCadMcpGrants,
+  type CadMcpRegistry,
+} from './cad-mcp.js'
+import { createCadRunner, type CadRunner } from './cad-runner.js'
 import { registerConnectorProxyRoutes } from './routes/connector-mcp-proxy.js'
 import {
   createConnectorProxyRegistry,
@@ -227,6 +234,10 @@ export interface BuildAppOptions {
   browserBridge?: BrowserBridgeRegistry
   /** Optional command timeout override for Chrome browser-bridge tests (ms). */
   browserBridgeCommandTimeoutMs?: number
+  /** Optional run-scoped 3D CAD MCP registry override (tests). */
+  cadMcp?: CadMcpRegistry
+  /** Optional sandboxed 3D CAD runner override (tests). */
+  cadRunner?: CadRunner
   /**
    * Optional run-scoped hub connector MCP proxy registry override (tests).
    */
@@ -345,6 +356,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   let cancelLiveRuns: (() => Promise<CancelAllResult>) | null = null
   let stopArtifactCollab: (() => void) | null = null
   let stopBrowserBridge: (() => void) | null = null
+  let stopCadMcp: (() => void) | null = null
   const acpSessionPool = options.acpSessionPool ?? createAcpSessionPool<AcpSession>()
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
@@ -356,6 +368,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopDeviceGrantSweeper?.()
     stopArtifactCollab?.()
     stopBrowserBridge?.()
+    stopCadMcp?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
       const { cancelled, settled } = await cancelLiveRuns()
@@ -464,6 +477,12 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       browserBridge.revokeAll()
       revokeAllBrowserBridgeGrants()
     }
+    const cadMcp = options.cadMcp ?? createCadMcpRegistry()
+    const cadRunner = options.cadRunner ?? createCadRunner()
+    stopCadMcp = () => {
+      cadMcp.revokeAll()
+      revokeAllCadMcpGrants()
+    }
     const connectorProxy = options.connectorProxy ?? createConnectorProxyRegistry()
     const sharedModelProxy = options.sharedModelProxy ?? createSharedModelProxyRegistry()
     const artifactCollab = options.artifactCollab ?? createArtifactCollabHub()
@@ -486,7 +505,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerUserInstructionRoutes(instance, db)
     registerScreenshotHandoffRoutes(instance, db)
     registerTranscribeRoutes(instance, db)
-    registerArtifactRoutes(instance, db, { collabHub: artifactCollab })
+    registerArtifactRoutes(instance, db, { collabHub: artifactCollab, cadRunner })
     registerArtifactCollabRoutes(instance, db, {
       collabHub: artifactCollab,
       activeOrgRuns,
@@ -505,6 +524,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       runs,
       computerUse,
       browserBridge,
+      cadMcp,
+      ...(options.cadRunner ? { cadRunnerAvailable: true } : {}),
       connectorProxy,
       sharedModelProxy,
       activeOrgRuns,
@@ -544,6 +565,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         computerUse.revokeAll('revoked')
         browserBridge.revokeAll()
         revokeAllBrowserBridgeGrants()
+        cadMcp.revokeAll()
+        revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
         revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
@@ -562,6 +585,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         computerUse.revokeAll('revoked')
         browserBridge.revokeAll()
         revokeAllBrowserBridgeGrants()
+        cadMcp.revokeAll()
+        revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
         revokeAllSharedModelGrants()
         revokeAllWebSearchGrants()
@@ -650,6 +675,11 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       ...(options.browserBridgeCommandTimeoutMs !== undefined
         ? { commandTimeoutMs: options.browserBridgeCommandTimeoutMs }
         : {}),
+    })
+    registerCadRoutes(instance, db, cadMcp, {
+      cadRunner,
+      enforceLegalAcceptance,
+      collabHub: artifactCollab,
     })
     registerConnectorProxyRoutes(instance, db, connectorProxy, {
       enforceLegalAcceptance,

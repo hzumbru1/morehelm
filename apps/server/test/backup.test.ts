@@ -14,8 +14,13 @@ import { createTestDb } from './helpers/db.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
 import { SCHEMA_VERSION } from '../src/db.js'
-import { registerBackupRoutes } from '../src/routes/backup.js'
-import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
+import {
+  DEFAULT_RESTORE_BODY_LIMIT,
+  RESTORE_BODY_LIMIT_ENV,
+  registerBackupRoutes,
+  resolveRestoreBodyLimit,
+} from '../src/routes/backup.js'
+import { exportBackup, normalizeBackupValue, restoreBackup, validateBackup } from '../src/backup.js'
 import { appendRichArtifactVersion, createRichArtifact } from '../src/rich-artifacts.js'
 import { MAX_RICH_ARTIFACT_CONTENT_LENGTH } from '@overseeker/shared'
 import { decryptInstanceSecret, encryptInstanceSecret } from '../src/settings.js'
@@ -284,5 +289,27 @@ describe('artifact-bearing backups (C8/C9)', () => {
     const archive = (await exportBackup(db)) as unknown as MutableArchive
     archive.tables.rich_artifacts![0]!.kind = 'spreadsheet'
     await expect(validateBackup(db, archive)).rejects.toThrow(/unknown kind/)
+  })
+
+  it('supports configurable 256 MiB+ restore body limit and decodes Postgres \\x hex BYTEA strings', () => {
+    expect(DEFAULT_RESTORE_BODY_LIMIT).toBe(256 * 1024 * 1024)
+    expect(resolveRestoreBodyLimit({})).toBe(256 * 1024 * 1024)
+    expect(
+      resolveRestoreBodyLimit({ [RESTORE_BODY_LIMIT_ENV]: String(512 * 1024 * 1024) }),
+    ).toBe(512 * 1024 * 1024)
+    // Invalid or sub-1MiB overrides fall back safely to default.
+    expect(resolveRestoreBodyLimit({ [RESTORE_BODY_LIMIT_ENV]: 'not-a-number' })).toBe(
+      DEFAULT_RESTORE_BODY_LIMIT,
+    )
+    expect(resolveRestoreBodyLimit({ [RESTORE_BODY_LIMIT_ENV]: '1024' })).toBe(
+      DEFAULT_RESTORE_BODY_LIMIT,
+    )
+
+    const sample = Buffer.from([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00, 0xff, 0x80])
+    expect(normalizeBackupValue(`\\x${sample.toString('hex')}`, 'bytea')).toBe(
+      sample.toString('base64'),
+    )
+    // Text columns that happen to start with \x are preserved verbatim.
+    expect(normalizeBackupValue('\\xdeadbeef', 'text')).toBe('\\xdeadbeef')
   })
 })

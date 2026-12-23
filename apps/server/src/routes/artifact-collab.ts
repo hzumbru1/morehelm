@@ -59,6 +59,7 @@ import {
 } from '../tenancy.js'
 import {
   appendRichArtifactVersion,
+  assertModel3dBlobReferencesAllowed,
   getRichArtifactDetail,
   validateRichArtifactContent,
   type RichArtifactRow,
@@ -88,7 +89,8 @@ import {
   resolveHarnessOptions,
   resolveHubOrigin,
 } from './chat.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { loadDeviceForUse, type DeviceAccessRow } from '../device-access.js'
+import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import {
   createHarness,
   isMockHarnessEnabled,
@@ -525,6 +527,15 @@ export function registerArtifactCollabRoutes(
           const latestSession = await requireSession(db, request)
           const latestRow = await requireVisibleArtifactRow(db, latestSession, artifactId)
           if (!isArtifactEditable(latestRow, latestSession.user.id)) return null
+          if (latestRow.kind === 'model3d') {
+            await assertModel3dBlobReferencesAllowed(
+              db,
+              latestSession.org.id,
+              latestSession.user.id,
+              latestRow.id,
+              content,
+            )
+          }
           const saved = await appendRichArtifactVersion(
             db,
             latestSession.org.id,
@@ -625,6 +636,20 @@ export function registerArtifactCollabRoutes(
                 return
               }
               if (frame.type === 'doc.patch') {
+                if (auth.row.kind === 'model3d') {
+                  try {
+                    socket.send(
+                      JSON.stringify({
+                        type: 'error',
+                        message:
+                          'direct text patching is not supported for 3D models; use parametric rebuilds or overseeker-cad',
+                      }),
+                    )
+                  } catch {
+                    // ignore
+                  }
+                  return
+                }
                 collabHub.applyDocPatch(orgId, artifactId, clientId, frame)
                 return
               }
@@ -946,6 +971,12 @@ export function registerArtifactCollabRoutes(
           )
         }
 
+        if (row.kind === 'model3d') {
+          throw new BadRequestError(
+            'Inline @ai text patching is not supported for 3D models; adjust parametric sliders or iterate in chat with overseeker-cad.',
+          )
+        }
+
         const detail = await getRichArtifactDetail(db, session.org.id, row.id, {
           viewerUserId: session.user.id,
         })
@@ -981,6 +1012,7 @@ export function registerArtifactCollabRoutes(
 
         const requestedDeviceId =
           typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : null
+        let resolvedDevice: DeviceAccessRow | null = null
         let resolvedDeviceId: string | null = null
         if (requestedDeviceId) {
           const dev = await loadDeviceForUse(
@@ -990,12 +1022,16 @@ export function registerArtifactCollabRoutes(
             requestedDeviceId,
             'full',
           )
+          resolvedDevice = dev
           resolvedDeviceId = dev.id
         } else if (!deps.askAiRunner) {
           const fallbackDevice = await db.get<{ id: string }>(
             `SELECT id FROM devices
               WHERE org_id = $1 AND owner_user_id = $2 AND disconnected_at IS NULL
-              ORDER BY created_at ASC LIMIT 1`,
+              ORDER BY
+                CASE WHEN kind != 'local' AND sandbox_mode IN ('workspace', 'read-only') THEN 0 ELSE 1 END,
+                created_at ASC
+              LIMIT 1`,
             [session.org.id, session.user.id],
           )
           if (fallbackDevice) {
@@ -1006,12 +1042,17 @@ export function registerArtifactCollabRoutes(
               fallbackDevice.id,
               'full',
             )
+            resolvedDevice = dev
             resolvedDeviceId = dev.id
           } else if (harness !== 'mock') {
             throw new BadRequestError(
               'connect a device (or select one) to run @ai targeted patches',
             )
           }
+        }
+        const deviceSandboxMode = effectiveDeviceSandboxMode(resolvedDevice)
+        if (governance.requireSandboxedDevices && deviceSandboxMode === 'none') {
+          throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
         }
 
         const instruction =
@@ -1108,10 +1149,15 @@ export function registerArtifactCollabRoutes(
           const baseOptions = await resolveHarnessOptions(db, session.org.id, syntheticConvo, {
             mcpDnsLookup: deps.mcpDnsLookup,
           })
-          let effectiveOptions: CreateHarnessOptions =
-            governance.allowedModels && governance.allowedModels.length > 0
-              ? { ...baseOptions, allowedModels: governance.allowedModels }
-              : baseOptions
+          let effectiveOptions: CreateHarnessOptions = {
+            ...baseOptions,
+            ...(governance.allowedModels && governance.allowedModels.length > 0
+              ? { allowedModels: governance.allowedModels }
+              : {}),
+            approvalMode: 'ask',
+            deviceSandboxMode,
+            allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
+          }
           const sharedAttachment = await attachSharedModelForRun(db, {
             orgId: session.org.id,
             userId: session.user.id,
@@ -1268,6 +1314,15 @@ export function registerArtifactCollabRoutes(
         }
 
         const validated = validateRichArtifactContent(row.kind, existing.ai_proposed_content)
+        if (row.kind === 'model3d') {
+          await assertModel3dBlobReferencesAllowed(
+            db,
+            session.org.id,
+            session.user.id,
+            row.id,
+            validated,
+          )
+        }
         const updatedArtifact = await appendRichArtifactVersion(
           db,
           session.org.id,

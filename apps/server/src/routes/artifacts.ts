@@ -30,7 +30,13 @@
 import { randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
+  collectModel3dBlobIds,
   isRichArtifactKind,
+  isValidModel3dParamName,
+  parseModel3dManifest,
+  type Model3dManifest,
+  type Model3dParameter,
+  type Model3dSourceEngine,
   type RichArtifactKind,
   type RichArtifactVersionContent,
 } from '@overseeker/shared'
@@ -40,6 +46,7 @@ import { DEFAULT_ORG_SHARE_EXPIRY_DAYS, nowIso, withTransaction } from '../db.js
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   NotFoundError,
   requireSession,
@@ -49,12 +56,15 @@ import {
   RICH_ARTIFACT_FROM,
   RICH_ARTIFACT_SELECT,
   appendRichArtifactVersion,
+  assertModel3dBlobReferencesAllowed,
   createRichArtifact,
+  getArtifactBlob,
   getRichArtifactDetail,
   getRichArtifactRow,
   getRichArtifactRowByShareToken,
   resolveRichArtifactTitle,
   rowToRichArtifactSummary,
+  storeArtifactBlob,
   validateRichArtifactContent,
   type RichArtifactRow,
 } from '../rich-artifacts.js'
@@ -68,9 +78,148 @@ import { requireProjectRow } from './projects.js'
 import { getOrgGovernancePolicy } from '../org-governance.js'
 import { FixedWindowRateLimiter, RATE_LIMITED_ERROR } from '../rate-limit.js'
 import type { ArtifactCollabHub } from '../artifact-collab.js'
+import {
+  MAX_CAD_BLOB_BYTES,
+  createCadRunner,
+  sanitizeCadInputFilename,
+  validateCadBinaryMagic,
+  type CadBinaryFormat,
+  type CadRunOutput,
+  type CadRunner,
+} from '../cad-runner.js'
 
 export interface ArtifactRouteDeps {
   collabHub?: ArtifactCollabHub
+  cadRunner?: CadRunner
+}
+
+/** Maximum combined binary blob bytes persisted for one `model3d` artifact version (100 MiB). */
+export const MAX_MODEL3D_VERSION_BLOB_BYTES = 100 * 1024 * 1024
+/** JSON body cap for `POST /api/artifacts/import-3d` (25 MiB binary as base64 + envelope). */
+const MAX_IMPORT_3D_BODY_LIMIT_BYTES = 36 * 1024 * 1024
+const MAX_IMPORT_3D_BASE64_LENGTH = 35_000_000
+
+const ALLOWED_BLOB_SERVE_MIMES: ReadonlySet<string> = new Set([
+  'model/gltf-binary',
+  'application/step',
+  'model/stl',
+  'model/3mf',
+  'image/png',
+])
+
+const IMPORT_3D_ENGINES: ReadonlySet<Model3dSourceEngine> = new Set([
+  'solidworks',
+  'autodesk',
+  'openscad',
+  'external',
+])
+
+export function cadExtensionToFormat(safeFilename: string): CadBinaryFormat {
+  const lower = safeFilename.toLowerCase()
+  if (lower.endsWith('.glb')) return 'glb'
+  if (lower.endsWith('.step') || lower.endsWith('.stp')) return 'step'
+  if (lower.endsWith('.stl')) return 'stl'
+  if (lower.endsWith('.3mf')) return '3mf'
+  throw new BadRequestError('Unsupported CAD file extension; allowed: .step, .stp, .stl, .3mf, .glb')
+}
+
+export function defaultTitleFromCadFilename(safeFilename: string): string {
+  const dot = safeFilename.lastIndexOf('.')
+  const stem = (dot > 0 ? safeFilename.slice(0, dot) : safeFilename).trim()
+  return stem || '3D Model'
+}
+
+export interface PersistModel3dInput {
+  orgId: string
+  createdBy: string | null
+  title: string
+  source: Model3dManifest['source']
+  output: CadRunOutput
+}
+
+export interface PersistedModel3dManifest {
+  manifest: Model3dManifest
+  content: string
+  exports: Array<'glb' | 'step' | 'stl' | '3mf' | 'py'>
+}
+
+/**
+ * Store all binary geometry outputs from a CAD build or import into org-scoped
+ * `artifact_blobs` (enforcing the 100 MiB per-version cap) and return the
+ * validated `overseeker.model3d.v1` JSON manifest string.
+ */
+export async function persistModel3dOutputs(
+  db: Db,
+  input: PersistModel3dInput,
+): Promise<PersistedModel3dManifest> {
+  const totalBytes =
+    input.output.glb.byteLength +
+    (input.output.step?.byteLength ?? 0) +
+    (input.output.stl?.byteLength ?? 0) +
+    (input.output.threemf?.byteLength ?? 0)
+  if (totalBytes > MAX_MODEL3D_VERSION_BLOB_BYTES) {
+    throw new BadRequestError(
+      `3D model blobs total ${totalBytes} bytes, exceeding the ${MAX_MODEL3D_VERSION_BLOB_BYTES} byte per-version limit`,
+    )
+  }
+
+  const slug = slugifyTitle(input.title)
+  const glbBlob = await storeArtifactBlob(db, {
+    orgId: input.orgId,
+    mimeType: 'model/gltf-binary',
+    filename: `${slug}.glb`,
+    data: input.output.glb,
+    createdBy: input.createdBy,
+  })
+  const stepBlob = input.output.step
+    ? await storeArtifactBlob(db, {
+        orgId: input.orgId,
+        mimeType: 'application/step',
+        filename: `${slug}.step`,
+        data: input.output.step,
+        createdBy: input.createdBy,
+      })
+    : undefined
+  const stlBlob = input.output.stl
+    ? await storeArtifactBlob(db, {
+        orgId: input.orgId,
+        mimeType: 'model/stl',
+        filename: `${slug}.stl`,
+        data: input.output.stl,
+        createdBy: input.createdBy,
+      })
+    : undefined
+  const threemfBlob = input.output.threemf
+    ? await storeArtifactBlob(db, {
+        orgId: input.orgId,
+        mimeType: 'model/3mf',
+        filename: `${slug}.3mf`,
+        data: input.output.threemf,
+        createdBy: input.createdBy,
+      })
+    : undefined
+
+  const manifest: Model3dManifest = {
+    schema: 'overseeker.model3d.v1',
+    title: input.title,
+    source: input.source,
+    geometry: {
+      glbBlobId: glbBlob.id,
+      ...(stepBlob ? { stepBlobId: stepBlob.id } : {}),
+      ...(stlBlob ? { stlBlobId: stlBlob.id } : {}),
+      ...(threemfBlob ? { threemfBlobId: threemfBlob.id } : {}),
+      ...(input.output.boundsMm ? { boundsMm: input.output.boundsMm } : {}),
+      ...(input.output.parts.length > 0 ? { parts: input.output.parts } : {}),
+      ...(input.output.triangleCount !== undefined ? { triangleCount: input.output.triangleCount } : {}),
+    },
+  }
+  const content = validateRichArtifactContent('model3d', JSON.stringify(manifest))
+  const exports: Array<'glb' | 'step' | 'stl' | '3mf' | 'py'> = ['glb']
+  if (stepBlob) exports.push('step')
+  if (stlBlob) exports.push('stl')
+  if (threemfBlob) exports.push('3mf')
+  if (input.source.script) exports.push('py')
+  return { manifest, content, exports }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -194,9 +343,22 @@ const renderedExportLimiter = new FixedWindowRateLimiter({
   windowMs: EXPORT_RATE_LIMIT_WINDOW_MS,
 })
 
+/** 3D CAD import & parametric rebuild calls allowed per user per window. */
+export const CAD_WRITE_RATE_LIMIT_MAX = 20
+export const CAD_WRITE_RATE_LIMIT_WINDOW_MS = 300_000
+const cadWriteLimiter = new FixedWindowRateLimiter({
+  max: CAD_WRITE_RATE_LIMIT_MAX,
+  windowMs: CAD_WRITE_RATE_LIMIT_WINDOW_MS,
+})
+
 /** Test seam: drop every export window. */
 export function resetExportRateLimits(): void {
   renderedExportLimiter.reset()
+}
+
+/** Test seam: drop every 3D import/rebuild rate-limit window. */
+export function resetCadWriteRateLimits(): void {
+  cadWriteLimiter.reset()
 }
 
 async function sendArtifactExport(
@@ -228,7 +390,44 @@ async function sendArtifactExport(
 
   reply
     .header('cache-control', 'no-store')
+    .header('x-content-type-options', 'nosniff')
     .header('content-security-policy', EXPORT_SANDBOX_CSP)
+
+  if (row.kind === 'model3d') {
+    if (format === 'source') {
+      return reply
+        .header('content-type', 'application/json; charset=utf-8')
+        .header('content-disposition', `attachment; filename="${slug}.model3d.json"`)
+        .send(found.content)
+    }
+    const manifest = parseModel3dManifest(found.content)
+    if (!manifest) throw new BadRequestError('Artifact version does not contain a valid model3d manifest')
+    if (format === 'py') {
+      if (!manifest.source.script) {
+        throw new NotFoundError('This 3D model version does not include a Python source script')
+      }
+      return reply
+        .header('content-type', 'text/x-python; charset=utf-8')
+        .header('content-disposition', `attachment; filename="${slug}.py"`)
+        .send(manifest.source.script)
+    }
+    const blobSpec: Record<'glb' | 'step' | 'stl' | '3mf', { blobId?: string; mime: string; ext: string }> = {
+      glb: { blobId: manifest.geometry.glbBlobId, mime: 'model/gltf-binary', ext: 'glb' },
+      step: { blobId: manifest.geometry.stepBlobId, mime: 'application/step', ext: 'step' },
+      stl: { blobId: manifest.geometry.stlBlobId, mime: 'model/stl', ext: 'stl' },
+      '3mf': { blobId: manifest.geometry.threemfBlobId, mime: 'model/3mf', ext: '3mf' },
+    }
+    const spec = blobSpec[format as 'glb' | 'step' | 'stl' | '3mf']
+    if (!spec?.blobId) {
+      throw new NotFoundError(`This 3D model version does not include a ${format.toUpperCase()} export`)
+    }
+    const blob = await getArtifactBlob(db, row.org_id, spec.blobId)
+    if (!blob) throw new NotFoundError('Artifact blob not found')
+    return reply
+      .header('content-type', spec.mime)
+      .header('content-disposition', `attachment; filename="${slug}.${spec.ext}"`)
+      .send(blob.data)
+  }
 
   if (format === 'source' || format === 'csv' || format === 'html') {
     const isCsv = row.kind === 'sheet'
@@ -310,13 +509,25 @@ function slugifyTitle(title: string): string {
   return slug || 'artifact'
 }
 
-type ExportFormat = 'source' | 'pdf' | 'docx' | 'csv' | 'xlsx' | 'html'
+type ExportFormat =
+  | 'source'
+  | 'pdf'
+  | 'docx'
+  | 'csv'
+  | 'xlsx'
+  | 'html'
+  | 'glb'
+  | 'step'
+  | 'stl'
+  | '3mf'
+  | 'py'
 
 const EXPORT_FORMATS: Record<RichArtifactKind, readonly ExportFormat[]> = {
   document: ['source', 'pdf', 'docx'],
   slides: ['source', 'pdf'],
   sheet: ['source', 'csv', 'xlsx'],
   app: ['source', 'html'],
+  model3d: ['source', 'glb', 'step', 'stl', '3mf', 'py'],
 }
 
 export function registerArtifactRoutes(
@@ -324,6 +535,7 @@ export function registerArtifactRoutes(
   db: Db,
   deps: ArtifactRouteDeps = {},
 ): void {
+  const cadRunner = deps.cadRunner ?? createCadRunner()
   app.get('/api/artifacts', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -388,10 +600,13 @@ export function registerArtifactRoutes(
       const session = await requireSession(db, request)
       const body = asRecord(request.body)
       if (!isRichArtifactKind(body.kind)) {
-        throw new BadRequestError('kind must be one of: document, sheet, slides, app')
+        throw new BadRequestError('kind must be one of: document, sheet, slides, app, model3d')
       }
       const kind = body.kind
       const content = validateRichArtifactContent(kind, body.content)
+      if (kind === 'model3d') {
+        await assertModel3dBlobReferencesAllowed(db, session.org.id, session.user.id, null, content)
+      }
 
       let conversationId: string | null = null
       let projectId: string | null = null
@@ -438,6 +653,129 @@ export function registerArtifactRoutes(
       return sendError(reply, err)
     }
   })
+
+  // Direct 3D model import (`.glb`, `.step`, `.stp`, `.stl`, `.3mf`) via JSON base64.
+  // Registered before `/api/artifacts/:id`.
+  app.post(
+    '/api/artifacts/import-3d',
+    { bodyLimit: MAX_IMPORT_3D_BODY_LIMIT_BYTES },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const rateDecision = cadWriteLimiter.check(`user:${session.user.id}|artifact.import_3d`)
+        if (!rateDecision.allowed) {
+          return reply
+            .code(429)
+            .header('retry-after', String(rateDecision.retryAfterSeconds))
+            .send({ error: RATE_LIMITED_ERROR })
+        }
+        const body = asRecord(request.body)
+        const rawFilename = typeof body.filename === 'string' ? body.filename : ''
+        const safeFilename = sanitizeCadInputFilename(rawFilename)
+        const format = cadExtensionToFormat(safeFilename)
+
+        if (typeof body.dataBase64 !== 'string' || !body.dataBase64.trim()) {
+          throw new BadRequestError('dataBase64 is required')
+        }
+        const cleanedBase64 = body.dataBase64.replace(/\s+/g, '')
+        if (cleanedBase64.length === 0 || cleanedBase64.length > MAX_IMPORT_3D_BASE64_LENGTH) {
+          throw new BadRequestError('3D model upload exceeds the 25 MiB limit')
+        }
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleanedBase64)) {
+          throw new BadRequestError('dataBase64 is not valid base64')
+        }
+        const rawBytes = Buffer.from(cleanedBase64, 'base64')
+        if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_CAD_BLOB_BYTES) {
+          throw new BadRequestError(`3D model payload must be between 1 and ${MAX_CAD_BLOB_BYTES} bytes`)
+        }
+        validateCadBinaryMagic(format, rawBytes)
+
+        let engine: Model3dSourceEngine = 'external'
+        if (body.engine !== undefined) {
+          if (typeof body.engine !== 'string' || !IMPORT_3D_ENGINES.has(body.engine as Model3dSourceEngine)) {
+            throw new BadRequestError('engine must be one of: solidworks, autodesk, openscad, external')
+          }
+          engine = body.engine as Model3dSourceEngine
+        }
+
+        let conversationId: string | null = null
+        let projectId: string | null = null
+        if (typeof body.conversationId === 'string' && body.conversationId) {
+          const conversation = await requireCreatorConversationRow(
+            db,
+            session.org.id,
+            session.user.id,
+            body.conversationId,
+          )
+          conversationId = conversation.id
+          projectId = conversation.project_id ?? null
+        }
+        if (typeof body.projectId === 'string' && body.projectId) {
+          const project = await requireProjectRow(db, session.org.id, body.projectId)
+          if (conversationId && projectId && project.id !== projectId) {
+            throw new BadRequestError("projectId does not match the conversation's project")
+          }
+          projectId = project.id
+        }
+
+        const title = resolveRichArtifactTitle(
+          'model3d',
+          '',
+          typeof body.title === 'string' && body.title.trim()
+            ? body.title
+            : defaultTitleFromCadFilename(safeFilename),
+        )
+
+        let output: CadRunOutput
+        if (format === 'glb') {
+          output = { glb: rawBytes, parts: [] }
+        } else {
+          const converted = await cadRunner.convertModel({ filename: safeFilename, data: rawBytes })
+          output = {
+            ...converted,
+            ...(format === 'step' && !converted.step ? { step: rawBytes } : {}),
+            ...(format === 'stl' && !converted.stl ? { stl: rawBytes } : {}),
+            ...(format === '3mf' && !converted.threemf ? { threemf: rawBytes } : {}),
+          }
+        }
+
+        const created = await withTransaction(db, async (tx) => {
+          const persisted = await persistModel3dOutputs(tx, {
+            orgId: session.org.id,
+            createdBy: session.user.id,
+            title,
+            source: { engine, sourcePath: safeFilename },
+            output,
+          })
+          const rowCreated = await createRichArtifact(tx, {
+            orgId: session.org.id,
+            kind: 'model3d',
+            title,
+            content: persisted.content,
+            origin: 'user',
+            createdBy: session.user.id,
+            conversationId,
+            projectId,
+          })
+          if (!rowCreated) throw new Error('Failed to create model3d artifact')
+          return rowCreated
+        })
+
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.artifactCreate,
+          targetType: 'artifact',
+          targetId: created.id,
+          metadata: { kind: 'model3d', title, imported: true, engine, format },
+          ip: clientIp(request),
+        })
+        return reply.send(created)
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   // Org-internal shared artifact links (#12, #14, #29): strictly signed-in org
   // members presenting the active, non-expired token (never public/anonymous).
@@ -529,6 +867,67 @@ export function registerArtifactRoutes(
           ip: clientIp(request),
         })
         return await sendArtifactExport(db, reply, row, request.query as Record<string, unknown>, session.user.id)
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  app.get(
+    '/api/artifacts/shared/:token/blobs/:blobId',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const params = request.params as { token?: unknown; blobId?: unknown }
+        const blobId = typeof params.blobId === 'string' ? params.blobId.trim() : ''
+        if (!blobId) throw new NotFoundError('Artifact blob not found')
+
+        const row = await requireSharedArtifactRow(db, session, params.token)
+        if (row.kind !== 'model3d') throw new NotFoundError('Artifact blob not found')
+
+        const query = request.query as Record<string, unknown>
+        let version = row.current_version
+        if (typeof query.version === 'string' && query.version) {
+          const parsed = Number(query.version)
+          if (!Number.isInteger(parsed) || parsed < 1) {
+            throw new BadRequestError('version must be a positive integer')
+          }
+          version = parsed
+        }
+
+        const found = await db.get<{ content: string }>(
+          `SELECT content FROM rich_artifact_versions WHERE artifact_id = $1 AND version = $2`,
+          [row.id, version],
+        )
+        if (!found) throw new NotFoundError('Artifact blob not found')
+
+        const manifest = parseModel3dManifest(found.content)
+        if (!manifest || !collectModel3dBlobIds(manifest).has(blobId)) {
+          throw new NotFoundError('Artifact blob not found')
+        }
+
+        const blob = await getArtifactBlob(db, session.org.id, blobId)
+        if (!blob) throw new NotFoundError('Artifact blob not found')
+
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.artifactSharedRead,
+          targetType: 'artifact',
+          targetId: row.id,
+          metadata: { kind: row.kind, title: row.title, via: 'shared_blob', version },
+          ip: clientIp(request),
+        })
+
+        const safeMime = ALLOWED_BLOB_SERVE_MIMES.has(blob.mimeType)
+          ? blob.mimeType
+          : 'application/octet-stream'
+        return reply
+          .header('cache-control', 'no-store')
+          .header('x-content-type-options', 'nosniff')
+          .header('content-security-policy', EXPORT_SANDBOX_CSP)
+          .header('content-type', safeMime)
+          .send(blob.data)
       } catch (err) {
         return sendError(reply, err)
       }
@@ -753,6 +1152,23 @@ export function registerArtifactRoutes(
           [row.id, session.org.id],
         )
         if (!locked) throw new NotFoundError('Artifact not found')
+
+        const candidateBlobIds = new Set<string>()
+        if (row.kind === 'model3d') {
+          const versions = await tx.all<{ content: string }>(
+            'SELECT content FROM rich_artifact_versions WHERE artifact_id = $1',
+            [row.id],
+          )
+          for (const versionRow of versions) {
+            const parsed = parseModel3dManifest(versionRow.content)
+            if (parsed) {
+              for (const blobId of collectModel3dBlobIds(parsed)) {
+                candidateBlobIds.add(blobId)
+              }
+            }
+          }
+        }
+
         await tx.run('DELETE FROM artifact_comments WHERE artifact_id = $1 AND org_id = $2', [
           row.id,
           session.org.id,
@@ -762,6 +1178,33 @@ export function registerArtifactRoutes(
           row.id,
           session.org.id,
         ])
+
+        if (candidateBlobIds.size > 0) {
+          const remaining = await tx.all<{ content: string }>(
+            `SELECT v.content
+               FROM rich_artifact_versions v
+               JOIN rich_artifacts a ON a.id = v.artifact_id
+              WHERE a.org_id = $1 AND a.kind = 'model3d'`,
+            [session.org.id],
+          )
+          const stillReferenced = new Set<string>()
+          for (const rem of remaining) {
+            const parsed = parseModel3dManifest(rem.content)
+            if (parsed) {
+              for (const blobId of collectModel3dBlobIds(parsed)) {
+                stillReferenced.add(blobId)
+              }
+            }
+          }
+          const unreferencedIds = [...candidateBlobIds].filter((id) => !stillReferenced.has(id))
+          if (unreferencedIds.length > 0) {
+            await tx.run(
+              `DELETE FROM artifact_blobs
+                WHERE org_id = $1 AND id = ANY($2::text[])`,
+              [session.org.id, unreferencedIds],
+            )
+          }
+        }
       })
       deps.collabHub?.notifyArtifactDeleted(session.org.id, row.id)
       await writeAudit(db, {
@@ -790,6 +1233,9 @@ export function registerArtifactRoutes(
       }
       const body = asRecord(request.body)
       const content = validateRichArtifactContent(row.kind, body.content)
+      if (row.kind === 'model3d') {
+        await assertModel3dBlobReferencesAllowed(db, session.org.id, session.user.id, row.id, content)
+      }
       // Optional optimistic-concurrency claim: the version the
       // caller's edit was based on. The library editor always sends
       // it; a mismatch is a 409 naming the current version, never a
@@ -861,6 +1307,209 @@ export function registerArtifactRoutes(
       }
       if (found.created_by) body.createdBy = found.created_by
       return reply.send(body)
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.get('/api/artifacts/:id/blobs/:blobId', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const params = request.params as { id?: unknown; blobId?: unknown }
+      const artifactId = typeof params.id === 'string' ? params.id : ''
+      const blobId = typeof params.blobId === 'string' ? params.blobId.trim() : ''
+      if (!blobId) throw new NotFoundError('Artifact blob not found')
+
+      const row = await requireVisibleArtifactRow(db, session, artifactId)
+      if (row.kind !== 'model3d') throw new NotFoundError('Artifact blob not found')
+
+      const query = request.query as Record<string, unknown>
+      let version = row.current_version
+      if (typeof query.version === 'string' && query.version) {
+        const parsed = Number(query.version)
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          throw new BadRequestError('version must be a positive integer')
+        }
+        version = parsed
+      }
+
+      const found = await db.get<{ content: string }>(
+        `SELECT content FROM rich_artifact_versions WHERE artifact_id = $1 AND version = $2`,
+        [row.id, version],
+      )
+      if (!found) throw new NotFoundError('Artifact blob not found')
+
+      const manifest = parseModel3dManifest(found.content)
+      if (!manifest || !collectModel3dBlobIds(manifest).has(blobId)) {
+        throw new NotFoundError('Artifact blob not found')
+      }
+
+      const blob = await getArtifactBlob(db, session.org.id, blobId)
+      if (!blob) throw new NotFoundError('Artifact blob not found')
+
+      const safeMime = ALLOWED_BLOB_SERVE_MIMES.has(blob.mimeType)
+        ? blob.mimeType
+        : 'application/octet-stream'
+      return reply
+        .header('cache-control', 'no-store')
+        .header('x-content-type-options', 'nosniff')
+        .header('content-security-policy', EXPORT_SANDBOX_CSP)
+        .header('content-type', safeMime)
+        .send(blob.data)
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post('/api/artifacts/:id/rebuild', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const rateDecision = cadWriteLimiter.check(`user:${session.user.id}|artifact.rebuild`)
+      if (!rateDecision.allowed) {
+        return reply
+          .code(429)
+          .header('retry-after', String(rateDecision.retryAfterSeconds))
+          .send({ error: RATE_LIMITED_ERROR })
+      }
+      const row = await requireVisibleArtifactRow(db, session, artifactIdParam(request))
+      if (!isArtifactEditable(row, session.user.id)) {
+        throw new ForbiddenError(
+          'this artifact is shared with you read-only; ask its creator to enable workspace co-editing',
+        )
+      }
+      if (row.kind !== 'model3d') {
+        throw new BadRequestError('Only model3d artifacts support parametric rebuilds')
+      }
+
+      const currentVersionRow = await db.get<{ content: string }>(
+        `SELECT content FROM rich_artifact_versions WHERE artifact_id = $1 AND version = $2`,
+        [row.id, row.current_version],
+      )
+      if (!currentVersionRow) throw new NotFoundError('Artifact version not found')
+      const currentManifest = parseModel3dManifest(currentVersionRow.content)
+      if (!currentManifest) throw new BadRequestError('Current version does not contain a valid model3d manifest')
+      if (currentManifest.source.engine !== 'build123d' || !currentManifest.source.script?.trim()) {
+        throw new BadRequestError('This 3D model does not have a parametric build123d source script')
+      }
+
+      const body = asRecord(request.body)
+      const rawParams = body.parameters
+      if (
+        rawParams === undefined ||
+        rawParams === null ||
+        typeof rawParams !== 'object' ||
+        Array.isArray(rawParams)
+      ) {
+        throw new BadRequestError('parameters must be an object mapping parameter names to finite numbers')
+      }
+
+      const baseVersion = body.baseVersion
+      if (
+        baseVersion !== undefined &&
+        (typeof baseVersion !== 'number' || !Number.isInteger(baseVersion) || baseVersion < 1)
+      ) {
+        throw new BadRequestError('baseVersion must be a positive integer')
+      }
+      if (baseVersion !== undefined && row.current_version !== baseVersion) {
+        throw new ConflictError(
+          `this save was based on version ${baseVersion}, but the current version is ${row.current_version}; reload the artifact and re-apply your edit — nothing was overwritten`,
+        )
+      }
+
+      const suppliedEntries = Object.entries(rawParams as Record<string, unknown>)
+      const paramValues: Record<string, number> = {}
+      let updatedParameters: Model3dParameter[] | undefined
+
+      if (currentManifest.source.parameters && currentManifest.source.parameters.length > 0) {
+        const byName = new Map(currentManifest.source.parameters.map((p) => [p.name, p]))
+        const updates = new Map<string, number>()
+        for (const [name, rawVal] of suppliedEntries) {
+          const def = byName.get(name)
+          if (!def) throw new BadRequestError(`Unknown parameter "${name}"`)
+          if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
+            throw new BadRequestError(`Parameter "${name}" must be a finite number`)
+          }
+          if (rawVal < def.min || rawVal > def.max) {
+            throw new BadRequestError(
+              `Parameter "${name}" (${rawVal}) must be between ${def.min} and ${def.max}`,
+            )
+          }
+          updates.set(name, rawVal)
+        }
+        updatedParameters = currentManifest.source.parameters.map((def) => {
+          const nextValue = updates.has(def.name) ? updates.get(def.name)! : def.value
+          paramValues[def.name] = nextValue
+          return { ...def, value: nextValue }
+        })
+      } else {
+        for (const [name, rawVal] of suppliedEntries) {
+          if (!isValidModel3dParamName(name)) {
+            throw new BadRequestError(`Parameter "${name}" is not a valid identifier`)
+          }
+          if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
+            throw new BadRequestError(`Parameter "${name}" must be a finite number`)
+          }
+          paramValues[name] = rawVal
+        }
+      }
+
+      const output = await cadRunner.runBuild123d({
+        script: currentManifest.source.script,
+        parameters: paramValues,
+      })
+
+      const updated = await withTransaction(db, async (tx) => {
+        const persisted = await persistModel3dOutputs(tx, {
+          orgId: session.org.id,
+          createdBy: session.user.id,
+          title: row.title,
+          source: {
+            engine: 'build123d',
+            script: currentManifest.source.script,
+            ...(updatedParameters ? { parameters: updatedParameters } : {}),
+          },
+          output,
+        })
+        const appended = await appendRichArtifactVersion(
+          tx,
+          session.org.id,
+          row.id,
+          persisted.content,
+          session.user.id,
+          baseVersion,
+        )
+        if (!appended) throw new NotFoundError('Artifact not found')
+        return appended
+      })
+
+      const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+      const payload = canSeeConvo
+        ? updated
+        : {
+            ...updated,
+            conversationId: undefined,
+            conversationTitle: undefined,
+            sourceMessageId: undefined,
+          }
+
+      deps.collabHub?.notifyExternalVersion(
+        session.org.id,
+        row.id,
+        updated.currentVersion,
+        updated.content,
+        session.user.id,
+        updated.updatedAt,
+      )
+      await writeAudit(db, {
+        orgId: session.org.id,
+        actorUserId: session.user.id,
+        action: AUDIT_ACTIONS.artifactUpdate,
+        targetType: 'artifact',
+        targetId: row.id,
+        metadata: { kind: 'model3d', title: row.title, version: updated.currentVersion, rebuild: true },
+        ip: clientIp(request),
+      })
+      return reply.send(payload)
     } catch (err) {
       return sendError(reply, err)
     }

@@ -1,14 +1,30 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { Artifact, Device } from '@overseeker/shared'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Artifact, Device, RichArtifact, RichArtifactSummary } from '@overseeker/shared'
 import {
   artifactFilename,
   artifactFromFileContent,
   isRichArtifactKind,
   richArtifactExceedsStorageCaps,
 } from '@overseeker/shared'
-import { errorMessage, getDeviceGitStatus, readDeviceFile } from '../api.js'
+import {
+  downloadRichArtifactExport,
+  errorMessage,
+  exportRichArtifact,
+  getDeviceGitStatus,
+  getRichArtifact,
+  listRichArtifacts,
+  readDeviceFile,
+  rebuildModel3dArtifact,
+} from '../api.js'
 import { MarkdownView } from './MarkdownView.js'
-import { DocumentView, InteractiveAppView, SheetGrid, SlidesView } from './RichArtifactViews.js'
+import {
+  DocumentView,
+  InteractiveAppView,
+  Model3dView,
+  SheetGrid,
+  SlidesView,
+  type Model3dExportFormat,
+} from './RichArtifactViews.js'
 import { Banner, EmptyState, Tag } from '../ui/index.js'
 
 /**
@@ -41,12 +57,20 @@ import { Banner, EmptyState, Tag } from '../ui/index.js'
 interface ArtifactsPanelProps {
   /** Message-derived artifacts for the conversation (recomputed by Chat on every render, streaming included). */
   artifacts: Artifact[]
+  /** Optional conversation id so stored 3D CAD artifacts created by overseeker-cad MCP appear live. */
+  conversationId?: string
+  /** Signed-in user id for deriving editable permissions on stored 3D artifacts. */
+  currentUserId?: string
   /** Device for the file-artifacts section; null hides it. */
   device: Device | null
   /** Conversation working directory on the device (file section root). */
   rootPath?: string
-  /** Bump to reload the changed-files list (after a run finishes). */
+  /** Bump to reload the changed-files list and stored 3D models. */
   refreshKey: number
+  /** Optional preloaded stored 3D models from Chat so counts/list stay synced across tabs. */
+  stored3dItems?: RichArtifactSummary[]
+  /** Called after rebuilding a stored 3D artifact so parent summaries stay in sync. */
+  onStored3dUpdated?: (updated: RichArtifact) => void
   onClose: () => void
 }
 
@@ -55,14 +79,145 @@ interface FileEntry {
   status: string
 }
 
-export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClose }: ArtifactsPanelProps) {
+export function ArtifactsPanel({
+  artifacts,
+  conversationId,
+  currentUserId,
+  device,
+  rootPath,
+  refreshKey,
+  stored3dItems: propStored3dItems,
+  onStored3dUpdated,
+  onClose,
+}: ArtifactsPanelProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [files, setFiles] = useState<FileEntry[]>([])
   const [filesError, setFilesError] = useState('')
   const [fileArtifact, setFileArtifact] = useState<Artifact | null>(null)
   const [fileLoading, setFileLoading] = useState(false)
+  const [localStored3dItems, setLocalStored3dItems] = useState<RichArtifactSummary[]>([])
+  const [stored3dDetail, setStored3dDetail] = useState<RichArtifact | null>(null)
+  const [stored3dLoading, setStored3dLoading] = useState(false)
+  const [stored3dError, setStored3dError] = useState('')
+  const [stored3dRebuilding, setStored3dRebuilding] = useState(false)
 
+  const stored3dLoadSeqRef = useRef(0)
+  const stored3dDetailRef = useRef<RichArtifact | null>(null)
+  stored3dDetailRef.current = stored3dDetail
+  const selectedIdRef = useRef<string | null>(null)
+  selectedIdRef.current = selectedId
+  const seenStored3dIdsRef = useRef<Set<string>>(new Set())
+  const initializedStored3dRef = useRef(false)
+
+  const stored3dItems = propStored3dItems ?? localStored3dItems
   const canFiles = device?.kind === 'open-terminal'
+
+  const loadStored3dDetail = useCallback(async (id: string) => {
+    const seq = ++stored3dLoadSeqRef.current
+    setStored3dLoading(true)
+    setStored3dError('')
+    try {
+      const loaded = await getRichArtifact(id)
+      if (seq !== stored3dLoadSeqRef.current) return
+      setStored3dDetail(loaded)
+    } catch (err: unknown) {
+      if (seq !== stored3dLoadSeqRef.current) return
+      setStored3dDetail((prev) => (prev?.id === id ? null : prev))
+      setStored3dError(errorMessage(err))
+    } finally {
+      if (seq === stored3dLoadSeqRef.current) {
+        setStored3dLoading(false)
+      }
+    }
+  }, [])
+
+  // Reset stored 3D state cleanly whenever the conversation changes.
+  useEffect(() => {
+    stored3dLoadSeqRef.current += 1
+    seenStored3dIdsRef.current = new Set()
+    initializedStored3dRef.current = false
+    selectedIdRef.current = null
+    stored3dDetailRef.current = null
+    setSelectedId(null)
+    setFileArtifact(null)
+    setStored3dDetail(null)
+    setStored3dError('')
+    setStored3dLoading(false)
+    if (propStored3dItems === undefined) {
+      setLocalStored3dItems([])
+    }
+  }, [conversationId, propStored3dItems === undefined])
+
+  // Fetch stored 3D CAD artifacts directly only when parent did not pass them.
+  useEffect(() => {
+    if (propStored3dItems !== undefined) return
+    if (!conversationId) {
+      setLocalStored3dItems([])
+      return
+    }
+    let cancelled = false
+    listRichArtifacts({ kind: 'model3d', conversationId })
+      .then((list) => {
+        if (!cancelled) setLocalStored3dItems(list)
+      })
+      .catch(() => {
+        if (!cancelled) setLocalStored3dItems([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, refreshKey, propStored3dItems])
+
+  // Auto-select newest stored 3D model when nothing is selected or a brand-new model arrives,
+  // and refresh the currently open 3D model if its version/updatedAt changed.
+  useEffect(() => {
+    if (stored3dItems.length === 0) {
+      if (selectedIdRef.current?.startsWith('stored3d:')) {
+        stored3dLoadSeqRef.current += 1
+        setSelectedId(null)
+        setStored3dDetail(null)
+        setStored3dError('')
+      }
+      seenStored3dIdsRef.current = new Set()
+      initializedStored3dRef.current = true
+      return
+    }
+
+    const newlyArrived = initializedStored3dRef.current
+      ? stored3dItems.find((item) => !seenStored3dIdsRef.current.has(item.id))
+      : undefined
+    seenStored3dIdsRef.current = new Set(stored3dItems.map((item) => item.id))
+    initializedStored3dRef.current = true
+
+    const currentSel = selectedIdRef.current
+    if (newlyArrived) {
+      setFileArtifact(null)
+      setSelectedId(`stored3d:${newlyArrived.id}`)
+      void loadStored3dDetail(newlyArrived.id)
+      return
+    }
+    if (!currentSel) {
+      const newest = stored3dItems[0]!
+      setFileArtifact(null)
+      setSelectedId(`stored3d:${newest.id}`)
+      void loadStored3dDetail(newest.id)
+      return
+    }
+    if (currentSel.startsWith('stored3d:')) {
+      const openId = currentSel.slice('stored3d:'.length)
+      const matchingSummary = stored3dItems.find((item) => item.id === openId)
+      const openDetail = stored3dDetailRef.current
+      if (
+        matchingSummary &&
+        (!openDetail ||
+          openDetail.id !== openId ||
+          openDetail.currentVersion !== matchingSummary.currentVersion ||
+          openDetail.updatedAt !== matchingSummary.updatedAt)
+      ) {
+        void loadStored3dDetail(openId)
+      }
+    }
+  }, [stored3dItems, loadStored3dDetail])
 
   // Changed workspace files (the same git report ConversationFiles
   // shows), refreshed whenever a run finishes.
@@ -93,9 +248,56 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
   // Keep the selection valid as artifacts stream in: keep the current
   // pick when it still exists, otherwise select the newest artifact.
   const selected = useMemo(() => {
+    if (selectedId?.startsWith('stored3d:')) return null
     if (fileArtifact && selectedId === fileArtifact.id) return fileArtifact
     return artifacts.find((artifact) => artifact.id === selectedId) ?? artifacts[artifacts.length - 1] ?? null
   }, [artifacts, selectedId, fileArtifact])
+
+  async function handleOpenStored3d(summary: RichArtifactSummary) {
+    setFileArtifact(null)
+    setSelectedId(`stored3d:${summary.id}`)
+    await loadStored3dDetail(summary.id)
+  }
+
+  async function handleRebuildStored3d(params: Record<string, number>) {
+    if (!stored3dDetail || stored3dRebuilding) return
+    setStored3dRebuilding(true)
+    setStored3dError('')
+    try {
+      const updated = await rebuildModel3dArtifact(
+        stored3dDetail.id,
+        params,
+        stored3dDetail.currentVersion,
+      )
+      setStored3dDetail(updated)
+      setLocalStored3dItems((prev) =>
+        prev.map((item) =>
+          item.id === updated.id
+            ? {
+                ...item,
+                title: updated.title,
+                currentVersion: updated.currentVersion,
+                updatedAt: updated.updatedAt,
+              }
+            : item,
+        ),
+      )
+      onStored3dUpdated?.(updated)
+    } finally {
+      setStored3dRebuilding(false)
+    }
+  }
+
+  async function handleExportStored3d(fmt: Model3dExportFormat) {
+    if (!stored3dDetail) return
+    setStored3dError('')
+    try {
+      const file = await exportRichArtifact(stored3dDetail.id, fmt)
+      downloadRichArtifactExport(file)
+    } catch (err: unknown) {
+      setStored3dError(errorMessage(err))
+    }
+  }
 
   async function handleOpenFile(entry: FileEntry) {
     if (!device) return
@@ -117,11 +319,27 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
     }
   }
 
+  const totalArtifactCount = artifacts.length + stored3dItems.length
+  const headerCountLabel =
+    stored3dItems.length > 0 && artifacts.length > 0
+      ? `${totalArtifactCount} total (${stored3dItems.length} 3D, ${artifacts.length} from messages)`
+      : stored3dItems.length > 0
+        ? `${stored3dItems.length} 3D model${stored3dItems.length === 1 ? '' : 's'}`
+        : `${artifacts.length} from messages`
+
+  const isStored3dCreator = Boolean(
+    stored3dDetail &&
+      (!currentUserId || !stored3dDetail.createdBy || stored3dDetail.createdBy === currentUserId),
+  )
+  const canEditStored3d = Boolean(
+    stored3dDetail && (isStored3dCreator || stored3dDetail.orgEditable),
+  )
+
   return (
     <aside className="cowork-pane artifacts-pane" aria-label="Artifacts">
       <div className="cowork-header">
         <strong>Artifacts</strong>
-        <span className="muted small">{artifacts.length} from messages</span>
+        <span className="muted small">{headerCountLabel}</span>
         <span className="spacer" />
         <button type="button" className="ghost" onClick={onClose}>
           Close
@@ -129,32 +347,54 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
       </div>
 
       <div className="artifacts-list" role="listbox" aria-label="Artifacts in this conversation">
-        {artifacts.length === 0 ? (
+        {artifacts.length === 0 && stored3dItems.length === 0 ? (
           <div className="cowork-pane-empty">
             <EmptyState
               title="No artifacts yet"
-              description="When the assistant replies with a fenced code block (HTML, Markdown, a document, sheet, slides, SVG, or code), it appears here as a renderable artifact."
+              description="When the assistant replies with a fenced code block (HTML, Markdown, a document, sheet, slides, SVG, or code) or generates a 3D model, it appears here as a renderable artifact."
               className="compact-empty"
             />
           </div>
         ) : (
-          artifacts.map((artifact) => (
-            <button
-              key={artifact.id}
-              type="button"
-              role="option"
-              aria-selected={selected?.id === artifact.id}
-              className={`tree-row${selected?.id === artifact.id ? ' selected' : ''}`}
-              onClick={() => {
-                setFileArtifact(null)
-                setSelectedId(artifact.id)
-              }}
-            >
-              <Tag tone="neutral">{artifact.kind}</Tag>
-              <span className="file-name">{artifact.title}</span>
-              <span className="muted small">{artifact.language}</span>
-            </button>
-          ))
+          <>
+            {stored3dItems.map((item) => {
+              const rowKey = `stored3d:${item.id}`
+              return (
+                <button
+                  key={rowKey}
+                  type="button"
+                  role="option"
+                  aria-selected={selectedId === rowKey}
+                  className={`tree-row${selectedId === rowKey ? ' selected' : ''}`}
+                  onClick={() => void handleOpenStored3d(item)}
+                >
+                  <Tag tone="accent">model3d</Tag>
+                  <span className="file-name">{item.title}</span>
+                  <span className="muted small">v{item.currentVersion}</span>
+                </button>
+              )
+            })}
+            {artifacts.map((artifact) => (
+              <button
+                key={artifact.id}
+                type="button"
+                role="option"
+                aria-selected={selected?.id === artifact.id}
+                className={`tree-row${selected?.id === artifact.id ? ' selected' : ''}`}
+                onClick={() => {
+                  stored3dLoadSeqRef.current += 1
+                  setFileArtifact(null)
+                  setStored3dDetail(null)
+                  setStored3dError('')
+                  setSelectedId(artifact.id)
+                }}
+              >
+                <Tag tone="neutral">{artifact.kind}</Tag>
+                <span className="file-name">{artifact.title}</span>
+                <span className="muted small">{artifact.language}</span>
+              </button>
+            ))}
+          </>
         )}
 
         {canFiles ? (
@@ -182,7 +422,32 @@ export function ArtifactsPanel({ artifacts, device, rootPath, refreshKey, onClos
         ) : null}
       </div>
 
-      {selected ? <ArtifactView key={selected.id} artifact={selected} /> : null}
+      {selectedId?.startsWith('stored3d:') ? (
+        <div className="artifacts-view">
+          {stored3dDetail && selectedId === `stored3d:${stored3dDetail.id}` ? (
+            <div className="artifacts-actions">
+              <span className="muted small" title={stored3dDetail.title}>
+                {stored3dDetail.title} · v{stored3dDetail.currentVersion}
+              </span>
+            </div>
+          ) : null}
+          {stored3dError ? <Banner tone="danger">{stored3dError}</Banner> : null}
+          {stored3dLoading && (!stored3dDetail || selectedId !== `stored3d:${stored3dDetail.id}`) ? (
+            <p className="empty-hint cowork-pane-empty">Loading 3D model…</p>
+          ) : stored3dDetail && selectedId === `stored3d:${stored3dDetail.id}` ? (
+            <Model3dView
+              artifactId={stored3dDetail.id}
+              content={stored3dDetail.content}
+              editable={canEditStored3d}
+              rebuilding={stored3dRebuilding}
+              onRebuild={canEditStored3d ? handleRebuildStored3d : undefined}
+              onExportFormat={(fmt) => void handleExportStored3d(fmt)}
+            />
+          ) : null}
+        </div>
+      ) : selected ? (
+        <ArtifactView key={selected.id} artifact={selected} />
+      ) : null}
     </aside>
   )
 }
@@ -258,6 +523,8 @@ function ArtifactView({ artifact }: { artifact: Artifact }) {
         <SlidesView content={artifact.content} />
       ) : artifact.kind === 'app' ? (
         <InteractiveAppView content={artifact.content} title={artifact.title} />
+      ) : artifact.kind === 'model3d' ? (
+        <Model3dView content={artifact.content} />
       ) : (
         <pre className="artifacts-code">{artifact.content}</pre>
       )}

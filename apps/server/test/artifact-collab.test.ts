@@ -43,6 +43,7 @@ import {
   buildAskAiPatchPrompt,
   createArtifactCollabHub,
 } from '../src/artifact-collab.js'
+import { storeArtifactBlob } from '../src/rich-artifacts.js'
 
 interface TestUser {
   id: string
@@ -1134,5 +1135,184 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
     } finally {
       await wsBob.close()
     }
+  })
+
+  it('blocks same-org model3d blob theft via Collab WS doc.patch and comment apply, rejects model3d ask-ai, and enforces requireSandboxedDevices on ask-ai', async () => {
+    await boot()
+    const alice = await registerOrgOwner(app, 'alice-m3d-collab@example.com', 'Alice')
+    const bob = await createOrgMember(app, alice, 'bob-m3d-collab@example.com', 'Bob')
+
+    const makeGlb = (tag: number) => {
+      const buf = Buffer.alloc(32)
+      buf.write('glTF', 0, 'ascii')
+      buf.writeUInt32LE(2, 4)
+      buf.writeUInt32LE(32, 8)
+      buf[12] = tag
+      return buf
+    }
+    const aliceSecretBlob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'alice-secret.glb',
+      data: makeGlb(77),
+      createdBy: alice.id,
+    })
+    const bobOwnBlob = await storeArtifactBlob(db, {
+      orgId: bob.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'bob-own.glb',
+      data: makeGlb(11),
+      createdBy: bob.id,
+    })
+
+    const bobModel = await createArtifact(app, bob, {
+      kind: 'model3d',
+      title: 'Bob Model',
+      content: JSON.stringify({
+        schema: 'overseeker.model3d.v1',
+        title: 'Bob Model',
+        source: { engine: 'external' },
+        geometry: { glbBlobId: bobOwnBlob.id },
+      }),
+    })
+
+    const forgedManifest = JSON.stringify({
+      schema: 'overseeker.model3d.v1',
+      title: 'Bob Model Stolen',
+      source: { engine: 'external' },
+      geometry: { glbBlobId: bobOwnBlob.id, stepBlobId: aliceSecretBlob.id },
+    })
+
+    // 1. Collab WS rejects doc.patch outright for model3d artifacts (preventing blob IDOR).
+    const wsBob = await connectCollab(port, bobModel.id, { cookie: bob.cookie })
+    try {
+      await wsBob.waitFor((frames) => frames.some((f) => f.type === 'init'))
+      wsBob.send({ type: 'doc.patch', baseRevision: 0, content: forgedManifest })
+      await wsBob.waitFor((frames) =>
+        frames.some((f) => f.type === 'error' && /3D models/i.test(f.message)),
+      )
+      wsBob.send({ type: 'checkpoint' })
+      await new Promise((r) => setTimeout(r, 80))
+    } finally {
+      await wsBob.close()
+    }
+
+    // Bob still cannot read Alice's private blob through Bob's artifact.
+    const stealRead = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/${bobModel.id}/blobs/${aliceSecretBlob.id}`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(stealRead.statusCode).toBe(404)
+
+    // 2. Pinned model3d_point comment can be created, but ask-ai returns clear 400 guidance.
+    const commentRes = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${bobModel.id}/comments`,
+      headers: { cookie: bob.cookie },
+      payload: {
+        anchorKind: 'model3d_point',
+        anchorRef: 'part:body@10,20,30',
+        body: '@ai add fillet',
+      },
+    })
+    expect(commentRes.statusCode).toBe(200)
+    const comment = commentRes.json() as ArtifactComment
+
+    const askAiModel3d = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${bobModel.id}/comments/${comment.id}/ask-ai`,
+      headers: { cookie: bob.cookie },
+      payload: {},
+    })
+    expect(askAiModel3d.statusCode).toBe(400)
+    expect((askAiModel3d.json() as { error: string }).error).toBe(
+      'Inline @ai text patching is not supported for 3D models; adjust parametric sliders or iterate in chat with overseeker-cad.',
+    )
+
+    // 3. Even if ai_proposed_content exists in DB referencing Alice's blob, apply MUST reject (400).
+    await db.run(
+      `UPDATE artifact_comments SET ai_proposed_content = $1 WHERE id = $2 AND org_id = $3`,
+      [forgedManifest, comment.id, bob.orgId],
+    )
+    const forgedApply = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${bobModel.id}/comments/${comment.id}/apply`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(forgedApply.statusCode).toBe(400)
+
+    const stealReadAfterApply = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/${bobModel.id}/blobs/${aliceSecretBlob.id}`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(stealReadAfterApply.statusCode).toBe(404)
+
+    // 4. Artifact @ai enforces governance.requireSandboxedDevices.
+    const doc = await createArtifact(app, alice, {
+      kind: 'document',
+      title: 'Policy Doc',
+      content: 'Line 1\nLine 2',
+    })
+    const docCommentRes = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments`,
+      headers: { cookie: alice.cookie },
+      payload: { anchorKind: 'document_lines', anchorRef: 'L1-L1', body: '@ai tighten wording' },
+    })
+    expect(docCommentRes.statusCode).toBe(200)
+    const docComment = docCommentRes.json() as ArtifactComment
+
+    const localDev = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/devices',
+        headers: { cookie: alice.cookie },
+        payload: { name: 'Local Unsandboxed', kind: 'local' },
+      })
+    ).json() as { id: string }
+
+    const sandboxDev = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/devices',
+        headers: { cookie: alice.cookie },
+        payload: {
+          name: 'Sandboxed OT',
+          kind: 'open-terminal',
+          sandbox: {
+            mode: 'workspace',
+            backend: 'os-native',
+            network: 'none',
+            workspaceRoot: '/opt/overseeker/collab-work',
+          },
+        },
+      })
+    ).json() as { id: string }
+
+    const govRes = await app.inject({
+      method: 'PUT',
+      url: '/api/org/governance',
+      headers: { cookie: alice.cookie },
+      payload: { requireSandboxedDevices: true },
+    })
+    expect(govRes.statusCode).toBe(200)
+
+    const refusedAskAi = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments/${docComment.id}/ask-ai`,
+      headers: { cookie: alice.cookie },
+      payload: { deviceId: localDev.id, harness: 'mock' },
+    })
+    expect(refusedAskAi.statusCode).toBe(403)
+
+    const allowedAskAi = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments/${docComment.id}/ask-ai`,
+      headers: { cookie: alice.cookie },
+      payload: { deviceId: sandboxDev.id, harness: 'mock' },
+    })
+    expect(allowedAskAi.statusCode).toBe(200)
   })
 })

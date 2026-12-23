@@ -497,6 +497,13 @@ export class ArtifactCollabHub {
       sendFrame(peer.socket, { type: 'error', message: 'this artifact is read-only' })
       return
     }
+    if (room.kind === 'model3d') {
+      sendFrame(peer.socket, {
+        type: 'error',
+        message: 'direct text patching is not supported for 3D models; use parametric rebuilds or overseeker-cad',
+      })
+      return
+    }
     if (!Number.isInteger(input.baseRevision) || input.baseRevision < 0) {
       sendFrame(peer.socket, { type: 'error', message: 'invalid baseRevision' })
       return

@@ -27,7 +27,7 @@
  * device (the fire / the pane still pass this gate).
  */
 import type { FastifyRequest } from 'fastify'
-import type { Device, DeviceAccessLevel, DeviceKind } from '@overseeker/shared'
+import type { Device, DeviceAccessLevel, DeviceKind, DeviceSandboxMode } from '@overseeker/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { clientIp, writeAudit } from './audit.js'
@@ -65,11 +65,12 @@ export interface DeviceAccessRow {
   capabilities_json: string
   config_json: string | null
   requestable?: number
+  sandbox_mode?: DeviceSandboxMode | null
   created_at: string
 }
 
 /** Column list matching {@link DeviceAccessRow}, in select order. */
-export const DEVICE_ACCESS_SELECT = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, requestable, created_at`
+export const DEVICE_ACCESS_SELECT = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, requestable, sandbox_mode, created_at`
 
 /** The refusal every device-traffic path returns for a severed device. */
 export function deviceDisconnectedError(): HttpError {

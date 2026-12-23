@@ -157,6 +157,8 @@ function isClaimedPairingCode(row: Record<string, unknown>): boolean {
 
 const MAX_TOTAL_ROWS = 500_000
 const MAX_STRING_LENGTH = 5_000_000
+/** Base64 limit for a single 25 MiB BYTEA blob (~35 MB encoded). */
+const MAX_BYTEA_BASE64_LENGTH = 36_000_000
 const IDENT = /^[a-z_][a-z0-9_]*$/
 
 export interface BackupManifest {
@@ -220,11 +222,18 @@ export async function describeSchema(db: Db): Promise<TableInfo[]> {
   return tables
 }
 
-/** JSON-safe copy of one DB value (bigint -> string, Date -> ISO, Buffer rejected). */
-function normalizeValue(value: unknown): unknown {
+/** JSON-safe copy of one DB value (bigint -> string, Date -> ISO, BYTEA -> base64). */
+export function normalizeBackupValue(value: unknown, dataType?: string): unknown {
   if (value === null || value === undefined) return null
   if (typeof value === 'bigint') return value.toString()
   if (value instanceof Date) return value.toISOString()
+  if (Buffer.isBuffer(value)) return value.toString('base64')
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+  }
+  if (dataType === 'bytea' && typeof value === 'string' && value.startsWith('\\x')) {
+    return Buffer.from(value.slice(2), 'hex').toString('base64')
+  }
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value
   throw new Error('backup export hit a non-JSON value in the database')
 }
@@ -248,7 +257,7 @@ export async function exportBackup(db: Db): Promise<BackupArchive> {
     )
     tables[table.name] = raw.map((row) => {
       const out: Record<string, unknown> = {}
-      for (const col of table.columns) out[col.name] = normalizeValue(row[col.name])
+      for (const col of table.columns) out[col.name] = normalizeBackupValue(row[col.name], col.dataType)
       return out
     })
     rows += raw.length
@@ -303,6 +312,13 @@ function checkValue(table: string, col: ColumnInfo, value: unknown): void {
     case 'real':
     case 'numeric':
       if (typeof value !== 'number' || !Number.isFinite(value)) fail(`table "${table}" column "${col.name}" must be a number`)
+      return
+    case 'bytea':
+      if (typeof value !== 'string') fail(`table "${table}" column "${col.name}" must be a base64 string`)
+      else if (value.length > MAX_BYTEA_BASE64_LENGTH) fail(`table "${table}" column "${col.name}" is too large`)
+      else if (value.length > 0 && !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+        fail(`table "${table}" column "${col.name}" is not valid base64`)
+      }
       return
     default:
       fail(`table "${table}" column "${col.name}" has unsupported type "${col.dataType}"`)
@@ -943,11 +959,8 @@ export async function restoreBackup(db: Db, archive: BackupArchive): Promise<{ t
   assertBackupSecretsReadable(archive)
   const schema = await describeSchema(db)
   const ordered = await orderTablesForRestore(db, schema)
-  // Pre-restore safety snapshot, in memory only for this request's duration.
-  // The transactional rollback below is the actual guarantee; the snapshot is
-  // never persisted or returned (it contains sealed secrets).
-  const snapshot = await exportBackup(db)
-  void snapshot
+  // `withTransaction` below provides atomic rollback without duplicating full
+  // base64-encoded `artifact_blobs` payloads in memory prior to restore.
   let inserted = 0
   const archiveVersion = parseSchemaVersion(archive.manifest.schemaVersion) ?? 0
   await withTransaction(db, async (tx) => {
@@ -980,12 +993,18 @@ export async function restoreBackup(db: Db, archive: BackupArchive): Promise<{ t
       if (TRANSIENT_TABLES.has(table.name)) continue
       const rows = archive.tables[table.name] ?? []
       const cols = table.columns.map((c) => c.name)
+      const byteaCols = new Set(table.columns.filter((c) => c.dataType === 'bytea').map((c) => c.name))
       const colSql = cols.map((c) => `"${c}"`).join(', ')
       const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ')
       for (const row of rows) {
         await tx.run(
           `INSERT INTO "${table.name}" (${colSql}) VALUES (${placeholders})`,
-          cols.map((c) => row[c] ?? null),
+          cols.map((c) => {
+            const val = row[c]
+            if (val === undefined || val === null) return null
+            if (byteaCols.has(c) && typeof val === 'string') return Buffer.from(val, 'base64')
+            return val
+          }),
         )
         inserted += 1
       }

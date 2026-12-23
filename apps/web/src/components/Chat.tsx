@@ -6,19 +6,24 @@ import type {
   ChatAttachment,
   ChatMessage,
   Conversation,
+  ConversationApprovalMode,
   ConversationContext,
   ModelSwitchWarning,
   ComputerUseFirstAction,
   ConversationCheckpoint,
   Device,
   DeviceProviders,
+  DeviceSandboxMode,
   McpServer,
   MemoryCategory,
+  OrgGovernancePolicy,
   OrgPlugin,
   OrgSkill,
   Project,
   QueuedPrompt,
   RewindResult,
+  RichArtifact,
+  RichArtifactSummary,
   SavedPrompt,
   SlashCompletionItem,
   StreamEvent,
@@ -60,6 +65,7 @@ import {
   listOrgPlugins,
   listOrgSkills,
   listQueuedPrompts,
+  listRichArtifacts,
   respondEphemeralPermission,
   respondPermission,
   rewindCheckpoint,
@@ -99,6 +105,7 @@ import {
   DropdownMenuSeparator,
   Popover,
   ResizeHandle,
+  Select,
   Tag,
   Textarea,
   Tooltip,
@@ -131,6 +138,8 @@ interface ChatProps {
   onCwdChanged?: (cwd: string | null) => void
   /** Plan mode changed; the parent keeps its copy in step. */
   onPlanModeChanged?: (planMode: boolean) => void
+  /** Approval mode changed; the parent keeps its copy in step. */
+  onApprovalModeChanged?: (approvalMode: ConversationApprovalMode) => void
   /** Computer use changed; the parent keeps its copy in step. */
   onComputerUseChanged?: (computerUse: boolean) => void
   /** My Chrome browser bridge changed; the parent keeps its copy in step. */
@@ -147,6 +156,8 @@ interface ChatProps {
   onRestoreConversation?: (id: string) => Promise<void>
   /** Signed-in user id, used to filter fork target devices to runnable ones. */
   currentUserId?: string
+  /** Workspace governance policy (for sandbox & auto-approval override guidance). */
+  orgGovernance?: OrgGovernancePolicy | null
   /** The signed-in user's runnable devices (fork targets and quick device switch). */
   ownDevices?: Device[]
   /** A fork completed; the parent selects the new conversation. */
@@ -190,6 +201,10 @@ interface ToolCallState {
   args: unknown
   ok?: boolean
   result?: unknown
+  autoApproved?: {
+    approvalMode: ConversationApprovalMode
+    sandboxMode: DeviceSandboxMode
+  }
 }
 
 interface TurnActivity {
@@ -345,6 +360,7 @@ export function Chat({
   onModelChanged,
   onCwdChanged,
   onPlanModeChanged,
+  onApprovalModeChanged,
   onComputerUseChanged,
   onBrowserBridgeChanged,
   onEnabledMcpServersChanged,
@@ -353,6 +369,7 @@ export function Chat({
   onProjectChanged,
   onRestoreConversation,
   currentUserId,
+  orgGovernance = null,
   ownDevices,
   onForked,
   onCloseEphemeral,
@@ -380,6 +397,17 @@ export function Chat({
   const [activityByMessageId, setActivityByMessageId] = useState<Record<string, TurnActivity>>({})
   const thinkingRef = useRef('')
   const toolsRef = useRef<ToolCallState[]>([])
+  const autoApprovedByToolCallIdRef = useRef<
+    Map<
+      string,
+      {
+        approvalMode: ConversationApprovalMode
+        sandboxMode: DeviceSandboxMode
+        toolName: string
+      }
+    >
+  >(new Map())
+  const autoApprovedSynthCounterRef = useRef(0)
   const pendingActivityRef = useRef<{ optimisticId: string; activity: TurnActivity } | null>(null)
   const [permission, setPermission] = useState<PermissionState | null>(null)
   /** The hub's own desktop-approval card, while a run waits on it. */
@@ -645,6 +673,10 @@ export function Chat({
   const [dragOver, setDragOver] = useState(false)
   const [planMode, setPlanMode] = useState<boolean>(conversation.planMode ?? false)
   const [planBusy, setPlanBusy] = useState(false)
+  const [approvalMode, setApprovalMode] = useState<ConversationApprovalMode>(
+    conversation.approvalMode ?? 'ask',
+  )
+  const [approvalModeBusy, setApprovalModeBusy] = useState(false)
   const [computerUse, setComputerUse] = useState<boolean>(conversation.computerUse ?? false)
   const [computerUseBusy, setComputerUseBusy] = useState(false)
   const [browserBridge, setBrowserBridge] = useState<boolean>(conversation.browserBridge ?? false)
@@ -700,6 +732,11 @@ export function Chat({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   /** Bump to reload the file tree and git status after a run finishes. */
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
+  /** Bump mid-run when a CAD tool result arrives so stored 3D models refresh immediately. */
+  const [stored3dRefreshKey, setStored3dRefreshKey] = useState(0)
+  /** Stored 3D CAD artifacts linked to this conversation (synced with ArtifactsPanel & counts). */
+  const [stored3dItems, setStored3dItems] = useState<RichArtifactSummary[]>([])
+  const stored3dListSeqRef = useRef(0)
   /** Run checkpoints for the timeline (see docs/checkpoints.md). */
   const [checkpoints, setCheckpoints] = useState<ConversationCheckpoint[]>([])
   /** Saved prompts available in this conversation (user + its project's). */
@@ -735,6 +772,32 @@ export function Chat({
     return extractArtifactsFromMessages(source)
   }, [messages, streamText, conversation.id])
 
+  // Keep stored 3D CAD artifacts synced for topbar/tab/overview counts and ArtifactsPanel.
+  useEffect(() => {
+    const seq = ++stored3dListSeqRef.current
+    if (conversation.ephemeral) {
+      setStored3dItems([])
+      return
+    }
+    let cancelled = false
+    listRichArtifacts({ kind: 'model3d', conversationId: conversation.id })
+      .then((list) => {
+        if (!cancelled && seq === stored3dListSeqRef.current) {
+          setStored3dItems(list)
+        }
+      })
+      .catch(() => {
+        if (!cancelled && seq === stored3dListSeqRef.current) {
+          setStored3dItems([])
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversation.id, conversation.ephemeral, filesRefreshKey, stored3dRefreshKey])
+
+  const totalArtifactsCount = artifacts.length + stored3dItems.length
+
   const closeStreamRef = useRef<(() => void) | null>(null)
   // Bumped by the conversation effect's cleanup: a send still in flight
   // across a conversation switch (or unmount) uses it to notice that the
@@ -757,6 +820,7 @@ export function Chat({
     setTools([])
     thinkingRef.current = ''
     toolsRef.current = []
+    autoApprovedByToolCallIdRef.current.clear()
     pendingActivityRef.current = null
     setActivityByMessageId({})
     setPermission(null)
@@ -773,6 +837,7 @@ export function Chat({
     setEditingBusy(false)
     setBranchSwitchingId(null)
     setPlanMode(conversation.planMode ?? false)
+    setApprovalMode(conversation.approvalMode ?? 'ask')
     setComputerUse(conversation.computerUse ?? false)
     setBrowserBridge(conversation.browserBridge ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
@@ -914,6 +979,11 @@ export function Chat({
     setPlanMode(conversation.planMode ?? false)
   }, [conversation.id, conversation.planMode])
 
+  // Same for tool approval mode.
+  useEffect(() => {
+    setApprovalMode(conversation.approvalMode ?? 'ask')
+  }, [conversation.id, conversation.approvalMode])
+
   // Same for Chrome extension bridge.
   useEffect(() => {
     setBrowserBridge(conversation.browserBridge ?? false)
@@ -1047,6 +1117,25 @@ export function Chat({
       setError(errorMessage(err))
     } finally {
       setPlanBusy(false)
+    }
+  }
+
+  async function handleApprovalModeChange(next: ConversationApprovalMode) {
+    if (approvalModeBusy || running || conversation.ephemeral || conversation.sharedWithMe) return
+    const previous = approvalMode
+    if (next === previous) return
+    setApprovalModeBusy(true)
+    setApprovalMode(next)
+    try {
+      const updated = await updateConversation(conversation.id, { approvalMode: next })
+      const resolved = updated.approvalMode ?? 'ask'
+      setApprovalMode(resolved)
+      onApprovalModeChanged?.(resolved)
+    } catch (err) {
+      setApprovalMode(previous)
+      setError(errorMessage(err))
+    } finally {
+      setApprovalModeBusy(false)
     }
   }
 
@@ -1389,6 +1478,31 @@ export function Chat({
     closeStreamRef.current = null
 
     const streamed = streamTextRef.current
+    // Synthesize visible tool rows for any auto-approved permissions whose tool.call never arrived.
+    if (autoApprovedByToolCallIdRef.current.size > 0) {
+      const synthesized: ToolCallState[] = []
+      for (const [toolCallId, entry] of autoApprovedByToolCallIdRef.current.entries()) {
+        if (!toolsRef.current.some((t) => t.id === toolCallId)) {
+          synthesized.push({
+            id:
+              toolCallId ||
+              `auto-approved-${Date.now()}-${++autoApprovedSynthCounterRef.current}`,
+            name: entry.toolName || 'tool',
+            args: {},
+            ok: true,
+            autoApproved: {
+              approvalMode: entry.approvalMode,
+              sandboxMode: entry.sandboxMode,
+            },
+          })
+        }
+      }
+      autoApprovedByToolCallIdRef.current.clear()
+      if (synthesized.length > 0) {
+        toolsRef.current = [...toolsRef.current, ...synthesized]
+        setTools(toolsRef.current)
+      }
+    }
     const capturedActivity: TurnActivity = {
       thinking: thinkingRef.current,
       tools: toolsRef.current,
@@ -1417,6 +1531,7 @@ export function Chat({
         }
         thinkingRef.current = ''
         toolsRef.current = []
+        autoApprovedByToolCallIdRef.current.clear()
         setThinking('')
         setTools([])
       }
@@ -1458,19 +1573,74 @@ export function Chat({
         thinkingRef.current += event.text
         setThinking(thinkingRef.current)
         break
-      case 'tool.call':
+      case 'tool.call': {
+        const pendingAuto = autoApprovedByToolCallIdRef.current.get(event.id)
+        if (pendingAuto) autoApprovedByToolCallIdRef.current.delete(event.id)
         toolsRef.current = [
           ...toolsRef.current,
-          { id: event.id, name: event.name, args: event.args },
+          {
+            id: event.id,
+            name: event.name,
+            args: event.args,
+            ...(pendingAuto
+              ? {
+                  autoApproved: {
+                    approvalMode: pendingAuto.approvalMode,
+                    sandboxMode: pendingAuto.sandboxMode,
+                  },
+                }
+              : {}),
+          },
         ]
         setTools(toolsRef.current)
         break
-      case 'tool.result':
+      }
+      case 'tool.result': {
+        const matchingTool = toolsRef.current.find((tool) => tool.id === event.id)
         toolsRef.current = toolsRef.current.map((tool) =>
           tool.id === event.id ? { ...tool, ok: event.ok, result: event.result } : tool,
         )
         setTools(toolsRef.current)
+        if (
+          event.ok !== false &&
+          matchingTool &&
+          /(?:cad_run_build123d|cad_ingest_model|overseeker[_-]?cad)/i.test(matchingTool.name)
+        ) {
+          setStored3dRefreshKey((key) => key + 1)
+        }
         break
+      }
+      case 'permission.auto_approved': {
+        const info = { approvalMode: event.approvalMode, sandboxMode: event.sandboxMode }
+        const toolCallId = (event.toolCallId ?? '').trim()
+        const matched =
+          toolCallId.length > 0 && toolsRef.current.some((tool) => tool.id === toolCallId)
+        if (matched) {
+          toolsRef.current = toolsRef.current.map((tool) =>
+            tool.id === toolCallId ? { ...tool, autoApproved: info } : tool,
+          )
+          setTools(toolsRef.current)
+        } else if (toolCallId.length > 0) {
+          autoApprovedByToolCallIdRef.current.set(toolCallId, {
+            ...info,
+            toolName: event.tool || 'tool',
+          })
+        } else {
+          const synthId = `auto-approved-${Date.now()}-${++autoApprovedSynthCounterRef.current}`
+          toolsRef.current = [
+            ...toolsRef.current,
+            {
+              id: synthId,
+              name: event.tool || 'tool',
+              args: {},
+              ok: true,
+              autoApproved: info,
+            },
+          ]
+          setTools(toolsRef.current)
+        }
+        break
+      }
       case 'permission.request':
         setPermission({
           id: event.id,
@@ -1838,6 +2008,7 @@ export function Chat({
     setError('')
     thinkingRef.current = ''
     toolsRef.current = []
+    autoApprovedByToolCallIdRef.current.clear()
     setThinking('')
     setTools([])
     setPermission(null)
@@ -2415,9 +2586,9 @@ export function Chat({
                 <rect x="3" y="4" width="18" height="16" />
                 <path d="M15 4v16" />
               </svg>
-              {artifacts.length > 0 ? (
+              {totalArtifactsCount > 0 ? (
                 <span className="chat-topbar-count" aria-hidden="true">
-                  {artifacts.length}
+                  {totalArtifactsCount}
                 </span>
               ) : null}
             </button>
@@ -2652,6 +2823,14 @@ export function Chat({
                       <details key={tool.id} className="tool">
                         <summary>
                           {tool.name}
+                          {tool.autoApproved ? (
+                            <Tag
+                              tone="neutral"
+                              title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
+                            >
+                              Auto-approved
+                            </Tag>
+                          ) : null}
                           {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
                           {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
                         </summary>
@@ -2886,6 +3065,14 @@ export function Chat({
           <details key={tool.id} className="tool">
             <summary>
               {tool.name}
+              {tool.autoApproved ? (
+                <Tag
+                  tone="neutral"
+                  title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
+                >
+                  Auto-approved
+                </Tag>
+              ) : null}
               {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
               {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
             </summary>
@@ -3621,6 +3808,83 @@ export function Chat({
             )}
           </div>
         </div>
+
+        {(() => {
+          const deviceSandboxMode: DeviceSandboxMode = device?.sandbox?.mode ?? 'none'
+          const deviceIsSandboxed =
+            deviceSandboxMode === 'workspace' || deviceSandboxMode === 'read-only'
+          const deviceSandboxLabel =
+            deviceSandboxMode === 'workspace'
+              ? 'Sandboxed: Workspace'
+              : deviceSandboxMode === 'read-only'
+                ? 'Sandboxed: Read-only'
+                : 'No Sandbox'
+          const deviceSandboxTitle =
+            deviceSandboxMode === 'workspace'
+              ? 'Isolated to one workspace folder (Container or OS sandbox).'
+              : deviceSandboxMode === 'read-only'
+                ? 'Inspect workspace files without write or network access.'
+                : 'Direct host access; required for local SolidWorks / Autodesk COM.'
+          const requireSandboxedDevices = orgGovernance?.requireSandboxedDevices === true
+          const allowAutoApproveUnsandboxed = orgGovernance?.allowAutoApproveUnsandboxed !== false
+          const overrideNotes: string[] = []
+          if (device && requireSandboxedDevices && !deviceIsSandboxed) {
+            overrideNotes.push(
+              'Workspace policy requires sandboxed devices — prompts on this No Sandbox device are blocked until it is sandboxed.',
+            )
+          }
+          if (planMode) {
+            overrideNotes.push('Plan mode overrides approvals (writes blocked).')
+          } else if (deviceSandboxMode === 'read-only' && approvalMode !== 'ask') {
+            overrideNotes.push('Read-only sandbox blocks write tools.')
+          } else if (approvalMode === 'auto_sandbox' && !deviceIsSandboxed) {
+            overrideNotes.push('Auto (sandbox) falls back to Ask on a No Sandbox device.')
+          } else if (
+            approvalMode === 'auto_all' &&
+            !deviceIsSandboxed &&
+            !allowAutoApproveUnsandboxed
+          ) {
+            overrideNotes.push(
+              'Workspace policy disables Auto (all) on No Sandbox devices — approvals fall back to Ask.',
+            )
+          }
+          const approvalOverrideNote = overrideNotes.join(' ')
+          return (
+            <div
+              className="composer-policy-strip"
+              aria-label="Device sandbox and tool approval policy"
+            >
+              {device ? (
+                <Tag tone={deviceIsSandboxed ? 'ok' : 'warn'} title={deviceSandboxTitle}>
+                  {deviceSandboxLabel}
+                </Tag>
+              ) : null}
+              {!conversation.ephemeral && !conversation.sharedWithMe ? (
+                <label className="composer-approval-group">
+                  <span className="muted small">Approvals</span>
+                  <Select
+                    className="composer-approval-select"
+                    aria-label="Tool approval mode"
+                    value={approvalMode}
+                    disabled={approvalModeBusy || running || Boolean(conversation.archivedAt)}
+                    onChange={(event) =>
+                      void handleApprovalModeChange(event.target.value as ConversationApprovalMode)
+                    }
+                  >
+                    <option value="ask">Ask</option>
+                    <option value="auto_sandbox">Auto (sandbox)</option>
+                    <option value="auto_all">Auto (all)</option>
+                  </Select>
+                </label>
+              ) : null}
+              {approvalOverrideNote ? (
+                <span className="muted small composer-policy-note" role="status">
+                  {approvalOverrideNote}
+                </span>
+              ) : null}
+            </div>
+          )
+        })()}
       </form>
       </div>
       )}
@@ -3711,7 +3975,7 @@ export function Chat({
                 className={workspaceTab === 'artifacts' ? 'workspace-tab active' : 'workspace-tab'}
                 onClick={() => setWorkspaceTab('artifacts')}
               >
-                Artifacts{artifacts.length > 0 ? ` (${artifacts.length})` : ''}
+                Artifacts{totalArtifactsCount > 0 ? ` (${totalArtifactsCount})` : ''}
               </button>
             </div>
             <div className="workspace-sidepanel-controls">
@@ -3866,8 +4130,8 @@ export function Chat({
 
                 <div className="workspace-overview-card">
                   <div className="workspace-overview-row">
-                    <strong className="small">Artifacts ({artifacts.length})</strong>
-                    {artifacts.length > 0 ? (
+                    <strong className="small">Artifacts ({totalArtifactsCount})</strong>
+                    {totalArtifactsCount > 0 ? (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -3877,12 +4141,24 @@ export function Chat({
                       </Button>
                     ) : null}
                   </div>
-                  {artifacts.length === 0 ? (
+                  {totalArtifactsCount === 0 ? (
                     <p className="muted small workspace-overview-note">
-                      Documents, code blocks, SVG, or HTML generated in this chat appear here.
+                      Documents, code blocks, SVG, HTML, or 3D models generated in this chat appear here.
                     </p>
                   ) : (
                     <ul className="workspace-artifact-list">
+                      {stored3dItems.map((item) => (
+                        <li key={`stored3d:${item.id}`}>
+                          <button
+                            type="button"
+                            className="workspace-artifact-item"
+                            onClick={() => setWorkspaceTab('artifacts')}
+                          >
+                            <span className="workspace-artifact-title">{item.title}</span>
+                            <Tag tone="accent">model3d</Tag>
+                          </button>
+                        </li>
+                      ))}
                       {artifacts.map((artifact) => (
                         <li key={artifact.id}>
                           <button
@@ -3934,9 +4210,26 @@ export function Chat({
             ) : (
               <ArtifactsPanel
                 artifacts={artifacts}
+                conversationId={conversation.ephemeral ? undefined : conversation.id}
+                currentUserId={currentUserId}
                 device={device}
                 rootPath={conversation.cwd}
-                refreshKey={filesRefreshKey}
+                refreshKey={filesRefreshKey + stored3dRefreshKey}
+                stored3dItems={stored3dItems}
+                onStored3dUpdated={(updated: RichArtifact) => {
+                  setStored3dItems((prev) =>
+                    prev.map((item) =>
+                      item.id === updated.id
+                        ? {
+                            ...item,
+                            title: updated.title,
+                            currentVersion: updated.currentVersion,
+                            updatedAt: updated.updatedAt,
+                          }
+                        : item,
+                    ),
+                  )
+                }}
                 onClose={() => setWorkspaceOpen(false)}
               />
             )}

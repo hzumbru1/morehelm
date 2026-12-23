@@ -90,6 +90,27 @@
     auto (default): reuse a suitable Node, otherwise the per-user zip when not
     elevated and winget when elevated. winget / zip force one method.
 
+.PARAMETER Sandbox
+    Node sandbox isolation level:
+      none (default) - full host access (required for live SolidWorks / Autodesk COM).
+      read-only      - container sandbox mounting -SandboxRoot read-only.
+      workspace      - container sandbox mounting -SandboxRoot read-write.
+
+.PARAMETER SandboxBackend
+    Sandbox backend: auto (default), container (Docker Desktop / WSL2 or Podman),
+    or os-native (unsupported on Windows; fails closed with remediation).
+
+.PARAMETER SandboxNetwork
+    Sandbox outbound network policy: full (default, filesystem-isolated
+    container with loopback/Tailscale -p port binding), none (rejected for
+    Windows containers; macOS Seatbelt loopback-only), or allowlist (rejected
+    until enforced).
+
+.PARAMETER SandboxRoot
+    Absolute Windows workspace directory to mount when -Sandbox is read-only or
+    workspace (must not be a drive root like C:\ or a home directory like
+    C:\Users\demo).
+
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode hub
 
@@ -141,7 +162,18 @@ param(
 
     [switch]$NoAutoConnectTerminal,
 
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+
+    [ValidateSet('none', 'read-only', 'workspace')]
+    [string]$Sandbox = 'none',
+
+    [ValidateSet('auto', 'container', 'os-native')]
+    [string]$SandboxBackend = 'auto',
+
+    [ValidateSet('none', 'allowlist', 'full')]
+    [string]$SandboxNetwork = 'full',
+
+    [string]$SandboxRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1034,6 +1066,408 @@ function Show-TaskFailure([string]$TaskName, [string]$LogPath) {
 }
 
 # ---------------------------------------------------------------------------
+# Node sandbox validation and fail-closed launcher
+# ---------------------------------------------------------------------------
+
+function Find-ContainerRuntimeExe {
+    $candidates = @()
+    foreach ($tool in @('docker.exe', 'podman.exe')) {
+        $fromPath = Get-CommandPath $tool
+        if ($fromPath) { $candidates += $fromPath }
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe')
+        $candidates += (Join-Path $env:ProgramFiles 'RedHat\Podman\podman.exe')
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+function Test-ContainerDaemonReady {
+    param(
+        [Parameter(Mandatory = $true)][string]$Executable,
+        [int]$TimeoutMs = 2000
+    )
+    if ([string]::IsNullOrWhiteSpace($Executable) -or -not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+        return $false
+    }
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Executable
+        $psi.Arguments = 'info'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if (-not $proc) { return $false }
+        try {
+            if ($proc.WaitForExit($TimeoutMs)) {
+                return ($proc.ExitCode -eq 0)
+            }
+            try { $proc.Kill() } catch { }
+            return $false
+        } finally {
+            $proc.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Stop-StaleOpenTerminalContainer {
+    $runtime = Find-ContainerRuntimeExe
+    if (-not $runtime) { return }
+    if (-not (Test-ContainerDaemonReady -Executable $runtime -TimeoutMs 2000)) { return }
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $runtime
+        $psi.Arguments = 'rm -f overseeker-open-terminal'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ($proc) {
+            try {
+                if (-not $proc.WaitForExit(5000)) {
+                    try { $proc.Kill() } catch { }
+                }
+            } finally {
+                $proc.Dispose()
+            }
+        }
+    } catch {
+        # Best-effort stale container cleanup.
+    }
+}
+
+function ConvertFrom-NtLinkTarget([string]$RawTarget) {
+    if ([string]::IsNullOrWhiteSpace($RawTarget)) { return '' }
+    $clean = $RawTarget.Trim()
+    if ($clean.StartsWith('\??\')) {
+        $clean = $clean.Substring(4)
+    } elseif ($clean.StartsWith('\\?\')) {
+        $clean = $clean.Substring(4)
+    }
+    if ($clean -match '^(?i)UNC[\\/]') {
+        return ''
+    }
+    return $clean
+}
+
+function Assert-NotRootOrHomePath([string]$Candidate, [string]$Original) {
+    $trimmed = $Candidate.TrimEnd('\', '/')
+    if ($trimmed -match '^[A-Za-z]:$') {
+        throw "Refusing to mount filesystem root '$Original' as -SandboxRoot; choose a dedicated project subdirectory."
+    }
+    $afterDrive = $trimmed.Substring(2).TrimStart('\', '/')
+    $segments = @($afterDrive -split '[\\/]' | Where-Object { $_ -ne '' })
+    if ($segments.Count -eq 0) {
+        throw "Refusing to mount filesystem root '$Original' as -SandboxRoot; choose a dedicated project subdirectory."
+    }
+    if ($segments[0].Equals('Users', [System.StringComparison]::OrdinalIgnoreCase) -and $segments.Count -le 2) {
+        throw "Refusing to mount bare home directory '$Original' as -SandboxRoot; choose a dedicated project subdirectory."
+    }
+    $normalized = $trimmed -replace '/', '\'
+    foreach ($homeVar in @($env:USERPROFILE, $env:HOME)) {
+        if ([string]::IsNullOrWhiteSpace($homeVar)) { continue }
+        $normHome = ($homeVar.Trim().TrimEnd('\', '/')) -replace '/', '\'
+        if ($normalized.Equals($normHome, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to mount home directory '$Original' as -SandboxRoot; choose a dedicated project subdirectory."
+        }
+    }
+}
+
+function Assert-ValidSandboxRoot {
+    param(
+        [string]$RawPath,
+        [switch]$RequireExisting
+    )
+    if ([string]::IsNullOrWhiteSpace($RawPath)) {
+        throw '-SandboxRoot is required when -Sandbox is read-only or workspace (choose a dedicated project subdirectory, not C:\ or %USERPROFILE%).'
+    }
+    if ($RawPath -match '[\x00-\x1F\x7F]') {
+        throw '-SandboxRoot must not contain control characters or newlines.'
+    }
+    $cleanInput = $RawPath
+    if ($cleanInput.StartsWith('\\?\')) {
+        $cleanInput = ConvertFrom-NtLinkTarget $cleanInput
+    }
+    if ($cleanInput -notmatch '^[A-Za-z]:[\\/]') {
+        throw "-SandboxRoot must be an absolute Windows drive path (got '$RawPath'); relative, UNC, and '~' paths are rejected."
+    }
+    $rawSegments = @($cleanInput.Substring(2) -split '[\\/]' | Where-Object { $_ -ne '' })
+    foreach ($seg in $rawSegments) {
+        if ($seg -eq '..') {
+            throw "-SandboxRoot must not contain '..' path traversal components."
+        }
+        if ($seg -eq '.') {
+            throw "-SandboxRoot must be normalized without '.' path components."
+        }
+    }
+    Assert-NotRootOrHomePath -Candidate $cleanInput -Original $RawPath
+
+    $normalized = ($cleanInput.TrimEnd('\', '/')) -replace '/', '\'
+    if (Test-Path -LiteralPath $normalized) {
+        $item = Get-Item -LiteralPath $normalized -Force
+        if (-not $item.PSIsContainer) {
+            throw "-SandboxRoot '$RawPath' exists but is not a directory."
+        }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $resolvedTarget = ConvertFrom-NtLinkTarget ((Resolve-Path -LiteralPath $normalized).Path)
+            if ($resolvedTarget -notmatch '^[A-Za-z]:[\\/]') {
+                throw "Refusing to follow reparse point target '$resolvedTarget' for -SandboxRoot '$RawPath'."
+            }
+            Assert-NotRootOrHomePath -Candidate $resolvedTarget -Original $RawPath
+            $targets = @()
+            if ($item.PSObject.Properties['Target'] -and $item.Target) {
+                $targets += @($item.Target)
+            }
+            if ($item.PSObject.Properties['LinkTarget'] -and $item.LinkTarget) {
+                $targets += @($item.LinkTarget)
+            }
+            foreach ($rawTarget in $targets) {
+                $linkTarget = ConvertFrom-NtLinkTarget ([string]$rawTarget)
+                if ([string]::IsNullOrWhiteSpace($linkTarget)) {
+                    throw "Refusing to follow reparse point target '$rawTarget' for -SandboxRoot '$RawPath'."
+                }
+                if ($linkTarget -match '[\x00-\x1F\x7F]' -or $linkTarget -notmatch '^[A-Za-z]:[\\/]') {
+                    throw "Refusing to follow reparse point target '$rawTarget' for -SandboxRoot '$RawPath'."
+                }
+                Assert-NotRootOrHomePath -Candidate $linkTarget -Original $RawPath
+            }
+        }
+    } elseif ($RequireExisting) {
+        throw "-SandboxRoot '$RawPath' does not exist; create the directory first or choose an existing project directory."
+    }
+    return $normalized
+}
+
+function Resolve-SandboxBackend {
+    param(
+        [string]$Mode,
+        [string]$Backend,
+        [string]$Network,
+        [switch]$PlanOnly
+    )
+    if ($Network -eq 'allowlist') {
+        throw "Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)."
+    }
+    if ($Mode -eq 'none') {
+        return ''
+    }
+    if ($Backend -eq 'os-native') {
+        throw 'OS-native sandbox is not supported on Windows; select Container mode (Docker Desktop / WSL2) or switch this device to No Sandbox (-Sandbox none).'
+    }
+    $runtime = Find-ContainerRuntimeExe
+    if (-not $runtime) {
+        throw "Sandbox mode '$Mode' requires Docker Desktop (WSL2) or Podman on Windows, but neither was found. Install Docker Desktop (WSL2) for Container mode, or re-run with -Sandbox none for No Sandbox (required for live SolidWorks / Autodesk COM)."
+    }
+    if ($Network -eq 'none') {
+        throw "Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use -SandboxNetwork full (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'."
+    }
+    if ($Network -ne 'full') {
+        throw "Invalid -SandboxNetwork '$Network'; refusing to start unsandboxed."
+    }
+    if (-not $PlanOnly -and -not (Test-ContainerDaemonReady -Executable $runtime -TimeoutMs 2000)) {
+        throw "Container runtime was found at '$runtime', but its daemon is not running (info probe failed). Start Docker Desktop (WSL2) or Podman and re-run, or pass -Sandbox none."
+    }
+    return $runtime
+}
+
+function Write-SandboxedTerminalLauncher {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+    $lines = @(
+        '#Requires -Version 5.1',
+        '# Fail-closed container sandbox launcher for Overseeker Open Terminal.',
+        '# Generated by scripts\install\install.ps1. Re-run the installer to regenerate.',
+        '[CmdletBinding()]',
+        'param(',
+        '    [string]$Role = ''terminal'',',
+        '    [string]$Root = '''',',
+        '    [int]$ServerPort = 8787,',
+        '    [int]$TerminalPort = 18080,',
+        '    [string]$TerminalBind = ''127.0.0.1''',
+        ')',
+        '$ErrorActionPreference = ''Stop''',
+        'if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $env:USERPROFILE ''.overseeker'' }',
+        '$Root = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Root))',
+        '$logDir = Join-Path $Root ''logs''',
+        '$runDir = Join-Path $Root ''run''',
+        'New-Item -ItemType Directory -Force -Path $logDir | Out-Null',
+        'New-Item -ItemType Directory -Force -Path $runDir | Out-Null',
+        '$logPath = Join-Path $logDir ''terminal.log''',
+        '$errorLogPath = Join-Path $logDir ''terminal.error.log''',
+        '$launcherLogPath = Join-Path $logDir ''terminal.launcher.log''',
+        '$pidPath = Join-Path $runDir ''terminal.pid''',
+        'function Write-SandboxLog([string]$Message) {',
+        '    $stamp = ("[{0}] {1}" -f (Get-Date).ToString(''yyyy-MM-dd HH:mm:ss''), $Message)',
+        '    Add-Content -LiteralPath $launcherLogPath -Value $stamp -Encoding ASCII -ErrorAction SilentlyContinue',
+        '}',
+        'function ConvertTo-WinArg([string]$Arg) {',
+        '    if ($Arg -eq '''') { return ''""'' }',
+        '    if ($Arg -notmatch ''[\s"]'') { return $Arg }',
+        '    return ''"'' + ($Arg -replace ''(\\*)"'', ''$1$1\"'' -replace ''(\\+)$'', ''$1$1'') + ''"''',
+        '}',
+        'if (Test-Path -LiteralPath $logPath) { Move-Item -LiteralPath $logPath -Destination "$logPath.previous" -Force -ErrorAction SilentlyContinue }',
+        'if (Test-Path -LiteralPath $errorLogPath) { Move-Item -LiteralPath $errorLogPath -Destination "$errorLogPath.previous" -Force -ErrorAction SilentlyContinue }',
+        'try {',
+        '    $keyPath = Join-Path $Root ''open-terminal.key''',
+        '    if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf)) { throw "Missing Open Terminal API key at $keyPath." }',
+        '    $apiKey = ("$(Get-Content -LiteralPath $keyPath -TotalCount 1)").Trim()',
+        '    if ($apiKey.Length -lt 8) { throw "Invalid Open Terminal API key at $keyPath." }',
+        '    $sandboxEnvPath = Join-Path $Root ''etc\sandbox.env''',
+        '    if (-not (Test-Path -LiteralPath $sandboxEnvPath -PathType Leaf)) { throw "Missing sandbox configuration at $sandboxEnvPath; refusing to start unsandboxed." }',
+        '    $cfg = @{}',
+        '    foreach ($line in [IO.File]::ReadLines($sandboxEnvPath)) {',
+        '        $m = [regex]::Match($line, ''^([A-Za-z_][A-Za-z0-9_]*)=(.*)$'')',
+        '        if (-not $m.Success) { continue }',
+        '        $v = $m.Groups[2].Value.Trim()',
+        '        if ($v.Length -ge 2 -and $v.StartsWith("''") -and $v.EndsWith("''")) {',
+        '            $v = $v.Substring(1, $v.Length - 2).Replace("''\''''", "''")',
+        '        }',
+        '        $cfg[$m.Groups[1].Value] = $v',
+        '    }',
+        '    $sbMode = [string]$cfg[''OVERSEEKER_SANDBOX_MODE'']',
+        '    $sbBackend = [string]$cfg[''OVERSEEKER_SANDBOX_BACKEND'']',
+        '    $sbNetwork = [string]$cfg[''OVERSEEKER_SANDBOX_NETWORK'']',
+        '    $sbRoot = [string]$cfg[''OVERSEEKER_SANDBOX_ROOT'']',
+        '    $sbRuntime = [string]$cfg[''OVERSEEKER_SANDBOX_RUNTIME'']',
+        '    if ($sbMode -notin @(''read-only'', ''workspace'')) { throw "Invalid OVERSEEKER_SANDBOX_MODE ''$sbMode''; refusing to start unsandboxed." }',
+        '    if ($sbBackend -eq ''os-native'') { throw ''OS-native sandbox is not supported on Windows; select Container mode (Docker Desktop / WSL2) or switch this device to No Sandbox.'' }',
+        '    if ($sbNetwork -eq ''allowlist'') { throw "Network allowlist mode is not yet enforced; use ''none'' (macOS Seatbelt loopback-only) or ''full'' (filesystem-isolated)." }',
+        '    if ($sbNetwork -eq ''none'') { throw "Container sandbox does not support network ''none'' (a container with --network=none cannot answer host health/hub requests); use network ''full'' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network ''none''." }',
+        '    if ($sbNetwork -ne ''full'') { throw "Invalid OVERSEEKER_SANDBOX_NETWORK ''$sbNetwork''; refusing to start unsandboxed." }',
+        '    function ConvertFrom-RuntimeNtPrefix([string]$RawTarget) {',
+        '        if ([string]::IsNullOrWhiteSpace($RawTarget)) { return '''' }',
+        '        $c = $RawTarget.Trim()',
+        '        if ($c.StartsWith(''\??\'')) { $c = $c.Substring(4) }',
+        '        elseif ($c.StartsWith(''\\?\'')) { $c = $c.Substring(4) }',
+        '        if ($c -match ''^(?i)UNC[\\/]'') { return '''' }',
+        '        return $c',
+        '    }',
+        '    function Assert-RuntimeSandboxPathSafe([string]$Candidate, [string]$Original) {',
+        '        $cleanCand = if ($Candidate.StartsWith(''\\?\'')) { ConvertFrom-RuntimeNtPrefix $Candidate } else { $Candidate }',
+        '        if ([string]::IsNullOrWhiteSpace($cleanCand) -or ($cleanCand -match ''[\x00-\x1F\x7F]'') -or ($cleanCand -notmatch ''^[A-Za-z]:[\\/]'')) {',
+        '            throw "Refusing to launch with unsafe OVERSEEKER_SANDBOX_ROOT ''$Original''."',
+        '        }',
+        '        $rawSegs = @($cleanCand.Substring(2) -split ''[\\/]'' | Where-Object { $_ -ne '''' })',
+        '        if (($rawSegs -contains ''..'') -or ($rawSegs -contains ''.'')) {',
+        '            throw "Refusing to launch with traversal or unnormalized OVERSEEKER_SANDBOX_ROOT ''$Original''."',
+        '        }',
+        '        $norm = ($cleanCand.TrimEnd(''\'', ''/'')) -replace ''/'', ''\''',
+        '        if ($norm -match ''^[A-Za-z]:$'' -or $rawSegs.Count -eq 0) {',
+        '            throw "Refusing to mount filesystem root ''$Original'' as sandbox workspace."',
+        '        }',
+        '        if ($rawSegs[0].Equals(''Users'', [System.StringComparison]::OrdinalIgnoreCase) -and $rawSegs.Count -le 2) {',
+        '            throw "Refusing to mount bare home directory ''$Original'' as sandbox workspace."',
+        '        }',
+        '        foreach ($homeVar in @($env:USERPROFILE, $env:HOME)) {',
+        '            if ([string]::IsNullOrWhiteSpace($homeVar)) { continue }',
+        '            $normHome = ($homeVar.Trim().TrimEnd(''\'', ''/'')) -replace ''/'', ''\''',
+        '            if ($norm.Equals($normHome, [System.StringComparison]::OrdinalIgnoreCase)) {',
+        '                throw "Refusing to mount home directory ''$Original'' as sandbox workspace."',
+        '            }',
+        '        }',
+        '        return $norm',
+        '    }',
+        '    $sbNorm = Assert-RuntimeSandboxPathSafe -Candidate $sbRoot -Original $sbRoot',
+        '    if (-not (Test-Path -LiteralPath $sbNorm)) {',
+        '        throw "OVERSEEKER_SANDBOX_ROOT ''$sbRoot'' does not exist; create the directory first."',
+        '    }',
+        '    $sbItem = Get-Item -LiteralPath $sbNorm -Force',
+        '    if (-not $sbItem.PSIsContainer) { throw "OVERSEEKER_SANDBOX_ROOT ''$sbRoot'' is not a directory." }',
+        '    if ($sbItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {',
+        '        $resolvedTarget = ConvertFrom-RuntimeNtPrefix ((Resolve-Path -LiteralPath $sbNorm).Path)',
+        '        [void](Assert-RuntimeSandboxPathSafe -Candidate $resolvedTarget -Original $sbRoot)',
+        '        $rtTargets = @()',
+        '        if ($sbItem.PSObject.Properties[''Target''] -and $sbItem.Target) { $rtTargets += @($sbItem.Target) }',
+        '        if ($sbItem.PSObject.Properties[''LinkTarget''] -and $sbItem.LinkTarget) { $rtTargets += @($sbItem.LinkTarget) }',
+        '        foreach ($rtRaw in $rtTargets) {',
+        '            $rtClean = ConvertFrom-RuntimeNtPrefix ([string]$rtRaw)',
+        '            if ([string]::IsNullOrWhiteSpace($rtClean)) { throw "Refusing to follow reparse point target for OVERSEEKER_SANDBOX_ROOT ''$sbRoot''." }',
+        '            [void](Assert-RuntimeSandboxPathSafe -Candidate $rtClean -Original $sbRoot)',
+        '        }',
+        '    }',
+        '    if ([string]::IsNullOrWhiteSpace($sbRuntime) -or -not (Test-Path -LiteralPath $sbRuntime -PathType Leaf)) {',
+        '        $cmd = Get-Command docker.exe -ErrorAction SilentlyContinue',
+        '        if (-not $cmd) { $cmd = Get-Command podman.exe -ErrorAction SilentlyContinue }',
+        '        if ($cmd -and $cmd.Source) { $sbRuntime = $cmd.Source }',
+        '    }',
+        '    if ([string]::IsNullOrWhiteSpace($sbRuntime) -or -not (Test-Path -LiteralPath $sbRuntime -PathType Leaf)) {',
+        '        throw ''Container runtime (Docker Desktop / Podman) not found; refusing to downgrade to unsandboxed open-terminal.''',
+        '    }',
+        '    $mountOpt = if ($sbMode -eq ''read-only'') { ''ro'' } else { ''rw'' }',
+        '    $containerHost = ''0.0.0.0''',
+        '    $publishHost = if ($TerminalBind.Contains('':'') -and -not $TerminalBind.StartsWith(''['')) { ''[{0}]'' -f $TerminalBind } else { $TerminalBind }',
+        '    $env:OPEN_TERMINAL_API_KEY = $apiKey',
+        '    $env:OPEN_TERMINAL_HOST = $containerHost',
+        '    $env:OPEN_TERMINAL_PORT = "$TerminalPort"',
+        '    $corsPath = Join-Path $Root ''open-terminal.cors-origins''',
+        '    $hasCors = $false',
+        '    if (Test-Path -LiteralPath $corsPath -PathType Leaf) {',
+        '        $corsVal = ("$(Get-Content -LiteralPath $corsPath -TotalCount 1)").Trim()',
+        '        if ($corsVal.Length -gt 0) { $env:OPEN_TERMINAL_CORS_ALLOWED_ORIGINS = $corsVal; $hasCors = $true }',
+        '    }',
+        '    $image = if (-not [string]::IsNullOrWhiteSpace($env:OPEN_TERMINAL_IMAGE)) { $env:OPEN_TERMINAL_IMAGE.Trim() } else { ''ghcr.io/open-webui/open-terminal:latest'' }',
+        '    # Stop/remove any stale container from a previous run so restarts never leak orphans.',
+        '    $prevPref = $ErrorActionPreference',
+        '    $ErrorActionPreference = ''Continue''',
+        '    try { & $sbRuntime rm -f overseeker-open-terminal 2>$null | Out-Null } finally { $ErrorActionPreference = $prevPref }',
+        '    $dockerArgs = @(',
+        '        ''run'', ''--rm'',',
+        '        ''--name'', ''overseeker-open-terminal'',',
+        '        ''--entrypoint'', ''open-terminal'',',
+        '        ''--cap-drop=ALL'',',
+        '        ''--security-opt=no-new-privileges'',',
+        '        ''--read-only'',',
+        '        ''--tmpfs'', ''/tmp:rw,noexec,nosuid,size=512m'',',
+        '        ''--tmpfs'', ''/home/user:rw,nosuid,size=256m'',',
+        '        ''--pids-limit'', ''256'',',
+        '        ''--memory'', ''2g'',',
+        '        ''-p'', ("{0}:{1}:{1}" -f $publishHost, $TerminalPort),',
+        '        ''-v'', ("{0}:/workspace:{1}" -f $sbNorm, $mountOpt),',
+        '        ''-w'', ''/workspace'',',
+        '        ''-e'', ''HOME=/tmp'',',
+        '        ''-e'', ''XDG_DATA_HOME=/tmp/.local/share'',',
+        '        ''-e'', ''XDG_STATE_HOME=/tmp/.local/state'',',
+        '        ''-e'', ''XDG_CACHE_HOME=/tmp/.cache'',',
+        '        ''-e'', ''OPEN_TERMINAL_API_KEY'',',
+        '        ''-e'', ''OPEN_TERMINAL_HOST'',',
+        '        ''-e'', ''OPEN_TERMINAL_PORT''',
+        '    )',
+        '    if ($hasCors) { $dockerArgs += @(''-e'', ''OPEN_TERMINAL_CORS_ALLOWED_ORIGINS'') }',
+        '    $dockerArgs += @($image, ''run'', ''--host'', $containerHost, ''--port'', "$TerminalPort")',
+        '    $argLine = (@($dockerArgs | ForEach-Object { ConvertTo-WinArg ([string]$_) })) -join '' ''',
+        '    Write-SandboxLog ("starting sandboxed container overseeker-open-terminal on {0}:{1} (mode={2})" -f $publishHost, $TerminalPort, $sbMode)',
+        '    $proc = Start-Process -FilePath $sbRuntime -ArgumentList $argLine -WorkingDirectory $sbNorm -NoNewWindow -PassThru -RedirectStandardOutput $logPath -RedirectStandardError $errorLogPath',
+        '    try {',
+        '        Set-Content -LiteralPath $pidPath -Value "$($proc.Id)" -Encoding ASCII',
+        '        $proc.WaitForExit()',
+        '        $exitCode = $proc.ExitCode',
+        '        if ($null -eq $exitCode) { $exitCode = 0 }',
+        '        Write-SandboxLog ("container exited with code {0}" -f $exitCode)',
+        '        exit ([int]$exitCode)',
+        '    } finally {',
+        '        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue',
+        '    }',
+        '} catch {',
+        '    Write-SandboxLog ("ERROR: {0}" -f $_.Exception.Message)',
+        '    Add-Content -LiteralPath $logPath -Value ("ERROR: {0}" -f $_.Exception.Message) -Encoding ASCII -ErrorAction SilentlyContinue',
+        '    throw',
+        '}'
+    )
+    Write-ProtectedTextFile -Path $Path -Lines $lines
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -1054,6 +1488,23 @@ function Invoke-Install {
 
     if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
         throw 'This installer targets Windows; run it in Windows PowerShell 5.1 or PowerShell 7 on Windows.'
+    }
+
+    $sandboxMode = $Sandbox.ToLowerInvariant()
+    $sandboxBackendKey = $SandboxBackend.ToLowerInvariant()
+    $sandboxNetworkKey = $SandboxNetwork.ToLowerInvariant()
+    $resolvedSandboxRoot = ''
+    $sandboxRuntimeExe = ''
+    if ($sandboxMode -ne 'none') {
+        $resolvedSandboxRoot = Assert-ValidSandboxRoot -RawPath $SandboxRoot -RequireExisting:(-not $DryRun)
+        $sandboxRuntimeExe = Resolve-SandboxBackend -Mode $sandboxMode -Backend $sandboxBackendKey -Network $sandboxNetworkKey -PlanOnly:$DryRun
+    } else {
+        if ($sandboxNetworkKey -eq 'allowlist') {
+            throw "Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)."
+        }
+        if (-not [string]::IsNullOrWhiteSpace($SandboxRoot)) {
+            $resolvedSandboxRoot = Assert-ValidSandboxRoot -RawPath $SandboxRoot
+        }
     }
 
     $root = $InstallRoot
@@ -1150,7 +1601,14 @@ function Invoke-Install {
             }
         }
     }
-    $terminalUrl = if ($terminalBindHost -in @('0.0.0.0', '::', '*')) { "http://127.0.0.1:$TerminalPort" } else { "http://$($terminalBindHost):$TerminalPort" }
+    $terminalUrlHost = if ($terminalBindHost -in @('0.0.0.0', '::', '*')) {
+        '127.0.0.1'
+    } elseif ($terminalBindHost.Contains(':') -and -not $terminalBindHost.StartsWith('[')) {
+        "[{0}]" -f $terminalBindHost
+    } else {
+        $terminalBindHost
+    }
+    $terminalUrl = "http://$($terminalUrlHost):$TerminalPort"
 
     # D-11: Open Terminal's own CORS default allows ANY origin (with
     # credentials). No supported Overseeker flow calls Open Terminal
@@ -1177,6 +1635,8 @@ function Invoke-Install {
     Write-Host ''
     Write-Host 'Overseeker Windows installer' -ForegroundColor White
     Write-Detail "mode:      $modeKey (hub = server + Open Terminal, node = Open Terminal only)"
+    Write-Detail "sandbox:   $sandboxMode (backend: $sandboxBackendKey, network: $sandboxNetworkKey)"
+    if ($resolvedSandboxRoot) { Write-Detail "sandbox root: $resolvedSandboxRoot" }
     Write-Detail "state dir: $root"
     Write-Detail "source:    $sourceDir"
     Write-Detail "app:       $appDir"
@@ -1235,7 +1695,8 @@ function Invoke-Install {
             Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
         }
         Stop-OrphanedService -PidPath (Join-Path $root 'run\server.pid') -ProcessNames @('node') -Port $ServerPort
-        Stop-OrphanedService -PidPath (Join-Path $root 'run\terminal.pid') -ProcessNames @('open-terminal') -Port $TerminalPort
+        Stop-OrphanedService -PidPath (Join-Path $root 'run\terminal.pid') -ProcessNames @('open-terminal', 'docker', 'podman') -Port $TerminalPort
+        Stop-StaleOpenTerminalContainer
     }
 
     # ------------------------------------------------------------------
@@ -1439,6 +1900,27 @@ function Invoke-Install {
         Write-Detail "Open Terminal CORS origins restricted to: $otCorsOrigins"
     }
 
+    $sandboxEnvPath = Join-Path $etcDir 'sandbox.env'
+    $sandboxLauncherPath = Join-Path $root 'bin\overseeker-terminal-sandbox.ps1'
+    $sandboxValues = [ordered]@{
+        OVERSEEKER_SANDBOX_MODE = $sandboxMode
+        OVERSEEKER_SANDBOX_BACKEND = $sandboxBackendKey
+        OVERSEEKER_SANDBOX_NETWORK = $sandboxNetworkKey
+        OVERSEEKER_SANDBOX_ROOT = $resolvedSandboxRoot
+        OVERSEEKER_SANDBOX_RUNTIME = $sandboxRuntimeExe
+    }
+    if ($DryRun) {
+        Write-Plan "write sandbox policy (mode=$sandboxMode, backend=$sandboxBackendKey, network=$sandboxNetworkKey) to $sandboxEnvPath"
+        if ($sandboxMode -ne 'none') {
+            Write-Plan "write fail-closed container sandbox launcher to $sandboxLauncherPath"
+        }
+    } else {
+        Write-MergedEnvFile -Path $sandboxEnvPath -Values $sandboxValues
+        if ($sandboxMode -ne 'none') {
+            Write-SandboxedTerminalLauncher -Path $sandboxLauncherPath
+        }
+    }
+
     # ------------------------------------------------------------------
     # 8. Hub auth secrets and protected environment (hub only).
     # ------------------------------------------------------------------
@@ -1511,6 +1993,10 @@ function Invoke-Install {
             $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_URL'] = $terminalUrl
             $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN'] = $apiKey
             $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_NAME'] = $env:COMPUTERNAME
+            $hubValues['OVERSEEKER_HUB_SANDBOX_MODE'] = $sandboxMode
+            $hubValues['OVERSEEKER_HUB_SANDBOX_BACKEND'] = if ($sandboxMode -ne 'none') { 'container' } else { $sandboxBackendKey }
+            $hubValues['OVERSEEKER_HUB_SANDBOX_NETWORK'] = $sandboxNetworkKey
+            $hubValues['OVERSEEKER_HUB_SANDBOX_ROOT'] = if ($sandboxMode -ne 'none') { $resolvedSandboxRoot } else { '' }
         }
         if (-not [string]::IsNullOrWhiteSpace($setupToken)) {
             $hubValues['OVERSEEKER_SETUP_TOKEN'] = $setupToken
@@ -1564,11 +2050,12 @@ function Invoke-Install {
             -PlanOnly:$DryRun
     }
 
+    $terminalLauncherScript = if ($sandboxMode -ne 'none') { $sandboxLauncherPath } else { $launcherScript }
     Register-OverseekerTask -TaskName $TerminalTaskName `
         -Description 'Open Terminal device server (loopback 127.0.0.1) started at logon.' `
         -Role 'terminal' `
         -PowerShellExe $windowsPowerShell `
-        -LauncherScript $launcherScript `
+        -LauncherScript $terminalLauncherScript `
         -RootPath $root `
         -Account $account `
         -ServerPortArg $ServerPort `
@@ -1587,9 +2074,12 @@ function Invoke-Install {
             -Port $ServerPort `
             -PlanOnly:$DryRun
     }
+    if (-not $DryRun) {
+        Stop-StaleOpenTerminalContainer
+    }
     Restart-OverseekerTask -TaskName $TerminalTaskName `
         -PidPath (Join-Path $root 'run\terminal.pid') `
-        -ProcessNames @('open-terminal') `
+        -ProcessNames @('open-terminal', 'docker', 'podman') `
         -Port $TerminalPort `
         -PlanOnly:$DryRun
 
@@ -1616,8 +2106,9 @@ function Invoke-Install {
             Write-Detail "server is healthy on $localServerUrl (public URL: $serverUrl)"
         }
         $terminalProbeHost = if ($terminalBindHost -in @('0.0.0.0', '::', '*')) { '127.0.0.1' } else { $terminalBindHost }
+        $terminalWaitTimeout = if ($sandboxMode -ne 'none') { 120 } else { 45 }
         Write-Detail "waiting for Open Terminal on $($terminalProbeHost):$TerminalPort ..."
-        if (-not (Wait-ForTcp $terminalProbeHost $TerminalPort 45)) {
+        if (-not (Wait-ForTcp $terminalProbeHost $TerminalPort $terminalWaitTimeout)) {
             Show-TaskFailure -TaskName $TerminalTaskName -LogPath (Join-Path $logDir 'terminal.log')
             throw "Open Terminal did not start listening on $($terminalProbeHost):$TerminalPort. Check the log above and the task in Task Scheduler, then re-run the installer."
         }
@@ -1646,6 +2137,8 @@ function Invoke-Install {
         }
     }
     Write-Host "  Open Terminal:  $terminalUrl"
+    Write-Detail "               sandbox: $sandboxMode (backend: $sandboxBackendKey, network: $sandboxNetworkKey)"
+    if ($resolvedSandboxRoot) { Write-Detail "               workspace root: $resolvedSandboxRoot" }
     Write-Detail "               log:   $(Join-Path $logDir 'terminal.log')"
     # The key itself is never printed: installer output lands in scrollback,
     # terminal logs, screenshots and bug reports. Name the protected file.
@@ -1675,7 +2168,15 @@ function Invoke-Install {
     Write-Detail 'Repair/config:    re-run the same installer command; existing secrets are reused'
     Write-Host ''
     if (-not $isHub -and -not $DryRun) {
-        $pairPayload = @{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey } | ConvertTo-Json -Compress
+        $sandboxPayload = [ordered]@{
+            mode = $sandboxMode
+            backend = if ($sandboxMode -ne 'none') { 'container' } else { $sandboxBackendKey }
+            network = $sandboxNetworkKey
+        }
+        if ($sandboxMode -ne 'none' -and -not [string]::IsNullOrWhiteSpace($resolvedSandboxRoot)) {
+            $sandboxPayload['workspaceRoot'] = $resolvedSandboxRoot
+        }
+        $pairPayload = [ordered]@{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
         $pairingString = 'overseeker-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
         Write-Host '  Pairing:'
         Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
@@ -1691,7 +2192,7 @@ function Invoke-Install {
                 } catch { }
             }
             try {
-                $claimBody = @{ code = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey } | ConvertTo-Json -Compress
+                $claimBody = [ordered]@{ code = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
                 Invoke-RestMethod -Method Post -Uri ($Hub.TrimEnd('/') + '/api/pair/claim') -ContentType 'application/json' -Body $claimBody -MaximumRedirection 0 | Out-Null
                 Write-Host "  Paired with $Hub - this device now appears in the hub's Devices panel." -ForegroundColor Green
             } catch {

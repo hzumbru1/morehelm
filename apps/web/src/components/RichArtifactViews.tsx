@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   buildSheetXlsxBytes,
@@ -6,12 +6,21 @@ import {
   evaluateSheetGrid,
   formatSheetRangeRef,
   parseCsv,
+  parseModel3dManifest,
   serializeCsv,
   sheetGridWindow,
   splitSlides,
   type ArtifactCollabPeer,
   type ArtifactPresenceCursor,
 } from '@overseeker/shared'
+import { artifactBlobUrl, sharedArtifactBlobUrl } from '../api.js'
+import {
+  formatEngineLabel,
+  formatModel3dBoundsMm,
+  formatTriangleCount,
+  type Model3dExportFormat,
+  type Model3dPointAnchor,
+} from '../model3d-helpers.js'
 import { buildSandboxedArtifactDocument } from '../sandboxed-html.js'
 import { MarkdownView } from './MarkdownView.js'
 import {
@@ -19,7 +28,20 @@ import {
   downloadStandaloneAppHtml,
   slugifyAppFilename,
 } from './OfflineDiagrams.js'
-import { Banner, Button, ButtonGroup, Dialog, EmptyState, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  Dialog,
+  EmptyState,
+  ListRow,
+  SectionCard,
+  Tag,
+} from '../ui/index.js'
+
+export type { Model3dExportFormat, Model3dPointAnchor }
+
+const LazyModel3dViewer = lazy(() => import('./Model3dViewer.js'))
 
 /**
  * Renderers for the rich artifact kinds (docs/artifacts.md): a
@@ -946,5 +968,145 @@ export function InteractiveAppView({ content, title }: { content: string; title?
         </div>
       </Dialog>
     </div>
+  )
+}
+
+export interface Model3dViewProps {
+  artifactId?: string
+  shareToken?: string
+  version?: number
+  content: string
+  editable?: boolean
+  rebuilding?: boolean
+  highlightAnchor?: string | null
+  highlightAnchorNonce?: number
+  onRebuild?: (params: Record<string, number>) => Promise<void>
+  onRequestComment?: (anchor: Model3dPointAnchor) => void
+  onExportFormat?: (fmt: Model3dExportFormat) => void
+}
+
+/**
+ * Interactive 3D CAD / mesh artifact viewer (docs/artifacts.md): lazy-loads
+ * the 100% offline bundled Three.js viewport so `three` stays in its own Vite
+ * chunk until a `model3d` artifact is opened.
+ */
+export function Model3dView({
+  artifactId,
+  shareToken,
+  version,
+  content,
+  editable = false,
+  rebuilding = false,
+  highlightAnchor = null,
+  highlightAnchorNonce,
+  onRebuild,
+  onRequestComment,
+  onExportFormat,
+}: Model3dViewProps) {
+  const manifest = useMemo(() => parseModel3dManifest(content), [content])
+
+  if (!content.trim()) {
+    return (
+      <EmptyState
+        title="Empty 3D model"
+        description="This 3D model artifact does not contain geometry metadata yet."
+      />
+    )
+  }
+
+  if (!manifest) {
+    return (
+      <div className="model3d-invalid">
+        <Banner tone="danger">
+          Invalid 3D model manifest — expected a valid overseeker.model3d.v1 JSON payload.
+        </Banner>
+        <pre className="artifacts-code">{content}</pre>
+      </div>
+    )
+  }
+
+  // Raw ```model3d message fences are not backed by stored binary blobs: render
+  // a clean read-only manifest summary instead of mounting WebGL with a broken Retry button.
+  if (!artifactId && !shareToken) {
+    const boundsLabel = formatModel3dBoundsMm(manifest.geometry.boundsMm)
+    const trianglesLabel = formatTriangleCount(manifest.geometry.triangleCount)
+    const engineLabel = formatEngineLabel(manifest.source.engine)
+    const parts = manifest.geometry.parts ?? []
+    const parameters = manifest.source.parameters ?? []
+    return (
+      <SectionCard
+        title={manifest.title || '3D Model manifest'}
+        description="Read-only inline 3D model manifest summary."
+        layer="02"
+      >
+        <div className="interactive-app-toolbar">
+          <Tag tone="accent">{engineLabel}</Tag>
+          {boundsLabel ? <Tag tone="neutral">{boundsLabel}</Tag> : null}
+          {trianglesLabel ? <Tag tone="neutral">{trianglesLabel}</Tag> : null}
+          {parts.length > 0 ? <Tag tone="neutral">{parts.length} parts</Tag> : null}
+          {parameters.length > 0 ? <Tag tone="neutral">{parameters.length} parameters</Tag> : null}
+        </div>
+        <Banner tone="warn">
+          Interactive 3D geometry is only rendered for stored 3D artifacts created via{' '}
+          <code>overseeker-cad</code> or imported into the Artifacts library. This inline message
+          block contains manifest metadata only.
+        </Banner>
+        {parts.length > 0 ? (
+          <div className="stack">
+            <span className="muted small">Parts ({parts.length})</span>
+            <div className="model3d-invalid">
+              {parts.map((part) => {
+                const partDim = formatModel3dBoundsMm(part.boundsMm)
+                return (
+                  <ListRow
+                    key={part.id}
+                    trailing={partDim ? <Tag tone="neutral">{partDim}</Tag> : undefined}
+                  >
+                    <span>{part.name}</span>
+                  </ListRow>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+      </SectionCard>
+    )
+  }
+
+  const glbUrl = shareToken
+    ? sharedArtifactBlobUrl(shareToken, manifest.geometry.glbBlobId, version)
+    : artifactId
+      ? artifactBlobUrl(artifactId, manifest.geometry.glbBlobId, version)
+      : ''
+  const previewBlobId = manifest.previewPngBlobIds?.[0]
+  const previewImageUrl = previewBlobId
+    ? shareToken
+      ? sharedArtifactBlobUrl(shareToken, previewBlobId, version)
+      : artifactId
+        ? artifactBlobUrl(artifactId, previewBlobId, version)
+        : null
+    : null
+
+  return (
+    <Suspense
+      fallback={
+        <div className="model3d-loading" role="status">
+          Loading 3D viewer…
+        </div>
+      }
+    >
+      <LazyModel3dViewer
+        manifest={manifest}
+        glbUrl={glbUrl}
+        previewImageUrl={previewImageUrl}
+        editable={editable}
+        rebuilding={rebuilding}
+        highlightAnchor={highlightAnchor}
+        highlightAnchorNonce={highlightAnchorNonce}
+        onRebuild={onRebuild}
+        onRequestComment={onRequestComment}
+        onExportFormat={onExportFormat}
+      />
+    </Suspense>
   )
 }

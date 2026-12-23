@@ -118,6 +118,59 @@ When auditing a deployment with an AI model, score every control below:
 | 8 | **SIEM / Audit Export** | HTTPS webhook with HMAC-SHA256 signing secret + periodic CSV audit export | Set webhook URL & secret in **Settings → Workspace → Governance** |
 | 9 | **MCP & Skill Trust** | Org-managed MCP catalog + per-user sealed credentials + reviewed `SKILL.md` skills | Manage centrally in **Settings → Skills & plugins** and **Settings → Providers & models** |
 | 10 | **Desktop App Integrity** | Internal PKI code signing + Ed25519 Tauri updater (`OVERSEEKER_UPDATES_DIR`) | Follow [`AGENT-INTERNAL-SIGNING.md`](AGENT-INTERNAL-SIGNING.md) |
+| 11 | **Node Sandboxing & Tool Auto-Approval** | Workstations use `workspace` or `read-only` sandbox unless local desktop CAD COM requires `none`; org sets `requireSandboxedDevices` & keeps `allowAutoApproveUnsandboxed=false` | Configure per-device sandbox in **Devices** (or installer `--sandbox` / `-Sandbox`) and org guardrails in **Settings → Workspace → Governance** |
+| 12 | **Sandboxed 3D CAD Runner (`OVERSEEKER_CAD_RUNNER_IMAGE`)** | Pinned multi-arch `overseeker-cad-runner` image executed with `--network=none --cap-drop=ALL --read-only` | Set `OVERSEEKER_CAD_RUNNER_IMAGE=ghcr.io/hzumbru1/overseeker-cad-runner@sha256:...` (never bare host `python3`) |
+
+---
+
+## 4A. Node Sandbox Levels, Per-Chat Auto-Approval & CAD Runner Hardening
+
+### Node Sandbox Levels (`sandbox.mode`)
+
+Every paired device declares an explicit sandbox policy (`mode`, `backend`, `network`, and `workspaceRoot`) configured in **Devices**, the desktop **First-Run Wizard**, or the node installers (`scripts/install/install.sh` / `scripts/install/install.ps1`):
+
+| Mode (`sandbox.mode`) | Isolation Behavior | Intended Use Case |
+| --- | --- | --- |
+| `none` (**No Sandbox**) | Direct host execution (no container/OS sandbox wrapper). | Workstations that require local desktop COM/IPC access (for example, SolidWorks or Autodesk Fusion/Inventor/AutoCAD MCP servers) or full-host administration. |
+| `workspace` (**Workspace sandbox**) | Restricts file writes strictly to one configured `workspaceRoot` directory. | Default safe mode for coding, research, and general automation nodes. |
+| `read-only` (**Read-only sandbox**) | Mounts/scopes `workspaceRoot` read-only with no workspace writes, denies mutating tools (at both permission approval and the ACP `tool_call` refusal backstop) and mutating MCPs (`overseeker-cad`, org MCPs, connectors, web-search, desktop/chrome mutating actions) even under `auto_all`, and blocks `POST /api/devices/:id/git/commit` and `/git/pr` with HTTP `403`. | Auditing, code review, log inspection, and read-only production access. |
+
+**Local hub devices (`kind: 'local'`):** Built-in local hub terminal devices (`kind: 'local'`) are **always unsandboxed (`sandbox.mode = 'none'`)**. The hub rejects `sandbox.mode !== 'none'` on `POST`/`PATCH /api/devices` for `kind: 'local'` (HTTP `400`) and forces `none` at runtime; use a paired Open Terminal workstation for `workspace` or `read-only` sandboxing.
+
+**Workspace root validation (fail-closed):** Whenever `mode` is `workspace` or `read-only`, `workspaceRoot` is mandatory and validated on both the hub (`apps/server/src/sandbox-policy.ts`) and local launcher (`apps/desktop/src-tauri/src/sandbox.rs`, `install.sh`, `install.ps1`). Relative paths, `..` traversal, control characters/newlines, filesystem roots (`/` or `C:\`), bare home directories (`~`, `/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, `/root`), and symlink escapes are rejected.
+
+**Backends (`sandbox.backend`: `auto` | `container` | `os-native`), Network Policy & Fail-Closed Guarantee:**
+
+- **`network: 'allowlist'` fails closed:** Network allowlist mode is not yet enforced; both the hub API (`POST`/`PATCH /api/devices`, `/api/pair/claim`) and local launchers (`sandbox.rs`, `install.sh`, `install.ps1`) reject `network: 'allowlist'` when `mode !== 'none'` rather than silently granting full network. Choose `network: 'none'` (macOS Seatbelt loopback-only) or `network: 'full'` (filesystem-isolated).
+- **`container` (Docker / Podman — macOS, Linux, Windows):** Launches Open Terminal (`--name overseeker-open-terminal`, `--entrypoint open-terminal`) with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=512m`, `--tmpfs /home/user:rw,nosuid,size=256m`, `--pids-limit 256`, `--memory 2g`, and `workspaceRoot` mounted `:ro` or `:rw`. **Requires `network: 'full'`** (filesystem-isolated with loopback/Tailscale `-p` port publishing) — requesting `network: 'none'` fails closed before spawning because `--network=none` blocks hub reachability.
+- **`os-native` on macOS (Seatbelt `/usr/bin/sandbox-exec`):** Generates an atomic `0o600` SBPL profile that denies reads of `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/Library/Keychains`, `~/.overseeker/etc`, `~/.overseeker/data`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, and `~/.pypirc`, confines `file-write*` strictly to `workspaceRoot` + temp (or temp-only in `read-only` mode), and **supports loopback-only `network: 'none'`** (allowing localhost listener bind/inbound and loopback outbound while blocking all external/LAN TCP egress).
+- **`os-native` on Linux (Bubblewrap `/usr/bin/bwrap`):** Uses `--unshare-pid --unshare-ipc --unshare-uts --die-with-parent --ro-bind / / --tmpfs <home>` (with tool/uv runtime paths read-only bound and secret dirs masked) and bind-mounts `workspaceRoot` `:ro` or `:rw`. **Requires `network: 'full'`** — requesting `network: 'none'` fails closed before spawning because `--unshare-net` blocks hub reachability.
+- **`os-native` on Windows:** **Fails closed** (unsupported; use `container` with Docker/Podman and `network: 'full'`, or explicitly choose `none`).
+- **No silent downgrade:** If `workspace` or `read-only` is configured and no matching sandbox backend is available (including when `auto` probes `docker info`/`podman info` and no daemon/OS-native backend can satisfy the requested network mode), the desktop agent and installer launchers (`install.sh --sandbox <mode> --sandbox-backend <backend> --sandbox-network <net> --sandbox-root <dir>` / `install.ps1 -Sandbox ... -SandboxBackend ... -SandboxNetwork ... -SandboxRoot ...`) **refuse to start** rather than falling back to unsandboxed execution.
+
+### Per-Chat Auto-Approval Modes & Org Governance
+
+Each conversation carries an `approvalMode` (`ask` | `auto_sandbox` | `auto_all`) selectable from the chat composer strip (`PATCH /api/conversations/:id`):
+
+- **`ask` (default):** Prompts the user for every tool permission request.
+- **`auto_sandbox`:** Automatically approves eligible tools (selecting `allow_once`, never blindly choosing `allow_always`) **only** when the active device is sandboxed (`workspace` or `read-only`). On `none` (unsandboxed) devices it automatically falls back to `ask`.
+- **`auto_all`:** Automatically approves eligible tools on sandboxed devices, and on `none` devices **only** if the organization enables `allowAutoApproveUnsandboxed`.
+
+**Non-bypassable guardrails & auditing:**
+1. **Plan mode always wins:** Mutating tools are denied in Plan mode even when `approvalMode` is `auto_all`.
+2. **Read-only sandbox defense-in-depth:** Mutating tools (permission prompts and ACP `tool_call` updates), mutating MCPs (`overseeker-cad`, org MCPs, connectors, web-search, desktop/chrome mutating actions), and git write routes (`POST /api/devices/:id/git/commit`, `/git/pr` → `403`) are blocked on `read-only` devices even when `approvalMode` is `auto_all`.
+3. **GUI actions always prompt:** Computer-use and browser-bridge GUI tools never auto-approve.
+4. **Org Governance toggles (`PUT /api/org/governance` → Settings → Workspace → Governance):**
+   - `requireSandboxedDevices` (boolean, default `false`): When `true`, refuses to start runs on any device with `sandbox.mode === 'none'` (`403 Forbidden`).
+   - `allowAutoApproveUnsandboxed` (boolean, default `true`): Controls whether `auto_all` is permitted to auto-approve tools on unsandboxed (`none`) devices. Set this to `false` in hardened deployments to force `ask` on unsandboxed devices (matching Security Audit Rubric item #11).
+5. **Audit trail:** Every auto-approved tool call emits a `permission.auto_approved` SSE event and records `chat.tool_auto_approved` (`{ conversationId, deviceId, tool, approvalMode, sandboxMode }` — never tool arguments or prompts) in `audit_events`. Device sandbox changes are audited under `device.sandbox_update` (`{ mode, backend, network, hasWorkspaceRoot }` — never raw host paths).
+
+### Sandboxed 3D CAD Runner (`OVERSEEKER_CAD_RUNNER_IMAGE`)
+
+Parametric `build123d` builds and `.step`/`.stp`/`.stl`/`.3mf`/`.glb` conversions run only inside a locked-down `--network=none` container (`apps/server/src/cad-runner.ts`, `deploy/cad-runner/Dockerfile`):
+
+- **Configuration:** Set `OVERSEEKER_CAD_RUNNER_IMAGE` to override the default `ghcr.io/hzumbru1/overseeker-cad-runner:latest` (for air-gapped or high-assurance deployments, mirror the multi-arch image internally and pin by digest: `OVERSEEKER_CAD_RUNNER_IMAGE=registry.company.internal/overseeker-cad-runner@sha256:<digest>`).
+- **Container constraints:** `--rm -i --network=none --cap-drop=ALL --security-opt=no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m --tmpfs /work:rw,nosuid,size=512m,uid=1000,gid=1000 --pids-limit 64 --memory 2g --cpus 2 --user 1000:1000 <image> <command> --stdio`, zero `-v` host bind mounts (POSIX USTAR/PAX tar streaming over stdin/stdout, 102 MiB cap), bounded concurrency semaphore (default 2 active / 8 queued), 60 s hard kill timeout, 25 MiB single-blob cap, strict GLB v2 JSON chunk `data:`-only URI allowlist + 3MF EOCD/zip-bomb checks, tar symlink/traversal rejection, and host-path redaction. Bare host `python3` is never executed.
 
 ---
 
@@ -168,6 +221,20 @@ When auditing a deployment with an AI model, score every control below:
 ### Symptom 7: Legal Terms & Disclaimer gate blocks first login or API calls
 - **Cause:** New users (or existing users after a `LEGAL_VERSION` bump) must explicitly record acceptance of `TERMS.md` and `DISCLAIMER.md` before workspace API calls succeed.
 - **Fix:** Sign in via the web UI and accept the legal dialog once (every acceptance is audited in `audit_events` with user, timestamp, and version).
+
+### Symptom 8: Chat run blocked with `403` (`Organization policy requires a sandboxed device`) or node launcher refuses to start
+- **Cause:** The org enabled `requireSandboxedDevices` while the target device is set to `none`, OR the node is configured for `workspace`/`read-only` sandbox with an invalid `workspaceRoot` (e.g. `/` or bare home dir) or missing Docker/Podman/`bwrap` backend (fail-closed behavior).
+- **Fix:**
+  1. Choose a dedicated project subfolder as `workspaceRoot` (never `/`, `C:\`, or bare `/Users/demo` / `/home/demo`).
+  2. Install Docker/Podman (required on Windows for sandboxing) or `bubblewrap` on Linux, or set `sandbox.backend` to `auto`.
+  3. For dedicated Windows CAD workstations needing local SolidWorks/Autodesk COM access, either disable `requireSandboxedDevices` or restrict CAD work to an org policy allowing `none` on designated devices.
+
+### Symptom 9: 3D CAD build or `.step` conversion returns `503` (`Container runtime is not installed`) or `504` timeout
+- **Cause:** The hub host cannot reach `docker` (or configured container runtime), the `OVERSEEKER_CAD_RUNNER_IMAGE` has not been pulled in an air-gapped environment, or a parametric `build123d` script exceeded the 60-second / 2 GiB sandbox cap.
+- **Fix:**
+  1. Ensure Docker/Podman is available to the hub service user and pre-pull `ghcr.io/hzumbru1/overseeker-cad-runner:latest` (or set `OVERSEEKER_CAD_RUNNER_IMAGE` to your internal registry image).
+  2. Never attempt to point the CAD runner at host `python3` — the runner intentionally rejects non-container binaries.
+  3. Simplify high-polygon tessellation or infinite loops in the `build123d` script if builds hit the 60 s timeout or 25 MiB blob limit.
 
 ---
 

@@ -5,6 +5,10 @@ import type {
   DeviceAccessLevel,
   DeviceAgentHealth,
   DeviceKind,
+  DeviceSandboxBackend,
+  DeviceSandboxMode,
+  DeviceSandboxNetwork,
+  DeviceSandboxPolicy,
   HubOpenTerminalStatus,
 } from '@overseeker/shared'
 import {
@@ -23,7 +27,20 @@ import {
 import type { CreateDeviceInput, UpdateDeviceInput } from '../api.js'
 import { Hint } from './Hint.js'
 import { DeviceSharing } from './DeviceSharing.js'
-import { Banner, Button, ButtonGroup, EmptyState, Tabs, TabsList, TabsTrigger } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  EmptyState,
+  Field,
+  FieldGrid,
+  Input,
+  Select,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Tag,
+} from '../ui/index.js'
 
 interface DevicesProps {
   /** Bumped by shell shortcuts ("Add a device") to reveal the add form. */
@@ -51,6 +68,208 @@ const DEVICE_KINDS: DeviceKind[] = ['open-terminal', 'local']
 /** Base URLs must be absolute http(s), exactly like `POST /api/devices`. */
 const BASE_URL_PATTERN = /^https?:\/\/\S+$/i
 
+const SANDBOX_MODE_DESCRIPTIONS: Record<DeviceSandboxMode, string> = {
+  none: 'Direct host access; required for local SolidWorks / Autodesk COM.',
+  workspace: 'Isolated to one workspace folder (Container or OS sandbox).',
+  'read-only': 'Inspect workspace files without write or network access.',
+}
+
+function sandboxBadgeInfo(sandbox?: DeviceSandboxPolicy): {
+  label: string
+  tone: 'ok' | 'warn'
+  title: string
+} {
+  const mode = sandbox?.mode ?? 'none'
+  if (mode === 'workspace') {
+    const details = [
+      `backend: ${sandbox?.backend ?? 'auto'}`,
+      `network: ${sandbox?.network ?? 'none'}`,
+      sandbox?.workspaceRoot ? `root: ${sandbox.workspaceRoot}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ')
+    return {
+      label: 'Sandboxed: Workspace',
+      tone: 'ok',
+      title: `${SANDBOX_MODE_DESCRIPTIONS.workspace} (${details})`,
+    }
+  }
+  if (mode === 'read-only') {
+    const details = [
+      `backend: ${sandbox?.backend ?? 'auto'}`,
+      `network: ${sandbox?.network ?? 'none'}`,
+      sandbox?.workspaceRoot ? `root: ${sandbox.workspaceRoot}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ')
+    return {
+      label: 'Sandboxed: Read-only',
+      tone: 'ok',
+      title: `${SANDBOX_MODE_DESCRIPTIONS['read-only']} (${details})`,
+    }
+  }
+  return {
+    label: 'No Sandbox',
+    tone: 'warn',
+    title: SANDBOX_MODE_DESCRIPTIONS.none,
+  }
+}
+
+function buildSandboxPolicy(
+  mode: DeviceSandboxMode,
+  backend: DeviceSandboxBackend,
+  network: DeviceSandboxNetwork,
+  workspaceRoot: string,
+): DeviceSandboxPolicy {
+  if (mode === 'none') {
+    return { mode: 'none', backend: 'auto', network: 'none' }
+  }
+  return {
+    mode,
+    backend,
+    network,
+    workspaceRoot: workspaceRoot.trim(),
+  }
+}
+
+function sandboxPoliciesMatch(
+  a: DeviceSandboxPolicy | undefined,
+  b: DeviceSandboxPolicy,
+): boolean {
+  const aMode = a?.mode ?? 'none'
+  const aBackend = a?.backend ?? 'auto'
+  const aNetwork = a?.network ?? 'none'
+  const aRoot = (a?.workspaceRoot ?? '').trim()
+  return (
+    aMode === b.mode &&
+    aBackend === b.backend &&
+    aNetwork === b.network &&
+    aRoot === (b.workspaceRoot ?? '').trim()
+  )
+}
+
+function detectLikelyMac(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /mac/i.test(navigator.platform || navigator.userAgent || '')
+}
+
+function DeviceSandboxFields({
+  idPrefix,
+  isLocalDevice = false,
+  mode,
+  backend,
+  network,
+  workspaceRoot,
+  onModeChange,
+  onBackendChange,
+  onNetworkChange,
+  onWorkspaceRootChange,
+}: {
+  idPrefix: string
+  isLocalDevice?: boolean
+  mode: DeviceSandboxMode
+  backend: DeviceSandboxBackend
+  network: DeviceSandboxNetwork
+  workspaceRoot: string
+  onModeChange: (next: DeviceSandboxMode) => void
+  onBackendChange: (next: DeviceSandboxBackend) => void
+  onNetworkChange: (next: DeviceSandboxNetwork) => void
+  onWorkspaceRootChange: (next: string) => void
+}) {
+  if (isLocalDevice) {
+    return (
+      <div className="device-sandbox-section">
+        <Field
+          label="Sandbox level"
+          htmlFor={`${idPrefix}-sandbox-mode`}
+          hint="Direct local hub devices cannot be sandboxed. Use an open-terminal device for Workspace or Read-only sandboxing."
+        >
+          <Select id={`${idPrefix}-sandbox-mode`} value="none" disabled>
+            <option value="none">No Sandbox (Full host — required for local kind)</option>
+          </Select>
+        </Field>
+      </div>
+    )
+  }
+
+  return (
+    <div className="device-sandbox-section">
+      <Field
+        label="Sandbox level"
+        htmlFor={`${idPrefix}-sandbox-mode`}
+        hint={SANDBOX_MODE_DESCRIPTIONS[mode]}
+      >
+        <Select
+          id={`${idPrefix}-sandbox-mode`}
+          value={mode}
+          onChange={(event) => onModeChange(event.target.value as DeviceSandboxMode)}
+        >
+          <option value="none">No Sandbox (Full host)</option>
+          <option value="workspace">Workspace sandbox</option>
+          <option value="read-only">Read-only sandbox</option>
+        </Select>
+      </Field>
+
+      {mode !== 'none' ? (
+        <>
+          <FieldGrid minColWidth={180}>
+            <Field label="Sandbox backend" htmlFor={`${idPrefix}-sandbox-backend`}>
+              <Select
+                id={`${idPrefix}-sandbox-backend`}
+                value={backend}
+                onChange={(event) =>
+                  onBackendChange(event.target.value as DeviceSandboxBackend)
+                }
+              >
+                <option value="auto">Auto (Container, else OS-native)</option>
+                <option value="container">Container (Docker / Podman)</option>
+                <option value="os-native">OS-native (Seatbelt / bwrap)</option>
+              </Select>
+            </Field>
+            <Field
+              label="Sandbox network"
+              htmlFor={`${idPrefix}-sandbox-network`}
+              hint="None (loopback-only) is macOS Seatbelt only; Full outbound keeps filesystem isolation and works with Container and Linux bwrap."
+            >
+              <Select
+                id={`${idPrefix}-sandbox-network`}
+                value={network}
+                onChange={(event) =>
+                  onNetworkChange(event.target.value as DeviceSandboxNetwork)
+                }
+              >
+                <option value="full">Full outbound (filesystem-isolated)</option>
+                <option value="none">None (macOS Seatbelt loopback-only)</option>
+                {network === 'allowlist' ? (
+                  <option value="allowlist" disabled>
+                    Allowlist (not enforced — pick Full or None)
+                  </option>
+                ) : null}
+              </Select>
+            </Field>
+          </FieldGrid>
+
+          <Field
+            label="Workspace root (required)"
+            htmlFor={`${idPrefix}-sandbox-root`}
+            hint="Absolute workspace folder on the device (e.g. /srv/workspace or C:\Projects\workspace). Filesystem roots and bare home directories are rejected."
+          >
+            <Input
+              id={`${idPrefix}-sandbox-root`}
+              placeholder="/path/to/workspace"
+              value={workspaceRoot}
+              required
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => onWorkspaceRootChange(event.target.value)}
+            />
+          </Field>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 export function Devices({
   revealTick,
   devices,
@@ -66,6 +285,10 @@ export function Devices({
   const [kind, setKind] = useState<DeviceKind>('open-terminal')
   const [baseUrl, setBaseUrl] = useState('')
   const [token, setToken] = useState('')
+  const [sandboxMode, setSandboxMode] = useState<DeviceSandboxMode>('none')
+  const [sandboxBackend, setSandboxBackend] = useState<DeviceSandboxBackend>('auto')
+  const [sandboxNetwork, setSandboxNetwork] = useState<DeviceSandboxNetwork>('full')
+  const [sandboxWorkspaceRoot, setSandboxWorkspaceRoot] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // The add form stays collapsed behind its button: the sidebar is narrow
@@ -86,6 +309,10 @@ export function Devices({
   const [editName, setEditName] = useState('')
   const [editBaseUrl, setEditBaseUrl] = useState('')
   const [editToken, setEditToken] = useState('')
+  const [editSandboxMode, setEditSandboxMode] = useState<DeviceSandboxMode>('none')
+  const [editSandboxBackend, setEditSandboxBackend] = useState<DeviceSandboxBackend>('auto')
+  const [editSandboxNetwork, setEditSandboxNetwork] = useState<DeviceSandboxNetwork>('none')
+  const [editSandboxWorkspaceRoot, setEditSandboxWorkspaceRoot] = useState('')
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState('')
 
@@ -192,6 +419,23 @@ export function Devices({
       }
     }
 
+    const effectiveSandboxMode: DeviceSandboxMode = isRemote ? sandboxMode : 'none'
+    if (effectiveSandboxMode !== 'none' && !sandboxWorkspaceRoot.trim()) {
+      setError('Enter an absolute workspace root directory for sandboxed mode, or select No Sandbox.')
+      return
+    }
+    if (effectiveSandboxMode !== 'none' && sandboxNetwork === 'allowlist') {
+      setError("Network allowlist mode is not yet enforced; choose 'Full outbound' or 'None'.")
+      return
+    }
+
+    const sandbox = buildSandboxPolicy(
+      effectiveSandboxMode,
+      sandboxBackend,
+      sandboxNetwork,
+      sandboxWorkspaceRoot,
+    )
+
     setBusy(true)
     setError('')
     try {
@@ -200,10 +444,15 @@ export function Devices({
         kind,
         baseUrl: isRemote ? baseUrl.trim() : undefined,
         token: isRemote ? token.trim() : undefined,
+        sandbox,
       })
       setName('')
       setBaseUrl('')
       setToken('')
+      setSandboxMode('none')
+      setSandboxBackend('auto')
+      setSandboxNetwork('full')
+      setSandboxWorkspaceRoot('')
       setAdding(false)
     } catch (err) {
       setError(errorMessage(err))
@@ -218,6 +467,10 @@ export function Devices({
     setEditName(device.name)
     setEditBaseUrl(device.kind === 'open-terminal' ? (device.config?.baseUrl ?? '') : '')
     setEditToken('')
+    setEditSandboxMode(device.kind === 'local' ? 'none' : (device.sandbox?.mode ?? 'none'))
+    setEditSandboxBackend(device.sandbox?.backend ?? 'auto')
+    setEditSandboxNetwork(device.sandbox?.network ?? 'full')
+    setEditSandboxWorkspaceRoot(device.sandbox?.workspaceRoot ?? '')
     setEditError('')
     setRowError(null)
     setConfirmingId(null)
@@ -228,6 +481,10 @@ export function Devices({
     setEditName('')
     setEditBaseUrl('')
     setEditToken('')
+    setEditSandboxMode('none')
+    setEditSandboxBackend('auto')
+    setEditSandboxNetwork('none')
+    setEditSandboxWorkspaceRoot('')
     setEditError('')
   }
 
@@ -269,6 +526,27 @@ export function Devices({
         }
         input.token = trimmedToken
       }
+    }
+
+    const effectiveEditMode: DeviceSandboxMode = device.kind === 'local' ? 'none' : editSandboxMode
+    if (effectiveEditMode !== 'none' && !editSandboxWorkspaceRoot.trim()) {
+      setEditError(
+        'Enter an absolute workspace root directory for sandboxed mode, or select No Sandbox.',
+      )
+      return
+    }
+    const nextSandbox = buildSandboxPolicy(
+      effectiveEditMode,
+      editSandboxBackend,
+      editSandboxNetwork,
+      editSandboxWorkspaceRoot,
+    )
+    if (!sandboxPoliciesMatch(device.sandbox, nextSandbox)) {
+      if (effectiveEditMode !== 'none' && editSandboxNetwork === 'allowlist') {
+        setEditError("Network allowlist mode is not yet enforced; choose 'Full outbound' or 'None'.")
+        return
+      }
+      input.sandbox = nextSandbox
     }
 
     setEditBusy(true)
@@ -495,6 +773,31 @@ export function Devices({
                       </>
                     ) : null}
 
+                    <DeviceSandboxFields
+                      idPrefix={`edit-device-${device.id}`}
+                      isLocalDevice={device.kind === 'local'}
+                      mode={editSandboxMode}
+                      backend={editSandboxBackend}
+                      network={editSandboxNetwork}
+                      workspaceRoot={editSandboxWorkspaceRoot}
+                      onModeChange={(next) => {
+                        setEditSandboxMode(next)
+                        setEditError('')
+                      }}
+                      onBackendChange={(next) => {
+                        setEditSandboxBackend(next)
+                        setEditError('')
+                      }}
+                      onNetworkChange={(next) => {
+                        setEditSandboxNetwork(next)
+                        setEditError('')
+                      }}
+                      onWorkspaceRootChange={(next) => {
+                        setEditSandboxWorkspaceRoot(next)
+                        setEditError('')
+                      }}
+                    />
+
                     {editError ? <Banner tone="danger">{editError}</Banner> : null}
 
                     <div className="device-inline-actions">
@@ -537,6 +840,14 @@ export function Devices({
                     >
                       {device.kind}
                     </span>
+                    {(() => {
+                      const sb = sandboxBadgeInfo(device.sandbox)
+                      return (
+                        <Tag tone={sb.tone} title={sb.title}>
+                          {sb.label}
+                        </Tag>
+                      )
+                    })()}
                     {device.disconnectedAt ? (
                       <span
                         className="badge badge-warn"
@@ -874,7 +1185,9 @@ export function Devices({
                 id="device-kind"
                 value={kind}
                 onChange={(event) => {
-                  setKind(event.target.value as DeviceKind)
+                  const nextKind = event.target.value as DeviceKind
+                  setKind(nextKind)
+                  if (nextKind === 'local') setSandboxMode('none')
                   setError('')
                 }}
               >
@@ -921,6 +1234,31 @@ export function Devices({
                 </div>
               </>
             ) : null}
+
+            <DeviceSandboxFields
+              idPrefix="create-device"
+              isLocalDevice={!isRemote}
+              mode={sandboxMode}
+              backend={sandboxBackend}
+              network={sandboxNetwork}
+              workspaceRoot={sandboxWorkspaceRoot}
+              onModeChange={(next) => {
+                setSandboxMode(next)
+                setError('')
+              }}
+              onBackendChange={(next) => {
+                setSandboxBackend(next)
+                setError('')
+              }}
+              onNetworkChange={(next) => {
+                setSandboxNetwork(next)
+                setError('')
+              }}
+              onWorkspaceRootChange={(next) => {
+                setSandboxWorkspaceRoot(next)
+                setError('')
+              }}
+            />
 
             {error ? <Banner tone="danger">{error}</Banner> : null}
             <div className="device-inline-actions">
@@ -990,6 +1328,11 @@ function PairNodeWizard({
   const [error, setError] = useState('')
   const [minting, setMinting] = useState(false)
   const [osTab, setOsTab] = useState<'unix' | 'windows'>('unix')
+  const [sandboxChoice, setSandboxChoice] = useState<'workspace' | 'none'>('workspace')
+  const [sandboxWorkspaceRoot, setSandboxWorkspaceRoot] = useState('')
+  const [sandboxNetwork, setSandboxNetwork] = useState<'none' | 'full'>(() =>
+    detectLikelyMac() ? 'none' : 'full',
+  )
   const [copied, setCopied] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [pairString, setPairString] = useState('')
@@ -1033,6 +1376,12 @@ function PairNodeWizard({
 
   async function handleMint() {
     if (minting) return
+    if (sandboxChoice === 'workspace' && !sandboxWorkspaceRoot.trim()) {
+      setError(
+        'Enter an absolute workspace folder path for Workspace sandbox, or select No Sandbox (full machine / desktop CAD).',
+      )
+      return
+    }
     setMinting(true)
     setError('')
     try {
@@ -1070,14 +1419,45 @@ function PairNodeWizard({
       } catch {
         throw new Error('The pairing string could not be decoded — copy the whole line from the installer output.')
       }
-      const record = parsed as { name?: unknown; baseUrl?: unknown; token?: unknown }
+      const record = parsed as {
+        name?: unknown
+        baseUrl?: unknown
+        token?: unknown
+        sandbox?: unknown
+      }
       const name = typeof record.name === 'string' ? record.name.trim() : ''
       const baseUrl = typeof record.baseUrl === 'string' ? record.baseUrl.trim() : ''
       const token = typeof record.token === 'string' ? record.token.trim() : ''
       if (!name || !BASE_URL_PATTERN.test(baseUrl) || !token) {
         throw new Error('The pairing string is missing a name, base URL or token.')
       }
-      await onCreate({ name, kind: 'open-terminal', baseUrl, token })
+      let parsedSandbox: DeviceSandboxPolicy | undefined
+      if (record.sandbox && typeof record.sandbox === 'object') {
+        const sb = record.sandbox as Record<string, unknown>
+        const sbMode =
+          sb.mode === 'workspace' || sb.mode === 'read-only' || sb.mode === 'none'
+            ? sb.mode
+            : undefined
+        if (sbMode) {
+          const sbBackend: DeviceSandboxBackend =
+            sb.backend === 'container' || sb.backend === 'os-native' || sb.backend === 'auto'
+              ? sb.backend
+              : 'auto'
+          const sbNetwork: DeviceSandboxNetwork =
+            sb.network === 'full' || sb.network === 'none' ? sb.network : 'full'
+          const sbRoot = typeof sb.workspaceRoot === 'string' ? sb.workspaceRoot.trim() : ''
+          if (sbMode === 'none' || sbRoot) {
+            parsedSandbox = buildSandboxPolicy(sbMode, sbBackend, sbNetwork, sbRoot)
+          }
+        }
+      }
+      await onCreate({
+        name,
+        kind: 'open-terminal',
+        baseUrl,
+        token,
+        ...(parsedSandbox ? { sandbox: parsedSandbox } : {}),
+      })
       setPairString('')
       onClose()
     } catch (err) {
@@ -1088,14 +1468,128 @@ function PairNodeWizard({
   }
 
   const hub = hubUrl.trim().replace(/\/+$/, '')
-  const command =
-    pairing && osTab === 'unix'
-      ? `curl -fsSL ${hub}/install.sh | bash -s -- --mode node --hub ${hub} --pair-code ${pairing.code}`
-      : pairing
-        ? `irm ${hub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${hub} -PairCode ${pairing.code}`
+  const cleanSandboxRoot = sandboxWorkspaceRoot.trim().replace(/[\r\n]/g, '')
+  const missingSandboxRoot = sandboxChoice === 'workspace' && !cleanSandboxRoot
+  const unixSandboxArgs =
+    sandboxChoice === 'workspace' && cleanSandboxRoot
+      ? ` --sandbox workspace --sandbox-network ${sandboxNetwork} --sandbox-root '${cleanSandboxRoot.replace(/'/g, `'\\''`)}'`
+      : sandboxChoice === 'none'
+        ? ' --sandbox none'
         : ''
+  const winSandboxArgs =
+    sandboxChoice === 'workspace' && cleanSandboxRoot
+      ? ` -Sandbox workspace -SandboxNetwork full -SandboxRoot '${cleanSandboxRoot.replace(/'/g, `''`)}'`
+      : sandboxChoice === 'none'
+        ? ' -Sandbox none'
+        : ''
+  const command =
+    !pairing || missingSandboxRoot
+      ? ''
+      : osTab === 'unix'
+        ? `curl -fsSL ${hub}/install.sh | bash -s -- --mode node --hub ${hub} --pair-code ${pairing.code}${unixSandboxArgs}`
+        : `irm ${hub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${hub} -PairCode ${pairing.code}${winSandboxArgs}`
   const secondsLeft = pairing ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000)) : 0
   const countdown = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`
+
+  const sandboxPicker = (
+    <div className="device-sandbox-section">
+      <div
+        className="first-run-sandbox-options"
+        role="radiogroup"
+        aria-label="Node execution sandbox"
+      >
+        <button
+          type="button"
+          role="radio"
+          aria-checked={sandboxChoice === 'workspace'}
+          className={
+            sandboxChoice === 'workspace'
+              ? 'first-run-sandbox-choice active'
+              : 'first-run-sandbox-choice'
+          }
+          onClick={() => {
+            setSandboxChoice('workspace')
+            setError('')
+            setCopied(false)
+          }}
+        >
+          <span className="first-run-sandbox-title">
+            <strong>Workspace sandbox</strong>
+            <Tag tone="ok">Recommended</Tag>
+          </span>
+          <span className="muted small first-run-sandbox-desc">
+            Isolated to one workspace folder (Container or OS sandbox).
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="radio"
+          aria-checked={sandboxChoice === 'none'}
+          className={
+            sandboxChoice === 'none'
+              ? 'first-run-sandbox-choice active'
+              : 'first-run-sandbox-choice'
+          }
+          onClick={() => {
+            setSandboxChoice('none')
+            setError('')
+            setCopied(false)
+          }}
+        >
+          <span className="first-run-sandbox-title">
+            <strong>No Sandbox (full machine / desktop CAD)</strong>
+            <Tag tone="warn">Full host</Tag>
+          </span>
+          <span className="muted small first-run-sandbox-desc">
+            Direct host access; required for local SolidWorks / Autodesk COM.
+          </span>
+        </button>
+      </div>
+
+      {sandboxChoice === 'workspace' ? (
+        <FieldGrid minColWidth={180}>
+          <Field
+            label="Workspace folder"
+            htmlFor="pair-sandbox-root"
+            hint="Absolute folder on the node (e.g. /srv/workspace or C:\Projects\workspace)."
+          >
+            <Input
+              id="pair-sandbox-root"
+              placeholder="/path/to/workspace"
+              value={sandboxWorkspaceRoot}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setSandboxWorkspaceRoot(event.target.value)
+                setError('')
+                setCopied(false)
+              }}
+            />
+          </Field>
+          <Field
+            label="Sandbox network"
+            htmlFor="pair-sandbox-network"
+            hint="Loopback-only is macOS Seatbelt only; Full outbound works on Container, Linux bwrap, and Windows."
+          >
+            <Select
+              id="pair-sandbox-network"
+              value={osTab === 'windows' ? 'full' : sandboxNetwork}
+              onChange={(event) => {
+                setSandboxNetwork(event.target.value as 'none' | 'full')
+                setCopied(false)
+              }}
+            >
+              <option value="full">Full outbound (Container / Linux / Windows / macOS)</option>
+              <option value="none" disabled={osTab === 'windows'}>
+                None — loopback-only (macOS Seatbelt only)
+              </option>
+            </Select>
+          </Field>
+        </FieldGrid>
+      ) : null}
+    </div>
+  )
 
   return (
     <div className="stack device-form pair-wizard">
@@ -1121,7 +1615,14 @@ function PairNodeWizard({
           </p>
           <Tabs
             value={osTab}
-            onValueChange={(value) => setOsTab(value as 'unix' | 'windows')}
+            onValueChange={(value) => {
+              const nextOs = value as 'unix' | 'windows'
+              setOsTab(nextOs)
+              if (nextOs === 'windows' && sandboxNetwork === 'none') {
+                setSandboxNetwork('full')
+              }
+              setCopied(false)
+            }}
             className="pair-os-tabs"
           >
             <TabsList aria-label="Node operating system">
@@ -1129,12 +1630,22 @@ function PairNodeWizard({
               <TabsTrigger value="windows">Windows</TabsTrigger>
             </TabsList>
           </Tabs>
-          <code className="pair-command">{command}</code>
+          {sandboxPicker}
+          {missingSandboxRoot ? (
+            <Banner tone="warn" role="alert">
+              Enter an absolute workspace folder above (or switch to No Sandbox) to generate the
+              sandboxed pairing command.
+            </Banner>
+          ) : (
+            <code className="pair-command">{command}</code>
+          )}
           <div className="device-inline-actions">
             <button
               type="button"
               className="ghost small"
+              disabled={!command}
               onClick={() => {
+                if (!command) return
                 void navigator.clipboard?.writeText(command)
                 setCopied(true)
               }}
@@ -1172,6 +1683,7 @@ function PairNodeWizard({
               onChange={(event) => setHubUrl(event.target.value)}
             />
           </div>
+          {sandboxPicker}
           {error ? <Banner tone="danger">{error}</Banner> : null}
           <div className="device-inline-actions">
             <button
