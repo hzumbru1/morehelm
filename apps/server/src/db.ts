@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '56'
+export const SCHEMA_VERSION = '57'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -743,7 +743,7 @@ CREATE TABLE IF NOT EXISTS rich_artifacts (
   project_id        TEXT,
   source_message_id TEXT,
   source_ref        TEXT,
-  kind              TEXT NOT NULL CHECK (kind IN ('document', 'sheet', 'slides', 'app')),
+  kind              TEXT NOT NULL CHECK (kind IN ('document', 'sheet', 'slides', 'app', 'model3d')),
   title             TEXT NOT NULL,
   origin            TEXT NOT NULL CHECK (origin IN ('run', 'user')),
   created_by        TEXT,
@@ -1085,11 +1085,11 @@ CREATE TABLE IF NOT EXISTS user_memory_settings (
   PRIMARY KEY (org_id, user_id)
 );
 
--- Interactive HTML app artifacts (schema version 28): widen
--- rich_artifacts_kind_check on upgraded databases to include 'app'.
+-- Interactive HTML app artifacts (schema version 28) & 3D model artifacts (schema version 57):
+-- widen rich_artifacts_kind_check on upgraded databases to include 'app' and 'model3d'.
 ALTER TABLE rich_artifacts DROP CONSTRAINT IF EXISTS rich_artifacts_kind_check;
 ALTER TABLE rich_artifacts
-  ADD CONSTRAINT rich_artifacts_kind_check CHECK (kind IN ('document', 'sheet', 'slides', 'app'));
+  ADD CONSTRAINT rich_artifacts_kind_check CHECK (kind IN ('document', 'sheet', 'slides', 'app', 'model3d'));
 
 -- Research mode (schema version 29): long-running multi-source
 -- runs tracked alongside Mission Control and culminating in a report artifact.
@@ -1917,7 +1917,7 @@ CREATE TABLE IF NOT EXISTS artifact_comments (
   artifact_id         TEXT NOT NULL REFERENCES rich_artifacts(id) ON DELETE CASCADE,
   parent_id           TEXT REFERENCES artifact_comments(id) ON DELETE CASCADE,
   author_user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  anchor_kind         TEXT NOT NULL CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'general')),
+  anchor_kind         TEXT NOT NULL CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'model3d_point', 'general')),
   anchor_ref          TEXT,
   anchor_quote        TEXT,
   body                TEXT NOT NULL,
@@ -1979,6 +1979,32 @@ ALTER TABLE org_governance_policies
   ADD COLUMN IF NOT EXISTS allow_auto_approve_unsandboxed INTEGER NOT NULL DEFAULT 1
     CHECK (allow_auto_approve_unsandboxed IN (0, 1));
 -- END schema v56.
+
+-- BEGIN schema v57: 3D model artifacts (artifact_blobs, model3d kind, model3d_point comments).
+CREATE TABLE IF NOT EXISTS artifact_blobs (
+  id          TEXT PRIMARY KEY,
+  org_id      TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  sha256      TEXT NOT NULL,
+  mime_type   TEXT NOT NULL,
+  filename    TEXT NOT NULL,
+  byte_length INTEGER NOT NULL,
+  data        BYTEA NOT NULL,
+  created_by  TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_blobs_org_id
+  ON artifact_blobs (org_id, id);
+
+ALTER TABLE rich_artifacts DROP CONSTRAINT IF EXISTS rich_artifacts_kind_check;
+ALTER TABLE rich_artifacts
+  ADD CONSTRAINT rich_artifacts_kind_check
+  CHECK (kind IN ('document', 'sheet', 'slides', 'app', 'model3d'));
+
+ALTER TABLE artifact_comments DROP CONSTRAINT IF EXISTS artifact_comments_anchor_kind_check;
+ALTER TABLE artifact_comments
+  ADD CONSTRAINT artifact_comments_anchor_kind_check
+  CHECK (anchor_kind IN ('document_lines', 'sheet_range', 'model3d_point', 'general'));
+-- END schema v57.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

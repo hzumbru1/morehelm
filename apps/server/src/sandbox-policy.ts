@@ -1,0 +1,375 @@
+/**
+ * Hub-side node sandbox policy validation and conversation tool auto-approval
+ * decision logic (schema v56).
+ *
+ * Pure, fail-closed helpers shared by the device registry routes, conversation
+ * routes, chat execution enforcement, and `AcpHarness`.
+ */
+import { homedir } from 'node:os'
+import type {
+  ConversationApprovalMode,
+  DeviceSandboxBackend,
+  DeviceSandboxMode,
+  DeviceSandboxNetwork,
+  DeviceSandboxPolicy,
+} from '@overseeker/shared'
+import { BadRequestError } from './tenancy.js'
+
+export const DEVICE_SANDBOX_MODES: readonly DeviceSandboxMode[] = [
+  'none',
+  'read-only',
+  'workspace',
+] as const
+
+export const DEVICE_SANDBOX_BACKENDS: readonly DeviceSandboxBackend[] = [
+  'auto',
+  'container',
+  'os-native',
+] as const
+
+export const DEVICE_SANDBOX_NETWORKS: readonly DeviceSandboxNetwork[] = [
+  'none',
+  'allowlist',
+  'full',
+] as const
+
+export const CONVERSATION_APPROVAL_MODES: readonly ConversationApprovalMode[] = [
+  'ask',
+  'auto_sandbox',
+  'auto_all',
+] as const
+
+export const DEFAULT_DEVICE_SANDBOX_POLICY: Readonly<DeviceSandboxPolicy> = Object.freeze({
+  mode: 'none',
+  backend: 'auto',
+  network: 'none',
+})
+
+const MAX_WORKSPACE_ROOT_LENGTH = 1024
+
+/** ASCII control characters (0x00–0x1f, 0x7f) and Unicode line separators. */
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f\u2028\u2029]/
+
+/** Windows absolute drive path prefix (`C:\...` or `C:/...`). */
+const WINDOWS_DRIVE_ABS_RE = /^([A-Za-z]):[\\/]/
+
+/**
+ * Validate and normalize a device sandbox workspace root path.
+ *
+ * Rejects empty strings, control characters/newlines, relative paths, `~` home
+ * references, `..` traversal segments, UNC/device prefixes, filesystem roots
+ * (`/` or `C:\` / `C:/`), and bare home directories (`/Users/<name>`,
+ * `/home/<name>`, `C:\Users\<name>`, `/root`, or the current host `homedir()`).
+ */
+export function validateSandboxWorkspaceRoot(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('sandbox workspaceRoot must be a string')
+  }
+  if (CONTROL_CHAR_RE.test(raw)) {
+    throw new BadRequestError('sandbox workspaceRoot must not contain control characters or newlines')
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    throw new BadRequestError('sandbox workspaceRoot is required')
+  }
+  if (trimmed.length > MAX_WORKSPACE_ROOT_LENGTH) {
+    throw new BadRequestError(
+      `sandbox workspaceRoot must be ${MAX_WORKSPACE_ROOT_LENGTH} characters or fewer`,
+    )
+  }
+  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    throw new BadRequestError(
+      'sandbox workspaceRoot must be an explicit absolute project directory, not "~"',
+    )
+  }
+  if (trimmed.startsWith('//') || trimmed.startsWith('\\\\')) {
+    throw new BadRequestError('sandbox workspaceRoot must be a local absolute path')
+  }
+
+  // Reject any `..` traversal segment regardless of separator style.
+  const rawSegments = trimmed.split(/[\\/]/)
+  if (rawSegments.includes('..')) {
+    throw new BadRequestError('sandbox workspaceRoot must not contain ".." path traversal segments')
+  }
+
+  const winMatch = WINDOWS_DRIVE_ABS_RE.exec(trimmed)
+  if (winMatch) {
+    const drive = winMatch[1]!.toUpperCase()
+    const parts = trimmed
+      .slice(2)
+      .split(/[\\/]/)
+      .filter((segment) => segment.length > 0 && segment !== '.')
+    if (parts.length === 0) {
+      throw new BadRequestError('sandbox workspaceRoot cannot be a filesystem root')
+    }
+    const firstLower = parts[0]!.toLowerCase()
+    if (firstLower === 'users' && parts.length <= 2) {
+      throw new BadRequestError(
+        'sandbox workspaceRoot cannot be a bare home directory; choose a dedicated workspace subfolder',
+      )
+    }
+    const normalized = `${drive}:\\${parts.join('\\')}`
+    const envProfile = process.env.USERPROFILE?.trim()
+    if (envProfile && WINDOWS_DRIVE_ABS_RE.test(envProfile)) {
+      const profileParts = envProfile
+        .slice(2)
+        .split(/[\\/]/)
+        .filter((segment) => segment.length > 0 && segment !== '.')
+      const normalizedProfile = `${envProfile[0]!.toUpperCase()}:\\${profileParts.join('\\')}`
+      if (normalized.toLowerCase() === normalizedProfile.toLowerCase()) {
+        throw new BadRequestError(
+          'sandbox workspaceRoot cannot be a bare home directory; choose a dedicated workspace subfolder',
+        )
+      }
+    }
+    return normalized
+  }
+
+  if (!trimmed.startsWith('/')) {
+    throw new BadRequestError('sandbox workspaceRoot must be an absolute path')
+  }
+
+  const parts = trimmed
+    .split('/')
+    .filter((segment) => segment.length > 0 && segment !== '.')
+  if (parts.length === 0) {
+    throw new BadRequestError('sandbox workspaceRoot cannot be the filesystem root "/"')
+  }
+  const firstLower = parts[0]!.toLowerCase()
+  if (firstLower === 'root' && parts.length === 1) {
+    throw new BadRequestError(
+      'sandbox workspaceRoot cannot be the bare home directory "/root"; choose a dedicated workspace subfolder',
+    )
+  }
+  if ((firstLower === 'users' || firstLower === 'home') && parts.length <= 2) {
+    throw new BadRequestError(
+      'sandbox workspaceRoot cannot be a bare home directory; choose a dedicated workspace subfolder',
+    )
+  }
+  const normalized = `/${parts.join('/')}`
+  const hostHome = normalizePosixPath(homedir())
+  if (hostHome && normalized === hostHome) {
+    throw new BadRequestError(
+      'sandbox workspaceRoot cannot be a bare home directory; choose a dedicated workspace subfolder',
+    )
+  }
+  return normalized
+}
+
+function normalizePosixPath(value: string): string | null {
+  if (!value || !value.startsWith('/')) return null
+  const parts = value
+    .split('/')
+    .filter((segment) => segment.length > 0 && segment !== '.')
+  if (parts.length === 0) return '/'
+  return `/${parts.join('/')}`
+}
+
+/**
+ * Parse and validate a `DeviceSandboxPolicy` payload from a device API request.
+ *
+ * - `mode`: required (`'none' | 'read-only' | 'workspace'`)
+ * - `backend`: optional, defaults to `'auto'` (`'auto' | 'container' | 'os-native'`)
+ * - `network`: optional, defaults to `'none'` (`'none' | 'allowlist' | 'full'`)
+ * - `workspaceRoot`: required and validated via {@link validateSandboxWorkspaceRoot}
+ *   whenever `mode !== 'none'`; optional and stripped when `mode === 'none'`.
+ */
+export function parseDeviceSandboxPolicy(raw: unknown): DeviceSandboxPolicy {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new BadRequestError('sandbox must be an object')
+  }
+  const rec = raw as Record<string, unknown>
+
+  if (
+    typeof rec.mode !== 'string' ||
+    !DEVICE_SANDBOX_MODES.includes(rec.mode as DeviceSandboxMode)
+  ) {
+    throw new BadRequestError(
+      `sandbox.mode must be one of: ${DEVICE_SANDBOX_MODES.join(', ')}`,
+    )
+  }
+  const mode = rec.mode as DeviceSandboxMode
+
+  let backend: DeviceSandboxBackend = 'auto'
+  if (rec.backend !== undefined) {
+    if (
+      typeof rec.backend !== 'string' ||
+      !DEVICE_SANDBOX_BACKENDS.includes(rec.backend as DeviceSandboxBackend)
+    ) {
+      throw new BadRequestError(
+        `sandbox.backend must be one of: ${DEVICE_SANDBOX_BACKENDS.join(', ')}`,
+      )
+    }
+    backend = rec.backend as DeviceSandboxBackend
+  }
+
+  let network: DeviceSandboxNetwork = 'none'
+  if (rec.network !== undefined) {
+    if (
+      typeof rec.network !== 'string' ||
+      !DEVICE_SANDBOX_NETWORKS.includes(rec.network as DeviceSandboxNetwork)
+    ) {
+      throw new BadRequestError(
+        `sandbox.network must be one of: ${DEVICE_SANDBOX_NETWORKS.join(', ')}`,
+      )
+    }
+    network = rec.network as DeviceSandboxNetwork
+  }
+
+  if (mode === 'none') {
+    if (
+      rec.workspaceRoot !== undefined &&
+      rec.workspaceRoot !== null &&
+      typeof rec.workspaceRoot !== 'string'
+    ) {
+      throw new BadRequestError('sandbox.workspaceRoot must be a string')
+    }
+    return { mode, backend, network }
+  }
+
+  if (typeof rec.workspaceRoot !== 'string') {
+    throw new BadRequestError(
+      'sandbox.workspaceRoot is required when sandbox.mode is "read-only" or "workspace"',
+    )
+  }
+  const workspaceRoot = validateSandboxWorkspaceRoot(rec.workspaceRoot)
+  return { mode, backend, network, workspaceRoot }
+}
+
+/** Parse and validate a `ConversationApprovalMode` value. */
+export function parseConversationApprovalMode(raw: unknown): ConversationApprovalMode {
+  if (
+    typeof raw !== 'string' ||
+    !CONVERSATION_APPROVAL_MODES.includes(raw as ConversationApprovalMode)
+  ) {
+    throw new BadRequestError(
+      `approvalMode must be one of: ${CONVERSATION_APPROVAL_MODES.join(', ')}`,
+    )
+  }
+  return raw as ConversationApprovalMode
+}
+
+/** Build a clean `DeviceSandboxPolicy` from database device columns (with safe defaults). */
+export function deviceSandboxPolicyFromRow(row: {
+  sandbox_mode?: string | null
+  sandbox_backend?: string | null
+  sandbox_network?: string | null
+  sandbox_workspace_root?: string | null
+}): DeviceSandboxPolicy {
+  const mode: DeviceSandboxMode =
+    row.sandbox_mode === 'read-only' || row.sandbox_mode === 'workspace'
+      ? row.sandbox_mode
+      : 'none'
+  const backend: DeviceSandboxBackend =
+    row.sandbox_backend === 'container' || row.sandbox_backend === 'os-native'
+      ? row.sandbox_backend
+      : 'auto'
+  const network: DeviceSandboxNetwork =
+    row.sandbox_network === 'allowlist' || row.sandbox_network === 'full'
+      ? row.sandbox_network
+      : 'none'
+  if (mode !== 'none' && typeof row.sandbox_workspace_root === 'string') {
+    const trimmed = row.sandbox_workspace_root.trim()
+    if (trimmed.length > 0) {
+      return { mode, backend, network, workspaceRoot: trimmed }
+    }
+  }
+  return { mode, backend, network }
+}
+
+/** True when two `DeviceSandboxPolicy` objects are identical. */
+export function sandboxPoliciesEqual(a: DeviceSandboxPolicy, b: DeviceSandboxPolicy): boolean {
+  return (
+    a.mode === b.mode &&
+    a.backend === b.backend &&
+    a.network === b.network &&
+    (a.workspaceRoot ?? undefined) === (b.workspaceRoot ?? undefined)
+  )
+}
+
+/** Canonical tool names for hub GUI automation (computer-use + My Chrome browser bridge). */
+const HUB_GUI_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'desktop_status',
+  'desktop_screenshot',
+  'desktop_click',
+  'desktop_type',
+  'desktop_key',
+  'desktop_scroll',
+  'chrome_list_approved_tabs',
+  'chrome_read_tab',
+  'chrome_screenshot_tab',
+  'chrome_click',
+  'chrome_fill',
+  'chrome_scroll',
+])
+
+/**
+ * True when a tool name identifies a hub computer-use or browser-bridge GUI tool
+ * (bare or namespaced under `overseeker-desktop` / `overseeker-chrome`).
+ */
+export function isHubGuiToolName(name: string | null | undefined): boolean {
+  if (!name) return false
+  const normalized = name.trim().toLowerCase()
+  if (!normalized) return false
+  if (HUB_GUI_TOOL_NAMES.has(normalized)) return true
+  return (
+    normalized.startsWith('overseeker-desktop_') ||
+    normalized.startsWith('overseeker-desktop:') ||
+    normalized.startsWith('overseeker-chrome_') ||
+    normalized.startsWith('overseeker-chrome:')
+  )
+}
+
+export type EffectiveApprovalDecision =
+  | 'deny_plan'
+  | 'deny_readonly'
+  | 'auto_approve'
+  | 'ask'
+
+export interface EffectiveApprovalDecisionInput {
+  approvalMode: ConversationApprovalMode
+  planMode: boolean
+  deviceSandboxMode: DeviceSandboxMode
+  allowAutoApproveUnsandboxed: boolean
+  toolName: string | undefined
+  isReadOnlyTool: boolean
+  isHubGuiTool: boolean
+}
+
+/**
+ * Resolve the authoritative hub-side permission decision for one ACP tool
+ * permission request.
+ *
+ * Precedence (highest to lowest):
+ * 1. Plan Mode (`planMode && !isReadOnlyTool`) -> `'deny_plan'` (always wins over `auto_all`)
+ * 2. Read-only sandbox (`deviceSandboxMode === 'read-only' && !isReadOnlyTool`) -> `'deny_readonly'`
+ * 3. Hub GUI tools (computer-use / browser-bridge) -> `'ask'` (never silently auto-approved)
+ * 4. `approvalMode === 'ask'` -> `'ask'`
+ * 5. `approvalMode === 'auto_sandbox'` -> `'auto_approve'` iff `deviceSandboxMode !== 'none'`, else `'ask'`
+ * 6. `approvalMode === 'auto_all'` -> `'auto_approve'` iff `deviceSandboxMode !== 'none' || allowAutoApproveUnsandboxed`, else `'ask'`
+ */
+export function resolveEffectiveApprovalDecision(
+  input: EffectiveApprovalDecisionInput,
+): EffectiveApprovalDecision {
+  if (input.planMode && !input.isReadOnlyTool) {
+    return 'deny_plan'
+  }
+  if (input.deviceSandboxMode === 'read-only' && !input.isReadOnlyTool) {
+    return 'deny_readonly'
+  }
+  if (input.isHubGuiTool) {
+    return 'ask'
+  }
+  if (input.approvalMode === 'ask') {
+    return 'ask'
+  }
+  if (input.approvalMode === 'auto_sandbox') {
+    return input.deviceSandboxMode !== 'none' ? 'auto_approve' : 'ask'
+  }
+  if (input.approvalMode === 'auto_all') {
+    return input.deviceSandboxMode !== 'none' || input.allowAutoApproveUnsandboxed
+      ? 'auto_approve'
+      : 'ask'
+  }
+  return 'ask'
+}

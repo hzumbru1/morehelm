@@ -193,6 +193,22 @@ function isWebSearchGrantExpr(ctx: Context, expr: ts.Expression): boolean {
   )
 }
 
+/** Check if an expression is `registry.resolveGrant(...)` in `routes/cad.ts` (run-scoped CAD MCP grant). */
+function isCadMcpGrantExpr(ctx: Context, expr: ts.Expression): boolean {
+  if (ctx.file.rel !== 'routes/cad.ts') return false
+  const inner = unwrap(expr)
+  if (ts.isConditionalExpression(inner)) {
+    if (isNullOrUndefinedLiteral(inner.whenFalse)) return isCadMcpGrantExpr(ctx, inner.whenTrue)
+    if (isNullOrUndefinedLiteral(inner.whenTrue)) return isCadMcpGrantExpr(ctx, inner.whenFalse)
+    return false
+  }
+  return (
+    ts.isCallExpression(inner) &&
+    ts.isPropertyAccessExpression(inner.expression) &&
+    inner.expression.name.text === 'resolveGrant'
+  )
+}
+
 /** Helpers returning org ids for an authenticated user (checked against arg 1). */
 const USER_ORG_ID_SOURCES: ReadonlySet<string> = new Set([
   'routes/activity.ts:userOrgIds',
@@ -1235,6 +1251,12 @@ function resolvePropertyOnExpr(
   if (isWebSearchGrantExpr(ctx, inner) && props.length === 1) {
     if (props[0] === 'orgId') return { kind: 'org', detail: 'web-search grant.orgId' }
     if (props[0] === 'userId') return { kind: 'user', detail: 'web-search grant.userId' }
+  }
+
+  // Run-scoped 3D CAD MCP grant (`registry.resolveGrant(token)` in routes/cad.ts)
+  if (isCadMcpGrantExpr(ctx, inner) && props.length === 1) {
+    if (props[0] === 'orgId') return { kind: 'org', detail: 'cad-mcp grant.orgId' }
+    if (props[0] === 'userId') return { kind: 'user', detail: 'cad-mcp grant.userId' }
   }
 
   // Local variable indirection

@@ -44,6 +44,7 @@ import { revokeComputerUseGrantsForUser } from './computer-use.js'
 import { revokeConnectorGrantsForUser } from './connector-mcp-proxy.js'
 import { revokeSharedModelGrantsForUser } from './shared-models.js'
 import { revokeBrowserBridgeForUser } from './browser-bridge.js'
+import { revokeCadMcpGrantsForUser } from './cad-mcp.js'
 import type { BrowserTabCloseFn } from './device-grants.js'
 import { createNotification } from './notifications.js'
 import {
@@ -440,6 +441,7 @@ export async function cleanupOrgMemberData(
   }
   revokeComputerUseGrantsForUser(orgId, userId)
   revokeBrowserBridgeForUser(orgId, userId)
+  revokeCadMcpGrantsForUser(orgId, userId)
   return {
     invitesRevoked,
     scimTokensRevoked,
@@ -533,6 +535,7 @@ export async function offboardLiveMemberWork(
   revokeSharedModelGrantsForUser(orgId, userId)
   deps.clearUserAllowlists?.(orgId, userId)
   revokeBrowserBridgeForUser(orgId, userId)
+  revokeCadMcpGrantsForUser(orgId, userId)
   const [runResult, ephemeralSessionsDisposed] = await Promise.all([
     deps.runs
       ? deps.runs.cancelForUser(

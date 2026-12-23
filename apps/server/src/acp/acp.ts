@@ -47,9 +47,16 @@ import {
   type SessionUpdate,
   type UsageUpdate,
 } from '@agentclientprotocol/sdk'
-import type { HarnessId, StreamEvent, Usage } from '@overseeker/shared'
+import type {
+  ConversationApprovalMode,
+  DeviceSandboxMode,
+  HarnessId,
+  StreamEvent,
+  Usage,
+} from '@overseeker/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
+import { isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
 import type {
   AcpSessionCheckout,
   AcpSessionPool,
@@ -116,6 +123,19 @@ export interface AcpHarnessOptions {
    * persist inside a warm process.
    */
   allowPoolReturn?: boolean
+  /** Per-conversation tool approval mode (`ask` | `auto_sandbox` | `auto_all`). */
+  approvalMode?: ConversationApprovalMode
+  /** Sandbox mode of the target device (`none` | `read-only` | `workspace`). */
+  deviceSandboxMode?: DeviceSandboxMode
+  /** Org governance flag permitting `auto_all` on `none` devices (default `true`). */
+  allowAutoApproveUnsandboxed?: boolean
+  /** Audit callback invoked whenever the harness auto-approves a tool permission request. */
+  onAutoApprovedTool?: (info: {
+    tool: string
+    toolCallId: string
+    mode: ConversationApprovalMode
+    sandboxMode: DeviceSandboxMode
+  }) => void
 }
 
 /**
@@ -592,6 +612,21 @@ export function hubDesktopTool(name: string): string | null {
  * gets its card shown instead of a standing grant nobody gave. Plan
  * mode is checked before this is ever reached, so its refusal stands.
  */
+/**
+ * Pick a genuine single-use allow option (`kind === 'allow_once'`, or untyped
+ * `once` / `allow_once` option id). Never falls back to `allow_always`.
+ */
+export function findAllowOnceOption(
+  options: readonly { optionId: string; name: string; kind?: string }[],
+): string | null {
+  const once = options.find(
+    (option) =>
+      option.kind === 'allow_once' ||
+      (option.kind === undefined && (option.optionId === 'once' || option.optionId === 'allow_once')),
+  )
+  return once?.optionId ?? null
+}
+
 export function hubDesktopAllowOnceOption(
   name: string | null | undefined,
   options: readonly { optionId: string; name: string; kind?: string }[],
@@ -599,12 +634,7 @@ export function hubDesktopAllowOnceOption(
 ): string | null {
   if (!input.desktopMcpAttached || !name) return null
   if (!hubDesktopTool(name)) return null
-  const once = options.find(
-    (option) =>
-      option.kind === 'allow_once' ||
-      (option.kind === undefined && (option.optionId === 'once' || option.optionId === 'allow_once')),
-  )
-  return once?.optionId ?? null
+  return findAllowOnceOption(options)
 }
 
 /**
@@ -1691,17 +1721,70 @@ export class AcpHarness implements HarnessRun {
       return Promise.resolve({ outcome: { outcome: 'cancelled' } })
     }
 
+    const approvalMode: ConversationApprovalMode = this.options.approvalMode ?? 'ask'
+    const deviceSandboxMode: DeviceSandboxMode = this.options.deviceSandboxMode ?? 'none'
+    const allowAutoApproveUnsandboxed = this.options.allowAutoApproveUnsandboxed ?? true
+    const isReadOnlyTool = Boolean(
+      toolCall.name &&
+        isPlanModeToolAllowed(toolCall.name, { desktopMcpAttached: this.desktopMcpAttached }),
+    )
+
     // The hub's own desktop tools don't get a second card here. The hub
     // asks in the call path itself, once per run, with the first action
     // in view; answering allow-once now is what lets the call reach that
     // gate. A lookalike name, a run that never attached the server, or
     // a harness with no allow-once option all fall through to the
-    // ordinary card below. Plan mode already had its say above.
-    const hubDesktopOption = hubDesktopAllowOnceOption(toolCall.name, params.options, {
-      desktopMcpAttached: this.desktopMcpAttached,
+    // ordinary card below. Plan mode already had its say above, and a
+    // read-only sandbox still denies mutating tools below.
+    if (deviceSandboxMode !== 'read-only' || isReadOnlyTool) {
+      const hubDesktopOption = hubDesktopAllowOnceOption(toolCall.name, params.options, {
+        desktopMcpAttached: this.desktopMcpAttached,
+      })
+      if (hubDesktopOption) {
+        return Promise.resolve({ outcome: { outcome: 'selected', optionId: hubDesktopOption } })
+      }
+    }
+
+    // Consult the hub's sandbox + conversation approval policy before prompting.
+    // Plan mode already ran above, and read-only sandboxes deny mutating tools
+    // here as defense-in-depth even when approvalMode is `auto_all`. Hub GUI
+    // tools are never silently auto-approved.
+    const isHubGuiTool = isHubGuiToolName(toolCall.name) || isHubGuiToolName(toolCall.title)
+    const approvalDecision = resolveEffectiveApprovalDecision({
+      approvalMode,
+      planMode: this.diagnostics.planMode,
+      deviceSandboxMode,
+      allowAutoApproveUnsandboxed,
+      toolName: toolCall.name ?? undefined,
+      isReadOnlyTool,
+      isHubGuiTool,
     })
-    if (hubDesktopOption) {
-      return Promise.resolve({ outcome: { outcome: 'selected', optionId: hubDesktopOption } })
+    if (approvalDecision === 'deny_plan' || approvalDecision === 'deny_readonly') {
+      if (approvalDecision === 'deny_plan') this.diagnostics.planModeBlocked += 1
+      return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+    }
+    if (approvalDecision === 'auto_approve') {
+      const allowOnceOptionId = findAllowOnceOption(params.options)
+      if (allowOnceOptionId) {
+        this.emitEvent({
+          type: 'permission.auto_approved',
+          tool,
+          toolCallId: toolCall.toolCallId,
+          approvalMode,
+          sandboxMode: deviceSandboxMode,
+        })
+        try {
+          this.options.onAutoApprovedTool?.({
+            tool,
+            toolCallId: toolCall.toolCallId,
+            mode: approvalMode,
+            sandboxMode: deviceSandboxMode,
+          })
+        } catch {
+          /* audit hook failures must never break the run */
+        }
+        return Promise.resolve({ outcome: { outcome: 'selected', optionId: allowOnceOptionId } })
+      }
     }
 
     // Register the pending answer before emitting so a consumer that answers
@@ -2117,6 +2200,7 @@ export class AcpHarness implements HarnessRun {
       event.type === 'tool.call' ||
       event.type === 'tool.result' ||
       event.type === 'permission.request' ||
+      event.type === 'permission.auto_approved' ||
       event.type === 'compaction'
     ) {
       this.emittedTurnOutput = true

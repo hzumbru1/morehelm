@@ -943,6 +943,13 @@ export type StreamEvent =
       allowForChatEligible?: boolean
     }
   | {
+      type: 'permission.auto_approved'
+      tool: string
+      toolCallId: string
+      approvalMode: ConversationApprovalMode
+      sandboxMode: DeviceSandboxMode
+    }
+  | {
       /**
        * The hub itself is asking, before it dispatches the first
        * mutating desktop tool of a run. Unlike `permission.request`

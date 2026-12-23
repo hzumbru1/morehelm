@@ -12,7 +12,13 @@
  * org owner/admin; see the DELETE route.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ChatAttachment, ChatMessage, Conversation, HarnessId } from '@overseeker/shared'
+import type {
+  ChatAttachment,
+  ChatMessage,
+  Conversation,
+  ConversationApprovalMode,
+  HarnessId,
+} from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -57,6 +63,7 @@ import {
   interruptBrowserBridgeForPlanMode,
   revokeBrowserBridgeForConversation,
 } from '../browser-bridge.js'
+import { revokeCadMcpGrantsForConversation } from '../cad-mcp.js'
 import {
   parseConversationEnabledConnectors,
   parseStoredEnabledConnectors,
@@ -71,6 +78,7 @@ import {
 } from '../conversation-cold-archive.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
+import { parseConversationApprovalMode } from '../sandbox-policy.js'
 
 export const CONVERSATION_HARNESSES: readonly HarnessId[] = ['mock', 'opencode']
 
@@ -123,10 +131,12 @@ export interface ConversationRow {
   steering_note_budget_tokens?: number | null
   /** Active branch leaf message id (schema v55), or null for empty / legacy linear chats. */
   active_leaf_message_id?: string | null
+  /** Tool approval mode for this conversation (schema v56). */
+  approval_mode?: ConversationApprovalMode | null
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id, approval_mode`
 
 export interface MessageRow {
   id: string
@@ -221,6 +231,10 @@ export function rowToConversation(row: ConversationRow): Conversation {
   if (row.project_id) conversation.projectId = row.project_id
   if (row.archived_at) conversation.archivedAt = row.archived_at
   if (row.cold_archived_at) conversation.coldArchivedAt = row.cold_archived_at
+  conversation.approvalMode =
+    row.approval_mode === 'auto_sandbox' || row.approval_mode === 'auto_all'
+      ? row.approval_mode
+      : 'ask'
   return conversation
 }
 
@@ -831,6 +845,8 @@ export async function createConversation(
   // boolean is accepted; anything else is a 400 (see
   // parseConversationPlanMode). Defaults to normal mode.
   const planMode = parseConversationPlanMode(body.planMode)
+  const approvalMode: ConversationApprovalMode =
+    body.approvalMode === undefined ? 'ask' : parseConversationApprovalMode(body.approvalMode)
   const computerUse = parseConversationComputerUse(body.computerUse)
   const browserBridge = parseConversationBrowserBridge(body.browserBridge)
   if (computerUse && device.kind !== 'open-terminal') {
@@ -949,11 +965,12 @@ export async function createConversation(
   if (browserBridge) conversation.browserBridge = true
   if (enabledMcpServers !== null) conversation.enabledMcpServers = enabledMcpServers
   if (projectId) conversation.projectId = projectId
+  conversation.approvalMode = approvalMode
   const enabledMcpServersJson =
     enabledMcpConsents !== null ? JSON.stringify(enabledMcpConsents) : null
   await db.run(
-    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, approval_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [
       conversation.id,
       conversation.orgId,
@@ -963,6 +980,7 @@ export async function createConversation(
       model,
       cwd,
       planMode ? 1 : 0,
+      approvalMode,
       computerUse ? 1 : 0,
       browserBridge ? 1 : 0,
       enabledMcpServersJson,
@@ -985,6 +1003,7 @@ export async function createConversation(
       ...(model ? { model } : {}),
       ...(cwd ? { cwd } : {}),
       ...(planMode ? { planMode } : {}),
+      ...(approvalMode !== 'ask' ? { approvalMode } : {}),
       ...(computerUse ? { computerUse } : {}),
       ...(browserBridge ? { browserBridge } : {}),
       ...(projectId ? { projectId } : {}),
@@ -1527,6 +1546,7 @@ export function registerConversationRoutes(
       const hasModel = Object.prototype.hasOwnProperty.call(body, 'model')
       const hasCwd = Object.prototype.hasOwnProperty.call(body, 'cwd')
       const hasPlanMode = Object.prototype.hasOwnProperty.call(body, 'planMode')
+      const hasApprovalMode = Object.prototype.hasOwnProperty.call(body, 'approvalMode')
       const hasComputerUse = Object.prototype.hasOwnProperty.call(body, 'computerUse')
       const hasBrowserBridge = Object.prototype.hasOwnProperty.call(body, 'browserBridge')
       const hasEnabledMcps =
@@ -1534,9 +1554,9 @@ export function registerConversationRoutes(
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
       const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasComputerUse && !hasBrowserBridge && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
+      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasApprovalMode && !hasComputerUse && !hasBrowserBridge && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'title, model, cwd, planMode, computerUse, browserBridge, enabledMcpServers, enabledConnectors or projectId is required',
+          'title, model, cwd, planMode, approvalMode, computerUse, browserBridge, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
 
@@ -1548,6 +1568,13 @@ export function registerConversationRoutes(
           : parseConversationModel(body.model)
         : row.model
       const planMode = hasPlanMode ? parseConversationPlanMode(body.planMode) : row.plan_mode === 1
+      const currentApprovalMode: ConversationApprovalMode =
+        row.approval_mode === 'auto_sandbox' || row.approval_mode === 'auto_all'
+          ? row.approval_mode
+          : 'ask'
+      const approvalMode: ConversationApprovalMode = hasApprovalMode
+        ? parseConversationApprovalMode(body.approvalMode)
+        : currentApprovalMode
       const computerUse = hasComputerUse
         ? parseConversationComputerUse(body.computerUse)
         : row.computer_use === 1
@@ -1664,6 +1691,7 @@ export function registerConversationRoutes(
         model === row.model &&
         cwd === row.cwd &&
         planMode === (row.plan_mode === 1) &&
+        approvalMode === currentApprovalMode &&
         computerUse === (row.computer_use === 1) &&
         browserBridge === (row.browser_bridge === 1) &&
         enabledMcpServersJson === (row.enabled_mcp_servers_json ?? null) &&
@@ -1675,12 +1703,13 @@ export function registerConversationRoutes(
 
       const now = nowIso()
       await db.run(
-        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, computer_use = $5, browser_bridge = $6, enabled_mcp_servers_json = $7, enabled_connectors_json = $8, project_id = $9, updated_at = $10 WHERE id = $11 AND org_id = $12',
+        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, approval_mode = $5, computer_use = $6, browser_bridge = $7, enabled_mcp_servers_json = $8, enabled_connectors_json = $9, project_id = $10, updated_at = $11 WHERE id = $12 AND org_id = $13',
         [
           title,
           model,
           cwd,
           planMode ? 1 : 0,
+          approvalMode,
           computerUse ? 1 : 0,
           browserBridge ? 1 : 0,
           enabledMcpServersJson,
@@ -1721,6 +1750,7 @@ export function registerConversationRoutes(
         interruptBrowserBridgeForPlanMode(session.org.id, row.id)
       }
       if (planMode && row.plan_mode !== 1) {
+        revokeCadMcpGrantsForConversation(session.org.id, row.id)
         deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       }
       const runtimeConfigChanged =
@@ -1746,6 +1776,7 @@ export function registerConversationRoutes(
           ...(model !== row.model ? { model } : {}),
           ...(cwd !== row.cwd ? { cwd } : {}),
           ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),
+          ...(approvalMode !== currentApprovalMode ? { approvalMode } : {}),
           ...(computerUse !== (row.computer_use === 1) ? { computerUse } : {}),
           ...(browserBridge !== (row.browser_bridge === 1) ? { browserBridge } : {}),
           ...(projectId !== row.project_id ? { projectId } : {}),
@@ -1788,6 +1819,7 @@ export function registerConversationRoutes(
       ])
       revokeComputerUseGrantsForConversation(session.org.id, row.id, 'revoked')
       revokeBrowserBridgeForConversation(session.org.id, row.id)
+      revokeCadMcpGrantsForConversation(session.org.id, row.id)
       deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
       await writeAudit(db, {
@@ -2133,6 +2165,7 @@ export function registerConversationRoutes(
         ])
       })
       revokeBrowserBridgeForConversation(session.org.id, row.id)
+      revokeCadMcpGrantsForConversation(session.org.id, row.id)
       deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       deps.chatSubscribers?.disconnectConversation?.(row.id)
       await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)

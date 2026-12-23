@@ -10,7 +10,15 @@
  */
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { GitStatus, HarnessId, RunOutcome, StreamEvent, Usage } from '@overseeker/shared'
+import type {
+  ConversationApprovalMode,
+  DeviceSandboxMode,
+  GitStatus,
+  HarnessId,
+  RunOutcome,
+  StreamEvent,
+  Usage,
+} from '@overseeker/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
   STEERING_NOTE_DEFAULT_BUDGET_TOKENS,
@@ -156,6 +164,13 @@ import {
   type IssuedBrowserBridgeGrant,
 } from '../browser-bridge.js'
 import {
+  CAD_MCP_PATH,
+  CAD_MCP_PROMPT_GUIDANCE,
+  CAD_MCP_SERVER_NAME,
+  type CadMcpRegistry,
+} from '../cad-mcp.js'
+import { CAD_RUNNER_IMAGE_ENV } from '../cad-runner.js'
+import {
   SHARED_MODEL_PROXY_BASE_PATH,
   buildSharedModelOpencodeProviderEntry,
   isUserAuthorizedForSharedModel,
@@ -290,6 +305,8 @@ interface RunState {
   revokeConnectors?: () => void
   /** Revokes the run-scoped Chrome browser-bridge MCP grant when active. */
   revokeBrowserBridge?: () => void
+  /** Revokes the run-scoped 3D CAD MCP grant when active. */
+  revokeCadMcp?: () => void
   /** Revokes the run-scoped org-shared model proxy grant when active. */
   revokeSharedModel?: () => void
   /**
@@ -369,6 +386,12 @@ export interface ChatRouteDeps {
    * Run-scoped Chrome browser-extension bridge registry ("My Chrome").
    */
   browserBridge?: BrowserBridgeRegistry
+  /**
+   * Run-scoped 3D CAD MCP bridge registry ("overseeker-cad").
+   */
+  cadMcp?: CadMcpRegistry
+  /** Explicit flag indicating a sandboxed CAD runner is available on this hub. */
+  cadRunnerAvailable?: boolean
   /**
    * Run-scoped org-shared model proxy registry (cross-device shared models).
    */
@@ -1006,6 +1029,7 @@ export function registerChatRoutes(
     state.revokeWebSearch?.()
     state.revokeConnectors?.()
     state.revokeBrowserBridge?.()
+    state.revokeCadMcp?.()
     state.revokeSharedModel?.()
     state.finished = true
     runs.delete(state.conversationId)
@@ -1631,6 +1655,7 @@ export function registerChatRoutes(
     state.revokeWebSearch?.()
     state.revokeConnectors?.()
     state.revokeBrowserBridge?.()
+    state.revokeCadMcp?.()
     state.revokeSharedModel?.()
     state.run.cancel()
   }
@@ -1660,6 +1685,23 @@ export function registerChatRoutes(
       if (conversation.archived_at) {
         throw new ConflictError(
           'this conversation is archived; restore it before sending new prompts',
+        )
+      }
+      // Enforce org sandbox requirement before the offline-queue branch so an
+      // offline unsandboxed device fails closed with 403 instead of queueing.
+      const [promptGovernance, promptDeviceRow] = await Promise.all([
+        getOrgGovernancePolicy(db, session.org.id),
+        db.get<{ sandbox_mode: DeviceSandboxMode | null }>(
+          'SELECT sandbox_mode FROM devices WHERE id = $1 AND org_id = $2',
+          [conversation.device_id, session.org.id],
+        ),
+      ])
+      if (
+        promptGovernance.requireSandboxedDevices &&
+        (promptDeviceRow?.sandbox_mode ?? 'none') === 'none'
+      ) {
+        throw new ForbiddenError(
+          'Organization policy requires a sandboxed device; configure a workspace or read-only sandbox on this device.',
         )
       }
       const body = asRecord(request.body)
@@ -1793,6 +1835,7 @@ export function registerChatRoutes(
     let revokeWebSearch: (() => void) | undefined
     let revokeSharedModel: (() => void) | undefined
     let revokeBrowserBridge: (() => void) | undefined
+    let revokeCadMcp: (() => void) | undefined
     const issuedConnectorGrants: IssuedConnectorProxyGrant[] = []
     const revokeConnectors = () => {
       for (const grant of issuedConnectorGrants) grant.revoke()
@@ -1811,11 +1854,19 @@ export function registerChatRoutes(
       // refuses with a 409, so existence can no longer change under
       // the setup) and fail exactly like a prompt to a missing
       // conversation instead of running on a ghost.
-      const stillThere = await db.get<{ id: string }>(
-        'SELECT id FROM conversations WHERE id = $1 AND org_id = $2',
+      const stillThere = await db.get<{
+        id: string
+        approval_mode: ConversationApprovalMode | null
+      }>(
+        'SELECT id, approval_mode FROM conversations WHERE id = $1 AND org_id = $2',
         [conversation.id, actor.orgId],
       )
       if (!stillThere) throw new NotFoundError('conversation not found')
+      const rawApprovalMode = stillThere.approval_mode ?? conversation.approval_mode ?? 'ask'
+      const conversationApprovalMode: ConversationApprovalMode =
+        rawApprovalMode === 'auto_sandbox' || rawApprovalMode === 'auto_all'
+          ? rawApprovalMode
+          : 'ask'
       // The actor may have been removed from the org between the caller's
       // session/scheduler check and this reservation (#56): a run must not
       // start for someone who is no longer a member. A removal that commits
@@ -2074,6 +2125,23 @@ export function registerChatRoutes(
         }
       }
       const governance = await getOrgGovernancePolicy(db, actor.orgId)
+      const deviceSandboxRow = await db.get<{
+        name: string
+        sandbox_mode: DeviceSandboxMode | null
+      }>(
+        'SELECT name, sandbox_mode FROM devices WHERE id = $1 AND org_id = $2',
+        [conversation.device_id, actor.orgId],
+      )
+      const deviceSandboxMode: DeviceSandboxMode =
+        deviceSandboxRow?.sandbox_mode === 'read-only' ||
+        deviceSandboxRow?.sandbox_mode === 'workspace'
+          ? deviceSandboxRow.sandbox_mode
+          : 'none'
+      if (governance.requireSandboxedDevices && deviceSandboxMode === 'none') {
+        throw new ForbiddenError(
+          'Organization policy requires a sandboxed device; configure a workspace or read-only sandbox on this device.',
+        )
+      }
       const allowedModels = governance.allowedModels
       if (allowedModels && allowedModels.length > 0) {
         if (conversation.model && !allowedModels.includes(conversation.model)) {
@@ -2088,10 +2156,47 @@ export function registerChatRoutes(
       const effectiveModel =
         conversation.model ??
         (allowedModels && allowedModels.length > 0 ? (allowedModels[0] ?? null) : null)
-      let effectiveHarnessOptions: CreateHarnessOptions =
-        allowedModels && allowedModels.length > 0
-          ? { ...harnessOptions, allowedModels }
-          : harnessOptions
+      let activeRunState: RunState | null = null
+      const onAutoApprovedTool = (info: {
+        tool: string
+        toolCallId: string
+        mode: ConversationApprovalMode
+        sandboxMode: DeviceSandboxMode
+      }) => {
+        const recordAudit = () =>
+          writeAudit(db, {
+            orgId: actor.orgId,
+            actorUserId: actor.userId,
+            action: AUDIT_ACTIONS.toolAutoApproved,
+            targetType: 'conversation',
+            targetId: conversation.id,
+            metadata: {
+              conversationId: conversation.id,
+              deviceId: conversation.device_id,
+              tool: info.tool.slice(0, 120),
+              approvalMode: info.mode,
+              sandboxMode: info.sandboxMode,
+            },
+            ip: input.ip ?? null,
+          }).then(() => undefined)
+        if (activeRunState) {
+          activeRunState.writes = activeRunState.writes.then(recordAudit).catch((err: unknown) => {
+            app.log.error({ err }, 'failed to audit auto-approved tool')
+          })
+        } else {
+          void recordAudit().catch((err: unknown) => {
+            app.log.error({ err }, 'failed to audit auto-approved tool')
+          })
+        }
+      }
+      let effectiveHarnessOptions: CreateHarnessOptions = {
+        ...harnessOptions,
+        ...(allowedModels && allowedModels.length > 0 ? { allowedModels } : {}),
+        approvalMode: conversationApprovalMode,
+        deviceSandboxMode,
+        allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
+        onAutoApprovedTool,
+      }
       const sharedAttachment = await attachSharedModelForRun(db, {
         orgId: actor.orgId,
         userId: actor.userId,
@@ -2243,6 +2348,65 @@ export function registerChatRoutes(
           name: WEB_SEARCH_MCP_SERVER_NAME,
           url: `${webSearchOrigin}${WEB_SEARCH_MCP_PATH}`,
           headers: [{ name: 'Authorization', value: `Bearer ${wsGrant.token}` }],
+        })
+      }
+
+      const cadOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+      const cadUnreachableFromRemote =
+        Boolean(harnessOptions.remote) &&
+        isLoopbackOrUnspecifiedOrigin(cadOrigin) &&
+        !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
+      const cadRunnerConfigured =
+        Boolean(deps.cadRunnerAvailable) || Boolean(process.env[CAD_RUNNER_IMAGE_ENV]?.trim())
+      let cadRequestedOnRemote = false
+      if (!cadRunnerConfigured && harnessOptions.remote !== undefined) {
+        const hasCadIntent =
+          /\b(?:3d|cad|build123d|openscad|solidworks|autodesk|autocad|fusion|inventor|model3d|step|stp|stl|3mf|glb|gltf|parametric)\b/i.test(
+            input.text,
+          )
+        const hasExternalCadMcp = runMcpServers.some((server) =>
+          /solidworks|autodesk|fusion|inventor|autocad|\bcad\b/i.test(server.name),
+        )
+        if (hasCadIntent || hasExternalCadMcp) {
+          cadRequestedOnRemote = true
+        } else {
+          const existingModel3d = await db.get<{ id: string }>(
+            `SELECT id
+               FROM rich_artifacts
+              WHERE org_id = $1
+                AND conversation_id = $2
+                AND created_by = $3
+                AND kind = 'model3d'
+              LIMIT 1`,
+            [actor.orgId, conversation.id, actor.userId],
+          )
+          cadRequestedOnRemote = Boolean(existingModel3d)
+        }
+      }
+      const cadAvailable = cadRunnerConfigured || cadRequestedOnRemote
+      const cadMcpEnabled =
+        Boolean(deps.cadMcp) &&
+        cadAvailable &&
+        Boolean(cadOrigin) &&
+        conversation.plan_mode !== 1 &&
+        !input.scheduledTaskFire &&
+        !cadUnreachableFromRemote
+      if (cadMcpEnabled && deps.cadMcp) {
+        const cadGrant = deps.cadMcp.issueGrant({
+          orgId: actor.orgId,
+          userId: actor.userId,
+          deviceId: conversation.device_id,
+          conversationId: conversation.id,
+          projectId: conversation.project_id ?? null,
+          runId,
+          ip: input.ip ?? null,
+        })
+        revokeCadMcp = cadGrant.revoke
+        runMcpServers.push({
+          type: 'http',
+          name: CAD_MCP_SERVER_NAME,
+          url: `${cadOrigin}${CAD_MCP_PATH}`,
+          headers: [{ name: 'Authorization', value: `Bearer ${cadGrant.token}` }],
         })
       }
 
@@ -2414,6 +2578,16 @@ export function registerChatRoutes(
               content: BROWSER_BRIDGE_PROMPT_GUIDANCE,
             }]
           : []),
+        ...(cadMcpEnabled
+          ? [{
+              id: 'cad-mcp-guidance',
+              label: '3D CAD design guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 53,
+              content: CAD_MCP_PROMPT_GUIDANCE,
+            }]
+          : []),
         ...(revokeWebSearch
           ? [{
               id: 'web-search-citation-guidance',
@@ -2577,6 +2751,7 @@ export function registerChatRoutes(
         const hasRunScopedRevokedGrant = Boolean(
           revokeComputerUse ||
             revokeBrowserBridge ||
+            revokeCadMcp ||
             revokeWebSearch ||
             issuedConnectorGrants.length > 0 ||
             revokeSharedModel,
@@ -2792,6 +2967,7 @@ export function registerChatRoutes(
         revokeWebSearch,
         revokeConnectors,
         revokeBrowserBridge,
+        revokeCadMcp,
         revokeSharedModel,
         checkpointId,
         tracker,
@@ -2799,6 +2975,7 @@ export function registerChatRoutes(
         writes: Promise.resolve(),
         checkpointWrites: Promise.resolve(),
       }
+      activeRunState = state
       recent.delete(conversation.id)
       runs.set(conversation.id, state)
       // Now that the run state exists, the grant can reach the person who
@@ -2905,6 +3082,7 @@ export function registerChatRoutes(
         revokeWebSearch?.()
         revokeConnectors()
         revokeBrowserBridge?.()
+        revokeCadMcp?.()
         revokeSharedModel?.()
         if (preparedRun?.dispose) void preparedRun.dispose()
       }

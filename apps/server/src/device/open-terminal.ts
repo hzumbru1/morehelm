@@ -163,6 +163,10 @@ export interface DeviceFileContent {
 export const OPEN_TERMINAL_TIMEOUT_MS = 10_000
 /** File contents above this size are refused with 413 instead of proxied. */
 export const MAX_FILE_CONTENT_BYTES = 1024 * 1024
+/** Default maximum byte size for raw binary device file downloads (25 MiB). */
+export const MAX_BINARY_FILE_CONTENT_BYTES = 25 * 1024 * 1024
+/** Relaxed timeout for downloading binary CAD/asset files over LAN or Tailscale. */
+const BINARY_FILE_READ_TIMEOUT_MS = 30_000
 
 /** Terminal frame sent first on every Open Terminal terminal WebSocket. */
 interface OpenTerminalAuthFrame {
@@ -413,6 +417,93 @@ export async function readOpenTerminalFile(
   const result: DeviceFileContent = { path: resolvedPath, content: body.content }
   if (body.truncated === true) result.truncated = true
   return result
+}
+
+/**
+ * `GET /files/read` — raw binary file download from an Open Terminal device.
+ *
+ * Preserves binary bytes (`.glb`, `.3mf`, binary `.stl`, `.png`, etc.) without
+ * UTF-8 loss while also handling Open Terminal's JSON responses (both base64-
+ * encoded binary envelopes and plain-text JSON `{ content }` for ASCII `.step`
+ * / `.stl` files). Always routes through `ssrfSafeFetch` (`policy: 'device'`)
+ * and strictly enforces `maxBytes` on both the wire and decoded payload.
+ */
+export async function readOpenTerminalBinaryFile(
+  config: OpenTerminalConfig,
+  filePath: string,
+  maxBytes: number = MAX_BINARY_FILE_CONTENT_BYTES,
+): Promise<Buffer> {
+  if (typeof filePath !== 'string' || filePath.length === 0) {
+    throw new OpenTerminalRequestError('bad_request', 'path is required')
+  }
+  if (filePath.includes('\0')) {
+    throw new OpenTerminalRequestError('bad_request', 'path contains an invalid character')
+  }
+  if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes <= 0) {
+    throw new OpenTerminalRequestError('bad_request', 'maxBytes must be a positive number')
+  }
+  const limit = Math.floor(maxBytes)
+  if (limit <= 0) {
+    throw new OpenTerminalRequestError('bad_request', 'maxBytes must be a positive number')
+  }
+
+  // Base64 inflates binary by ~4/3 and JSON escaping can slightly inflate ASCII
+  // CAD text (.step/.stl); keep a tight wire cap for JSON envelopes while
+  // capping raw binary responses at `limit` bytes directly.
+  const jsonWireCap = Math.ceil(limit * 1.5) + 4_096
+
+  const response = await request(config, '/files/read', {
+    query: { path: filePath },
+    timeoutMs: BINARY_FILE_READ_TIMEOUT_MS,
+    maxResponseBytes: (contentType) =>
+      contentType.toLowerCase().includes('application/json') ? jsonWireCap : limit,
+  })
+  await ensureOk(response, 'binary file read', config.token)
+
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+  if (!contentType.includes('application/json')) {
+    return readBoundedBytes(response, limit, 'binary file read').catch((err: unknown) => {
+      if (err instanceof OpenTerminalRequestError && err.kind === 'too_large') {
+        throw new OpenTerminalRequestError('too_large', `file is larger than ${limit} bytes`)
+      }
+      throw err
+    })
+  }
+
+  const body = await readJson(response, jsonWireCap)
+  if (!isRecord(body)) {
+    throw new OpenTerminalRequestError('upstream', 'open-terminal returned invalid file contents')
+  }
+
+  const encoding = typeof body.encoding === 'string' ? body.encoding.trim().toLowerCase() : ''
+  const rawBase64 =
+    typeof body.data_base64 === 'string'
+      ? body.data_base64
+      : typeof body.base64 === 'string'
+        ? body.base64
+        : encoding === 'base64' && typeof body.content === 'string'
+          ? body.content
+          : encoding === 'base64' && typeof body.data === 'string'
+            ? body.data
+            : null
+
+  let decoded: Buffer
+  if (rawBase64 !== null) {
+    const cleaned = rawBase64.replace(/\s+/g, '')
+    if (cleaned.length > 0 && !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+      throw new OpenTerminalRequestError('upstream', 'open-terminal returned invalid base64 file contents')
+    }
+    decoded = Buffer.from(cleaned, 'base64')
+  } else if (typeof body.content === 'string') {
+    decoded = Buffer.from(body.content, 'utf8')
+  } else {
+    throw new OpenTerminalRequestError('upstream', 'open-terminal returned invalid file contents')
+  }
+
+  if (decoded.byteLength > limit) {
+    throw new OpenTerminalRequestError('too_large', `file is larger than ${limit} bytes`)
+  }
+  return decoded
 }
 
 /**

@@ -69,7 +69,17 @@ import { readdir, realpath } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import type { Device, DeviceKind, HarnessId, HubOpenTerminalStatus, Role } from '@overseeker/shared'
+import type {
+  Device,
+  DeviceKind,
+  DeviceSandboxBackend,
+  DeviceSandboxMode,
+  DeviceSandboxNetwork,
+  DeviceSandboxPolicy,
+  HarnessId,
+  HubOpenTerminalStatus,
+  Role,
+} from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit, writeAuditOrThrow } from '../audit.js'
@@ -113,6 +123,7 @@ import {
   isLocalTerminalEnabled,
 } from '../device/local.js'
 import { revokeComputerUseGrantsForDevice } from '../computer-use.js'
+import { revokeCadMcpGrantsForDevice } from '../cad-mcp.js'
 import { enforceRateLimit } from '../rate-limit.js'
 import { isMockHarnessEnabled } from '../harness.js'
 import {
@@ -122,6 +133,12 @@ import {
 import { retryStaleDeviceMcpServers, type McpRouteDeps } from './mcp.js'
 import { createNotification } from '../notifications.js'
 import { retryPendingBrowserSessionCloses, type DeviceGrantDeps } from '../device-grants.js'
+import {
+  DEFAULT_DEVICE_SANDBOX_POLICY,
+  deviceSandboxPolicyFromRow,
+  parseDeviceSandboxPolicy,
+  sandboxPoliciesEqual,
+} from '../sandbox-policy.js'
 
 export interface DeviceRow {
   id: string
@@ -135,6 +152,10 @@ export interface DeviceRow {
   config_json: string | null
   created_at: string
   requestable?: number
+  sandbox_mode?: DeviceSandboxMode | null
+  sandbox_backend?: DeviceSandboxBackend | null
+  sandbox_network?: DeviceSandboxNetwork | null
+  sandbox_workspace_root?: string | null
 }
 
 /**
@@ -171,7 +192,7 @@ const NON_LOCAL_DEVICE_CAPABILITIES: Device['capabilities'] = {
 }
 
 /** Column list matching {@link DeviceRow}, in select order. */
-const DEVICE_COLUMNS = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, created_at, requestable`
+const DEVICE_COLUMNS = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, created_at, requestable, sandbox_mode, sandbox_backend, sandbox_network, sandbox_workspace_root`
 
 const DEVICE_KINDS: readonly DeviceKind[] = ['local', 'open-terminal']
 const HARNESS_IDS: readonly HarnessId[] = ['mock', 'opencode']
@@ -231,6 +252,7 @@ export function rowToDevice(row: DeviceRow): Device {
   if (row.owner_user_id) device.ownerUserId = row.owner_user_id
   if (row.disconnected_at) device.disconnectedAt = row.disconnected_at
   if (row.requestable !== undefined) device.requestable = row.requestable === 1
+  device.sandbox = deviceSandboxPolicyFromRow(row)
   // Local devices keep the original response shape (no config/hasToken keys).
   if (row.kind === 'open-terminal') {
     // Listing remains available after a key rotation/misconfiguration, but
@@ -248,7 +270,7 @@ export function rowToDevice(row: DeviceRow): Device {
  * connection settings or credential flags.
  */
 export function rowToDeviceSummary(row: DeviceRow): Device {
-  const device = rowToDevice({ ...row, config_json: null })
+  const device = rowToDevice({ ...row, config_json: null, sandbox_workspace_root: null })
   delete device.config
   delete device.hasToken
   return device
@@ -272,9 +294,13 @@ async function assertCanRegisterDevice(
 }
 
 async function insertDeviceRow(db: Db, device: Device, configJson: string | null): Promise<void> {
+  const sandbox = device.sandbox ?? DEFAULT_DEVICE_SANDBOX_POLICY
   await db.run(
-    `INSERT INTO devices (id, org_id, owner_user_id, name, kind, status, capabilities_json, config_json, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    `INSERT INTO devices (
+       id, org_id, owner_user_id, name, kind, status, capabilities_json, config_json,
+       sandbox_mode, sandbox_backend, sandbox_network, sandbox_workspace_root, created_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
     [
       device.id,
       device.orgId,
@@ -284,6 +310,10 @@ async function insertDeviceRow(db: Db, device: Device, configJson: string | null
       device.status,
       JSON.stringify(device.capabilities),
       configJson,
+      sandbox.mode,
+      sandbox.backend,
+      sandbox.network,
+      sandbox.mode !== 'none' ? (sandbox.workspaceRoot ?? null) : null,
       device.createdAt,
     ],
   )
@@ -337,6 +367,7 @@ export async function connectHubOpenTerminalDevice(
     capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
     config: { baseUrl: cfg.baseUrl },
     hasToken: true,
+    sandbox: { ...DEFAULT_DEVICE_SANDBOX_POLICY },
     createdAt: nowIso(),
   }
   await insertDeviceRow(db, device, configJson)
@@ -386,6 +417,7 @@ export function registerDeviceRoutes(
       >(
         `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.name, d.kind,
                 d.status, d.capabilities_json, d.config_json, d.created_at, d.requestable,
+                d.sandbox_mode, d.sandbox_backend, d.sandbox_network, d.sandbox_workspace_root,
                 g.id AS grant_id, g.level AS grant_level, g.expires_at AS grant_expires_at,
                 u.name AS owner_name
            FROM device_grants g
@@ -419,6 +451,7 @@ export function registerDeviceRoutes(
         const others = await db.all<DeviceRow & { owner_name: string | null }>(
           `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.name, d.kind,
                   d.status, d.capabilities_json, d.config_json, d.created_at, d.requestable,
+                  d.sandbox_mode, d.sandbox_backend, d.sandbox_network, d.sandbox_workspace_root,
                   u.name AS owner_name
              FROM devices d
              LEFT JOIN users u ON u.id = d.owner_user_id
@@ -440,6 +473,7 @@ export function registerDeviceRoutes(
       const requestable = await db.all<DeviceRow & { owner_name: string | null }>(
         `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.name, d.kind,
                 d.status, d.capabilities_json, d.config_json, d.created_at, d.requestable,
+                d.sandbox_mode, d.sandbox_backend, d.sandbox_network, d.sandbox_workspace_root,
                 u.name AS owner_name
            FROM devices d
            LEFT JOIN users u ON u.id = d.owner_user_id
@@ -477,8 +511,7 @@ export function registerDeviceRoutes(
         return reply.send(unconfigured)
       }
       const rows = await db.all<DeviceRow>(
-        `SELECT id, org_id, owner_user_id, disconnected_at, name, kind, status,
-                capabilities_json, config_json, created_at, requestable
+        `SELECT ${DEVICE_COLUMNS}
            FROM devices
           WHERE org_id = $1
             AND owner_user_id = $2
@@ -513,8 +546,7 @@ export function registerDeviceRoutes(
           )
         }
         const rows = await db.all<DeviceRow>(
-          `SELECT id, org_id, owner_user_id, disconnected_at, name, kind, status,
-                  capabilities_json, config_json, created_at, requestable
+          `SELECT ${DEVICE_COLUMNS}
              FROM devices
             WHERE org_id = $1
               AND owner_user_id = $2
@@ -572,6 +604,10 @@ export function registerDeviceRoutes(
 
       const config = kind === 'open-terminal' ? parseCreateConfig(body) : null
       if (config) await assertDeviceBaseUrlSaveable(config.baseUrl)
+      const sandbox =
+        body.sandbox !== undefined
+          ? parseDeviceSandboxPolicy(body.sandbox)
+          : { ...DEFAULT_DEVICE_SANDBOX_POLICY }
       // Encryption is deliberately completed before INSERT and before audit.
       const configJson = config ? serializeOpenTerminalConfig(config) : null
       const capabilities =
@@ -589,6 +625,7 @@ export function registerDeviceRoutes(
         kind,
         status: kind === 'local' ? 'online' : 'unknown',
         capabilities,
+        sandbox,
         createdAt: nowIso(),
       }
       if (kind === 'open-terminal') {
@@ -607,6 +644,22 @@ export function registerDeviceRoutes(
         metadata: { name: device.name, kind: device.kind },
         ip: clientIp(request),
       })
+      if (body.sandbox !== undefined && !sandboxPoliciesEqual(DEFAULT_DEVICE_SANDBOX_POLICY, sandbox)) {
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.deviceSandboxUpdate,
+          targetType: 'device',
+          targetId: device.id,
+          metadata: {
+            mode: sandbox.mode,
+            backend: sandbox.backend,
+            network: sandbox.network,
+            hasWorkspaceRoot: Boolean(sandbox.workspaceRoot),
+          },
+          ip: clientIp(request),
+        })
+      }
 
       return reply.send(device)
     } catch (err) {
@@ -814,12 +867,30 @@ export function registerDeviceRoutes(
 
         const configJson = patch.configJson
         const capabilitiesJson = JSON.stringify(patch.capabilities)
+        const sandboxWorkspaceRoot =
+          patch.sandbox.mode !== 'none' ? (patch.sandbox.workspaceRoot ?? null) : null
 
         await db.run(
           `UPDATE devices
-              SET name = $1, capabilities_json = $2, config_json = $3
-            WHERE id = $4 AND org_id = $5`,
-          [patch.name, capabilitiesJson, configJson, row.id, session.org.id],
+              SET name = $1,
+                  capabilities_json = $2,
+                  config_json = $3,
+                  sandbox_mode = $4,
+                  sandbox_backend = $5,
+                  sandbox_network = $6,
+                  sandbox_workspace_root = $7
+            WHERE id = $8 AND org_id = $9`,
+          [
+            patch.name,
+            capabilitiesJson,
+            configJson,
+            patch.sandbox.mode,
+            patch.sandbox.backend,
+            patch.sandbox.network,
+            sandboxWorkspaceRoot,
+            row.id,
+            session.org.id,
+          ],
         )
 
         const updated: DeviceRow = {
@@ -827,6 +898,14 @@ export function registerDeviceRoutes(
           name: patch.name,
           capabilities_json: capabilitiesJson,
           config_json: configJson,
+          sandbox_mode: patch.sandbox.mode,
+          sandbox_backend: patch.sandbox.backend,
+          sandbox_network: patch.sandbox.network,
+          sandbox_workspace_root: sandboxWorkspaceRoot,
+        }
+
+        if (patch.sandboxChanged) {
+          await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
         }
 
         await writeAudit(db, {
@@ -839,6 +918,23 @@ export function registerDeviceRoutes(
           metadata: { name: updated.name, kind: updated.kind, changed: patch.changed },
           ip: clientIp(request),
         })
+
+        if (patch.sandboxChanged) {
+          await writeAudit(db, {
+            orgId: session.org.id,
+            actorUserId: session.user.id,
+            action: AUDIT_ACTIONS.deviceSandboxUpdate,
+            targetType: 'device',
+            targetId: row.id,
+            metadata: {
+              mode: patch.sandbox.mode,
+              backend: patch.sandbox.backend,
+              network: patch.sandbox.network,
+              hasWorkspaceRoot: Boolean(patch.sandbox.workspaceRoot),
+            },
+            ip: clientIp(request),
+          })
+        }
 
         return reply.send(rowToDevice(updated))
       } catch (err) {
@@ -957,6 +1053,7 @@ export function registerDeviceRoutes(
         })
 
         revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_deleted')
+        revokeCadMcpGrantsForDevice(session.org.id, row.id)
         await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
         const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
         const runCancelUserIds = row.owner_user_id
@@ -1111,6 +1208,7 @@ export function registerDeviceRoutes(
           if (endedGrants !== null) {
             row.disconnected_at = at
             revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_disconnected')
+            revokeCadMcpGrantsForDevice(session.org.id, row.id)
             await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
             const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
             const runCancelUserIds = row.owner_user_id
@@ -1623,6 +1721,8 @@ interface DevicePatch {
   /** Serialized sealed config, or the original row for a name-only edit. */
   configJson: string | null
   capabilities: Device['capabilities']
+  sandbox: DeviceSandboxPolicy
+  sandboxChanged: boolean
   /** Names of the fields whose value actually changed (never their values). */
   changed: string[]
 }
@@ -1630,9 +1730,9 @@ interface DevicePatch {
 /**
  * Validate a PATCH body against the stored row.
  *
- * A local device can only be renamed; an open-terminal device also accepts
- * `baseUrl` and `token`. Omitted open-terminal fields keep their stored value
- * (so an omitted token keeps the current token), while a supplied one is
+ * A local device can edit `name` and `sandbox`; an open-terminal device also
+ * accepts `baseUrl` and `token`. Omitted open-terminal fields keep their stored
+ * value (so an omitted token keeps the current token), while a supplied one is
  * validated and replaces it. `kind` is immutable. Throws a 400 for anything
  * else; the returned capabilities follow from the resulting configuration.
  */
@@ -1650,16 +1750,34 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
     if (name !== row.name) changed.push('name')
   }
 
-  if (row.kind === 'local') {
-    if (has('baseUrl') || has('token')) {
-      throw new HttpError(400, 'local devices only support editing the name')
+  const currentSandbox = deviceSandboxPolicyFromRow(row)
+  let sandbox = currentSandbox
+  let sandboxChanged = false
+  if (has('sandbox')) {
+    sandbox = parseDeviceSandboxPolicy(body.sandbox)
+    if (!sandboxPoliciesEqual(currentSandbox, sandbox)) {
+      sandboxChanged = true
+      changed.push('sandbox')
     }
-    if (!has('name')) throw new HttpError(400, 'name is required')
-    return { name, configJson: null, capabilities: localDeviceCapabilities(), changed }
   }
 
-  if (!has('name') && !has('baseUrl') && !has('token')) {
-    throw new HttpError(400, 'name, baseUrl or token is required')
+  if (row.kind === 'local') {
+    if (has('baseUrl') || has('token')) {
+      throw new HttpError(400, 'local devices only support editing the name and sandbox')
+    }
+    if (!has('name') && !has('sandbox')) throw new HttpError(400, 'name or sandbox is required')
+    return {
+      name,
+      configJson: null,
+      capabilities: localDeviceCapabilities(),
+      sandbox,
+      sandboxChanged,
+      changed,
+    }
+  }
+
+  if (!has('name') && !has('baseUrl') && !has('token') && !has('sandbox')) {
+    throw new HttpError(400, 'name, baseUrl, token or sandbox is required')
   }
 
   const existing = inspectOpenTerminalConfig(row.config_json)
@@ -1677,13 +1795,20 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
   }
 
   if (!baseUrl) {
-    // A token with nowhere to be sent cannot be stored; only the name changed.
+    // A token with nowhere to be sent cannot be stored; only the name/sandbox changed.
     if (has('token')) throw new HttpError(400, 'baseUrl is required before a token can be set')
-    return { name, configJson: null, capabilities: NON_LOCAL_DEVICE_CAPABILITIES, changed }
+    return {
+      name,
+      configJson: null,
+      capabilities: NON_LOCAL_DEVICE_CAPABILITIES,
+      sandbox,
+      sandboxChanged,
+      changed,
+    }
   }
 
   if (!connectionUpdate) {
-    // A rename neither needs the instance key nor rewrites/seals the token.
+    // A rename or sandbox edit neither needs the instance key nor rewrites/seals the token.
     // Preserve legacy rows byte-for-byte until a token/baseUrl edit migrates them.
     return {
       name,
@@ -1691,6 +1816,8 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
       capabilities: existing.hasToken
         ? OPEN_TERMINAL_DEVICE_CAPABILITIES
         : NON_LOCAL_DEVICE_CAPABILITIES,
+      sandbox,
+      sandboxChanged,
       changed,
     }
   }
@@ -1715,7 +1842,7 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
   // token/baseUrl update. Missing/invalid keys throw 503 before any DB write.
   const configJson = serializeOpenTerminalConfig({ baseUrl, token })
   const capabilities = token ? OPEN_TERMINAL_DEVICE_CAPABILITIES : NON_LOCAL_DEVICE_CAPABILITIES
-  return { name, configJson, capabilities, changed }
+  return { name, configJson, capabilities, sandbox, sandboxChanged, changed }
 }
 
 function parseDeviceName(value: unknown): string {

@@ -15,23 +15,87 @@
  */
 
 /** How an artifact is rendered in the panel. */
-export type ArtifactKind = 'html' | 'markdown' | 'svg' | 'code' | 'document' | 'sheet' | 'slides' | 'app'
+export type ArtifactKind = 'html' | 'markdown' | 'svg' | 'code' | 'document' | 'sheet' | 'slides' | 'app' | 'model3d'
 
 /**
  * The rich kinds: artifacts with a server-side stored form (versioned,
  * editable, exportable, listed in the library — see the "Stored rich
  * artifacts" section of docs/artifacts.md). A `document` is markdown
  * meant to be read as a document, a `sheet` is CSV tabular data,
- * `slides` is markdown split into slides on `---` lines, and `app` is a
- * persistent interactive HTML app rendered in a sandboxed iframe. The
- * other kinds stay derived-only, exactly as before.
+ * `slides` is markdown split into slides on `---` lines, `app` is a
+ * persistent interactive HTML app rendered in a sandboxed iframe, and
+ * `model3d` is a JSON manifest (`overseeker.model3d.v1`) pointing to
+ * immutable binary CAD blobs (`.glb`, `.step`, `.stl`, `.3mf`, preview
+ * `.png`). The other kinds stay derived-only, exactly as before.
  */
-export type RichArtifactKind = 'document' | 'sheet' | 'slides' | 'app'
+export type RichArtifactKind = 'document' | 'sheet' | 'slides' | 'app' | 'model3d'
 
-export const RICH_ARTIFACT_KINDS: readonly RichArtifactKind[] = ['document', 'sheet', 'slides', 'app']
+export const RICH_ARTIFACT_KINDS: readonly RichArtifactKind[] = [
+  'document',
+  'sheet',
+  'slides',
+  'app',
+  'model3d',
+]
 
 export function isRichArtifactKind(value: unknown): value is RichArtifactKind {
-  return value === 'document' || value === 'sheet' || value === 'slides' || value === 'app'
+  return (
+    value === 'document' ||
+    value === 'sheet' ||
+    value === 'slides' ||
+    value === 'app' ||
+    value === 'model3d'
+  )
+}
+
+/** Maximum script length stored inside a `model3d` manifest (characters). */
+export const MAX_MODEL3D_SCRIPT_LENGTH = 200_000
+
+export type Model3dSourceEngine = 'build123d' | 'openscad' | 'solidworks' | 'autodesk' | 'external'
+
+export const MODEL3D_SOURCE_ENGINES: readonly Model3dSourceEngine[] = [
+  'build123d',
+  'openscad',
+  'solidworks',
+  'autodesk',
+  'external',
+] as const
+
+export interface Model3dParameter {
+  name: string
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  unit?: string
+}
+
+export interface Model3dPart {
+  id: string
+  name: string
+  boundsMm?: { x: number; y: number; z: number }
+}
+
+export interface Model3dManifest {
+  schema: 'overseeker.model3d.v1'
+  title: string
+  source: {
+    engine: Model3dSourceEngine
+    script?: string
+    sourcePath?: string
+    parameters?: Model3dParameter[]
+  }
+  geometry: {
+    glbBlobId: string
+    stepBlobId?: string
+    stlBlobId?: string
+    threemfBlobId?: string
+    boundsMm?: { x: number; y: number; z: number }
+    parts?: Model3dPart[]
+    triangleCount?: number
+  }
+  previewPngBlobIds?: string[]
 }
 
 /** Content cap for a stored rich artifact (characters, per version). */
@@ -97,6 +161,7 @@ export const ARTIFACT_LANGUAGES: Readonly<Record<string, string>> = {
   slides: 'slides',
   app: 'app',
   interactive: 'app',
+  model3d: 'model3d',
   svg: 'svg',
   xml: 'xml',
   css: 'css',
@@ -145,6 +210,7 @@ export function artifactKindForLanguage(language: string): ArtifactKind {
   if (language === 'sheet') return 'sheet'
   if (language === 'slides') return 'slides'
   if (language === 'app') return 'app'
+  if (language === 'model3d') return 'model3d'
   if (language === 'svg') return 'svg'
   return 'code'
 }
@@ -318,6 +384,9 @@ export function artifactTitle(language: string, kind: ArtifactKind, content: str
   } else if (kind === 'svg') {
     const title = extractHtmlTagText(content, 'title')
     candidate = (title ?? '').trim()
+  } else if (kind === 'model3d') {
+    const manifest = parseModel3dManifest(content)
+    candidate = manifest?.title ?? ''
   } else if (kind === 'code') {
     candidate = firstLine(content)
   }
@@ -635,25 +704,277 @@ export function sheetGridWindow(rows: readonly string[][], columnCap: number): S
   return { columnCount, totalColumns, columnsTruncated: columnCount < totalColumns }
 }
 
+/* ------------------------------------------------------------------ */
+/* 3D models (`overseeker.model3d.v1`)                                 */
+/* ------------------------------------------------------------------ */
+
+const MAX_MODEL3D_PARAMETERS = 200
+const MAX_MODEL3D_PARTS = 2_000
+const MAX_MODEL3D_PREVIEW_PNGS = 32
+const MAX_MODEL3D_BLOB_ID_LENGTH = 128
+const MAX_MODEL3D_SOURCE_PATH_LENGTH = 2_048
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
+function parseBlobId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_MODEL3D_BLOB_ID_LENGTH) return null
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i)
+    if (code <= 32 || code >= 127) return null
+  }
+  return trimmed
+}
+
+function parseBoundsMm(value: unknown): { x: number; y: number; z: number } | null {
+  if (!isPlainObject(value)) return null
+  const { x, y, z } = value
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof z !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z) ||
+    x < 0 ||
+    y < 0 ||
+    z < 0
+  ) {
+    return null
+  }
+  return { x, y, z }
+}
+
+function isModel3dSourceEngine(value: unknown): value is Model3dSourceEngine {
+  return (
+    value === 'build123d' ||
+    value === 'openscad' ||
+    value === 'solidworks' ||
+    value === 'autodesk' ||
+    value === 'external'
+  )
+}
+
+/**
+ * Parse and validate an `overseeker.model3d.v1` JSON manifest.
+ * Returns a normalized copy on success, or `null` when malformed or out of bounds.
+ */
+export function parseModel3dManifest(raw: string): Model3dManifest | null {
+  if (typeof raw !== 'string') return null
+  if (raw.length === 0 || raw.length > MAX_RICH_ARTIFACT_CONTENT_LENGTH) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isPlainObject(parsed)) return null
+  if (parsed.schema !== 'overseeker.model3d.v1') return null
+
+  if (typeof parsed.title !== 'string') return null
+  const title = parsed.title.trim()
+  if (title.length === 0 || title.length > MAX_RICH_ARTIFACT_TITLE_LENGTH || hasControlChar(title)) {
+    return null
+  }
+
+  if (!isPlainObject(parsed.source)) return null
+  if (!isModel3dSourceEngine(parsed.source.engine)) return null
+  const source: Model3dManifest['source'] = { engine: parsed.source.engine }
+
+  if (parsed.source.script !== undefined) {
+    if (typeof parsed.source.script !== 'string') return null
+    if (parsed.source.script.length > MAX_MODEL3D_SCRIPT_LENGTH) return null
+    source.script = parsed.source.script
+  }
+
+  if (parsed.source.sourcePath !== undefined) {
+    if (typeof parsed.source.sourcePath !== 'string') return null
+    const sourcePath = parsed.source.sourcePath.trim()
+    if (
+      sourcePath.length === 0 ||
+      sourcePath.length > MAX_MODEL3D_SOURCE_PATH_LENGTH ||
+      hasControlChar(sourcePath)
+    ) {
+      return null
+    }
+    source.sourcePath = sourcePath
+  }
+
+  if (parsed.source.parameters !== undefined) {
+    if (!Array.isArray(parsed.source.parameters)) return null
+    if (parsed.source.parameters.length > MAX_MODEL3D_PARAMETERS) return null
+    const params: Model3dParameter[] = []
+    const seenNames = new Set<string>()
+    for (const item of parsed.source.parameters) {
+      if (!isPlainObject(item)) return null
+      if (typeof item.name !== 'string' || typeof item.label !== 'string') return null
+      const name = item.name.trim()
+      const label = item.label.trim()
+      if (
+        name.length === 0 ||
+        name.length > 100 ||
+        hasControlChar(name) ||
+        seenNames.has(name) ||
+        label.length === 0 ||
+        label.length > 120 ||
+        hasControlChar(label)
+      ) {
+        return null
+      }
+      const { value, min, max, step } = item
+      if (
+        typeof value !== 'number' ||
+        typeof min !== 'number' ||
+        typeof max !== 'number' ||
+        typeof step !== 'number' ||
+        !Number.isFinite(value) ||
+        !Number.isFinite(min) ||
+        !Number.isFinite(max) ||
+        !Number.isFinite(step)
+      ) {
+        return null
+      }
+      if (min > max || value < min || value > max || step <= 0) return null
+      const normalized: Model3dParameter = { name, label, value, min, max, step }
+      if (item.unit !== undefined) {
+        if (typeof item.unit !== 'string') return null
+        const unit = item.unit.trim()
+        if (unit.length > 24 || hasControlChar(unit)) return null
+        if (unit.length > 0) normalized.unit = unit
+      }
+      seenNames.add(name)
+      params.push(normalized)
+    }
+    source.parameters = params
+  }
+
+  if (!isPlainObject(parsed.geometry)) return null
+  const glbBlobId = parseBlobId(parsed.geometry.glbBlobId)
+  if (!glbBlobId) return null
+  const geometry: Model3dManifest['geometry'] = { glbBlobId }
+
+  if (parsed.geometry.stepBlobId !== undefined) {
+    const id = parseBlobId(parsed.geometry.stepBlobId)
+    if (!id) return null
+    geometry.stepBlobId = id
+  }
+  if (parsed.geometry.stlBlobId !== undefined) {
+    const id = parseBlobId(parsed.geometry.stlBlobId)
+    if (!id) return null
+    geometry.stlBlobId = id
+  }
+  if (parsed.geometry.threemfBlobId !== undefined) {
+    const id = parseBlobId(parsed.geometry.threemfBlobId)
+    if (!id) return null
+    geometry.threemfBlobId = id
+  }
+  if (parsed.geometry.boundsMm !== undefined) {
+    const bounds = parseBoundsMm(parsed.geometry.boundsMm)
+    if (!bounds) return null
+    geometry.boundsMm = bounds
+  }
+  if (parsed.geometry.parts !== undefined) {
+    if (!Array.isArray(parsed.geometry.parts)) return null
+    if (parsed.geometry.parts.length > MAX_MODEL3D_PARTS) return null
+    const parts: Model3dPart[] = []
+    for (const rawPart of parsed.geometry.parts) {
+      if (!isPlainObject(rawPart)) return null
+      if (typeof rawPart.id !== 'string' || typeof rawPart.name !== 'string') return null
+      const id = rawPart.id.trim()
+      const name = rawPart.name.trim()
+      if (
+        id.length === 0 ||
+        id.length > 128 ||
+        hasControlChar(id) ||
+        name.length === 0 ||
+        name.length > 200 ||
+        hasControlChar(name)
+      ) {
+        return null
+      }
+      const part: Model3dPart = { id, name }
+      if (rawPart.boundsMm !== undefined) {
+        const bounds = parseBoundsMm(rawPart.boundsMm)
+        if (!bounds) return null
+        part.boundsMm = bounds
+      }
+      parts.push(part)
+    }
+    geometry.parts = parts
+  }
+  if (parsed.geometry.triangleCount !== undefined) {
+    const tc = parsed.geometry.triangleCount
+    if (typeof tc !== 'number' || !Number.isInteger(tc) || tc < 0) return null
+    geometry.triangleCount = tc
+  }
+
+  const manifest: Model3dManifest = {
+    schema: 'overseeker.model3d.v1',
+    title,
+    source,
+    geometry,
+  }
+
+  if (parsed.previewPngBlobIds !== undefined) {
+    if (!Array.isArray(parsed.previewPngBlobIds)) return null
+    if (parsed.previewPngBlobIds.length > MAX_MODEL3D_PREVIEW_PNGS) return null
+    const previewIds: string[] = []
+    for (const rawId of parsed.previewPngBlobIds) {
+      const id = parseBlobId(rawId)
+      if (!id) return null
+      previewIds.push(id)
+    }
+    manifest.previewPngBlobIds = previewIds
+  }
+
+  return manifest
+}
+
+/** Collect every immutable blob ID referenced by a `model3d` manifest. */
+export function collectModel3dBlobIds(manifest: Model3dManifest): Set<string> {
+  const ids = new Set<string>()
+  if (manifest.geometry.glbBlobId) ids.add(manifest.geometry.glbBlobId)
+  if (manifest.geometry.stepBlobId) ids.add(manifest.geometry.stepBlobId)
+  if (manifest.geometry.stlBlobId) ids.add(manifest.geometry.stlBlobId)
+  if (manifest.geometry.threemfBlobId) ids.add(manifest.geometry.threemfBlobId)
+  for (const id of manifest.previewPngBlobIds ?? []) {
+    if (id) ids.add(id)
+  }
+  return ids
+}
+
 /** Download filename for an artifact: slugified title + language extension. */
 export function artifactFilename(artifact: Pick<Artifact, 'title' | 'language' | 'filePath'>): string {
   if (artifact.filePath) return artifact.filePath.split('/').pop() ?? 'artifact.txt'
   const ext =
-    artifact.language === 'markdown' ||
-    artifact.language === 'document' ||
-    artifact.language === 'slides'
-      ? 'md'
-      : artifact.language === 'sheet'
-        ? 'csv'
-        : artifact.language === 'app'
-          ? 'html'
-          : artifact.language === 'javascript'
-          ? 'js'
-          : artifact.language === 'typescript'
-            ? 'ts'
-            : artifact.language === 'bash'
-              ? 'sh'
-              : artifact.language
+    artifact.language === 'model3d'
+      ? 'model3d.json'
+      : artifact.language === 'markdown' ||
+          artifact.language === 'document' ||
+          artifact.language === 'slides'
+        ? 'md'
+        : artifact.language === 'sheet'
+          ? 'csv'
+          : artifact.language === 'app'
+            ? 'html'
+            : artifact.language === 'javascript'
+              ? 'js'
+              : artifact.language === 'typescript'
+                ? 'ts'
+                : artifact.language === 'bash'
+                  ? 'sh'
+                  : artifact.language
   const slug = artifact.title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
