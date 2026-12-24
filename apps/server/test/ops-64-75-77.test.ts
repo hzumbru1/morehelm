@@ -344,8 +344,10 @@ describe('Public CI workflows and HexOS honesty (#64, #77)', () => {
 
   const hostedRunnerAllowlist = new Set([
     'ubuntu-latest',
+    'macos-14',
     'macos-latest',
     'windows-latest',
+    'windows-11-arm',
     '${{ matrix.os }}',
   ])
   const assertHostedRunnersOnly = (active: string, file: string) => {
@@ -397,8 +399,10 @@ describe('Public CI workflows and HexOS honesty (#64, #77)', () => {
     assertHostedRunnersOnly(active, '.github/workflows/ci.yml')
     assertShaPinnedActions(active, '.github/workflows/ci.yml')
     expect(active).toContain('ubuntu-latest')
-    expect(active).toContain('macos-latest')
+    expect(active).toContain('os: macos-14')
+    expect(active).not.toContain('macos-latest')
     expect(active).toContain('windows-latest')
+    expect(active).toContain('windows-11-arm')
     expect(active).not.toContain('working-directory: overseeker')
   })
 

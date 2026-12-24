@@ -144,7 +144,12 @@ export function findOAuthConnectorPreset(
 export interface StarterCatalogItem {
   id: string
   name: string
-  category: 'Productivity & Office' | 'Developer & Files' | 'Web & Browser' | 'Reasoning & Memory'
+  category:
+    | 'Productivity & Office'
+    | 'Developer & Files'
+    | 'Web & Browser'
+    | 'CAD & Engineering'
+    | 'Reasoning & Memory'
   execution: 'device-local' | 'hub-connector'
   description: string
   /** Target section anchor for `hub-connector` items. */
@@ -297,6 +302,42 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
       type: 'local',
       command: 'npx',
       args: ['-y', '@playwright/mcp@latest'],
+    },
+  },
+  {
+    id: 'solidworks-cad-bridge',
+    name: 'SolidWorks / CAD Bridge (Device-Local MCP)',
+    category: 'CAD & Engineering',
+    execution: 'device-local',
+    description:
+      'Bridge local SolidWorks or parametric CAD installations on an engineering workstation to inspect assemblies, export STEP/STL/3MF geometry, and update driven dimensions via a device-local MCP server.',
+    mcp: {
+      slug: 'solidworks-cad-bridge',
+      type: 'local',
+      command: 'uvx',
+      args: ['solidworks-mcp-server'],
+      credentialHint:
+        'Optionally set SOLIDWORKS_INSTALL_DIR and CAD_EXPORT_DIR per engineering workstation in Account → Extensions.',
+      userConfig: [
+        {
+          key: 'SOLIDWORKS_INSTALL_DIR',
+          targetKey: 'SOLIDWORKS_INSTALL_DIR',
+          label: 'SolidWorks Install Directory',
+          description:
+            'Optional path to the local SolidWorks installation folder on the engineering workstation.',
+          sensitive: false,
+          required: false,
+        },
+        {
+          key: 'CAD_EXPORT_DIR',
+          targetKey: 'CAD_EXPORT_DIR',
+          label: 'CAD Export Directory',
+          description:
+            'Local workstation folder where exported STEP, STL, 3MF, and GLB files are written.',
+          sensitive: false,
+          required: false,
+        },
+      ],
     },
   },
   {

@@ -7,11 +7,13 @@
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
-use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::config::{current_desktop_shortcuts, resolve_hub_url};
+use crate::config::{
+    autostart_is_enabled_safe, current_desktop_shortcuts, menu_accelerator_for_current_os,
+    resolve_hub_url, toggle_autostart_safe,
+};
 use crate::updater::{
     check_for_updates_interactive, install_pending_update_interactive, pending_update_version,
 };
@@ -30,18 +32,35 @@ fn load_tray_icon() -> Result<Image<'static>, String> {
 
 fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let shortcuts = current_desktop_shortcuts();
-    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let autostart_enabled = autostart_is_enabled_safe(app);
     let pending_update = pending_update_version();
 
     let show = MenuItemBuilder::with_id("show", "Show Overseeker")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
-    let quick_entry = MenuItemBuilder::with_id("quick-entry", "Quick Entry")
-        .accelerator(&shortcuts.quick_entry)
+    let qe_accel = menu_accelerator_for_current_os(&shortcuts.quick_entry);
+    let qe_title = match &qe_accel {
+        Some(_) => "Quick Entry".to_string(),
+        None => format!("Quick Entry ({})", shortcuts.quick_entry),
+    };
+    let mut qe_builder = MenuItemBuilder::with_id("quick-entry", qe_title);
+    if let Some(accel) = qe_accel.as_deref() {
+        qe_builder = qe_builder.accelerator(accel);
+    }
+    let quick_entry = qe_builder
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
-    let screenshot = MenuItemBuilder::with_id("screenshot", "Screenshot to Chat")
-        .accelerator(&shortcuts.screenshot)
+
+    let ss_accel = menu_accelerator_for_current_os(&shortcuts.screenshot);
+    let ss_title = match &ss_accel {
+        Some(_) => "Screenshot to Chat".to_string(),
+        None => format!("Screenshot to Chat ({})", shortcuts.screenshot),
+    };
+    let mut ss_builder = MenuItemBuilder::with_id("screenshot", ss_title);
+    if let Some(accel) = ss_accel.as_deref() {
+        ss_builder = ss_builder.accelerator(accel);
+    }
+    let screenshot = ss_builder
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let launch_at_login = CheckMenuItemBuilder::with_id("launch-at-login", "Launch at Login")
@@ -118,23 +137,12 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                crate::deep_link::focus_main_window(app);
             }
             "quick-entry" => crate::quick_entry::toggle(app),
             "screenshot" => crate::screenshot::capture_and_send(app),
             "launch-at-login" => {
-                let manager = app.autolaunch();
-                let currently_enabled = manager.is_enabled().unwrap_or(false);
-                let result = if currently_enabled {
-                    manager.disable()
-                } else {
-                    manager.enable()
-                };
-                if let Err(e) = result {
+                if let Err(e) = toggle_autostart_safe(app) {
                     eprintln!("[overseeker-desktop] cannot toggle launch at login: {e}");
                 }
                 refresh_tray_menu(app);
@@ -176,11 +184,7 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
                 ..
             } = event
             {
-                if let Some(window) = tray.app_handle().get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                crate::deep_link::focus_main_window(tray.app_handle());
             }
         })
         .build(app)

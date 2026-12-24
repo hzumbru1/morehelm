@@ -62,9 +62,11 @@ import type {
   SharedModelVisibility,
   McpDelivery,
   McpDeviceSyncSummary,
+  McpDeviceScope,
   McpExtensionEnableResult,
   McpServer,
   McpServerType,
+  OrgPermitDevice,
   McpSyncResult,
   McpUserConfigField,
   OAuthConnectorProvider,
@@ -901,6 +903,10 @@ export function listMcpServers(): Promise<McpServer[]> {
  * value; `environment`/`headers` may be `null` to clear. Secrets are sealed
  * server-side and never returned.
  */
+export function listMcpPermitDevices(): Promise<OrgPermitDevice[]> {
+  return request<OrgPermitDevice[]>('/api/mcp/permit-devices')
+}
+
 export function saveMcpServer(
   name: string,
   input: {
@@ -913,11 +919,39 @@ export function saveMcpServer(
     displayName?: string | null
     description?: string | null
     userConfig?: McpUserConfigField[] | null
+    deviceScope?: McpDeviceScope
+    allowedDeviceIds?: string[]
   },
 ): Promise<McpServer> {
   return request<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}`, {
     method: 'PUT',
     body: JSON.stringify(input),
+  })
+}
+
+export function updateMcpServerDevicePermits(
+  name: string,
+  input: { deviceScope: McpDeviceScope; deviceIds?: string[] },
+): Promise<McpServer> {
+  return request<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}/device-permits`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+}
+
+export function uploadMcpServerBundle(
+  name: string,
+  input: { archiveBase64: string; filename: string },
+): Promise<McpServer> {
+  return request<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}/bundle`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+}
+
+export function deleteMcpServerBundle(name: string): Promise<McpServer> {
+  return request<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}/bundle`, {
+    method: 'DELETE',
   })
 }
 

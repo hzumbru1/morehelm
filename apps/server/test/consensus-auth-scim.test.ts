@@ -38,6 +38,7 @@ import {
   type AccountRecoveryRow,
 } from '../src/account-recovery.js'
 import { SSO_ONLY_PASSWORD_HASH, createSession } from '../src/auth.js'
+import type { BrowserTabCloseFn } from '../src/device-grants.js'
 import { serializeOpenTerminalConfig } from '../src/device/open-terminal.js'
 import { FRESH_SESSION_MAX_AGE_MS } from '../src/fresh-reauth.js'
 import {
@@ -1108,7 +1109,7 @@ describe('[F-G7] rollbackUndeliveredRecovery preserves superseded recovery hold'
 describe('[F-G6] & [F-U5] offboarding closes grantee browser sessions & cleans personal assistants', () => {
   let db: Db
   let app: FastifyInstance
-  let closeBrowserTab: ReturnType<typeof vi.fn>
+  let closeBrowserTab: ReturnType<typeof vi.fn<BrowserTabCloseFn>>
   let savedKey: string | undefined
 
   beforeEach(async () => {
@@ -1116,7 +1117,7 @@ describe('[F-G6] & [F-U5] offboarding closes grantee browser sessions & cleans p
     process.env[INSTANCE_SECRET_KEY_ENV] = SECRET_KEY_HEX
     resetRateLimits()
     db = await createTestDb()
-    closeBrowserTab = vi.fn(async () => true)
+    closeBrowserTab = vi.fn<BrowserTabCloseFn>(async () => true)
     app = Fastify()
     await app.register(cookie)
     registerAuthRoutes(app, db)

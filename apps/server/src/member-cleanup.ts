@@ -158,6 +158,33 @@ export async function cleanupOrgMemberData(
     orgId,
     userId,
   ])
+  // Flag delivered copies of device-scoped servers whose permits are about
+  // to be deleted (including zero-config servers with has_personal_credentials = 0)
+  // so reconnecting a severed device after rejoining strips them cleanly.
+  await tx.run(
+    `UPDATE device_mcp_servers
+        SET credentials_stale = 1, credentials_stale_kind = 'revoked',
+            credentials_stale_reason = 'the member was removed from the workspace and their device MCP permits were revoked',
+            updated_at = $1
+      WHERE org_id = $2
+        AND credentials_stale = 0
+        AND EXISTS (
+              SELECT 1 FROM mcp_server_device_permits p
+               WHERE p.org_id = device_mcp_servers.org_id
+                 AND p.device_id = device_mcp_servers.device_id
+                 AND p.server_name = device_mcp_servers.name
+            )
+        AND device_id IN (
+              SELECT id FROM devices WHERE org_id = $2 AND owner_user_id = $3 AND kind = 'open-terminal'
+            )`,
+    [now, orgId, userId],
+  )
+  await tx.run(
+    `DELETE FROM mcp_server_device_permits
+      WHERE org_id = $1
+        AND device_id IN (SELECT id FROM devices WHERE org_id = $1 AND owner_user_id = $2)`,
+    [orgId, userId],
+  )
   await tx.run('DELETE FROM user_memories WHERE org_id = $1 AND user_id = $2', [orgId, userId])
   await tx.run('DELETE FROM user_memory_settings WHERE org_id = $1 AND user_id = $2', [
     orgId,

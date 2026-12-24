@@ -163,7 +163,8 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/msi/*.msi
               apps/desktop/src-tauri/target/release/bundle/msi/*.msi.sig
               apps/desktop/src-tauri/target/release/bundle/feed-*.json
-          - os: macos-latest
+          # Pin macOS Apple Silicon (arm64) to macos-14 to avoid macos-latest/macos-15 capacity cancellations on v* tags.
+          - os: macos-14
             bundle-dir: apps/desktop/src-tauri/target/release/bundle
             artifacts: |
               apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg

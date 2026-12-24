@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewWindow};
-use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use tauri_plugin_autostart::AutoLaunchManager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 use url::Url;
 
@@ -235,12 +235,20 @@ fn parse_key_token(token: &str) -> Option<(Code, &'static str)> {
 }
 
 /// Strictly parse and canonicalize a user-configured global shortcut string
-/// (e.g. `"CmdOrCtrl+Shift+O"`, `"Ctrl+Alt+K"`, `"Alt+Shift+Space"`).
+/// (e.g. `"CmdOrCtrl+Shift+O"`, `"Ctrl+Shift+O"`, `"Cmd+Shift+O"`,
+/// `"Ctrl+Alt+K"`, `"Alt+Shift+Space"`).
 ///
 /// Requires at least one primary modifier (`CmdOrCtrl`, `Ctrl`, `Alt`, or
-/// `Super`) plus exactly one key so a global binding can never hijack bare
-/// typing or Shift+letter capitals across the OS.
+/// `Super`/`Cmd`/`Win`) plus exactly one key so a global binding can never
+/// hijack bare typing or Shift+letter capitals across the OS.
 pub fn parse_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
+    parse_shortcut_for_platform(raw, cfg!(target_os = "macos"))
+}
+
+/// Platform-parameterized shortcut parser so both Windows (`Ctrl+Shift+O`,
+/// `Win+...`) and macOS (`Cmd+Shift+O`, `CmdOrCtrl+...`) behavior can be
+/// verified identically on every OS.
+pub fn parse_shortcut_for_platform(raw: &str, is_macos: bool) -> Result<(Shortcut, String), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_SHORTCUT_LEN {
         return Err("shortcut must be between 1 and 64 characters".to_string());
@@ -274,7 +282,7 @@ pub fn parse_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
                 }
                 has_ctrl = true;
             }
-            "cmd" | "command" | "super" | "meta" => {
+            "cmd" | "command" | "super" | "meta" | "win" | "windows" => {
                 if has_super || has_cmd_or_ctrl {
                     return Err(format!("duplicate Super/Cmd modifier in shortcut: {trimmed}"));
                 }
@@ -316,12 +324,9 @@ pub fn parse_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
     let mut mods = Modifiers::empty();
     let mut parts: Vec<&str> = Vec::with_capacity(5);
     if has_cmd_or_ctrl {
-        #[cfg(target_os = "macos")]
-        {
+        if is_macos {
             mods |= Modifiers::SUPER;
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
+        } else {
             mods |= Modifiers::CONTROL;
         }
         parts.push("CmdOrCtrl");
@@ -332,7 +337,7 @@ pub fn parse_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
         }
         if has_super {
             mods |= Modifiers::SUPER;
-            parts.push("Super");
+            parts.push(if is_macos { "Cmd" } else { "Super" });
         }
     }
     if has_alt {
@@ -346,6 +351,104 @@ pub fn parse_shortcut(raw: &str) -> Result<(Shortcut, String), String> {
     parts.push(key_label);
 
     Ok((Shortcut::new(Some(mods), code), parts.join("+")))
+}
+
+/// Format a canonical shortcut label for human-friendly platform display:
+/// - macOS: `CmdOrCtrl+Shift+O` -> `Cmd+Shift+O`, `Super+...` -> `Cmd+...`
+/// - Windows: `CmdOrCtrl+Shift+O` -> `Ctrl+Shift+O`, `Super+...` -> `Win+...`
+/// - Linux: `CmdOrCtrl+Shift+O` -> `Ctrl+Shift+O`, `Super+...` -> `Super+...`
+pub fn format_shortcut_display(label: &str, is_macos: bool, is_windows: bool) -> String {
+    label
+        .split('+')
+        .map(|part| {
+            let trimmed = part.trim();
+            match trimmed.to_ascii_lowercase().as_str() {
+                "cmdorctrl" | "commandorcontrol" | "cmdorcontrol" | "commandorctrl" => {
+                    if is_macos { "Cmd" } else { "Ctrl" }.to_string()
+                }
+                "cmd" | "command" | "super" | "meta" | "win" | "windows" => {
+                    if is_macos {
+                        "Cmd"
+                    } else if is_windows {
+                        "Win"
+                    } else {
+                        "Super"
+                    }
+                    .to_string()
+                }
+                "ctrl" | "control" => "Ctrl".to_string(),
+                "alt" | "option" | "opt" => "Alt".to_string(),
+                "shift" => "Shift".to_string(),
+                _ => trimmed.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Convert a shortcut label into a `muda`-compatible native menu accelerator
+/// string for the target OS.
+///
+/// On Windows, Win32 `ACCEL` tables only support `Ctrl`, `Alt`, and `Shift`
+/// (`muda` rejects `Super`/`Meta`/`Win`), so shortcuts using `Modifiers::SUPER`
+/// return `None` on Windows so tray/app menu construction never fails.
+pub fn menu_accelerator_for_platform(
+    label: &str,
+    is_macos: bool,
+    is_windows: bool,
+) -> Option<String> {
+    let (sc, canonical) = parse_shortcut_for_platform(label, is_macos).ok()?;
+    if is_windows && sc.mods.contains(Modifiers::SUPER) {
+        return None;
+    }
+    let accel = canonical
+        .split('+')
+        .map(|part| match part {
+            "CmdOrCtrl" => {
+                if is_macos {
+                    "Cmd"
+                } else {
+                    "Ctrl"
+                }
+            }
+            "Super" => {
+                if is_macos {
+                    "Cmd"
+                } else {
+                    "Super"
+                }
+            }
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    Some(accel)
+}
+
+/// Convert a shortcut label into a native menu accelerator for the current OS.
+pub fn menu_accelerator_for_current_os(label: &str) -> Option<String> {
+    menu_accelerator_for_platform(label, cfg!(target_os = "macos"), cfg!(windows))
+}
+
+fn desktop_shortcuts_for_platform(
+    active: &ActiveShortcuts,
+    is_macos: bool,
+    is_windows: bool,
+) -> DesktopShortcuts {
+    DesktopShortcuts {
+        quick_entry: format_shortcut_display(&active.quick_entry_label, is_macos, is_windows),
+        screenshot: format_shortcut_display(&active.screenshot_label, is_macos, is_windows),
+        default_quick_entry: format_shortcut_display(
+            QUICK_ENTRY_SHORTCUT_LABEL,
+            is_macos,
+            is_windows,
+        ),
+        default_screenshot: format_shortcut_display(
+            SCREENSHOT_SHORTCUT_LABEL,
+            is_macos,
+            is_windows,
+        ),
+    }
 }
 
 fn resolve_configured_shortcuts(cfg: &DesktopConfig) -> ActiveShortcuts {
@@ -367,17 +470,14 @@ fn resolve_configured_shortcuts(cfg: &DesktopConfig) -> ActiveShortcuts {
     active
 }
 
-/// Return the currently active & default desktop shortcuts.
+/// Return the currently active & default desktop shortcuts formatted for the
+/// current OS (`Ctrl+Shift+O` / `Ctrl+Shift+S` on Windows & Linux,
+/// `Cmd+Shift+O` / `Cmd+Shift+S` on macOS).
 pub fn current_desktop_shortcuts() -> DesktopShortcuts {
     let guard = active_shortcuts_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    DesktopShortcuts {
-        quick_entry: guard.quick_entry_label.clone(),
-        screenshot: guard.screenshot_label.clone(),
-        default_quick_entry: QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
-        default_screenshot: SCREENSHOT_SHORTCUT_LABEL.to_string(),
-    }
+    desktop_shortcuts_for_platform(&guard, cfg!(target_os = "macos"), cfg!(windows))
 }
 
 /// Match a triggered OS global shortcut against the active configured bindings.
@@ -517,12 +617,12 @@ fn update_shortcuts_inner(
     )?;
 
     let mut cfg = load_config(app);
-    cfg.quick_entry_shortcut = if next.quick_entry_label == QUICK_ENTRY_SHORTCUT_LABEL {
+    cfg.quick_entry_shortcut = if next.quick_entry == quick_entry_shortcut() {
         None
     } else {
         Some(next.quick_entry_label.clone())
     };
-    cfg.screenshot_shortcut = if next.screenshot_label == SCREENSHOT_SHORTCUT_LABEL {
+    cfg.screenshot_shortcut = if next.screenshot == screenshot_shortcut() {
         None
     } else {
         Some(next.screenshot_label.clone())
@@ -541,18 +641,67 @@ fn update_shortcuts_inner(
         return Err(save_err);
     }
 
-    *guard = next.clone();
+    let response = desktop_shortcuts_for_platform(&next, cfg!(target_os = "macos"), cfg!(windows));
+    *guard = next;
     drop(guard);
 
     crate::tray::refresh_tray_menu(app);
     crate::menu::refresh_menu_bar(app);
 
-    Ok(DesktopShortcuts {
-        quick_entry: next.quick_entry_label,
-        screenshot: next.screenshot_label,
-        default_quick_entry: QUICK_ENTRY_SHORTCUT_LABEL.to_string(),
-        default_screenshot: SCREENSHOT_SHORTCUT_LABEL.to_string(),
-    })
+    Ok(response)
+}
+
+fn apply_autostart_set<E, D, C>(
+    enabled: bool,
+    enable_fn: E,
+    disable_fn: D,
+    is_enabled_fn: C,
+) -> Result<bool, String>
+where
+    E: FnOnce() -> Result<(), String>,
+    D: FnOnce() -> Result<(), String>,
+    C: FnOnce() -> Result<bool, String>,
+{
+    if enabled {
+        enable_fn().map_err(|e| format!("cannot enable launch at login: {e}"))?;
+    } else {
+        disable_fn().map_err(|e| format!("cannot disable launch at login: {e}"))?;
+    }
+    Ok(is_enabled_fn().unwrap_or(enabled))
+}
+
+fn apply_autostart_toggle<E, D, C>(
+    enable_fn: E,
+    disable_fn: D,
+    mut is_enabled_fn: C,
+) -> Result<bool, String>
+where
+    E: FnOnce() -> Result<(), String>,
+    D: FnOnce() -> Result<(), String>,
+    C: FnMut() -> Result<bool, String>,
+{
+    let currently_enabled = is_enabled_fn().unwrap_or(false);
+    apply_autostart_set(!currently_enabled, enable_fn, disable_fn, is_enabled_fn)
+}
+
+/// Panic-free Launch-at-Login status check (used by tray menu construction).
+pub fn autostart_is_enabled_safe(app: &AppHandle) -> bool {
+    let Some(manager) = app.try_state::<AutoLaunchManager>() else {
+        return false;
+    };
+    manager.is_enabled().unwrap_or(false)
+}
+
+/// Panic-free Launch-at-Login toggle (used by the tray menu checkbox).
+pub fn toggle_autostart_safe(app: &AppHandle) -> Result<bool, String> {
+    let Some(manager) = app.try_state::<AutoLaunchManager>() else {
+        return Err("launch at login is unavailable in this environment".to_string());
+    };
+    apply_autostart_toggle(
+        || manager.enable().map_err(|e| e.to_string()),
+        || manager.disable().map_err(|e| e.to_string()),
+        || manager.is_enabled().map_err(|e| e.to_string()),
+    )
 }
 
 /// Return whether Launch at Login (OS autostart) is currently enabled.
@@ -562,7 +711,10 @@ pub async fn get_autostart_enabled(
     window: WebviewWindow,
 ) -> Result<bool, String> {
     assert_authorized_caller(&app, &window)?;
-    app.autolaunch()
+    let Some(manager) = app.try_state::<AutoLaunchManager>() else {
+        return Err("launch at login is unavailable in this environment".to_string());
+    };
+    manager
         .is_enabled()
         .map_err(|e| format!("cannot check launch-at-login status: {e}"))
 }
@@ -575,19 +727,17 @@ pub async fn set_autostart_enabled(
     enabled: bool,
 ) -> Result<bool, String> {
     assert_authorized_caller(&app, &window)?;
-    let manager = app.autolaunch();
-    if enabled {
-        manager
-            .enable()
-            .map_err(|e| format!("cannot enable launch at login: {e}"))?;
-    } else {
-        manager
-            .disable()
-            .map_err(|e| format!("cannot disable launch at login: {e}"))?;
-    }
-    let resulting = manager.is_enabled().unwrap_or(enabled);
+    let Some(manager) = app.try_state::<AutoLaunchManager>() else {
+        return Err("launch at login is unavailable in this environment".to_string());
+    };
+    let result = apply_autostart_set(
+        enabled,
+        || manager.enable().map_err(|e| e.to_string()),
+        || manager.disable().map_err(|e| e.to_string()),
+        || manager.is_enabled().map_err(|e| e.to_string()),
+    );
     crate::tray::refresh_tray_menu(&app);
-    Ok(resulting)
+    result
 }
 
 /// Return the active and default desktop global shortcuts.
@@ -800,5 +950,143 @@ mod tests {
         assert_eq!(val["screenshot"], "Ctrl+Alt+S");
         assert_eq!(val["defaultQuickEntry"], QUICK_ENTRY_SHORTCUT_LABEL);
         assert_eq!(val["defaultScreenshot"], SCREENSHOT_SHORTCUT_LABEL);
+    }
+
+    #[test]
+    fn shortcut_parsing_and_display_are_consistent_across_windows_and_macos() {
+        // Windows: CmdOrCtrl -> Ctrl, Win/Super -> Win for display & omitted from Win32 ACCEL.
+        let (win_qe, win_qe_canon) = parse_shortcut_for_platform("CmdOrCtrl+Shift+O", false).unwrap();
+        assert_eq!(win_qe, Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyO));
+        assert_eq!(win_qe_canon, "CmdOrCtrl+Shift+O");
+        assert_eq!(format_shortcut_display(&win_qe_canon, false, true), "Ctrl+Shift+O");
+        assert_eq!(
+            menu_accelerator_for_platform(&win_qe_canon, false, true).as_deref(),
+            Some("Ctrl+Shift+O")
+        );
+
+        let (win_qe_explicit, _) = parse_shortcut_for_platform("Ctrl+Shift+O", false).unwrap();
+        assert_eq!(win_qe_explicit, win_qe);
+
+        let (win_ss, win_ss_canon) = parse_shortcut_for_platform("CmdOrCtrl+Shift+S", false).unwrap();
+        assert_eq!(win_ss, Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS));
+        assert_eq!(format_shortcut_display(&win_ss_canon, false, true), "Ctrl+Shift+S");
+        assert_eq!(
+            menu_accelerator_for_platform(&win_ss_canon, false, true).as_deref(),
+            Some("Ctrl+Shift+S")
+        );
+
+        let (win_super, win_super_canon) = parse_shortcut_for_platform("Win+Shift+K", false).unwrap();
+        assert_eq!(win_super, Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyK));
+        assert_eq!(win_super_canon, "Super+Shift+K");
+        assert_eq!(format_shortcut_display(&win_super_canon, false, true), "Win+Shift+K");
+        assert_eq!(format_shortcut_display(&win_super_canon, false, false), "Super+Shift+K");
+        // Win32 ACCEL rejects Super/Win, so menu accelerator must return None on Windows.
+        assert_eq!(menu_accelerator_for_platform(&win_super_canon, false, true), None);
+        assert_eq!(
+            menu_accelerator_for_platform(&win_super_canon, false, false).as_deref(),
+            Some("Super+Shift+K")
+        );
+
+        // macOS: CmdOrCtrl -> Cmd, Cmd/Super -> Cmd for display & muda menu accelerator.
+        let (mac_qe, mac_qe_canon) = parse_shortcut_for_platform("CmdOrCtrl+Shift+O", true).unwrap();
+        assert_eq!(mac_qe, Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyO));
+        assert_eq!(format_shortcut_display(&mac_qe_canon, true, false), "Cmd+Shift+O");
+        assert_eq!(
+            menu_accelerator_for_platform(&mac_qe_canon, true, false).as_deref(),
+            Some("Cmd+Shift+O")
+        );
+
+        let (mac_qe_explicit, mac_qe_explicit_label) =
+            parse_shortcut_for_platform("Cmd+Shift+O", true).unwrap();
+        assert_eq!(mac_qe_explicit, mac_qe);
+        assert_eq!(mac_qe_explicit_label, "Cmd+Shift+O");
+
+        let (mac_ss, mac_ss_canon) = parse_shortcut_for_platform("CmdOrCtrl+Shift+S", true).unwrap();
+        assert_eq!(mac_ss, Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyS));
+        assert_eq!(format_shortcut_display(&mac_ss_canon, true, false), "Cmd+Shift+S");
+        assert_eq!(
+            menu_accelerator_for_platform(&mac_ss_canon, true, false).as_deref(),
+            Some("Cmd+Shift+S")
+        );
+
+        // Platform-formatted DesktopShortcuts payload defaults.
+        let defaults = ActiveShortcuts::default();
+        let win_payload = desktop_shortcuts_for_platform(&defaults, false, true);
+        assert_eq!(win_payload.quick_entry, "Ctrl+Shift+O");
+        assert_eq!(win_payload.screenshot, "Ctrl+Shift+S");
+        assert_eq!(win_payload.default_quick_entry, "Ctrl+Shift+O");
+        assert_eq!(win_payload.default_screenshot, "Ctrl+Shift+S");
+
+        let mac_payload = desktop_shortcuts_for_platform(&defaults, true, false);
+        assert_eq!(mac_payload.quick_entry, "Cmd+Shift+O");
+        assert_eq!(mac_payload.screenshot, "Cmd+Shift+S");
+        assert_eq!(mac_payload.default_quick_entry, "Cmd+Shift+O");
+        assert_eq!(mac_payload.default_screenshot, "Cmd+Shift+S");
+    }
+
+    #[test]
+    fn autostart_helpers_handle_toggle_and_registry_errors_gracefully() {
+        // Toggle off -> on succeeds and reads back true.
+        let state = std::cell::Cell::new(false);
+        let toggled = apply_autostart_toggle(
+            || {
+                state.set(true);
+                Ok(())
+            },
+            || {
+                state.set(false);
+                Ok(())
+            },
+            || Ok(state.get()),
+        )
+        .expect("enable toggle");
+        assert!(toggled);
+        assert!(state.get());
+
+        // Toggle on -> off succeeds and reads back false.
+        let toggled_off = apply_autostart_toggle(
+            || {
+                state.set(true);
+                Ok(())
+            },
+            || {
+                state.set(false);
+                Ok(())
+            },
+            || Ok(state.get()),
+        )
+        .expect("disable toggle");
+        assert!(!toggled_off);
+        assert!(!state.get());
+
+        // Enable failure (e.g., Windows HKCU Run key blocked by GPO) returns clean Err.
+        let err = apply_autostart_set(
+            true,
+            || Err("Access is denied (os error 5)".to_string()),
+            || Ok(()),
+            || Ok(false),
+        )
+        .expect_err("enable failure should error");
+        assert!(err.contains("cannot enable launch at login"), "{err}");
+
+        // Disable failure returns clean Err.
+        let err = apply_autostart_set(
+            false,
+            || Ok(()),
+            || Err("registry write failed".to_string()),
+            || Ok(true),
+        )
+        .expect_err("disable failure should error");
+        assert!(err.contains("cannot disable launch at login"), "{err}");
+
+        // If post-write status probe fails, gracefully falls back to requested state.
+        let fallback = apply_autostart_set(
+            true,
+            || Ok(()),
+            || Ok(()),
+            || Err("transient probe error".to_string()),
+        )
+        .expect("fallback to requested enabled state");
+        assert!(fallback);
     }
 }

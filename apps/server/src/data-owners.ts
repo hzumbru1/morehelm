@@ -193,6 +193,11 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       headers_ciphertext: 'AEAD-sealed org MCP HTTP headers decrypted only during device delivery; never returned.',
     },
   }),
+  org('mcp_server_bundles', 'org_id', {
+    access: 'Org owners and admins upload or delete validated .mcpb ZIP bundles; members see only non-secret bundle metadata and devices unpack them during permitted delivery.',
+    retention: 'Until an admin deletes the bundle or the parent MCP server or org is deleted (ON DELETE CASCADE).',
+    offboarding: kept('Uploaded .mcpb bundles belong to org-level MCP server definitions rather than any individual member.'),
+  }),
   org('org_quotas', 'org_id', {
     access: 'Members may see the limit that governs them; only org admins set it.',
     retention: 'One row per org, updated in place.',
@@ -447,6 +452,14 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     access: 'The device owner, whose selection this is.',
     retention: 'One row per device, updated in place.',
     offboarding: kept('The selection belongs to the severed device and grants nothing without it.'),
+  }),
+  device('mcp_server_device_permits', {
+    access: 'Org owners and admins manage per-device MCP permits and see all permitted devices; non-admin members see only permit entries for devices they personally own.',
+    retention: 'Until the permit is revoked or the parent MCP server, device, or org is deleted (ON DELETE CASCADE).',
+    offboarding: cleaned('deleted', 'Permits targeting devices owned by the departing member in this org are deleted during offboarding.'),
+    explainedColumns: {
+      granted_by_user_id: 'Admin attribution for who granted the device permit; cleared to NULL if that user is deleted and never widens access.',
+    },
   }),
   device('device_grants', {
     access: 'The device owner manages grants and sees history; the grantee sees only their own active grant.',

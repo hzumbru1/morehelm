@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '58'
+export const SCHEMA_VERSION = '59'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2014,6 +2014,39 @@ ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TEXT;
 CREATE INDEX IF NOT EXISTS idx_conversations_org_user_pinned
   ON conversations (org_id, user_id, pinned_at DESC NULLS LAST, updated_at DESC);
 -- END schema v58.
+
+-- BEGIN schema v59: admin per-device MCP permits & self-contained .mcpb bundle storage.
+ALTER TABLE mcp_servers
+  ADD COLUMN IF NOT EXISTS device_scope TEXT NOT NULL DEFAULT 'all'
+    CHECK (device_scope IN ('all', 'selected'));
+
+CREATE TABLE IF NOT EXISTS mcp_server_device_permits (
+  org_id             TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  server_name        TEXT NOT NULL,
+  device_id          TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  granted_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at         TEXT NOT NULL,
+  PRIMARY KEY (org_id, server_name, device_id),
+  FOREIGN KEY (org_id, server_name) REFERENCES mcp_servers(org_id, name) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_server_device_permits_device
+  ON mcp_server_device_permits (org_id, device_id);
+
+CREATE TABLE IF NOT EXISTS mcp_server_bundles (
+  org_id       TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  server_name  TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  size_bytes   INTEGER NOT NULL,
+  filename     TEXT NOT NULL,
+  archive_data BYTEA NOT NULL,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  PRIMARY KEY (org_id, server_name),
+  FOREIGN KEY (org_id, server_name) REFERENCES mcp_servers(org_id, name) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_server_bundles_org
+  ON mcp_server_bundles (org_id);
+-- END schema v59.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

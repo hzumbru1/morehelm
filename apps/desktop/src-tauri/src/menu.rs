@@ -38,12 +38,18 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         None::<&str>,
     )?;
     let shortcuts = crate::config::current_desktop_shortcuts();
+    let screenshot_accel =
+        crate::config::menu_accelerator_for_current_os(&shortcuts.screenshot);
+    let screenshot_label = match &screenshot_accel {
+        Some(_) => "Screenshot to Chat".to_string(),
+        None => format!("Screenshot to Chat ({})", shortcuts.screenshot),
+    };
     let screenshot_item = MenuItem::with_id(
         app,
         SCREENSHOT_MENU_ID,
-        "Screenshot to Chat",
+        &screenshot_label,
         true,
-        Some(shortcuts.screenshot.as_str()),
+        screenshot_accel.as_deref(),
     )?;
 
     let mut submenus = Vec::new();

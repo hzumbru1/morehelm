@@ -9,6 +9,7 @@ import type {
   HubOpenTerminalStatus,
   LocalProviderKind,
   McpServer,
+  NativeOAuthConnectorProvider,
   ProviderCredential,
   Role,
 } from '@overseeker/shared'
@@ -495,6 +496,46 @@ export function SettingsPanel({
   // Providers tab: bumped by the header Refresh so the device list, the
   // model catalog and the stored credentials are all refetched together.
   const [providersKey, setProvidersKey] = useState(0)
+
+  // Allows starter hub-connector actions inside Skills & plugins to switch to
+  // Providers & models, select an OAuth preset, and scroll straight to it.
+  const pendingConnectorNavRef = useRef<{
+    section: 'oauth-connectors' | 'activepieces'
+    oauthPresetProvider?: NativeOAuthConnectorProvider
+  } | null>(null)
+
+  const focusConnectorSection = (
+    section: 'oauth-connectors' | 'activepieces',
+    oauthPresetProvider?: NativeOAuthConnectorProvider,
+  ) => {
+    if (section === 'oauth-connectors' && oauthPresetProvider) {
+      window.dispatchEvent(
+        new CustomEvent('overseeker:select-oauth-preset', { detail: oauthPresetProvider }),
+      )
+    }
+    const id = section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const handleNavigateToConnector = (
+    section: 'oauth-connectors' | 'activepieces',
+    oauthPresetProvider?: NativeOAuthConnectorProvider,
+  ) => {
+    if (tab === 'providers') {
+      focusConnectorSection(section, oauthPresetProvider)
+      return
+    }
+    pendingConnectorNavRef.current = { section, oauthPresetProvider }
+    setTab('providers')
+  }
+
+  useEffect(() => {
+    if (tab !== 'providers') return
+    const pending = pendingConnectorNavRef.current
+    if (!pending) return
+    pendingConnectorNavRef.current = null
+    focusConnectorSection(pending.section, pending.oauthPresetProvider)
+  }, [tab])
 
   // Quota and SSO tabs: bumped by the header Refresh so their sections refetch.
   const [quotaKey, setQuotaKey] = useState(0)
@@ -1460,6 +1501,7 @@ export function SettingsPanel({
               canManageAllowlist={canManageMembers}
               stagedMcpbFile={stagedMcpbFile}
               onStagedMcpbConsumed={onStagedMcpbConsumed}
+              onNavigateToConnector={handleNavigateToConnector}
               onEnabled={() => setProvidersKey((k) => k + 1)}
             />
             {canManageMembers ? <OrgSkillsPlugins /> : null}
@@ -1475,6 +1517,8 @@ export function SettingsPanel({
               currentUserId={currentUserId}
               refreshKey={providersKey}
               canManageAllowlist={canManageMembers}
+              onNavigateToConnector={handleNavigateToConnector}
+              defaultStarterCatalogOpen={false}
               onEnabled={() => setProvidersKey((k) => k + 1)}
             />
             <WebSearchPanel canManageOrg={Boolean(canManageMembers)} />

@@ -201,7 +201,7 @@ describe('one schema v42, with the legacy repairs bounded by its marker', () => 
         (await db.all<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version')).map(
           (row) => row.version,
         ),
-      ).toEqual(['41', '42', '58'])
+      ).toEqual(['41', '42', '59'])
 
       // Later boots repeat the pass, because an intermediate build
       // could have written the '42' marker without repairing
