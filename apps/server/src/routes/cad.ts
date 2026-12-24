@@ -311,7 +311,7 @@ export function registerCadRoutes(
         return rpcOk(reply, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: CAD_MCP_SERVER_NAME, version: '0.5.0' },
+          serverInfo: { name: CAD_MCP_SERVER_NAME, version: '0.6.0' },
         })
 
       case 'ping':
