@@ -747,7 +747,7 @@ export function deriveSmartConversationTitle(
   if (headingCandidate) return headingCandidate
 
   // 2. Otherwise extract the first non-filler topic sentence and use it when
-  //    the prompt title is missing, generic, very short, or truncated.
+  //    the prompt title is missing, generic, or very short.
   const firstProseLine = lines.find((line) => !/^#{1,6}\s/.test(line) && !/^[-=_*]{3,}$/.test(line))
   let topicCandidate: string | null = null
   if (firstProseLine) {
@@ -764,7 +764,6 @@ export function deriveSmartConversationTitle(
   if (!promptTitle) return topicCandidate
   const promptLooksWeak =
     promptTitle.length < 18 ||
-    promptTitle.endsWith('…') ||
     GENERIC_PROMPT_TITLE_RE.test(promptTitle)
   if (promptLooksWeak && topicCandidate) return topicCandidate
   return promptTitle

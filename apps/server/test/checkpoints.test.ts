@@ -906,6 +906,56 @@ describe('checkpoints over HTTP', () => {
     }
   })
 
+  it('lists the finished checkpoint when asked while the run is still saving it', async () => {
+    const { app, runs } = await buildApp(db)
+    try {
+      const user = await registerUser(app, 'a@example.com', 'A')
+      const device = await addDevice(app, user, fake.baseUrl)
+      const conversation = await createConversation(app, user, device.id)
+      const m1 = await insertMessage(db, { conversationId: conversation.id, role: 'user', content: 'run' })
+      const cp = await createCheckpointRow(db, {
+        orgId: user.orgId,
+        conversationId: conversation.id,
+        deviceId: device.id,
+        userMessageId: m1.id,
+        cwd: '/work',
+        createdAt: new Date().toISOString(),
+      })
+      // The state between the run's `done` event and its durable row: the
+      // chat asks for checkpoints the moment it sees `done`.
+      let recorded = false
+      const finishingRun: ActiveRun = {
+        conversationId: conversation.id,
+        orgId: user.orgId,
+        userId: user.id,
+        userName: 'A',
+        deviceId: device.id,
+        deviceName: 'dev',
+        conversationTitle: conversation.title,
+        model: null,
+        harness: 'mock',
+        scheduledTaskName: null,
+        startedAt: new Date().toISOString(),
+        pendingApprovals: () => [],
+        isFinished: () => true,
+        outcome: () => null,
+        answerPermission: () => false,
+        cancel: () => {},
+        hasSettled: () => true,
+        hasRecorded: () => recorded,
+      }
+      runs.register(finishingRun)
+      const listing = getCheckpoints(app, user, conversation.id)
+      await new Promise((r) => setTimeout(r, 150))
+      await saveCheckpointEntries(db, cp, [])
+      recorded = true
+      const { body } = await listing
+      expect(body[0]?.finishedAt).toBeDefined()
+    } finally {
+      await app.close()
+    }
+  })
+
   it('refuses to rewind an unfinished checkpoint (409) and changes nothing', async () => {
     const { app } = await buildApp(db)
     try {

@@ -485,6 +485,21 @@
   flex-direction: column;
 }
 
+/* Zero-height row between transcript and composer; the button floats above it. */
+.chat-jump {
+  position: relative;
+  height: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+}
+
+.chat-jump > button {
+  flex: none;
+  margin-bottom: var(--space-3);
+}
+
 .chat-scroll-inner {
   width: 100%;
   max-width: 780px;
@@ -2916,6 +2931,7 @@
 }
 
 .workspace-sidepanel-body > .cowork-pane,
+.workspace-sidepanel-body > .git-diff-pane,
 .workspace-sidepanel-body > .drawer {
   width: 100%;
   min-width: 0;
@@ -3260,6 +3276,10 @@
   align-items: center;
   gap: var(--space-1);
   flex-shrink: 0;
+}
+
+.git-diff-file-btn.primary .git-diff-file-meta {
+  color: inherit;
 }
 
 .git-diff-list {

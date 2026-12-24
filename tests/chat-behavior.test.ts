@@ -1,0 +1,55 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  composerSubmitAction,
+  isNearBottom,
+  withConversationParam,
+} from '../apps/web/src/chat-behavior.ts'
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+test('transcript follows new output only while the reader is at the bottom', () => {
+  assert.equal(isNearBottom({ scrollTop: 500, scrollHeight: 1100, clientHeight: 600 }), true)
+  assert.equal(isNearBottom({ scrollTop: 470, scrollHeight: 1100, clientHeight: 600 }), true)
+  assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 1100, clientHeight: 600 }), false)
+  assert.equal(isNearBottom({ scrollTop: 300, scrollHeight: 1100, clientHeight: 600 }), false)
+})
+
+test('a transcript shorter than its pane counts as being at the bottom', () => {
+  assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 400, clientHeight: 600 }), true)
+})
+
+test('submitting during a run is reported as busy instead of being dropped silently', () => {
+  assert.equal(composerSubmitAction({ text: 'hi', attachmentCount: 0, running: false }), 'send')
+  assert.equal(composerSubmitAction({ text: 'hi', attachmentCount: 0, running: true }), 'busy')
+  assert.equal(composerSubmitAction({ text: '', attachmentCount: 1, running: true }), 'busy')
+  assert.equal(composerSubmitAction({ text: '  ', attachmentCount: 0, running: true }), 'empty')
+  assert.equal(composerSubmitAction({ text: '', attachmentCount: 1, running: false }), 'send')
+})
+
+test('the address names the open conversation and keeps other parameters', () => {
+  assert.equal(withConversationParam('http://hub.test/', 'conv-1'), '/?c=conv-1')
+  assert.equal(withConversationParam('http://hub.test/?c=old&x=1#frag', 'conv-2'), '/?c=conv-2&x=1#frag')
+  assert.equal(withConversationParam('http://hub.test/?c=old', null), '/')
+  assert.equal(withConversationParam('http://hub.test/app/?x=1', null), '/app/?x=1')
+})
+
+test('the diff pane fills the workspace side panel', () => {
+  const css = readFileSync(join(REPO_ROOT, 'apps/web/src/styles/chat-workspace.css'), 'utf8')
+  const rule = /([^{}]*)\{([^{}]*)\}/g
+  const fills = [...css.matchAll(rule)].some(
+    ([, selector, body]) =>
+      selector!.includes('.workspace-sidepanel-body > .git-diff-pane') &&
+      /(^|\s)width:\s*100%/.test(body!) &&
+      /max-width:\s*none/.test(body!),
+  )
+  assert.ok(fills, 'the 55% cap on .git-diff-pane must be lifted inside the side panel')
+})
+
+test('the line counts on a selected diff file use the button text color', () => {
+  const css = readFileSync(join(REPO_ROOT, 'apps/web/src/styles/chat-workspace.css'), 'utf8')
+  assert.match(css, /\.git-diff-file-btn\.primary \.git-diff-file-meta\s*\{[^}]*color:\s*inherit/)
+})

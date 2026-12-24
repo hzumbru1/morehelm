@@ -91,6 +91,7 @@ import {
   uploadAttachment,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
+import { composerSubmitAction, isNearBottom } from '../chat-behavior.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
@@ -1002,6 +1003,11 @@ export function Chat({
   const runningRef = useRef(false)
   const contextFetchGenRef = useRef(0)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  // Whether new output should pull the transcript down. The ref is read by the
+  // scroll effect; the state only drives the "jump to latest" button.
+  const followOutputRef = useRef(true)
+  const [followingOutput, setFollowingOutput] = useState(true)
+  const [busyNotice, setBusyNotice] = useState(false)
 
   // Load persisted history whenever the conversation changes.
   useEffect(() => {
@@ -1588,11 +1594,16 @@ export function Chat({
     }
   }
 
-  // Keep the transcript pinned to the bottom while content streams in.
-  // Skipped while a search deep link is pending: the highlight effect
+  function setFollowOutput(follow: boolean) {
+    followOutputRef.current = follow
+    setFollowingOutput(follow)
+  }
+
+  // Keep the transcript pinned to the bottom while content streams in, unless
+  // the reader has scrolled up. Skipped while a search deep link is pending: the highlight effect
   // below owns the scroll position until it has landed on the message.
   useEffect(() => {
-    if (highlightMessageId) return
+    if (highlightMessageId || !followOutputRef.current) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [messages, streamText, thinking, tools, permission, computerApproval, highlightMessageId])
 
@@ -1602,6 +1613,7 @@ export function Chat({
     if (!highlightMessageId || messages.length === 0) return
     const element = document.getElementById(`message-${highlightMessageId}`)
     if (!element) return
+    setFollowOutput(false)
     element.scrollIntoView({ block: 'center' })
     setHighlightedId(highlightMessageId)
     onHighlightConsumed?.()
@@ -1688,6 +1700,7 @@ export function Chat({
     if (!runningRef.current) return
     runningRef.current = false
     setRunning(false)
+    setBusyNotice(false)
     closeStreamRef.current?.()
     closeStreamRef.current = null
 
@@ -2206,7 +2219,13 @@ export function Chat({
     event.preventDefault()
     const text = input.trim()
     const attachments = pendingAttachments
-    if ((!text && attachments.length === 0) || runningRef.current) return
+    const action = composerSubmitAction({
+      text,
+      attachmentCount: attachments.length,
+      running: runningRef.current,
+    })
+    if (action === 'busy') setBusyNotice(true)
+    if (action !== 'send') return
     setInput('')
     setPendingAttachments([])
     await submitPromptText(text, attachments)
@@ -2219,6 +2238,7 @@ export function Chat({
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
 
+    setFollowOutput(true)
     setError('')
     thinkingRef.current = ''
     toolsRef.current = []
@@ -3015,7 +3035,13 @@ export function Chat({
         style={{ '--chat-side-width': `${sidePane.width}px` } as CSSProperties}
       >
       <div className="chat-column">
-      <div className="chat-scroll">
+      <div
+        className="chat-scroll"
+        onScroll={(event) => {
+          const follow = isNearBottom(event.currentTarget)
+          if (follow !== followOutputRef.current) setFollowOutput(follow)
+        }}
+      >
         <div className="chat-scroll-inner">
         {messages.map((message, messageIndex) => {
           const isHidden = (message as ChatMessage & { hiddenFromContext?: boolean }).hiddenFromContext === true
@@ -3622,6 +3648,20 @@ export function Chat({
         <div ref={bottomRef} />
         </div>
       </div>
+      {!followingOutput && (running || permission || computerApproval) ? (
+        <div className="chat-jump">
+          <Button
+            variant={permission || computerApproval ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => {
+              setFollowOutput(true)
+              bottomRef.current?.scrollIntoView({ block: 'end' })
+            }}
+          >
+            {permission || computerApproval ? 'Approval needed below' : 'Jump to latest'}
+          </Button>
+        </div>
+      ) : null}
 
       {conversation.sharedWithMe ? (
         <div className="composer-shell">
@@ -3836,6 +3876,12 @@ export function Chat({
           </Banner>
         ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
+        {busyNotice ? (
+          <p className="muted small" role="status">
+            The agent is still working. Your message stays here until you send it after this run
+            finishes, or stop the run first.
+          </p>
+        ) : null}
 
         <input
           ref={fileInputRef}

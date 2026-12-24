@@ -46,6 +46,7 @@ import {
   type DesktopMcpbOpenDetail,
   type DesktopUpdateAvailableDetail,
 } from './desktop-bridge.js'
+import { withConversationParam } from './chat-behavior.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
@@ -200,8 +201,8 @@ export function App() {
   // code is explained instead of silently dropped.
   const [openErrorCode, setOpenErrorCode] = useState<string | null>(() => readWorkspaceOpenError())
   // `?c=<conversationId>` deep link (Web Push click-through, desktop OS
-  // notifications): selected once the conversation list has loaded, then the
-  // parameter is dropped so a reload does not repeat it.
+  // notifications, reload): selected once the conversation list has loaded.
+  // The address then keeps naming whichever conversation is open.
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(() =>
     readConversationParam(),
   )
@@ -1213,6 +1214,19 @@ export function App() {
     }
     setPendingConversationId(null)
   }, [pendingConversationId, conversations])
+
+  // Name the open conversation in the address bar so a reload or bookmark
+  // returns to it. Waits for a pending deep link, which owns the selection.
+  useEffect(() => {
+    if (authState.status === 'loading' || pendingConversationId) return
+    try {
+      const next = withConversationParam(window.location.href, selectedConversationId)
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+      if (next !== current) window.history.replaceState(window.history.state, '', next)
+    } catch {
+      /* history is best-effort */
+    }
+  }, [authState.status, pendingConversationId, selectedConversationId])
 
   // Route an OS `.mcpb` desktop file handoff to Settings -> Skills & plugins
   // once signed in and legal terms are accepted. Non-admins still see only the
