@@ -2956,6 +2956,21 @@ $(service_summary)
 EOF
 }
 
+# Open Terminal runs the agent through OpenCode, which this installer does not
+# install. Without it the device pairs, but shows "agent unavailable".
+print_agent_hint() {
+  if command -v opencode >/dev/null 2>&1 || [ -x "$HOME/.opencode/bin/opencode" ]; then
+    return 0
+  fi
+  warn "OpenCode was not found, so this device can open terminals and files but cannot run the agent yet."
+  cat <<'EOF'
+    Install Node.js if needed, then run: npm install -g opencode-ai
+    Sign in to a model provider with: opencode auth login
+    Then re-run this installer, so Open Terminal can find it.
+
+EOF
+}
+
 # --------------------------------------------------------------------------
 # Hub pairing (node mode)
 # --------------------------------------------------------------------------
@@ -3061,6 +3076,7 @@ main() {
   probe_services
   register_with_hub
   print_summary
+  print_agent_hint
 }
 
 # Run unless somebody sourced this file to get at its functions.

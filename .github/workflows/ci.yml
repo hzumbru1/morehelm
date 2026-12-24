@@ -50,6 +50,10 @@ jobs:
       - name: Build web bundle
         run: npm run build -w apps/web
 
+      - name: Test the Windows installer's file protection
+        if: runner.os == 'Windows'
+        run: node --test tests/windows-installer.test.ts
+
   root-tests:
     name: Root guards & CSS tests
     runs-on: ubuntu-latest

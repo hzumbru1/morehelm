@@ -920,6 +920,12 @@ export function Devices({
                       {device.config.baseUrl}
                     </span>
                   ) : null}
+                  {health[device.id]?.agentAvailable === false ? (
+                    <span className="device-agent-note">
+                      The agent cannot run here:{' '}
+                      {health[device.id]!.error ?? 'OpenCode is not available on this device'}
+                    </span>
+                  ) : null}
                 </button>
 
                 {mine || canRequestAccess || (canManage && !sharedWithMe) ? (

@@ -265,6 +265,17 @@ function Get-CommandPath([string]$Name) {
     return $null
 }
 
+# Open Terminal runs the agent through OpenCode, which this installer does not
+# install. Without it the device pairs, but shows "agent unavailable".
+function Write-AgentHint {
+    if (Get-CommandPath 'opencode') { return }
+    if (Test-Path -LiteralPath (Join-Path $HOME '.opencode\bin\opencode.exe') -PathType Leaf) { return }
+    Write-Warn 'OpenCode was not found, so this device can open terminals and files but cannot run the agent yet.'
+    Write-Detail 'Install Node.js if needed, then run: npm install -g opencode-ai'
+    Write-Detail 'Sign in to a model provider with: opencode auth login'
+    Write-Detail 'Then sign out of Windows and back in, so Open Terminal can find it.'
+}
+
 # Re-read the machine and user PATH into this process so tools installed by
 # winget are usable without opening a new shell.
 function Update-ProcessPath {
@@ -686,11 +697,13 @@ function Protect-SecretFile([string]$Path) {
     try {
         $acl = Get-Acl -LiteralPath $Path
         $acl.SetAccessRuleProtection($true, $false)
-        foreach ($existingRule in @($acl.AccessRules)) {
+        # Explicit rules only (the line above dropped the inherited ones), by SID
+        # so accounts Windows cannot name are removed too.
+        foreach ($existingRule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
             $acl.RemoveAccessRuleAll($existingRule)
         }
         $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
-            [Security.Principal.WindowsIdentity]::GetCurrent().Name,
+            [Security.Principal.WindowsIdentity]::GetCurrent().User,
             [Security.AccessControl.FileSystemRights]::FullControl,
             [Security.AccessControl.AccessControlType]::Allow
         )
@@ -2219,6 +2232,7 @@ function Invoke-Install {
             Write-Detail "3. The existing Overseeker server was restarted and answers on $serverUrl."
         }
     }
+    Write-AgentHint
     Write-Host ''
     if ($DryRun) {
         Write-Host 'Dry run complete: no files were written, no packages installed and no tasks registered.' -ForegroundColor Yellow

@@ -81,6 +81,19 @@ still succeeds and prints a **pairing string** (`overseeker-pair:…`):
 paste it into the wizard's "Have a pairing string?" box to register with
 the name, URL and token it carries.
 
+The installer does not install **OpenCode**, which runs the agent. If it is
+missing, the device pairs and its terminal and files work, but Devices shows
+"agent unavailable" with the reason. Install it on that machine and sign in to a
+model provider:
+
+```sh
+npm install -g opencode-ai
+opencode auth login
+```
+
+Then restart Open Terminal so it finds the new command: sign out and back in on
+Windows, or re-run the installer on macOS and Linux.
+
 Security notes: only the code's SHA-256 hash is stored on the hub; the
 claim endpoint is rate-limited per IP and answers one generic error for
 unknown or expired codes; mint and claim are written to the audit log

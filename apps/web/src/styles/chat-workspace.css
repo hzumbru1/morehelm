@@ -54,6 +54,13 @@
   text-transform: capitalize;
 }
 
+.device-agent-note {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .device-url {
   display: block;
   margin-top: 2px;
