@@ -10,6 +10,8 @@
  * - Tool arguments, results and thinking are agent-controlled and unbounded,
  *   so each value and the whole message are capped, and image or other binary
  *   payloads are replaced by a short marker. Shortened values are flagged.
+ * - What the agent typed or saw on the owner's desktop or browser is never
+ *   stored: those steps keep only their canonical name and outcome.
  */
 import {
   timelineHasSteps,
@@ -159,7 +161,9 @@ export function encodeMessageParts(
     left -= capped.size
     return capped
   }
-  for (const part of parts) {
+  // Desktop and browser steps lose their input and output before they are
+  // stored, for the owner too: typed text can be a password (see computer-use.ts).
+  for (const part of redactPartsForSharee(parts)) {
     if (part.type === 'text') {
       const last = stored[stored.length - 1]
       if (last?.type === 'text') last.length = (last.length as number) + part.text.length

@@ -32,8 +32,12 @@ A run that is stopped, fails, or only runs tools keeps its steps too. When it
 wrote no text, its message has empty `content`: it shows in the chat, and is
 left out of the Markdown export.
 
-Stored steps include tool arguments and results, so they can hold whatever the
-agent read or typed. They sit in the database like message text and checkpoint
+Desktop and browser steps keep only their name and outcome. What the agent
+typed or saw there is never stored, not even for the owner, because it can be a
+password. The owner sees it while the run is live, and not after a reload.
+
+Other steps include tool arguments and results, so they can hold whatever the
+agent read or ran. They sit in the database like message text and checkpoint
 pre-images do: not separately encrypted, included in backups, compressed by
 retention, and deleted with the message or conversation. They are never
 written to audit events or logs.
@@ -53,11 +57,11 @@ Temporary chats save nothing. Their steps are visible until the tab reloads.
 
 ## Shared chats and forks
 
-The owner sees stored steps as they were. Everyone else gets desktop and
-browser steps with a canonical tool name and no arguments or result — the same
-rule the live stream applies (see
-[computer-use-approvals.md](computer-use-approvals.md)). A sharee's fork is
-their own conversation, so those details are removed from the copy itself.
+Someone the chat is shared with sees the same stored steps as the owner, file
+contents and command output included. During a live run they also get desktop
+and browser steps without arguments or result (see
+[computer-use-approvals.md](computer-use-approvals.md)). The same rule is
+applied again when stored steps are read or forked, as a second safeguard.
 
 ## Tests
 

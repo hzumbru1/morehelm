@@ -297,10 +297,22 @@ describe('ordered reply timeline', () => {
     say('Typed it.'),
   ]
 
+  it('never stores what the agent typed or saw on the desktop, even for the owner', async () => {
+    await runScript(DESKTOP)
+    const rows = await db.all('SELECT content, parts_json FROM messages WHERE conversation_id = $1', [
+      conversationId,
+    ])
+    expect(JSON.stringify(rows)).not.toContain(SECRET)
+    expect((await read(alice))[1]!.parts).toMatchObject([
+      { name: 'desktop_type', args: { redacted: true }, ok: true, result: { redacted: true } },
+      { name: 'read', args: { path: 'README.md' }, result: 'readme text' },
+      { type: 'text', text: 'Typed it.' },
+    ])
+  })
+
   it('hides stored desktop steps from a sharee, on reload and in their fork', async () => {
     await runScript(DESKTOP)
     await share()
-    expect(JSON.stringify(await read(alice))).toContain(SECRET)
 
     const shared = await read(bob)
     expect(JSON.stringify(shared)).not.toContain(SECRET)
