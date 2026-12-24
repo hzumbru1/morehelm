@@ -49,6 +49,7 @@ import {
   Tag,
   Tooltip,
 } from '../ui/index.js'
+import { modelListNote } from '../chat-behavior.js'
 
 export interface StartChatPayload {
   deviceId: string
@@ -309,6 +310,7 @@ export function NewChatCanvas({
   }, [orgSkills, orgPlugins, orgMcps, atQuery, slashOpen])
   const atOpen = atMatches.length > 0 && !busy
 
+  const modelNote = activeDevice ? modelListNote(activeDevice.name, providers) : null
   const chosenModel = useMemo(() => {
     const target = model || providers?.defaultModel
     if (!target) return null
@@ -743,6 +745,20 @@ export function NewChatCanvas({
                     Could not list models on {activeDevice.name}; using device default.
                   </p>
                 ) : null}
+                {modelNote && !modelsLoading ? (
+                  <Banner
+                    tone="warn"
+                    action={
+                      modelNote.fix === 'device' ? (
+                        <Button variant="secondary" size="sm" onClick={onOpenDevices}>
+                          Open Devices
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    {modelNote.text}
+                  </Banner>
+                ) : null}
 
                 <input
                   ref={fileInputRef}
@@ -913,7 +929,10 @@ export function NewChatCanvas({
                           title="Choose which computer runs this conversation"
                           disabled={busy}
                         >
-                          <span className={`dot ${activeDevice.status}`} aria-hidden="true" />
+                          <span
+                            className={`dot ${providers?.deviceId === activeDevice.id && !modelsLoading ? (providers.error ? 'offline' : 'online') : activeDevice.status}`}
+                            aria-hidden="true"
+                          />
                           <span className="composer-chip-label">{activeDevice.name}</span>
                           <span className="composer-caret" aria-hidden="true">▾</span>
                         </button>
@@ -993,7 +1012,7 @@ export function NewChatCanvas({
                       ) ? (
                         <option value={model}>{shortModel(model)}</option>
                       ) : null}
-                      {(providers?.providers ?? []).map((provider) => (
+                      {(providers?.providers ?? []).filter((p) => p.models.length > 0).map((provider) => (
                         <optgroup key={provider.id} label={provider.name}>
                           {provider.models.map((candidate) => (
                             <option key={candidate.id} value={candidate.id}>

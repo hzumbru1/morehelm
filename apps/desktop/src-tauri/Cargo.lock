@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "overseeker-desktop"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cookie",
  "getrandom 0.4.4",

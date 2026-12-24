@@ -315,6 +315,15 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
             $env:OPEN_TERMINAL_CORS_ALLOWED_ORIGINS = $corsOrigins
         }
     }
+    # The installer records the OpenCode it checked, so an older copy elsewhere on
+    # PATH is not picked up instead.
+    $openCodePointer = Join-Path $RootPath 'opencode-path.txt'
+    if (Test-Path -LiteralPath $openCodePointer) {
+        $openCodeExe = ("$(Get-Content -LiteralPath $openCodePointer -TotalCount 1 -Encoding UTF8)").Trim()
+        if ($openCodeExe -and (Test-Path -LiteralPath $openCodeExe -PathType Leaf)) {
+            $env:OPEN_TERMINAL_OPENCODE_COMMAND = $openCodeExe
+        }
+    }
     # Refresh Machine + User PATH and ensure common user-level CLI locations
     # (including OpenCode's default ~/.opencode/bin and npm globals) are on PATH
     # so Open Terminal discovers opencode out of the box.

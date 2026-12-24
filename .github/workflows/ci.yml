@@ -50,8 +50,10 @@ jobs:
       - name: Build web bundle
         run: npm run build -w apps/web
 
-      - name: Test the Windows installer's file protection
+      - name: Test the Windows installer's file protection and agent setup
         if: runner.os == 'Windows'
+        env:
+          OVERSEEKER_TEST_DOWNLOADS: '1'
         run: node --test tests/windows-installer.test.ts
 
   root-tests:

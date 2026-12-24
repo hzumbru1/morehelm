@@ -1390,6 +1390,9 @@ describe('remote ACP execution', () => {
         expect(down.statusCode).toBe(200)
         expect(down.json()).toMatchObject({ deviceId: device2.id, agentAvailable: false })
         expect(typeof down.json().error).toBe('string')
+        // The computer answered, so it is online even though its agent cannot run.
+        const listed = await app.inject({ method: 'GET', url: '/api/devices', headers: { cookie: user2.cookie } })
+        expect(JSON.stringify(listed.json())).toContain('"status":"online"')
       } finally {
         fake.agentAvailable = true
       }

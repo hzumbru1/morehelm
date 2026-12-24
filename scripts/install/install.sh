@@ -65,6 +65,10 @@ NODE_DIST_URL="https://nodejs.org/dist"
 # executing whatever it served that day. Bump this one constant (and the
 # matching one in install.ps1) to move every install.
 UV_VERSION="0.13.15"
+# OpenCode runs the agent. Pinned like the rest; npm verifies the package's
+# integrity hash. Keep it on the 2.x line the hub writes config for, and equal
+# to $OpenCodeVersion in install.ps1.
+OPENCODE_VERSION="2.6.7"
 UV_DIST_URL="https://github.com/astral-sh/uv/releases/download"
 HUB_LABEL="dev.overseeker.server"
 TERMINAL_LABEL="dev.overseeker.open-terminal"
@@ -121,6 +125,7 @@ OT_ENV_FILE=""
 INSTALL_ENV_FILE=""
 SERVER_LAUNCHER=""
 TERMINAL_LAUNCHER=""
+OPENCODE_BIN=""
 NODE_BIN=""
 NODE_BIN_DIR=""
 NPM_BIN=""
@@ -1577,6 +1582,40 @@ generate_api_key() {
   fi
 }
 
+# Open Terminal runs the agent through OpenCode. The hub speaks the 2.x config
+# format, so a 1.x copy found on the machine is left alone but not used.
+opencode_is_supported() {
+  oc_major="$("$1" --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9]*\)\.[0-9].*/\1/p' | head -n 1)"
+  [ "${oc_major:-0}" -ge 2 ] 2>/dev/null
+}
+
+# Never fatal: without the agent the device still pairs, and says what is missing.
+ensure_opencode() {
+  OPENCODE_BIN=""
+  # A container sandbox brings its own tools; host programs are not visible in it.
+  [ "$SANDBOX_EFFECTIVE_BACKEND" != "container" ] || return 0
+  step "Checking OpenCode (runs the agent)"
+  oc_own="$PREFIX/opencode/bin/opencode"
+  for oc_candidate in "$oc_own" "$HOME/.opencode/bin/opencode" "$(command -v opencode 2>/dev/null || true)"; do
+    if [ -n "$oc_candidate" ] && [ -x "$oc_candidate" ] && opencode_is_supported "$oc_candidate"; then
+      OPENCODE_BIN="$oc_candidate"
+      log "using OpenCode at $OPENCODE_BIN"
+      return 0
+    fi
+  done
+  # In a subshell, so a failed Node.js download cannot end the whole install.
+  if (
+    ensure_node
+    run "$NPM_BIN" install --global --prefix "$PREFIX/opencode" --allow-scripts=@opencode/cli --no-audit --no-fund "@opencode/cli@$OPENCODE_VERSION"
+  ); then
+    if [ "$DRY_RUN" -eq 1 ] || { [ -x "$oc_own" ] && opencode_is_supported "$oc_own"; }; then
+      OPENCODE_BIN="$oc_own"
+      return 0
+    fi
+  fi
+  warn "OpenCode was not installed; continuing without the agent."
+}
+
 ensure_api_key() {
   step "Preparing the Open Terminal API key"
   existing_key="$(read_env_value "$OT_ENV_FILE" "OPEN_TERMINAL_API_KEY")"
@@ -1658,6 +1697,9 @@ write_open_terminal_env() {
   kvs+=("OPEN_TERMINAL_PORT=$(shq "$TERMINAL_PORT")")
   kvs+=("OPEN_TERMINAL_CORS_ALLOWED_ORIGINS=$(shq "$OT_CORS_ORIGINS")")
   kvs+=("OPEN_TERMINAL_API_KEY=$(shq "$API_KEY")")
+  if [ -n "$OPENCODE_BIN" ]; then
+    kvs+=("OPEN_TERMINAL_OPENCODE_COMMAND=$(shq "$OPENCODE_BIN")")
+  fi
   kvs+=("OVERSEEKER_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
   kvs+=("OVERSEEKER_SANDBOX_BACKEND=$(shq "$SANDBOX_BACKEND")")
   kvs+=("OVERSEEKER_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
@@ -2290,6 +2332,7 @@ if [ "$CHOSEN" = "bwrap" ]; then
   add_bwrap_ro_dir "$SB_HOME/.local/bin"
   add_bwrap_ro_dir "$SB_HOME/.local/share/uv"
   add_bwrap_ro_dir "$SB_HOME/.opencode/bin"
+  add_bwrap_ro_dir "$OT_PREFIX/opencode"
   add_bwrap_ro_dir "$SB_HOME/.config/opencode"
 
   bwrap_args+=("$MOUNT_FLAG" "$SB_ROOT" "$SB_ROOT" --chdir "$SB_ROOT")
@@ -2956,17 +2999,15 @@ $(service_summary)
 EOF
 }
 
-# Open Terminal runs the agent through OpenCode, which this installer does not
-# install. Without it the device pairs, but shows "agent unavailable".
 print_agent_hint() {
-  if command -v opencode >/dev/null 2>&1 || [ -x "$HOME/.opencode/bin/opencode" ]; then
+  if [ -n "$OPENCODE_BIN" ] || [ "$SANDBOX_EFFECTIVE_BACKEND" = "container" ]; then
     return 0
   fi
-  warn "OpenCode was not found, so this device can open terminals and files but cannot run the agent yet."
-  cat <<'EOF'
-    Install Node.js if needed, then run: npm install -g opencode-ai
-    Sign in to a model provider with: opencode auth login
-    Then re-run this installer, so Open Terminal can find it.
+  warn "OpenCode could not be set up, so this device can open terminals and files but cannot run the agent yet."
+  cat <<EOF
+    Check the messages above and re-run this installer, or with Node.js run:
+      npm install -g @opencode/cli@$OPENCODE_VERSION
+    then re-run this installer so Open Terminal can find it.
 
 EOF
 }
@@ -3064,6 +3105,7 @@ main() {
   fi
   ensure_uv
   install_open_terminal
+  ensure_opencode
   ensure_api_key
   if [ "$MODE" = "hub" ]; then
     ensure_hub_secrets

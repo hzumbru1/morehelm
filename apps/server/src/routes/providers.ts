@@ -232,6 +232,21 @@ export interface ProviderRouteDeps {
   acpSessionPool?: AcpSessionPool
 }
 
+/** Remember whether a paired device answered, so its status dot is not "unknown" forever. */
+async function recordDeviceStatus(
+  db: Db,
+  device: { id: string; org_id: string; status: string },
+  reachable: boolean,
+): Promise<void> {
+  const status = reachable ? 'online' : 'offline'
+  if (device.status === status) return
+  await db.run('UPDATE devices SET status = $1 WHERE id = $2 AND org_id = $3', [
+    status,
+    device.id,
+    device.org_id,
+  ])
+}
+
 export function registerProviderRoutes(
   app: FastifyInstance,
   db: Db,
@@ -335,6 +350,7 @@ export function registerProviderRoutes(
             provider: 'opencode',
             owner: session.org.id,
           })
+          await recordDeviceStatus(db, device, true)
           const localMerged = await withLocalProviders(
             db,
             session.org.id,
@@ -382,6 +398,11 @@ export function registerProviderRoutes(
               : err instanceof Error
                 ? err.message
                 : 'model discovery failed'
+          await recordDeviceStatus(
+            db,
+            device,
+            err instanceof OpenTerminalRequestError && err.kind === 'not_found',
+          )
           const localMerged = await withLocalProviders(db, session.org.id, device.id, [], false)
           const providers = await withSharedModelProviders(
             db,
@@ -440,7 +461,9 @@ export function registerProviderRoutes(
       const body: DeviceAgentHealth = {
         deviceId: device.id,
         agentAvailable: health.available,
+        reachable: health.reachable,
       }
+      await recordDeviceStatus(db, device, health.reachable)
       if (health.error) body.error = health.error
       return reply.send(body)
     } catch (err) {

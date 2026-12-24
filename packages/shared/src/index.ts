@@ -562,6 +562,8 @@ export interface DeviceAgentHealth {
   deviceId: string
   /** Whether the device's agent (`opencode`) can run a turn right now. */
   agentAvailable: boolean
+  /** Whether the device itself answered, even if its agent cannot run. */
+  reachable?: boolean
   /** Human reason when `agentAvailable` is false. */
   error?: string
 }

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   composerSubmitAction,
   isNearBottom,
+  modelListNote,
   shouldFollowOutput,
   savedReplyArrived,
   withConversationParam,
@@ -50,6 +51,32 @@ test('the address names the open conversation and keeps other parameters', () =>
   assert.equal(withConversationParam('http://hub.test/?c=old&x=1#frag', 'conv-2'), '/?c=conv-2&x=1#frag')
   assert.equal(withConversationParam('http://hub.test/?c=old', null), '/')
   assert.equal(withConversationParam('http://hub.test/app/?x=1', null), '/app/?x=1')
+})
+
+test('an empty model list says why, and what to do', () => {
+  const provider = (over: object) => ({ id: 'opencode', available: true, models: [], ...over })
+  const model = [{ id: 'm' }]
+  // Working agent with models: nothing to explain.
+  assert.equal(modelListNote('Laptop', { providers: [provider({ models: model })] }), null)
+  assert.equal(modelListNote('Laptop', null), null)
+  // The agent is missing: say so even when models shared by another computer are listed.
+  const missing = provider({ available: false, error: 'OpenCode is not installed in this environment' })
+  const shared = provider({ id: 'shared-desktop', models: model })
+  for (const providers of [[missing], [missing, shared]]) {
+    assert.deepEqual(modelListNote('Laptop', { providers }), {
+      text: 'Laptop cannot run the agent: OpenCode is not installed in this environment.',
+      fix: 'device',
+    })
+  }
+  assert.deepEqual(modelListNote('Laptop', { providers: [], error: 'connection timed out.' }), {
+    text: 'Laptop cannot run the agent: connection timed out.',
+    fix: 'device',
+  })
+  // The agent works but has nothing to run.
+  assert.deepEqual(modelListNote('Laptop', { providers: [provider({})] }), {
+    text: 'Laptop has no models yet. Sign in to a provider on it, or share models from another computer in Settings.',
+    fix: 'models',
+  })
 })
 
 test('the diff pane fills the workspace side panel', () => {

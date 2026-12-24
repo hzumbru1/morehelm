@@ -15,10 +15,30 @@ test('install.ps1 reads existing access rules through an API that exists', () =>
   assert.doesNotMatch(readFileSync(INSTALL_PS1, 'utf8'), /\.AccessRules\b/)
 })
 
-test('both installers say when OpenCode, which runs the agent, is missing', () => {
-  for (const file of [INSTALL_PS1, INSTALL_SH]) {
-    assert.match(readFileSync(file, 'utf8'), /npm install -g opencode-ai/, file)
-  }
+test('both installers set up the OpenCode generation the hub is written for', () => {
+  // `opencode-ai` is the 1.x package: it ignores the `providers` config the hub delivers.
+  const versions = [INSTALL_PS1, INSTALL_SH].map((file) => {
+    const source = readFileSync(file, 'utf8')
+    assert.doesNotMatch(source, /opencode-ai/, file)
+    assert.match(source, /@opencode\/cli/, file)
+    return /(?:OpenCodeVersion|OPENCODE_VERSION) ?= ?['"]([^'"]+)['"]/.exec(source)?.[1]
+  })
+  assert.match(versions[0] ?? '', /^2\.\d+\.\d+$/)
+  assert.equal(versions[0], versions[1])
+})
+
+test('install.sh plans Node.js and OpenCode for a device-only install', { skip: process.platform === 'win32' }, (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'overseeker-agent-test-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const res = spawnSync('bash', [INSTALL_SH, '--mode', 'node', '--dry-run', '--prefix', join(home, 'o')], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    // A PATH without node or opencode, as on a new machine.
+    env: { HOME: home, PATH: '/usr/bin:/bin', NO_COLOR: '1' },
+  })
+  const out = `${res.stdout}\n${res.stderr}`
+  assert.equal(res.status, 0, out)
+  assert.match(out, /@opencode\/cli@2\./, out)
 })
 
 test(
@@ -71,5 +91,49 @@ if ((Get-Content -LiteralPath $Target -Raw).Trim() -ne 'new') { throw 'content w
     )
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
     assert.equal(res.stdout.match(/^ok /gm)?.length, 2, res.stdout)
+  },
+)
+
+test(
+  'Windows: a machine without Node.js ends up with a working OpenCode',
+  { skip: process.platform !== 'win32' || process.env.OVERSEEKER_TEST_DOWNLOADS !== '1' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'overseeker-agent-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const script = join(dir, 'check.ps1')
+    writeFileSync(
+      script,
+      `param([string]$Installer, [string]$Root)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+$isTop = { param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }
+foreach ($fn in $ast.FindAll($isTop, $false)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+$isPin = { param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -in '$MinimumNodeVersion', '$OpenCodeVersion' }
+foreach ($pin in $ast.FindAll($isPin, $false)) { . ([scriptblock]::Create($pin.Extent.Text)) }
+# Leave the real user PATH alone, and hide any Node.js this machine has.
+function Add-UserPathEntry([string]$Directory) { $env:Path = "$Directory;$env:Path" }
+$env:Path = "$env:SystemRoot\\System32;$env:SystemRoot;$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0"
+$env:ProgramFiles = Join-Path $Root 'none'
+\${env:ProgramFiles(x86)} = Join-Path $Root 'none'
+$env:LOCALAPPDATA = Join-Path $Root 'local'
+New-Item -ItemType Directory -Force -Path $Root, $env:LOCALAPPDATA | Out-Null
+if (Find-NodeExe -RootPath $Root) { throw 'the test did not hide Node.js' }
+if (-not (Install-OpenCode -RootPath $Root -NodePreference 'zip')) { throw 'Install-OpenCode reported failure' }
+$exe = (Get-Content -LiteralPath (Join-Path $Root 'opencode-path.txt') -TotalCount 1).Trim()
+Write-Output "installed: $(Invoke-NativeCapture $exe @('--version'))"
+# A second run reuses it.
+if ((Find-OpenCodeExe $Root) -ne $exe) { throw 'the second run would install again' }
+`,
+    )
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, INSTALL_PS1, join(dir, 'root')],
+      { encoding: 'utf8', timeout: 8 * 60_000, env },
+    )
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+    assert.match(res.stdout, /installed: .*2\.\d+\.\d+/)
   },
 )

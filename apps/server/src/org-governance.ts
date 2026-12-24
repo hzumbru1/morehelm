@@ -834,7 +834,7 @@ async function drainSiemOutbox(state: OrgSiemDispatcher): Promise<{ delayMs?: nu
 
     const headers: Record<string, string> = {
       'content-type': 'application/json',
-      'user-agent': 'Overseeker-SIEM/0.6.0',
+      'user-agent': 'Overseeker-SIEM/0.7.0',
     }
     if (row.requires_signature === 1 || config.secretCiphertext) {
       // Fail closed (#70): an event queued under a signing secret, or

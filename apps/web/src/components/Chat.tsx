@@ -93,7 +93,7 @@ import {
   uploadAttachment,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
-import { composerSubmitAction, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
@@ -2299,6 +2299,8 @@ export function Chat({
     await handlePermission(option.id)
   }
 
+  const modelNote = device ? modelListNote(device.name, providers) : null
+
   /** One stretch of an assistant reply's text, with its artifact cards. */
   function renderReplyText(source: string, messageId: string, artifactOffset: number) {
     return (
@@ -3706,6 +3708,9 @@ export function Chat({
           </Banner>
         ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
+        {modelNote && !modelsLoading && !conversation.archivedAt ? (
+          <Banner tone="warn">{modelNote.text}</Banner>
+        ) : null}
         {busyNotice ? (
           <p className="muted small" role="status">
             The agent is still working. Your message stays here until you send it after this run
@@ -3962,7 +3967,7 @@ export function Chat({
                     ? 'Loading models…'
                     : `Default${providers?.defaultModel ? ` (${shortChatModel(providers.defaultModel)})` : ''}`}
                 </option>
-                {(providers?.providers ?? []).map((provider) => (
+                {(providers?.providers ?? []).filter((p) => p.models.length > 0).map((provider) => (
                   <optgroup key={provider.id} label={provider.name}>
                     {provider.models.map((candidate) => (
                       <option key={candidate.id} value={candidate.id}>

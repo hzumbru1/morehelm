@@ -62,3 +62,35 @@ export function savedReplyArrived(input: {
   const savedLength = saved.reduce((sum, message) => sum + message.content.length, 0)
   return saved.length > 0 && savedLength >= input.localText.length
 }
+
+/**
+ * Why a computer offers no agent models, and where to fix it. Null when there
+ * is nothing to explain: still loading, or its agent has models.
+ */
+export function modelListNote(
+  deviceName: string,
+  listed: {
+    providers: readonly {
+      id: string
+      available: boolean
+      error?: string
+      models: readonly unknown[]
+    }[]
+    error?: string
+  } | null,
+): { text: string; fix: 'device' | 'models' } | null {
+  if (!listed) return null
+  const agent = listed.providers.find((provider) => provider.id === 'opencode')
+  const reason = listed.error ?? (agent?.available === false ? (agent.error ?? 'OpenCode is not available') : null)
+  if (reason) {
+    return {
+      text: `${deviceName} cannot run the agent: ${reason.replace(/\.+$/, '')}.`,
+      fix: 'device',
+    }
+  }
+  if (listed.providers.some((provider) => provider.models.length > 0)) return null
+  return {
+    text: `${deviceName} has no models yet. Sign in to a provider on it, or share models from another computer in Settings.`,
+    fix: 'models',
+  }
+}
