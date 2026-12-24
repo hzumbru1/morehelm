@@ -373,6 +373,10 @@ export function Devices({
   // minute, so re-renders stay cheap. A failed probe leaves the badge off —
   // the conversation form and the server still fail fast with the reason.
   const [health, setHealth] = useState<Record<string, DeviceAgentHealth>>({})
+  const shownStatus = (device: Device) => {
+    const reachable = health[device.id]?.reachable
+    return reachable === undefined ? device.status : reachable ? 'online' : 'offline'
+  }
   useEffect(() => {
     const remote = devices.filter(
       (device) =>
@@ -827,12 +831,12 @@ export function Devices({
                 >
                   <span className="title">{device.name}</span>
                   <span className="meta">
-                    <span className={`dot ${device.status}`} />
+                    <span className={`dot ${shownStatus(device)}`} />
                     <span
                       className="device-status"
                       title="Health reported by the device: online, offline, or unknown when it cannot be reached"
                     >
-                      {device.status}
+                      {shownStatus(device)}
                     </span>
                     <span
                       className="badge"
@@ -918,6 +922,12 @@ export function Devices({
                   {device.config?.baseUrl ? (
                     <span className="device-url" title={device.config.baseUrl}>
                       {device.config.baseUrl}
+                    </span>
+                  ) : null}
+                  {health[device.id]?.agentAvailable === false ? (
+                    <span className="device-agent-note">
+                      The agent cannot run here:{' '}
+                      {health[device.id]!.error ?? 'OpenCode is not available on this device'}
                     </span>
                   ) : null}
                 </button>

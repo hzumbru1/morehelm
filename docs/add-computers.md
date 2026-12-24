@@ -81,6 +81,18 @@ still succeeds and prints a **pairing string** (`overseeker-pair:…`):
 paste it into the wizard's "Have a pairing string?" box to register with
 the name, URL and token it carries.
 
+The installer also sets up **OpenCode 2**, which runs the agent, and Node.js if
+the machine has none. If that step fails, the device still pairs and its
+terminal and files work, but Devices shows "agent unavailable" with the reason;
+re-run the same command to try again. An older OpenCode 1.x on the machine is
+left alone and not used.
+
+A new device offers OpenCode's free models at once. To use models that run on
+another computer, such as Ollama on a desktop, share them once under
+**Settings → Providers & models → Workspace shared models**. The hub must reach
+that model server and have a `PUBLIC_URL` the new device can reach; the device
+itself never needs to reach the model server.
+
 Security notes: only the code's SHA-256 hash is stored on the hub; the
 claim endpoint is rate-limited per IP and answers one generic error for
 unknown or expired codes; mint and claim are written to the audit log

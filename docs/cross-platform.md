@@ -79,6 +79,7 @@ destination exists.
 | Component | Where |
 | --- | --- |
 | Node.js ≥ 24.9 | reused from the system, or the official Node 24.22.3 tarball in `<prefix>/node` (Windows: per-user zip, or winget when elevated) |
+| OpenCode 2.x | reused when already installed, or `@opencode/cli` pinned in `<prefix>/opencode`; not used with a container sandbox |
 | Repository checkout | `<prefix>/src` (Windows: `<root>\src`) |
 | npm dependencies + built SPA | `npm ci` + `npm run build -w apps/web` → `<prefix>/src/apps/web/dist` |
 | uv + Open Terminal | uv 0.13.15 pinned + SHA-256 verified; `uv tool install 'open-terminal==0.18.9'`, shim in `<prefix>/bin` (Windows: `%USERPROFILE%\.local\bin`) |

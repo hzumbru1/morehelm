@@ -54,6 +54,13 @@
   text-transform: capitalize;
 }
 
+.device-agent-note {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .device-url {
   display: block;
   margin-top: 2px;
@@ -485,6 +492,21 @@
   flex-direction: column;
 }
 
+/* Zero-height row between transcript and composer; the button floats above it. */
+.chat-jump {
+  position: relative;
+  height: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+}
+
+.chat-jump > button {
+  flex: none;
+  margin-bottom: var(--space-3);
+}
+
 .chat-scroll-inner {
   width: 100%;
   max-width: 780px;
@@ -749,6 +771,22 @@
   margin-bottom: 10px;
 }
 
+.msg-content + .msg-activity {
+  margin-top: 10px;
+}
+
+.msg-activity:last-child {
+  margin-bottom: 0;
+}
+
+.step-note {
+  margin: 0;
+}
+
+.tool .step-note {
+  margin: 0 var(--row-pad-x) var(--row-pad-x);
+}
+
 .msg-sources {
   display: flex;
   flex-wrap: wrap;
@@ -833,7 +871,7 @@
   justify-content: center;
 }
 
-.message.assistant.streaming .msg-content::after {
+.message.assistant.streaming .msg-content:not(:has(~ .msg-activity))::after {
   content: '\258d';
   animation: blink 1s steps(2, start) infinite;
 }
@@ -2916,6 +2954,7 @@
 }
 
 .workspace-sidepanel-body > .cowork-pane,
+.workspace-sidepanel-body > .git-diff-pane,
 .workspace-sidepanel-body > .drawer {
   width: 100%;
   min-width: 0;
@@ -3260,6 +3299,10 @@
   align-items: center;
   gap: var(--space-1);
   flex-shrink: 0;
+}
+
+.git-diff-file-btn.primary .git-diff-file-meta {
+  color: inherit;
 }
 
 .git-diff-list {

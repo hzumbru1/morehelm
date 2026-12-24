@@ -1019,6 +1019,14 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
       ),
     ).toBe('Investigate flaky checkout integration test')
 
+    // A long prompt is shortened, not weak: the reply's opening line must not replace it.
+    expect(
+      deriveSmartConversationTitle(
+        'Requests one over the rate limit are getting through. Find out why and fix it.',
+        "I'll start by finding where the limit is enforced.",
+      ),
+    ).toBe('Requests one over the rate limit are getting through. Find…')
+
     // Echo/mock boilerplate must not override prompt title.
     expect(
       deriveSmartConversationTitle(

@@ -192,6 +192,10 @@ $OpenTerminalVersion = '0.18.9'
 # latest). Bump this one variable (and the matching constant in
 # install.sh) to move every install.
 $UvVersion = '0.13.15'
+# OpenCode runs the agent. Pinned like the rest; npm verifies the package's
+# integrity hash. Keep it on the 2.x line the hub writes config for, and equal
+# to OPENCODE_VERSION in install.sh.
+$OpenCodeVersion = '2.6.7'
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -501,6 +505,72 @@ function Install-Node([string]$RootPath, [string]$Preference) {
 }
 
 # ---------------------------------------------------------------------------
+# OpenCode (runs the agent for Open Terminal)
+# ---------------------------------------------------------------------------
+
+# The hub speaks the 2.x config format, so a 1.x copy found on the machine is
+# left alone but not used.
+function Test-SupportedOpenCode([string]$Exe) {
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $false }
+    try {
+        $match = [regex]::Match((Invoke-NativeCapture $Exe @('--version')), '(\d+)\.\d+\.\d+')
+        return ($match.Success -and [int]$match.Groups[1].Value -ge 2)
+    } catch {
+        return $false
+    }
+}
+
+function Get-OwnOpenCodePath([string]$RootPath) {
+    return (Join-Path $RootPath 'opencode\node_modules\@opencode\cli\bin\opencode.exe')
+}
+
+function Find-OpenCodeExe([string]$RootPath) {
+    $candidates = @((Get-OwnOpenCodePath $RootPath), (Join-Path $HOME '.opencode\bin\opencode.exe'))
+    $fromPath = Get-CommandPath 'opencode.exe'
+    if ($fromPath) { $candidates += $fromPath }
+    foreach ($candidate in $candidates) {
+        if (Test-SupportedOpenCode $candidate) { return $candidate }
+    }
+    return $null
+}
+
+# Install Node.js when needed, then OpenCode, and record the program for the
+# launcher (windows-task.ps1). Never fatal: without the agent the device still
+# pairs, and says what is missing.
+function Install-OpenCode([string]$RootPath, [string]$NodePreference) {
+    try {
+        $exe = Find-OpenCodeExe $RootPath
+        if (-not $exe) {
+            $node = Find-NodeExe -RootPath $RootPath
+            if (-not $node) {
+                Write-Detail 'no suitable Node.js found; installing it for OpenCode'
+                $node = Install-Node -RootPath $RootPath -Preference $NodePreference
+            }
+            $nodeDir = Split-Path -Parent $node.Exe
+            $npm = Join-Path $nodeDir 'npm.cmd'
+            if (-not (Test-Path -LiteralPath $npm)) { throw "npm.cmd was not found next to $($node.Exe)." }
+            $env:Path = "$nodeDir;$env:Path"
+            Write-Detail "installing @opencode/cli@$OpenCodeVersion"
+            Invoke-NativeCommand $npm @('install', '--global', '--prefix', (Join-Path $RootPath 'opencode'), '--allow-scripts=@opencode/cli', '--no-audit', '--no-fund', "@opencode/cli@$OpenCodeVersion") | Out-Host
+            Assert-LastExit 'npm install @opencode/cli'
+            $exe = Get-OwnOpenCodePath $RootPath
+            if (-not (Test-SupportedOpenCode $exe)) { throw "OpenCode did not start from $exe." }
+        }
+        Set-Content -LiteralPath (Join-Path $RootPath 'opencode-path.txt') -Value $exe -Encoding UTF8
+        Write-Detail "using OpenCode at $exe"
+        return $true
+    } catch {
+        Write-Warn "OpenCode could not be set up ($($_.Exception.Message))"
+        return $false
+    }
+}
+
+function Write-AgentHint {
+    Write-Warn 'This device can open terminals and files but cannot run the agent yet, because OpenCode is missing.'
+    Write-Detail 'Check the messages above, then re-run the same installer command.'
+}
+
+# ---------------------------------------------------------------------------
 # uv / Open Terminal / API key
 # ---------------------------------------------------------------------------
 
@@ -686,11 +756,13 @@ function Protect-SecretFile([string]$Path) {
     try {
         $acl = Get-Acl -LiteralPath $Path
         $acl.SetAccessRuleProtection($true, $false)
-        foreach ($existingRule in @($acl.AccessRules)) {
+        # Explicit rules only (the line above dropped the inherited ones), by SID
+        # so accounts Windows cannot name are removed too.
+        foreach ($existingRule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
             $acl.RemoveAccessRuleAll($existingRule)
         }
         $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
-            [Security.Principal.WindowsIdentity]::GetCurrent().Name,
+            [Security.Principal.WindowsIdentity]::GetCurrent().User,
             [Security.AccessControl.FileSystemRights]::FullControl,
             [Security.AccessControl.AccessControlType]::Allow
         )
@@ -2014,6 +2086,20 @@ function Invoke-Install {
     }
 
     # ------------------------------------------------------------------
+    # 8b. OpenCode, before the services start so Open Terminal finds it. A
+    #     container sandbox brings its own tools and cannot see host programs.
+    # ------------------------------------------------------------------
+    $agentReady = $true
+    if ($sandboxMode -eq 'none') {
+        Write-Step 'Checking OpenCode (runs the agent)'
+        if ($DryRun) {
+            Write-Plan "reuse OpenCode 2.x, or install Node.js if needed and @opencode/cli@$OpenCodeVersion under $root\opencode"
+        } else {
+            $agentReady = Install-OpenCode -RootPath $root -NodePreference $NodeInstall
+        }
+    }
+
+    # ------------------------------------------------------------------
     # 9. Logon Scheduled Tasks.
     # ------------------------------------------------------------------
     Write-Step 'Registering logon scheduled tasks'
@@ -2219,6 +2305,7 @@ function Invoke-Install {
             Write-Detail "3. The existing Overseeker server was restarted and answers on $serverUrl."
         }
     }
+    if (-not $agentReady) { Write-AgentHint }
     Write-Host ''
     if ($DryRun) {
         Write-Host 'Dry run complete: no files were written, no packages installed and no tasks registered.' -ForegroundColor Yellow

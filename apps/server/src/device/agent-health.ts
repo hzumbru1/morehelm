@@ -43,6 +43,8 @@ export const AGENT_HEALTH_CACHE_TTL_MS = 60_000
 export interface AgentHealth {
   /** Whether the agent can run a turn on this device right now. */
   available: boolean
+  /** Whether the device itself answered, even if its agent cannot run. */
+  reachable: boolean
   /** Human reason when `available` is false (never contains a token). */
   error?: string
 }
@@ -87,6 +89,7 @@ export async function checkOpenTerminalAgentHealth(
   const result = probe(config, provider, owner, options.timeoutMs).catch(
     (err: unknown): AgentHealth => ({
       available: false,
+      reachable: false,
       error: err instanceof Error ? err.message : 'agent health probe failed',
     }),
   )
@@ -113,25 +116,28 @@ async function probe(
     if (isNotFound(err)) {
       return {
         available: false,
+        reachable: true,
         error: 'this device does not support agent discovery (older Open Terminal?)',
       }
     }
     return {
       available: false,
+      reachable: false,
       error: err instanceof Error ? err.message : 'agent discovery failed',
     }
   }
   const entry = agents.find((agent) => agent.id === provider)
   if (!entry) {
-    return { available: false, error: `agent "${provider}" is not installed on this device` }
+    return { available: false, reachable: true, error: `agent "${provider}" is not installed on this device` }
   }
   if (!entry.available) {
     return {
       available: false,
+      reachable: true,
       error: entry.error ?? `agent "${provider}" is not available on this device`,
     }
   }
-  return { available: true }
+  return { available: true, reachable: true }
 }
 
 function isNotFound(err: unknown): boolean {

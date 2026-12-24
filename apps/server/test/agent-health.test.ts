@@ -50,6 +50,17 @@ describe('agent health probe cache', () => {
     expect(hits).toBe(1)
   })
 
+  it('reports a device that answered as reachable, even when its agent is missing', async () => {
+    expect((await checkOpenTerminalAgentHealth({ baseUrl, token: 'good-token' })).reachable).toBe(true)
+    const missing = await checkOpenTerminalAgentHealth(
+      { baseUrl, token: 'good-token' },
+      { provider: 'not-installed' },
+    )
+    expect(missing).toMatchObject({ available: false, reachable: true })
+    const down = await checkOpenTerminalAgentHealth({ baseUrl: 'http://127.0.0.1:1', token: 'x' })
+    expect(down).toMatchObject({ available: false, reachable: false })
+  })
+
   it('probes again immediately when the token changes', async () => {
     const bad = await checkOpenTerminalAgentHealth(
       { baseUrl, token: 'stale-token' },

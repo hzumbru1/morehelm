@@ -38,6 +38,27 @@ export interface CheckpointRouteDeps {
   acpSessionPool?: Pick<AcpSessionPool, 'disposeForConversation'>
 }
 
+/** Longest a checkpoint listing waits for a just-finished run to be saved. */
+const FINISHING_WAIT_MS = 5_000
+const FINISHING_POLL_MS = 25
+
+/**
+ * A run's `done` event reaches the chat before its checkpoint is saved, and
+ * the chat lists checkpoints as soon as it sees `done`. Wait out that span
+ * (bounded, best effort) so the listing is not stale the moment it arrives.
+ */
+async function waitForFinishingRun(
+  runs: RunRegistry | undefined,
+  conversationId: string,
+): Promise<void> {
+  const run = runs?.get(conversationId)
+  if (!run?.isFinished()) return
+  const deadline = Date.now() + FINISHING_WAIT_MS
+  while (!run.hasRecorded() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, FINISHING_POLL_MS))
+  }
+}
+
 export function registerCheckpointRoutes(
   app: FastifyInstance,
   db: Db,
@@ -55,6 +76,7 @@ export function registerCheckpointRoutes(
           session.user.id,
           conversationIdParam(request),
         )
+        await waitForFinishingRun(deps.runs, conversation.id)
         releaseHold = await acquireConversationWorkHold(db, session.org.id, conversation.id)
         return reply.send(await listConversationCheckpoints(db, session.org.id, conversation.id))
       } catch (err) {

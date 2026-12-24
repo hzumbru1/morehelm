@@ -18,6 +18,7 @@ import type {
   Conversation,
   ConversationApprovalMode,
   HarnessId,
+  MessagePart,
 } from '@overseeker/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
@@ -76,6 +77,7 @@ import {
   thawConversation,
   waitForColdArchive,
 } from '../conversation-cold-archive.js'
+import { decodeMessageParts, encodeMessageParts, redactPartsForSharee } from '../message-parts.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
 import { parseConversationApprovalMode } from '../sandbox-policy.js'
@@ -154,6 +156,8 @@ export interface MessageRow {
   hidden_from_context?: number
   /** Parent message id in the conversation tree (schema v55); NULL for root or legacy linear rows. */
   parent_message_id?: string | null
+  /** Stored reply timeline (schema v60); present only when read with `withParts`. */
+  parts_json?: string | null
   created_at: string
 }
 
@@ -468,6 +472,8 @@ export function toBranchChatMessages(
     .filter((row) => options.isCreator || Number(row.hidden_from_context) !== 1)
     .map((row) => {
       const message = rowToMessage(row)
+      const parts = decodeMessageParts(row.parts_json, row.content)
+      if (parts) message.parts = options.isCreator ? parts : redactPartsForSharee(parts)
       const parentKey = tree.parentById.get(row.id) ?? null
       const siblings = (tree.childrenByParent.get(parentKey) ?? []).filter(
         (sibling) => options.isCreator || Number(sibling.hidden_from_context) !== 1,
@@ -733,6 +739,21 @@ export async function listMessageRows(db: Db, conversationId: string): Promise<M
   )
 }
 
+/**
+ * {@link listMessageRows} plus the stored reply timelines. Separate because
+ * those can be large and only the transcript view and forks need them. The
+ * raw rows are the owner's copy: redact before showing them to a sharee.
+ */
+async function listMessageRowsWithParts(db: Db, conversationId: string): Promise<MessageRow[]> {
+  return db.all<MessageRow>(
+    `SELECT id, conversation_id, role, content, tool_name, attachments_json, rewound, hidden_from_context, parent_message_id, parts_json, created_at
+       FROM messages
+      WHERE conversation_id = $1
+      ORDER BY created_at ASC, ctid ASC`,
+    [conversationId],
+  )
+}
+
 export async function insertMessage(
   db: Db,
   input: {
@@ -744,6 +765,8 @@ export async function insertMessage(
     attachments?: ChatAttachment[] | null
     /** Parent message id in the conversation tree (null for root). */
     parentMessageId?: string | null
+    /** Ordered timeline of an assistant reply; stored capped (see message-parts.ts). */
+    parts?: readonly MessagePart[]
     createdAt?: string
   },
 ): Promise<ChatMessage> {
@@ -760,8 +783,8 @@ export async function insertMessage(
     message.attachments = input.attachments
   }
   await db.run(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
     [
       message.id,
       message.conversationId,
@@ -770,6 +793,7 @@ export async function insertMessage(
       message.toolName ?? null,
       message.attachments ? JSON.stringify(message.attachments) : null,
       input.parentMessageId ?? null,
+      encodeMessageParts(input.parts, message.content),
       message.createdAt,
     ],
   )
@@ -1398,7 +1422,10 @@ export function registerConversationRoutes(
             'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
             [targetLeafId, nowIso(), row.id, session.org.id, session.user.id],
           )
-          const nextTree = resolveMessageTree(rows, targetLeafId)
+          const nextTree = resolveMessageTree(
+            await listMessageRowsWithParts(tx, row.id),
+            targetLeafId,
+          )
           return {
             activeLeafMessageId: targetLeafId,
             messages: toBranchChatMessages(nextTree, { isCreator: true }),
@@ -1457,6 +1484,8 @@ export function registerConversationRoutes(
       const tree = resolveMessageTree(messages, row.active_leaf_message_id ?? null)
       const activeMessages = tree.activePath
         .filter((m) => m.rewound !== 1 && Number(m.hidden_from_context) !== 1)
+        // A reply that only ran tools has no text to export.
+        .filter((m) => m.role !== 'assistant' || m.content.length > 0)
         .map(rowToMessage)
       const markdown = formatConversationMarkdown(row, activeMessages, {
         deviceName: deviceRow?.name ?? null,
@@ -2062,7 +2091,14 @@ export function registerConversationRoutes(
         },
         clientIp(request),
       )
-      const messages = await listMessageRows(db, source.id)
+      const messages = await listMessageRowsWithParts(db, source.id)
+      // The fork belongs to the caller, so a sharee's copy has to lose what
+      // the shared view hides before it is written, not when it is read.
+      const forkedParts = (message: MessageRow): string | null => {
+        if (source.user_id === session.user.id) return message.parts_json ?? null
+        const parts = decodeMessageParts(message.parts_json, message.content)
+        return parts ? encodeMessageParts(redactPartsForSharee(parts), message.content) : null
+      }
       const sourceTree = resolveMessageTree(messages, source.active_leaf_message_id ?? null)
       await withTransaction(db, async (tx) => {
         let prevForkMsgId: string | null = null
@@ -2070,8 +2106,8 @@ export function registerConversationRoutes(
           if (message.rewound === 1 || Number(message.hidden_from_context) === 1) continue
           const forkedMsgId = newId()
           await tx.run(
-            `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [
               forkedMsgId,
               fork.id,
@@ -2080,6 +2116,7 @@ export function registerConversationRoutes(
               message.tool_name,
               null,
               prevForkMsgId,
+              forkedParts(message),
               message.created_at,
             ],
           )
@@ -2266,7 +2303,7 @@ export function registerConversationRoutes(
       )
       releaseHold = await acquireConversationWorkHold(db, session.org.id, row.id)
       const isCreator = row.user_id === session.user.id
-      const messages = await listMessageRows(db, row.id)
+      const messages = await listMessageRowsWithParts(db, row.id)
       const tree = resolveMessageTree(messages, row.active_leaf_message_id ?? null)
       return reply.send(toBranchChatMessages(tree, { isCreator }))
     } catch (err) {

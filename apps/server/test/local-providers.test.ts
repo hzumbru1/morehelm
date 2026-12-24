@@ -1574,7 +1574,7 @@ describe('consented model-server discovery (Slice 43)', () => {
   })
 
   it('scans paired Open Terminal hosts and Tailscale peers on fixed model ports while skipping IMDS', async () => {
-    expect(isSafeNetworkScanHost('100.83.67.21')).toBe(true)
+    expect(isSafeNetworkScanHost('100.64.0.1')).toBe(true)
     expect(isSafeNetworkScanHost('192.168.1.42')).toBe(true)
     expect(isSafeNetworkScanHost('169.254.169.254')).toBe(false)
     expect(isSafeNetworkScanHost('fe80::1')).toBe(false)
@@ -1586,7 +1586,7 @@ describe('consented model-server discovery (Slice 43)', () => {
       1_000,
       async (_kind, _provider, baseUrl) => {
         probedUrls.push(baseUrl)
-        if (baseUrl === 'http://100.116.202.16:8888') {
+        if (baseUrl === 'http://100.64.0.2:8888') {
           return {
             models: [{ id: 'unsloth/Qwen3.5-4B-MTP-GGUF', name: 'Qwen3.5' }],
             servedContextLengths: new Map(),
@@ -1595,18 +1595,18 @@ describe('consented model-server discovery (Slice 43)', () => {
         throw new Error('unreachable')
       },
       [
-        { host: '100.116.202.16', source: 'tailscale', hostLabel: 'Tailscale: gaming-pc' },
+        { host: '100.64.0.2', source: 'tailscale', hostLabel: 'Tailscale: gaming-pc' },
         { host: '169.254.169.254', source: 'paired-device', hostLabel: 'Bad IMDS' },
       ],
     )
 
-    expect(probedUrls).toEqual(['http://127.0.0.1:8888', 'http://100.116.202.16:8888'])
+    expect(probedUrls).toEqual(['http://127.0.0.1:8888', 'http://100.64.0.2:8888'])
     expect(result.hostsChecked).toBe(2)
     expect(result.servers).toHaveLength(1)
     expect(result.servers[0]).toMatchObject({
       kind: 'unsloth',
       provider: 'unsloth',
-      baseUrl: 'http://100.116.202.16:8888',
+      baseUrl: 'http://100.64.0.2:8888',
       source: 'tailscale',
       hostLabel: 'Tailscale: gaming-pc',
     })

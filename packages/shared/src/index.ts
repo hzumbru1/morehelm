@@ -1,5 +1,6 @@
 import type { RichArtifactKind } from './artifacts.js'
 import type { McpUserConfigField } from './mcp-import.js'
+import type { MessagePart } from './message-parts.js'
 
 export * from './artifacts.js'
 export * from './sheets.js'
@@ -561,6 +562,8 @@ export interface DeviceAgentHealth {
   deviceId: string
   /** Whether the device's agent (`opencode`) can run a turn right now. */
   agentAvailable: boolean
+  /** Whether the device itself answered, even if its agent cannot run. */
+  reachable?: boolean
   /** Human reason when `agentAvailable` is false. */
   error?: string
 }
@@ -782,6 +785,12 @@ export interface ChatMessage {
   branchCount?: number
   /** Ordered sibling message ids sharing the same parent (present only when `branchCount > 1`). */
   siblingMessageIds?: string[]
+  /**
+   * Ordered text, thinking and tool steps of an assistant reply. The text
+   * parts joined together equal `content`. Absent on replies without steps
+   * and on messages stored before steps were kept: render `content` then.
+   */
+  parts?: MessagePart[]
   createdAt: string
 }
 
@@ -1895,3 +1904,4 @@ export * from './assistants.js'
 export * from './chat-ergonomics.js'
 export * from './safe-url.js'
 export * from './artifact-collab.js'
+export * from './message-parts.js'

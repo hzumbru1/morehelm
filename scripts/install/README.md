@@ -50,7 +50,7 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 | Mode | What it installs |
 | --- | --- |
 | `hub` (default) | Node.js ≥ 24.9 (the shell installer downloads the official Node 24.22.3 tarball into `<prefix>/node` when no suitable Node exists; the Windows installer uses winget when elevated or the official per-user zip), the repository checkout at `<prefix>/src` cloned/updated with `git`, `npm ci` + web build, uv + open-terminal, an API key, launchers, and the user services for **Open Terminal and the Overseeker server**. Creates/reuses the private instance key and fresh setup token, defaults later registration and local PTY to off, and prints the hub URL, device URL, API token, database path and next steps. A new setup token is printed once with first-account instructions. |
-| `node` | uv + open-terminal, an API key, launchers, and the user service for **Open Terminal only**. The shell installer does no source checkout and no Node.js; the Windows installer still clones the repository into `<prefix>\src` (the launcher lives there) and runs `npm ci`. Prints the device URL and token to register in a hub. **Node mode creates no hub environment, instance key or setup token.** |
+| `node` | uv + open-terminal, OpenCode 2.x (which runs the agent, with Node.js when the machine has none), an API key, launchers, and the user service for **Open Terminal only**. The shell installer does no source checkout; the Windows installer still clones the repository into `<prefix>\src` (the launcher lives there) and runs `npm ci`. Prints the device URL and token to register in a hub. **Node mode creates no hub environment, instance key or setup token.** |
 
 ## Requirements
 

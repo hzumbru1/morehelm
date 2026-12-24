@@ -18,6 +18,8 @@ import type {
   DeviceSandboxNetwork,
   McpServer,
   MemoryCategory,
+  MessagePart,
+  MessageToolPart,
   OrgGovernancePolicy,
   OrgPlugin,
   OrgSkill,
@@ -91,7 +93,9 @@ import {
   uploadAttachment,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
+import { composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
+import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
 import { BrowserPanel } from './Browser.js'
@@ -111,7 +115,14 @@ import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TerminalPanel } from './Terminal.js'
 import { VoiceModeControls, VoiceModeToggleButton } from './VoiceModeControls.js'
-import { extractArtifactsFromMessages } from '@overseeker/shared'
+import {
+  EMPTY_REPLY_TIMELINE,
+  extractArtifactsFromMessages,
+  reduceReplyTimeline,
+  timelineHasSteps,
+  timelineText,
+  timelineTools,
+} from '@overseeker/shared'
 import {
   Banner,
   Button,
@@ -220,23 +231,6 @@ interface ChatProps {
   desktopAvailable?: boolean
 }
 
-interface ToolCallState {
-  id: string
-  name: string
-  args: unknown
-  ok?: boolean
-  result?: unknown
-  autoApproved?: {
-    approvalMode: ConversationApprovalMode
-    sandboxMode: DeviceSandboxMode
-  }
-}
-
-interface TurnActivity {
-  thinking: string
-  tools: ToolCallState[]
-}
-
 interface CitationSource {
   title: string
   url: string
@@ -324,7 +318,7 @@ function collectSourcesFromObject(
   }
 }
 
-function extractWebSearchCitations(tools: ToolCallState[]): CitationSource[] {
+function extractWebSearchCitations(tools: readonly MessageToolPart[]): CitationSource[] {
   const out: CitationSource[] = []
   const seen = new Set<string>()
   for (const tool of tools) {
@@ -377,6 +371,10 @@ function MessageAvatar({ role }: { role: string }) {
   )
 }
 
+/** After a run ends: how often, and how many times, to look for its saved reply. */
+const SAVED_REPLY_RETRY_MS = 700
+const SAVED_REPLY_ATTEMPTS = 8
+
 export function Chat({
   conversation,
   device,
@@ -420,24 +418,14 @@ export function Chat({
   desktopAvailable = false,
 }: ChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [streamText, setStreamText] = useState('')
-  const [thinking, setThinking] = useState('')
-  const [tools, setTools] = useState<ToolCallState[]>([])
-  const [activityByMessageId, setActivityByMessageId] = useState<Record<string, TurnActivity>>({})
-  const thinkingRef = useRef('')
-  const toolsRef = useRef<ToolCallState[]>([])
-  const autoApprovedByToolCallIdRef = useRef<
-    Map<
-      string,
-      {
-        approvalMode: ConversationApprovalMode
-        sandboxMode: DeviceSandboxMode
-        toolName: string
-      }
-    >
-  >(new Map())
-  const autoApprovedSynthCounterRef = useRef(0)
-  const pendingActivityRef = useRef<{ optimisticId: string; activity: TurnActivity } | null>(null)
+  /** The in-flight reply, in order; `replyRef` is the copy the stream handler folds into. */
+  const [liveParts, setLiveParts] = useState<readonly MessagePart[]>([])
+  const replyRef = useRef(EMPTY_REPLY_TIMELINE)
+  const streamText = useMemo(() => timelineText(liveParts), [liveParts])
+  /** A finished reply shown from local state until the hub's saved copy replaces it. */
+  const pendingReplyRef = useRef<{ message: ChatMessage; attempts: number } | null>(null)
+  /** Message ids on screen when the current run was sent. */
+  const knownMessageIdsRef = useRef<ReadonlySet<string>>(new Set())
   const [permission, setPermission] = useState<PermissionState | null>(null)
   /** The hub's own desktop-approval card, while a run waits on it. */
   const [computerApproval, setComputerApproval] = useState<ComputerApprovalState | null>(null)
@@ -998,10 +986,16 @@ export function Chat({
   // cleanup already ran, so the subscription it creates afterwards does
   // not leak into the next conversation (C12).
   const streamGenerationRef = useRef(0)
-  const streamTextRef = useRef('')
   const runningRef = useRef(false)
   const contextFetchGenRef = useRef(0)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  // Whether new output should pull the transcript down. The ref is read by the
+  // scroll effect; the state only drives the "jump to latest" button.
+  const followOutputRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [followingOutput, setFollowingOutput] = useState(true)
+  const [busyNotice, setBusyNotice] = useState(false)
 
   // Load persisted history whenever the conversation changes.
   useEffect(() => {
@@ -1009,14 +1003,9 @@ export function Chat({
     contextFetchGenRef.current += 1
     const contextGen = contextFetchGenRef.current
     setMessages([])
-    setStreamText('')
-    setThinking('')
-    setTools([])
-    thinkingRef.current = ''
-    toolsRef.current = []
-    autoApprovedByToolCallIdRef.current.clear()
-    pendingActivityRef.current = null
-    setActivityByMessageId({})
+    setLiveParts([])
+    replyRef.current = EMPTY_REPLY_TIMELINE
+    pendingReplyRef.current = null
     setPermission(null)
     setComputerApproval(null)
     setComputerApprovalNotice('')
@@ -1050,7 +1039,6 @@ export function Chat({
     stableVoiceMessageRef.current = null
     setEffort('medium')
     setResponseStyle('normal')
-    streamTextRef.current = ''
     runningRef.current = false
     setRunning(false)
 
@@ -1588,13 +1576,36 @@ export function Chat({
     }
   }
 
-  // Keep the transcript pinned to the bottom while content streams in.
-  // Skipped while a search deep link is pending: the highlight effect
+  function setFollowOutput(follow: boolean) {
+    followOutputRef.current = follow
+    setFollowingOutput(follow)
+  }
+
+  /** Re-read the scroll position; false once the reader has moved up from the end. */
+  function syncFollowOutput(pane: HTMLDivElement): boolean {
+    const follow = shouldFollowOutput({
+      following: followOutputRef.current,
+      previousTop: lastScrollTopRef.current,
+      scrollTop: pane.scrollTop,
+      scrollHeight: pane.scrollHeight,
+      clientHeight: pane.clientHeight,
+    })
+    lastScrollTopRef.current = pane.scrollTop
+    if (follow !== followOutputRef.current) setFollowOutput(follow)
+    return follow
+  }
+
+  // Keep the transcript pinned to the bottom while content streams in, unless
+  // the reader has scrolled up. Skipped while a search deep link is pending: the highlight effect
   // below owns the scroll position until it has landed on the message.
   useEffect(() => {
-    if (highlightMessageId) return
+    const pane = scrollRef.current
+    if (highlightMessageId || !pane || !followOutputRef.current) return
+    // The reader may have scrolled since the last scroll event was delivered.
+    if (!syncFollowOutput(pane)) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
-  }, [messages, streamText, thinking, tools, permission, computerApproval, highlightMessageId])
+    lastScrollTopRef.current = pane.scrollTop
+  }, [messages, liveParts, permission, computerApproval, highlightMessageId])
 
   // Search deep link: once the history containing the target message has
   // loaded, scroll it into view, flash it, and hand the scroll back.
@@ -1602,6 +1613,7 @@ export function Chat({
     if (!highlightMessageId || messages.length === 0) return
     const element = document.getElementById(`message-${highlightMessageId}`)
     if (!element) return
+    setFollowOutput(false)
     element.scrollIntoView({ block: 'center' })
     setHighlightedId(highlightMessageId)
     onHighlightConsumed?.()
@@ -1610,21 +1622,32 @@ export function Chat({
 
   async function reloadMessages() {
     try {
+      const generation = streamGenerationRef.current
+      const pending = pendingReplyRef.current
       const loaded = await listMessages(conversation.id)
-      setMessages(loaded)
-      const pending = pendingActivityRef.current
-      if (pending) {
-        const lastAssistant = [...loaded].reverse().find((m) => m.role === 'assistant')
-        if (lastAssistant) {
-          setActivityByMessageId((prev) => {
-            const next = { ...prev }
-            delete next[pending.optimisticId]
-            next[lastAssistant.id] = pending.activity
-            return next
-          })
-          pendingActivityRef.current = null
-        }
+      // The reader opened another chat, or sent the next prompt, meanwhile.
+      if (streamGenerationRef.current !== generation || pendingReplyRef.current !== pending) return
+      if (!pending) {
+        setMessages(loaded)
+        return
       }
+      const known = knownMessageIdsRef.current
+      if (savedReplyArrived({ loaded, known, localText: pending.message.content })) {
+        pendingReplyRef.current = null
+        setMessages(loaded)
+        return
+      }
+      // The run ends in this tab before the hub has saved the reply (always
+      // so after Stop). Keep showing the local copy and look again shortly.
+      setMessages([
+        ...loaded.filter((message) => message.role === 'user' || known.has(message.id)),
+        pending.message,
+      ])
+      if (pending.attempts >= SAVED_REPLY_ATTEMPTS) return
+      pending.attempts += 1
+      window.setTimeout(() => {
+        if (pendingReplyRef.current === pending) void reloadMessages()
+      }, SAVED_REPLY_RETRY_MS)
     } catch {
       /* keep optimistic messages if reload fails */
     }
@@ -1688,70 +1711,26 @@ export function Chat({
     if (!runningRef.current) return
     runningRef.current = false
     setRunning(false)
+    setBusyNotice(false)
     closeStreamRef.current?.()
     closeStreamRef.current = null
 
-    const streamed = streamTextRef.current
-    // Synthesize visible tool rows for any auto-approved permissions whose tool.call never arrived.
-    if (autoApprovedByToolCallIdRef.current.size > 0) {
-      const synthesized: ToolCallState[] = []
-      for (const [toolCallId, entry] of autoApprovedByToolCallIdRef.current.entries()) {
-        if (!toolsRef.current.some((t) => t.id === toolCallId)) {
-          synthesized.push({
-            id:
-              toolCallId ||
-              `auto-approved-${Date.now()}-${++autoApprovedSynthCounterRef.current}`,
-            name: entry.toolName || 'tool',
-            args: {},
-            ok: true,
-            autoApproved: {
-              approvalMode: entry.approvalMode,
-              sandboxMode: entry.sandboxMode,
-            },
-          })
-        }
+    const parts = replyRef.current.parts
+    const content = timelineText(parts)
+    replyRef.current = EMPTY_REPLY_TIMELINE
+    setLiveParts([])
+    if (content.trim().length > 0 || timelineHasSteps(parts)) {
+      const message: ChatMessage = {
+        id: `local-assistant-${Date.now()}`,
+        conversationId: conversation.id,
+        role: 'assistant',
+        content,
+        parts: [...parts],
+        createdAt: new Date().toISOString(),
       }
-      autoApprovedByToolCallIdRef.current.clear()
-      if (synthesized.length > 0) {
-        toolsRef.current = [...toolsRef.current, ...synthesized]
-        setTools(toolsRef.current)
-      }
+      setMessages((current) => [...current, message])
+      pendingReplyRef.current = { message, attempts: 0 }
     }
-    const capturedActivity: TurnActivity = {
-      thinking: thinkingRef.current,
-      tools: toolsRef.current,
-    }
-    const hasActivity = capturedActivity.thinking.length > 0 || capturedActivity.tools.length > 0
-    if (streamed.trim().length > 0) {
-      const optimisticAssistantId = `local-assistant-${Date.now()}`
-      setMessages((current) => [
-        ...current,
-        {
-          id: optimisticAssistantId,
-          conversationId: conversation.id,
-          role: 'assistant',
-          content: streamed,
-          createdAt: new Date().toISOString(),
-        },
-      ])
-      if (hasActivity) {
-        setActivityByMessageId((prev) => ({
-          ...prev,
-          [optimisticAssistantId]: capturedActivity,
-        }))
-        pendingActivityRef.current = {
-          optimisticId: optimisticAssistantId,
-          activity: capturedActivity,
-        }
-        thinkingRef.current = ''
-        toolsRef.current = []
-        autoApprovedByToolCallIdRef.current.clear()
-        setThinking('')
-        setTools([])
-      }
-    }
-    streamTextRef.current = ''
-    setStreamText('')
     setCompacting(false)
     void reloadMessages()
     if (!conversation.ephemeral) {
@@ -1778,80 +1757,22 @@ export function Chat({
   }
 
   function handleEvent(event: StreamEvent) {
+    const reply = reduceReplyTimeline(replyRef.current, event)
+    if (reply !== replyRef.current) {
+      replyRef.current = reply
+      setLiveParts(reply.parts)
+    }
     switch (event.type) {
-      case 'message.delta':
-        streamTextRef.current += event.text
-        setStreamText(streamTextRef.current)
-        break
-      case 'thinking.delta':
-        thinkingRef.current += event.text
-        setThinking(thinkingRef.current)
-        break
-      case 'tool.call': {
-        const pendingAuto = autoApprovedByToolCallIdRef.current.get(event.id)
-        if (pendingAuto) autoApprovedByToolCallIdRef.current.delete(event.id)
-        toolsRef.current = [
-          ...toolsRef.current,
-          {
-            id: event.id,
-            name: event.name,
-            args: event.args,
-            ...(pendingAuto
-              ? {
-                  autoApproved: {
-                    approvalMode: pendingAuto.approvalMode,
-                    sandboxMode: pendingAuto.sandboxMode,
-                  },
-                }
-              : {}),
-          },
-        ]
-        setTools(toolsRef.current)
-        break
-      }
       case 'tool.result': {
-        const matchingTool = toolsRef.current.find((tool) => tool.id === event.id)
-        toolsRef.current = toolsRef.current.map((tool) =>
-          tool.id === event.id ? { ...tool, ok: event.ok, result: event.result } : tool,
-        )
-        setTools(toolsRef.current)
+        const matchingTool = timelineTools(reply.parts)
+          .reverse()
+          .find((tool) => tool.id === event.id)
         if (
           event.ok !== false &&
           matchingTool &&
           /(?:cad_run_build123d|cad_ingest_model|overseeker[_-]?cad)/i.test(matchingTool.name)
         ) {
           setStored3dRefreshKey((key) => key + 1)
-        }
-        break
-      }
-      case 'permission.auto_approved': {
-        const info = { approvalMode: event.approvalMode, sandboxMode: event.sandboxMode }
-        const toolCallId = (event.toolCallId ?? '').trim()
-        const matched =
-          toolCallId.length > 0 && toolsRef.current.some((tool) => tool.id === toolCallId)
-        if (matched) {
-          toolsRef.current = toolsRef.current.map((tool) =>
-            tool.id === toolCallId ? { ...tool, autoApproved: info } : tool,
-          )
-          setTools(toolsRef.current)
-        } else if (toolCallId.length > 0) {
-          autoApprovedByToolCallIdRef.current.set(toolCallId, {
-            ...info,
-            toolName: event.tool || 'tool',
-          })
-        } else {
-          const synthId = `auto-approved-${Date.now()}-${++autoApprovedSynthCounterRef.current}`
-          toolsRef.current = [
-            ...toolsRef.current,
-            {
-              id: synthId,
-              name: event.tool || 'tool',
-              args: {},
-              ok: true,
-              autoApproved: info,
-            },
-          ]
-          setTools(toolsRef.current)
         }
         break
       }
@@ -2206,7 +2127,13 @@ export function Chat({
     event.preventDefault()
     const text = input.trim()
     const attachments = pendingAttachments
-    if ((!text && attachments.length === 0) || runningRef.current) return
+    const action = composerSubmitAction({
+      text,
+      attachmentCount: attachments.length,
+      running: runningRef.current,
+    })
+    if (action === 'busy') setBusyNotice(true)
+    if (action !== 'send') return
     setInput('')
     setPendingAttachments([])
     await submitPromptText(text, attachments)
@@ -2219,12 +2146,12 @@ export function Chat({
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
 
+    setFollowOutput(true)
     setError('')
-    thinkingRef.current = ''
-    toolsRef.current = []
-    autoApprovedByToolCallIdRef.current.clear()
-    setThinking('')
-    setTools([])
+    replyRef.current = EMPTY_REPLY_TIMELINE
+    setLiveParts([])
+    pendingReplyRef.current = null
+    knownMessageIdsRef.current = new Set(messages.map((message) => message.id))
     setPermission(null)
     setComputerApproval(null)
     setComputerApprovalNotice('')
@@ -2234,8 +2161,6 @@ export function Chat({
     // slow post-run fetch from an earlier run can never clobber this one.
     contextFetchGenRef.current += 1
     setLiveContext(null)
-    setStreamText('')
-    streamTextRef.current = ''
     const optimisticId = `local-user-${Date.now()}`
     setMessages((current) => [
       ...current,
@@ -2372,6 +2297,54 @@ export function Chat({
       return
     }
     await handlePermission(option.id)
+  }
+
+  const modelNote = device ? modelListNote(device.name, providers) : null
+
+  /** One stretch of an assistant reply's text, with its artifact cards. */
+  function renderReplyText(source: string, messageId: string, artifactOffset: number) {
+    return (
+      <div className="msg-content msg-markdown">
+        <MarkdownView
+          source={source}
+          artifacts={artifacts}
+          activeArtifactId={
+            workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
+          }
+          onOpenArtifact={handleOpenArtifact}
+          onDownloadArtifact={downloadArtifactFile}
+          collapseArtifacts
+          streaming={messageId === 'streaming'}
+          messageId={messageId}
+          artifactOffset={artifactOffset}
+        />
+      </div>
+    )
+  }
+
+  /** Web sources a reply's search steps returned. */
+  function renderSources(parts: readonly MessagePart[] | undefined) {
+    const sources = extractWebSearchCitations(timelineTools(parts ?? []))
+    if (sources.length === 0) return null
+    return (
+      <div className="msg-sources" aria-label="Sources">
+        <span className="msg-sources-label">Sources</span>
+        {sources.map((src, idx) => (
+          <a
+            key={src.url}
+            href={src.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="msg-source-link"
+            title={src.url}
+          >
+            <span className="msg-source-index">{idx + 1}</span>
+            <span className="msg-source-title">{src.title}</span>
+            <span className="msg-source-host">{src.host}</span>
+          </a>
+        ))}
+      </div>
+    )
   }
 
   // Slash-command picker (saved prompts, org skills, and org plugins): open
@@ -3015,7 +2988,11 @@ export function Chat({
         style={{ '--chat-side-width': `${sidePane.width}px` } as CSSProperties}
       >
       <div className="chat-column">
-      <div className="chat-scroll">
+      <div
+        ref={scrollRef}
+        className="chat-scroll"
+        onScroll={(event) => syncFollowOutput(event.currentTarget)}
+      >
         <div className="chat-scroll-inner">
         {messages.map((message, messageIndex) => {
           const isHidden = (message as ChatMessage & { hiddenFromContext?: boolean }).hiddenFromContext === true
@@ -3144,44 +3121,6 @@ export function Chat({
                     </div>
                   ) : null}
                 </div>
-                {message.role === 'assistant' && activityByMessageId[message.id] ? (
-                  <div className="msg-activity">
-                    {activityByMessageId[message.id]!.thinking.length > 0 ? (
-                      <details className="thinking">
-                        <summary>Thinking</summary>
-                        <pre>{activityByMessageId[message.id]!.thinking}</pre>
-                      </details>
-                    ) : null}
-                    {activityByMessageId[message.id]!.tools.map((tool) => (
-                      <details key={tool.id} className="tool">
-                        <summary>
-                          {tool.name}
-                          {tool.autoApproved ? (
-                            <Tag
-                              tone="neutral"
-                              title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
-                            >
-                              Auto-approved
-                            </Tag>
-                          ) : null}
-                          {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
-                          {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
-                        </summary>
-                        {isDiffTool(tool.name) ? (
-                          <DiffPreview
-                            toolName={tool.name}
-                            args={tool.args}
-                            device={device}
-                            cwd={conversation.cwd}
-                          />
-                        ) : (
-                          <pre>{pretty(tool.args)}</pre>
-                        )}
-                        {tool.result !== undefined ? <pre>{pretty(tool.result)}</pre> : null}
-                      </details>
-                    ))}
-                  </div>
-                ) : null}
                 {editingMessageId === message.id && message.role === 'user' ? (
                   <div className="msg-branch-editor">
                     <Textarea
@@ -3230,6 +3169,15 @@ export function Chat({
                       </ButtonGroup>
                     </div>
                   </div>
+                ) : message.role === 'assistant' && message.parts ? (
+                  <ReplyTimeline
+                    parts={message.parts}
+                    device={device}
+                    cwd={conversation.cwd}
+                    renderText={(text, artifactOffset) =>
+                      renderReplyText(text, message.id, artifactOffset)
+                    }
+                  />
                 ) : (
                   <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
                     {message.role === 'assistant' ? (
@@ -3304,33 +3252,7 @@ export function Chat({
                     ) : null}
                   </div>
                 ) : null}
-                {message.role === 'assistant' && activityByMessageId[message.id]
-                  ? (() => {
-                      const sources = extractWebSearchCitations(
-                        activityByMessageId[message.id]!.tools,
-                      )
-                      if (sources.length === 0) return null
-                      return (
-                        <div className="msg-sources" aria-label="Sources">
-                          <span className="msg-sources-label">Sources</span>
-                          {sources.map((src, idx) => (
-                            <a
-                              key={src.url}
-                              href={src.url}
-                              target="_blank"
-                              rel="noreferrer noopener"
-                              className="msg-source-link"
-                              title={src.url}
-                            >
-                              <span className="msg-source-index">{idx + 1}</span>
-                              <span className="msg-source-title">{src.title}</span>
-                              <span className="msg-source-host">{src.host}</span>
-                            </a>
-                          ))}
-                        </div>
-                      )
-                    })()
-                  : null}
+                {message.role === 'assistant' ? renderSources(message.parts) : null}
               </div>
             </article>
             {(checkpointsAfter.get(message.id) ?? []).map(renderCheckpoint)}
@@ -3398,41 +3320,25 @@ export function Chat({
           </div>
         ) : null}
 
-        {thinking.length > 0 ? (
-          <details className="thinking">
-            <summary>Thinking</summary>
-            <pre>{thinking}</pre>
-          </details>
-        ) : null}
-
-        {tools.map((tool) => (
-          <details key={tool.id} className="tool">
-            <summary>
-              {tool.name}
-              {tool.autoApproved ? (
-                <Tag
-                  tone="neutral"
-                  title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
-                >
-                  Auto-approved
-                </Tag>
-              ) : null}
-              {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
-              {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
-            </summary>
-            {isDiffTool(tool.name) ? (
-              <DiffPreview
-                toolName={tool.name}
-                args={tool.args}
+        {liveParts.length > 0 ? (
+          <article className="message assistant streaming">
+            <MessageAvatar role="assistant" />
+            <div className="msg-body">
+              <div className="msg-head">
+                <span className="msg-role">assistant</span>
+              </div>
+              <ReplyTimeline
+                parts={liveParts}
                 device={device}
                 cwd={conversation.cwd}
+                renderText={(text, artifactOffset) =>
+                  renderReplyText(text, 'streaming', artifactOffset)
+                }
               />
-            ) : (
-              <pre>{pretty(tool.args)}</pre>
-            )}
-            {tool.result !== undefined ? <pre>{pretty(tool.result)}</pre> : null}
-          </details>
-        ))}
+              {renderSources(liveParts)}
+            </div>
+          </article>
+        ) : null}
 
         {permission ? (
           <div className="permission">
@@ -3567,54 +3473,6 @@ export function Chat({
           <p className="muted small computer-approval-notice">{computerApprovalNotice}</p>
         ) : null}
 
-        {streamText.length > 0 ? (
-          <article className="message assistant streaming">
-            <MessageAvatar role="assistant" />
-            <div className="msg-body">
-              <div className="msg-head">
-                <span className="msg-role">assistant</span>
-              </div>
-              <div className="msg-content msg-markdown">
-                <MarkdownView
-                  source={streamText}
-                  artifacts={artifacts}
-                  activeArtifactId={
-                    workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
-                  }
-                  onOpenArtifact={handleOpenArtifact}
-                  onDownloadArtifact={downloadArtifactFile}
-                  collapseArtifacts
-                  streaming={true}
-                  messageId="streaming"
-                />
-              </div>
-              {(() => {
-                const liveSources = extractWebSearchCitations(tools)
-                if (liveSources.length === 0) return null
-                return (
-                  <div className="msg-sources" aria-label="Sources">
-                    <span className="msg-sources-label">Sources</span>
-                    {liveSources.map((src, idx) => (
-                      <a
-                        key={src.url}
-                        href={src.url}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="msg-source-link"
-                        title={src.url}
-                      >
-                        <span className="msg-source-index">{idx + 1}</span>
-                        <span className="msg-source-title">{src.title}</span>
-                        <span className="msg-source-host">{src.host}</span>
-                      </a>
-                    ))}
-                  </div>
-                )
-              })()}
-            </div>
-          </article>
-        ) : null}
-
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
 
         {error ? <div className="error">{error}</div> : null}
@@ -3622,6 +3480,20 @@ export function Chat({
         <div ref={bottomRef} />
         </div>
       </div>
+      {!followingOutput && (running || permission || computerApproval) ? (
+        <div className="chat-jump">
+          <Button
+            variant={permission || computerApproval ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => {
+              setFollowOutput(true)
+              bottomRef.current?.scrollIntoView({ block: 'end' })
+            }}
+          >
+            {permission || computerApproval ? 'Approval needed below' : 'Jump to latest'}
+          </Button>
+        </div>
+      ) : null}
 
       {conversation.sharedWithMe ? (
         <div className="composer-shell">
@@ -3836,6 +3708,15 @@ export function Chat({
           </Banner>
         ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
+        {modelNote && !modelsLoading && !conversation.archivedAt ? (
+          <Banner tone="warn">{modelNote.text}</Banner>
+        ) : null}
+        {busyNotice ? (
+          <p className="muted small" role="status">
+            The agent is still working. Your message stays here until you send it after this run
+            finishes, or stop the run first.
+          </p>
+        ) : null}
 
         <input
           ref={fileInputRef}
@@ -4086,7 +3967,7 @@ export function Chat({
                     ? 'Loading models…'
                     : `Default${providers?.defaultModel ? ` (${shortChatModel(providers.defaultModel)})` : ''}`}
                 </option>
-                {(providers?.providers ?? []).map((provider) => (
+                {(providers?.providers ?? []).filter((p) => p.models.length > 0).map((provider) => (
                   <optgroup key={provider.id} label={provider.name}>
                     {provider.models.map((candidate) => (
                       <option key={candidate.id} value={candidate.id}>
@@ -5259,15 +5140,6 @@ function pickAlwaysOption(options: PermissionOption[]): PermissionOption | null 
     options.find((option) => option.id === 'always' || /always/.test(option.label.toLowerCase())) ??
     null
   )
-}
-
-function pretty(value: unknown): string {
-  if (typeof value === 'string') return value
-  try {
-    return JSON.stringify(value, null, 2) ?? String(value)
-  } catch {
-    return String(value)
-  }
 }
 
 /* ------------------------------------------------------------------------- */

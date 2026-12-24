@@ -194,8 +194,8 @@ transaction, refused with 409 while a run on the conversation is live
 or still saving. The cascade — stated in the UI's two-step
 confirmation before it runs, never silent:
 
-- **Deleted with the conversation:** its messages, checkpoints and
-  their file entries, conversation-scoped attachments, queued
+- **Deleted with the conversation:** its messages (with their stored
+  [steps](reply-timeline.md)), checkpoints and their file entries, conversation-scoped attachments, queued
   prompts, and finished-run records.
 - **Kept, unlinked:** stored rich artifacts (documents, sheets,
   slides) — they survive with `conversation_id` and
