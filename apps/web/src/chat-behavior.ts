@@ -12,6 +12,19 @@ export function isNearBottom(metrics: {
   return metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop <= NEAR_BOTTOM_PX
 }
 
+/** Whether new output should keep pulling the transcript to its end. */
+export function shouldFollowOutput(state: {
+  following: boolean
+  previousTop: number
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+}): boolean {
+  if (isNearBottom(state)) return true
+  // Growth below the reader leaves the position alone; only the reader moves it up.
+  return state.scrollTop < state.previousTop ? false : state.following
+}
+
 /** What submitting the composer should do: send, explain that a run is active, or nothing. */
 export function composerSubmitAction(input: {
   text: string

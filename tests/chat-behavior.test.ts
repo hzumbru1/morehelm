@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   composerSubmitAction,
   isNearBottom,
+  shouldFollowOutput,
   savedReplyArrived,
   withConversationParam,
 } from '../apps/web/src/chat-behavior.ts'
@@ -17,6 +18,19 @@ test('transcript follows new output only while the reader is at the bottom', () 
   assert.equal(isNearBottom({ scrollTop: 470, scrollHeight: 1100, clientHeight: 600 }), true)
   assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 1100, clientHeight: 600 }), false)
   assert.equal(isNearBottom({ scrollTop: 300, scrollHeight: 1100, clientHeight: 600 }), false)
+})
+
+test('scrolling up stops following even when output arrives in the same frame', () => {
+  const pane = { scrollHeight: 1100, clientHeight: 600 }
+  // Output grew below a reader who has not moved: keep following.
+  assert.equal(shouldFollowOutput({ following: true, previousTop: 300, ...pane, scrollTop: 300 }), true)
+  // The reader moved up before the scroll event was delivered.
+  assert.equal(shouldFollowOutput({ following: true, previousTop: 300, ...pane, scrollTop: 100 }), false)
+  // Moving down without reaching the end does not resume following.
+  assert.equal(shouldFollowOutput({ following: false, previousTop: 100, ...pane, scrollTop: 200 }), false)
+  assert.equal(shouldFollowOutput({ following: false, previousTop: 200, ...pane, scrollTop: 500 }), true)
+  // A shorter transcript clamps the position; that is still the end.
+  assert.equal(shouldFollowOutput({ following: true, previousTop: 900, ...pane, scrollTop: 500 }), true)
 })
 
 test('a transcript shorter than its pane counts as being at the bottom', () => {

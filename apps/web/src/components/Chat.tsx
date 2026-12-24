@@ -93,7 +93,7 @@ import {
   uploadAttachment,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
-import { composerSubmitAction, isNearBottom, savedReplyArrived } from '../chat-behavior.js'
+import { composerSubmitAction, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
@@ -993,6 +993,7 @@ export function Chat({
   // scroll effect; the state only drives the "jump to latest" button.
   const followOutputRef = useRef(true)
   const lastScrollTopRef = useRef(0)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
   const [followingOutput, setFollowingOutput] = useState(true)
   const [busyNotice, setBusyNotice] = useState(false)
 
@@ -1580,12 +1581,30 @@ export function Chat({
     setFollowingOutput(follow)
   }
 
+  /** Re-read the scroll position; false once the reader has moved up from the end. */
+  function syncFollowOutput(pane: HTMLDivElement): boolean {
+    const follow = shouldFollowOutput({
+      following: followOutputRef.current,
+      previousTop: lastScrollTopRef.current,
+      scrollTop: pane.scrollTop,
+      scrollHeight: pane.scrollHeight,
+      clientHeight: pane.clientHeight,
+    })
+    lastScrollTopRef.current = pane.scrollTop
+    if (follow !== followOutputRef.current) setFollowOutput(follow)
+    return follow
+  }
+
   // Keep the transcript pinned to the bottom while content streams in, unless
   // the reader has scrolled up. Skipped while a search deep link is pending: the highlight effect
   // below owns the scroll position until it has landed on the message.
   useEffect(() => {
-    if (highlightMessageId || !followOutputRef.current) return
+    const pane = scrollRef.current
+    if (highlightMessageId || !pane || !followOutputRef.current) return
+    // The reader may have scrolled since the last scroll event was delivered.
+    if (!syncFollowOutput(pane)) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
+    lastScrollTopRef.current = pane.scrollTop
   }, [messages, liveParts, permission, computerApproval, highlightMessageId])
 
   // Search deep link: once the history containing the target message has
@@ -2968,17 +2987,9 @@ export function Chat({
       >
       <div className="chat-column">
       <div
+        ref={scrollRef}
         className="chat-scroll"
-        onScroll={(event) => {
-          const { scrollTop } = event.currentTarget
-          const movedUp = scrollTop < lastScrollTopRef.current
-          lastScrollTopRef.current = scrollTop
-          const follow = isNearBottom(event.currentTarget)
-          // Our own scroll reports late, when more output may already sit
-          // below it. Only moving up means the reader left the end.
-          if (!follow && !movedUp) return
-          if (follow !== followOutputRef.current) setFollowOutput(follow)
-        }}
+        onScroll={(event) => syncFollowOutput(event.currentTarget)}
       >
         <div className="chat-scroll-inner">
         {messages.map((message, messageIndex) => {
