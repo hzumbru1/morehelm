@@ -243,7 +243,7 @@ describe('postgres dialect', () => {
       await migrate(db)
       await migrate(db)
 
-      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['1', '42', '59'])
+      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['1', '42', '60'])
       expect(await db.get('SELECT id FROM users WHERE id = $1', ['legacy-user'])).toBeDefined()
       const columns = await db.all<{ column_name: string }>(
         `SELECT column_name FROM information_schema.columns
