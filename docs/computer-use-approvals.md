@@ -104,7 +104,9 @@ A sharee sees that the run is waiting and which kind of action came first.
 They don't see the action itself — the server's redactor drops the whole
 first-action object, so typed text, key combos and coordinates never reach a
 shared conversation — and they don't get buttons. The answer route is
-creator-only behind that, so the UI isn't the boundary.
+creator-only behind that, so the UI isn't the boundary. The steps saved with a
+reply follow the same rule when a sharee reloads or forks the chat (see
+[reply-timeline.md](reply-timeline.md)).
 
 Notification bodies carry the device and the kind of action, and nothing
 else. The card in the chat is where the owner reads what would be typed; a

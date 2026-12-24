@@ -28,6 +28,11 @@ export interface MarkdownViewProps {
   collapseArtifacts?: boolean
   /** Optional message ID to disambiguate matching when `artifacts` spans the full conversation. */
   messageId?: string
+  /**
+   * How many of the message's artifacts come before `source`, when `source` is
+   * only a later stretch of the message's text. Used together with `messageId`.
+   */
+  artifactOffset?: number
   /** True only while this message is actively streaming in-flight. */
   streaming?: boolean
   /** Optional download callback forwarded to InlineArtifactCard (defaults to `downloadArtifactFile`). */
@@ -61,6 +66,7 @@ export function MarkdownView({
   onOpenArtifact,
   collapseArtifacts,
   messageId,
+  artifactOffset = 0,
   streaming,
   onDownloadArtifact,
 }: MarkdownViewProps) {
@@ -86,8 +92,14 @@ export function MarkdownView({
     if (!shouldCollapse || !artifacts || artifacts.length === 0) {
       return new Map<number, Artifact>()
     }
-    return matchFenceArtifacts(parsedBlocks, artifacts, messageId, isMessageStreaming)
-  }, [shouldCollapse, parsedBlocks, artifacts, messageId, isMessageStreaming])
+    return matchFenceArtifacts(
+      parsedBlocks,
+      artifacts,
+      messageId,
+      isMessageStreaming,
+      artifactOffset,
+    )
+  }, [shouldCollapse, parsedBlocks, artifacts, messageId, isMessageStreaming, artifactOffset])
 
   const artifactVersions = useMemo(() => {
     if (!shouldCollapse || !artifacts || artifacts.length === 0) {
@@ -354,6 +366,7 @@ function matchFenceArtifacts(
   artifacts: readonly Artifact[],
   messageId?: string,
   isMessageStreaming = false,
+  artifactOffset = 0,
 ): Map<number, Artifact> {
   const matched = new Map<number, Artifact>()
   const fences: IndexedArtifactFence[] = []
@@ -373,7 +386,12 @@ function matchFenceArtifacts(
   const pool = messageId
     ? artifacts.filter((item) => item.messageId === messageId)
     : artifacts
-  const effectivePool = pool.length > 0 ? pool : artifacts
+  const effectivePool =
+    pool.length === 0
+      ? artifacts
+      : messageId
+        ? pool.slice(artifactOffset, artifactOffset + fences.length)
+        : pool
   const hasStreamingFence = isMessageStreaming && fences.some((fence) => !fence.closed)
 
   // Group artifacts by messageId so a whole-conversation artifacts array maps
@@ -435,7 +453,7 @@ function matchFenceArtifacts(
         const candidate = effectivePool[idx]!
         if (
           candidate.language === f.canonicalLang &&
-          candidate.id.endsWith(`#artifact-${f.artifactOrdinal}`)
+          candidate.id.endsWith(`#artifact-${artifactOffset + f.artifactOrdinal}`)
         ) {
           foundIdx = idx
           if (candidate.messageId === 'streaming') break

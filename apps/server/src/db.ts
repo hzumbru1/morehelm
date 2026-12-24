@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '59'
+export const SCHEMA_VERSION = '60'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2047,6 +2047,12 @@ CREATE TABLE IF NOT EXISTS mcp_server_bundles (
 CREATE INDEX IF NOT EXISTS idx_mcp_server_bundles_org
   ON mcp_server_bundles (org_id);
 -- END schema v59.
+
+-- BEGIN schema v60: ordered reply timeline (text, thinking and tool steps) per
+-- assistant message. NULL for replies without steps and for older messages.
+-- Written and read by message-parts.ts; content stays the only copy of the text.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS parts_json TEXT;
+-- END schema v60.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

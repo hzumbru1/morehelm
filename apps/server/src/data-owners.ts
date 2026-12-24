@@ -493,7 +493,7 @@ export const DATA_OWNERS: readonly DataOwner[] = [
 
   // ---- Inheriting an owner through a parent row ------------------------------
   parent('messages', 'conversations', 'conversation_id', undefined, {
-    access: 'Whoever may see the conversation: its creator, plus view-only sharees.',
+    access: 'Whoever may see the conversation: its creator, plus view-only sharees. Sharees get stored reply steps (parts_json) without desktop and browser inputs or results.',
     retention: 'With the conversation; cold-archived rather than deleted when retention applies.',
     offboarding: kept('Messages follow their conversation, which stays unreachable without a membership.'),
     cold: 'archived',

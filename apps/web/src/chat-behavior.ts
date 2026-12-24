@@ -32,3 +32,20 @@ export function withConversationParam(href: string, conversationId: string | nul
   else url.searchParams.delete('c')
   return `${url.pathname}${url.search}${url.hash}`
 }
+
+/**
+ * Whether a freshly loaded transcript already holds the reply this tab watched
+ * finish. `known` are the message ids from before the run; a reply split by a
+ * compaction arrives as several messages, so their text is added up.
+ */
+export function savedReplyArrived(input: {
+  loaded: readonly { id: string; role: string; content: string }[]
+  known: ReadonlySet<string>
+  localText: string
+}): boolean {
+  const saved = input.loaded.filter(
+    (message) => message.role === 'assistant' && !input.known.has(message.id),
+  )
+  const savedLength = saved.reduce((sum, message) => sum + message.content.length, 0)
+  return saved.length > 0 && savedLength >= input.localText.length
+}

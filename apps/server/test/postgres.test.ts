@@ -203,7 +203,7 @@ describe('postgres dialect', () => {
   it('records the current schema version once across repeated migrations', async () => {
     const db = await createDb(':memory:')
     try {
-      expect(SCHEMA_VERSION).toBe('59')
+      expect(SCHEMA_VERSION).toBe('60')
       const initial = await migrationRows(db)
       // The v42 legacy-repair marker rides beside the current version:
       // the repair gates on its literal, so a later bump keeps both rows.

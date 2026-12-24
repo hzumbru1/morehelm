@@ -40,6 +40,9 @@
  *   late-args    mirrors OpenCode's real wire shape: the initial tool_call
  *                carries an empty rawInput and the arguments only arrive
  *                in the first tool_call_update (no permission request)
+ *   script       plays the JSON array in `--script-file=`: each entry is a
+ *                `session/update` payload, `{ "waitForCancel": true }`, or
+ *                `{ "fail": "message" }` to answer the prompt with an error
  *
  * Every `session/new` advertises a `model` session config option (two fake
  * models, `anthropic/claude-test` by default), and `session/set_config_option`
@@ -276,6 +279,23 @@ async function handlePrompt(id, params) {
         -32603,
         'Internal error: turn failed: llm-fake: no API key for provider route "fake"; store FAKE_API_KEY or export it in the launching environment',
       )
+      return
+    }
+
+    if (scenario === 'script') {
+      for (const step of JSON.parse(readFileSync(argValue('script-file'), 'utf8'))) {
+        if (step.waitForCancel) {
+          await waitForCancel(turn)
+          respond(id, { stopReason: 'cancelled' })
+          return
+        }
+        if (step.fail) {
+          respondError(id, -32603, step.fail)
+          return
+        }
+        sessionUpdate(sessionId, step)
+      }
+      respond(id, { stopReason: 'end_turn' })
       return
     }
 

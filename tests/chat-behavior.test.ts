@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   composerSubmitAction,
   isNearBottom,
+  savedReplyArrived,
   withConversationParam,
 } from '../apps/web/src/chat-behavior.ts'
 
@@ -52,4 +53,23 @@ test('the diff pane fills the workspace side panel', () => {
 test('the line counts on a selected diff file use the button text color', () => {
   const css = readFileSync(join(REPO_ROOT, 'apps/web/src/styles/chat-workspace.css'), 'utf8')
   assert.match(css, /\.git-diff-file-btn\.primary \.git-diff-file-meta\s*\{[^}]*color:\s*inherit/)
+})
+
+test('a finished reply is replaced only once the hub has saved all of it', () => {
+  const known = new Set(['u0', 'a0'])
+  const old = [
+    { id: 'u0', role: 'user', content: 'hi' },
+    { id: 'a0', role: 'assistant', content: 'an earlier and much longer reply' },
+    { id: 'u1', role: 'user', content: 'go' },
+  ]
+  const localText = 'Before. After.'
+  assert.equal(savedReplyArrived({ loaded: old, known, localText }), false)
+  const first = { id: 'a1', role: 'assistant', content: 'Before. ' }
+  assert.equal(savedReplyArrived({ loaded: [...old, first], known, localText }), false)
+  const second = { id: 'a2', role: 'assistant', content: 'After.' }
+  assert.equal(savedReplyArrived({ loaded: [...old, first, second], known, localText }), true)
+  // A reply that only ran tools has no text to wait for, but its message must exist.
+  const steps = { id: 'a3', role: 'assistant', content: '' }
+  assert.equal(savedReplyArrived({ loaded: old, known, localText: '' }), false)
+  assert.equal(savedReplyArrived({ loaded: [...old, steps], known, localText: '' }), true)
 })

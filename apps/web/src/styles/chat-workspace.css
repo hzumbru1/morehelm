@@ -764,6 +764,22 @@
   margin-bottom: 10px;
 }
 
+.msg-content + .msg-activity {
+  margin-top: 10px;
+}
+
+.msg-activity:last-child {
+  margin-bottom: 0;
+}
+
+.step-note {
+  margin: 0;
+}
+
+.tool .step-note {
+  margin: 0 var(--row-pad-x) var(--row-pad-x);
+}
+
 .msg-sources {
   display: flex;
   flex-wrap: wrap;
@@ -848,7 +864,7 @@
   justify-content: center;
 }
 
-.message.assistant.streaming .msg-content::after {
+.message.assistant.streaming .msg-content:not(:has(~ .msg-activity))::after {
   content: '\258d';
   animation: blink 1s steps(2, start) infinite;
 }

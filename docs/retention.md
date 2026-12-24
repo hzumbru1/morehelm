@@ -12,8 +12,8 @@ it's what the feature is.
 ## What goes cold, and what doesn't
 
 The compressed payload holds the heavy parts of one conversation:
-messages, conversation attachments, checkpoints and their file
-pre-images, settled queued prompts, finished-run records, and terminal
+messages (with their stored [reply steps](reply-timeline.md)),
+conversation attachments, checkpoints and their file pre-images, settled queued prompts, finished-run records, and terminal
 research runs. Those hot rows are then freed, which is where the space
 comes from.
 

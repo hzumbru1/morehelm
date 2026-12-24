@@ -787,6 +787,12 @@ export function computerUseToolName(name: string): string | null {
   return null
 }
 
+/** What a sharee gets in place of a desktop or browser step's input and output. */
+export const SHAREE_REDACTED_VALUE = {
+  redacted: true,
+  reason: 'computer use on the owner’s device',
+}
+
 /**
  * Redact computer-use events for a conversation sharee, one event at
  * a time (#72).
@@ -822,7 +828,7 @@ export function computerUseToolName(name: string): string | null {
  */
 export function createShareeEventRedactor(): (event: StreamEvent) => StreamEvent {
   const computerCallIds = new Set<string>()
-  const redacted = { redacted: true, reason: 'computer use on the owner’s device' }
+  const redacted = SHAREE_REDACTED_VALUE
   return (event) => {
     switch (event.type) {
       case 'tool.call': {

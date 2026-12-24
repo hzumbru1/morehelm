@@ -25,19 +25,23 @@ import {
   ALLOW_FOR_CHAT_OPTION_ID,
   PROMPT_EFFORTS,
   PROMPT_RESPONSE_STYLES,
+  EMPTY_REPLY_TIMELINE,
   STEERING_NOTE_DEFAULT_BUDGET_TOKENS,
   assemblePromptContext,
   evaluateTriggeredKnowledge,
   formatContextLength,
-  isMarkdownFenceClose,
+  hasOpenMarkdownFence,
+  hasToolPart,
   isNativeOAuthConnectorProvider,
   isPromptEffort,
   isPromptResponseStyle,
-  matchMarkdownFence,
+  reduceReplyTimeline,
+  timelineHasSteps,
   type ContextBlockInput,
   type KnowledgeEntry,
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
+  type ReplyTimeline,
 } from '@overseeker/shared'
 import { saveContextSnapshot } from '../context-blocks.js'
 import type { Db } from '../db.js'
@@ -56,6 +60,7 @@ import {
   type PromptAttachment,
 } from '../harness.js'
 import { hubDesktopTool, isPlanModeMutatingTool } from '../acp/acp.js'
+import { encodeMessageParts, markOwnerOnlyParts } from '../message-parts.js'
 import {
   createRunRegistry,
   recordFinishedRun,
@@ -151,6 +156,7 @@ import {
   COMPUTER_USE_MCP_PATH,
   COMPUTER_USE_MCP_SERVER_NAME,
   COMPUTER_USE_PROMPT_GUIDANCE,
+  computerUseToolName,
   createShareeEventRedactor,
   type ComputerUseRegistry,
   type ComputerUseRevocationReason,
@@ -208,6 +214,16 @@ import {
   type MessageRow,
 } from './conversations.js'
 
+/** A reply segment persisted mid-run, ahead of a compaction note. */
+interface FlushedSegment {
+  text: string
+  timeline: ReplyTimeline
+  /** Null until (and unless) the segment's message row exists. */
+  messageId: string | null
+  /** True when the timeline changed after the row was written. */
+  stale: boolean
+}
+
 /** Live state for one in-flight prompt turn of one conversation. */
 interface RunState {
   /** This run's identity (#73); also its finished_runs row id. */
@@ -217,6 +233,15 @@ interface RunState {
   run: HarnessRun
   events: StreamEvent[]
   assistantText: string
+  /** Ordered steps of the segment `assistantText` holds the text of. */
+  timeline: ReplyTimeline
+  /**
+   * Segments a compaction already split off. A call can start in one and
+   * report its result after the split; the result still belongs there.
+   */
+  flushedSegments: FlushedSegment[]
+  /** Calls a permission request identified as desktop or browser actions, by call id. */
+  ownerOnlyCalls: Map<string, string>
   /**
    * Compactions already noted in the transcript, by id. The harness
    * already ends each compaction once, but the note is durable and
@@ -811,24 +836,9 @@ function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string
 }
 
 
-/**
- * True when `text` currently ends inside an unclosed markdown/artifact
- * fenced code block. Compaction notes must never split an assistant
- * reply mid-fence, or the half-written artifact fence breaks both the
- * transcript and rich-artifact materialization.
- */
-export function hasOpenMarkdownFence(text: string): boolean {
-  let open: { char: '`' | '~'; length: number } | null = null
-  for (const line of text.split(/\r?\n/)) {
-    if (!open) {
-      const fence = matchMarkdownFence(line)
-      if (fence) open = { char: fence.char, length: fence.length }
-    } else if (isMarkdownFenceClose(line, open.char, open.length)) {
-      open = null
-    }
-  }
-  return open !== null
-}
+// Compaction notes must never split an assistant reply mid-fence, or the
+// half-written artifact breaks both the transcript and materialization.
+export { hasOpenMarkdownFence }
 
 /**
  * The hub's own sentence for a finished compaction. Numbers appear
@@ -1070,18 +1080,25 @@ export function registerChatRoutes(
       // Usage rows queued before `done` land first, then the assistant turn.
       await state.writes
       assistantMessageId = state.lastAssistantMessageId
-      // Persist the assistant turn (only when it produced text), followed
-      // by any compaction notes that were deferred while an artifact fence
-      // stayed open until run end.
+      await saveLateSegmentSteps(state).catch((err: unknown) => {
+        // The rest of the reply still has to be saved.
+        app.log.error({ err }, 'failed to update the steps of an earlier reply segment')
+      })
+      // Persist the assistant turn (when it produced text or ran steps),
+      // however the run ended, followed by any compaction notes that were
+      // deferred while an artifact fence stayed open until run end.
       let leafAdvanced = false
-      if (state.assistantText.length > 0) {
+      const parts = markOwnerOnlyParts(state.timeline.parts, state.ownerOnlyCalls)
+      if (state.assistantText.length > 0 || timelineHasSteps(parts)) {
         const assistantMsg = await insertMessage(db, {
           conversationId: state.conversationId,
           role: 'assistant',
           content: state.assistantText,
+          parts,
           parentMessageId: state.activeLeafMessageId,
         })
-        assistantMessageId = assistantMsg.id
+        // The run history points at the reply's text; steps alone are not one.
+        if (state.assistantText.length > 0) assistantMessageId = assistantMsg.id
         state.activeLeafMessageId = assistantMsg.id
         leafAdvanced = true
       }
@@ -1265,20 +1282,84 @@ export function registerChatRoutes(
     }
   }
 
+  /** Fold an event into the segment it belongs to (see {@link FlushedSegment}). */
+  function recordInTimeline(state: RunState, event: StreamEvent): void {
+    if (event.type === 'permission.request') {
+      const tool = computerUseToolName(event.tool)
+      if (tool && event.toolCallId) state.ownerOnlyCalls.set(event.toolCallId, tool)
+      return
+    }
+    const callId =
+      event.type === 'tool.result' || event.type === 'tool.call'
+        ? event.id
+        : event.type === 'permission.auto_approved'
+          ? event.toolCallId
+          : ''
+    if (callId && !hasToolPart(state.timeline, callId)) {
+      const earlier = [...state.flushedSegments].reverse().find((segment) =>
+        event.type === 'tool.call'
+          ? segment.timeline.awaitingCall.includes(callId)
+          : hasToolPart(segment.timeline, callId),
+      )
+      if (earlier) {
+        earlier.timeline = reduceReplyTimeline(earlier.timeline, event)
+        earlier.stale = true
+        return
+      }
+    }
+    state.timeline = reduceReplyTimeline(state.timeline, event)
+  }
+
+  /** Rewrite the steps of segments whose calls finished after they were stored. */
+  async function saveLateSegmentSteps(state: RunState): Promise<void> {
+    for (const segment of state.flushedSegments) {
+      if (!segment.stale || !segment.messageId) continue
+      await db.run(
+        `UPDATE messages
+            SET parts_json = $1
+          WHERE id = $2
+            AND conversation_id = $3
+            AND EXISTS (
+              SELECT 1 FROM conversations c
+               WHERE c.id = $3 AND c.org_id = $4 AND c.user_id = $5
+            )`,
+        [
+          encodeMessageParts(markOwnerOnlyParts(segment.timeline.parts, state.ownerOnlyCalls), segment.text),
+          segment.messageId,
+          state.conversationId,
+          state.orgId,
+          state.userId,
+        ],
+      )
+      segment.stale = false
+    }
+  }
+
   function flushCompactionSegment(state: RunState, notes: string[]): void {
-    const segment = state.assistantText
+    const flushed: FlushedSegment = {
+      text: state.assistantText,
+      timeline: state.timeline,
+      messageId: null,
+      stale: false,
+    }
+    state.flushedSegments.push(flushed)
     state.assistantText = ''
+    state.timeline = EMPTY_REPLY_TIMELINE
     state.writes = state.writes
       .then(async () => {
         let leafChanged = false
-        if (segment.length > 0) {
+        flushed.stale = false
+        const parts = markOwnerOnlyParts(flushed.timeline.parts, state.ownerOnlyCalls)
+        if (flushed.text.length > 0 || timelineHasSteps(parts)) {
           const message = await insertMessage(db, {
             conversationId: state.conversationId,
             role: 'assistant',
-            content: segment,
+            content: flushed.text,
+            parts,
             parentMessageId: state.activeLeafMessageId,
           })
-          state.lastAssistantMessageId = message.id
+          flushed.messageId = message.id
+          if (flushed.text.length > 0) state.lastAssistantMessageId = message.id
           state.activeLeafMessageId = message.id
           leafChanged = true
         }
@@ -1390,6 +1471,7 @@ export function registerChatRoutes(
     }
 
     state.events.push(eventToEmit)
+    recordInTimeline(state, event)
     if (event.type === 'message.delta') {
       state.assistantText += event.text
       if (state.deferredCompactionNotes.length > 0 && !hasOpenMarkdownFence(state.assistantText)) {
@@ -3011,6 +3093,9 @@ export function registerChatRoutes(
         run: preparedRun ?? createHarness(conversation.harness as HarnessId, effectiveHarnessOptions),
         events: [],
         assistantText: '',
+        timeline: EMPTY_REPLY_TIMELINE,
+        flushedSegments: [],
+        ownerOnlyCalls: new Map(),
         compactionsNoted: new Set(),
         deferredCompactionNotes: [],
         lastAssistantMessageId: null,
