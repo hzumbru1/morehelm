@@ -24,6 +24,12 @@ npm run dev
 
 *(Run `npm ci` and all commands below from inside the cloned repository root.)*
 
+Optionally, enable the hook that strips AI credit lines from commit messages:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 `npm run dev` starts the Fastify API on `http://127.0.0.1:8787` and the Vite web client on `http://127.0.0.1:5173` backed by an embedded in-memory PGlite database.
 
 ## Verification Commands

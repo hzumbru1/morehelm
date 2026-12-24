@@ -1,0 +1,16 @@
+#!/bin/sh
+# Removes the credit lines Claude Code adds to commit messages. Ordinary
+# mentions of Claude, and human co-authors, are left alone.
+# Enable once per clone: git config core.hooksPath .githooks
+set -eu
+tmp="$1.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+LC_ALL=C awk '{
+  line = tolower($0)
+  if (line ~ /^co-authored-by:.*@anthropic[.]com>/) next
+  if (line ~ /^claude-session:/) next
+  if (line ~ /^[^a-z]*generated (with|by) \[?claude code/) next
+  if (line ~ /^https:\/\/claude[.]ai\/code\/session_[a-z0-9_]+[ \t\r]*$/) next
+  print
+}' "$1" > "$tmp"
+cat "$tmp" > "$1"
