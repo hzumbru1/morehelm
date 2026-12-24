@@ -60,10 +60,14 @@ foreach ($file in Get-ChildItem -LiteralPath (Split-Path $Target) -Filter 'secre
 if ((Get-Content -LiteralPath $Target -Raw).Trim() -ne 'new') { throw 'content was not written' }
 `,
     )
+    // PowerShell 7 (the CI shell) exports a module path Windows PowerShell 5.1 cannot load from.
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
     const res = spawnSync(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, INSTALL_PS1, target],
-      { encoding: 'utf8', timeout: 60_000 },
+      { encoding: 'utf8', timeout: 60_000, env },
     )
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
     assert.equal(res.stdout.match(/^ok /gm)?.length, 2, res.stdout)
