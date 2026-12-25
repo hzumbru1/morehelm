@@ -1,5 +1,5 @@
 /**
- * End-to-end tests for the Overseeker MVP.
+ * End-to-end tests for the MoreHelm MVP.
  *
  * Unlike the per-feature suites, these build the *real* application factory
  * (`src/app.ts`: cookie + websocket plugins, every route plugin, the SSE chat
@@ -71,7 +71,7 @@ import type {
   StreamEvent,
   TerminalServerFrame,
   Usage,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { MOCK_PERMISSION_OPTIONS, MOCK_USAGE } from '../src/acp/mock.js'
 import { buildApp } from '../src/app.js'
 import { RICH_ARTIFACT_PROMPT_GUIDANCE } from '../src/routes/chat.js'
@@ -480,7 +480,7 @@ interface FakeOpenTerminalUpstream {
 
 /**
  * Minimal stand-in for `open-terminal run`: Bearer auth, the two `/files/*`
- * routes the Overseeker files proxy calls and a `/desktop/stream` WebSocket
+ * routes the MoreHelm files proxy calls and a `/desktop/stream` WebSocket
  * that expects `{"type":"auth",token}` first and then records input frames. It
  * is deliberately not a full implementation — the terminal and pane proxies are
  * covered by their own suites.
@@ -614,7 +614,7 @@ async function addRemoteDevice(
 /* ------------------------------------------------------------------------- */
 
 /** Client registration the fake provider expects (never a real credential). */
-const OIDC_CLIENT_ID = 'overseeker-e2e'
+const OIDC_CLIENT_ID = 'morehelm-e2e'
 const OIDC_CLIENT_SECRET = 'e2e-oidc-client-secret'
 
 /** Every env var the OIDC code reads; saved/restored around the SSO test. */
@@ -1024,7 +1024,7 @@ interface FakeOpenChamber {
 }
 
 /**
- * Minimal stand-in for an Overseeker-provisioned OpenChamber: it only needs
+ * Minimal stand-in for a MoreHelm-provisioned OpenChamber: it only needs
  * `POST /auth/session` with `{password}`, answering a 200 and an
  * `oc_ui_session_<port>` cookie (the name OpenChamber uses when its Host carries
  * a port). It records the exact password so the test can prove the route sent
@@ -1088,7 +1088,7 @@ function setCookieValues(headers: Headers): string[] {
   return combined ? [combined] : []
 }
 
-describe('overseeker e2e (real app on :memory:)', () => {
+describe('morehelm e2e (real app on :memory:)', () => {
   let db: Db
   let app: FastifyInstance
   let port: number
@@ -1154,7 +1154,7 @@ describe('overseeker e2e (real app on :memory:)', () => {
     for (const url of ['/health', '/api/health']) {
       const res = await app.inject({ method: 'GET', url })
       expect(res.statusCode).toBe(200)
-      expect(res.json()).toMatchObject({ ok: true, status: 'ok', name: 'overseeker' })
+      expect(res.json()).toMatchObject({ ok: true, status: 'ok', name: 'morehelm' })
     }
 
     for (const url of ['/api/auth/me', '/api/devices', '/api/conversations', '/api/usage']) {
@@ -1439,9 +1439,9 @@ describe('overseeker e2e (real app on :memory:)', () => {
     'user A can open a local terminal on their own device',
     { timeout: 20000 },
     async () => {
-      const saved = saveEnv(['OVERSEEKER_ALLOW_LOCAL_TERMINAL', 'OVERSEEKER_WORKSPACE_ROOT'])
-      process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = '1'
-      process.env.OVERSEEKER_WORKSPACE_ROOT = process.cwd()
+      const saved = saveEnv(['MOREHELM_ALLOW_LOCAL_TERMINAL', 'MOREHELM_WORKSPACE_ROOT'])
+      process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = '1'
+      process.env.MOREHELM_WORKSPACE_ROOT = process.cwd()
       try {
         const alice = await registerUser(app, 'alice@example.com', 'Alice')
         const device = await addDevice(app, alice, 'alice-mac')
@@ -3061,14 +3061,14 @@ describe('overseeker e2e (real app on :memory:)', () => {
         // 1. Env-only OIDC still works exactly as before: SSO is on and the
         //    settings view mirrors the environment without storing a row.
         process.env.OIDC_ISSUER = 'https://idp.e2e.example/realms/acme'
-        process.env.OIDC_CLIENT_ID = 'overseeker-env'
+        process.env.OIDC_CLIENT_ID = 'morehelm-env'
         process.env.OIDC_CLIENT_SECRET = 'env-only-e2e-secret'
         expect(await ssoStatus()).toMatchObject({ enabled: true })
         const envView = parseSettings((await settingsApi(admin.cookie, 'GET')).body)
         expect(envView.ssoEnabled).toBe(true)
         expect(envView.oidc).toMatchObject({
           issuer: 'https://idp.e2e.example/realms/acme',
-          clientId: 'overseeker-env',
+          clientId: 'morehelm-env',
           clientSecretSet: true,
         })
         expect(envView.updatedAt).toBeNull()
@@ -3087,7 +3087,7 @@ describe('overseeker e2e (real app on :memory:)', () => {
         const withoutKey = await settingsApi(admin.cookie, 'PUT', {
           oidc: {
             issuer: 'https://idp.ui.example',
-            clientId: 'overseeker-ui',
+            clientId: 'morehelm-ui',
             clientSecret: UI_CLIENT_SECRET,
           },
           password: 'password12345',
@@ -3104,7 +3104,7 @@ describe('overseeker e2e (real app on :memory:)', () => {
         const savedPut = await settingsApi(admin.cookie, 'PUT', {
           oidc: {
             issuer: 'https://idp.ui.example',
-            clientId: 'overseeker-ui',
+            clientId: 'morehelm-ui',
             clientSecret: UI_CLIENT_SECRET,
             redirectUri: `${baseUrl}/api/auth/oidc/callback`,
             scopes: 'openid email profile',
@@ -3126,7 +3126,7 @@ describe('overseeker e2e (real app on :memory:)', () => {
         })
         expect(savedView.oidc).toMatchObject({
           issuer: 'https://idp.ui.example',
-          clientId: 'overseeker-ui',
+          clientId: 'morehelm-ui',
           clientSecretSet: true,
           redirectUri: `${baseUrl}/api/auth/oidc/callback`,
           scopes: 'openid email profile',
@@ -3158,7 +3158,7 @@ describe('overseeker e2e (real app on :memory:)', () => {
           JSON.parse(rows.find((row) => row.key === 'oidc')?.value_json ?? '{}'),
         ).toMatchObject({
           issuer: 'https://idp.ui.example',
-          clientId: 'overseeker-ui',
+          clientId: 'morehelm-ui',
           defaultOrgSlug: 'ui-acme',
         })
 

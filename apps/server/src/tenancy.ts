@@ -9,7 +9,7 @@
  * membership helpers return promises.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { SESSION_COOKIE, SESSION_TTL_MS, SESSION_TTL_SECONDS, getSessionUser } from './auth.js'
 

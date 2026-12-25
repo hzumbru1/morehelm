@@ -43,7 +43,7 @@ function hasOpenssl(): boolean {
 
 /** Throwaway self-signed cert + key in a temp directory (never committed). */
 function generateLocalCert(): { dir: string; certFile: string; keyFile: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'overseeker-tls-test-'))
+  const dir = mkdtempSync(join(tmpdir(), 'morehelm-tls-test-'))
   const configFile = join(dir, 'openssl.cnf')
   const certFile = join(dir, 'fullchain.pem')
   const keyFile = join(dir, 'privkey.pem')

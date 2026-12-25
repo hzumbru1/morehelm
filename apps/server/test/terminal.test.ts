@@ -13,7 +13,7 @@ import websocket from '@fastify/websocket'
 import Fastify, { type FastifyInstance } from 'fastify'
 import WebSocket from 'ws'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, TerminalClientFrame, TerminalServerFrame } from '@overseeker/shared'
+import type { Device, TerminalClientFrame, TerminalServerFrame } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -30,8 +30,8 @@ import {
 const TEST_ENV_KEYS = [
   'ALLOW_REGISTRATION',
   'NODE_ENV',
-  'OVERSEEKER_ALLOW_LOCAL_TERMINAL',
-  'OVERSEEKER_WORKSPACE_ROOT',
+  'MOREHELM_ALLOW_LOCAL_TERMINAL',
+  'MOREHELM_WORKSPACE_ROOT',
   'DATABASE_URL',
   'INSTANCE_SECRET_KEY',
   'OIDC_CLIENT_SECRET',
@@ -204,7 +204,7 @@ describe('terminal websocket', () => {
     savedEnv = new Map(TEST_ENV_KEYS.map((key) => [key, process.env[key]]))
     // Local PTYs are an explicit test-only opt-in. One test below removes this
     // again to prove the production/default route remains closed.
-    process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = '1'
+    process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = '1'
     process.env.ALLOW_REGISTRATION = '1'
     resetRateLimits()
     db = await createTestDb()
@@ -224,8 +224,8 @@ describe('terminal websocket', () => {
   })
 
   it('streams an explicitly enabled local PTY with scrubbed env and configured cwd', async () => {
-    const workspace = await mkdtemp(join(tmpdir(), 'overseeker-local-terminal-'))
-    process.env.OVERSEEKER_WORKSPACE_ROOT = workspace
+    const workspace = await mkdtemp(join(tmpdir(), 'morehelm-local-terminal-'))
+    process.env.MOREHELM_WORKSPACE_ROOT = workspace
     process.env.DATABASE_URL = 'postgres://tenant-canary:password@example.test/hub'
     process.env.INSTANCE_SECRET_KEY = 'instance-secret-canary'
     process.env.OIDC_CLIENT_SECRET = 'oidc-secret-canary'
@@ -267,7 +267,7 @@ describe('terminal websocket', () => {
   })
 
   it('denies the built-in local shell by default in production, including direct callers', async () => {
-    delete process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
+    delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
     process.env.NODE_ENV = 'production'
 
     // NEW-1: creating a kind:'local' device in production without opt-in is denied (403)
@@ -322,7 +322,7 @@ describe('terminal websocket', () => {
       LANG: 'C.UTF-8',
       TERM: 'xterm',
     })
-    expect(localTerminalCwd({ OVERSEEKER_WORKSPACE_ROOT: '/configured/workspace' })).toBe(
+    expect(localTerminalCwd({ MOREHELM_WORKSPACE_ROOT: '/configured/workspace' })).toBe(
       '/configured/workspace',
     )
     expect(localTerminalCwd({})).toBe(homedir())

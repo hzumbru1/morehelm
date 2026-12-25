@@ -14,7 +14,7 @@ import {
   type RichArtifact,
   type RichArtifactKind,
   type RichArtifactSummary,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   addRichArtifactVersion,
   applyAiArtifactCommentPatch,
@@ -94,7 +94,7 @@ interface ArtifactLibraryProps {
   devices?: Device[]
   initialSharedToken?: string | null
   onSharedTokenConsumed?: () => void
-  /** Optional stored artifact UUID to select immediately (e.g. `overseeker://artifact/<uuid>`). */
+  /** Optional stored artifact UUID to select immediately (e.g. `morehelm://artifact/<uuid>`). */
   initialArtifactId?: string | null
   onInitialArtifactIdConsumed?: () => void
 }
@@ -123,7 +123,7 @@ export function ArtifactLibrary({
   const [importing3d, setImporting3d] = useState(false)
   const import3dInputRef = useRef<HTMLInputElement | null>(null)
   const listPane = useResizablePane({
-    storageKey: 'overseeker-pane-library',
+    storageKey: 'morehelm-pane-library',
     defaultWidth: 352,
     minWidth: 220,
     maxWidth: 560,

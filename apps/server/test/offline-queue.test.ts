@@ -22,7 +22,7 @@ import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import WebSocket, { WebSocketServer } from 'ws'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { ChatMessage, Conversation, Device, QueuedPrompt } from '@overseeker/shared'
+import type { ChatMessage, Conversation, Device, QueuedPrompt } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { newId, nowIso } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
@@ -677,7 +677,7 @@ describe('offline queue', () => {
   let fake: FakeAgentServer
 
   beforeAll(async () => {
-    agentCwd = await mkdtemp(join(tmpdir(), 'overseeker-offline-queue-'))
+    agentCwd = await mkdtemp(join(tmpdir(), 'morehelm-offline-queue-'))
     fake = await startFakeAgentServer(agentCwd)
   })
 

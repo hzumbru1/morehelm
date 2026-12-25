@@ -6,9 +6,9 @@
  * editors is a dedicated app-managed workspace folder (OpenClaw's
  * `~/.openclaw/workspace` is the documented archetype), so a
  * conversation created without an explicit cwd STORES the device's
- * workspace folder — `~/.overseeker/workspace` on the hub for a local
- * device (OVERSEEKER_WORKSPACE_DIR overrides), `<device
- * home>/.overseeker/workspace` on an open-terminal device, created on
+ * workspace folder — `~/.morehelm/workspace` on the hub for a local
+ * device (MOREHELM_WORKSPACE_DIR overrides), `<device
+ * home>/.morehelm/workspace` on an open-terminal device, created on
  * demand — and runs, the checkpoint jail and the UI all root there
  * exactly as they do for an explicit cwd. Explicit cwds are untouched,
  * mock conversations get no folder, and pre-existing NULL-cwd rows
@@ -26,7 +26,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Conversation, Device, ScheduledTask, ScheduledTaskRun } from '@overseeker/shared'
+import type { Conversation, Device, ScheduledTask, ScheduledTaskRun } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { newId, nowIso } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
@@ -48,7 +48,7 @@ import {
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const TEST_INSTANCE_SECRET_KEY = '64'.repeat(32)
-const MOCK_ENV = 'OVERSEEKER_ALLOW_MOCK_HARNESS'
+const MOCK_ENV = 'MOREHELM_ALLOW_MOCK_HARNESS'
 const FAKE_TOKEN = 'fake-ot-token'
 const FAKE_HOME = '/fake-home'
 
@@ -87,16 +87,16 @@ function quoteArg(value: string): string {
 }
 
 describe('default workspace resolution', () => {
-  it('defaults to ~/.overseeker/workspace and honours the env override', () => {
-    expect(defaultLocalWorkspaceDir({})).toBe(join(homedir(), '.overseeker', 'workspace'))
+  it('defaults to ~/.morehelm/workspace and honours the env override', () => {
+    expect(defaultLocalWorkspaceDir({})).toBe(join(homedir(), '.morehelm', 'workspace'))
     expect(defaultLocalWorkspaceDir({ [WORKSPACE_DIR_ENV]: '/tmp/somewhere' })).toBe('/tmp/somewhere')
     expect(defaultLocalWorkspaceDir({ [WORKSPACE_DIR_ENV]: '  ' })).toBe(
-      join(homedir(), '.overseeker', 'workspace'),
+      join(homedir(), '.morehelm', 'workspace'),
     )
   })
 
   it('creates the local folder on demand and returns its realpath', async () => {
-    const base = await mkdtemp(join(tmpdir(), 'overseeker-ws-unit-'))
+    const base = await mkdtemp(join(tmpdir(), 'morehelm-ws-unit-'))
     try {
       const target = join(base, 'nested', 'workspace')
       const resolved = await ensureLocalWorkspaceDir({ [WORKSPACE_DIR_ENV]: target })
@@ -110,8 +110,8 @@ describe('default workspace resolution', () => {
   })
 
   it('joins the device workspace under the device home', () => {
-    expect(deviceWorkspaceDir('/home/alice')).toBe('/home/alice/.overseeker/workspace')
-    expect(deviceWorkspaceDir('/home/alice/')).toBe('/home/alice/.overseeker/workspace')
+    expect(deviceWorkspaceDir('/home/alice')).toBe('/home/alice/.morehelm/workspace')
+    expect(deviceWorkspaceDir('/home/alice/')).toBe('/home/alice/.morehelm/workspace')
   })
 })
 
@@ -210,7 +210,7 @@ describe('default workspace on conversation creation', () => {
   }
 
   it('stores the default workspace for a local opencode conversation and creates the folder', async () => {
-    const workspace = await tempDir('overseeker-ws-create-')
+    const workspace = await tempDir('morehelm-ws-create-')
     process.env[WORKSPACE_DIR_ENV] = workspace
     const app = await buildApp(db)
     try {
@@ -228,9 +228,9 @@ describe('default workspace on conversation creation', () => {
   })
 
   it('leaves an explicit cwd untouched and gives mock conversations no folder', async () => {
-    const workspace = await tempDir('overseeker-ws-explicit-')
+    const workspace = await tempDir('morehelm-ws-explicit-')
     process.env[WORKSPACE_DIR_ENV] = workspace
-    const explicit = await tempDir('overseeker-ws-chosen-')
+    const explicit = await tempDir('morehelm-ws-chosen-')
     const app = await buildApp(db)
     try {
       const user = await registerUser(app, 'ws2@example.com', 'Ws2')
@@ -249,9 +249,9 @@ describe('default workspace on conversation creation', () => {
   })
 
   it('clearing a cwd on update returns the conversation to the default workspace', async () => {
-    const workspace = await tempDir('overseeker-ws-clear-')
+    const workspace = await tempDir('morehelm-ws-clear-')
     process.env[WORKSPACE_DIR_ENV] = workspace
-    const explicit = await tempDir('overseeker-ws-chosen2-')
+    const explicit = await tempDir('morehelm-ws-chosen2-')
     const app = await buildApp(db)
     try {
       const user = await registerUser(app, 'ws3@example.com', 'Ws3')
@@ -275,7 +275,7 @@ describe('default workspace on conversation creation', () => {
   })
 
   it('applies the default to conversations a scheduled task creates when it fires', async () => {
-    const workspace = await tempDir('overseeker-ws-task-')
+    const workspace = await tempDir('morehelm-ws-task-')
     process.env[WORKSPACE_DIR_ENV] = workspace
     process.env.ACP_COMMAND = `${quoteArg(process.execPath)} ${quoteArg(FIXTURE)}`
     const app = await buildApp(db)
@@ -473,7 +473,7 @@ describe('default workspace on an open-terminal device', () => {
     await db.close()
   })
 
-  it('creates and stores <home>/.overseeker/workspace for a new conversation', async () => {
+  it('creates and stores <home>/.morehelm/workspace for a new conversation', async () => {
     const app = await buildApp(db)
     try {
       const user = await registerUser(app, 'ws6@example.com', 'Ws6')
@@ -487,11 +487,11 @@ describe('default workspace on an open-terminal device', () => {
         deviceId: device.id,
         harness: 'opencode',
       })
-      expect(conversation.cwd).toBe(`${FAKE_HOME}/.overseeker/workspace`)
+      expect(conversation.cwd).toBe(`${FAKE_HOME}/.morehelm/workspace`)
       // The folder was seeded through the file API (marker file), and
       // the directory now verifiably exists on the device.
-      expect(fake.files.has(`${FAKE_HOME}/.overseeker/workspace/.overseeker-workspace`)).toBe(true)
-      expect(fake.directories.has(`${FAKE_HOME}/.overseeker/workspace`)).toBe(true)
+      expect(fake.files.has(`${FAKE_HOME}/.morehelm/workspace/.morehelm-workspace`)).toBe(true)
+      expect(fake.directories.has(`${FAKE_HOME}/.morehelm/workspace`)).toBe(true)
 
       // A second conversation reuses the folder without reseeding.
       const writesBefore = fake.files.size
@@ -499,7 +499,7 @@ describe('default workspace on an open-terminal device', () => {
         deviceId: device.id,
         harness: 'opencode',
       })
-      expect(second.cwd).toBe(`${FAKE_HOME}/.overseeker/workspace`)
+      expect(second.cwd).toBe(`${FAKE_HOME}/.morehelm/workspace`)
       expect(fake.files.size).toBe(writesBefore)
     } finally {
       await app.close()
@@ -516,7 +516,7 @@ describe('default workspace on an open-terminal device', () => {
   })
 
   it('creates the folder tree under a fresh home via mkdir semantics of the local helper', async () => {
-    const base = await mkdtemp(join(tmpdir(), 'overseeker-ws-nested-'))
+    const base = await mkdtemp(join(tmpdir(), 'morehelm-ws-nested-'))
     try {
       await mkdir(join(base, 'a'), { recursive: true })
       const resolved = await ensureLocalWorkspaceDir({

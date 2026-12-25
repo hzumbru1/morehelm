@@ -132,9 +132,9 @@ export function registerSettingsRoutes(app: FastifyInstance, db: Db): void {
       try {
         await mailer.sendEmail({
           to,
-          subject: 'Overseeker test email',
+          subject: 'MoreHelm test email',
           text: [
-            'This is a test email from your Overseeker server.',
+            'This is a test email from your MoreHelm server.',
             '',
             'If you received it, the email provider is configured correctly and',
             'invitations will be sent by email (the copy/share link stays',

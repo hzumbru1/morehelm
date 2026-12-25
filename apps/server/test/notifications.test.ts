@@ -17,7 +17,7 @@ import type {
   NotificationList,
   NotificationPreferences,
   PushPublicKey,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { MOCK_PERMISSION_ID } from '../src/acp/mock.js'
@@ -605,8 +605,8 @@ describe('mission control + notifications', () => {
     // web-push rejects an http: subject, so an http PUBLIC_URL becomes a
     // mailto naming the deployment's host rather than the placeholder.
     expect(resolveVapidSubject({ PUBLIC_URL: 'http://192.168.1.20:8787' })).toBe(
-      'mailto:overseeker@192.168.1.20',
+      'mailto:morehelm@192.168.1.20',
     )
-    expect(resolveVapidSubject({})).toBe('mailto:overseeker@localhost')
+    expect(resolveVapidSubject({})).toBe('mailto:morehelm@localhost')
   })
 })

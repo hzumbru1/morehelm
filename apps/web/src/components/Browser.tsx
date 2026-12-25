@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { safeHttpUrl, type Device } from '@overseeker/shared'
+import { safeHttpUrl, type Device } from '@morehelm/shared'
 import {
   ApiError,
   browserViewBlockReason,
@@ -27,7 +27,7 @@ interface BrowserPanelProps {
  * `<viewUrl>frame/<scheme>/<encoded host><path>`, so the pane builds that URL itself.
  *
  * The view URL points at the device (Open Terminal's capability-token URL), so
- * the pane warns about mixed content when Overseeker is served over HTTPS and
+ * the pane warns about mixed content when MoreHelm is served over HTTPS and
  * the device is not. A URL is required because a blank tab has no page to frame.
  *
  * The session is closed through `DELETE /api/devices/:id/browser/sessions/:id`

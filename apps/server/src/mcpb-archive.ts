@@ -25,7 +25,7 @@ export const MAX_MCPB_ENTRY_COUNT = 5_000
 export const MAX_MCPB_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 
 /** Sentinel marker written inside an unpacked extension directory after full extraction. */
-export const MCPB_MARKER_FILENAME = '.overseeker-bundle-sha256'
+export const MCPB_MARKER_FILENAME = '.morehelm-bundle-sha256'
 
 const EOCD_SIG = 0x06054b50
 const CD_SIG = 0x02014b50

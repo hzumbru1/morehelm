@@ -19,7 +19,7 @@ import {
   type Project,
   type ScheduledTask,
   type ScheduledTaskRun,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { newId } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'

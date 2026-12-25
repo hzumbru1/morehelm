@@ -31,7 +31,7 @@ import {
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
   type RollingSummaryVersion,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { newId, nowIso, withTransaction, type Db } from '../db.js'
 import {

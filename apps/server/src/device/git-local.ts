@@ -15,7 +15,7 @@ import type {
   GitFileStatus,
   GitPrResult,
   GitStatus,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { BadRequestError, ForbiddenError, HttpError } from '../tenancy.js'
 import { configuredWorkspaceRoot } from './local.js'
 
@@ -40,7 +40,7 @@ const MAX_DIFF_BYTES = 512 * 1024
  * instance admin can use a local device at all, and the hub's own
  * secrets never enter the child environment.
  */
-export const GIT_INHERIT_CREDS_ENV = 'OVERSEEKER_GIT_INHERIT_CREDS'
+export const GIT_INHERIT_CREDS_ENV = 'MOREHELM_GIT_INHERIT_CREDS'
 
 /**
  * Minimal environment allowlist for local git/gh subprocesses.
@@ -212,10 +212,10 @@ async function assertPathWithinWorkspaceRoot(targetPath: string): Promise<string
   try {
     realRoot = await realpath(workspaceRoot)
   } catch {
-    throw new BadRequestError('OVERSEEKER_WORKSPACE_ROOT does not exist on this host')
+    throw new BadRequestError('MOREHELM_WORKSPACE_ROOT does not exist on this host')
   }
   if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
-    throw new ForbiddenError('path is outside OVERSEEKER_WORKSPACE_ROOT')
+    throw new ForbiddenError('path is outside MOREHELM_WORKSPACE_ROOT')
   }
   return realTarget
 }

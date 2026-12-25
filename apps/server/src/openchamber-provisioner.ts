@@ -819,17 +819,17 @@ export class OpenChamberProvisioner {
 
 /**
  * Derive the docker container name for a workspace:
- * `overseeker-oc-<org short>-<workspace short id>`.
+ * `morehelm-oc-<org short>-<workspace short id>`.
  *
  * `orgKey` is the org slug when known (readable) or its id; both parts are
  * lower-cased and reduced to docker-safe `[a-z0-9-]`, so the result is a valid
- * container name (and the prefix makes every Overseeker container easy to
+ * container name (and the prefix makes every MoreHelm container easy to
  * spot in `docker ps`).
  */
 export function provisionContainerName(orgKey: string, workspaceId: string): string {
   const orgPart = shortNamePart(orgKey, 12) || 'org'
   const idPart = shortNamePart(workspaceId, 8) || 'ws'
-  return `overseeker-oc-${orgPart}-${idPart}`
+  return `morehelm-oc-${orgPart}-${idPart}`
 }
 
 /** Named volume attached to one provisioned container. */

@@ -30,7 +30,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
   ])
   const token = await createSession(db, userId, 'password')
   const csrf = randomBytes(32).toString('base64url')
-  return { userId, cookie: `wb_session=${token}; overseeker_csrf=${csrf}`, csrf }
+  return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
 }
 
 function injectJson(
@@ -61,11 +61,11 @@ describe('built-in OAuth 2.1 + PKCE connector store (schema v50)', () => {
   let memberA: Awaited<ReturnType<typeof seedUser>>
   let memberB: Awaited<ReturnType<typeof seedUser>>
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
 
   beforeEach(async () => {
     process.env.INSTANCE_SECRET_KEY = TEST_SECRET_KEY
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
     resetPendingOAuthStates()
     db = await createDb(':memory:')
     orgId = `org_${newId()}`
@@ -86,8 +86,8 @@ describe('built-in OAuth 2.1 + PKCE connector store (schema v50)', () => {
     await db.close()
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
   })
 
   it('enforces admin-only app management, never returns secrets, validates URLs, and handles PKCE state binding & offboarding', async () => {

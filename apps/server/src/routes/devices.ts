@@ -79,7 +79,7 @@ import type {
   HarnessId,
   HubOpenTerminalStatus,
   Role,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit, writeAuditOrThrow } from '../audit.js'
@@ -327,17 +327,17 @@ async function insertDeviceRow(db: Db, device: Device, configJson: string | null
 export function readHubOpenTerminalEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): { name: string; baseUrl: string; token: string; sandbox: DeviceSandboxPolicy } | null {
-  const baseUrl = normaliseOpenTerminalBaseUrl(env.OVERSEEKER_HUB_OPEN_TERMINAL_URL)
-  const token = (env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN ?? '').trim()
+  const baseUrl = normaliseOpenTerminalBaseUrl(env.MOREHELM_HUB_OPEN_TERMINAL_URL)
+  const token = (env.MOREHELM_HUB_OPEN_TERMINAL_TOKEN ?? '').trim()
   if (!baseUrl || !token || token.length > MAX_TOKEN_LENGTH) return null
-  const rawName = (env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME ?? '').trim()
+  const rawName = (env.MOREHELM_HUB_OPEN_TERMINAL_NAME ?? '').trim()
   const fallbackName = osHostname().split('.')[0]?.trim() || 'This hub'
   const name = (rawName || fallbackName).slice(0, MAX_DEVICE_NAME_LENGTH)
 
-  const rawMode = env.OVERSEEKER_HUB_SANDBOX_MODE?.trim()
-  const rawBackend = env.OVERSEEKER_HUB_SANDBOX_BACKEND?.trim()
-  const rawNetwork = env.OVERSEEKER_HUB_SANDBOX_NETWORK?.trim()
-  const rawRoot = env.OVERSEEKER_HUB_SANDBOX_ROOT?.trim()
+  const rawMode = env.MOREHELM_HUB_SANDBOX_MODE?.trim()
+  const rawBackend = env.MOREHELM_HUB_SANDBOX_BACKEND?.trim()
+  const rawNetwork = env.MOREHELM_HUB_SANDBOX_NETWORK?.trim()
+  const rawRoot = env.MOREHELM_HUB_SANDBOX_ROOT?.trim()
   let sandbox: DeviceSandboxPolicy = { ...DEFAULT_DEVICE_SANDBOX_POLICY }
   if (rawMode || rawBackend || rawNetwork || rawRoot) {
     try {
@@ -565,7 +565,7 @@ export function registerDeviceRoutes(
         if (!cfg) {
           throw new HttpError(
             400,
-            'Hub Open Terminal auto-connect is not configured (set OVERSEEKER_HUB_OPEN_TERMINAL_URL and OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN in hub.env).',
+            'Hub Open Terminal auto-connect is not configured (set MOREHELM_HUB_OPEN_TERMINAL_URL and MOREHELM_HUB_OPEN_TERMINAL_TOKEN in hub.env).',
           )
         }
         const rows = await db.all<DeviceRow>(
@@ -589,7 +589,7 @@ export function registerDeviceRoutes(
         if (!device) {
           throw new HttpError(
             400,
-            'Hub Open Terminal auto-connect is not configured (set OVERSEEKER_HUB_OPEN_TERMINAL_URL and OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN in hub.env).',
+            'Hub Open Terminal auto-connect is not configured (set MOREHELM_HUB_OPEN_TERMINAL_URL and MOREHELM_HUB_OPEN_TERMINAL_TOKEN in hub.env).',
           )
         }
         return reply.send(device)
@@ -1383,7 +1383,7 @@ export function registerDeviceRoutes(
             try {
               realWorkspaceRoot = await realpath(workspaceRoot)
             } catch {
-              throw new HttpError(400, 'OVERSEEKER_WORKSPACE_ROOT does not exist on this host')
+              throw new HttpError(400, 'MOREHELM_WORKSPACE_ROOT does not exist on this host')
             }
           }
           const base = requested || realWorkspaceRoot || homedir()
@@ -1398,7 +1398,7 @@ export function registerDeviceRoutes(
             resolved !== realWorkspaceRoot &&
             !resolved.startsWith(realWorkspaceRoot + sep)
           ) {
-            throw new ForbiddenError('path is outside OVERSEEKER_WORKSPACE_ROOT')
+            throw new ForbiddenError('path is outside MOREHELM_WORKSPACE_ROOT')
           }
           let entries
           try {

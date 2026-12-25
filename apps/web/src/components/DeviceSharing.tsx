@@ -8,7 +8,7 @@ import type {
   DeviceGrantEndReason,
   DeviceGrantRequest,
   DeviceSharingDisclosure,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   createDeviceGrant,
   errorMessage,

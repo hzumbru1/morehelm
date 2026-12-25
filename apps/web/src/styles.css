@@ -1,4 +1,4 @@
-/* Overseeker Design System — Modular Stylesheet Manifest (strict cascade order) */
+/* MoreHelm Design System — Modular Stylesheet Manifest (strict cascade order) */
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/primitives.css';

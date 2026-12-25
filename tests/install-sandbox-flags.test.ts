@@ -31,7 +31,7 @@ function combinedOutput(res: ReturnType<typeof spawnSync>): string {
 }
 
 function makeTempDir(t: test.TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'overseeker-sandbox-install-test-'))
+  const dir = mkdtempSync(join(tmpdir(), 'morehelm-sandbox-install-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -55,7 +55,7 @@ test('install.sh --help advertises all sandbox flags and modes', () => {
   assert.match(out, /workspace/)
   assert.match(out, /container/)
   assert.match(out, /os-native/)
-  assert.match(out, /OVERSEEKER_SANDBOX_ROOT/)
+  assert.match(out, /MOREHELM_SANDBOX_ROOT/)
 })
 
 test('install.sh rejects unknown --sandbox, --sandbox-backend, --sandbox-network values and unimplemented allowlist', () => {
@@ -445,7 +445,7 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
   mkdirSync(wsDir, { recursive: true })
   mkdirSync(fakeBin, { recursive: true })
 
-  // Generate the real overseeker-terminal launcher by sourcing install.sh.
+  // Generate the real morehelm-terminal launcher by sourcing install.sh.
   const genDriver = [
     'source "$INSTALL_SH"',
     'MODE="node"',
@@ -454,7 +454,7 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
     'BIN_DIR="$TEST_PREFIX/bin"',
     'ETC_DIR="$TEST_PREFIX/etc"',
     'OT_ENV_FILE="$TEST_PREFIX/etc/open-terminal.env"',
-    'TERMINAL_LAUNCHER="$TEST_PREFIX/bin/overseeker-terminal"',
+    'TERMINAL_LAUNCHER="$TEST_PREFIX/bin/morehelm-terminal"',
     'write_launchers',
   ].join('\n')
   const genRes = run('/bin/bash', ['-c', genDriver], {
@@ -462,7 +462,7 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
   })
   assert.equal(genRes.status, 0, combinedOutput(genRes))
 
-  const launcher = join(binDir, 'overseeker-terminal')
+  const launcher = join(binDir, 'morehelm-terminal')
   const syntaxRes = run('/bin/bash', ['-n', launcher])
   assert.equal(syntaxRes.status, 0, combinedOutput(syntaxRes))
 
@@ -494,10 +494,10 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
       "OPEN_TERMINAL_HOST='::1'",
       "OPEN_TERMINAL_PORT='18080'",
       "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-      "OVERSEEKER_SANDBOX_MODE='read-only'",
-      "OVERSEEKER_SANDBOX_BACKEND='container'",
-      "OVERSEEKER_SANDBOX_NETWORK='full'",
-      `OVERSEEKER_SANDBOX_ROOT='${wsDir}'`,
+      "MOREHELM_SANDBOX_MODE='read-only'",
+      "MOREHELM_SANDBOX_BACKEND='container'",
+      "MOREHELM_SANDBOX_NETWORK='full'",
+      `MOREHELM_SANDBOX_ROOT='${wsDir}'`,
       '',
     ].join('\n'),
     { mode: 0o600 },
@@ -513,13 +513,13 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
   })
   assert.equal(launchOk.status, 0, combinedOutput(launchOk))
   const rmLines = readFileSync(rmLog, 'utf8').trim()
-  assert.match(rmLines, /rm -f overseeker-open-terminal/)
+  assert.match(rmLines, /rm -f morehelm-open-terminal/)
 
   const loggedArgs = readFileSync(argLog, 'utf8').trim().split('\n')
   assert.ok(loggedArgs.includes('run'))
   assert.ok(loggedArgs.includes('--rm'))
   assert.ok(loggedArgs.includes('--name'))
-  assert.ok(loggedArgs.includes('overseeker-open-terminal'))
+  assert.ok(loggedArgs.includes('morehelm-open-terminal'))
   assert.ok(loggedArgs.includes('--entrypoint'))
   assert.ok(loggedArgs.includes('open-terminal'))
   assert.ok(loggedArgs.includes('--cap-drop=ALL'))
@@ -552,10 +552,10 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
       "OPEN_TERMINAL_HOST='127.0.0.1'",
       "OPEN_TERMINAL_PORT='18080'",
       "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-      "OVERSEEKER_SANDBOX_MODE='read-only'",
-      "OVERSEEKER_SANDBOX_BACKEND='container'",
-      "OVERSEEKER_SANDBOX_NETWORK='none'",
-      `OVERSEEKER_SANDBOX_ROOT='${wsDir}'`,
+      "MOREHELM_SANDBOX_MODE='read-only'",
+      "MOREHELM_SANDBOX_BACKEND='container'",
+      "MOREHELM_SANDBOX_NETWORK='none'",
+      `MOREHELM_SANDBOX_ROOT='${wsDir}'`,
       '',
     ].join('\n'),
     { mode: 0o600 },
@@ -574,10 +574,10 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
       "OPEN_TERMINAL_HOST='127.0.0.1'",
       "OPEN_TERMINAL_PORT='18080'",
       "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-      "OVERSEEKER_SANDBOX_MODE='workspace'",
-      "OVERSEEKER_SANDBOX_BACKEND='auto'",
-      "OVERSEEKER_SANDBOX_NETWORK='allowlist'",
-      `OVERSEEKER_SANDBOX_ROOT='${wsDir}'`,
+      "MOREHELM_SANDBOX_MODE='workspace'",
+      "MOREHELM_SANDBOX_BACKEND='auto'",
+      "MOREHELM_SANDBOX_NETWORK='allowlist'",
+      `MOREHELM_SANDBOX_ROOT='${wsDir}'`,
       '',
     ].join('\n'),
     { mode: 0o600 },
@@ -588,17 +588,17 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
   assert.notEqual(allowlistFail.status, 0)
   assert.match(combinedOutput(allowlistFail), /Network allowlist mode is not yet enforced/i)
 
-  // Nonexistent OVERSEEKER_SANDBOX_ROOT must FAIL CLOSED.
+  // Nonexistent MOREHELM_SANDBOX_ROOT must FAIL CLOSED.
   writeFileSync(
     envFile,
     [
       "OPEN_TERMINAL_HOST='127.0.0.1'",
       "OPEN_TERMINAL_PORT='18080'",
       "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-      "OVERSEEKER_SANDBOX_MODE='workspace'",
-      "OVERSEEKER_SANDBOX_BACKEND='container'",
-      "OVERSEEKER_SANDBOX_NETWORK='full'",
-      `OVERSEEKER_SANDBOX_ROOT='${join(root, 'does-not-exist')}'`,
+      "MOREHELM_SANDBOX_MODE='workspace'",
+      "MOREHELM_SANDBOX_BACKEND='container'",
+      "MOREHELM_SANDBOX_NETWORK='full'",
+      `MOREHELM_SANDBOX_ROOT='${join(root, 'does-not-exist')}'`,
       '',
     ].join('\n'),
     { mode: 0o600 },
@@ -616,10 +616,10 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
       "OPEN_TERMINAL_HOST='127.0.0.1'",
       "OPEN_TERMINAL_PORT='18080'",
       "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-      "OVERSEEKER_SANDBOX_MODE='read-only'",
-      "OVERSEEKER_SANDBOX_BACKEND='container'",
-      "OVERSEEKER_SANDBOX_NETWORK='full'",
-      `OVERSEEKER_SANDBOX_ROOT='${wsDir}'`,
+      "MOREHELM_SANDBOX_MODE='read-only'",
+      "MOREHELM_SANDBOX_BACKEND='container'",
+      "MOREHELM_SANDBOX_NETWORK='full'",
+      `MOREHELM_SANDBOX_ROOT='${wsDir}'`,
       '',
     ].join('\n'),
     { mode: 0o600 },
@@ -644,10 +644,10 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
       "OPEN_TERMINAL_HOST='127.0.0.1'",
       "OPEN_TERMINAL_PORT='18080'",
       "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-      "OVERSEEKER_SANDBOX_MODE='workspace'",
-      "OVERSEEKER_SANDBOX_BACKEND='container'",
-      "OVERSEEKER_SANDBOX_NETWORK='full'",
-      "OVERSEEKER_SANDBOX_ROOT='/users/demo'",
+      "MOREHELM_SANDBOX_MODE='workspace'",
+      "MOREHELM_SANDBOX_BACKEND='container'",
+      "MOREHELM_SANDBOX_NETWORK='full'",
+      "MOREHELM_SANDBOX_ROOT='/users/demo'",
       '',
     ].join('\n'),
     { mode: 0o600 },
@@ -666,10 +666,10 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
         "OPEN_TERMINAL_HOST='127.0.0.1'",
         "OPEN_TERMINAL_PORT='18080'",
         "OPEN_TERMINAL_API_KEY='super-secret-installer-token-0123456789'",
-        "OVERSEEKER_SANDBOX_MODE='workspace'",
-        "OVERSEEKER_SANDBOX_BACKEND='os-native'",
-        "OVERSEEKER_SANDBOX_NETWORK='none'",
-        `OVERSEEKER_SANDBOX_ROOT='${wsDir}'`,
+        "MOREHELM_SANDBOX_MODE='workspace'",
+        "MOREHELM_SANDBOX_BACKEND='os-native'",
+        "MOREHELM_SANDBOX_NETWORK='none'",
+        `MOREHELM_SANDBOX_ROOT='${wsDir}'`,
         '',
       ].join('\n'),
       { mode: 0o600 },
@@ -701,7 +701,7 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
     assert.equal(sbRun.status, 0, combinedOutput(sbRun))
     assert.match(
       combinedOutput(sbRun),
-      /XDG=.*overseeker-sandbox-xdg\/data\|.*overseeker-sandbox-xdg\/state\|.*overseeker-sandbox-xdg\/cache/,
+      /XDG=.*morehelm-sandbox-xdg\/data\|.*morehelm-sandbox-xdg\/state\|.*morehelm-sandbox-xdg\/cache/,
     )
     const sbProfilePath = join(prefix, 'run', 'seatbelt.sb')
     const sbProfile = readFileSync(sbProfilePath, 'utf8')
@@ -710,8 +710,8 @@ test('install.sh generated launcher runs hardened container argv, enforces fail-
     assert.match(sbProfile, /\(literal "\/dev\/tty"\)/)
     assert.match(sbProfile, /\(allow network-outbound \(remote ip "localhost:\*"\)\)/)
     for (const secretPattern of [
-      /\\\.overseeker\/etc/,
-      /\\\.overseeker\/data/,
+      /\\\.morehelm\/etc/,
+      /\\\.morehelm\/data/,
       /\\\.kube/,
       /\\\.docker/,
       /\\\.config\/gh/,
@@ -805,7 +805,7 @@ test('install.sh sends sandbox metadata in /api/pair/claim, pairing_string, and 
     workspaceRoot: wsDir,
   })
 
-  const pairMatch = combinedOutput(res).match(/PAIRSTR=overseeker-pair:([A-Za-z0-9+/=]+)/)
+  const pairMatch = combinedOutput(res).match(/PAIRSTR=morehelm-pair:([A-Za-z0-9+/=]+)/)
   assert.ok(pairMatch, `expected pairing string in output:\n${combinedOutput(res)}`)
   const pairDecoded = JSON.parse(Buffer.from(pairMatch[1], 'base64').toString('utf8'))
   assert.deepEqual(pairDecoded.sandbox, {
@@ -816,10 +816,10 @@ test('install.sh sends sandbox metadata in /api/pair/claim, pairing_string, and 
   })
 
   const hubEnv = readFileSync(join(prefix, 'etc', 'hub.env'), 'utf8')
-  assert.match(hubEnv, /OVERSEEKER_HUB_SANDBOX_MODE='workspace'/)
-  assert.match(hubEnv, /OVERSEEKER_HUB_SANDBOX_BACKEND='os-native'/)
-  assert.match(hubEnv, /OVERSEEKER_HUB_SANDBOX_NETWORK='none'/)
-  assert.match(hubEnv, new RegExp(`OVERSEEKER_HUB_SANDBOX_ROOT='${wsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`))
+  assert.match(hubEnv, /MOREHELM_HUB_SANDBOX_MODE='workspace'/)
+  assert.match(hubEnv, /MOREHELM_HUB_SANDBOX_BACKEND='os-native'/)
+  assert.match(hubEnv, /MOREHELM_HUB_SANDBOX_NETWORK='none'/)
+  assert.match(hubEnv, new RegExp(`MOREHELM_HUB_SANDBOX_ROOT='${wsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`))
 })
 
 test('install.ps1 is ASCII-only with CRLF line endings and enforces hardened sandbox & pairing guards', (t) => {
@@ -873,7 +873,7 @@ test('install.ps1 is ASCII-only with CRLF line endings and enforces hardened san
   assert.match(ps1, /Refusing to mount bare home directory/i)
 
   // Hardened container launch flags (Crit #2 + Med #13).
-  assert.match(ps1, /''--name'',\s*''overseeker-open-terminal''/)
+  assert.match(ps1, /''--name'',\s*''morehelm-open-terminal''/)
   assert.match(ps1, /''--entrypoint'',\s*''open-terminal''/)
   assert.match(ps1, /--cap-drop=ALL/)
   assert.match(ps1, /--security-opt=no-new-privileges/)
@@ -895,10 +895,10 @@ test('install.ps1 is ASCII-only with CRLF line endings and enforces hardened san
   assert.doesNotMatch(ps1, /@\(\$image,\s*''open-terminal'',\s*''run''/)
 
   // High #7: sandbox metadata persisted to hub.env, pairing string, and /api/pair/claim.
-  assert.match(ps1, /OVERSEEKER_HUB_SANDBOX_MODE/)
-  assert.match(ps1, /OVERSEEKER_HUB_SANDBOX_BACKEND/)
-  assert.match(ps1, /OVERSEEKER_HUB_SANDBOX_NETWORK/)
-  assert.match(ps1, /OVERSEEKER_HUB_SANDBOX_ROOT/)
+  assert.match(ps1, /MOREHELM_HUB_SANDBOX_MODE/)
+  assert.match(ps1, /MOREHELM_HUB_SANDBOX_BACKEND/)
+  assert.match(ps1, /MOREHELM_HUB_SANDBOX_NETWORK/)
+  assert.match(ps1, /MOREHELM_HUB_SANDBOX_ROOT/)
   assert.match(ps1, /\$pairPayload = \[ordered\]@\{[^}]*sandbox = \$sandboxPayload/)
   assert.match(ps1, /\$claimBody = \[ordered\]@\{[^}]*sandbox = \$sandboxPayload/)
 
@@ -906,11 +906,11 @@ test('install.ps1 is ASCII-only with CRLF line endings and enforces hardened san
   const parserProgram = [
     '$tokens = $null',
     '$errors = $null',
-    '[void][System.Management.Automation.Language.Parser]::ParseFile($env:OVERSEEKER_INSTALL_PS1, [ref]$tokens, [ref]$errors)',
+    '[void][System.Management.Automation.Language.Parser]::ParseFile($env:MOREHELM_INSTALL_PS1, [ref]$tokens, [ref]$errors)',
     'if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }',
   ].join('; ')
   const parseRes = run('pwsh', ['-NoProfile', '-NonInteractive', '-Command', parserProgram], {
-    env: { ...process.env, OVERSEEKER_INSTALL_PS1: INSTALL_PS1 },
+    env: { ...process.env, MOREHELM_INSTALL_PS1: INSTALL_PS1 },
   })
   if (parseRes.error && (parseRes.error as NodeJS.ErrnoException).code === 'ENOENT') {
     // pwsh is optional on macOS/Linux hosts without PowerShell 7 installed.

@@ -31,7 +31,7 @@
  * returned as well, so email is never the only way in.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransaction } from './db.js'
 import {

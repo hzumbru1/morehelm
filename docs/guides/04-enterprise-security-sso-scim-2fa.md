@@ -6,7 +6,7 @@
 
 ## 1. People, Roles & Invitations
 
-Overseeker enforces three workspace roles:
+MoreHelm enforces three workspace roles:
 - **Owner:** Full control over instance settings, OIDC, SCIM tokens, governance, legal settings, and member roles.
 - **Admin:** Manage devices, org MCPs/skills/plugins, invites, diagnostics, and governance.
 - **Member:** Use paired devices, chats, projects, research, artifacts, and approved org tools.
@@ -29,8 +29,8 @@ Configure organization-wide guardrails, data retention, and real-time security t
 ### What You Can Enforce Here
 - **Mandatory Org Instructions:** Prepend non-overridable corporate policy instructions (e.g. PII handling, compliance reminders, coding standards) to every standard and ephemeral workspace conversation.
 - **Feature & Model Guardrails:** Toggle desktop Computer Use, ephemeral/temporary chats, org-internal artifact share links, or **Require SSO login**, restrict **Allowed models**, and set a **Per-user monthly token limit**.
-- **Conversation Retention (Cold Archival & Compression — Never Deletion):** Off by default (`1–3650` days; blank = off). When enabled, Overseeker archives and gzip-compresses conversations inactive longer than the configured window on a daily schedule — or on demand via **Compress inactive conversations now** — and **never deletes** chats, rich artifacts, or cross-chat memories. Artifacts, org share links, usage records, and cross-chat memories remain fully intact the whole time; compressed chats stay in the sidebar list with a **compressed** badge and restore losslessly (messages, attachments, and checkpoints included) the moment you open, export, fork, or prompt them. Explicit user deletion still deletes a conversation permanently (compressed copy included). Full details: [`docs/retention.md`](../retention.md).
-- **Signed SIEM Webhook (Durable Outbox):** Stream security and admin events (`login`, `legal_accept`, `scim_user_deactivated`, `totp_enabled`, `governance_updated`, etc.) to Splunk, Datadog, Sentinel, or an internal collector over HTTPS, signed with **HMAC-SHA256** (`X-Overseeker-Signature`). Events wait in a durable per-workspace outbox (up to 500 events) with ordered, rate-limited backoff and live delivery stats so collector outages or hub restarts do not silently drop events.
+- **Conversation Retention (Cold Archival & Compression — Never Deletion):** Off by default (`1–3650` days; blank = off). When enabled, MoreHelm archives and gzip-compresses conversations inactive longer than the configured window on a daily schedule — or on demand via **Compress inactive conversations now** — and **never deletes** chats, rich artifacts, or cross-chat memories. Artifacts, org share links, usage records, and cross-chat memories remain fully intact the whole time; compressed chats stay in the sidebar list with a **compressed** badge and restore losslessly (messages, attachments, and checkpoints included) the moment you open, export, fork, or prompt them. Explicit user deletion still deletes a conversation permanently (compressed copy included). Full details: [`docs/retention.md`](../retention.md).
+- **Signed SIEM Webhook (Durable Outbox):** Stream security and admin events (`login`, `legal_accept`, `scim_user_deactivated`, `totp_enabled`, `governance_updated`, etc.) to Splunk, Datadog, Sentinel, or an internal collector over HTTPS, signed with **HMAC-SHA256** (`X-MoreHelm-Signature`). Events wait in a durable per-workspace outbox (up to 500 events) with ordered, rate-limited backoff and live delivery stats so collector outages or hub restarts do not silently drop events.
 - **Audit Log & CSV Export:** Switch to **Settings → Workspace → Audit log** to inspect events live or download a full CSV export for compliance audits.
 
 > **Privacy guarantee:** Raw user prompts, passwords, API keys, and private tokens are **never** written to `audit_events` or SIEM payloads.
@@ -44,26 +44,26 @@ Configure organization-wide guardrails, data retention, and real-time security t
 2. Enter your Identity Provider's **Issuer URL**, **Client ID**, and **Client Secret** (Okta, Microsoft Entra ID, Google Workspace, Authentik, Keycloak, etc.).
 3. Register the exact redirect URI in your IdP:
    ```text
-   https://<your-overseeker-domain>/api/auth/oidc/callback
+   https://<your-morehelm-domain>/api/auth/oidc/callback
    ```
 4. Ensure `TRUST_PROXY=1` and `PUBLIC_URL=https://...` are set on the server so session cookies are issued securely behind your reverse proxy.
 
 ### Configuring SCIM 2.0 Automated Provisioning & Instant Offboarding
 1. Open **Settings → Workspace → SCIM 2.0**.
-2. Copy the **SCIM 2.0 Base URL** (`https://<your-overseeker-domain>/api/scim/v2`).
+2. Copy the **SCIM 2.0 Base URL** (`https://<your-morehelm-domain>/api/scim/v2`).
 3. Enter a descriptive token label (e.g., `Okta Production` or `Entra ID`), confirm it is you — your password, plus a two-factor code when you have one, or a sign-in from the last 10 minutes for an SSO account — and click **Create bearer token**. A signed-in session on its own is not enough to mint a credential that can provision and deprovision people.
 
 ![Settings SCIM 2.0 provisioning panel with Base URL and bearer token creation](images/12-settings-scim.png)
 
 4. Copy the one-time bearer token (`ovk_scim_...`) into your IdP's SCIM provisioning configuration (HTTP Header / OAuth Bearer Token) and click **Dismiss**.
-5. **Instant session revocation:** When an employee is deactivated (`active: false`) or removed (`DELETE`) in Okta/Entra/Google, Overseeker immediately revokes all of their active browser sessions and desktop tokens.
+5. **Instant session revocation:** When an employee is deactivated (`active: false`) or removed (`DELETE`) in Okta/Entra/Google, MoreHelm immediately revokes all of their active browser sessions and desktop tokens.
 
 ### What Offboarding Does, and What SCIM Can't Do
 
 Removing someone in **Settings → People** and deprovisioning them over SCIM run the same cleanup, scoped to that workspace so their other workspaces aren't touched:
 
 - **Live work stops.** Runs in flight are cancelled, runs still starting up never start, and temporary chats are wiped from memory.
-- **Devices are severed.** Machines they registered are disconnected and their stored Open Terminal and local-provider credentials are deleted, so rejoining later means setting the machine up again rather than reconnecting it in one click. Copies of credentials that were already delivered into a machine's own config can't be recalled while it's severed; Overseeker keeps the delivery record so they can be removed if the machine is ever set up again.
+- **Devices are severed.** Machines they registered are disconnected and their stored Open Terminal and local-provider credentials are deleted, so rejoining later means setting the machine up again rather than reconnecting it in one click. Copies of credentials that were already delivered into a machine's own config can't be recalled while it's severed; MoreHelm keeps the delivery record so they can be removed if the machine is ever set up again.
 - **Authority they handed out expires with them.** Unused invite links they created stop working, and SCIM tokens they created are revoked — the token's plaintext was shown to its creator once, so a departed admin may still hold a copy. If that admin set up your IdP integration, provisioning pauses until a remaining owner or admin creates a replacement token and updates the IdP. The audit log records how many invites, tokens, devices and runs each removal affected.
 
 Demotion pauses provisioning too, not just removal. A token works only while the person who created it stays an owner or admin of that workspace, so demoting the admin who set up your IdP stops SCIM until a remaining owner or admin creates a replacement token and updates the IdP (restoring their seat restores the token, since demotion does not revoke it). That pause is deliberate: the creator saw the token once, and a token nobody current stands behind could deprovision people or put its creator back into an admin-mapped group.

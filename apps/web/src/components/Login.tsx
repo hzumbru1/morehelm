@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { SessionUser } from '@overseeker/shared'
+import type { SessionUser } from '@morehelm/shared'
 import {
   SSO_START_PATH,
   acceptOrgInvite,
@@ -263,7 +263,7 @@ export function Login({ onAuthenticated }: LoginProps) {
       <div className="auth-card">
         <div className="auth-header">
           <div className="auth-title-row">
-            <h1>Overseeker</h1>
+            <h1>MoreHelm</h1>
             <Tag tone="warn">Early Alpha</Tag>
           </div>
           <p className="muted small auth-subtitle">

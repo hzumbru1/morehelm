@@ -43,10 +43,10 @@ export const QUICK_ENTRY_SCREENSHOT_PATH = '/__quick_entry_screenshot__'
  * back to the first device. Shared because both windows load the same hub
  * origin from the same webview data store.
  */
-export const LAST_DEVICE_STORAGE_KEY = 'overseeker-last-device-id'
+export const LAST_DEVICE_STORAGE_KEY = 'morehelm-last-device-id'
 
 /** localStorage key holding a JSON map of `{ [deviceId]: modelId }` for Quick Entry. */
-export const LAST_MODEL_BY_DEVICE_STORAGE_KEY = 'overseeker-last-model-by-device'
+export const LAST_MODEL_BY_DEVICE_STORAGE_KEY = 'morehelm-last-model-by-device'
 
 /** True when the current URL is the desktop shell's quick-entry load. */
 export function isQuickEntrySearch(search: string): boolean {

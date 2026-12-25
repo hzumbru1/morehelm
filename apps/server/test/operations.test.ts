@@ -214,7 +214,7 @@ const OPENCODE_RUNNER: CommandRunner = async () => ({
 })
 
 const LATEST_TAGS = {
-  'hzumbru1/overseeker': 'v0.2.0',
+  'hzumbru1/morehelm': 'v0.2.0',
   'openchamber/openchamber': 'v2.9.1',
   'anomalyco/opencode': 'v2.4.6',
   'open-webui/open-terminal': 'v0.19.0',
@@ -246,11 +246,11 @@ describe('upgrade checks', () => {
     })
     expect(result.components).toHaveLength(4)
     const byId = new Map(result.components.map((c) => [c.component, c]))
-    expect(byId.get('overseeker')).toMatchObject({
+    expect(byId.get('morehelm')).toMatchObject({
       installed: '0.1.0',
       latest: 'v0.2.0',
       upToDate: false,
-      releaseUrl: 'https://github.com/hzumbru1/overseeker/releases/tag/v0.2.0',
+      releaseUrl: 'https://github.com/hzumbru1/morehelm/releases/tag/v0.2.0',
     })
     expect(byId.get('openchamber')).toMatchObject({
       installed: 'v2.9.1',
@@ -429,7 +429,7 @@ describe('upgrade-check routes', () => {
     )
     expect(audits).toHaveLength(1)
     expect(JSON.parse(audits[0]?.metadata_json ?? 'null')).toEqual({
-      components: ['overseeker', 'openchamber', 'opencode', 'open-terminal'],
+      components: ['morehelm', 'openchamber', 'opencode', 'open-terminal'],
       updatesAvailable: ['opencode'],
     })
   })
@@ -482,7 +482,7 @@ async function seedManagedWorkspace(
       'Managed chamber',
       'openchamber',
       `https://${TAILNET_DNS}:${HTTPS_PORT}/`,
-      `overseeker-oc-test-${id.slice(0, 8)}`,
+      `morehelm-oc-test-${id.slice(0, 8)}`,
       HTTP_PORT,
       HTTPS_PORT,
       encryptWorkspaceSecret(MANAGED_PASSWORD, testEnv()),

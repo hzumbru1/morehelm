@@ -6,7 +6,7 @@
  * exercised, not just the route module.
  *
  * Covered:
- *  - feed disabled (no `OVERSEEKER_UPDATES_DIR`) → 404 on both routes;
+ *  - feed disabled (no `MOREHELM_UPDATES_DIR`) → 404 on both routes;
  *  - `latest.json` served verbatim when a release is published;
  *  - artifacts served by basename with the right content type;
  *  - traversal / dotfile / non-artifact names → 404, never a file outside
@@ -29,7 +29,7 @@ const FEED = {
   platforms: {
     'darwin-aarch64': {
       signature: 'test-signature',
-      url: 'http://127.0.0.1:8787/updates/Overseeker_0.2.1_aarch64.app.tar.gz',
+      url: 'http://127.0.0.1:8787/updates/MoreHelm_0.2.1_aarch64.app.tar.gz',
     },
   },
 }
@@ -46,7 +46,7 @@ describe('desktop update feed', () => {
   }
 
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'overseeker-updates-'))
+    dir = mkdtempSync(join(tmpdir(), 'morehelm-updates-'))
   })
 
   afterEach(async () => {
@@ -59,7 +59,7 @@ describe('desktop update feed', () => {
     await buildFeedApp(null)
     const feed = await app.inject({ method: 'GET', url: '/updates/latest.json' })
     expect(feed.statusCode).toBe(404)
-    const artifact = await app.inject({ method: 'GET', url: '/updates/Overseeker_0.2.1_aarch64.app.tar.gz' })
+    const artifact = await app.inject({ method: 'GET', url: '/updates/MoreHelm_0.2.1_aarch64.app.tar.gz' })
     expect(artifact.statusCode).toBe(404)
   })
 
@@ -72,7 +72,7 @@ describe('desktop update feed', () => {
 
   it('serves latest.json and its artifact once published', async () => {
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(FEED))
-    const artifact = 'Overseeker_0.2.1_aarch64.app.tar.gz'
+    const artifact = 'MoreHelm_0.2.1_aarch64.app.tar.gz'
     writeFileSync(join(dir, artifact), 'fake-tarball')
     writeFileSync(join(dir, `${artifact}.sig`), 'fake-signature')
     await buildFeedApp(dir)

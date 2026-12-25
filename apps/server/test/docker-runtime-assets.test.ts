@@ -30,7 +30,7 @@
  * that quietly serves a stub or a 404.
  *
  * Operator-configured paths aren't in scope here. The desktop update feed
- * (`OVERSEEKER_UPDATES_DIR`) and the TLS certificate files are mounted by
+ * (`MOREHELM_UPDATES_DIR`) and the TLS certificate files are mounted by
  * whoever runs the hub, so the image can't ship them and shouldn't pretend
  * to; both degrade with a named error or a documented 404.
  */
@@ -467,9 +467,9 @@ describe('the hub serves the install assets', () => {
   })
 
   it('keeps those answers when the SPA fallback is in play, as it is in the image', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'overseeker-web-dist-'))
+    const root = await mkdtemp(join(tmpdir(), 'morehelm-web-dist-'))
     const db = await createTestDb()
-    writeFileSync(join(root, 'index.html'), '<!doctype html><title>Overseeker</title>')
+    writeFileSync(join(root, 'index.html'), '<!doctype html><title>MoreHelm</title>')
     const savedWebDist = process.env.WEB_DIST
     process.env.WEB_DIST = root
     const app = buildApp(db)
@@ -481,7 +481,7 @@ describe('the hub serves the install assets', () => {
       // Client routes still get the shell...
       const spa = await app.inject({ method: 'GET', url: '/chat/42' })
       expect(spa.statusCode).toBe(200)
-      expect(spa.body).toContain('<title>Overseeker</title>')
+      expect(spa.body).toContain('<title>MoreHelm</title>')
       // ...while install paths never do, present or not. This is the shape
       // the container actually runs in, and the old hub's HTML-with-a-200
       // answer is exactly what the installer has to defend itself against.
@@ -562,7 +562,7 @@ describe.skipIf(process.platform === 'win32')('install.sh gets its templates fro
     /** Templates beside the script, from an older version of it. */
     staleLocalTemplates?: boolean
   }): Promise<{ code: number; stdout: string; stderr: string; templateDir: string }> {
-    const root = await mkdtemp(join(tmpdir(), 'overseeker-install-templates-'))
+    const root = await mkdtemp(join(tmpdir(), 'morehelm-install-templates-'))
     temporary.push(root)
     const isolated = join(root, 'downloaded')
     const bin = join(root, 'bin')
@@ -585,8 +585,8 @@ describe.skipIf(process.platform === 'win32')('install.sh gets its templates fro
             'if [ "$1" = auth ]; then exit 0; fi',
             'if [ "$1" = api ]; then',
             '  case "$2" in',
-            '    repos/hzumbru1/overseeker/contents/scripts/install/launchd.plist.template) cat "$REAL_INSTALL_DIR/launchd.plist.template" ;;',
-            '    repos/hzumbru1/overseeker/contents/scripts/install/systemd.service.template) cat "$REAL_INSTALL_DIR/systemd.service.template" ;;',
+            '    repos/hzumbru1/morehelm/contents/scripts/install/launchd.plist.template) cat "$REAL_INSTALL_DIR/launchd.plist.template" ;;',
+            '    repos/hzumbru1/morehelm/contents/scripts/install/systemd.service.template) cat "$REAL_INSTALL_DIR/systemd.service.template" ;;',
             '    *) exit 1 ;;',
             '  esac',
             '  exit 0',
@@ -655,7 +655,7 @@ describe.skipIf(process.platform === 'win32')('install.sh gets its templates fro
   })
 
   it.each([
-    ['an older hub answering with its web page', '<!doctype html><html><head><title>Overseeker</title></head><body><div id="root"></div></body></html>'],
+    ['an older hub answering with its web page', '<!doctype html><html><head><title>MoreHelm</title></head><body><div id="root"></div></body></html>'],
     ['an empty body', ''],
     ['a proxy error page', '<html><body><h1>502 Bad Gateway</h1></body></html>'],
   ])('refuses %s instead of installing it as a service', async (_label, body) => {
@@ -674,7 +674,7 @@ describe.skipIf(process.platform === 'win32')('install.sh gets its templates fro
 
     expect(result.code, result.stderr).toBe(0)
     expect(result.stderr).toContain("didn't serve launchd.plist.template")
-    expect(result.stdout).toContain('service templates: fetched from hzumbru1/overseeker')
+    expect(result.stdout).toContain('service templates: fetched from hzumbru1/morehelm')
     expect(readFileSync(join(result.templateDir, 'systemd.service.template'), 'utf8')).toBe(
       readRepo('scripts/install/systemd.service.template'),
     )
@@ -710,7 +710,7 @@ describe.skipIf(process.platform === 'win32')('install.sh gets its templates fro
 
   it('actually runs when it arrives on stdin, which is how the wizard delivers it', async () => {
     const hub = await servingHub()
-    const root = await mkdtemp(join(tmpdir(), 'overseeker-install-piped-'))
+    const root = await mkdtemp(join(tmpdir(), 'morehelm-install-piped-'))
     temporary.push(root)
     const home = join(root, 'home')
     const bin = join(root, 'bin')

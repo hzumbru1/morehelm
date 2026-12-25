@@ -113,10 +113,10 @@ what is stored.
 **The default workspace folder.** A conversation created without a `cwd`
 (opencode harness) does not run in the device user's home or the hub's own
 working directory: it stores the device's **default workspace folder**,
-created on demand — `~/.overseeker/workspace` on the hub for a local device
-(`OVERSEEKER_WORKSPACE_DIR` overrides it), or `<device
-home>/.overseeker/workspace` on an open-terminal device (seeded with a
-`.overseeker-workspace` marker file through the device's file API).
+created on demand — `~/.morehelm/workspace` on the hub for a local device
+(`MOREHELM_WORKSPACE_DIR` overrides it), or `<device
+home>/.morehelm/workspace` on an open-terminal device (seeded with a
+`.morehelm-workspace` marker file through the device's file API).
 Keeping a dedicated default workspace separate from the user's config
 directory ensures every conversation has an explicit, predictable root. The
 resolved folder is stored as the conversation's `cwd`, so run spawning, the

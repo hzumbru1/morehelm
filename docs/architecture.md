@@ -1,6 +1,6 @@
 # Architecture
 
-Overseeker is a self-hosted, multiuser AI agent workspace organized as a single
+MoreHelm is a self-hosted, multiuser AI agent workspace organized as a single
 TypeScript monorepo (`apps/server`, `apps/web`, `apps/desktop`,
 `packages/shared`). A single Fastify hub serves the API, WebSocket/SSE streams,
 and built React SPA/PWA, while agent turns run through the OpenCode ACP harness

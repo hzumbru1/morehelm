@@ -1,22 +1,22 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Safely update one per-user Overseeker hub on Windows.
+    Safely update one per-user MoreHelm hub on Windows.
 
 .DESCRIPTION
     Backs up the environment (when present) and the selected PostgreSQL/PGlite
     database, fast-forwards a clean checkout, runs npm ci/typecheck/web build,
-    restarts only the "Overseeker Server" Scheduled Task, and checks health.
+    restarts only the "MoreHelm Server" Scheduled Task, and checks health.
     Any update failure triggers source/config/database rollback and a second
     health check. Failed new data is moved or dumped separately, never deleted.
 
-    The default installation is %USERPROFILE%\.overseeker and the checkout is
-    <prefix>\src (legacy <source>\overseeker layouts remain supported). With no
+    The default installation is %USERPROFILE%\.morehelm and the checkout is
+    <prefix>\src (legacy <source>\morehelm layouts remain supported). With no
     etc\hub.env, the Windows launcher defaults are used: port 8787 and
     <prefix>\data for PGlite.
 
 .PARAMETER Prefix
-    Existing per-user installation directory. Default: %USERPROFILE%\.overseeker.
+    Existing per-user installation directory. Default: %USERPROFILE%\.morehelm.
 
 .PARAMETER Source
     Existing git checkout root. Default: <prefix>\src.
@@ -44,8 +44,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ServerTaskName = 'Overseeker Server'
-$TerminalTaskName = 'Overseeker Open Terminal'
+$ServerTaskName = 'MoreHelm Server'
+$TerminalTaskName = 'MoreHelm Open Terminal'
 $script:BackupDir = ''
 $script:LockDir = ''
 $script:LockHeld = $false
@@ -216,7 +216,7 @@ function Find-NodeAndNpm([string]$RootPath) {
             break
         }
     }
-    if (-not $script:NodeExe) { throw 'Node.js was not found; run the Overseeker installer first.' }
+    if (-not $script:NodeExe) { throw 'Node.js was not found; run the MoreHelm installer first.' }
 
     $nodeDir = Split-Path -Parent $script:NodeExe
     $script:NpmExe = Join-Path $nodeDir 'npm.cmd'
@@ -304,9 +304,9 @@ function Protect-BackupItem([string]$Path) {
     }
 }
 
-function Stop-OverseekerServer {
+function Stop-MoreHelmServer {
     if ($DryRun) {
-        Write-Plan "stop only Scheduled Task '$ServerTaskName' and its recorded Overseeker node child"
+        Write-Plan "stop only Scheduled Task '$ServerTaskName' and its recorded MoreHelm node child"
         return
     }
     $task = Get-ScheduledTask -TaskName $ServerTaskName -ErrorAction SilentlyContinue
@@ -339,40 +339,40 @@ function Stop-OverseekerServer {
                     Write-Warn 'could not verify the recorded node command line; leaving the process alone.'
                 }
                 if ($commandLine.IndexOf($script:AppDir, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-                    throw "Recorded node pid $childPid could not be verified as this Overseeker app; stop it manually before updating."
+                    throw "Recorded node pid $childPid could not be verified as this MoreHelm app; stop it manually before updating."
                 }
                 Stop-Process -Id $childPid -Force -ErrorAction Stop
                 try { Wait-Process -Id $childPid -Timeout 10 -ErrorAction Stop } catch { }
                 $remaining = Get-Process -Id $childPid -ErrorAction SilentlyContinue
-                if ($remaining) { throw "Recorded Overseeker node pid $childPid did not stop." }
-                Write-Detail "stopped the recorded Overseeker node child (pid $childPid)"
+                if ($remaining) { throw "Recorded MoreHelm node pid $childPid did not stop." }
+                Write-Detail "stopped the recorded MoreHelm node child (pid $childPid)"
             }
         }
     }
     $script:ServerStopped = $true
-    Write-Detail 'stopped only the Overseeker server task'
+    Write-Detail 'stopped only the MoreHelm server task'
 }
 
-function Start-OverseekerServer {
+function Start-MoreHelmServer {
     if ($DryRun) {
         Write-Plan "start only Scheduled Task '$ServerTaskName'"
         return
     }
     Start-ScheduledTask -TaskName $ServerTaskName -ErrorAction Stop
     $script:ServerStopped = $false
-    Write-Detail 'started only the Overseeker server task'
+    Write-Detail 'started only the MoreHelm server task'
 }
 
-function Restart-OverseekerServer {
+function Restart-MoreHelmServer {
     if ($DryRun) {
         Write-Plan "restart only Scheduled Task '$ServerTaskName'"
         return
     }
     $task = Get-ScheduledTask -TaskName $ServerTaskName -ErrorAction SilentlyContinue
     if (-not $task) { throw "Scheduled Task '$ServerTaskName' is not registered." }
-    if ($task.State -eq 'Running') { Stop-OverseekerServer }
-    Start-OverseekerServer
-    Write-Detail 'restarted the Overseeker server task'
+    if ($task.State -eq 'Running') { Stop-MoreHelmServer }
+    Start-MoreHelmServer
+    Write-Detail 'restarted the MoreHelm server task'
 }
 
 function Wait-ForHealth([string]$Url) {
@@ -479,7 +479,7 @@ function Backup-Database {
         Write-Detail 'PostgreSQL backup complete (connection details redacted)'
         return
     }
-    Stop-OverseekerServer
+    Stop-MoreHelmServer
     if ($DryRun) {
         Write-Plan "Copy-Item -Recurse <verified PGlite data directory> $($script:BackupDir)\pglite"
     } else {
@@ -489,7 +489,7 @@ function Backup-Database {
     Write-Detail 'PGlite backup complete; the server remains stopped for the Windows build'
 }
 
-function Build-OverseekerApp {
+function Build-MoreHelmApp {
     Write-Step 'Installing dependencies, typechecking, and building the web UI'
     Invoke-NativeInDirectory -Directory $script:AppDir -File $script:NpmExe -Arguments @('ci', '--include=dev') -Description 'npm ci'
     Invoke-NativeInDirectory -Directory $script:AppDir -File $script:NpmExe -Arguments @('run', 'typecheck') -Description 'npm run typecheck'
@@ -618,7 +618,7 @@ function Invoke-UpdateRollback {
     Write-Step "Update failed; rolling back to $script:OldCommit"
     Write-Warn "backup and failed-state artifacts will remain in $($script:BackupDir)"
 
-    try { Stop-OverseekerServer; $stopped = $true } catch { $errors.Add($_.Exception.Message) }
+    try { Stop-MoreHelmServer; $stopped = $true } catch { $errors.Add($_.Exception.Message) }
     try { Restore-OldCommit } catch { $errors.Add($_.Exception.Message) }
     try { Restore-HubEnvironment } catch { $errors.Add($_.Exception.Message) }
     if ($stopped) {
@@ -630,8 +630,8 @@ function Invoke-UpdateRollback {
     } else {
         $errors.Add('Database restore skipped because the server could not be stopped.')
     }
-    try { Build-OverseekerApp } catch { $errors.Add($_.Exception.Message) }
-    try { Start-OverseekerServer } catch { $errors.Add($_.Exception.Message) }
+    try { Build-MoreHelmApp } catch { $errors.Add($_.Exception.Message) }
+    try { Start-MoreHelmServer } catch { $errors.Add($_.Exception.Message) }
     try {
         if (-not (Wait-ForHealth $script:HealthUrl)) { $errors.Add("Rollback health check failed at $($script:HealthUrl).") }
     } catch {
@@ -651,8 +651,8 @@ try {
     if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
         throw 'This updater targets Windows. Use update.sh on macOS or Linux.'
     }
-    Write-Step 'Validating the existing Overseeker installation'
-    if ([string]::IsNullOrWhiteSpace($Prefix)) { $Prefix = Join-Path $env:USERPROFILE '.overseeker' }
+    Write-Step 'Validating the existing MoreHelm installation'
+    if ([string]::IsNullOrWhiteSpace($Prefix)) { $Prefix = Join-Path $env:USERPROFILE '.morehelm' }
     $script:PrefixPath = Get-ExistingDirectory $Prefix 'installation prefix'
     Assert-DedicatedPath $script:PrefixPath 'installation prefix'
     if ([string]::IsNullOrWhiteSpace($Source)) { $Source = Join-Path $script:PrefixPath 'src' }
@@ -664,13 +664,13 @@ try {
     if ($prefixWithSeparator.StartsWith($sourceWithSeparator, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Installation prefix must not be inside the source checkout.'
     }
-    $legacyAppDir = Join-Path $script:SourcePath 'overseeker'
+    $legacyAppDir = Join-Path $script:SourcePath 'morehelm'
     if (Test-Path -LiteralPath (Join-Path $script:SourcePath 'apps\server\package.json') -PathType Leaf) {
         $script:AppDir = $script:SourcePath
     } elseif (Test-Path -LiteralPath (Join-Path $legacyAppDir 'apps\server\package.json') -PathType Leaf) {
         $script:AppDir = $legacyAppDir
     } else {
-        throw "Server workspace not found under $($script:SourcePath) (expected apps\server\package.json or legacy overseeker\apps\server\package.json)."
+        throw "Server workspace not found under $($script:SourcePath) (expected apps\server\package.json or legacy morehelm\apps\server\package.json)."
     }
     $script:HubEnv = Join-Path $script:PrefixPath 'etc\hub.env'
     $script:BackupRoot = Join-Path $script:PrefixPath 'backups'
@@ -724,9 +724,9 @@ try {
     New-UpdateBackup
     Backup-HubEnvironment
     Backup-Database
-    # Windows locks loaded native modules. Keep only the Overseeker server
+    # Windows locks loaded native modules. Keep only the MoreHelm server
     # stopped through npm/build; the Open Terminal task is never touched.
-    Stop-OverseekerServer
+    Stop-MoreHelmServer
     $script:RollbackNeeded = $true
 
     if ($NoPull) {
@@ -744,8 +744,8 @@ try {
     }
     Write-Detail "update target: $($script:NewCommit)"
 
-    Build-OverseekerApp
-    Restart-OverseekerServer
+    Build-MoreHelmApp
+    Restart-MoreHelmServer
     if (-not (Wait-ForHealth $script:HealthUrl)) {
         throw "Updated server failed its health check at $($script:HealthUrl)."
     }
@@ -769,7 +769,7 @@ try {
         }
     } else {
         if ($script:ServerStopped -and -not $DryRun) {
-            try { Start-OverseekerServer } catch { Write-Warn "server restart failed: $($_.Exception.Message)" }
+            try { Start-MoreHelmServer } catch { Write-Warn "server restart failed: $($_.Exception.Message)" }
         }
         Write-Host "    ERROR: $updateMessage" -ForegroundColor Red
     }

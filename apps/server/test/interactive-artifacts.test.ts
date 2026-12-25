@@ -17,7 +17,7 @@ import {
   type Device,
   type RichArtifact,
   type RichArtifactSummary,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { buildApp } from '../src/app.js'
 import { createTestDb } from './helpers/db.js'

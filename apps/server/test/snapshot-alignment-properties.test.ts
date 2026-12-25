@@ -31,7 +31,7 @@ import {
 let base = ''
 
 beforeAll(async () => {
-  base = await realpath(await mkdtemp(join(tmpdir(), 'overseeker-align-props-')))
+  base = await realpath(await mkdtemp(join(tmpdir(), 'morehelm-align-props-')))
 })
 
 afterAll(async () => {

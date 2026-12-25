@@ -20,7 +20,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
 import { withTransaction } from '../db.js'
-import type { UserSession } from '@overseeker/shared'
+import type { UserSession } from '@morehelm/shared'
 import {
   MAX_PASSWORD_LENGTH,
   MIN_PASSWORD_LENGTH,

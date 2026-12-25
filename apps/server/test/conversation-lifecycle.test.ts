@@ -27,7 +27,7 @@
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Conversation, Device } from '@overseeker/shared'
+import type { Conversation, Device } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { newId, nowIso } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
@@ -45,7 +45,7 @@ import { resetRateLimits } from '../src/rate-limit.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 
 const TEST_INSTANCE_SECRET_KEY = '62'.repeat(32)
-const MOCK_ENV = 'OVERSEEKER_ALLOW_MOCK_HARNESS'
+const MOCK_ENV = 'MOREHELM_ALLOW_MOCK_HARNESS'
 
 let savedInstanceSecretKey: string | undefined
 let savedAllowRegistration: string | undefined

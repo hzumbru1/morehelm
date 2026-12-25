@@ -23,7 +23,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, DeviceProviders, SessionUser } from '@overseeker/shared'
+import type { Device, DeviceProviders, SessionUser } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import type { Db } from '../src/db.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
@@ -76,7 +76,7 @@ interface TestUser {
   cookie: string
 }
 
-async function buildOverseeker(): Promise<{ db: Db; app: FastifyInstance }> {
+async function buildMoreHelm(): Promise<{ db: Db; app: FastifyInstance }> {
   const db = await createTestDb()
   const app = await buildApp(db)
   return { db, app }
@@ -128,7 +128,7 @@ async function fixtureCommandWithAuthList(authList: unknown): Promise<{
   command: string
   cleanup: () => Promise<void>
 }> {
-  const dir = await mkdtemp(join(tmpdir(), 'overseeker-auth-list-'))
+  const dir = await mkdtemp(join(tmpdir(), 'morehelm-auth-list-'))
   const file = join(dir, 'auth-list.json')
   await writeFile(file, JSON.stringify(authList), 'utf8')
   return {
@@ -285,7 +285,7 @@ describe('chatgpt subscription discovery labelling', () => {
   it('labels the openai provider as the ChatGPT subscription when the sign-in is active', async () => {
     const fixture = await fixtureCommandWithAuthList(OAUTH_FIRST)
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-active@example.com', 'Sub')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -316,7 +316,7 @@ describe('chatgpt subscription discovery labelling', () => {
   it('surfaces a dormant sign-in instead of conflating it with the active API key', async () => {
     const fixture = await fixtureCommandWithAuthList(KEY_FIRST)
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-dormant@example.com', 'Dormant')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -345,7 +345,7 @@ describe('chatgpt subscription discovery labelling', () => {
   it('reports no sign-in when the device has none', async () => {
     const fixture = await fixtureCommandWithAuthList([])
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-none@example.com', 'None')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -373,7 +373,7 @@ describe('chatgpt subscription discovery labelling', () => {
     // never actually established.
     const fixture = await fixtureCommandWithAuthList([{ name: 'OpenAI', connections: 'nope' }])
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-malformed@example.com', 'Malformed')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -394,7 +394,7 @@ describe('chatgpt subscription discovery labelling', () => {
       authListEntry('openai', [{ label: CANARY_LABEL, method: 'oauth' }]),
     ])
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-mixed@example.com', 'Mixed')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -413,7 +413,7 @@ describe('chatgpt subscription discovery labelling', () => {
       authListEntry('openai', [{ label: CANARY_LABEL, method: 'oauth' }]),
     ])
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-hubkey@example.com', 'HubKey')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -445,7 +445,7 @@ describe('chatgpt subscription discovery labelling', () => {
 
   it('omits the chatgpt state when detection cannot run at all', async () => {
     process.env.ACP_COMMAND = 'definitely-not-a-binary-xyz'
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-unknown@example.com', 'Unknown')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -464,7 +464,7 @@ describe('chatgpt subscription discovery labelling', () => {
   it('reports an external active connection as external in the row auth state (Q-S5)', async () => {
     const fixture = await fixtureCommandWithAuthList(EXTERNAL_FIRST)
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-external@example.com', 'External')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -491,7 +491,7 @@ describe('chatgpt subscription discovery labelling', () => {
   it('does not claim plan models are in use when a configured endpoint replaces the openai row (Q-S4)', async () => {
     const fixture = await fixtureCommandWithAuthList(OAUTH_FIRST)
     process.env.ACP_COMMAND = fixture.command
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'sub-endpoint@example.com', 'Endpoint')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -679,7 +679,7 @@ describe('hands-off: delivering an openai key reads and writes only opencode.jso
   })
 
   it('delivers into the config file only; no auth-store path is ever requested', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'hands-off@example.com', 'HandsOff')
       const device = await addDevice(app, user, {

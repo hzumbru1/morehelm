@@ -134,7 +134,7 @@ pub fn toggle(app: &AppHandle) {
             focus_main(app);
         }
         Err(e) => {
-            eprintln!("[overseeker-desktop] cannot open quick entry: {e}");
+            eprintln!("[morehelm-desktop] cannot open quick entry: {e}");
             focus_main(app);
         }
     }
@@ -175,7 +175,7 @@ fn summon(app: &AppHandle) -> Result<Option<WebviewWindow>, String> {
         QUICK_ENTRY_WINDOW_LABEL,
         WebviewUrl::External(quick_entry_url(&hub)),
     )
-    .title("Overseeker — Quick Entry")
+    .title("MoreHelm — Quick Entry")
     .inner_size(640.0, 360.0)
     .resizable(false)
     .maximizable(false)

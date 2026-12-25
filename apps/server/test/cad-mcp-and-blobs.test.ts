@@ -4,7 +4,7 @@
  * - Parametric model3d rebuilds (`POST /api/artifacts/:id/rebuild`)
  * - Direct 3D import (`POST /api/artifacts/import-3d`) + magic-byte validation (Review Focus #2)
  * - Model3d exports (`GET /api/artifacts/:id/export?format=glb|step|stl|3mf|py|source`)
- * - Run-scoped `overseeker-cad` MCP bridge (`POST`/`DELETE /api/cad/mcp`):
+ * - Run-scoped `morehelm-cad` MCP bridge (`POST`/`DELETE /api/cad/mcp`):
  *   `cad_run_build123d`, `cad_ingest_model` with SolidWorks/Autodesk Windows STEP path + non-UTF8 header
  *   via fake Open Terminal (Review Focus #5), and expired/revoked 401 handling
  * - `routes/chat.ts` run-scoped grant attach & automatic revocation on run completion
@@ -18,7 +18,7 @@ import {
   parseModel3dManifest,
   type Model3dManifest,
   type RichArtifact,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { AUDIT_ACTIONS } from '../src/audit.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
@@ -250,13 +250,13 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     })
 
     const m1: Model3dManifest = {
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Alpha Model 1',
       source: { engine: 'external' },
       geometry: { glbBlobId: blobG1.id, stepBlobId: blobS1.id },
     }
     const m2: Model3dManifest = {
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Alpha Model 2',
       source: { engine: 'external' },
       geometry: { glbBlobId: blobG2.id },
@@ -309,7 +309,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
 
     // Cross-org crafted manifest referencing Alice's valid blobId MUST still 404!
     const bobEvilManifest: Model3dManifest = {
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Bob Crafted',
       source: { engine: 'external' },
       geometry: { glbBlobId: blobG1.id },
@@ -348,7 +348,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     })
     const script = 'from build123d import *\nresult = Box(PARAMS["width"], PARAMS["height"], 20)'
     const v1Manifest: Model3dManifest = {
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Parametric Box',
       source: {
         engine: 'build123d',
@@ -781,7 +781,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       createdBy: alice.id,
     })
     const manifest: Model3dManifest = {
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Backup Model',
       source: { engine: 'external' },
       geometry: { glbBlobId: blob.id },
@@ -809,7 +809,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     }
   })
 
-  it('routes/chat.ts attaches overseeker-cad grant during a run and revokes it when the run finishes', async () => {
+  it('routes/chat.ts attaches morehelm-cad grant during a run and revokes it when the run finishes', async () => {
     const alice = await registerUser(app, 'alice-chat-cad@example.com', 'Alice')
     const devRes = await app.inject({
       method: 'POST',
@@ -910,7 +910,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
         kind: 'model3d',
         title: 'Stolen Part',
         content: JSON.stringify({
-          schema: 'overseeker.model3d.v1',
+          schema: 'morehelm.model3d.v1',
           title: 'Stolen Part',
           source: { engine: 'external' },
           geometry: { glbBlobId: aliceGlb.id },
@@ -928,7 +928,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
         kind: 'model3d',
         title: 'Bob Own Part',
         content: JSON.stringify({
-          schema: 'overseeker.model3d.v1',
+          schema: 'morehelm.model3d.v1',
           title: 'Bob Own Part',
           source: { engine: 'external' },
           geometry: { glbBlobId: bobGlb.id },
@@ -945,7 +945,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       headers: { cookie: bob.cookie },
       payload: {
         content: JSON.stringify({
-          schema: 'overseeker.model3d.v1',
+          schema: 'morehelm.model3d.v1',
           title: 'Bob Own Part',
           source: { engine: 'external' },
           geometry: { glbBlobId: bobGlb.id, stepBlobId: aliceGlb.id },
@@ -968,7 +968,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       kind: 'model3d',
       title: 'Shared CAD',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'Shared CAD',
         source: { engine: 'external' },
         geometry: { glbBlobId: aliceGlb.id },
@@ -990,7 +990,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       headers: { cookie: bob.cookie },
       payload: {
         content: JSON.stringify({
-          schema: 'overseeker.model3d.v1',
+          schema: 'morehelm.model3d.v1',
           title: 'Shared CAD Updated',
           source: { engine: 'external' },
           geometry: { glbBlobId: aliceGlb.id },
@@ -1005,7 +1005,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       headers: { cookie: bob.cookie },
       payload: {
         content: JSON.stringify({
-          schema: 'overseeker.model3d.v1',
+          schema: 'morehelm.model3d.v1',
           title: 'Shared CAD Smuggled',
           source: { engine: 'external' },
           geometry: { glbBlobId: aliceGlb.id, stepBlobId: aliceOtherGlb.id },
@@ -1057,7 +1057,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       kind: 'model3d',
       title: 'Alice Parametric Part',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'Alice Parametric Part',
         source: {
           engine: 'build123d',
@@ -1317,7 +1317,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       kind: 'model3d',
       title: 'Shared 3D Link Part',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'Shared 3D Link Part',
         source: { engine: 'external' },
         geometry: { glbBlobId: blobGlb1.id },
@@ -1334,7 +1334,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       headers: { cookie: alice.cookie },
       payload: {
         content: JSON.stringify({
-          schema: 'overseeker.model3d.v1',
+          schema: 'morehelm.model3d.v1',
           title: 'Shared 3D Link Part',
           source: { engine: 'external' },
           geometry: { glbBlobId: blobGlb2.id },
@@ -1448,7 +1448,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       kind: 'model3d',
       title: 'Keeper Model',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'Keeper Model',
         source: { engine: 'external' },
         geometry: { glbBlobId: sharedBlob.id },
@@ -1469,7 +1469,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       kind: 'model3d',
       title: 'Rebuildable Part',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'Rebuildable Part',
         source: {
           engine: 'build123d',
@@ -1605,7 +1605,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       kind: 'model3d',
       title: 'RL Rebuild Part',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'RL Rebuild Part',
         source: {
           engine: 'build123d',
@@ -1635,7 +1635,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     expect(limitedRebuild.statusCode).toBe(429)
   })
 
-  it('attaches overseeker-cad on local everyday 3D prompts without OVERSEEKER_CAD_RUNNER_IMAGE while skipping ordinary coding prompts', async () => {
+  it('attaches morehelm-cad on local everyday 3D prompts without MOREHELM_CAD_RUNNER_IMAGE while skipping ordinary coding prompts', async () => {
     // Pure intent detector checks.
     for (const positive of [
       'design a 3d bracket',
@@ -1663,9 +1663,9 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       expect(hasCadPromptIntent(negative), negative).toBe(false)
     }
 
-    // Build an app WITHOUT cadRunner override and with OVERSEEKER_CAD_RUNNER_IMAGE unset.
-    const savedImageEnv = process.env.OVERSEEKER_CAD_RUNNER_IMAGE
-    delete process.env.OVERSEEKER_CAD_RUNNER_IMAGE
+    // Build an app WITHOUT cadRunner override and with MOREHELM_CAD_RUNNER_IMAGE unset.
+    const savedImageEnv = process.env.MOREHELM_CAD_RUNNER_IMAGE
+    delete process.env.MOREHELM_CAD_RUNNER_IMAGE
     const localDb = await createTestDb()
     const localCadMcp = createCadMcpRegistry({ now: () => clock })
     const localApp = buildApp(localDb, { cadMcp: localCadMcp, enforceLegalAcceptance: false })
@@ -1689,7 +1689,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
         })
       ).json() as { id: string }
 
-      // Ordinary prompt does NOT attach overseeker-cad.
+      // Ordinary prompt does NOT attach morehelm-cad.
       const normalPrompt = await localApp.inject({
         method: 'POST',
         url: `/api/conversations/${conv.id}/prompt`,
@@ -1704,7 +1704,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
         headers: { cookie: alice.cookie },
       })
 
-      // Everyday 3D prompt on local device DOES attach overseeker-cad.
+      // Everyday 3D prompt on local device DOES attach morehelm-cad.
       const cadPrompt = await localApp.inject({
         method: 'POST',
         url: `/api/conversations/${conv.id}/prompt`,
@@ -1722,8 +1722,8 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     } finally {
       await localApp.close()
       await localDb.close()
-      if (savedImageEnv === undefined) delete process.env.OVERSEEKER_CAD_RUNNER_IMAGE
-      else process.env.OVERSEEKER_CAD_RUNNER_IMAGE = savedImageEnv
+      if (savedImageEnv === undefined) delete process.env.MOREHELM_CAD_RUNNER_IMAGE
+      else process.env.MOREHELM_CAD_RUNNER_IMAGE = savedImageEnv
     }
   })
 })

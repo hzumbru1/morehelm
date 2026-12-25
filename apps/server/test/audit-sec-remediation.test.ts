@@ -15,7 +15,7 @@ import {
   parseMcpServersJson,
   parseMcpbManifest,
   previewAssistantImport,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'
 import { createSession, hashPassword, SESSION_COOKIE } from '../src/auth.js'
 import { registerActivepiecesRoutes } from '../src/routes/activepieces.js'

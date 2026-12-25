@@ -94,9 +94,9 @@ With none available, push is disabled and
 `GET /api/notifications/push/public-key` reports `enabled: false` (the
 in-app center is unaffected). The subject is `VAPID_SUBJECT` when set,
 else derived from `PUBLIC_URL` (an https origin verbatim; an http origin
-becomes `mailto:overseeker@<host>`, because web-push accepts only an
+becomes `mailto:morehelm@<host>`, because web-push accepts only an
 https: URL or a mailto: as the subject), else
-`mailto:overseeker@localhost`. The private key is never returned by any
+`mailto:morehelm@localhost`. The private key is never returned by any
 API and never committed.
 
 Opt-in is per browser: Account → Notifications → **Subscribe this browser**

@@ -8,7 +8,7 @@
  *   - Real-time HMAC-SHA256-signed SIEM audit webhook streaming
  */
 import { createHmac } from 'node:crypto'
-import type { OrgGovernancePolicy, SiemDeliveryStats } from '@overseeker/shared'
+import type { OrgGovernancePolicy, SiemDeliveryStats } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { isRootDb, newId, nowIso, withTransaction } from './db.js'
 import type { RunRegistry } from './runs.js'
@@ -834,7 +834,7 @@ async function drainSiemOutbox(state: OrgSiemDispatcher): Promise<{ delayMs?: nu
 
     const headers: Record<string, string> = {
       'content-type': 'application/json',
-      'user-agent': 'Overseeker-SIEM/0.7.0',
+      'user-agent': 'MoreHelm-SIEM/0.7.0',
     }
     if (row.requires_signature === 1 || config.secretCiphertext) {
       // Fail closed (#70): an event queued under a signing secret, or
@@ -855,14 +855,14 @@ async function drainSiemOutbox(state: OrgSiemDispatcher): Promise<{ delayMs?: nu
         return {}
       }
       const sig = createHmac('sha256', secret).update(row.body).digest('hex')
-      headers['x-overseeker-signature'] = `sha256=${sig}`
+      headers['x-morehelm-signature'] = `sha256=${sig}`
     }
 
     refillTokens(state, Date.now())
     state.tokens = Math.max(0, state.tokens - 1)
     let status: number
     try {
-      const allowPrivate = process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE === '1'
+      const allowPrivate = process.env.MOREHELM_SIEM_ALLOW_PRIVATE === '1'
       const res = await ssrfSafeFetch(row.destination_url, {
         method: 'POST',
         headers,
@@ -907,7 +907,7 @@ async function drainSiemOutbox(state: OrgSiemDispatcher): Promise<{ delayMs?: nu
 
 /**
  * Queue one audit event for the org's configured SIEM webhook, with an
- * optional `X-Overseeker-Signature: sha256=<hmac>` header at delivery
+ * optional `X-MoreHelm-Signature: sha256=<hmac>` header at delivery
  * time. The row lands in `siem_outbox` before this resolves, bounded
  * at {@link MAX_SIEM_QUEUE_PER_ORG} per org (oldest unleased rows
  * dropped and counted on overflow), and delivery runs in the

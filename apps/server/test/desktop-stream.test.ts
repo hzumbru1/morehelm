@@ -28,7 +28,7 @@ import websocket from '@fastify/websocket'
 import Fastify, { type FastifyInstance } from 'fastify'
 import WebSocket, { WebSocketServer } from 'ws'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, SessionUser } from '@overseeker/shared'
+import type { Device, SessionUser } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -227,7 +227,7 @@ async function startFakeDesktopStream(): Promise<FakeDesktopStream> {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overseeker test helpers                                                    */
+/* MoreHelm test helpers                                                    */
 /* ------------------------------------------------------------------------- */
 
 interface TestUser {
@@ -242,7 +242,7 @@ interface TestContext {
   port: number
 }
 
-async function buildOverseeker(): Promise<TestContext> {
+async function buildMoreHelm(): Promise<TestContext> {
   const db = await createTestDb()
   const app = Fastify()
   await app.register(cookie)
@@ -422,7 +422,7 @@ describe('live desktop stream proxy', () => {
     process.env.INSTANCE_SECRET_KEY = TEST_INSTANCE_KEY
     resetRateLimits()
     fake.reset()
-    ctx = await buildOverseeker()
+    ctx = await buildMoreHelm()
     alice = await registerUser(ctx.app, 'alice@example.com', 'Alice')
   })
 

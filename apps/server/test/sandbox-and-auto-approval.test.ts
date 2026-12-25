@@ -20,7 +20,7 @@ import type {
   Device,
   DeviceSandboxMode,
   StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { AUDIT_ACTIONS } from '../src/audit.js'
 import { AcpHarness, findAllowOnceOption, type AcpHarnessOptions, type AcpSession } from '../src/acp/acp.js'
@@ -227,8 +227,8 @@ describe('sandbox-policy validation helpers', () => {
       '/Users/alice/projects/cad',
     )
     expect(validateSandboxWorkspaceRoot('/home/bob/work')).toBe('/home/bob/work')
-    expect(validateSandboxWorkspaceRoot('/srv/overseeker/workspaces/team-a')).toBe(
-      '/srv/overseeker/workspaces/team-a',
+    expect(validateSandboxWorkspaceRoot('/srv/morehelm/workspaces/team-a')).toBe(
+      '/srv/morehelm/workspaces/team-a',
     )
     expect(validateSandboxWorkspaceRoot('/opt/work/foo..bar')).toBe('/opt/work/foo..bar')
     expect(validateSandboxWorkspaceRoot('C:\\Users\\alice\\CAD\\bracket\\')).toBe(
@@ -449,14 +449,14 @@ describe('resolveEffectiveApprovalDecision', () => {
 
   it('computer-use / browser-bridge GUI tools still prompt (never silently auto-approved)', () => {
     expect(isHubGuiToolName('desktop_click')).toBe(true)
-    expect(isHubGuiToolName('overseeker-desktop_desktop_type')).toBe(true)
+    expect(isHubGuiToolName('morehelm-desktop_desktop_type')).toBe(true)
     expect(isHubGuiToolName('chrome_click')).toBe(true)
-    expect(isHubGuiToolName('overseeker-chrome_chrome_fill')).toBe(true)
+    expect(isHubGuiToolName('morehelm-chrome_chrome_fill')).toBe(true)
     expect(isHubGuiToolName('edit')).toBe(false)
 
     for (const toolName of [
-      'overseeker-desktop_desktop_click',
-      'overseeker-chrome_chrome_click',
+      'morehelm-desktop_desktop_click',
+      'morehelm-chrome_chrome_click',
       'desktop_type',
       'chrome_fill',
     ]) {
@@ -1066,7 +1066,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
           mode: 'workspace',
           backend: 'os-native',
           network: 'none',
-          workspaceRoot: '/opt/overseeker/workspace',
+          workspaceRoot: '/opt/morehelm/workspace',
         },
       },
     })
@@ -1100,7 +1100,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
             mode: 'workspace',
             backend: 'os-native',
             network: 'none',
-            workspaceRoot: '/opt/overseeker/sandbox-project',
+            workspaceRoot: '/opt/morehelm/sandbox-project',
           },
         },
       })
@@ -1244,7 +1244,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
           mode: 'workspace',
           backend: 'os-native',
           network: 'none',
-          workspaceRoot: '/opt/overseeker/local-work',
+          workspaceRoot: '/opt/morehelm/local-work',
         },
       },
     })
@@ -1267,7 +1267,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
           mode: 'read-only',
           backend: 'os-native',
           network: 'none',
-          workspaceRoot: '/opt/overseeker/local-work',
+          workspaceRoot: '/opt/morehelm/local-work',
         },
       },
     })
@@ -1306,7 +1306,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
       payload: { requireSandboxedDevices: false },
     })
 
-    // 2. Read-only open-terminal device blocks git commit & git PR with 403 and skips overseeker-cad.
+    // 2. Read-only open-terminal device blocks git commit & git PR with 403 and skips morehelm-cad.
     const roDev = (
       await app.inject({
         method: 'POST',
@@ -1321,7 +1321,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
             mode: 'read-only',
             backend: 'os-native',
             network: 'none',
-            workspaceRoot: '/opt/overseeker/ro-repo',
+            workspaceRoot: '/opt/morehelm/ro-repo',
           },
         },
       })
@@ -1341,7 +1341,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
     })
     expect(roPr.statusCode).toBe(403)
 
-    // Verify read-only device does not attach overseeker-cad in routes/chat.ts.
+    // Verify read-only device does not attach morehelm-cad in routes/chat.ts.
     const cadMcp = createCadMcpRegistry()
     const pool = createAcpSessionPool<AcpSession>({ sweepIntervalMs: 0 })
     let disposedConvIds: string[] = []
@@ -1416,7 +1416,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
           mode: 'workspace',
           backend: 'os-native',
           network: 'allowlist',
-          workspaceRoot: '/opt/overseeker/paired',
+          workspaceRoot: '/opt/morehelm/paired',
         },
       },
     })
@@ -1434,7 +1434,7 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
           mode: 'workspace',
           backend: 'os-native',
           network: 'full',
-          workspaceRoot: '/opt/overseeker/paired',
+          workspaceRoot: '/opt/morehelm/paired',
         },
       },
     })
@@ -1447,24 +1447,24 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
       mode: 'workspace',
       backend: 'os-native',
       network: 'full',
-      workspaceRoot: '/opt/overseeker/paired',
+      workspaceRoot: '/opt/morehelm/paired',
     })
 
-    // 5. connectHubOpenTerminalDevice reads OVERSEEKER_HUB_SANDBOX_* env vars.
+    // 5. connectHubOpenTerminalDevice reads MOREHELM_HUB_SANDBOX_* env vars.
     const hubDev = await connectHubOpenTerminalDevice(db, alice.orgId, alice.id, null, {
-      OVERSEEKER_HUB_OPEN_TERMINAL_URL: 'http://127.0.0.1:18082',
-      OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN: 'hub-ot-token',
-      OVERSEEKER_HUB_OPEN_TERMINAL_NAME: 'Hub Sandbox Node',
-      OVERSEEKER_HUB_SANDBOX_MODE: 'workspace',
-      OVERSEEKER_HUB_SANDBOX_BACKEND: 'container',
-      OVERSEEKER_HUB_SANDBOX_NETWORK: 'full',
-      OVERSEEKER_HUB_SANDBOX_ROOT: '/srv/overseeker/hub-work',
+      MOREHELM_HUB_OPEN_TERMINAL_URL: 'http://127.0.0.1:18082',
+      MOREHELM_HUB_OPEN_TERMINAL_TOKEN: 'hub-ot-token',
+      MOREHELM_HUB_OPEN_TERMINAL_NAME: 'Hub Sandbox Node',
+      MOREHELM_HUB_SANDBOX_MODE: 'workspace',
+      MOREHELM_HUB_SANDBOX_BACKEND: 'container',
+      MOREHELM_HUB_SANDBOX_NETWORK: 'full',
+      MOREHELM_HUB_SANDBOX_ROOT: '/srv/morehelm/hub-work',
     })
     expect(hubDev?.sandbox).toEqual({
       mode: 'workspace',
       backend: 'container',
       network: 'full',
-      workspaceRoot: '/srv/overseeker/hub-work',
+      workspaceRoot: '/srv/morehelm/hub-work',
     })
 
     // 6. computeAcpConfigFingerprint changes on approvalMode, deviceSandboxMode, and allowAutoApproveUnsandboxed.

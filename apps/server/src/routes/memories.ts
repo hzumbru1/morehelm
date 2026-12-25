@@ -12,7 +12,7 @@ import {
   MAX_MEMORIES_PER_USER,
   type MemoryListResponse,
   type MemorySettings,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { newId, nowIso, type Db } from '../db.js'
 import {

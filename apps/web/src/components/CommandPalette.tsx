@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import type { Conversation, Device, McpServer, OrgSkill } from '@overseeker/shared'
+import type { Conversation, Device, McpServer, OrgSkill } from '@morehelm/shared'
 import { listMcpServers, listOrgSkills } from '../api.js'
 import { applyTheme, readStoredAccent } from '../theme/themeEngine.js'
 import { Dialog, Input, Tag } from '../ui/index.js'

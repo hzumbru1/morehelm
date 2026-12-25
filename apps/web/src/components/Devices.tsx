@@ -10,7 +10,7 @@ import type {
   DeviceSandboxNetwork,
   DeviceSandboxPolicy,
   HubOpenTerminalStatus,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   connectHubOpenTerminal,
   createDeviceGrantRequest,
@@ -655,7 +655,7 @@ export function Devices({
     <section className="panel">
       <h2>
         Devices{' '}
-        <Hint text="Machines running Open Terminal that Overseeker can control. For the hub itself, register its Open Terminal at http://127.0.0.1:18080 instead of using a direct local shell." />
+        <Hint text="Machines running Open Terminal that MoreHelm can control. For the hub itself, register its Open Terminal at http://127.0.0.1:18080 instead of using a direct local shell." />
       </h2>
 
       {hubTerminal?.configured && !hubTerminal.connected ? (
@@ -721,7 +721,7 @@ export function Devices({
                     <div className="field">
                       <label htmlFor={`edit-device-name-${device.id}`}>
                         Name{' '}
-                        <Hint text="Any label you will recognise in the device list and conversation picker. It is only a display name: it does not change how Overseeker connects." />
+                        <Hint text="Any label you will recognise in the device list and conversation picker. It is only a display name: it does not change how MoreHelm connects." />
                       </label>
                       <input
                         id={`edit-device-name-${device.id}`}
@@ -740,7 +740,7 @@ export function Devices({
                         <div className="field">
                           <label htmlFor={`edit-device-base-url-${device.id}`}>
                             Base URL{' '}
-                            <Hint text="The device URL the installer printed: its tailnet address and Open Terminal's port, e.g. http://100.x.y.z:18080 — not the hub's :8787 web port. It must be reachable from the Overseeker server." />
+                            <Hint text="The device URL the installer printed: its tailnet address and Open Terminal's port, e.g. http://100.x.y.z:18080 — not the hub's :8787 web port. It must be reachable from the MoreHelm server." />
                           </label>
                           <input
                             id={`edit-device-base-url-${device.id}`}
@@ -1175,7 +1175,7 @@ export function Devices({
             <div className="field">
               <label htmlFor="device-name">
                 Name{' '}
-                <Hint text="Any label you will recognise in the device list and conversation picker, e.g. “Windows desktop”. It is only a display name: it does not change how Overseeker connects." />
+                <Hint text="Any label you will recognise in the device list and conversation picker, e.g. “Windows desktop”. It is only a display name: it does not change how MoreHelm connects." />
               </label>
               <input
                 id="device-name"
@@ -1189,7 +1189,7 @@ export function Devices({
             <div className="field">
               <label htmlFor="device-kind">
                 Kind{' '}
-                <Hint text="open-terminal: the safe choice for a remote machine or the hub itself (http://127.0.0.1:18080). local: a legacy direct hub integration; its shell is disabled unless a server administrator sets OVERSEEKER_ALLOW_LOCAL_TERMINAL=1 on a trusted single-user hub. Never enable that shell for a multi-user deployment." />
+                <Hint text="open-terminal: the safe choice for a remote machine or the hub itself (http://127.0.0.1:18080). local: a legacy direct hub integration; its shell is disabled unless a server administrator sets MOREHELM_ALLOW_LOCAL_TERMINAL=1 on a trusted single-user hub. Never enable that shell for a multi-user deployment." />
               </label>
               <select
                 id="device-kind"
@@ -1214,7 +1214,7 @@ export function Devices({
                 <div className="field">
                   <label htmlFor="device-base-url">
                     Base URL{' '}
-                    <Hint text="Use the device URL the installer printed: its tailnet address and Open Terminal's port, e.g. http://100.x.y.z:18080 — not the hub's :8787 web port. The hub's own Open Terminal answers on http://127.0.0.1:18080. It must be reachable from the Overseeker server." />
+                    <Hint text="Use the device URL the installer printed: its tailnet address and Open Terminal's port, e.g. http://100.x.y.z:18080 — not the hub's :8787 web port. The hub's own Open Terminal answers on http://127.0.0.1:18080. It must be reachable from the MoreHelm server." />
                   </label>
                   <input
                     id="device-base-url"
@@ -1228,7 +1228,7 @@ export function Devices({
                 <div className="field">
                   <label htmlFor="device-token">
                     Token{' '}
-                    <Hint text="The node installer prints it once: macOS/Linux ~/.overseeker/etc/open-terminal.env, Windows %USERPROFILE%\.overseeker\open-terminal.key (or the --api-key you launched Open Terminal with)." />
+                    <Hint text="The node installer prints it once: macOS/Linux ~/.morehelm/etc/open-terminal.env, Windows %USERPROFILE%\.morehelm\open-terminal.key (or the --api-key you launched Open Terminal with)." />
                   </label>
                   <input
                     id="device-token"
@@ -1413,19 +1413,19 @@ function PairNodeWizard({
     setPhase(next)
   }
 
-  /** Register a device from a pasted `overseeker-pair:` string. */
+  /** Register a device from a pasted `morehelm-pair:` string. */
   async function handlePairString() {
     const raw = pairString.trim()
     if (!raw || pairStringBusy) return
     setPairStringBusy(true)
     setPairStringError('')
     try {
-      if (!raw.startsWith('overseeker-pair:')) {
-        throw new Error('That does not look like a pairing string (it starts with overseeker-pair:).')
+      if (!raw.startsWith('morehelm-pair:')) {
+        throw new Error('That does not look like a pairing string (it starts with morehelm-pair:).')
       }
       let parsed: unknown
       try {
-        parsed = JSON.parse(atob(raw.slice('overseeker-pair:'.length)))
+        parsed = JSON.parse(atob(raw.slice('morehelm-pair:'.length)))
       } catch {
         throw new Error('The pairing string could not be decoded — copy the whole line from the installer output.')
       }
@@ -1497,7 +1497,7 @@ function PairNodeWizard({
       ? ''
       : osTab === 'unix'
         ? `curl -fsSL ${hub}/install.sh | bash -s -- --mode node --hub ${hub} --pair-code ${pairing.code}${unixSandboxArgs}`
-        : `irm ${hub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${hub} -PairCode ${pairing.code}${winSandboxArgs}`
+        : `irm ${hub}/install.ps1 -OutFile "$env:TEMP\\morehelm-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\morehelm-install.ps1" -Mode node -Hub ${hub} -PairCode ${pairing.code}${winSandboxArgs}`
   const secondsLeft = pairing ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000)) : 0
   const countdown = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`
 
@@ -1715,12 +1715,12 @@ function PairNodeWizard({
         <div className="field">
           <label htmlFor="pair-string-input">
             Have a pairing string?{' '}
-            <Hint text="An install that ran without a pairing code prints a pairing string (overseeker-pair:…) in its summary. Paste it here and the device registers with the name, URL and token it carries." />
+            <Hint text="An install that ran without a pairing code prints a pairing string (morehelm-pair:…) in its summary. Paste it here and the device registers with the name, URL and token it carries." />
           </label>
           <input
             id="pair-string-input"
             value={pairString}
-            placeholder="overseeker-pair:…"
+            placeholder="morehelm-pair:…"
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => setPairString(event.target.value)}

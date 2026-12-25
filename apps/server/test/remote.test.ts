@@ -1,7 +1,7 @@
 /**
  * Remote (`open-terminal`) device tests.
  *
- * Covers the Scope B feature end to end against the *real* Overseeker app
+ * Covers the Scope B feature end to end against the *real* MoreHelm app
  * factory (`src/app.ts`):
  *
  *   - `devices.config_json` additive migration (legacy table → column added)
@@ -34,7 +34,7 @@ import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import WebSocket, { WebSocketServer } from 'ws'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, SessionUser, TerminalClientFrame, TerminalServerFrame } from '@overseeker/shared'
+import type { Device, SessionUser, TerminalClientFrame, TerminalServerFrame } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'
@@ -345,7 +345,7 @@ async function resolveRemoteFixture(): Promise<RemoteFixture> {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overseeker test helpers                                                    */
+/* MoreHelm test helpers                                                    */
 /* ------------------------------------------------------------------------- */
 
 interface TestUser {
@@ -360,7 +360,7 @@ interface TestContext {
   port: number
 }
 
-async function buildOverseeker(): Promise<TestContext> {
+async function buildMoreHelm(): Promise<TestContext> {
   const db = await createTestDb()
   const app = await buildApp(db)
   await app.listen({ port: 0, host: '127.0.0.1' })
@@ -535,9 +535,9 @@ async function remoteTerminalCount(
   deviceId: string,
   userId: string,
 ): Promise<number> {
-  // Terminal sessions are keyed per user (overseeker-terminal-<device>-<user>).
+  // Terminal sessions are keyed per user (morehelm-terminal-<device>-<user>).
   const headers: Record<string, string> = {
-    'x-session-id': `overseeker-terminal-${deviceId}-${userId}`,
+    'x-session-id': `morehelm-terminal-${deviceId}-${userId}`,
   }
   if (remote.token) headers[API_KEY_HEADER] = `Bearer ${remote.token}`
   const response = await fetch(`${remote.baseUrl}/api/terminals`, {
@@ -619,7 +619,7 @@ describe('open-terminal devices', () => {
 
   beforeAll(async () => {
     remote = await resolveRemoteFixture()
-    tempDir = await mkdtemp(join(tmpdir(), 'overseeker-open-terminal-'))
+    tempDir = await mkdtemp(join(tmpdir(), 'morehelm-open-terminal-'))
     await writeFile(join(tempDir, 'hello.txt'), 'hello from a remote device\n', 'utf8')
     await mkdir(join(tempDir, 'sub'))
     await writeFile(join(tempDir, 'sub', 'nested.txt'), 'nested\n', 'utf8')
@@ -632,7 +632,7 @@ describe('open-terminal devices', () => {
   })
 
   beforeEach(async () => {
-    ctx = await buildOverseeker()
+    ctx = await buildMoreHelm()
     alice = await registerUser(ctx.app, 'alice@example.com', 'Alice')
   })
 
@@ -723,8 +723,8 @@ describe('open-terminal devices', () => {
   })
 
   it('keeps local devices unchanged except for the default-denied terminal', async () => {
-    const savedAllowLocalTerminal = process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
-    delete process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
+    const savedAllowLocalTerminal = process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+    delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
     try {
       const created = await createDevice(ctx.app, alice.cookie, { name: 'macbook', kind: 'local' })
 
@@ -745,13 +745,13 @@ describe('open-terminal devices', () => {
       )
       expect(stored?.config_json).toBeNull()
 
-      process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = '1'
+      process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = '1'
       const enabled = await createDevice(ctx.app, alice.cookie, { name: 'trusted hub', kind: 'local' })
       expect(enabled.status).toBe(200)
       expect(enabled.body.capabilities.terminal).toBe(true)
     } finally {
-      if (savedAllowLocalTerminal === undefined) delete process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
-      else process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = savedAllowLocalTerminal
+      if (savedAllowLocalTerminal === undefined) delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+      else process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = savedAllowLocalTerminal
     }
   })
 

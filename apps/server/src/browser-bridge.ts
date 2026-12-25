@@ -1,5 +1,5 @@
 /**
- * Hub Browser Extension Bridge ("Overseeker in Chrome"):
+ * Hub Browser Extension Bridge ("MoreHelm in Chrome"):
  *
  * Bridges a user's real Chrome browser (via the zero-dependency MV3 extension in
  * `apps/browser-extension/`) with an agent run through a run-scoped Streamable
@@ -28,7 +28,7 @@ import type {
   BrowserExtensionMintResult,
   BrowserExtensionToken,
   StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
 import { hasPendingRecovery } from './account-recovery.js'
@@ -36,7 +36,7 @@ import { hasAcceptedCurrentTerms } from './legal-acceptance.js'
 import { BadRequestError } from './tenancy.js'
 
 export const BROWSER_BRIDGE_MCP_PATH = '/api/browser-bridge/mcp'
-export const BROWSER_BRIDGE_MCP_SERVER_NAME = 'overseeker-chrome'
+export const BROWSER_BRIDGE_MCP_SERVER_NAME = 'morehelm-chrome'
 export const BROWSER_EXTENSION_TOKEN_PREFIX = 'ovk_ext_'
 export const DEFAULT_BROWSER_BRIDGE_GRANT_TTL_MS = 2 * 60 * 60_000
 export const BROWSER_BRIDGE_APPROVAL_TIMEOUT_MS = 5 * 60_000
@@ -67,7 +67,7 @@ export const BROWSER_BRIDGE_UNTRUSTED_NOTE =
 
 export const BROWSER_BRIDGE_PROMPT_GUIDANCE = [
   'Chrome Browser Bridge ("My Chrome") is enabled for this conversation.',
-  'You have MCP tools from "overseeker-chrome" to inspect and (with approval) interact with tabs the user explicitly approved in their Overseeker Chrome extension:',
+  'You have MCP tools from "morehelm-chrome" to inspect and (with approval) interact with tabs the user explicitly approved in their MoreHelm Chrome extension:',
   '- chrome_list_approved_tabs: list the tabs the user has currently approved (read-only).',
   '- chrome_read_tab: read visible text, page title, URL, and interactive element hints from an approved tab (read-only; password fields are excluded).',
   '- chrome_screenshot_tab: capture a PNG screenshot of an approved active tab (read-only).',
@@ -96,7 +96,7 @@ export const BROWSER_BRIDGE_TOOLS: readonly BrowserBridgeToolDefinition[] = [
   {
     name: 'chrome_list_approved_tabs',
     description:
-      'List the Chrome browser tabs the user has explicitly approved in the Overseeker Chrome extension (read-only).',
+      'List the Chrome browser tabs the user has explicitly approved in the MoreHelm Chrome extension (read-only).',
     access: 'read',
     inputSchema: {
       type: 'object',
@@ -459,7 +459,7 @@ export function validateBrowserToolCall(
         throw new Error(`chrome_fill requires a selector (1-${MAX_SELECTOR_LENGTH} characters)`)
       }
       if (isPasswordFieldSelector(selector)) {
-        throw new Error('chrome_fill refuses password fields — Overseeker never reads or fills passwords')
+        throw new Error('chrome_fill refuses password fields — MoreHelm never reads or fills passwords')
       }
       const value = rawArgs.value
       if (typeof value !== 'string') {
@@ -1153,7 +1153,7 @@ export function createBrowserBridgeRegistry(
       if (!state || !online) {
         return Promise.resolve({
           ok: false,
-          error: 'Your Overseeker Chrome extension is offline. Open Chrome and verify the extension is connected.',
+          error: 'Your MoreHelm Chrome extension is offline. Open Chrome and verify the extension is connected.',
         })
       }
       if (state.pendingCommands.size >= MAX_PENDING_COMMANDS_PER_USER) {

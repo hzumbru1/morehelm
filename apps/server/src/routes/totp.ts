@@ -7,7 +7,7 @@
  *   POST /api/account/totp/disable
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { TotpSetupResponse, TotpStatus } from '@overseeker/shared'
+import type { TotpSetupResponse, TotpStatus } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

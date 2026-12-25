@@ -15,7 +15,7 @@
  *   sizes, and outputs are framed as untrusted external data.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { classifyActivepiecesTool, type StreamEvent } from '@overseeker/shared'
+import { classifyActivepiecesTool, type StreamEvent } from '@morehelm/shared'
 import { ssrfSafeFetch } from './ssrf.js'
 import { BadRequestError } from './tenancy.js'
 

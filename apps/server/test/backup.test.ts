@@ -22,7 +22,7 @@ import {
 } from '../src/routes/backup.js'
 import { exportBackup, normalizeBackupValue, restoreBackup, validateBackup } from '../src/backup.js'
 import { appendRichArtifactVersion, createRichArtifact } from '../src/rich-artifacts.js'
-import { MAX_RICH_ARTIFACT_CONTENT_LENGTH } from '@overseeker/shared'
+import { MAX_RICH_ARTIFACT_CONTENT_LENGTH } from '@morehelm/shared'
 import { decryptInstanceSecret, encryptInstanceSecret } from '../src/settings.js'
 
 const KEY = randomBytes(32)
@@ -93,7 +93,7 @@ describe('hub backup / restore', () => {
   it('round-trip: backup -> mutate -> restore -> identical, sealed secret intact', async () => {
     const { status, archive } = await download(adminCookie)
     expect(status).toBe(200)
-    expect(archive.format).toBe('overseeker-backup')
+    expect(archive.format).toBe('morehelm-backup')
     expect(archive.manifest.schemaVersion).toBe(SCHEMA_VERSION)
     expect(JSON.stringify(archive)).not.toContain(KEY.toString('hex'))
     expect(JSON.stringify(archive)).not.toContain('synthetic-secret-value')

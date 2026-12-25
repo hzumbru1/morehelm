@@ -177,7 +177,7 @@ const groupMemberIds = async (groupId: string) =>
 
 function configureOidc() {
   process.env.OIDC_ISSUER = ISSUER
-  process.env.OIDC_CLIENT_ID = 'overseeker-p2'
+  process.env.OIDC_CLIENT_ID = 'morehelm-p2'
 }
 
 const linkIdentity = (userId: string, subject: string, issuer = ISSUER) =>
@@ -421,7 +421,7 @@ describe('#41 invite tokens stay out of logs', () => {
       [`/?token=a&token=b`, `/?token=${REDACTED}&token=${REDACTED}`],
       // Parameters that merely look sensitive keep their values, or
       // the log stops being useful for anything.
-      ['/api/conversations?limit=50&cursor=abc&codebase=overseeker', '/api/conversations?limit=50&cursor=abc&codebase=overseeker'],
+      ['/api/conversations?limit=50&cursor=abc&codebase=morehelm', '/api/conversations?limit=50&cursor=abc&codebase=morehelm'],
       ['/api/auth/me', '/api/auth/me'],
       // A scanner's malformed target still deserves a log line.
       ['/%zz?invite=abc&&=', `/%zz?invite=${REDACTED}&&=`],

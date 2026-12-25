@@ -1,5 +1,5 @@
 /**
- * Chat attachments for Overseeker's native chat (R3).
+ * Chat attachments for MoreHelm's native chat (R3).
  *
  * A user attaches an image or file to a prompt:
  *
@@ -50,7 +50,7 @@
  */
 import { Buffer } from 'node:buffer'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ChatAttachment } from '@overseeker/shared'
+import type { ChatAttachment } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { acquireConversationWorkHold } from '../conversation-cold-archive.js'
 import { newId, nowIso } from '../db.js'

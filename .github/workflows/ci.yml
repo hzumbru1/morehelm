@@ -1,4 +1,4 @@
-# Overseeker CI — cross-platform install/typecheck/web build on GitHub-hosted
+# MoreHelm CI — cross-platform install/typecheck/web build on GitHub-hosted
 # runners, full server + root guard + Rust test suite on Ubuntu, and Tauri
 # desktop bundle builds across macOS, Windows, and Linux.
 #
@@ -53,7 +53,7 @@ jobs:
       - name: Test the Windows installer's file protection and agent setup
         if: runner.os == 'Windows'
         env:
-          OVERSEEKER_TEST_DOWNLOADS: '1'
+          MOREHELM_TEST_DOWNLOADS: '1'
         run: node --test tests/windows-installer.test.ts
 
   root-tests:
@@ -243,7 +243,7 @@ jobs:
               --bundle-dir "${{ matrix.bundle-dir }}" \
               --out-dir "$RUNNER_TEMP/feed-check" \
               --base-url "$BASE_URL" \
-              --notes "Overseeker ${GITHUB_REF_NAME}"
+              --notes "MoreHelm ${GITHUB_REF_NAME}"
             cp "$RUNNER_TEMP/feed-check/latest.json" "${{ matrix.bundle-dir }}/feed-${{ matrix.os }}.json"
           else
             echo "TAURI_SIGNING_PRIVATE_KEY is not configured; skipping signed updater feed validation."
@@ -252,7 +252,7 @@ jobs:
       - name: Upload desktop bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: overseeker-desktop-${{ matrix.os }}
+          name: morehelm-desktop-${{ matrix.os }}
           path: ${{ matrix.artifacts }}
           if-no-files-found: error
 
@@ -278,7 +278,7 @@ jobs:
       - name: Download all desktop bundles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: overseeker-desktop-*
+          pattern: morehelm-desktop-*
           path: release-assets
           merge-multiple: true
 
@@ -302,7 +302,7 @@ jobs:
             if (feeds.length > 0) {
               const platforms = {};
               let version = process.env.GITHUB_REF_NAME.replace(/^v/, "");
-              let notes = `Overseeker ${process.env.GITHUB_REF_NAME}`;
+              let notes = `MoreHelm ${process.env.GITHUB_REF_NAME}`;
               for (const file of feeds.sort()) {
                 const data = JSON.parse(fs.readFileSync(file, "utf8"));
                 if (data.version) version = data.version;
@@ -332,18 +332,18 @@ jobs:
           ALPHA_BANNER=""
           if [[ "$TAG" == v0.* || "$TAG" == *-* ]]; then
             TITLE_SUFFIX=" (Early Alpha)"
-            ALPHA_BANNER=$'> [!WARNING]\n> **Early Alpha — Active Development:** Overseeker is a very early-stage project. Expect rough edges and rapid changes; keep backups before upgrading.\n\n'
+            ALPHA_BANNER=$'> [!WARNING]\n> **Early Alpha — Active Development:** MoreHelm is a very early-stage project. Expect rough edges and rapid changes; keep backups before upgrading.\n\n'
           fi
           if [[ "$TAG" == *-* ]]; then
             RELEASE_FLAG=(--prerelease)
           fi
           NOTES_FILE="$(mktemp)"
           cat > "$NOTES_FILE" <<EOF
-          ${ALPHA_BANNER}## Overseeker ${TAG}${TITLE_SUFFIX}
+          ${ALPHA_BANNER}## MoreHelm ${TAG}${TITLE_SUFFIX}
 
           ### Container Image (Multi-Arch \`linux/amd64\` + \`linux/arm64\`)
           \`\`\`sh
-          docker pull ghcr.io/${GITHUB_REPOSITORY_OWNER}/overseeker:${VER}
+          docker pull ghcr.io/${GITHUB_REPOSITORY_OWNER}/morehelm:${VER}
           \`\`\`
 
           ### Desktop Installers (Tauri v2)
@@ -353,7 +353,7 @@ jobs:
             gh release upload "$TAG" release-dist/* --clobber
           else
             gh release create "$TAG" release-dist/* \
-              --title "Overseeker ${TAG}${TITLE_SUFFIX}" \
+              --title "MoreHelm ${TAG}${TITLE_SUFFIX}" \
               --notes-file "$NOTES_FILE" \
               "${RELEASE_FLAG[@]}" \
               --generate-notes

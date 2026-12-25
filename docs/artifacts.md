@@ -10,7 +10,7 @@ server-side (versioned, editable, exportable, and optionally publishable via
 org-internal share links `GET /api/artifacts/shared/:token`) and listed in the
 **Artifacts library** (left sidebar → **Artifacts**). Documents, sheets, slides,
 and apps are materialized from fenced assistant output; `model3d` artifacts are
-created by the sandboxed `overseeker-cad` MCP tools (`cad_run_build123d`,
+created by the sandboxed `morehelm-cad` MCP tools (`cad_run_build123d`,
 `cad_ingest_model`) or direct 3D model upload (`POST /api/artifacts/import-3d`).
 See "Stored rich artifacts" and "3D CAD & Model Artifacts (`model3d`)" below.
 
@@ -206,7 +206,7 @@ comment anchors (`model3d_point`):
 - `artifact_blobs(id, org_id, sha256, mime_type, filename, byte_length, data,
   created_by, created_at)` — org-scoped immutable binary payloads (`.glb`,
   `.step`, `.stl`, `.3mf`, preview `.png`, capped at 25 MiB per blob) referenced
-  by compact `overseeker.model3d.v1` JSON manifests so binary payloads never
+  by compact `morehelm.model3d.v1` JSON manifests so binary payloads never
   bloat `rich_artifact_versions.content`.
 
 Caps: content ≤ 1,000,000 characters per version; title ≤ 200
@@ -341,7 +341,7 @@ layer, the Artifacts library organizes shared org output.
 
 ## 3D CAD & Model Artifacts (`model3d`)
 
-Overseeker provides native Tier 2 3D design and CAD inspection without relying
+MoreHelm provides native Tier 2 3D design and CAD inspection without relying
 on external CDNs or bare host Python execution.
 
 ### Offline bundled Three.js viewport
@@ -376,7 +376,7 @@ non-`data:` URI, and provides:
   comments are for review and collaboration; inline `@ai` text patching is
   disabled for `model3d` manifests — update geometry instead via the parametric
   sliders (`POST /api/artifacts/:id/rebuild`) or by iterating in chat with
-  `overseeker-cad`.
+  `morehelm-cad`.
 - **1-click CAD exports:** download `.step`, `.stl`, `.3mf`, `.glb`, or `.py`
   for any version from the viewer toolbar or `GET /api/artifacts/:id/export`.
 - **Graceful WebGL fallback:** if WebGL cannot initialize (headless CI, older
@@ -390,10 +390,10 @@ Parametric CAD generation and `.step`/`.stp`/`.stl`/`.3mf`/`.glb` normalization
 run strictly inside an isolated container (`deploy/cad-runner/Dockerfile` +
 `deploy/cad-runner/runner.py`, orchestrated by `apps/server/src/cad-runner.ts`):
 
-- **Default image:** `ghcr.io/hzumbru1/overseeker-cad-runner:latest`
+- **Default image:** `ghcr.io/hzumbru1/morehelm-cad-runner:latest`
   (multi-arch `linux/amd64` + `linux/arm64`, Python 3.12 + `build123d` +
   `trimesh` + `numpy`, non-root UID `1000` `caduser`), overridable via
-  `OVERSEEKER_CAD_RUNNER_IMAGE`.
+  `MOREHELM_CAD_RUNNER_IMAGE`.
 - **Fail-closed sandbox flags & `--stdio` tar streaming (zero host bind mounts):**
   every invocation passes `--rm -i --network=none`, `--cap-drop=ALL`,
   `--security-opt=no-new-privileges`, `--read-only`,
@@ -420,10 +420,10 @@ run strictly inside an isolated container (`deploy/cad-runner/Dockerfile` +
   rejects tar symlinks/hardlinks/traversal, and strips host paths from
   stderr/errors.
 
-### Run-scoped `overseeker-cad` MCP bridge & SolidWorks / Autodesk interoperability
+### Run-scoped `morehelm-cad` MCP bridge & SolidWorks / Autodesk interoperability
 
 During eligible chat runs, the hub mints a short-lived SHA-256-hashed bearer
-grant for the run-scoped MCP endpoint `POST /api/cad/mcp` (`overseeker-cad`,
+grant for the run-scoped MCP endpoint `POST /api/cad/mcp` (`morehelm-cad`,
 revoked automatically when the run finishes or cancels) exposing two tools:
 
 - `cad_run_build123d({ title, script, parameters?, artifactId? })` — runs a
@@ -437,12 +437,12 @@ revoked automatically when the run finishes or cancels) exposing two tools:
 **Connecting SolidWorks and Autodesk (Fusion / Inventor / AutoCAD) MCP servers:**
 
 1. Pair the Windows or macOS workstation running SolidWorks or Autodesk CAD as
-   an Overseeker device. Because desktop CAD COM/IPC automation talks directly
+   a MoreHelm device. Because desktop CAD COM/IPC automation talks directly
    to the local CAD application, configure that workstation's sandbox mode as
    `none` (**No Sandbox**) — see
    [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](AGENT-SETUP-SECURITY-TROUBLESHOOT.md).
 2. Configure your SolidWorks MCP or Autodesk Fusion / Inventor / AutoCAD MCP
-   server in Overseeker so your AI agent can drive native CAD modeling and
+   server in MoreHelm so your AI agent can drive native CAD modeling and
    export a `.step` / `.stp` / `.stl` / `.3mf` / `.glb` file on that machine.
 3. After exporting, the agent invokes `cad_ingest_model` with the exported
    `devicePath` (for example `C:\Users\demo\Exports\Main Bracket.step`) and

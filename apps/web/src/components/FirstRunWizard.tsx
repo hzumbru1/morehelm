@@ -5,7 +5,7 @@ import type {
   DiscoveredModelServer,
   HubOpenTerminalStatus,
   LocalProviderKind,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   connectHubOpenTerminal,
   createDevice,
@@ -37,7 +37,7 @@ import {
   Tag,
 } from '../ui/index.js'
 
-const FIRST_RUN_DISMISSED_PREFIX = 'overseeker:first-run-wizard-dismissed:'
+const FIRST_RUN_DISMISSED_PREFIX = 'morehelm:first-run-wizard-dismissed:'
 
 export function firstRunWizardStorageKey(userId: string): string {
   return `${FIRST_RUN_DISMISSED_PREFIX}${userId}`
@@ -119,7 +119,7 @@ interface TauriWindow {
   }
 }
 
-/** True when the SPA is running inside the Overseeker Tauri desktop shell. */
+/** True when the SPA is running inside the MoreHelm Tauri desktop shell. */
 export function isTauriDesktop(): boolean {
   if (typeof window === 'undefined') return false
   const w = window as unknown as TauriWindow
@@ -136,7 +136,7 @@ function formatTauriBridgeError(err: unknown): { message: string; outdatedShell:
     return {
       outdatedShell: true,
       message:
-        'This desktop app version predates automatic local setup. Install Overseeker Desktop v0.3.1+ from GitHub Releases (or use Check for Updates), or use the 1-command pairing option below.',
+        'This desktop app version predates automatic local setup. Install MoreHelm Desktop v0.3.1+ from GitHub Releases (or use Check for Updates), or use the 1-command pairing option below.',
     }
   }
   return { outdatedShell: false, message: raw }
@@ -729,7 +729,7 @@ export function FirstRunWizard({
       ? ''
       : pairOsTab === 'unix'
         ? `curl -fsSL ${cleanHub}/install.sh | bash -s -- --mode node --hub ${cleanHub} --pair-code ${pairing.code}${unixSandboxArgs}`
-        : `irm ${cleanHub}/install.ps1 -OutFile "$env:TEMP\\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\overseeker-install.ps1" -Mode node -Hub ${cleanHub} -PairCode ${pairing.code}${winSandboxArgs}`
+        : `irm ${cleanHub}/install.ps1 -OutFile "$env:TEMP\\morehelm-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\morehelm-install.ps1" -Mode node -Hub ${cleanHub} -PairCode ${pairing.code}${winSandboxArgs}`
   const secondsLeft = pairing
     ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000))
     : 0
@@ -1236,7 +1236,7 @@ export function FirstRunWizard({
             <SectionCard
               layer="02"
               title="You’re ready to start chatting"
-              description="Overseeker will open New Chat with your computer and model preselected."
+              description="MoreHelm will open New Chat with your computer and model preselected."
             >
               <div className="first-run-summary-list">
                 <div className="first-run-summary-row">

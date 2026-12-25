@@ -91,7 +91,7 @@ function renderState(state) {
     currentTitle.textContent = 'No active tab'
     currentOrigin.textContent = ''
     toggleTabBtn.disabled = true
-    toggleTabBtn.textContent = 'Allow Overseeker on this tab'
+    toggleTabBtn.textContent = 'Allow MoreHelm on this tab'
     toggleTabBtn.className = 'btn primary'
   } else if (!tab.approvable) {
     currentTitle.textContent = tab.title || 'Internal browser page'
@@ -108,7 +108,7 @@ function renderState(state) {
       toggleTabBtn.className = 'btn danger'
     } else {
       toggleTabBtn.textContent = state.paired
-        ? 'Allow Overseeker on this tab'
+        ? 'Allow MoreHelm on this tab'
         : 'Connect to hub first'
       toggleTabBtn.className = 'btn primary'
     }
@@ -175,7 +175,7 @@ toggleTabBtn.addEventListener('click', async () => {
   } else {
     const res = await sendMessage({ action: 'approveCurrentTab' })
     if (!res.ok) showError(res.error || 'Failed to approve tab.')
-    else showOk('Overseeker can now access this tab when "My Chrome" is enabled in chat.')
+    else showOk('MoreHelm can now access this tab when "My Chrome" is enabled in chat.')
   }
   await refresh()
 })
@@ -203,7 +203,7 @@ connectForm.addEventListener('submit', async (event) => {
       showError(res.error || 'Failed to connect.')
     } else {
       bearerTokenInput.value = ''
-      showOk('Connected to your Overseeker hub.')
+      showOk('Connected to your MoreHelm hub.')
     }
     await refresh()
   } finally {

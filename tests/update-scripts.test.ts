@@ -23,7 +23,7 @@ const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8'
 const REAL_NODE = process.execPath
 
 function temporaryDirectory(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'overseeker-update-test-'))
+  const directory = mkdtempSync(join(tmpdir(), 'morehelm-update-test-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return directory
 }
@@ -49,7 +49,7 @@ function createFixture(t, options = {}) {
   const root = temporaryDirectory(t)
   const prefix = join(root, 'prefix with spaces')
   const source = join(prefix, 'src')
-  const app = options.legacyLayout ? join(source, 'overseeker') : source
+  const app = options.legacyLayout ? join(source, 'morehelm') : source
   const data = join(prefix, "data $literal 'quoted'")
   const etc = join(prefix, 'etc')
   const nodeBin = join(prefix, 'node', 'bin')
@@ -62,7 +62,7 @@ function createFixture(t, options = {}) {
   }
   mkdirSync(join(app, 'apps', 'server'), { recursive: true })
   mkdirSync(join(app, 'apps', 'web', 'dist'), { recursive: true })
-  writeFileSync(join(app, 'package.json'), '{"name":"overseeker","private":true}\n')
+  writeFileSync(join(app, 'package.json'), '{"name":"morehelm","private":true}\n')
   writeFileSync(join(app, 'package-lock.json'), '{"lockfileVersion":3}\n')
   writeFileSync(join(app, 'apps', 'server', 'package.json'), '{"name":"server"}\n')
   writeFileSync(join(app, 'apps', 'web', 'dist', 'index.html'), 'test bundle\n')
@@ -78,7 +78,7 @@ function createFixture(t, options = {}) {
   writeFileSync(join(data, 'original.txt'), 'old database contents\n')
 
   const databaseUrl = options.postgres
-    ? 'postgres://overseeker:super-secret-do-not-print@127.0.0.1:5432/overseeker'
+    ? 'postgres://morehelm:super-secret-do-not-print@127.0.0.1:5432/morehelm'
     : `pglite://${data}`
   const env = [
     "PORT='8877'",
@@ -170,7 +170,7 @@ exit 0
     TEST_STATE: state,
     TEST_DATA_DIR: data,
     TEST_UNAME_S: 'Darwin',
-    OVERSEEKER_HEALTH_TIMEOUT: '1',
+    MOREHELM_HEALTH_TIMEOUT: '1',
   }
   return { root, prefix, source, app, data, etc, state, commandLog, marker, oldCommit, environment }
 }
@@ -212,14 +212,14 @@ test('dry-run parses quoted env safely, plans all steps, and changes nothing', (
   assert.equal(status.stdout.trim(), '', 'dry-run left checkout dirty')
 })
 
-test('legacy overseeker/ subdirectory checkout layout still works in dry-run', (t) => {
+test('legacy morehelm/ subdirectory checkout layout still works in dry-run', (t) => {
   const fixture = createFixture(t, { legacyLayout: true })
   const result = run('bash', [UPDATE_SH, '--prefix', fixture.prefix, '--source', fixture.source, '--dry-run'], {
     env: fixture.environment,
   })
   const output = updaterOutput(result)
   assert.equal(result.status, 0, output)
-  assert.match(output, /app: .*\/overseeker/)
+  assert.match(output, /app: .*\/morehelm/)
   assert.match(output, /git pull --ff-only/)
   assert.match(output, /run build -w apps\/web/)
 })
@@ -245,7 +245,7 @@ test('PostgreSQL dry-run redacts the connection string and requires no backup to
   assert.match(output, /database backup mode: postgres/)
   assert.match(output, /pg_dump the current database/)
   assert.match(output, /connection string redacted/)
-  assert.doesNotMatch(output, /super-secret-do-not-print|postgres:\/\/overseeker/)
+  assert.doesNotMatch(output, /super-secret-do-not-print|postgres:\/\/morehelm/)
   assert.equal(existsSync(join(fixture.prefix, 'backups')), false)
 })
 
@@ -295,8 +295,8 @@ test('health failure rolls back source/config/PGlite and preserves failed data',
 
   const commands = readCommandLog(fixture)
   assert.match(commands, new RegExp(`git checkout --force -B main ${fixture.oldCommit}`))
-  assert.match(commands, /systemctl --user stop overseeker-server\.service/)
-  assert.match(commands, /systemctl --user restart overseeker-server\.service/)
+  assert.match(commands, /systemctl --user stop morehelm-server\.service/)
+  assert.match(commands, /systemctl --user restart morehelm-server\.service/)
   assert.doesNotMatch(commands, /open-terminal/i)
   assert.equal((commands.match(/^npm ci --include=dev$/gm) || []).length, 2, 'new and rollback builds both ran npm ci')
   assert.equal((commands.match(/^npm run typecheck$/gm) || []).length, 2)
@@ -338,7 +338,7 @@ test('PostgreSQL health failure preserves a separate failed dump before restore'
   const output = updaterOutput(result)
   assert.notEqual(result.status, 0)
   assert.match(output, /rollback completed and the old version is healthy/)
-  assert.doesNotMatch(output, /super-secret-do-not-print|postgres:\/\/overseeker/)
+  assert.doesNotMatch(output, /super-secret-do-not-print|postgres:\/\/morehelm/)
   const backups = readdirSync(join(fixture.prefix, 'backups'))
   assert.equal(backups.length, 1)
   const backup = join(fixture.prefix, 'backups', backups[0])
@@ -356,7 +356,7 @@ test('update.ps1 is ASCII-only and keeps destructive operations narrowly scoped'
   assert.deepEqual(nonAscii, [], 'PowerShell file must be ASCII-only for Windows PowerShell 5.1')
   const content = bytes.toString('ascii')
   assert.match(content, /#Requires -Version 5\.1/)
-  assert.match(content, /\$ServerTaskName = 'Overseeker Server'/)
+  assert.match(content, /\$ServerTaskName = 'MoreHelm Server'/)
   assert.match(content, /Invoke-NativeInDirectory.*git/s)
   assert.doesNotMatch(content, /Remove-Item[^\n]*-Recurse/)
   const removals = content.split('\n').filter((line) => /^\s*Remove-Item\b/.test(line))
@@ -368,11 +368,11 @@ test('PowerShell parser accepts update.ps1 when pwsh is available', (t) => {
   const parserProgram = [
     '$tokens = $null',
     '$errors = $null',
-    '[void][System.Management.Automation.Language.Parser]::ParseFile($env:OVERSEEKER_UPDATE_PS1, [ref]$tokens, [ref]$errors)',
+    '[void][System.Management.Automation.Language.Parser]::ParseFile($env:MOREHELM_UPDATE_PS1, [ref]$tokens, [ref]$errors)',
     'if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }',
   ].join('; ')
   const result = run('pwsh', ['-NoProfile', '-NonInteractive', '-Command', parserProgram], {
-    env: { ...process.env, OVERSEEKER_UPDATE_PS1: UPDATE_PS1 },
+    env: { ...process.env, MOREHELM_UPDATE_PS1: UPDATE_PS1 },
   })
   if (result.error && result.error.code === 'ENOENT') {
     t.skip('pwsh is not available; run the parser check on Windows PowerShell 5.1 or PowerShell 7')
@@ -402,7 +402,7 @@ function createDockerUpdateFixture(t, failHealthTimes) {
   writeFileSync(join(appDir, 'docker-compose.yml'), 'services: {}\n')
   writeFileSync(
     join(appDir, '.env'),
-    "OVERSEEKER_PORT='18999'\nPOSTGRES_PASSWORD=test\nINSTANCE_SECRET_KEY=test\n",
+    "MOREHELM_PORT='18999'\nPOSTGRES_PASSWORD=test\nINSTANCE_SECRET_KEY=test\n",
   )
 
   writeExecutable(join(fakeBin, 'docker'), `#!/bin/sh
@@ -465,9 +465,9 @@ test('docker-update saves a rollback tag before rebuilding and exits 0 when heal
   })
   const output = updaterOutput(result)
   assert.equal(result.status, 0, output)
-  assert.match(output, /rollback point saved: overseeker:rollback/)
+  assert.match(output, /rollback point saved: morehelm:rollback/)
   const log = readCommandLog(fixture)
-  const tagIndex = log.indexOf('docker tag sha256:oldimage overseeker:rollback')
+  const tagIndex = log.indexOf('docker tag sha256:oldimage morehelm:rollback')
   const rebuildIndex = log.indexOf('docker compose up -d --build')
   assert.ok(tagIndex >= 0, `rollback tag missing from the command log:\n${log}`)
   assert.ok(rebuildIndex > tagIndex, 'the rollback tag must be saved before the rebuild replaces the image')
@@ -483,11 +483,11 @@ test('docker-update rolls back to the previous image when the update never becom
   })
   const output = updaterOutput(result)
   assert.equal(result.status, 5, output)
-  assert.match(output, /rolling back to overseeker:rollback/)
+  assert.match(output, /rolling back to morehelm:rollback/)
   assert.match(output, /rollback complete/)
   const log = readCommandLog(fixture)
   const rebuildIndex = log.indexOf('docker compose up -d --build')
-  const restoreTagIndex = log.indexOf('docker tag overseeker:rollback overseeker:local')
+  const restoreTagIndex = log.indexOf('docker tag morehelm:rollback morehelm:local')
   const restoreUpIndex = log.indexOf('docker compose up -d --no-build')
   assert.ok(restoreTagIndex > rebuildIndex, 'the restore must follow the failed update')
   assert.ok(restoreUpIndex > restoreTagIndex, 'the restore restarts from the saved tag without rebuilding')

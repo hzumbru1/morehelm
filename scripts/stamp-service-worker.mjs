@@ -18,11 +18,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const REPO_ROOT = resolve(dirname(SCRIPT_PATH), '..')
 
-export const BUILD_VERSION_PLACEHOLDER = '__OVERSEEKER_BUILD_VERSION__'
-export const CORE_ASSETS_PLACEHOLDER = '__OVERSEEKER_CORE_ASSETS__'
-export const OPTIONAL_ASSETS_PLACEHOLDER = '__OVERSEEKER_OPTIONAL_ASSETS__'
+export const BUILD_VERSION_PLACEHOLDER = '__MOREHELM_BUILD_VERSION__'
+export const CORE_ASSETS_PLACEHOLDER = '__MOREHELM_CORE_ASSETS__'
+export const OPTIONAL_ASSETS_PLACEHOLDER = '__MOREHELM_OPTIONAL_ASSETS__'
 
-const LOCAL_ORIGIN = 'https://overseeker-build.invalid'
+const LOCAL_ORIGIN = 'https://morehelm-build.invalid'
 const OFFLINE_URL = '/offline.html'
 
 // These files are useful offline but an unavailable icon/manifest must not
@@ -173,7 +173,7 @@ export async function stampServiceWorker({
   }
 
   const digest = createHash('sha256')
-  digest.update('overseeker-service-worker-build-v1\0')
+  digest.update('morehelm-service-worker-build-v1\0')
   digest.update(packageJson.version)
   digest.update('\0template\0')
   digest.update(template)
@@ -187,7 +187,7 @@ export async function stampServiceWorker({
   }
 
   const safePackageVersion = packageJson.version.replace(/[^A-Za-z0-9._-]/g, '-')
-  const version = `overseeker-${safePackageVersion}-${digest.digest('hex').slice(0, 16)}`
+  const version = `morehelm-${safePackageVersion}-${digest.digest('hex').slice(0, 16)}`
   let output = replacePlaceholder(template, BUILD_VERSION_PLACEHOLDER, JSON.stringify(version))
   output = replacePlaceholder(output, CORE_ASSETS_PLACEHOLDER, assetList(coreAssets))
   output = replacePlaceholder(output, OPTIONAL_ASSETS_PLACEHOLDER, assetList(optionalAssets))

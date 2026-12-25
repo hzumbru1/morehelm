@@ -7,7 +7,7 @@ import {
   diffContextSnapshots,
   estimateTokens,
   type ContextSnapshot,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'

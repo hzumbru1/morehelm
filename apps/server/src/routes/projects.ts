@@ -29,7 +29,7 @@
  * instructions or file contents.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Project, ProjectSearchResponse } from '@overseeker/shared'
+import type { Project, ProjectSearchResponse } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

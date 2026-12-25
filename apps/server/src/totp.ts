@@ -94,7 +94,7 @@ export function buildOtpAuthUri(input: {
   accountEmail: string
   secretBase32: string
 }): string {
-  const issuer = input.issuer ?? 'Overseeker'
+  const issuer = input.issuer ?? 'MoreHelm'
   const label = encodeURIComponent(`${issuer}:${input.accountEmail}`)
   const params = new URLSearchParams({
     secret: input.secretBase32,

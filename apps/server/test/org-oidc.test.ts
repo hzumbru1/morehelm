@@ -134,8 +134,8 @@ describe('GET/PUT /api/org/oidc', () => {
       issuer: 'https://idp.example.com/realms/acme',
       defaultRole: 'admin',
       groupRoleMapping: [
-        { group: 'overseeker-admins', role: 'admin' },
-        { group: 'overseeker-owners', role: 'owner' },
+        { group: 'morehelm-admins', role: 'admin' },
+        { group: 'morehelm-owners', role: 'owner' },
       ],
     })
     expect(status).toBe(200)

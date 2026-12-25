@@ -38,7 +38,7 @@ import type {
   ScheduledTaskRun,
   ScheduledTaskRunKind,
   ScheduledTaskRunStatus,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
 import { AUDIT_ACTIONS, writeAudit } from './audit.js'

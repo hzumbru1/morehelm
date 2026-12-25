@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { LegalAcceptanceStatus, LegalDocuments } from '@overseeker/shared'
+import type { LegalAcceptanceStatus, LegalDocuments } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -23,7 +23,7 @@ export { CURRENT_TERMS_VERSION, hasAcceptedCurrentTerms }
 export const LICENSE_NAME = 'Apache-2.0'
 
 const SUMMARY =
-  'Overseeker is self-hosted software licensed under Apache-2.0 and provided strictly "AS IS", ' +
+  'MoreHelm is self-hosted software licensed under Apache-2.0 and provided strictly "AS IS", ' +
   'without warranty or author liability. Deploying organizations and users assume sole ' +
   'responsibility for infrastructure security, credentials, AI agent actions, MCP tools, and compliance.'
 
@@ -33,17 +33,17 @@ http://www.apache.org/licenses/
 7. Disclaimer of Warranty. Licensor provides the Work on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
 8. Limitation of Liability. In no event and under no legal theory shall any Contributor be liable for any direct, indirect, special, incidental, or consequential damages arising out of the use or inability to use the Work.`
 
-const FALLBACK_TERMS = `# Overseeker — Self-Hosted Software Terms of Use & Operator Responsibility Agreement
+const FALLBACK_TERMS = `# MoreHelm — Self-Hosted Software Terms of Use & Operator Responsibility Agreement
 
 Version: ${CURRENT_TERMS_VERSION}
 
 THE SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND. TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE AUTHORS ACCEPT NO LIABILITY FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES. DEPLOYING ORGANIZATIONS AGREE TO INDEMNIFY AND HOLD HARMLESS THE AUTHORS AND ASSUME SOLE RESPONSIBILITY FOR SECURITY, COMPLIANCE, AND AI AGENT ACTIONS.`
 
-const FALLBACK_DISCLAIMER = `# Overseeker — Software & Autonomous AI Agent Risk Disclaimer
+const FALLBACK_DISCLAIMER = `# MoreHelm — Software & Autonomous AI Agent Risk Disclaimer
 
 Version: ${CURRENT_TERMS_VERSION}
 
-Overseeker connects AI models to real machines, terminals, filesystems, desktop GUIs, and MCP servers. It is provided "AS IS" with zero author liability. Always review AI actions and isolate sensitive environments.`
+MoreHelm connects AI models to real machines, terminals, filesystems, desktop GUIs, and MCP servers. It is provided "AS IS" with zero author liability. Always review AI actions and isolate sensitive environments.`
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 

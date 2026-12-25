@@ -136,7 +136,7 @@ readiness probe with a 60 s budget):
 
 - Image `ghcr.io/open-webui/open-terminal:latest` — configurable via the
   stored `openTerminalImage` setting (Settings → Instance) → `OPEN_TERMINAL_IMAGE`
-  env → built-in default. Container `overseeker-ot-<org>-<id>`, container port
+  env → built-in default. Container `morehelm-ot-<org>-<id>`, container port
   **8000**, single home volume `<name>-home:/home/user`, env
   `OPEN_TERMINAL_API_KEY=<generated token>`, `--restart unless-stopped`.
 - Creates **both** a `devices` row (kind `open-terminal`, loopback baseUrl,

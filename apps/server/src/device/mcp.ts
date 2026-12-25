@@ -340,7 +340,7 @@ function normalizeOtPath(raw: string): string {
 }
 
 /**
- * Compute the native extension directory path (`~/.overseeker/extensions/<slug>/<sha256-16>`)
+ * Compute the native extension directory path (`~/.morehelm/extensions/<slug>/<sha256-16>`)
  * for resolving `${__dirname}` on a device whose home directory is `homeDir`.
  */
 export function buildMcpBundleExtensionDir(
@@ -359,9 +359,9 @@ export function buildMcpBundleExtensionDir(
   const trimmed = homeDir.replace(/[\\/]+$/, '')
   if (isWindows) {
     const winHome = trimmed.replace(/\//g, '\\')
-    return `${winHome}\\.overseeker\\extensions\\${serverName}\\${shortHash}`
+    return `${winHome}\\.morehelm\\extensions\\${serverName}\\${shortHash}`
   }
-  return `${trimmed}/.overseeker/extensions/${serverName}/${shortHash}`
+  return `${trimmed}/.morehelm/extensions/${serverName}/${shortHash}`
 }
 
 function buildOtExtensionPaths(
@@ -370,7 +370,7 @@ function buildOtExtensionPaths(
   sha256?: string,
 ): { otRoot: string; otVersionDir?: string } {
   const otHome = normalizeOtPath(homeDir)
-  const otRoot = `${otHome}/.overseeker/extensions/${serverName}`
+  const otRoot = `${otHome}/.morehelm/extensions/${serverName}`
   return sha256
     ? { otRoot, otVersionDir: `${otRoot}/${sha256.slice(0, 16)}` }
     : { otRoot }
@@ -447,7 +447,7 @@ async function deleteDeviceSubtreeBestEffort(
 }
 
 /**
- * Best-effort safe cleanup of `~/.overseeker/extensions/<slug>/` on an
+ * Best-effort safe cleanup of `~/.morehelm/extensions/<slug>/` on an
  * `open-terminal` device (never fails removal if missing or unsupported).
  */
 export async function cleanupDeviceMcpExtensionDir(
@@ -499,7 +499,7 @@ async function ensureMcpbBundleUnpackedOnDevice(
 
   await writeOpenTerminalFile(config, markerPath, `${bundle.sha256}\n`)
 
-  // Best-effort prune older hash versions of this extension under `~/.overseeker/extensions/<slug>/`.
+  // Best-effort prune older hash versions of this extension under `~/.morehelm/extensions/<slug>/`.
   const keepDirName = bundle.sha256.slice(0, 16)
   try {
     const siblings = await listOpenTerminalFiles(config, otRoot)
@@ -520,7 +520,7 @@ async function ensureMcpbBundleUnpackedOnDevice(
  * Deliver one hub-managed MCP server to a device's OpenCode config.
  *
  * When `options.bundle` is provided, verifies & unpacks the `.mcpb` archive into
- * `~/.overseeker/extensions/<name>/<sha256-16>` (skipped when `.overseeker-bundle-sha256`
+ * `~/.morehelm/extensions/<name>/<sha256-16>` (skipped when `.morehelm-bundle-sha256`
  * already matches) and resolves `${__dirname}` in `command` and `environment`
  * before merging into `opencode.json`. The returned `deliveredHash` reflects the
  * resolved on-device entry.
@@ -587,7 +587,7 @@ export async function deliverMcpServerToDevice(
 
 /**
  * Remove a previously delivered MCP server from a device's OpenCode config,
- * and best-effort clean up `~/.overseeker/extensions/<name>/` when removed or absent.
+ * and best-effort clean up `~/.morehelm/extensions/<name>/` when removed or absent.
  *
  * `changed` means the on-device entry is no longer the delivered one;
  * `absent` means the file already holds no entry for the name. With

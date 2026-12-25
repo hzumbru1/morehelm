@@ -125,7 +125,7 @@ async fn poll_once(app: &AppHandle, seen: &mut Option<HashSet<String>>) {
         let title = entry
             .get("title")
             .and_then(|value| value.as_str())
-            .unwrap_or("Overseeker");
+            .unwrap_or("MoreHelm");
         let body_text = entry
             .get("body")
             .and_then(|value| value.as_str())
@@ -144,7 +144,7 @@ async fn poll_once(app: &AppHandle, seen: &mut Option<HashSet<String>>) {
             .body(body_text)
             .show()
         {
-            eprintln!("[overseeker-desktop] cannot show OS notification: {err}");
+            eprintln!("[morehelm-desktop] cannot show OS notification: {err}");
         }
     }
 }
@@ -220,8 +220,8 @@ mod tests {
 
     #[test]
     fn deep_link_keeps_hub_path() {
-        let hub = Url::parse("https://example.com/overseeker").expect("hub url");
+        let hub = Url::parse("https://example.com/morehelm").expect("hub url");
         let url = deep_link(&hub, "conv-9").expect("deep link");
-        assert_eq!(url.as_str(), "https://example.com/overseeker?c=conv-9");
+        assert_eq!(url.as_str(), "https://example.com/morehelm?c=conv-9");
     }
 }

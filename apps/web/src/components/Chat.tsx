@@ -36,8 +36,8 @@ import type {
   UserOrgSkillSettings,
   VoiceCapabilities,
   WebSearchSettingsView,
-} from '@overseeker/shared'
-import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
+} from '@morehelm/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelSwitchWarning, slashCommandQuery } from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -125,7 +125,7 @@ import {
   timelineHasSteps,
   timelineText,
   timelineTools,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   Banner,
   Button,
@@ -747,7 +747,7 @@ export function Chat({
   inputRef.current = input
 
   const sidePane = useResizablePane({
-    storageKey: 'overseeker-pane-chat-side',
+    storageKey: 'morehelm-pane-chat-side',
     defaultWidth: 476,
     minWidth: 320,
     maxWidth: 760,
@@ -1772,7 +1772,7 @@ export function Chat({
         if (
           event.ok !== false &&
           matchingTool &&
-          /(?:cad_run_build123d|cad_ingest_model|overseeker[_-]?cad)/i.test(matchingTool.name)
+          /(?:cad_run_build123d|cad_ingest_model|morehelm[_-]?cad)/i.test(matchingTool.name)
         ) {
           setStored3dRefreshKey((key) => key + 1)
         }
@@ -2054,7 +2054,7 @@ export function Chat({
   }, [input])
 
   // Consume a desktop screenshot-to-chat handoff (`?screenshot=<id>` or
-  // `overseeker:screenshot` CustomEvent) straight into composer attachments (NEW-23).
+  // `morehelm:screenshot` CustomEvent) straight into composer attachments (NEW-23).
   const consumedScreenshotRef = useRef<string | null>(null)
   const onScreenshotConsumedRef = useRef(onPendingScreenshotConsumed)
   onScreenshotConsumedRef.current = onPendingScreenshotConsumed
@@ -2432,7 +2432,7 @@ export function Chat({
   /**
    * Apply a `/` completion: saved prompts expand their body (selecting the first
    * `{{variable}}` placeholder), while skills and plugins insert `/slug ` so
-   * both Overseeker's skill prompt block and OpenCode's native command/skill
+   * both MoreHelm's skill prompt block and OpenCode's native command/skill
    * discovery trigger cleanly.
    */
   function selectSlashItem(item: SlashCompletionItem) {
@@ -3488,7 +3488,7 @@ export function Chat({
             )}
             <p className="muted small">
               {isChromeApproval
-                ? 'Allowing covers clicking, filling non-password fields, and scrolling on tabs you approved in the Overseeker Chrome extension for the rest of this run. Switching My Chrome off below stops it immediately. Denying keeps tab reading and screenshots working. If nobody answers by '
+                ? 'Allowing covers clicking, filling non-password fields, and scrolling on tabs you approved in the MoreHelm Chrome extension for the rest of this run. Switching My Chrome off below stops it immediately. Denying keeps tab reading and screenshots working. If nobody answers by '
                 : "Allowing covers clicking, typing, key presses and scrolling for the rest of this run, without asking again. It doesn't carry to the next run, and switching Computer use off above stops it immediately. Denying means no desktop actions for the rest of this run, while looking at the screen keeps working. If nobody answers by "}
               {new Date(computerApproval.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })},
               the hub treats the silence as no.
@@ -3851,7 +3851,7 @@ export function Chat({
               ? 'Restore this conversation to send new messages'
               : planMode
                 ? 'Plan with the agent… (plan mode: no file edits or terminal commands)'
-                : 'Message Overseeker… (Enter sends, Shift+Enter adds a line)'
+                : 'Message MoreHelm… (Enter sends, Shift+Enter adds a line)'
           }
           disabled={Boolean(conversation.archivedAt)}
           value={input}

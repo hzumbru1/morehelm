@@ -1,5 +1,5 @@
 /**
- * End-to-end tests for Hub Browser Extension Bridge ("Overseeker in Chrome"):
+ * End-to-end tests for Hub Browser Extension Bridge ("MoreHelm in Chrome"):
  *  - Pairing token mint/list/revoke + cross-user isolation + member offboarding cleanup
  *  - Extension relay heartbeat/poll/result round-trip (JSON & SSE) + chrome-extension Origin safety
  *  - Run-scoped MCP endpoint (`POST/DELETE /api/browser-bridge/mcp`)
@@ -13,7 +13,7 @@
 import { randomBytes } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { FastifyInstance } from 'fastify'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { createDb, newId, nowIso, type Db } from '../src/db.js'
 import { createSession, hashPassword } from '../src/auth.js'
@@ -56,7 +56,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
   ])
   const token = await createSession(db, userId, 'password')
   const csrf = randomBytes(32).toString('base64url')
-  return { userId, cookie: `wb_session=${token}; overseeker_csrf=${csrf}`, csrf }
+  return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
 }
 
 function injectSession(
@@ -678,7 +678,7 @@ describe('hub Chrome extension browser bridge', () => {
     const redactedCall = redact({
       type: 'tool.call',
       id: 'tc-chrome-1',
-      name: 'overseeker-chrome_chrome_fill',
+      name: 'morehelm-chrome_chrome_fill',
       args: { tabId: 101, selector: '#email', value: 'private@example.test' },
     })
     expect(redactedCall).toEqual({

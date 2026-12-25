@@ -8,7 +8,7 @@
  * Every database call is async (Postgres dialect: `$1` placeholders, see db.ts).
  */
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
-import type { Org, Role, SessionUser, User } from '@overseeker/shared'
+import type { Org, Role, SessionUser, User } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 
@@ -660,7 +660,7 @@ export async function primarySessionUser(db: Db, userId: string): Promise<Sessio
   if (!row) return null
   const workspacesEnabled =
     ['1', 'true', 'yes', 'on'].includes(
-      (process.env.OVERSEEKER_ENABLE_WORKSPACES ?? '').trim().toLowerCase(),
+      (process.env.MOREHELM_ENABLE_WORKSPACES ?? '').trim().toLowerCase(),
     ) || Boolean(row.has_workspaces)
   return {
     user: { id: row.user_id, email: row.email, name: row.name },

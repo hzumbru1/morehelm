@@ -1,30 +1,30 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    One-command Windows installer for an Overseeker hub or device node.
+    One-command Windows installer for a MoreHelm hub or device node.
 
 .DESCRIPTION
-    Installs (or updates) Overseeker on Windows without administrator rights
+    Installs (or updates) MoreHelm on Windows without administrator rights
     wherever possible:
 
-      1. clones or updates the repository into %USERPROFILE%\.overseeker\src
-         using git (legacy src\overseeker checkouts remain supported);
+      1. clones or updates the repository into %USERPROFILE%\.morehelm\src
+         using git (legacy src\morehelm checkouts remain supported);
       2. ensures Node.js 24.9+ (an existing install, winget's OpenJS.NodeJS.LTS,
-         or the official per-user zip under %USERPROFILE%\.overseeker\node);
+         or the official per-user zip under %USERPROFILE%\.morehelm\node);
       3. runs "npm ci" and builds the web bundle when this machine is a hub;
       4. installs uv (a pinned release zip, SHA-256 verified against the
          checksum Astral publishes with it) and the open-terminal tool, and
          generates/reuses an API key;
       5. for a fresh hub, generates/reuses 32-byte INSTANCE_SECRET_KEY and
-         OVERSEEKER_SETUP_TOKEN values in etc\hub.env (current-user-only ACL),
+         MOREHELM_SETUP_TOKEN values in etc\hub.env (current-user-only ACL),
          disables later public registration/local PTY by default, and shows the
          setup token once; existing hub secrets are never rotated;
       6. registers per-user Scheduled Tasks that start at logon and run
          src\scripts\install\windows-task.ps1:
-           - hub:  "Overseeker Server" (HOST=127.0.0.1, PORT=8787, file-backed
-                   PGlite in %USERPROFILE%\.overseeker\data) and
-                   "Overseeker Open Terminal" (127.0.0.1:18080);
-           - node: "Overseeker Open Terminal" only.
+           - hub:  "MoreHelm Server" (HOST=127.0.0.1, PORT=8787, file-backed
+                   PGlite in %USERPROFILE%\.morehelm\data) and
+                   "MoreHelm Open Terminal" (127.0.0.1:18080);
+           - node: "MoreHelm Open Terminal" only.
 
     Re-running the same command is safe: it briefly stops the tasks it manages
     (Windows locks loaded executables and node_modules), updates the checkout
@@ -37,22 +37,22 @@
     shell is already elevated (the Node.js MSI is machine-wide).
 
 .PARAMETER Source
-    Optional path to a local Overseeker checkout (repository root or legacy
-    overseeker\ subdirectory). When set, the installer skips git clone/fetch
+    Optional path to a local MoreHelm checkout (repository root or legacy
+    morehelm\ subdirectory). When set, the installer skips git clone/fetch
     and builds this checkout.
 
 .PARAMETER Mode
-    hub  - Overseeker server plus Open Terminal on this machine.
+    hub  - MoreHelm server plus Open Terminal on this machine.
     node - Open Terminal only; register it from the hub's Devices page.
 
 .PARAMETER DryRun
     Print every action that would be taken and change nothing.
 
 .PARAMETER InstallRoot
-    State directory. Default: %USERPROFILE%\.overseeker.
+    State directory. Default: %USERPROFILE%\.morehelm.
 
 .PARAMETER Repo
-    GitHub repository to clone. Default: hzumbru1/overseeker.
+    GitHub repository to clone. Default: hzumbru1/morehelm.
 
 .PARAMETER Ref
     Branch to check out and update. Default: main.
@@ -70,7 +70,7 @@
 .PARAMETER PublicUrl
     Public HTTP(S) origin for the hub. Persisted in the protected hub.env,
     never in Scheduled Task arguments. HTTPS on the loopback hub also sets
-    TRUST_PROXY=loopback. OVERSEEKER_PUBLIC_URL is an environment override.
+    TRUST_PROXY=loopback. MOREHELM_PUBLIC_URL is an environment override.
 
 .PARAMETER Hub
     Hub base URL for pairing (node mode, with -PairCode), e.g.
@@ -84,7 +84,7 @@
 
 .PARAMETER OpenTerminalApiKey
     Use this Open Terminal API key instead of the stored/generated one. The
-    key is written to %USERPROFILE%\.overseeker\open-terminal.key.
+    key is written to %USERPROFILE%\.morehelm\open-terminal.key.
 
 .PARAMETER NodeInstall
     auto (default): reuse a suitable Node, otherwise the per-user zip when not
@@ -131,7 +131,7 @@ param(
 
     [string]$InstallRoot = '',
 
-    [string]$Repo = 'hzumbru1/overseeker',
+    [string]$Repo = 'hzumbru1/morehelm',
 
     [string]$Ref = 'main',
 
@@ -180,8 +180,8 @@ $ErrorActionPreference = 'Stop'
 
 # Task names and defaults shared with scripts\install\windows-task.ps1 (the
 # launcher the tasks run). Keep them in sync if they are ever renamed.
-$ServerTaskName = 'Overseeker Server'
-$TerminalTaskName = 'Overseeker Open Terminal'
+$ServerTaskName = 'MoreHelm Server'
+$TerminalTaskName = 'MoreHelm Open Terminal'
 $MinimumNodeVersion = [version]'24.9.0'
 # Open Terminal is pinned: the device runtime holds a shell-equivalent token,
 # so installs must not float to whatever PyPI serves that day. Bump this one
@@ -452,7 +452,7 @@ function Install-NodeFromZip([string]$RootPath) {
             Remove-Item -LiteralPath $target -Recurse -Force
         } catch {
             throw "Could not replace $target because its files are in use ($($_.Exception.Message)). " +
-                "Stop the Overseeker tasks, then re-run the installer."
+                "Stop the MoreHelm tasks, then re-run the installer."
         }
     }
     Move-Item -LiteralPath $inner -Destination $target
@@ -817,7 +817,7 @@ function Write-MergedEnvFile {
         [Parameter(Mandatory = $true)][System.Collections.Specialized.OrderedDictionary]$Values
     )
     $lines = @(
-        '# Overseeker hub environment. Keep this file private (current-user ACL).',
+        '# MoreHelm hub environment. Keep this file private (current-user ACL).',
         '# Secrets are reused, never rotated by re-running the installer.',
         '# Unmanaged OIDC/auth/deployment settings and comments are preserved.'
     )
@@ -893,7 +893,7 @@ function Install-StartupFallback {
     Write-Detail "registered per-user Startup launcher '$vbsPath' (no administrator rights required)"
 }
 
-function Register-OverseekerTask {
+function Register-MoreHelmTask {
     param(
         [Parameter(Mandatory = $true)][string]$TaskName,
         [Parameter(Mandatory = $true)][string]$Description,
@@ -1036,7 +1036,7 @@ function Stop-OrphanedService {
     if ($stoppedAny) { Start-Sleep -Milliseconds 700 }
 }
 
-function Restart-OverseekerTask {
+function Restart-MoreHelmTask {
     param(
         [Parameter(Mandatory = $true)][string]$TaskName,
         [string]$PidPath = '',
@@ -1198,7 +1198,7 @@ function Stop-StaleOpenTerminalContainer {
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $runtime
-        $psi.Arguments = 'rm -f overseeker-open-terminal'
+        $psi.Arguments = 'rm -f morehelm-open-terminal'
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardOutput = $true
@@ -1358,7 +1358,7 @@ function Write-SandboxedTerminalLauncher {
     )
     $lines = @(
         '#Requires -Version 5.1',
-        '# Fail-closed container sandbox launcher for Overseeker Open Terminal.',
+        '# Fail-closed container sandbox launcher for MoreHelm Open Terminal.',
         '# Generated by scripts\install\install.ps1. Re-run the installer to regenerate.',
         '[CmdletBinding()]',
         'param(',
@@ -1369,7 +1369,7 @@ function Write-SandboxedTerminalLauncher {
         '    [string]$TerminalBind = ''127.0.0.1''',
         ')',
         '$ErrorActionPreference = ''Stop''',
-        'if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $env:USERPROFILE ''.overseeker'' }',
+        'if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $env:USERPROFILE ''.morehelm'' }',
         '$Root = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($Root))',
         '$logDir = Join-Path $Root ''logs''',
         '$runDir = Join-Path $Root ''run''',
@@ -1407,16 +1407,16 @@ function Write-SandboxedTerminalLauncher {
         '        }',
         '        $cfg[$m.Groups[1].Value] = $v',
         '    }',
-        '    $sbMode = [string]$cfg[''OVERSEEKER_SANDBOX_MODE'']',
-        '    $sbBackend = [string]$cfg[''OVERSEEKER_SANDBOX_BACKEND'']',
-        '    $sbNetwork = [string]$cfg[''OVERSEEKER_SANDBOX_NETWORK'']',
-        '    $sbRoot = [string]$cfg[''OVERSEEKER_SANDBOX_ROOT'']',
-        '    $sbRuntime = [string]$cfg[''OVERSEEKER_SANDBOX_RUNTIME'']',
-        '    if ($sbMode -notin @(''read-only'', ''workspace'')) { throw "Invalid OVERSEEKER_SANDBOX_MODE ''$sbMode''; refusing to start unsandboxed." }',
+        '    $sbMode = [string]$cfg[''MOREHELM_SANDBOX_MODE'']',
+        '    $sbBackend = [string]$cfg[''MOREHELM_SANDBOX_BACKEND'']',
+        '    $sbNetwork = [string]$cfg[''MOREHELM_SANDBOX_NETWORK'']',
+        '    $sbRoot = [string]$cfg[''MOREHELM_SANDBOX_ROOT'']',
+        '    $sbRuntime = [string]$cfg[''MOREHELM_SANDBOX_RUNTIME'']',
+        '    if ($sbMode -notin @(''read-only'', ''workspace'')) { throw "Invalid MOREHELM_SANDBOX_MODE ''$sbMode''; refusing to start unsandboxed." }',
         '    if ($sbBackend -eq ''os-native'') { throw ''OS-native sandbox is not supported on Windows; select Container mode (Docker Desktop / WSL2) or switch this device to No Sandbox.'' }',
         '    if ($sbNetwork -eq ''allowlist'') { throw "Network allowlist mode is not yet enforced; use ''none'' (macOS Seatbelt loopback-only) or ''full'' (filesystem-isolated)." }',
         '    if ($sbNetwork -eq ''none'') { throw "Container sandbox does not support network ''none'' (a container with --network=none cannot answer host health/hub requests); use network ''full'' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network ''none''." }',
-        '    if ($sbNetwork -ne ''full'') { throw "Invalid OVERSEEKER_SANDBOX_NETWORK ''$sbNetwork''; refusing to start unsandboxed." }',
+        '    if ($sbNetwork -ne ''full'') { throw "Invalid MOREHELM_SANDBOX_NETWORK ''$sbNetwork''; refusing to start unsandboxed." }',
         '    function ConvertFrom-RuntimeNtPrefix([string]$RawTarget) {',
         '        if ([string]::IsNullOrWhiteSpace($RawTarget)) { return '''' }',
         '        $c = $RawTarget.Trim()',
@@ -1428,11 +1428,11 @@ function Write-SandboxedTerminalLauncher {
         '    function Assert-RuntimeSandboxPathSafe([string]$Candidate, [string]$Original) {',
         '        $cleanCand = if ($Candidate.StartsWith(''\\?\'')) { ConvertFrom-RuntimeNtPrefix $Candidate } else { $Candidate }',
         '        if ([string]::IsNullOrWhiteSpace($cleanCand) -or ($cleanCand -match ''[\x00-\x1F\x7F]'') -or ($cleanCand -notmatch ''^[A-Za-z]:[\\/]'')) {',
-        '            throw "Refusing to launch with unsafe OVERSEEKER_SANDBOX_ROOT ''$Original''."',
+        '            throw "Refusing to launch with unsafe MOREHELM_SANDBOX_ROOT ''$Original''."',
         '        }',
         '        $rawSegs = @($cleanCand.Substring(2) -split ''[\\/]'' | Where-Object { $_ -ne '''' })',
         '        if (($rawSegs -contains ''..'') -or ($rawSegs -contains ''.'')) {',
-        '            throw "Refusing to launch with traversal or unnormalized OVERSEEKER_SANDBOX_ROOT ''$Original''."',
+        '            throw "Refusing to launch with traversal or unnormalized MOREHELM_SANDBOX_ROOT ''$Original''."',
         '        }',
         '        $norm = ($cleanCand.TrimEnd(''\'', ''/'')) -replace ''/'', ''\''',
         '        if ($norm -match ''^[A-Za-z]:$'' -or $rawSegs.Count -eq 0) {',
@@ -1452,10 +1452,10 @@ function Write-SandboxedTerminalLauncher {
         '    }',
         '    $sbNorm = Assert-RuntimeSandboxPathSafe -Candidate $sbRoot -Original $sbRoot',
         '    if (-not (Test-Path -LiteralPath $sbNorm)) {',
-        '        throw "OVERSEEKER_SANDBOX_ROOT ''$sbRoot'' does not exist; create the directory first."',
+        '        throw "MOREHELM_SANDBOX_ROOT ''$sbRoot'' does not exist; create the directory first."',
         '    }',
         '    $sbItem = Get-Item -LiteralPath $sbNorm -Force',
-        '    if (-not $sbItem.PSIsContainer) { throw "OVERSEEKER_SANDBOX_ROOT ''$sbRoot'' is not a directory." }',
+        '    if (-not $sbItem.PSIsContainer) { throw "MOREHELM_SANDBOX_ROOT ''$sbRoot'' is not a directory." }',
         '    if ($sbItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {',
         '        $resolvedTarget = ConvertFrom-RuntimeNtPrefix ((Resolve-Path -LiteralPath $sbNorm).Path)',
         '        [void](Assert-RuntimeSandboxPathSafe -Candidate $resolvedTarget -Original $sbRoot)',
@@ -1464,7 +1464,7 @@ function Write-SandboxedTerminalLauncher {
         '        if ($sbItem.PSObject.Properties[''LinkTarget''] -and $sbItem.LinkTarget) { $rtTargets += @($sbItem.LinkTarget) }',
         '        foreach ($rtRaw in $rtTargets) {',
         '            $rtClean = ConvertFrom-RuntimeNtPrefix ([string]$rtRaw)',
-        '            if ([string]::IsNullOrWhiteSpace($rtClean)) { throw "Refusing to follow reparse point target for OVERSEEKER_SANDBOX_ROOT ''$sbRoot''." }',
+        '            if ([string]::IsNullOrWhiteSpace($rtClean)) { throw "Refusing to follow reparse point target for MOREHELM_SANDBOX_ROOT ''$sbRoot''." }',
         '            [void](Assert-RuntimeSandboxPathSafe -Candidate $rtClean -Original $sbRoot)',
         '        }',
         '    }',
@@ -1492,10 +1492,10 @@ function Write-SandboxedTerminalLauncher {
         '    # Stop/remove any stale container from a previous run so restarts never leak orphans.',
         '    $prevPref = $ErrorActionPreference',
         '    $ErrorActionPreference = ''Continue''',
-        '    try { & $sbRuntime rm -f overseeker-open-terminal 2>$null | Out-Null } finally { $ErrorActionPreference = $prevPref }',
+        '    try { & $sbRuntime rm -f morehelm-open-terminal 2>$null | Out-Null } finally { $ErrorActionPreference = $prevPref }',
         '    $dockerArgs = @(',
         '        ''run'', ''--rm'',',
-        '        ''--name'', ''overseeker-open-terminal'',',
+        '        ''--name'', ''morehelm-open-terminal'',',
         '        ''--entrypoint'', ''open-terminal'',',
         '        ''--cap-drop=ALL'',',
         '        ''--security-opt=no-new-privileges'',',
@@ -1518,7 +1518,7 @@ function Write-SandboxedTerminalLauncher {
         '    if ($hasCors) { $dockerArgs += @(''-e'', ''OPEN_TERMINAL_CORS_ALLOWED_ORIGINS'') }',
         '    $dockerArgs += @($image, ''run'', ''--host'', $containerHost, ''--port'', "$TerminalPort")',
         '    $argLine = (@($dockerArgs | ForEach-Object { ConvertTo-WinArg ([string]$_) })) -join '' ''',
-        '    Write-SandboxLog ("starting sandboxed container overseeker-open-terminal on {0}:{1} (mode={2})" -f $publishHost, $TerminalPort, $sbMode)',
+        '    Write-SandboxLog ("starting sandboxed container morehelm-open-terminal on {0}:{1} (mode={2})" -f $publishHost, $TerminalPort, $sbMode)',
         '    $proc = Start-Process -FilePath $sbRuntime -ArgumentList $argLine -WorkingDirectory $sbNorm -NoNewWindow -PassThru -RedirectStandardOutput $logPath -RedirectStandardError $errorLogPath',
         '    try {',
         '        Set-Content -LiteralPath $pidPath -Value "$($proc.Id)" -Encoding ASCII',
@@ -1543,11 +1543,11 @@ function Write-SandboxedTerminalLauncher {
 # Main
 # ---------------------------------------------------------------------------
 
-function Resolve-OverseekerAppDir([string]$BaseDir) {
+function Resolve-MoreHelmAppDir([string]$BaseDir) {
     if (Test-Path -LiteralPath (Join-Path $BaseDir 'apps\server\package.json')) {
         return $BaseDir
     }
-    $legacy = Join-Path $BaseDir 'overseeker'
+    $legacy = Join-Path $BaseDir 'morehelm'
     if (Test-Path -LiteralPath (Join-Path $legacy 'apps\server\package.json')) {
         return $legacy
     }
@@ -1581,7 +1581,7 @@ function Invoke-Install {
 
     $root = $InstallRoot
     if ([string]::IsNullOrWhiteSpace($root)) {
-        $root = Join-Path $env:USERPROFILE '.overseeker'
+        $root = Join-Path $env:USERPROFILE '.morehelm'
     }
     $root = [Environment]::ExpandEnvironmentVariables($root)
     if (-not [IO.Path]::IsPathRooted($root)) {
@@ -1589,9 +1589,15 @@ function Invoke-Install {
     }
     $root = [IO.Path]::GetFullPath($root)
 
+    # A second install beside the old one would fight it for the same ports.
+    $oldRoot = Join-Path $env:USERPROFILE '.overseeker'
+    if ((Test-Path -LiteralPath (Join-Path $oldRoot 'src')) -and -not (Test-Path -LiteralPath $root)) {
+        throw "This computer still has Overseeker, the earlier name of MoreHelm, in $oldRoot. Follow docs/renamed-from-overseeker.md first, so nothing is lost."
+    }
+
     $sourceDir = Join-Path $root 'src'
-    # Primary layout is flattened (<root>\src); tolerate legacy src\overseeker.
-    $appDir = Resolve-OverseekerAppDir $sourceDir
+    # Primary layout is flattened (<root>\src); tolerate legacy src\morehelm.
+    $appDir = Resolve-MoreHelmAppDir $sourceDir
     $localSource = $false
     if (-not [string]::IsNullOrWhiteSpace($Source)) {
         $localSource = $true
@@ -1603,11 +1609,11 @@ function Invoke-Install {
         if (Test-Path -LiteralPath (Join-Path $localPath 'apps\server\package.json')) {
             $sourceDir = $localPath
             $appDir = $localPath
-        } elseif (Test-Path -LiteralPath (Join-Path $localPath 'overseeker\apps\server\package.json')) {
+        } elseif (Test-Path -LiteralPath (Join-Path $localPath 'morehelm\apps\server\package.json')) {
             $sourceDir = $localPath
-            $appDir = Join-Path $localPath 'overseeker'
+            $appDir = Join-Path $localPath 'morehelm'
         } else {
-            throw "-Source is not an Overseeker checkout (expected apps\server\package.json or legacy overseeker\apps\server\package.json under $localPath)."
+            throw "-Source is not a MoreHelm checkout (expected apps\server\package.json or legacy morehelm\apps\server\package.json under $localPath)."
         }
     }
     $launcherScript = Join-Path $appDir 'scripts\install\windows-task.ps1'
@@ -1627,8 +1633,8 @@ function Invoke-Install {
     # An explicit parameter wins, then the conventional environment override,
     # then the value persisted by an earlier run, then loopback.
     $configuredPublicUrl = $PublicUrl
-    if ([string]::IsNullOrWhiteSpace($configuredPublicUrl) -and -not [string]::IsNullOrWhiteSpace($env:OVERSEEKER_PUBLIC_URL)) {
-        $configuredPublicUrl = $env:OVERSEEKER_PUBLIC_URL
+    if ([string]::IsNullOrWhiteSpace($configuredPublicUrl) -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_PUBLIC_URL)) {
+        $configuredPublicUrl = $env:MOREHELM_PUBLIC_URL
     }
     if ([string]::IsNullOrWhiteSpace($configuredPublicUrl) -and $existingHubEnv.ContainsKey('PUBLIC_URL')) {
         $configuredPublicUrl = [string]$existingHubEnv['PUBLIC_URL']
@@ -1683,17 +1689,17 @@ function Invoke-Install {
     $terminalUrl = "http://$($terminalUrlHost):$TerminalPort"
 
     # D-11: Open Terminal's own CORS default allows ANY origin (with
-    # credentials). No supported Overseeker flow calls Open Terminal
+    # credentials). No supported MoreHelm flow calls Open Terminal
     # cross-origin from a browser - the hub proxies device APIs - so the
     # installer restricts it to the hub origin only. An explicit
-    # -OpenTerminalCorsOrigins (or the OVERSEEKER_OT_CORS_ORIGINS
+    # -OpenTerminalCorsOrigins (or the MOREHELM_OT_CORS_ORIGINS
     # environment variable) overrides the default; in node mode the
     # pairing hub (-Hub) is the default. The launcher
     # (windows-task.ps1) reads the value from open-terminal.cors-origins
     # next to the API key file and exports it to Open Terminal.
     $otCorsOrigins = $OpenTerminalCorsOrigins
-    if ([string]::IsNullOrWhiteSpace($otCorsOrigins) -and -not [string]::IsNullOrWhiteSpace($env:OVERSEEKER_OT_CORS_ORIGINS)) {
-        $otCorsOrigins = $env:OVERSEEKER_OT_CORS_ORIGINS
+    if ([string]::IsNullOrWhiteSpace($otCorsOrigins) -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_OT_CORS_ORIGINS)) {
+        $otCorsOrigins = $env:MOREHELM_OT_CORS_ORIGINS
     }
     if ([string]::IsNullOrWhiteSpace($otCorsOrigins)) {
         if (-not $isHub -and -not [string]::IsNullOrWhiteSpace($Hub)) {
@@ -1705,7 +1711,7 @@ function Invoke-Install {
     $otCorsPath = Join-Path $root 'open-terminal.cors-origins'
 
     Write-Host ''
-    Write-Host 'Overseeker Windows installer' -ForegroundColor White
+    Write-Host 'MoreHelm Windows installer' -ForegroundColor White
     Write-Detail "mode:      $modeKey (hub = server + Open Terminal, node = Open Terminal only)"
     Write-Detail "sandbox:   $sandboxMode (backend: $sandboxBackendKey, network: $sandboxNetworkKey)"
     if ($resolvedSandboxRoot) { Write-Detail "sandbox root: $resolvedSandboxRoot" }
@@ -1738,7 +1744,7 @@ function Invoke-Install {
     #    restarted at the end. Anything the installer did not start is left
     #    alone (only the two named tasks are touched).
     # ------------------------------------------------------------------
-    Write-Step 'Stopping running Overseeker tasks (if any)'
+    Write-Step 'Stopping running MoreHelm tasks (if any)'
     # Read-only state check: also used by the dry run and by the build/restart
     # decisions below (a hub task on this machine means it needs the SPA).
     $serverTaskExists = $false
@@ -1813,7 +1819,7 @@ function Invoke-Install {
     }
 
     if (-not $DryRun) {
-        $appDir = Resolve-OverseekerAppDir $sourceDir
+        $appDir = Resolve-MoreHelmAppDir $sourceDir
         $launcherScript = Join-Path $appDir 'scripts\install\windows-task.ps1'
         $revision = (Invoke-NativeCapture $git @('-C', $sourceDir, 'rev-parse', '--short', 'HEAD')).Trim()
         if ($revision) { Write-Detail "source revision: $revision (ref $Ref)" }
@@ -1973,13 +1979,13 @@ function Invoke-Install {
     }
 
     $sandboxEnvPath = Join-Path $etcDir 'sandbox.env'
-    $sandboxLauncherPath = Join-Path $root 'bin\overseeker-terminal-sandbox.ps1'
+    $sandboxLauncherPath = Join-Path $root 'bin\morehelm-terminal-sandbox.ps1'
     $sandboxValues = [ordered]@{
-        OVERSEEKER_SANDBOX_MODE = $sandboxMode
-        OVERSEEKER_SANDBOX_BACKEND = $sandboxBackendKey
-        OVERSEEKER_SANDBOX_NETWORK = $sandboxNetworkKey
-        OVERSEEKER_SANDBOX_ROOT = $resolvedSandboxRoot
-        OVERSEEKER_SANDBOX_RUNTIME = $sandboxRuntimeExe
+        MOREHELM_SANDBOX_MODE = $sandboxMode
+        MOREHELM_SANDBOX_BACKEND = $sandboxBackendKey
+        MOREHELM_SANDBOX_NETWORK = $sandboxNetworkKey
+        MOREHELM_SANDBOX_ROOT = $resolvedSandboxRoot
+        MOREHELM_SANDBOX_RUNTIME = $sandboxRuntimeExe
     }
     if ($DryRun) {
         Write-Plan "write sandbox policy (mode=$sandboxMode, backend=$sandboxBackendKey, network=$sandboxNetworkKey) to $sandboxEnvPath"
@@ -2012,18 +2018,18 @@ function Invoke-Install {
             Write-Detail 'generated a new 32-byte INSTANCE_SECRET_KEY'
         }
 
-        $storedSetupToken = [string]$existingHubEnv['OVERSEEKER_SETUP_TOKEN']
+        $storedSetupToken = [string]$existingHubEnv['MOREHELM_SETUP_TOKEN']
         if (-not [string]::IsNullOrWhiteSpace($storedSetupToken)) {
             $setupToken = $storedSetupToken
-            Write-Detail 'reusing OVERSEEKER_SETUP_TOKEN (not printing it again)'
+            Write-Detail 'reusing MOREHELM_SETUP_TOKEN (not printing it again)'
         } elseif ($hubInstallPreexisting) {
             # Existing users do not need a bootstrap token. Leave upgraded hubs
             # unchanged; only a genuinely fresh configuration receives one.
-            Write-Detail 'existing hub has no setup token; leaving OVERSEEKER_SETUP_TOKEN unset'
+            Write-Detail 'existing hub has no setup token; leaving MOREHELM_SETUP_TOKEN unset'
         } elseif ($DryRun) {
             $setupToken = '<generated-on-first-run>'
             $showSetupToken = $true
-            Write-Plan 'generate a random 32-byte first-run OVERSEEKER_SETUP_TOKEN (current-user ACL env file)'
+            Write-Plan 'generate a random 32-byte first-run MOREHELM_SETUP_TOKEN (current-user ACL env file)'
         } else {
             $setupToken = New-RandomSecret
             $showSetupToken = $true
@@ -2033,18 +2039,18 @@ function Invoke-Install {
         $allowRegistration = [string]$existingHubEnv['ALLOW_REGISTRATION']
         if ([string]::IsNullOrWhiteSpace($allowRegistration)) { $allowRegistration = 'false' }
         $autoConnectHubTerminal = -not $NoAutoConnectTerminal
-        $allowLocalTerminal = [string]$existingHubEnv['OVERSEEKER_ALLOW_LOCAL_TERMINAL']
+        $allowLocalTerminal = [string]$existingHubEnv['MOREHELM_ALLOW_LOCAL_TERMINAL']
         if ($AllowLocalTerminal) {
             $allowLocalTerminal = '1'
         }
         $canPrompt = (-not $DryRun) -and (-not $NonInteractive) -and [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
         if ($canPrompt) {
-            if (-not $NoAutoConnectTerminal -and [string]::IsNullOrWhiteSpace([string]$existingHubEnv['OVERSEEKER_HUB_OPEN_TERMINAL_URL'])) {
-                $ans = Read-Host 'Auto-connect this computer''s Open Terminal device to Overseeker? [Y/n]'
+            if (-not $NoAutoConnectTerminal -and [string]::IsNullOrWhiteSpace([string]$existingHubEnv['MOREHELM_HUB_OPEN_TERMINAL_URL'])) {
+                $ans = Read-Host 'Auto-connect this computer''s Open Terminal device to MoreHelm? [Y/n]'
                 if ($ans -match '^(?i)n') { $autoConnectHubTerminal = $false }
             }
             if (-not $AllowLocalTerminal -and [string]::IsNullOrWhiteSpace($allowLocalTerminal)) {
-                $ans = Read-Host 'Trusted single-user hub: also allow direct local hub access (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1)? [y/N]'
+                $ans = Read-Host 'Trusted single-user hub: also allow direct local hub access (MOREHELM_ALLOW_LOCAL_TERMINAL=1)? [y/N]'
                 if ($ans -match '^(?i)y') { $allowLocalTerminal = '1' } else { $allowLocalTerminal = '0' }
             }
         }
@@ -2059,19 +2065,19 @@ function Invoke-Install {
             WEB_DIST = (Join-Path $appDir 'apps\web\dist')
             INSTANCE_SECRET_KEY = $instanceSecret
             ALLOW_REGISTRATION = $allowRegistration
-            OVERSEEKER_ALLOW_LOCAL_TERMINAL = $allowLocalTerminal
+            MOREHELM_ALLOW_LOCAL_TERMINAL = $allowLocalTerminal
         }
         if ($autoConnectHubTerminal) {
-            $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_URL'] = $terminalUrl
-            $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN'] = $apiKey
-            $hubValues['OVERSEEKER_HUB_OPEN_TERMINAL_NAME'] = $env:COMPUTERNAME
-            $hubValues['OVERSEEKER_HUB_SANDBOX_MODE'] = $sandboxMode
-            $hubValues['OVERSEEKER_HUB_SANDBOX_BACKEND'] = if ($sandboxMode -ne 'none') { 'container' } else { $sandboxBackendKey }
-            $hubValues['OVERSEEKER_HUB_SANDBOX_NETWORK'] = $sandboxNetworkKey
-            $hubValues['OVERSEEKER_HUB_SANDBOX_ROOT'] = if ($sandboxMode -ne 'none') { $resolvedSandboxRoot } else { '' }
+            $hubValues['MOREHELM_HUB_OPEN_TERMINAL_URL'] = $terminalUrl
+            $hubValues['MOREHELM_HUB_OPEN_TERMINAL_TOKEN'] = $apiKey
+            $hubValues['MOREHELM_HUB_OPEN_TERMINAL_NAME'] = $env:COMPUTERNAME
+            $hubValues['MOREHELM_HUB_SANDBOX_MODE'] = $sandboxMode
+            $hubValues['MOREHELM_HUB_SANDBOX_BACKEND'] = if ($sandboxMode -ne 'none') { 'container' } else { $sandboxBackendKey }
+            $hubValues['MOREHELM_HUB_SANDBOX_NETWORK'] = $sandboxNetworkKey
+            $hubValues['MOREHELM_HUB_SANDBOX_ROOT'] = if ($sandboxMode -ne 'none') { $resolvedSandboxRoot } else { '' }
         }
         if (-not [string]::IsNullOrWhiteSpace($setupToken)) {
-            $hubValues['OVERSEEKER_SETUP_TOKEN'] = $setupToken
+            $hubValues['MOREHELM_SETUP_TOKEN'] = $setupToken
         }
         if ($serverUrl -match '(?i)^https://') {
             # The hub itself stays on loopback; trust only the local HTTPS proxy.
@@ -2123,8 +2129,8 @@ function Invoke-Install {
     Write-Detail "task account: $account (interactive logon, limited rights)"
 
     if ($isHub) {
-        Register-OverseekerTask -TaskName $ServerTaskName `
-            -Description 'Overseeker server (loopback 127.0.0.1, file-backed PGlite) started at logon.' `
+        Register-MoreHelmTask -TaskName $ServerTaskName `
+            -Description 'MoreHelm server (loopback 127.0.0.1, file-backed PGlite) started at logon.' `
             -Role 'server' `
             -PowerShellExe $windowsPowerShell `
             -LauncherScript $launcherScript `
@@ -2137,7 +2143,7 @@ function Invoke-Install {
     }
 
     $terminalLauncherScript = if ($sandboxMode -ne 'none') { $sandboxLauncherPath } else { $launcherScript }
-    Register-OverseekerTask -TaskName $TerminalTaskName `
+    Register-MoreHelmTask -TaskName $TerminalTaskName `
         -Description 'Open Terminal device server (loopback 127.0.0.1) started at logon.' `
         -Role 'terminal' `
         -PowerShellExe $windowsPowerShell `
@@ -2154,7 +2160,7 @@ function Invoke-Install {
     # ------------------------------------------------------------------
     Write-Step 'Starting services'
     if ($isHub) {
-        Restart-OverseekerTask -TaskName $ServerTaskName `
+        Restart-MoreHelmTask -TaskName $ServerTaskName `
             -PidPath (Join-Path $root 'run\server.pid') `
             -ProcessNames @('node') `
             -Port $ServerPort `
@@ -2163,7 +2169,7 @@ function Invoke-Install {
     if (-not $DryRun) {
         Stop-StaleOpenTerminalContainer
     }
-    Restart-OverseekerTask -TaskName $TerminalTaskName `
+    Restart-MoreHelmTask -TaskName $TerminalTaskName `
         -PidPath (Join-Path $root 'run\terminal.pid') `
         -ProcessNames @('open-terminal', 'docker', 'podman') `
         -Port $TerminalPort `
@@ -2173,8 +2179,8 @@ function Invoke-Install {
     # hub the updater stopped it above; put it back so a device-host install
     # does not take the hub down.
     if (-not $isHub -and $serverTaskWasRunning) {
-        Write-Detail 'restarting the existing Overseeker Server task (it was running before this update)'
-        Restart-OverseekerTask -TaskName $ServerTaskName `
+        Write-Detail 'restarting the existing MoreHelm Server task (it was running before this update)'
+        Restart-MoreHelmTask -TaskName $ServerTaskName `
             -PidPath (Join-Path $root 'run\server.pid') `
             -ProcessNames @('node') `
             -Port $ServerPort `
@@ -2187,7 +2193,7 @@ function Invoke-Install {
             Write-Detail "waiting for $localServerUrl/health ..."
             if (-not (Wait-ForHttpOk "$localServerUrl/health" 45)) {
                 Show-TaskFailure -TaskName $ServerTaskName -LogPath (Join-Path $logDir 'server.log')
-                throw "The Overseeker server did not answer on $localServerUrl/health. Check the log above and the task in Task Scheduler, then re-run the installer."
+                throw "The MoreHelm server did not answer on $localServerUrl/health. Check the log above and the task in Task Scheduler, then re-run the installer."
             }
             Write-Detail "server is healthy on $localServerUrl (public URL: $serverUrl)"
         }
@@ -2206,7 +2212,7 @@ function Invoke-Install {
     # ------------------------------------------------------------------
     Write-Step 'Done'
     if ($isHub) {
-        Write-Host "  Overseeker:     $serverUrl" -ForegroundColor Green
+        Write-Host "  MoreHelm:     $serverUrl" -ForegroundColor Green
         Write-Detail '               sign in, or create the first account if none exists'
         Write-Detail ("               database: pglite:///" + ($dataDir -replace '\\', '/'))
         Write-Detail "                         ($dataDir, survives restarts)"
@@ -2219,7 +2225,7 @@ function Invoke-Install {
             Write-Detail '               choose Create account and paste this into Setup token'
             Write-Detail '               the first account becomes owner; later public registration is disabled'
         } else {
-            Write-Detail '  Setup tokens are not echoed on re-runs; read OVERSEEKER_SETUP_TOKEN from hub.env if prompted.'
+            Write-Detail '  Setup tokens are not echoed on re-runs; read MOREHELM_SETUP_TOKEN from hub.env if prompted.'
         }
     }
     Write-Host "  Open Terminal:  $terminalUrl"
@@ -2263,7 +2269,7 @@ function Invoke-Install {
             $sandboxPayload['workspaceRoot'] = $resolvedSandboxRoot
         }
         $pairPayload = [ordered]@{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-        $pairingString = 'overseeker-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
+        $pairingString = 'morehelm-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
         Write-Host '  Pairing:'
         Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
         Write-Detail '  Paste it in the hub Devices panel (Pair a new node) to register without the form.'
@@ -2296,13 +2302,13 @@ function Invoke-Install {
         Write-Detail '3. For HTTPS on this loopback hub, re-run with -PublicUrl <the https origin> (a Tailscale Serve URL or your Cloudflare Tunnel hostname).'
         Write-Detail '   The protected env stores PUBLIC_URL and TRUST_PROXY=loopback; no secret enters task arguments.'
     } else {
-        Write-Detail '1. If automatic pairing did not run, open Devices in your Overseeker account and paste the pairing string above (or enter the URL and key manually).'
+        Write-Detail '1. If automatic pairing did not run, open Devices in your MoreHelm account and paste the pairing string above (or enter the URL and key manually).'
         Write-Detail "   base URL: $terminalUrl, token file: $keyPath"
         Write-Detail '   Select this Open Terminal device to use Chat, Terminal, Files, Browser, and Desktop.'
         Write-Detail '2. Open Terminal binds to your Tailscale IP in node mode when detected, or loopback otherwise;'
         Write-Detail '   pass -TerminalBind <ip> if you need a specific interface.'
         if ($serverTaskWasRunning) {
-            Write-Detail "3. The existing Overseeker server was restarted and answers on $serverUrl."
+            Write-Detail "3. The existing MoreHelm server was restarted and answers on $serverUrl."
         }
     }
     if (-not $agentReady) { Write-AgentHint }

@@ -1,5 +1,5 @@
 /**
- * Browser-safe bridge between the Overseeker web SPA and the Overseeker
+ * Browser-safe bridge between the MoreHelm web SPA and the MoreHelm
  * Tauri desktop shell.
  *
  * Every function degrades cleanly to a safe no-op when running in a standard
@@ -75,8 +75,8 @@ function getTauriInvoke():
   return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke ?? null
 }
 
-/** True when the SPA is running inside the Overseeker Tauri desktop shell. */
-export function isOverseekerDesktop(): boolean {
+/** True when the SPA is running inside the MoreHelm Tauri desktop shell. */
+export function isMoreHelmDesktop(): boolean {
   return getTauriInvoke() !== null
 }
 
@@ -86,26 +86,26 @@ async function invokeDesktop<T>(
 ): Promise<T> {
   const invoke = getTauriInvoke()
   if (!invoke) {
-    throw new Error('Overseeker desktop bridge is unavailable in this environment.')
+    throw new Error('MoreHelm desktop bridge is unavailable in this environment.')
   }
   return invoke<T>(cmd, args)
 }
 
 /** Return whether Launch at Login is enabled (false outside desktop). */
 export async function getAutostartEnabled(): Promise<boolean> {
-  if (!isOverseekerDesktop()) return false
+  if (!isMoreHelmDesktop()) return false
   return invokeDesktop<boolean>('get_autostart_enabled')
 }
 
 /** Enable or disable Launch at Login (no-op returning false outside desktop). */
 export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
-  if (!isOverseekerDesktop()) return false
+  if (!isMoreHelmDesktop()) return false
   return invokeDesktop<boolean>('set_autostart_enabled', { enabled: Boolean(enabled) })
 }
 
 /** Fetch the active and default desktop global shortcuts (defaults outside desktop). */
 export async function getDesktopShortcuts(): Promise<DesktopShortcuts> {
-  if (!isOverseekerDesktop()) {
+  if (!isMoreHelmDesktop()) {
     return { ...DEFAULT_DESKTOP_SHORTCUTS }
   }
   return invokeDesktop<DesktopShortcuts>('get_desktop_shortcuts')
@@ -115,7 +115,7 @@ export async function getDesktopShortcuts(): Promise<DesktopShortcuts> {
 export async function setDesktopShortcuts(
   input: SetDesktopShortcutsInput,
 ): Promise<DesktopShortcuts> {
-  if (!isOverseekerDesktop()) {
+  if (!isMoreHelmDesktop()) {
     return {
       ...DEFAULT_DESKTOP_SHORTCUTS,
       ...(input.quickEntry ? { quickEntry: input.quickEntry } : {}),
@@ -130,7 +130,7 @@ export async function setDesktopShortcuts(
 
 /** Reset desktop global shortcuts back to defaults (no-op outside desktop). */
 export async function resetDesktopShortcuts(): Promise<DesktopShortcuts> {
-  if (!isOverseekerDesktop()) {
+  if (!isMoreHelmDesktop()) {
     return { ...DEFAULT_DESKTOP_SHORTCUTS }
   }
   return invokeDesktop<DesktopShortcuts>('reset_desktop_shortcuts')
@@ -138,7 +138,7 @@ export async function resetDesktopShortcuts(): Promise<DesktopShortcuts> {
 
 /** Check for signed desktop shell updates (returns `not_configured` outside desktop). */
 export async function checkForDesktopUpdates(): Promise<DesktopUpdateStatus> {
-  if (!isOverseekerDesktop()) {
+  if (!isMoreHelmDesktop()) {
     return { status: 'not_configured' }
   }
   return invokeDesktop<DesktopUpdateStatus>('check_for_updates')
@@ -146,7 +146,7 @@ export async function checkForDesktopUpdates(): Promise<DesktopUpdateStatus> {
 
 /** Download, verify, install, and restart into a pending signed update (no-op outside desktop). */
 export async function installDesktopUpdate(): Promise<void> {
-  if (!isOverseekerDesktop()) return
+  if (!isMoreHelmDesktop()) return
   await invokeDesktop<void>('install_desktop_update')
 }
 
@@ -156,7 +156,7 @@ function dispatchBufferedEvent(event: PendingDesktopEvent): void {
     case 'desktop-folder-drop':
       if (typeof event.path === 'string' && event.path.length > 0) {
         window.dispatchEvent(
-          new CustomEvent<DesktopFolderDropDetail>('overseeker:desktop-folder-drop', {
+          new CustomEvent<DesktopFolderDropDetail>('morehelm:desktop-folder-drop', {
             detail: { path: event.path },
           }),
         )
@@ -169,7 +169,7 @@ function dispatchBufferedEvent(event: PendingDesktopEvent): void {
         typeof event.sizeBytes === 'number'
       ) {
         window.dispatchEvent(
-          new CustomEvent<DesktopMcpbOpenDetail>('overseeker:mcpb-open', {
+          new CustomEvent<DesktopMcpbOpenDetail>('morehelm:mcpb-open', {
             detail: {
               filename: event.filename,
               base64: event.base64,
@@ -180,9 +180,9 @@ function dispatchBufferedEvent(event: PendingDesktopEvent): void {
       }
       break
     case 'deep-link':
-      if (typeof event.url === 'string' && event.url.startsWith('overseeker://')) {
+      if (typeof event.url === 'string' && event.url.startsWith('morehelm://')) {
         window.dispatchEvent(
-          new CustomEvent<DesktopDeepLinkDetail>('overseeker:deep-link', {
+          new CustomEvent<DesktopDeepLinkDetail>('morehelm:deep-link', {
             detail: { url: event.url },
           }),
         )
@@ -191,7 +191,7 @@ function dispatchBufferedEvent(event: PendingDesktopEvent): void {
     case 'update-available':
       if (typeof event.version === 'string' && event.version.length > 0) {
         window.dispatchEvent(
-          new CustomEvent<DesktopUpdateAvailableDetail>('overseeker:update-available', {
+          new CustomEvent<DesktopUpdateAvailableDetail>('morehelm:update-available', {
             detail: {
               version: event.version,
               notes: typeof event.notes === 'string' ? event.notes : null,
@@ -205,7 +205,7 @@ function dispatchBufferedEvent(event: PendingDesktopEvent): void {
 
 /**
  * Flush any cold-start desktop events buffered before the web UI mounted
- * (`.mcpb` open, `overseeker://` deep link, folder drop, update notification)
+ * (`.mcpb` open, `morehelm://` deep link, folder drop, update notification)
  * and mark the bridge ready for live DOM `CustomEvent` delivery.
  *
  * By default (`dispatch !== false`), each flushed event is also dispatched as
@@ -216,7 +216,7 @@ function dispatchBufferedEvent(event: PendingDesktopEvent): void {
 export async function takePendingDesktopEvents(options?: {
   dispatch?: boolean
 }): Promise<PendingDesktopEvent[]> {
-  if (!isOverseekerDesktop()) return []
+  if (!isMoreHelmDesktop()) return []
   const events = await invokeDesktop<PendingDesktopEvent[]>('take_pending_desktop_events')
   if (!Array.isArray(events)) return []
   if (options?.dispatch !== false) {
@@ -227,7 +227,7 @@ export async function takePendingDesktopEvents(options?: {
   return events
 }
 
-/** Subscribe to native OS folder drag-and-drop events (`overseeker:desktop-folder-drop`). */
+/** Subscribe to native OS folder drag-and-drop events (`morehelm:desktop-folder-drop`). */
 export function onDesktopFolderDrop(
   cb: (detail: DesktopFolderDropDetail) => void,
 ): () => void {
@@ -238,11 +238,11 @@ export function onDesktopFolderDrop(
       cb({ path: detail.path })
     }
   }
-  window.addEventListener('overseeker:desktop-folder-drop', listener)
-  return () => window.removeEventListener('overseeker:desktop-folder-drop', listener)
+  window.addEventListener('morehelm:desktop-folder-drop', listener)
+  return () => window.removeEventListener('morehelm:desktop-folder-drop', listener)
 }
 
-/** Subscribe to OS `.mcpb` bundle open events (`overseeker:mcpb-open`). */
+/** Subscribe to OS `.mcpb` bundle open events (`morehelm:mcpb-open`). */
 export function onDesktopMcpbOpen(
   cb: (detail: DesktopMcpbOpenDetail) => void,
 ): () => void {
@@ -271,11 +271,11 @@ export function onDesktopMcpbOpen(
       })
     }
   }
-  window.addEventListener('overseeker:mcpb-open', listener)
-  return () => window.removeEventListener('overseeker:mcpb-open', listener)
+  window.addEventListener('morehelm:mcpb-open', listener)
+  return () => window.removeEventListener('morehelm:mcpb-open', listener)
 }
 
-/** Subscribe to allowlisted `overseeker://` deep-link events (`overseeker:deep-link`). */
+/** Subscribe to allowlisted `morehelm://` deep-link events (`morehelm:deep-link`). */
 export function onDesktopDeepLink(
   cb: (detail: DesktopDeepLinkDetail) => void,
 ): () => void {
@@ -285,16 +285,16 @@ export function onDesktopDeepLink(
     if (
       detail &&
       typeof detail.url === 'string' &&
-      detail.url.startsWith('overseeker://')
+      detail.url.startsWith('morehelm://')
     ) {
       cb({ url: detail.url })
     }
   }
-  window.addEventListener('overseeker:deep-link', listener)
-  return () => window.removeEventListener('overseeker:deep-link', listener)
+  window.addEventListener('morehelm:deep-link', listener)
+  return () => window.removeEventListener('morehelm:deep-link', listener)
 }
 
-/** Subscribe to silent background signed update notifications (`overseeker:update-available`). */
+/** Subscribe to silent background signed update notifications (`morehelm:update-available`). */
 export function onDesktopUpdateAvailable(
   cb: (detail: DesktopUpdateAvailableDetail) => void,
 ): () => void {
@@ -310,6 +310,6 @@ export function onDesktopUpdateAvailable(
       })
     }
   }
-  window.addEventListener('overseeker:update-available', listener)
-  return () => window.removeEventListener('overseeker:update-available', listener)
+  window.addEventListener('morehelm:update-available', listener)
+  return () => window.removeEventListener('morehelm:update-available', listener)
 }

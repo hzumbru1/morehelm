@@ -7,7 +7,7 @@ import type {
   SavedPrompt,
   SessionUser,
   UserSession,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   MAX_PASSWORD_LENGTH,
   MIN_PASSWORD_LENGTH,
@@ -655,7 +655,7 @@ function SessionsSettings({ onSignedOut }: { onSignedOut: () => void }) {
  * Chrome Extension ("My Browser") pairing & live status card.
  *
  * Lets the signed-in user mint a one-time `ovk_ext_...` bearer token for the
- * Overseeker in Chrome MV3 extension, see live online status and explicitly
+ * MoreHelm in Chrome MV3 extension, see live online status and explicitly
  * approved tabs, and revoke tokens immediately.
  */
 function BrowserExtensionSettings() {
@@ -697,7 +697,7 @@ function BrowserExtensionSettings() {
       const minted = await createBrowserBridgeToken(label)
       setMintedBearer(minted.bearerToken)
       setNotice(
-        'Pairing token generated. Paste it into the Overseeker Chrome extension now — it will not be shown again.',
+        'Pairing token generated. Paste it into the MoreHelm Chrome extension now — it will not be shown again.',
       )
       await refresh()
     } catch (err) {
@@ -739,7 +739,7 @@ function BrowserExtensionSettings() {
   return (
     <SectionCard
       title="Chrome Extension (My Browser)"
-      description="Pair the Overseeker in Chrome MV3 extension so agents can inspect and (with live approval) act on tabs you explicitly approve."
+      description="Pair the MoreHelm in Chrome MV3 extension so agents can inspect and (with live approval) act on tabs you explicitly approve."
       actions={
         <div className="settings-inline-row">
           {status?.online ? (
@@ -769,7 +769,7 @@ function BrowserExtensionSettings() {
             {status.approvedTabs.length === 0 ? (
               <p className="muted small settings-zero-margin">
                 Extension connected, with no tabs approved yet. Open the extension popup on a tab
-                and click &ldquo;Allow Overseeker on this tab&rdquo;.
+                and click &ldquo;Allow MoreHelm on this tab&rdquo;.
               </p>
             ) : (
               <ul className="list settings-list-flush">

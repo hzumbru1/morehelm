@@ -61,17 +61,17 @@ describe('wave3 runtime fixes', () => {
       expect(
         isContainerizedHub({
           KUBERNETES_SERVICE_HOST: '10.96.0.1',
-          OVERSEEKER_DEPLOYMENT_MODE: 'native',
+          MOREHELM_DEPLOYMENT_MODE: 'native',
         }),
       ).toBe(false)
       expect(
         isContainerizedHub({
           KUBERNETES_SERVICE_HOST: '10.96.0.1',
-          OVERSEEKER_CONTAINERIZED: '0',
+          MOREHELM_CONTAINERIZED: '0',
         }),
       ).toBe(false)
-      expect(isContainerizedHub({ OVERSEEKER_DEPLOYMENT_MODE: 'container' })).toBe(true)
-      expect(isContainerizedHub({ OVERSEEKER_CONTAINERIZED: '1' })).toBe(true)
+      expect(isContainerizedHub({ MOREHELM_DEPLOYMENT_MODE: 'container' })).toBe(true)
+      expect(isContainerizedHub({ MOREHELM_CONTAINERIZED: '1' })).toBe(true)
     })
   })
 

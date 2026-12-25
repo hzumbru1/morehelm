@@ -34,7 +34,7 @@ import {
   type ArtifactComment,
   type RichArtifact,
   type RichArtifactSummary,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp, type BuildAppOptions } from '../src/app.js'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
@@ -241,7 +241,7 @@ describe('shared collab pure helpers', () => {
     expect(userInitials('', 'bob@example.com')).toBe('BO')
 
     expect(commentMentionsAi('Hey @ai please tighten this paragraph')).toBe(true)
-    expect(commentMentionsAi('@overseeker fix formula')).toBe(true)
+    expect(commentMentionsAi('@morehelm fix formula')).toBe(true)
     expect(commentMentionsAi('contact alice@ai.example.com')).toBe(false)
   })
 
@@ -1169,7 +1169,7 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
       kind: 'model3d',
       title: 'Bob Model',
       content: JSON.stringify({
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: 'Bob Model',
         source: { engine: 'external' },
         geometry: { glbBlobId: bobOwnBlob.id },
@@ -1177,7 +1177,7 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
     })
 
     const forgedManifest = JSON.stringify({
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Bob Model Stolen',
       source: { engine: 'external' },
       geometry: { glbBlobId: bobOwnBlob.id, stepBlobId: aliceSecretBlob.id },
@@ -1227,7 +1227,7 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
     })
     expect(askAiModel3d.statusCode).toBe(400)
     expect((askAiModel3d.json() as { error: string }).error).toBe(
-      'Inline @ai text patching is not supported for 3D models; adjust parametric sliders or iterate in chat with overseeker-cad.',
+      'Inline @ai text patching is not supported for 3D models; adjust parametric sliders or iterate in chat with morehelm-cad.',
     )
 
     // 3. Even if ai_proposed_content exists in DB referencing Alice's blob, apply MUST reject (400).
@@ -1285,7 +1285,7 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
             mode: 'workspace',
             backend: 'os-native',
             network: 'none',
-            workspaceRoot: '/opt/overseeker/collab-work',
+            workspaceRoot: '/opt/morehelm/collab-work',
           },
         },
       })

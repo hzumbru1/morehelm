@@ -11,13 +11,13 @@ import type {
   ContextBlockEntry,
   ContextSnapshot,
   ContextSnapshotDiff,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   STEERING_NOTE_MAX_BUDGET_TOKENS,
   STEERING_NOTE_MAX_CHARS,
   STEERING_NOTE_MIN_BUDGET_TOKENS,
   diffContextSnapshots,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { BadRequestError } from './tenancy.js'

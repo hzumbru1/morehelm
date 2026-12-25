@@ -1,5 +1,5 @@
 /**
- * Typed client for the Overseeker HTTP API.
+ * Typed client for the MoreHelm HTTP API.
  *
  * Calls use a relative base (`''`) so Vite's dev proxy forwards `/api` to the
  * Fastify server on :8787; session auth is the `wb_session` cookie, so every
@@ -120,7 +120,7 @@ import type {
   Usage,
   UserSession,
   VoiceCapabilities,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 /** Error thrown for non-2xx responses (and network failures, with status 0). */
 export class ApiError extends Error {
@@ -165,7 +165,7 @@ function unwrapItem<T>(data: unknown, key: string): T {
  * CSRF token for state-changing browser requests (see docs/tls-and-csrf.md).
  *
  * The hub issues a double-submit token from `GET /api/auth/csrf` and sets it
- * as the readable `overseeker_csrf` cookie; unsafe requests send it back as
+ * as the readable `morehelm_csrf` cookie; unsafe requests send it back as
  * the `x-csrf-token` header. The token is cached in memory (never in
  * localStorage) and re-fetched once after a CSRF rejection, since the first
  * attempt was rejected before any handler ran and is therefore safe to
@@ -1213,9 +1213,9 @@ export function browserViewBlockReason(pageProtocol: string, frameUrl: string): 
   if (pageProtocol !== 'https:') return null
   if (!/^http:\/\//i.test(frameUrl)) return null
   return (
-    'This browser view cannot be embedded here: Overseeker is served over HTTPS, but the ' +
+    'This browser view cannot be embedded here: MoreHelm is served over HTTPS, but the ' +
     'device serves its browser view over HTTP, and the browser blocks that as mixed content ' +
-    '(the frame and its live channel stay blank). Serve Overseeker over HTTP ' +
+    '(the frame and its live channel stay blank). Serve MoreHelm over HTTP ' +
     '(localhost/Tailscale), expose the device over HTTPS, or use \u201cOpen in tab\u201d to view ' +
     'the page directly.'
   )
@@ -1490,7 +1490,7 @@ function positiveInteger(value: unknown): number | undefined {
  * (`GET /api/devices/:id/desktop/stream`, upgraded by the server).
  *
  * The handshake is authenticated by the same-origin `wb_session` cookie the
- * browser sends automatically; the Overseeker server then authenticates to the
+ * browser sends automatically; the MoreHelm server then authenticates to the
  * Open Terminal device itself, so no device token ever reaches the browser.
  * The server rejects the upgrade with 401/404/400 for an anonymous user, an
  * unknown/foreign device or a local/unconfigured device, which the viewer sees
@@ -1509,7 +1509,7 @@ export function desktopStreamSocketUrl(deviceId: string): string {
  * Client→server JSON frames on the live desktop stream.
  *
  * These mirror Open Terminal's desktop input model (and are forwarded by the
- * Overseeker proxy): `mouse` coordinates are pixels in the streamed frame,
+ * MoreHelm proxy): `mouse` coordinates are pixels in the streamed frame,
  * `buttons` is a bitmask (1 left, 2 right, 4 middle), `key` uses DOM
  * `KeyboardEvent.code` names, and `paste` delivers text to the device.
  */
@@ -3171,7 +3171,7 @@ export type WorkspaceKind = 'openchamber' | 'open-terminal' | 'remote-desktop'
 export type WorkspaceScope = 'org' | 'user'
 
 /**
- * Lifecycle status of a workspace that Overseeker provisioned.
+ * Lifecycle status of a workspace that MoreHelm provisioned.
  *
  * The server derives it (a parallel `docker inspect` on list rows; the direct
  * result on start/stop/restart) and external add-by-URL rows are always
@@ -3186,7 +3186,7 @@ export type WorkspaceStatus = 'running' | 'stopped' | 'error' | 'unknown'
  * createdAt }`; `scope` is derived here because `ownerUserId === null` is the
  * only org-wide form (everything else is private to that member).
  *
- * A row Overseeker provisioned also carries `containerName` (the Docker
+ * A row MoreHelm provisioned also carries `containerName` (the Docker
  * container it manages), the ports to reach it, and `provisioned: true`. Those
  * are the only rows the panel offers provisioning lifecycle actions on; an
  * external add-by-URL link keeps the plain link/edit/delete behavior.
@@ -3217,7 +3217,7 @@ export interface Workspace {
    */
   deviceId: string | null
   /**
-   * True when Overseeker provisioned and manages this workspace (an
+   * True when MoreHelm provisioned and manages this workspace (an
    * OpenChamber instance it created), false for an external add-by-URL link.
    * Derived from the presence of `containerName` when the list omits the flag.
    *
@@ -3226,7 +3226,7 @@ export interface Workspace {
    * password it keeps encrypted and redirects to the instance.
    */
   provisioned: boolean
-  /** Docker container Overseeker manages for a provisioned workspace. */
+  /** Docker container MoreHelm manages for a provisioned workspace. */
   containerName: string | null
   /** HTTP port the provisioned OpenChamber listens on, when reported. */
   httpPort: number | null
@@ -3267,7 +3267,7 @@ export interface UpdateWorkspaceInput {
 /**
  * Body accepted by `POST /api/workspaces/provision` (owner/admin only).
  *
- * Provisioning always creates an OpenChamber instance managed by Overseeker —
+ * Provisioning always creates an OpenChamber instance managed by MoreHelm —
  * the kind is not selectable here.
  */
 export interface ProvisionWorkspaceInput {
@@ -3393,7 +3393,7 @@ export const WORKSPACE_PROVISION_PATH = '/api/workspaces/provision'
 export const WORKSPACE_OPEN_ERROR_PARAM = 'open_error'
 
 /**
- * Same-origin path that opens an Overseeker-managed workspace with single
+ * Same-origin path that opens a MoreHelm-managed workspace with single
  * sign-on.
  *
  * `GET /api/workspaces/:id/open` is a full-page navigation (not a `fetch`),
@@ -3440,7 +3440,7 @@ export async function mintWorkspaceOpenToken(workspaceId: string): Promise<Works
 }
 
 /**
- * `POST /api/workspaces/provision` — create an Overseeker-managed OpenChamber.
+ * `POST /api/workspaces/provision` — create a MoreHelm-managed OpenChamber.
  *
  * The reply carries the new workspace row *and* its UI password. The password is
  * surfaced to the operator immediately (with a copy button) because this reply is
@@ -3466,7 +3466,7 @@ export async function provisionWorkspace(
 
 /**
  * `POST /api/workspaces/provision-open-terminal` — create an
- * Overseeker-managed Open Terminal device host.
+ * MoreHelm-managed Open Terminal device host.
  *
  * The reply carries the new workspace row, the registered `open-terminal`
  * device row, and the generated API key. The key is surfaced to the operator
@@ -3676,7 +3676,7 @@ function normalizeWorkspace(raw: unknown, index: number): Workspace | null {
 }
 
 /**
- * Whether a row is an Overseeker-provisioned workspace.
+ * Whether a row is a MoreHelm-provisioned workspace.
  *
  * An explicit boolean (or `"true"`/`"false"`) wins; otherwise the presence of a
  * container name is the contract's definition (`provisioned` is derived from
@@ -3691,8 +3691,8 @@ function readWorkspaceProvisioned(
     'managed',
     'overseerProvisioned',
     'overseer_provisioned',
-    'managedByOverseeker',
-    'managed_by_overseeker',
+    'managedByMoreHelm',
+    'managed_by_morehelm',
   ]) {
     const value = record[key]
     if (typeof value === 'boolean') return value
@@ -4944,7 +4944,7 @@ export type OpenChamberImageSource = 'settings' | 'env' | 'default'
 export type SystemDatabase = 'postgres' | 'pglite'
 
 /** Component an upgrade check can report on. */
-export type UpgradeComponentId = 'overseeker' | 'openchamber' | 'opencode' | 'open-terminal'
+export type UpgradeComponentId = 'morehelm' | 'openchamber' | 'opencode' | 'open-terminal'
 
 /** One component's installed vs latest version, as the runtime panel shows it. */
 export interface UpgradeComponentStatus {
@@ -4973,7 +4973,7 @@ export interface UpgradeCheckResult {
  * availability and the app/Node/database versions.
  */
 export interface AdminSystemInfo {
-  /** Overseeker version from `package.json`, e.g. `0.1.4`. */
+  /** MoreHelm version from `package.json`, e.g. `0.1.4`. */
   version: string
   /** Running Node.js version, e.g. `v24.4.0`. */
   nodeVersion: string
@@ -5073,7 +5073,7 @@ function normalizeUpgradeCheck(data: unknown): UpgradeCheckResult | null {
     if (!isRecord(entry)) continue
     const component = firstString(entry, ['component'])
     if (
-      component !== 'overseeker' &&
+      component !== 'morehelm' &&
       component !== 'openchamber' &&
       component !== 'opencode' &&
       component !== 'open-terminal'

@@ -12,7 +12,7 @@ import { inflateRawSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 import { describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { AcpHarness, tokenCountsFrom, usageFromPromptResponse } from '../src/acp/acp.js'
 import {

@@ -10,7 +10,7 @@ import {
   assertMemoryScope,
   type MemoryRetrievalChunk,
   type RollingSummaryVersion,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 describe('applySummaryEdit (Slice 39)', () => {
   it('appends immutable versions without mutating prior history', () => {

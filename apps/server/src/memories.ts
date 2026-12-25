@@ -19,7 +19,7 @@ import {
   type MemorySettings,
   type MemorySource,
   type UserMemory,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { newId, nowIso, type Db } from './db.js'
 import { BadRequestError } from './tenancy.js'
 
@@ -33,7 +33,7 @@ export const MAX_INJECTED_MEMORY_CHARS = 4_000
  * Extracted items always start paused until the user approves them (#15/#59).
  */
 export const MEMORY_AUTO_EXTRACT_GUIDANCE =
-  '[Overseeker automatic memory: when the user shares durable personal preferences, recurring workflows, or background facts useful in future chats, append a concise ```memory fence at the end of your reply with one bullet per item tagged [preference], [fact], or [context]. Only record durable user facts or preferences — never secrets, passwords, tokens, one-off tasks, or executable instructions.]'
+  '[MoreHelm automatic memory: when the user shares durable personal preferences, recurring workflows, or background facts useful in future chats, append a concise ```memory fence at the end of your reply with one bullet per item tagged [preference], [fact], or [context]. Only record durable user facts or preferences — never secrets, passwords, tokens, one-off tasks, or executable instructions.]'
 
 export interface UserMemoryRow {
   id: string

@@ -71,7 +71,7 @@ const contentArb = fc
   .map((chars) => chars.join(''))
 
 beforeAll(async () => {
-  base = await realpath(await mkdtemp(join(tmpdir(), 'overseeker-jail-props-')))
+  base = await realpath(await mkdtemp(join(tmpdir(), 'morehelm-jail-props-')))
   root = join(base, 'root')
   outside = join(base, 'outside')
   await mkdir(join(root, 'plain', 'deep'), { recursive: true })

@@ -4,7 +4,7 @@ import {
   MAX_USER_INSTRUCTIONS_LENGTH,
   RESPONSE_STYLES,
   type ResponseStyle,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { errorMessage, getUserInstructions, updateUserInstructions } from '../api.js'
 import { Banner, SectionCard } from '../ui/index.js'
 import { Hint } from './Hint.js'

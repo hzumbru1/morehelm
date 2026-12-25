@@ -62,9 +62,9 @@ export interface RemoteAcpOptions {
   config: OpenTerminalConfig
   /** Agent provider id on the device; defaults to `opencode`. */
   provider?: string
-  /** `x-user-id` scope value: the Overseeker org id. */
+  /** `x-user-id` scope value: the MoreHelm org id. */
   owner: string
-  /** `x-session-id` scope value: the Overseeker conversation id. */
+  /** `x-session-id` scope value: the MoreHelm conversation id. */
   chat: string
   /** Idempotency key, unique per run (a fresh value for every turn). */
   requestId: string

@@ -1,4 +1,4 @@
-# Overseeker systemd user-unit template for Linux.
+# MoreHelm systemd user-unit template for Linux.
 #
 # Rendered by scripts/install/install.sh and installed as
 # ~/.config/systemd/user/<unit>.service, then loaded with

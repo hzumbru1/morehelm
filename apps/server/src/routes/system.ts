@@ -41,7 +41,7 @@
  *   POST /api/admin/system/update  `{ image?: string, workspaceIds?: string[] }`
  *     → `{ ok, image, updated: [{ id, name, containerName, status }],
  *       failed: [{ id, name, error }] }` after pulling the image and recreating
- *       the selected Overseeker-provisioned OpenChamber containers on it. The
+ *       the selected MoreHelm-provisioned OpenChamber containers on it. The
  *       image defaults to the effective Settings → Instance value; omitting
  *       `workspaceIds` (or passing an empty list) selects every managed
  *       OpenChamber row, otherwise only the listed row ids are considered.
@@ -171,10 +171,10 @@ export type SystemDeploymentMode = 'container' | 'native'
 
 /** Detect whether this hub process is running inside a container. */
 export function isContainerizedHub(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.OVERSEEKER_DEPLOYMENT_MODE === 'container' || env.OVERSEEKER_CONTAINERIZED === '1') {
+  if (env.MOREHELM_DEPLOYMENT_MODE === 'container' || env.MOREHELM_CONTAINERIZED === '1') {
     return true
   }
-  if (env.OVERSEEKER_DEPLOYMENT_MODE === 'native' || env.OVERSEEKER_CONTAINERIZED === '0') {
+  if (env.MOREHELM_DEPLOYMENT_MODE === 'native' || env.MOREHELM_CONTAINERIZED === '0') {
     return false
   }
   return (
@@ -453,7 +453,7 @@ export function registerSystemRoutes(
       // the audit row stays minimal on purpose).
       const result = await runUpgradeCheck(db, {
         ...options.upgradeCheck,
-        // The Overseeker row compares the same version GET /api/admin/system
+        // The MoreHelm row compares the same version GET /api/admin/system
         // reports (an explicit override in upgradeCheck options wins).
         appVersion: options.upgradeCheck?.appVersion ?? version,
       })
@@ -698,8 +698,8 @@ interface ManagedWorkspaceRow {
 }
 
 /**
- * The Overseeker-managed OpenChamber rows an update applies to: rows of kind
- * `openchamber` that carry a container name (i.e. provisioned by Overseeker,
+ * The MoreHelm-managed OpenChamber rows an update applies to: rows of kind
+ * `openchamber` that carry a container name (i.e. provisioned by MoreHelm,
  * not an external add-by-URL link), optionally restricted to `workspaceIds`.
  *
  * External links, Open Terminal links and the rows' own secrets are never

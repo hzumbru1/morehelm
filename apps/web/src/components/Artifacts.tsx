@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Artifact, Device, RichArtifact, RichArtifactSummary } from '@overseeker/shared'
+import type { Artifact, Device, RichArtifact, RichArtifactSummary } from '@morehelm/shared'
 import {
   artifactFromFileContent,
   buildSheetXlsxBytes,
   isRichArtifactKind,
   parseModel3dManifest,
   richArtifactExceedsStorageCaps,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   downloadRichArtifactExport,
   errorMessage,
@@ -463,7 +463,7 @@ export function ArtifactsPanel({
       const content = await readDeviceFile(device.id, entry.path)
       const artifact = artifactFromFileContent(entry.path, content.content)
       if (!artifact) {
-        setFilesError(`${entry.path} is not a text file Overseeker can preview.`)
+        setFilesError(`${entry.path} is not a text file MoreHelm can preview.`)
         return
       }
       setFileArtifact(artifact)

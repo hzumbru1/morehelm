@@ -1,4 +1,4 @@
-# Overseeker + Postgres 16 (production-ish, single host).
+# MoreHelm + Postgres 16 (production-ish, single host).
 #
 # This is the primary install path — see docs/docker.md for the full guide
 # (first run, data volume, env file, updates, Tailscale).
@@ -18,20 +18,20 @@
 # file (see .env.example). POSTGRES_PASSWORD and INSTANCE_SECRET_KEY are required;
 # there are deliberately no known default credentials or encryption keys.
 #
-# Tailscale (user-managed; Overseeker never creates tunnels or ACLs):
+# Tailscale (user-managed; MoreHelm never creates tunnels or ACLs):
 #   - Run Tailscale on the Docker host, not in this stack, and keep the app
 #     bound to the host's tailnet address:
 #         tailscale ip -4                          # e.g. 100.x.y.z
-#         OVERSEEKER_BIND=100.x.y.z docker compose up -d
+#         MOREHELM_BIND=100.x.y.z docker compose up -d
 #     Phones/laptops on the tailnet then reach http://<host>.<tailnet>.ts.net:8787
 #     (MagicDNS) or http://100.x.y.z:8787.
 #   - For HTTPS (recommended; session cookies are not `Secure` behind plain
 #     HTTP), put `tailscale serve` in front and bind the app to 127.0.0.1:
 #         tailscale serve --bg 8787
-#         OVERSEEKER_BIND=127.0.0.1 docker compose up -d
+#         MOREHELM_BIND=127.0.0.1 docker compose up -d
 #     then use the https://<host>.<tailnet>.ts.net URL as PUBLIC_URL.
 #   - A user-managed Cloudflare Tunnel works the same way: run cloudflared
-#     on the host (or as a token sidecar), keep OVERSEEKER_BIND=127.0.0.1,
+#     on the host (or as a token sidecar), keep MOREHELM_BIND=127.0.0.1,
 #     set PUBLIC_URL to the tunnel's https:// hostname and TRUST_PROXY=1
 #     plus TRUST_PROXY_ALLOW_ANYWHERE=1 (the app binds 0.0.0.0 inside the
 #     container, so the loopback trust mode does not apply, and the hub
@@ -44,7 +44,7 @@
 #   - Restrict who may reach the app/device ports with Tailscale ACLs; see
 #     docs/cross-platform.md.
 
-name: overseeker
+name: morehelm
 
 services:
   postgres:
@@ -56,15 +56,15 @@ services:
     image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-overseeker}
+      POSTGRES_USER: ${POSTGRES_USER:-morehelm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env before starting}
-      POSTGRES_DB: ${POSTGRES_DB:-overseeker}
+      POSTGRES_DB: ${POSTGRES_DB:-morehelm}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -U $${POSTGRES_USER:-overseeker} -d $${POSTGRES_DB:-overseeker}
+        - pg_isready -U $${POSTGRES_USER:-morehelm} -d $${POSTGRES_DB:-morehelm}
       interval: 5s
       timeout: 5s
       retries: 12
@@ -76,7 +76,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: overseeker:local
+    image: morehelm:local
     restart: unless-stopped
     init: true
     stop_grace_period: 15s
@@ -84,9 +84,9 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      # Loopback by default. Set OVERSEEKER_BIND to the host's tailnet IP or
+      # Loopback by default. Set MOREHELM_BIND to the host's tailnet IP or
       # 0.0.0.0 to reach it from other devices.
-      - "${OVERSEEKER_BIND:-127.0.0.1}:${OVERSEEKER_PORT:-8787}:8787"
+      - "${MOREHELM_BIND:-127.0.0.1}:${MOREHELM_PORT:-8787}:8787"
     extra_hosts:
       # Lets the hub reach services running on the Docker host itself —
       # notably the host's own Open Terminal when registering this machine
@@ -103,7 +103,7 @@ services:
       SHELL: /bin/bash
       # The password is embedded in a URL: avoid special characters, or
       # URL-encode them (e.g. p@ss -> p%40ss) in POSTGRES_PASSWORD.
-      DATABASE_URL: "postgres://${POSTGRES_USER:-overseeker}:${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-overseeker}"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-morehelm}:${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-morehelm}"
       # Externally visible origin; also builds the default OIDC redirect URI.
       PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8787}
       # Optional OIDC SSO: set ISSUER + CLIENT_ID (and usually SECRET) to enable
@@ -128,14 +128,14 @@ services:
       # First account setup is closed once a user exists. Keep false for normal
       # operation; admins create later accounts in Settings → Members.
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
-      OVERSEEKER_SETUP_TOKEN: ${OVERSEEKER_SETUP_TOKEN:-}
+      MOREHELM_SETUP_TOKEN: ${MOREHELM_SETUP_TOKEN:-}
       # Never expose the control plane's own OS shell to org members.
-      OVERSEEKER_ALLOW_LOCAL_TERMINAL: ${OVERSEEKER_ALLOW_LOCAL_TERMINAL:-0}
+      MOREHELM_ALLOW_LOCAL_TERMINAL: ${MOREHELM_ALLOW_LOCAL_TERMINAL:-0}
       # Desktop app update feed (optional): directory of signed release
       # artifacts + latest.json, served at GET /updates/* (see
       # docs/desktop-shell.md). Mount it read-only and point the server at
       # the in-container path; unset = feed disabled.
-      OVERSEEKER_UPDATES_DIR: ${OVERSEEKER_UPDATES_DIR:-}
+      MOREHELM_UPDATES_DIR: ${MOREHELM_UPDATES_DIR:-}
       # Set only when a trusted proxy deployment is explicitly configured.
       TRUST_PROXY: ${TRUST_PROXY:-}
       # Acknowledges TRUST_PROXY=1 on the container's 0.0.0.0 bind (the hub
@@ -167,14 +167,14 @@ services:
     # Linux + tailnet-native containers can instead use host networking:
     # network_mode: host
     # (then remove the ports: mapping and set PORT/PUBLIC_URL accordingly)
-    # Desktop update feed (optional, see OVERSEEKER_UPDATES_DIR above):
+    # Desktop update feed (optional, see MOREHELM_UPDATES_DIR above):
     # volumes:
     #   - ./updates:/updates:ro
     # Built-in TLS (optional, see TLS_* above): mount the host directory
     # holding fullchain.pem + privkey.pem (generated with
     # scripts/generate-local-cert.sh) read-only at /tls:
     # volumes:
-    #   - ~/.overseeker/tls:/tls:ro
+    #   - ~/.morehelm/tls:/tls:ro
 
   # Optional self-hosted Activepieces connector hub (MIT license, $0).
   # Start with: docker compose --profile activepieces up -d

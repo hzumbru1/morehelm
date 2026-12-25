@@ -10,7 +10,7 @@ import type {
   WebSearchResponse,
   WebSearchResultItem,
   WebSearchSettingsView,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { withTransaction, type Db } from './db.js'
 import { normalizeLocalProviderBaseUrl } from './local-providers.js'
 import { providerCredentialAad, sealProviderCredential } from './providers.js'
@@ -21,9 +21,9 @@ import { BadRequestError } from './tenancy.js'
 export const WEB_SEARCH_TIMEOUT_MS = 8_000
 export const WEB_SEARCH_MAX_RESULTS = 10
 export const WEB_SEARCH_MAX_RESPONSE_BYTES = 1024 * 1024
-export const WEB_SEARCH_DAILY_QUOTA_ENV = 'OVERSEEKER_WEB_SEARCH_DAILY_QUOTA'
+export const WEB_SEARCH_DAILY_QUOTA_ENV = 'MOREHELM_WEB_SEARCH_DAILY_QUOTA'
 export const DEFAULT_WEB_SEARCH_DAILY_QUOTA = 100
-export const WEB_SEARCH_ORG_DAILY_QUOTA_ENV = 'OVERSEEKER_WEB_SEARCH_ORG_DAILY_QUOTA'
+export const WEB_SEARCH_ORG_DAILY_QUOTA_ENV = 'MOREHELM_WEB_SEARCH_ORG_DAILY_QUOTA'
 export const DEFAULT_WEB_SEARCH_ORG_DAILY_QUOTA = 500
 const WEB_SEARCH_QUOTA_RETENTION_DAYS = 7
 

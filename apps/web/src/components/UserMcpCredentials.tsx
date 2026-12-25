@@ -6,7 +6,7 @@ import type {
   McpServer,
   McpSyncResult,
   UserMcpCredentialSummary,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   deleteUserMcpCredential,
   errorMessage,

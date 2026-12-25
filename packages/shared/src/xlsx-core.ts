@@ -2,7 +2,7 @@
  * Pure, zero-dependency OpenXML (.xlsx) workbook generator for rich sheet
  * artifacts. Runs identically in Node and browsers (no Node built-ins);
  * Node callers can wrap {@link buildZipArchive} with `zlib.deflateRawSync`
- * via `@overseeker/shared/xlsx-export`.
+ * via `@morehelm/shared/xlsx-export`.
  *
  * Writes a standards-compliant ECMA-376 `.xlsx` archive containing:
  * - Genuine Excel `<f>` formula elements (stripping leading `=`) alongside

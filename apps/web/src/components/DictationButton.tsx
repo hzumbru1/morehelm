@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TranscribeStatus } from '@overseeker/shared'
+import type { TranscribeStatus } from '@morehelm/shared'
 import { errorMessage, getTranscribeStatus, transcribeAudio } from '../api.js'
 
 interface SpeechRecognitionResultLike {

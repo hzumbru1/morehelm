@@ -17,7 +17,7 @@ import {
   type ContextBlockInput,
   type ContextSnapshot,
   type ContextSnapshotDiff,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { BadRequestError, NotFoundError, requireSession, sendError } from '../tenancy.js'
 import { loadContextInspectorState, parseSteeringNoteInput } from '../context-blocks.js'

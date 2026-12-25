@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { LegalAcceptanceStatus, LegalDocuments } from '@overseeker/shared'
+import type { LegalAcceptanceStatus, LegalDocuments } from '@morehelm/shared'
 import { acceptLegalTerms, errorMessage, getLegalDocuments } from '../api.js'
 import {
   Banner,
@@ -96,7 +96,7 @@ export function LegalModal({
           />
           <span className="legal-accept-text">
             I have read and agree (individually and on behalf of my organization, if applicable) to
-            the Overseeker Terms of Use, AI Agent Risk Disclaimer, and Apache-2.0 License,
+            the MoreHelm Terms of Use, AI Agent Risk Disclaimer, and Apache-2.0 License,
             including that the software is provided <strong>AS IS</strong> without warranty or
             author liability.
           </span>
@@ -132,7 +132,7 @@ export function LegalModal({
       size="lg"
       title={
         mode === 'gate'
-          ? 'Review & accept Overseeker Terms of Use'
+          ? 'Review & accept MoreHelm Terms of Use'
           : 'License, Terms of Use & Liability Disclaimer'
       }
       description={subtitleParts.join(' · ')}

@@ -19,7 +19,7 @@ import type {
   ConversationApprovalMode,
   HarnessId,
   MessagePart,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

@@ -1,6 +1,6 @@
 # Docker-first server deployment
 
-This is the primary way to run the Overseeker hub: the app plus Postgres 16
+This is the primary way to run the MoreHelm hub: the app plus Postgres 16
 in two containers, started with one command. Running on **HexOS** or **TrueNAS
 SCALE**? Use the HexOS Custom App templates and guide in [`docs/hexos.md`](hexos.md).
 The per-user installer (`scripts/install/`) remains the fallback for machines without Docker, and is
@@ -34,8 +34,8 @@ installer-script based; there is no device-side container.
 ## Install — one command
 
 ```sh
-git clone https://github.com/hzumbru1/overseeker.git ./overseeker-hub
-cd ./overseeker-hub
+git clone https://github.com/hzumbru1/morehelm.git ./morehelm-hub
+cd ./morehelm-hub
 cp .env.example .env
 ```
 
@@ -65,7 +65,7 @@ What that starts:
 | Service | Image | Data |
 | --- | --- | --- |
 | `app` | built from `Dockerfile` (multi-stage Node 24, non-root, built SPA, `GET /health` healthcheck) | stateless |
-| `postgres` | `postgres:16` | named volume `pgdata` (`overseeker_pgdata`) |
+| `postgres` | `postgres:16` | named volume `pgdata` (`morehelm_pgdata`) |
 
 `docker compose down` (without `-v`) keeps `pgdata`; `docker compose down -v`
 **deletes the database** — never run it on a live install.
@@ -83,14 +83,14 @@ release to a Docker hub:
 #    generate the feed into ./updates (latest.json + signed artifacts):
 node scripts/make-update-feed.mjs --base-url https://<hub-host>:8787/updates
 # 2. Mount it into the app container (uncomment the volume in
-#    docker-compose.yml) and set OVERSEEKER_UPDATES_DIR=/updates in .env,
+#    docker-compose.yml) and set MOREHELM_UPDATES_DIR=/updates in .env,
 #    then recreate the app container:
 docker compose up -d
 # 3. Check it: curl -fsS http://127.0.0.1:8787/updates/latest.json
 ```
 
 The feed directory is mounted read-only; the hub never writes to it. With
-`OVERSEEKER_UPDATES_DIR` unset the feed is disabled (`GET /updates/*`
+`MOREHELM_UPDATES_DIR` unset the feed is disabled (`GET /updates/*`
 answers 404) and desktop apps report updates as not set up. Publishing a new
 release is just regenerating `./updates` and recreating the app container —
 the `pgdata` volume (accounts, orgs, audit history) is untouched.
@@ -101,7 +101,7 @@ the `pgdata` volume (accounts, orgs, audit history) is untouched.
    org owner **and** the deployment's instance admin (Settings → Instance).
 2. Later accounts are created by an owner/admin in **Settings → Members** —
    open registration stays closed (`ALLOW_REGISTRATION=false` by default).
-3. Optional: set `OVERSEEKER_SETUP_TOKEN` in `.env` before the first boot to
+3. Optional: set `MOREHELM_SETUP_TOKEN` in `.env` before the first boot to
    require that token for the first registration (it is not needed for login
    afterwards, and is ignored once a user exists).
 4. Add computers through **Devices → Add device → Pair a new node**. The
@@ -162,10 +162,10 @@ for the full list). The ones that matter most for a Docker install:
 | --- | --- | --- |
 | `POSTGRES_PASSWORD` | *(required)* | Postgres password; also embedded in `DATABASE_URL`. |
 | `INSTANCE_SECRET_KEY` | *(required)* | 32 bytes hex/base64; seals stored secrets. |
-| `OVERSEEKER_BIND` | `127.0.0.1` | Loopback by default. Tailnet IP or `0.0.0.0` for remote access. |
-| `OVERSEEKER_PORT` | `8787` | Host port the hub is published on. |
+| `MOREHELM_BIND` | `127.0.0.1` | Loopback by default. Tailnet IP or `0.0.0.0` for remote access. |
+| `MOREHELM_PORT` | `8787` | Host port the hub is published on. |
 | `PUBLIC_URL` | `http://127.0.0.1:8787` | Origin users visit; also builds the OIDC callback URL. |
-| `OVERSEEKER_SETUP_TOKEN` | *(unset)* | First-registration token; see above. |
+| `MOREHELM_SETUP_TOKEN` | *(unset)* | First-registration token; see above. |
 | `OIDC_*` | *(unset)* | SSO; also configurable in Settings → Instance (stored value wins). |
 | `ALLOW_REGISTRATION` | `false` | Open registration after the first account; normally leave `false`. |
 | `TLS_ENABLED` / `TLS_CERT_FILE` / `TLS_KEY_FILE` | *(unset = off)* | Built-in TLS: serve HTTPS directly (see below). Leave off behind `tailscale serve` or a reverse proxy. |
@@ -189,14 +189,14 @@ bash scripts/docker-update.sh            # from the repository root
 ```
 
 The script does, in order: fast-forward-only `git pull` of the checkout,
-tags the currently running app image as `overseeker:rollback`,
+tags the currently running app image as `morehelm:rollback`,
 `docker compose pull postgres` (Postgres image), `docker compose up -d --build`
 (rebuilds the app image and recreates the `app` container), then polls
 `GET /health` until the hub answers (120 s budget) and reports the result.
 If the updated hub never becomes healthy, the script restores the
-`overseeker:rollback` image and restarts without rebuilding, then reports
+`morehelm:rollback` image and restarts without rebuilding, then reports
 the rollback with exit code 5. Roll back by hand at any time with
-`docker tag overseeker:rollback overseeker:local && docker compose up -d --no-build`.
+`docker tag morehelm:rollback morehelm:local && docker compose up -d --no-build`.
 The `pgdata` volume is never touched, so accounts, orgs and audit history
 survive; a failed build leaves the running containers alone (fix the tree and
 re-run). See the script header for its `--no-pull` / `--skip-health-check`
@@ -219,19 +219,19 @@ chats, and workspaces you add by URL work normally.
 
 ## Remote access (Tailscale or Cloudflare Tunnel)
 
-Overseeker never creates tunnels or ACLs; both are user-managed. The
+MoreHelm never creates tunnels or ACLs; both are user-managed. The
 compose file documents the patterns; the common ones:
 
 - **Tailnet IP bind** — run Tailscale on the Docker host, bind the app to the
-  host's tailnet address (`OVERSEEKER_BIND=100.x.y.z`), reach it at
+  host's tailnet address (`MOREHELM_BIND=100.x.y.z`), reach it at
   `http://<host>.<tailnet>.ts.net:8787` or `http://100.x.y.z:8787`.
 - **HTTPS via `tailscale serve`** (recommended — session cookies are not
   `Secure` over plain HTTP): `tailscale serve --bg 8787`, keep
-  `OVERSEEKER_BIND=127.0.0.1`, and set `PUBLIC_URL` to the
+  `MOREHELM_BIND=127.0.0.1`, and set `PUBLIC_URL` to the
   `https://<host>.<tailnet>.ts.net` URL.
 - **HTTPS via a Cloudflare Tunnel** — run `cloudflared` on the host (or as
   a token sidecar) pointed at `http://127.0.0.1:8787`, keep
-  `OVERSEEKER_BIND=127.0.0.1`, set `PUBLIC_URL` to the tunnel's
+  `MOREHELM_BIND=127.0.0.1`, set `PUBLIC_URL` to the tunnel's
   `https://` hostname and `TRUST_PROXY=1` plus
   `TRUST_PROXY_ALLOW_ANYWHERE=1` (the app binds `0.0.0.0` inside
   the container, so the loopback trust mode does not apply, and the hub
@@ -240,7 +240,7 @@ compose file documents the patterns; the common ones:
   [`docs/cloudflare-tunnel.md`](cloudflare-tunnel.md).
 - **HTTPS via built-in TLS** (direct access without a proxy): generate a
   local certificate with `scripts/generate-local-cert.sh`, mount it
-  read-only into the app container (`~/.overseeker/tls:/tls:ro`, see the
+  read-only into the app container (`~/.morehelm/tls:/tls:ro`, see the
   commented volume in `docker-compose.yml`), and set `TLS_ENABLED=1`,
   `TLS_CERT_FILE=/tls/fullchain.pem`, `TLS_KEY_FILE=/tls/privkey.pem`, plus
   `PUBLIC_URL=https://<host>:8787`. Do **not** enable this and `tailscale
@@ -260,7 +260,7 @@ networking is not available in Docker Desktop on macOS/Windows.
 docker compose ps                        # status + health
 docker compose logs -f app               # hub logs (no secrets are logged)
 docker compose logs -f postgres
-docker compose exec -T postgres pg_dump -U overseeker -d overseeker -Fc > backup.dump
+docker compose exec -T postgres pg_dump -U morehelm -d morehelm -Fc > backup.dump
 docker compose stop app postgres         # stop, keep data
 docker compose start                     # start again
 docker compose down                      # stop + remove containers/network, KEEP pgdata
@@ -286,7 +286,7 @@ the same `.env` back.
   on a fresh volume — changing `POSTGRES_PASSWORD` on an existing `pgdata`
   does not change the database password.
 - Port already in use on `8787`: another hub is running (the per-user
-  installer uses the same default) — set `OVERSEEKER_PORT` in `.env` or stop
+  installer uses the same default) — set `MOREHELM_PORT` in `.env` or stop
   the other install. If you change the port, keep `PUBLIC_URL` in sync: it
   must name the origin users actually visit, new port included (e.g.
   `PUBLIC_URL=http://127.0.0.1:8788`) — OIDC callbacks and absolute URLs

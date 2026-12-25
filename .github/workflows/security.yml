@@ -1,4 +1,4 @@
-# Overseeker Security — automated static analysis, secret/privacy scanning,
+# MoreHelm Security — automated static analysis, secret/privacy scanning,
 # dependency vulnerability review, and container/Dockerfile scanning.
 #
 # All jobs run on GitHub-hosted ubuntu-latest with least-privilege permissions
@@ -176,12 +176,12 @@ jobs:
           category: trivy-config
 
       - name: Build local image for vulnerability scan
-        run: docker build -t overseeker:ci-scan .
+        run: docker build -t morehelm:ci-scan .
 
       - name: Scan built container image (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: overseeker:ci-scan
+          image-ref: morehelm:ci-scan
           format: sarif
           output: trivy-image.sarif
           severity: CRITICAL,HIGH

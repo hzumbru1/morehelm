@@ -27,7 +27,7 @@
  * drop is visible in the transcript, and the owner gets a `run_failed`
  * notification. They are never silently deleted.
  */
-import type { QueuedPrompt, QueuedPromptStatus } from '@overseeker/shared'
+import type { QueuedPrompt, QueuedPromptStatus } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
 import { AUDIT_ACTIONS, writeAudit } from './audit.js'

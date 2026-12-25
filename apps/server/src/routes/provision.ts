@@ -2,7 +2,7 @@
  * Workspace provisioning + lifecycle routes (OpenChamber containers and
  * Open Terminal device hosts).
  *
- * These routes turn Overseeker into the *provisioner* for per-user OpenChamber
+ * These routes turn MoreHelm into the *provisioner* for per-user OpenChamber
  * instances and for sandboxed Open Terminal device hosts, extending the link
  * registry in routes/workspaces.ts:
  *
@@ -55,7 +55,7 @@
  *
  * The existing `GET/POST/PUT/DELETE /api/workspaces` routes are untouched:
  * external links keep working exactly as before, and only rows with
- * `container_name` (i.e. Overseeker-provisioned ones) have lifecycle actions.
+ * `container_name` (i.e. MoreHelm-provisioned ones) have lifecycle actions.
  *
  * Every route is org-scoped off the session: an id from another org is a 404
  * and never confirms the row exists. All provisioning/lifecycle actions are
@@ -73,7 +73,7 @@
  * tests never touch real docker/tailscale.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -217,7 +217,7 @@ export function registerProvisionRoutes(
       const name = parseWorkspaceName(body.name)
 
       // One shared workspace per org: an existing managed org-scoped
-      // OpenChamber row (provisioned by Overseeker, not an external link)
+      // OpenChamber row (provisioned by MoreHelm, not an external link)
       // means a second shared instance would split the org's shared sessions
       // instead of sharing them. Personal (`user`-scoped) provisions are
       // unaffected — the check only looks at org-shared managed rows.
@@ -520,7 +520,7 @@ export function registerProvisionRoutes(
 }
 
 /**
- * Provision an Overseeker-managed OpenChamber container and insert its
+ * Provision a MoreHelm-managed OpenChamber container and insert its
  * workspace row — the shared core behind `POST /api/workspaces/provision`
  * and `POST /api/workspaces/provision-shared`.
  *
@@ -529,7 +529,7 @@ export function registerProvisionRoutes(
  * `INSTANCE_SECRET_KEY`) before anything is created on the host, so a
  * missing or invalid key fails as a `503` with no docker, no tailscale and
  * no row — instead of leaving an instance that could never be opened
- * through Overseeker. The plaintext password is returned exactly once in
+ * through MoreHelm. The plaintext password is returned exactly once in
  * the result; the row holds only the ciphertext, and neither the audit event
  * nor any later response carries it.
  */
@@ -685,7 +685,7 @@ function canManageLifecycle(role: Role, row: ProvisionedWorkspaceRow, userId: st
 
 /**
  * Infrastructure handle for a provisioned row, or a `400` for an external
- * (add-by-URL) link — only Overseeker-managed containers support lifecycle
+ * (add-by-URL) link — only MoreHelm-managed containers support lifecycle
  * actions. The kind decides which provisioner runs the action: OpenChamber
  * rows use the OpenChamber provisioner, Open Terminal rows the Open Terminal
  * one. Remote-desktop links are never provisioned, so they are a `400` too.
@@ -698,7 +698,7 @@ function requireProvisionedInstance(
 } {
   if (!row.container_name) {
     throw new BadRequestError(
-      'only Overseeker-provisioned workspaces support this action; external links are managed outside Overseeker',
+      'only MoreHelm-provisioned workspaces support this action; external links are managed outside MoreHelm',
     )
   }
   if (row.kind === 'open-terminal') {
@@ -722,7 +722,7 @@ function requireProvisionedInstance(
     }
   }
   throw new BadRequestError(
-    'only Overseeker-provisioned OpenChamber and Open Terminal workspaces support this action; remote-desktop links are managed outside Overseeker',
+    'only MoreHelm-provisioned OpenChamber and Open Terminal workspaces support this action; remote-desktop links are managed outside MoreHelm',
   )
 }
 

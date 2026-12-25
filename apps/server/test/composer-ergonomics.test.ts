@@ -291,7 +291,7 @@ describe('composer ergonomics (#15): message truncate & folder picker dirs', () 
     const db = await createTestDb()
     const app = buildApp(db)
     await app.ready()
-    const tempRoot = await mkdtemp(join(tmpdir(), 'overseeker-dirs-'))
+    const tempRoot = await mkdtemp(join(tmpdir(), 'morehelm-dirs-'))
     try {
       await mkdir(join(tempRoot, 'alpha'))
       await mkdir(join(tempRoot, 'beta'))

@@ -72,7 +72,7 @@ async function parseWebhookUrl(value: unknown): Promise<string | null> {
   if (typeof value !== 'string') throw new BadRequestError('siemWebhookUrl must be an http(s) URL')
   const trimmed = value.trim()
   if (!trimmed) return null
-  const allowPrivate = process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE === '1'
+  const allowPrivate = process.env.MOREHELM_SIEM_ALLOW_PRIVATE === '1'
   await validateOutboundUrl(trimmed, {
     allowPrivate,
     requireHttps: !allowPrivate,

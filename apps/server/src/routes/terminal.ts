@@ -11,7 +11,7 @@
  *
  * Device kinds:
  *   - `local`: a node-pty shell on this server (src/device/local.ts), disabled
- *     unless OVERSEEKER_ALLOW_LOCAL_TERMINAL=1 on a trusted single-user hub.
+ *     unless MOREHELM_ALLOW_LOCAL_TERMINAL=1 on a trusted single-user hub.
  *   - `open-terminal`: a shell on a remote Open Terminal server, driven over
  *     its REST + WebSocket API (src/device/open-terminal.ts). A device that has
  *     no `baseUrl` configured still answers the original spec error
@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
-import type { TerminalClientFrame, TerminalServerFrame } from '@overseeker/shared'
+import type { TerminalClientFrame, TerminalServerFrame } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import {
   HttpError,
@@ -256,7 +256,7 @@ function attachOpenTerminalTerminal(
     config,
     // Per-user OT session key, following the browser pane's pattern: two
     // users never share one shell session on the device.
-    sessionId: `overseeker-terminal-${device.id}-${userId}`,
+    sessionId: `morehelm-terminal-${device.id}-${userId}`,
     cols: DEFAULT_TERMINAL_COLS,
     rows: DEFAULT_TERMINAL_ROWS,
   })

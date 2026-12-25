@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
-import type { Device } from '@overseeker/shared'
+import type { Device } from '@morehelm/shared'
 import {
   desktopStreamFrameAck,
   desktopStreamSocketUrl,

@@ -550,7 +550,7 @@ describe('send test email', () => {
     const message = mockSmtp.messages[0]
     expect(message?.from).toBe('env@example.com')
     expect(message?.to).toEqual(['someone@example.com'])
-    expect(message?.data).toContain('Subject: Overseeker test email')
+    expect(message?.data).toContain('Subject: MoreHelm test email')
     expect(message?.data).toContain('invitations will be sent by email')
 
     const rows = await db.all<AuditRow>(

@@ -527,7 +527,7 @@ describe('TOTP two-factor authentication (#19, #6, #7, #24, NEW-20, NEW-24, NEW-
     const prevClientId = process.env.OIDC_CLIENT_ID
     process.env[ALLOW_REGISTRATION_ENV] = 'true'
     process.env.OIDC_ISSUER = 'https://idp.multi-org.test'
-    process.env.OIDC_CLIENT_ID = 'overseeker-multi-org'
+    process.env.OIDC_CLIENT_ID = 'morehelm-multi-org'
     resetRateLimits()
 
     const db = await createTestDb()

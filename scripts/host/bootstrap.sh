@@ -1,6 +1,6 @@
-# Overseeker host bootstrap — macOS/Linux.
+# MoreHelm host bootstrap — macOS/Linux.
 #
-# Prepares a machine that will run the Overseeker server (or be used for local
+# Prepares a machine that will run the MoreHelm server (or be used for local
 # development) with Node: checks Node 24+, installs npm workspace dependencies,
 # optionally builds the web bundle and typechecks, and prints the optional
 # Open Terminal setup for using this machine as a device host.
@@ -50,14 +50,14 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 if [ "$NODE_MAJOR" -lt 24 ]; then
-  echo "Node $(node -v) is too old; Overseeker needs Node 24+." >&2
+  echo "Node $(node -v) is too old; MoreHelm needs Node 24+." >&2
   exit 1
 fi
 node -v
 npm -v
 
 if [ ! -f package-lock.json ]; then
-  echo "package-lock.json missing — run this from the Overseeker checkout." >&2
+  echo "package-lock.json missing — run this from the MoreHelm checkout." >&2
   exit 1
 fi
 
@@ -91,7 +91,7 @@ Next steps:
      or production-ish:    npm start -w apps/server
   2. Web UI in dev:        npm run dev:web             (http://127.0.0.1:5173)
      or serve apps/web/dist with the server / a static host.
-  3. Durable database:     export DATABASE_URL='postgres://overseeker:overseeker@localhost:5432/overseeker'
+  3. Durable database:     export DATABASE_URL='postgres://morehelm:morehelm@localhost:5432/morehelm'
      (unset means embedded in-memory PGlite; data is lost on restart)
   4. Device host (optional): OPEN_TERMINAL_API_KEY=<key> open-terminal run --host 127.0.0.1 --port 18080
      (the key goes in the environment, never as a command-line flag)

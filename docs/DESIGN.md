@@ -1,5 +1,5 @@
 ---
-name: Overseeker
+name: MoreHelm
 description: Self-hosted multiuser agent workspace with sharp 0px balanced-spacing geometry, three surface modes (Dark, OLED, Light), and a dynamic HCT single-accent palette engine.
 colors:
   bg: "#161616"
@@ -106,13 +106,13 @@ components:
     padding: "20px 22px"
 ---
 
-# Design System: Overseeker
+# Design System: MoreHelm
 
 ## Overview
 
 **Creative North Star: "The Precision Operations Deck"**
 
-Overseeker is an Operate-mode workspace where engineers run agents across local and remote computers, inspect diffs and terminals, and administer org security policies. Chrome stays disciplined, flat, and predictable so conversations, code, logs, and security controls carry the visual weight.
+MoreHelm is an Operate-mode workspace where engineers run agents across local and remote computers, inspect diffs and terminals, and administer org security policies. Chrome stays disciplined, flat, and predictable so conversations, code, logs, and security controls carry the visual weight.
 
 Every web, PWA, and desktop first-run surface shares one modular CSS layer stack (`apps/web/src/styles/*.css`), one dynamic HCT accent engine (`apps/web/src/theme/themeEngine.ts`), and one typed primitive kit (`apps/web/src/ui/`).
 
@@ -154,7 +154,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 - **Curated presets:** `violet` (`#7c5cbf`, default), `blue` (`#2563eb`), `teal` (`#0d9488`), `sage` (`#3f8f5a`), `amber` (`#c87d28`), `rose` (`#c44d6e`), plus custom 6-digit hex picker.
 - **Computed tokens:** `--accent`, `--accent-strong`, `--on-accent`, `--accent-container`, `--on-accent-container`, `--accent-border`, `--selected`, `--selected-border`, `--focus-ring`, and `--accent-2` (aliasing `--accent`).
 - **Contrast guarantee:** Programmatically steps tonal luminance whenever an extreme custom seed (e.g., `#ffff00`, `#000000`, `#ffffff`) would dip below `4.5:1` for `--accent`/`--on-accent` or `--accent-container`/`--on-accent-container` (verified by `tests/theme-engine.test.ts`).
-- **Zero-flash persistence & cross-window sync:** Stored under `overseeker-theme`, `overseeker-accent`, and `overseeker-accent-cache`. `apps/web/index.html` applies cached tokens synchronously before first paint and updates `<meta name="theme-color">` (`#161616` / `#000000` / `#ffffff`). `subscribeThemeChange()` synchronizes open `QuickEntry` windows via `storage` events and live `Terminal` xterm palettes via `getXtermTheme()`.
+- **Zero-flash persistence & cross-window sync:** Stored under `morehelm-theme`, `morehelm-accent`, and `morehelm-accent-cache`. `apps/web/index.html` applies cached tokens synchronously before first paint and updates `<meta name="theme-color">` (`#161616` / `#000000` / `#ffffff`). `subscribeThemeChange()` synchronizes open `QuickEntry` windows via `storage` events and live `Terminal` xterm palettes via `getXtermTheme()`.
 - **User controls:** Exposed via `<AppearanceControls>` inside both the sidebar footer `Appearance` `<Popover>` and the `Account` settings card, plus Command Palette mode commands (`Dark`, `OLED`, `Light`).
 
 ## Typography
@@ -199,10 +199,10 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 ## Layout & Stacking Contract
 
 - **Shell & Resizable Split Panes:** `.shell` flex row holding `.layout` (`grid-template-columns: clamp(220px, var(--sidebar-width), 420px) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr)`, collapsing to `minmax(0, 1fr)` when `.sidebar-collapsed` is active). Four major split panes use `useResizablePane` + `<ResizeHandle>` (`apps/web/src/ui/ResizeHandle.tsx` + `apps/web/src/ui/resize.ts`) with pointer drag, double-click reset, keyboard arrow adjustments (`ArrowLeft`/`ArrowRight` 16px, `Shift+Arrow` 48px, `Home`/`End`, `Enter`/`0`), viewport-ratio clamping, and `localStorage` persistence:
-  - Workspace sidebar (`overseeker-pane-sidebar`, default `256px`, `220–420px`, `maxViewportRatio: 0.40`)
-  - Right Workspace Panel (`Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, `Artifacts` — `overseeker-pane-chat-side`, default `476px`, `320–760px`, `maxViewportRatio: 0.58`)
-  - Files tab list (`overseeker-pane-files`, default `260px`, `180–520px`, `maxViewportRatio: 0.55`)
-  - Artifacts Library list (`overseeker-pane-library`, default `352px`, `220–560px`, `maxViewportRatio: 0.50`)
+  - Workspace sidebar (`morehelm-pane-sidebar`, default `256px`, `220–420px`, `maxViewportRatio: 0.40`)
+  - Right Workspace Panel (`Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, `Artifacts` — `morehelm-pane-chat-side`, default `476px`, `320–760px`, `maxViewportRatio: 0.58`)
+  - Files tab list (`morehelm-pane-files`, default `260px`, `180–520px`, `maxViewportRatio: 0.55`)
+  - Artifacts Library list (`morehelm-pane-library`, default `352px`, `220–560px`, `maxViewportRatio: 0.50`)
 - **Icon Tooltips & Popover Composition:** Icon-only utility buttons in the sidebar header/footer and chat top bar wrap portaled `<Tooltip>` instances inside `<TooltipProvider delayDuration={150} skipDelayDuration={300}>`. Controls that open a `<Popover>` (such as **Appearance** and **Notifications**) pass `tooltip` / `tooltipSide` directly to `<Popover>`, which wraps the trigger in `<Tooltip disabled={isOpen}>` so the hover label automatically suppresses while the popover is open.
 - **Mobile Drawer (`<=760px`):** `.sidebar` slides out cleanly from `left: 0` (`z-index: var(--z-sidebar)`) above `.sidebar-backdrop` (`left: 0`, `z-index: var(--z-backdrop)`), opened from the slim top bar's sidebar button on both chat and non-chat panes.
 - **Scroll Containment:** Every pane scroller (`.sidebar-scroll`, `.chat-scroll`, `.workspace-overview`, `.devices-body`, `.usage-body`, `.settings-body`, `.workspace-body`, `.search-body`, `.scheduled-body`, `.activity-body`, `.audit-body`, `.help-body`) sets `min-height: 0; overflow-y: auto; overscroll-behavior: contain`.

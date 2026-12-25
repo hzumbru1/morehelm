@@ -7,11 +7,11 @@ import {
   type NativeOAuthConnectorProvider,
   type OAuthConnectorPreset,
   type OAuthConnectorProvider,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { Banner, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 
 function readCsrfCookie(): string {
-  const match = /(?:^|;\s*)overseeker_csrf=([^;]+)/.exec(document.cookie)
+  const match = /(?:^|;\s*)morehelm_csrf=([^;]+)/.exec(document.cookie)
   return match?.[1] ? decodeURIComponent(match[1]) : ''
 }
 
@@ -117,8 +117,8 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       const preset = findOAuthConnectorPreset(detail)
       if (preset) applyPreset(preset)
     }
-    window.addEventListener('overseeker:select-oauth-preset', onSelectPreset)
-    return () => window.removeEventListener('overseeker:select-oauth-preset', onSelectPreset)
+    window.addEventListener('morehelm:select-oauth-preset', onSelectPreset)
+    return () => window.removeEventListener('morehelm:select-oauth-preset', onSelectPreset)
   }, [applyPreset])
 
   const applyEntraTenant = () => {

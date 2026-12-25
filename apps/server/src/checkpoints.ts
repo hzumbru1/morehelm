@@ -33,7 +33,7 @@ import type {
   GitFileStatus,
   GitStatus,
   RewindResult,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransaction } from './db.js'
 import { ConflictError, NotFoundError } from './tenancy.js'

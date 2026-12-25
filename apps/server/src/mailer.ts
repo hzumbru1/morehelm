@@ -1,5 +1,5 @@
 /**
- * Outgoing email for Overseeker (invitations today, nothing else yet).
+ * Outgoing email for MoreHelm (invitations today, nothing else yet).
  *
  * The provider is configurable per deployment (see docs/email.md):
  *
@@ -137,11 +137,11 @@ export class SmtpMailer implements Mailer {
   async sendInvite(email: InviteEmail): Promise<void> {
     await this.sendEmail({
       to: email.to,
-      subject: `You're invited to join ${email.orgName} on Overseeker`,
+      subject: `You're invited to join ${email.orgName} on MoreHelm`,
       text: [
         `Hi ${email.name},`,
         '',
-        `You've been invited to join ${email.orgName} on Overseeker.`,
+        `You've been invited to join ${email.orgName} on MoreHelm.`,
         '',
         `Accept the invitation here (expires ${email.expiresAt}):`,
         email.inviteUrl,

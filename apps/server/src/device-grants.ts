@@ -7,7 +7,7 @@
  * disposal, and browser-tab closure stay consistent.
  */
 import type { FastifyRequest } from 'fastify'
-import type { DeviceGrantEndReason, DeviceSharingDisclosure } from '@overseeker/shared'
+import type { DeviceGrantEndReason, DeviceSharingDisclosure } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 import { AUDIT_ACTIONS, clientIp, writeAuditOrThrow } from './audit.js'

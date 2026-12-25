@@ -1,16 +1,16 @@
-title = "Overseeker Gitleaks configuration"
+title = "MoreHelm Gitleaks configuration"
 
 [extend]
 useDefault = true
 
 [[rules]]
-id = "overseeker-scim-bearer-token"
-description = "Overseeker SCIM 2.0 bearer token"
+id = "morehelm-scim-bearer-token"
+description = "MoreHelm SCIM 2.0 bearer token"
 regex = '''ovk_scim_[A-Za-z0-9_-]{24,}'''
 keywords = ["ovk_scim_"]
 
 [[rules]]
-id = "overseeker-tailscale-hex-tailnet"
+id = "morehelm-tailscale-hex-tailnet"
 description = "Real Tailscale tailnet domain (hex suffix)"
 regex = '''(?i)\.tail[0-9a-f]{4,}\.ts\.net\b'''
 keywords = [".ts.net"]

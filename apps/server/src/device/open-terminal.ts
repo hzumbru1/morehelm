@@ -2,7 +2,7 @@
  * Open Terminal device adapter.
  *
  * An `open-terminal` device is a separate machine running the Open Terminal
- * server (`open-terminal run --api-key …`). Overseeker stores its `baseUrl` and
+ * server (`open-terminal run --api-key …`). MoreHelm stores its `baseUrl` and
  * AES-256-GCM-sealed bearer token server-side (devices.config_json), decrypting
  * only in memory for upstream calls made from here:
  *
@@ -62,7 +62,7 @@ import type {
   GitFileStatus,
   GitPrResult,
   GitStatus,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   decryptInstanceSecret,
   encryptInstanceSecret,
@@ -105,7 +105,7 @@ export interface TerminalHandle {
 export interface TerminalTarget {
   deviceId: string
   orgId: string
-  /** Overseeker user id (diagnostics only; not forwarded as an Open Terminal user). */
+  /** MoreHelm user id (diagnostics only; not forwarded as an Open Terminal user). */
   userId?: string
 }
 
@@ -321,7 +321,7 @@ export function serializeOpenTerminalConfig(
 /* REST client                                                               */
 /* ------------------------------------------------------------------------- */
 
-/** `GET /files/list` — directory listing with Overseeker-shaped entries. */
+/** `GET /files/list` — directory listing with MoreHelm-shaped entries. */
 export async function listOpenTerminalFiles(
   config: OpenTerminalConfig,
   path?: string,
@@ -580,7 +580,7 @@ export async function uploadOpenTerminalFile(
     throw new OpenTerminalRequestError('bad_request', 'invalid target file name')
   }
   const safeFileName = fileName.replace(/["\\\r\n]/g, '_')
-  const boundary = `----OverseekerMcpb${randomUUID().replace(/-/g, '')}`
+  const boundary = `----MoreHelmMcpb${randomUUID().replace(/-/g, '')}`
   const headerPart = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${safeFileName}"\r\n` +
@@ -1081,7 +1081,7 @@ export async function openOpenTerminalTerminal(
   options: OpenTerminalTerminalOptions,
 ): Promise<TerminalHandle> {
   const { config } = options
-  const sessionId = options.sessionId ?? `overseeker-${randomUUID()}`
+  const sessionId = options.sessionId ?? `morehelm-${randomUUID()}`
   const headers = authHeaders(config, { 'x-session-id': sessionId })
 
   const createResponse = await request(config, '/api/terminals', { method: 'POST', headers })
@@ -1333,7 +1333,7 @@ export interface OpenTerminalAgentSessionOptions {
   instructions?: string
   /**
    * Scope id sent as Open Terminal's `x-user-id` header. Agent sessions are
-   * owned per (owner, chat), so callers must pass the Overseeker org id here
+   * owned per (owner, chat), so callers must pass the MoreHelm org id here
    * and the conversation id as `chat` to keep orgs and conversations apart.
    */
   owner: string
@@ -1427,12 +1427,12 @@ export interface OpenTerminalAgentSessionConnectOptions {
   /** Override the open timeout (defaults to `AGENT_SESSION_OPEN_TIMEOUT_MS`). */
   timeoutMs?: number
   /**
-   * `x-user-id` scope header (the Overseeker org id). Agent sessions are
+   * `x-user-id` scope header (the MoreHelm org id). Agent sessions are
    * owned per (owner, chat), so the connect must carry the same scope the
    * session was created with or the device answers 404.
    */
   owner: string
-  /** `x-session-id` scope header (the Overseeker conversation id). */
+  /** `x-session-id` scope header (the MoreHelm conversation id). */
   chat: string
   /**
    * Last output sequence the caller has consumed. The device replays every

@@ -97,7 +97,7 @@ async function requireBackupReauth(
 }
 
 /** Env override for the JSON body limit on `POST /api/admin/backup/restore`. */
-export const RESTORE_BODY_LIMIT_ENV = 'OVERSEEKER_RESTORE_BODY_LIMIT_BYTES'
+export const RESTORE_BODY_LIMIT_ENV = 'MOREHELM_RESTORE_BODY_LIMIT_BYTES'
 /** Default restore upload cap (256 MiB) — accommodates multi-version `model3d` BYTEA blobs. */
 export const DEFAULT_RESTORE_BODY_LIMIT = 256 * 1024 * 1024
 const MIN_RESTORE_BODY_LIMIT = 1024 * 1024
@@ -156,7 +156,7 @@ export function registerBackupRoutes(
       const stamp = archive.manifest.createdAt.replace(/[:.]/g, '-')
       return reply
         .header('content-type', 'application/json; charset=utf-8')
-        .header('content-disposition', `attachment; filename="overseeker-backup-${stamp}.json"`)
+        .header('content-disposition', `attachment; filename="morehelm-backup-${stamp}.json"`)
         .send(JSON.stringify(archive))
     } catch (err) {
       return sendError(reply, err)

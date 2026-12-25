@@ -14,7 +14,7 @@
  * notification is resolved, so the stale buttons disappear on refetch.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { NotificationPreferences, PushPublicKey } from '@overseeker/shared'
+import type { NotificationPreferences, PushPublicKey } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import {
   BadRequestError,

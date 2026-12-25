@@ -1,15 +1,15 @@
 # AI-Agent Playbook: Internal Code Signing & Self-Hosted Desktop Updates
 
-> **Audience:** Any AI coding or operations agent and IT/DevOps engineers building and signing the Overseeker Tauri desktop app (`apps/desktop`) for **internal corporate or homelab distribution**—without buying an Apple Developer ID ($99/yr) or commercial Windows EV/OV certificate.
+> **Audience:** Any AI coding or operations agent and IT/DevOps engineers building and signing the MoreHelm Tauri desktop app (`apps/desktop`) for **internal corporate or homelab distribution**—without buying an Apple Developer ID ($99/yr) or commercial Windows EV/OV certificate.
 
 ---
 
 ## Mandatory Agent Safety Rules (Read First)
 
-1. **NEVER commit signing secrets or private keys to Git.** Keep `.p12`, `.pfx`, `.key`, `.pem`, `.gpg`, and `TAURI_SIGNING_PRIVATE_KEY` outside the repository (e.g., `~/.secrets/overseeker-signing/`, HSM, 1Password/Vault, or CI secret store).
+1. **NEVER commit signing secrets or private keys to Git.** Keep `.p12`, `.pfx`, `.key`, `.pem`, `.gpg`, and `TAURI_SIGNING_PRIVATE_KEY` outside the repository (e.g., `~/.secrets/morehelm-signing/`, HSM, 1Password/Vault, or CI secret store).
 2. **NEVER weaken OS security globally** (do not instruct users to disable Gatekeeper `spctl --master-disable` or Windows Defender). Always sign binaries with the organization's internal CA and distribute the **public** Root CA certificate via MDM / GPO / Intune.
 3. **Require human approval before rotating the Tauri updater keypair.** Changing `plugins.updater.pubkey` in `apps/desktop/src-tauri/tauri.conf.json` breaks in-place auto-updates for existing desktop installs until users reinstall once.
-4. **Always verify every signed artifact** before copying it into `OVERSEEKER_UPDATES_DIR` or publishing an internal release.
+4. **Always verify every signed artifact** before copying it into `MOREHELM_UPDATES_DIR` or publishing an internal release.
 
 ---
 
@@ -28,17 +28,17 @@ There are **two independent signature layers** for internal Tauri desktop releas
 
 1. Generate an org-owned Ed25519 updater keypair **outside** the repo (run from the repository root):
    ```sh
-   mkdir -p ~/.secrets/overseeker-signing && chmod 700 ~/.secrets/overseeker-signing
+   mkdir -p ~/.secrets/morehelm-signing && chmod 700 ~/.secrets/morehelm-signing
    cd apps/desktop
-   npx @tauri-apps/cli signer generate -w ~/.secrets/overseeker-signing/tauri-updater.key
+   npx @tauri-apps/cli signer generate -w ~/.secrets/morehelm-signing/tauri-updater.key
    ```
-2. Copy the printed public key string (contents of `~/.secrets/overseeker-signing/tauri-updater.key.pub`) into `apps/desktop/src-tauri/tauri.conf.json`:
+2. Copy the printed public key string (contents of `~/.secrets/morehelm-signing/tauri-updater.key.pub`) into `apps/desktop/src-tauri/tauri.conf.json`:
    ```json
    "plugins": {
      "updater": {
        "active": true,
        "endpoints": [
-         "https://<your-overseeker-hub>/updates/latest.json"
+         "https://<your-morehelm-hub>/updates/latest.json"
        ],
        "pubkey": "<PASTE_BASE64_PUBLIC_KEY_HERE>",
        "requireSignedVersion": true
@@ -47,7 +47,7 @@ There are **two independent signature layers** for internal Tauri desktop releas
    ```
 3. Before running any desktop build, export the private key in your shell (never commit it):
    ```sh
-   export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.secrets/overseeker-signing/tauri-updater.key)"
+   export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.secrets/morehelm-signing/tauri-updater.key)"
    export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="<key-password-or-empty>"
    ```
 
@@ -57,10 +57,10 @@ There are **two independent signature layers** for internal Tauri desktop releas
 
 If your company already runs Active Directory Certificate Services (AD CS), Smallstep (`step-ca`), HashiCorp Vault PKI, or Jamf ADCS, **request a Code Signing certificate (`EKU: 1.3.6.1.5.5.7.3.3`) from your existing CA** instead of generating a new one.
 
-Otherwise, create an offline internal Root CA + Code-Signing leaf cert in `~/.secrets/overseeker-signing/`:
+Otherwise, create an offline internal Root CA + Code-Signing leaf cert in `~/.secrets/morehelm-signing/`:
 
 ```sh
-cd ~/.secrets/overseeker-signing
+cd ~/.secrets/morehelm-signing
 
 # 1. Internal Root CA (10 years)
 openssl genrsa -out org-root-ca.key 4096
@@ -100,7 +100,7 @@ chmod 600 org-root-ca.key org-codesign.key org-codesign.p12
 
 1. Import the internal signing identity into a dedicated build keychain (on a macOS build host):
    ```sh
-   security import ~/.secrets/overseeker-signing/org-codesign.p12 \
+   security import ~/.secrets/morehelm-signing/org-codesign.p12 \
      -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign
    security find-identity -v -p codesigning
    ```
@@ -112,13 +112,13 @@ chmod 600 org-root-ca.key org-codesign.key org-codesign.p12
    ```
 3. Verify the signature explicitly:
    ```sh
-   APP_PATH="src-tauri/target/release/bundle/macos/Overseeker.app"
+   APP_PATH="src-tauri/target/release/bundle/macos/MoreHelm.app"
    codesign --force --deep --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP_PATH"
    codesign --verify --deep --strict --verbose=2 "$APP_PATH"
    ```
 4. **Trust on company Macs via MDM (Jamf / Kandji / Mosyle / Intune):**
    - Upload `org-root-ca.crt` as a **Certificate payload** (`com.apple.security.root`) in a Configuration Profile (`.mobileconfig`) deployed to managed Macs.
-   - Note: Internal certs do not pass Apple's online notarization service; when distributing internally via MDM (or direct HTTPS download), strip the quarantine flag if deployed by MDM script (`xattr -dr com.apple.quarantine /Applications/Overseeker.app`).
+   - Note: Internal certs do not pass Apple's online notarization service; when distributing internally via MDM (or direct HTTPS download), strip the quarantine flag if deployed by MDM script (`xattr -dr com.apple.quarantine /Applications/MoreHelm.app`).
 
 ### B. Windows (`.msi` and NSIS `.exe`)
 
@@ -129,7 +129,7 @@ chmod 600 org-root-ca.key org-codesign.key org-codesign.p12
    ```
 2. Sign every installer and updater `.exe`/`.msi` with `signtool.exe` (Windows SDK) and an RFC 3161 timestamp server:
    ```powershell
-   $pfx = "$env:USERPROFILE\.secrets\overseeker-signing\org-codesign.p12"
+   $pfx = "$env:USERPROFILE\.secrets\morehelm-signing\org-codesign.p12"
    $ts  = "http://timestamp.digicert.com"
    Get-ChildItem src-tauri\target\release\bundle -Recurse -Include *.exe,*.msi | ForEach-Object {
      signtool sign /fd SHA256 /f $pfx /p $env:PFX_PASSWORD /tr $ts /td SHA256 $_.FullName
@@ -158,13 +158,13 @@ chmod 600 org-root-ca.key org-codesign.key org-codesign.p12
 
 ---
 
-## Step 4 — Publish Signed Auto-Updates to Your Overseeker Hub
+## Step 4 — Publish Signed Auto-Updates to Your MoreHelm Hub
 
-Overseeker natively serves desktop updates at `GET /updates/*` whenever `OVERSEEKER_UPDATES_DIR` is configured on the hub.
+MoreHelm natively serves desktop updates at `GET /updates/*` whenever `MOREHELM_UPDATES_DIR` is configured on the hub.
 
-1. Generate the update feed from the repository root with `scripts/make-update-feed.mjs` (refuses to publish unsigned artifacts) and place the generated `latest.json`, archives (`.tar.gz`, `.nsis.zip` / `-setup.exe`, `.AppImage`), and `.sig` files into the hub's updates directory (mounted read-only in Docker as `/var/lib/overseeker/updates` or `/updates`):
+1. Generate the update feed from the repository root with `scripts/make-update-feed.mjs` (refuses to publish unsigned artifacts) and place the generated `latest.json`, archives (`.tar.gz`, `.nsis.zip` / `-setup.exe`, `.AppImage`), and `.sig` files into the hub's updates directory (mounted read-only in Docker as `/var/lib/morehelm/updates` or `/updates`):
    ```sh
-   node scripts/make-update-feed.mjs --base-url https://<your-overseeker-hub>/updates
+   node scripts/make-update-feed.mjs --base-url https://<your-morehelm-hub>/updates
    ```
 2. `latest.json` format (Tauri v2):
    ```json
@@ -174,23 +174,23 @@ Overseeker natively serves desktop updates at `GET /updates/*` whenever `OVERSEE
      "pub_date": "2026-01-15T18:00:00Z",
      "platforms": {
        "darwin-aarch64": {
-         "signature": "<CONTENTS_OF_Overseeker.app.tar.gz.sig>",
-         "url": "https://<your-overseeker-hub>/updates/Overseeker_0.2.0_aarch64.app.tar.gz"
+         "signature": "<CONTENTS_OF_MoreHelm.app.tar.gz.sig>",
+         "url": "https://<your-morehelm-hub>/updates/MoreHelm_0.2.0_aarch64.app.tar.gz"
        },
        "windows-x86_64": {
-         "signature": "<CONTENTS_OF_Overseeker_0.2.0_x64-setup.nsis.zip.sig>",
-         "url": "https://<your-overseeker-hub>/updates/Overseeker_0.2.0_x64-setup.nsis.zip"
+         "signature": "<CONTENTS_OF_MoreHelm_0.2.0_x64-setup.nsis.zip.sig>",
+         "url": "https://<your-morehelm-hub>/updates/MoreHelm_0.2.0_x64-setup.nsis.zip"
        },
        "linux-x86_64": {
-         "signature": "<CONTENTS_OF_Overseeker_0.2.0_amd64.AppImage.tar.gz.sig>",
-         "url": "https://<your-overseeker-hub>/updates/Overseeker_0.2.0_amd64.AppImage.tar.gz"
+         "signature": "<CONTENTS_OF_MoreHelm_0.2.0_amd64.AppImage.tar.gz.sig>",
+         "url": "https://<your-morehelm-hub>/updates/MoreHelm_0.2.0_amd64.AppImage.tar.gz"
        }
      }
    }
    ```
 3. Run the deployment doctor from the repository root to verify the feed is live and valid:
    ```sh
-   npm run doctor -- --url https://<your-overseeker-hub>
+   npm run doctor -- --url https://<your-morehelm-hub>
    ```
 
 ---

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Real headless-Chrome E2E smoke test for Overseeker's enterprise & productivity UI
+ * Real headless-Chrome E2E smoke test for MoreHelm's enterprise & productivity UI
  * (Legal gate, Settings -> Skills & plugins / Governance / SCIM 2.0, Account -> TOTP 2FA /
  * Instructions / Memory / MCP Credentials, Research rail, Temporary chat).
  *
- * Boots a real Overseeker server (`apps/server/src/index.ts`) serving `apps/web/dist`
+ * Boots a real MoreHelm server (`apps/server/src/index.ts`) serving `apps/web/dist`
  * with an in-memory PGlite DB + INSTANCE_SECRET_KEY, drives headless Chrome over CDP,
  * and fails on any missing UI element, API failure, console error, or uncaught exception.
  */
@@ -167,7 +167,7 @@ async function main() {
   const hubPort = await freePort()
   const cdpPort = await freePort()
   const baseUrl = `http://127.0.0.1:${hubPort}`
-  const userDataDir = await mkdtemp(join(tmpdir(), 'overseeker-enterprise-smoke-'))
+  const userDataDir = await mkdtemp(join(tmpdir(), 'morehelm-enterprise-smoke-'))
 
   const serverProc = spawn(TSX_BIN, [SERVER_ENTRY], {
     cwd: REPO_ROOT,
@@ -180,7 +180,7 @@ async function main() {
       DATABASE_URL: ':memory:',
       WEB_DIST: join(REPO_ROOT, 'apps/web/dist'),
       INSTANCE_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      OVERSEEKER_ALLOW_LOCAL_TERMINAL: '0',
+      MOREHELM_ALLOW_LOCAL_TERMINAL: '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -222,7 +222,7 @@ async function main() {
 
     // 3. Open Login page and test License/Terms viewer before sign-in
     await page.send('Page.navigate', { url: baseUrl })
-    await page.waitFor(`document.body.textContent.includes('Overseeker')`, 'login screen')
+    await page.waitFor(`document.body.textContent.includes('MoreHelm')`, 'login screen')
     check('Login screen renders License/Terms link', await page.eval(`document.body.textContent.includes('License, Terms of Use')`))
     await page.clickText('button', 'License, Terms of Use')
     await page.waitFor(`!!document.querySelector('[role="dialog"]') && document.body.textContent.includes('Apache-2.0')`, 'pre-login legal modal')
@@ -254,14 +254,14 @@ async function main() {
     // 5. Reload signed-in app -> Legal Acceptance Gate appears
     await page.send('Page.navigate', { url: baseUrl })
     const gateAppeared = await page.waitFor(
-      `document.body.textContent.includes('Review & accept Overseeker Terms of Use')`,
+      `document.body.textContent.includes('Review & accept MoreHelm Terms of Use')`,
       'legal acceptance gate',
     )
     check('First-run Legal Acceptance Gate modal appears on sign-in', gateAppeared)
     await page.eval(`document.querySelector('[role="dialog"] input[type="checkbox"]').click()`)
     await page.clickText('[role="dialog"] button', 'Accept & continue')
     const gateDismissed = await page.waitFor(
-      `!document.body.textContent.includes('Review & accept Overseeker Terms of Use')`,
+      `!document.body.textContent.includes('Review & accept MoreHelm Terms of Use')`,
       'legal modal dismissed',
     )
     // First-run setup wizard opens automatically once when the user has 0 devices.

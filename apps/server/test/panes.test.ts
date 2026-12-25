@@ -27,7 +27,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, SessionUser } from '@overseeker/shared'
+import type { Device, SessionUser } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -315,7 +315,7 @@ async function startFakeOpenTerminal(): Promise<FakeOpenTerminal> {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overseeker test helpers                                                    */
+/* MoreHelm test helpers                                                    */
 /* ------------------------------------------------------------------------- */
 
 interface TestUser {
@@ -329,7 +329,7 @@ interface TestContext {
   app: FastifyInstance
 }
 
-async function buildOverseeker(): Promise<TestContext> {
+async function buildMoreHelm(): Promise<TestContext> {
   const db = await createTestDb()
   const app = Fastify()
   await app.register(cookie)
@@ -441,7 +441,7 @@ function paneSuite(): void {
     fake.setBrowserCreateBroken(false)
     fake.setDesktopAvailable(true)
     fake.setScreenshotBroken(false)
-    ctx = await buildOverseeker()
+    ctx = await buildMoreHelm()
     alice = await registerUser(ctx.app, 'alice@example.com', 'Alice')
   })
 
@@ -500,7 +500,7 @@ function paneSuite(): void {
 
       const session = fake.browserSessions.get(body.id)
       expect(session).toBeDefined()
-      expect(session?.sessionKey).toBe(`overseeker-browser-${device.id}-${alice.id}`)
+      expect(session?.sessionKey).toBe(`morehelm-browser-${device.id}-${alice.id}`)
       expect(session?.url).toBe('')
 
       expect(body.viewUrl).toBe(

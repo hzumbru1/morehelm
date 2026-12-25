@@ -14,7 +14,7 @@ import {
   type ResearchDepth,
   type ResearchRun,
   type ResearchRunStatus,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { nowIso, type Db } from './db.js'
 import { createRichArtifact } from './rich-artifacts.js'
 import type { RunRegistry } from './runs.js'

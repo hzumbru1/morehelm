@@ -47,7 +47,7 @@ import {
   type OrgPermitDevice,
   type Role,
   type UserMcpCredentialSummary,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -429,7 +429,7 @@ function parseBundleFilename(raw: unknown, serverName: string): string {
  * hub host's own `opencode.json` isn't the missing implementation —
  * it's a hole: that file is global to the hub's OS account, so an org
  * stdio command delivered there would load in every hub-local run
- * regardless of `OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP`, of the
+ * regardless of `MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP`, of the
  * conversation's opt-ins, and of who the run belongs to. Hub-local runs
  * already get MCP servers per conversation and skills in the prompt,
  * both consent-checked at run start, so there's nothing a sync could
@@ -625,7 +625,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           // Nothing attaches or delivers on this check — chat, deliver,
           // sync and credential resync all revalidate fail-closed (#44).
           await validateOutboundUrl(url, {
-            allowPrivate: process.env.OVERSEEKER_MCP_ALLOW_PRIVATE === '1',
+            allowPrivate: process.env.MOREHELM_MCP_ALLOW_PRIVATE === '1',
             requireHttps: false,
             maxLength: MAX_MCP_URL_LENGTH,
             label: 'remote MCP server url',

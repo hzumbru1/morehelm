@@ -71,7 +71,7 @@
  * token or its hash.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { SCHEMA_VERSION, nowIso, withTransaction } from '../db.js'
 import {
@@ -723,7 +723,7 @@ async function issueMemberRecovery(
     try {
       await mailer.sendEmail({
         to: issued.target.row.email,
-        subject: 'Recover your Overseeker account',
+        subject: 'Recover your MoreHelm account',
         text: [
           `Hi ${issued.target.row.name},`,
           '',

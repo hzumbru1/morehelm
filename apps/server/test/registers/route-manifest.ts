@@ -533,10 +533,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   route('POST', '/api/browser-bridge/extension/heartbeat', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; updates approved tabs and presence.'),
   route('GET', '/api/browser-bridge/extension/poll', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; long-polls/SSEs pending tool commands.'),
   route('POST', '/api/browser-bridge/extension/result', 'computer-use-grant', 'Extension relay authenticated via ovk_ext_ SHA-256 hash + live membership/recovery check; submits bounded command results.'),
-  route('DELETE', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s overseeker-chrome MCP handle.'),
-  route('POST', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant for overseeker-chrome MCP tools; enforces approved tabs, Plan mode, live chat write approval, and untrusted framing.'),
+  route('DELETE', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s morehelm-chrome MCP handle.'),
+  route('POST', '/api/browser-bridge/mcp', 'computer-use-grant', 'Run-scoped bearer grant for morehelm-chrome MCP tools; enforces approved tabs, Plan mode, live chat write approval, and untrusted framing.'),
 
   // routes/cad.ts
-  route('DELETE', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s overseeker-cad MCP handle.'),
-  route('POST', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant for overseeker-cad MCP tools (cad_run_build123d, cad_ingest_model); live re-checks membership, recovery, terms, conversation ownership, and device access.'),
+  route('DELETE', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s morehelm-cad MCP handle.'),
+  route('POST', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant for morehelm-cad MCP tools (cad_run_build123d, cad_ingest_model); live re-checks membership, recovery, terms, conversation ownership, and device access.'),
 ]

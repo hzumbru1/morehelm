@@ -6,7 +6,7 @@ import {
   type MemoryCategory,
   type MemoryListResponse,
   type UserMemory,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   clearMemories,
   createMemory,
@@ -238,7 +238,7 @@ export function MemoryManager() {
               label="Automatically suggest memories from chats (you approve before use)"
               description={
                 data.enabled
-                  ? 'Overseeker asks the assistant to emit durable preferences and facts at the end of chats. Suggested items appear in chat and here for 1-click approval.'
+                  ? 'MoreHelm asks the assistant to emit durable preferences and facts at the end of chats. Suggested items appear in chat and here for 1-click approval.'
                   : 'Turn on cross-chat memory above to allow automatic memory suggestions.'
               }
             />

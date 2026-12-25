@@ -1,7 +1,7 @@
 # Reply timeline: what a run did, in order
 
 An agent turn is rarely one block of text. It thinks, reads a file, says
-something, edits, and says something else. Overseeker keeps that order: the
+something, edits, and says something else. MoreHelm keeps that order: the
 chat shows text, thinking and tool steps where they happened, both while the
 reply streams and after a reload.
 

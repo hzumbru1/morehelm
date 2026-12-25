@@ -336,6 +336,6 @@ test('zero external font or CDN URLs in web source, index.html, desktop setup.ht
   assert.deepEqual(
     violations,
     [],
-    `External font/CDN URL(s) detected (Overseeker must remain 100% offline-bundled):\n  ${violations.join('\n  ')}`,
+    `External font/CDN URL(s) detected (MoreHelm must remain 100% offline-bundled):\n  ${violations.join('\n  ')}`,
   )
 })

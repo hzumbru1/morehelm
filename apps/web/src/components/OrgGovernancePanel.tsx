@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { OrgGovernancePolicy, SiemDeliveryStats } from '@overseeker/shared'
+import type { OrgGovernancePolicy, SiemDeliveryStats } from '@morehelm/shared'
 import {
   errorMessage,
   getOrgGovernance,
@@ -147,7 +147,7 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
         return
       }
       hydrate(updated)
-      window.dispatchEvent(new CustomEvent('overseeker:governance-changed', { detail: updated }))
+      window.dispatchEvent(new CustomEvent('morehelm:governance-changed', { detail: updated }))
       setSsoReadiness(await getSsoReadiness().catch(() => null))
       // A repointed or cleared webhook drops its old backlog on save,
       // so the delivery line has to be re-read or it keeps describing
@@ -327,7 +327,7 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
               type="url"
               value={siemWebhookUrl}
               onChange={(e) => setSiemWebhookUrl(e.target.value)}
-              placeholder="https://siem.example.com/ingest/overseeker"
+              placeholder="https://siem.example.com/ingest/morehelm"
             />
           </div>
           <div className="field">

@@ -31,7 +31,7 @@
  * "keep typing" state without special-casing a 400.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { SearchHit, SearchResponse } from '@overseeker/shared'
+import type { SearchHit, SearchResponse } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { requireSession, sendError } from '../tenancy.js'
 

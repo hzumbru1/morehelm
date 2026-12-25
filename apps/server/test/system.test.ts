@@ -384,7 +384,7 @@ describe('instance system status + image pull', () => {
   })
 
   it('reports postgres when DATABASE_URL selects the pg driver', async () => {
-    process.env.DATABASE_URL = 'postgres://overseeker:secret@localhost:5432/overseeker'
+    process.env.DATABASE_URL = 'postgres://morehelm:secret@localhost:5432/morehelm'
     await app.close()
     app = await buildSystemTestApp(db, host)
 
@@ -622,7 +622,7 @@ describe('provisioning image wiring', () => {
  */
 describe('OpenChamberProvisioner.recreate', () => {
   const instance = {
-    containerName: 'overseeker-oc-acme-ws1',
+    containerName: 'morehelm-oc-acme-ws1',
     httpPort: 3107,
     httpsPort: 8544,
   }

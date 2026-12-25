@@ -6,7 +6,7 @@
 
 ## 1. Appearance, Collapsible Sidebar & Resizable Panes
 
-Overseeker's workspace combines a calm, Chat-First layout with sharp `0px` structural geometry, three customizable surface modes, a dynamic HCT single-accent engine, a single collapsible sidebar, and draggable persistent split panes.
+MoreHelm's workspace combines a calm, Chat-First layout with sharp `0px` structural geometry, three customizable surface modes, a dynamic HCT single-accent engine, a single collapsible sidebar, and draggable persistent split panes.
 
 ### Appearance Popover & Account → Appearance
 1. Click the **Appearance** palette icon in the bottom footer of the left sidebar (or open **Account → Appearance**).
@@ -23,7 +23,7 @@ Overseeker's workspace combines a calm, Chat-First layout with sharp `0px` struc
 
 ### Single Collapsible Left Sidebar & Hover Tooltips
 All navigation lives in one clean, collapsible sidebar (`256px` default, slide-over drawer on mobile `<= 760px`):
-- **Top utility strip:** Overseeker mark (back to chat), **Search** (`⌘K`), **Notifications bell**, and **Collapse sidebar** button — each with an instant hover/focus tooltip.
+- **Top utility strip:** MoreHelm mark (back to chat), **Search** (`⌘K`), **Notifications bell**, and **Collapse sidebar** button — each with an instant hover/focus tooltip.
 - **Primary nav:** **+ New conversation** (+ compact **Temp** button for temporary chats), **Devices** (dedicated view with registered count), **Artifacts**, **Automations**, and a collapsible **More** group (**Research**, **Mission Control**, **Workspaces**, **Usage & quotas**).
 - **Conversations & Projects:** Clean two-line recent chat rows (title + timestamp on line 1; device + optional project/shared tag on line 2) with an **Archived** filter, Radix `⋯` row actions (Share dialog, Export `.md`, Archive/Restore, Delete), and a collapsible **Projects** group below.
 - **Footer:** **Settings**, **Appearance** popover, **Help & legal (?)** menu (**Setup & help**, **License & terms**, **Keyboard shortcuts**), **Account** profile row, and **Log out**.
@@ -44,9 +44,9 @@ Every resize handle saves your preferred width to `localStorage`, clamps safely 
 
 ## 2. Chat-First Workspace, In-Composer Controls & Folder Picker
 
-Opening Overseeker or clicking **+ New conversation** lands directly on a calm, centered prompt box. Pick your target **Computer**, **Model**, and **Mode** right in the bottom bar of the composer, type your prompt, and press **Enter** — Overseeker creates the conversation and starts streaming in one step.
+Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, centered prompt box. Pick your target **Computer**, **Model**, and **Mode** right in the bottom bar of the composer, type your prompt, and press **Enter** — MoreHelm creates the conversation and starts streaming in one step.
 
-![Overseeker Chat-First New Conversation canvas with unified sidebar and in-composer Computer, Model, and Mode controls](images/04-chat-workspace.png)
+![MoreHelm Chat-First New Conversation canvas with unified sidebar and in-composer Computer, Model, and Mode controls](images/04-chat-workspace.png)
 
 ### Bottom Control Bar Inside the Composer
 - **`+` Menu:** Attach files, **Capture screenshot**, insert a **Saved assistant**, and switch tools on or off: **Web search**, **Computer use**, **My Chrome**, connected **MCP servers**, **Voice mode** and **Response style**. On the home screen it also assigns a **Project** and starts a **Temporary chat**. What you switch on shows as a chip above the message.
@@ -115,7 +115,7 @@ Use **Research Mode** when you need an agent to gather multiple sources, cross-c
 
 ## 5. Interactive App Artifacts & Org Share Links
 
-When an AI generates interactive HTML/SVG/JS widgets, dashboards, calculators, or prototypes, Overseeker previews them live inside the right Workspace Panel's **Artifacts** tab and saves rich artifacts into the **Artifact Library** inside a hardened sandboxed iframe (`sandbox="allow-scripts"`, isolated origin).
+When an AI generates interactive HTML/SVG/JS widgets, dashboards, calculators, or prototypes, MoreHelm previews them live inside the right Workspace Panel's **Artifacts** tab and saves rich artifacts into the **Artifact Library** inside a hardened sandboxed iframe (`sandbox="allow-scripts"`, isolated origin).
 
 1. Click **Artifacts** in the left sidebar to browse all saved interactive apps, documents, sheets, and slide decks.
 
@@ -127,10 +127,10 @@ When an AI generates interactive HTML/SVG/JS widgets, dashboards, calculators, o
 
 ## 6. Desktop App, Computer Use & Internal Code Signing
 
-The optional **Overseeker Desktop** app (Tauri, in `apps/desktop/`) adds native OS workflows on top of the web UI:
-- **Global Screenshot-to-Chat (`Cmd/Ctrl+Shift+S`):** Capture a region or window anywhere on your desktop and attach it directly into your active Overseeker chat (or New Conversation composer).
+The optional **MoreHelm Desktop** app (Tauri, in `apps/desktop/`) adds native OS workflows on top of the web UI:
+- **Global Screenshot-to-Chat (`Cmd/Ctrl+Shift+S`):** Capture a region or window anywhere on your desktop and attach it directly into your active MoreHelm chat (or New Conversation composer).
 - **Computer Use & Local Companion:** Switch on **Computer use** in the composer's **`+`** menu to attach approval-gated desktop tools and watch live in the right Workspace Panel's **Desktop** tab.
-- **Free Internal Code Signing & Self-Hosted Auto-Updates:** Companies can sign macOS, Windows, and Linux builds with their **internal PKI CA** (zero Apple/Windows commercial cert fees) and serve Ed25519-signed updates directly from Overseeker via `OVERSEEKER_UPDATES_DIR`. Follow [`docs/AGENT-INTERNAL-SIGNING.md`](../AGENT-INTERNAL-SIGNING.md).
+- **Free Internal Code Signing & Self-Hosted Auto-Updates:** Companies can sign macOS, Windows, and Linux builds with their **internal PKI CA** (zero Apple/Windows commercial cert fees) and serve Ed25519-signed updates directly from MoreHelm via `MOREHELM_UPDATES_DIR`. Follow [`docs/AGENT-INTERNAL-SIGNING.md`](../AGENT-INTERNAL-SIGNING.md).
 
 ---
 

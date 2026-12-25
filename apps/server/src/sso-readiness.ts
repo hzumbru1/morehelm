@@ -26,7 +26,7 @@
  * expired, and no admin should be able to walk into that by ticking
  * a checkbox.
  */
-import type { Role } from '@overseeker/shared'
+import type { Role } from '@morehelm/shared'
 import { SSO_ONLY_PASSWORD_HASH } from './auth.js'
 import type { Db } from './db.js'
 import { loadOidcConfig, type OidcConfig } from './oidc.js'

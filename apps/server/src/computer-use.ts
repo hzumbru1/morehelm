@@ -35,10 +35,10 @@ import type {
   ComputerUseApprovalReason,
   ComputerUseFirstAction,
   StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 export const COMPUTER_USE_MCP_PATH = '/api/computer-use/mcp'
-export const COMPUTER_USE_MCP_SERVER_NAME = 'overseeker-desktop'
+export const COMPUTER_USE_MCP_SERVER_NAME = 'morehelm-desktop'
 export const DEFAULT_COMPUTER_USE_GRANT_TTL_MS = 2 * 60 * 60_000
 /** How long the hub holds a desktop tool call open waiting for the owner. */
 export const COMPUTER_USE_APPROVAL_TIMEOUT_MS = 10 * 60_000
@@ -58,7 +58,7 @@ export const COMPUTER_USE_MUTATING_TOOLS: ReadonlySet<string> = new Set([
 
 export const COMPUTER_USE_PROMPT_GUIDANCE = [
   'Computer use is enabled for this conversation.',
-  'You have MCP tools from "overseeker-desktop" to inspect and operate the user\'s desktop GUI on their own device:',
+  'You have MCP tools from "morehelm-desktop" to inspect and operate the user\'s desktop GUI on their own device:',
   '- desktop_status: check screen dimensions and availability.',
   '- desktop_screenshot: capture the current desktop screen (returns PNG).',
   '- desktop_click: click or double-click at natural pixel coordinates (x, y).',
@@ -764,7 +764,7 @@ export const COMPUTER_USE_TOOLS: readonly ComputerUseToolDefinition[] = [
 /**
  * The desktop tools, as they can appear in an ACP tool name. Agents
  * don't agree on how an MCP tool is spelled -- `desktop_type`,
- * `overseeker-desktop_desktop_type`, `mcp__overseeker-desktop__desktop_type`,
+ * `morehelm-desktop_desktop_type`, `mcp__morehelm-desktop__desktop_type`,
  * a human title like `desktop_type: "..."` -- so the match looks for
  * the tool name as a token rather than demanding one exact spelling.
  * A false positive only ever redacts a sharee's view of some other

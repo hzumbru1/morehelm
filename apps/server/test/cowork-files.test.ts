@@ -40,7 +40,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Device } from '@overseeker/shared'
+import type { Device } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -182,7 +182,7 @@ describe('cowork file tree (device files proxy)', () => {
   let outsideFile: string
 
   beforeEach(async () => {
-    base = await mkdtemp(join(tmpdir(), 'overseeker-cowork-files-'))
+    base = await mkdtemp(join(tmpdir(), 'morehelm-cowork-files-'))
     workspace = join(base, 'workspace')
     const outside = join(base, 'outside')
     await mkdir(join(workspace, 'sub'), { recursive: true })

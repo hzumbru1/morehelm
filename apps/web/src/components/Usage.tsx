@@ -180,7 +180,7 @@ export function UsagePanel({ conversationId, refreshKey, canManageQuota = false 
       <div className="row wrap usage-header-row">
         <h2 className="usage-heading">
           Usage {conversationId ? '(conversation)' : '(workspace)'}{' '}
-          <Hint text="Token counts and timings for the selected conversation (or workspace totals when none is selected). These are tokens, not currency: Overseeker does not bill." />
+          <Hint text="Token counts and timings for the selected conversation (or workspace totals when none is selected). These are tokens, not currency: MoreHelm does not bill." />
         </h2>
         <span className="usage-header-actions">
           <button
@@ -227,7 +227,7 @@ export function UsagePanel({ conversationId, refreshKey, canManageQuota = false 
               </button>
             </div>
             <span className="muted small">
-              <Hint text="A workspace-wide budget counted in tokens, not money — Overseeker does not bill. Every member and conversation draws from the same UTC calendar month.">
+              <Hint text="A workspace-wide budget counted in tokens, not money — MoreHelm does not bill. Every member and conversation draws from the same UTC calendar month.">
                 monthly limit
               </Hint>{' '}
               <Hint text="Save writes this monthly token limit for the whole workspace. Enter 0 to block all usage; to remove the cap entirely use “Remove limit” below.">

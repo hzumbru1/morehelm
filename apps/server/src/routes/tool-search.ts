@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   searchAndBudgetTools,
   type SearchableTool,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { NotFoundError, requireSession, sendError } from '../tenancy.js'
 import {

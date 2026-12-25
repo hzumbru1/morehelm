@@ -5,7 +5,7 @@ import {
   type ArtifactCommentAnchorKind,
   type Device,
   type RichArtifact,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { computeUnifiedDiff, DiffView } from './DiffView.js'
 import { Banner, Button, ButtonGroup, EmptyState, Select, Tag, Textarea } from '../ui/index.js'
 

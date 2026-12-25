@@ -14,7 +14,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { migrate } from '../src/db.js'
 import { buildApp } from '../src/app.js'
@@ -257,16 +257,16 @@ const desktopConversation = (orgId: string, userId: string, deviceId: string) =>
 
 describe('device MCP reconcile and stale retry (#45/#48)', () => {
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevHubLocal = process.env.OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP
+  const prevHubLocal = process.env.MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP
   beforeAll(() => {
     process.env.INSTANCE_SECRET_KEY = 'c'.repeat(64)
-    delete process.env.OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP
+    delete process.env.MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP
   })
   afterAll(() => {
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevHubLocal === undefined) delete process.env.OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP
-    else process.env.OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP = prevHubLocal
+    if (prevHubLocal === undefined) delete process.env.MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP
+    else process.env.MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP = prevHubLocal
   })
 
   it('sync delivers only the chosen set, then prunes a compromised server disabled while the device slept', async () => {
@@ -710,7 +710,7 @@ describe('device MCP reconcile and stale retry (#45/#48)', () => {
         (listed.json() as Array<Record<string, unknown>>).map((r) => [r.name, r]),
       )
       expect(String(byName.get('shell-tools')?.hubLocalUnavailableReason)).toContain(
-        'OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP=1',
+        'MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP=1',
       )
       expect(String(byName.get('retired')?.hubLocalUnavailableReason)).toContain('disabled')
       expect(byName.get('linear')?.hubLocalUnavailableReason).toBeUndefined()
@@ -724,7 +724,7 @@ describe('device MCP reconcile and stale retry (#45/#48)', () => {
         userId: alice.user.id,
         consents,
         planMode: true,
-        env: { ...process.env, OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP: '1' },
+        env: { ...process.env, MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP: '1' },
         lookup: async () => {
           dnsCalls += 1
           throw new Error('plan mode must not resolve MCP hosts')
@@ -752,7 +752,7 @@ describe('device MCP reconcile and stale retry (#45/#48)', () => {
         userId: alice.user.id,
         consents: consents.filter((c) => c.name !== 'retired'),
         planMode: false,
-        env: { ...process.env, OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP: '1' },
+        env: { ...process.env, MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP: '1' },
         lookup: async () => [{ address: '93.184.216.34', family: 4 as const }],
       })
       expect(attached.map((s) => s.name).sort()).toEqual(['linear', 'shell-tools'])
@@ -782,7 +782,7 @@ describe('device MCP reconcile and stale retry (#45/#48)', () => {
       })
       expect(prompt.statusCode).toBe(400)
       expect(prompt.json().error).toContain('shell-tools')
-      expect(prompt.json().error).toContain('OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP')
+      expect(prompt.json().error).toContain('MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP')
       expect(await db.all('SELECT id FROM messages WHERE conversation_id = $1', [conv.id])).toEqual([])
     } finally {
       await app.close()

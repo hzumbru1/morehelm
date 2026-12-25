@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Generate a self-signed certificate for Overseeker's built-in TLS.
+# Generate a self-signed certificate for MoreHelm's built-in TLS.
 #
-#   scripts/generate-local-cert.sh --out ~/.overseeker/tls \
+#   scripts/generate-local-cert.sh --out ~/.morehelm/tls \
 #       --host hub.example.ts.net --host 100.64.0.1
 #
 # Writes <out>/fullchain.pem (certificate) and <out>/privkey.pem (private
@@ -89,7 +89,7 @@ distinguished_name = dn
 x509_extensions = v3
 prompt = no
 [dn]
-CN = overseeker-local
+CN = morehelm-local
 [v3]
 subjectAltName = $SAN
 basicConstraints = critical, CA:FALSE

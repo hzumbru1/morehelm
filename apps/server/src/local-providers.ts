@@ -73,7 +73,7 @@ import type {
   ModelServerScanSource,
   ProviderModel,
   UnslothStudioCapabilities,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { openProviderCredential, sealProviderCredential } from './providers.js'
 import {
@@ -1094,7 +1094,7 @@ async function enrichFromProps(
  * Fence against enabling server-side tool execution on a model server.
  *
  * Unsloth Studio (and similar model servers) can execute built-in shell,
- * Python, or web tools when a client sends `enable_tools`. Overseeker must
+ * Python, or web tools when a client sends `enable_tools`. MoreHelm must
  * never send `enable_tools` anywhere in an outbound model-server payload or
  * OpenCode provider config entry: tools run strictly on the user's device,
  * under device ownership, approvals, and audit logging.
@@ -1107,7 +1107,7 @@ export function assertNoEnableTools(value: unknown, path = 'payload'): void {
   if (!isRecord(value)) return
   for (const [key, entry] of Object.entries(value)) {
     if (key.toLowerCase().replace(/[_-]/g, '') === 'enabletools') {
-      throw new Error(`refused ${path}.${key}: Overseeker never enables tools on a model server`)
+      throw new Error(`refused ${path}.${key}: MoreHelm never enables tools on a model server`)
     }
     assertNoEnableTools(entry, `${path}.${key}`)
   }
@@ -1573,7 +1573,7 @@ export async function loadLocalProviderConfigContent(
  *   `available: false` row saying whether it still needs delivering or
  *   the device offers nothing for it.
  */
-import type { DeviceProvider } from '@overseeker/shared'
+import type { DeviceProvider } from '@morehelm/shared'
 
 /** Overall budget for one endpoint probe inside a discovery response. */
 export const LOCAL_PROVIDER_DISCOVERY_TIMEOUT_MS = 10_000

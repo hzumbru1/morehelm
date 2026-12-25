@@ -5,7 +5,7 @@
  *
  * 1. CSRF tokens (primary defence) — double-submit cookie. `GET
  *    /api/auth/csrf` (registered in routes/auth.ts) issues a random token and
- *    sets it as the readable `overseeker_csrf` cookie; the web SPA and the
+ *    sets it as the readable `morehelm_csrf` cookie; the web SPA and the
  *    desktop-shell webview send it back as the `x-csrf-token` header on
  *    unsafe requests (and as the `csrfToken` query parameter on WebSocket
  *    handshakes, which cannot carry headers). The server accepts the request
@@ -31,8 +31,8 @@
  * rewrites Host but browsers still send the dev server's Origin.
  *
  * The CSP intentionally contains only frame-ancestors. It controls which pages
- * may frame Overseeker without restricting React/xterm assets or the external
- * device pages that Overseeker itself embeds in iframe panes.
+ * may frame MoreHelm without restricting React/xterm assets or the external
+ * device pages that MoreHelm itself embeds in iframe panes.
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -47,7 +47,7 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 }
 
 /** Non-HttpOnly cookie carrying the CSRF token (the SPA reads it via the token endpoint). */
-export const CSRF_COOKIE = 'overseeker_csrf'
+export const CSRF_COOKIE = 'morehelm_csrf'
 /** Header the SPA/desktop webview sends the token back in on unsafe requests. */
 export const CSRF_HEADER = 'x-csrf-token'
 /** Query parameter carrying the token on WebSocket handshakes (no headers there). */
@@ -134,7 +134,7 @@ function isAllowedBrowserRequest(request: FastifyRequest): boolean {
 
 /**
  * True when no CSRF token is required, or the submitted token matches the
- * `overseeker_csrf` cookie.
+ * `morehelm_csrf` cookie.
  *
  * A token is required only for browser-provenance requests (see the module
  * docblock) that use an unsafe method or upgrade to WebSocket. HTTP requests
@@ -207,7 +207,7 @@ function tokensEqual(a: string, b: string): boolean {
 
 /**
  * Issue (or return the already-issued) CSRF token for this request and set
- * the `overseeker_csrf` cookie when the request has no valid one.
+ * the `morehelm_csrf` cookie when the request has no valid one.
  *
  * Called by `GET /api/auth/csrf` (routes/auth.ts). The cookie is readable by
  * JavaScript by design — that is what double-submit means — and it is not a

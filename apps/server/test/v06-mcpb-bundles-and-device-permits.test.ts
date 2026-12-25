@@ -19,7 +19,7 @@ import {
   type McpImportPreviewResult,
   type McpServer,
   type OrgPermitDevice,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { createDb, migrate, newId, nowIso, SCHEMA_VERSION, type Db } from '../src/db.js'
 import { createSession, hashPassword } from '../src/auth.js'
@@ -288,7 +288,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
     userId,
     email,
     name: label,
-    cookie: `wb_session=${token}; overseeker_csrf=${csrf}`,
+    cookie: `wb_session=${token}; morehelm_csrf=${csrf}`,
     csrf,
   }
 }
@@ -484,16 +484,16 @@ describe('mcpb-archive unit validation & ${__dirname} resolution', () => {
 
     const posix = resolveMcpbDirnamePlaceholders(
       input,
-      '/home/alice/.overseeker/extensions/demo/0123456789abcdef',
+      '/home/alice/.morehelm/extensions/demo/0123456789abcdef',
     )
     expect(posix.command).toEqual([
       'node',
-      '/home/alice/.overseeker/extensions/demo/0123456789abcdef/dist/index.js',
-      '--config=/home/alice/.overseeker/extensions/demo/0123456789abcdef/cfg/app.json',
+      '/home/alice/.morehelm/extensions/demo/0123456789abcdef/dist/index.js',
+      '--config=/home/alice/.morehelm/extensions/demo/0123456789abcdef/cfg/app.json',
     ])
     expect(posix.environment).toEqual({
-      ROOT_DIR: '/home/alice/.overseeker/extensions/demo/0123456789abcdef',
-      DATA_DIR: '/home/alice/.overseeker/extensions/demo/0123456789abcdef/data/store',
+      ROOT_DIR: '/home/alice/.morehelm/extensions/demo/0123456789abcdef',
+      DATA_DIR: '/home/alice/.morehelm/extensions/demo/0123456789abcdef/data/store',
       UNCHANGED: 'https://example.com/path',
     })
     // Input not mutated
@@ -501,22 +501,22 @@ describe('mcpb-archive unit validation & ${__dirname} resolution', () => {
 
     const win = resolveMcpbDirnamePlaceholders(
       input,
-      'C:\\Users\\Alice Smith\\.overseeker\\extensions\\demo\\0123456789abcdef',
+      'C:\\Users\\Alice Smith\\.morehelm\\extensions\\demo\\0123456789abcdef',
     )
     expect(win.command).toEqual([
       'node',
-      'C:\\Users\\Alice Smith\\.overseeker\\extensions\\demo\\0123456789abcdef\\dist\\index.js',
-      '--config=C:\\Users\\Alice Smith\\.overseeker\\extensions\\demo\\0123456789abcdef\\cfg\\app.json',
+      'C:\\Users\\Alice Smith\\.morehelm\\extensions\\demo\\0123456789abcdef\\dist\\index.js',
+      '--config=C:\\Users\\Alice Smith\\.morehelm\\extensions\\demo\\0123456789abcdef\\cfg\\app.json',
     ])
     expect(win.environment).toEqual({
-      ROOT_DIR: 'C:\\Users\\Alice Smith\\.overseeker\\extensions\\demo\\0123456789abcdef',
+      ROOT_DIR: 'C:\\Users\\Alice Smith\\.morehelm\\extensions\\demo\\0123456789abcdef',
       DATA_DIR:
-        'C:\\Users\\Alice Smith\\.overseeker\\extensions\\demo\\0123456789abcdef\\data\\store',
+        'C:\\Users\\Alice Smith\\.morehelm\\extensions\\demo\\0123456789abcdef\\data\\store',
       UNCHANGED: 'https://example.com/path',
     })
 
     const remote = { type: 'remote' as const, url: 'https://mcp.example.com' }
-    expect(resolveMcpbDirnamePlaceholders(remote, '/home/alice/.overseeker/extensions/r/abcd')).toEqual(
+    expect(resolveMcpbDirnamePlaceholders(remote, '/home/alice/.morehelm/extensions/r/abcd')).toEqual(
       remote,
     )
 
@@ -1061,7 +1061,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
     expect(enableRes.statusCode).toBe(200)
     expect(enableRes.json().delivered).toBe(true)
 
-    const expectedExtDir = `/home/alice/.overseeker/extensions/acme-bundle/${shortSha}`
+    const expectedExtDir = `/home/alice/.morehelm/extensions/acme-bundle/${shortSha}`
     expect(fakeAliceOt.files.get(`${expectedExtDir}/manifest.json`)).toBeDefined()
     expect(fakeAliceOt.files.get(`${expectedExtDir}/dist/index.js`)?.toString('utf8')).toContain(
       'acme-bundle v1.0.0',
@@ -1090,7 +1090,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
       environment: { BUNDLE_DATA_DIR: `${expectedExtDir}/data` },
     })
 
-    // 5. Re-syncing skips re-extracting bundle files because .overseeker-bundle-sha256 already matches
+    // 5. Re-syncing skips re-extracting bundle files because .morehelm-bundle-sha256 already matches
     const writeCountBefore = fakeAliceOt.writeCalls.length
     const uploadCountBefore = fakeAliceOt.uploadCalls.length
     const resync = await injectJson(app, alice, 'POST', `/api/devices/${aliceDevId}/mcp/sync`, {})
@@ -1102,7 +1102,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
       '/home/alice/.config/opencode/opencode.json',
     ])
 
-    // 6. Revoking permit strips opencode.json AND cleans up ~/.overseeker/extensions/acme-bundle/
+    // 6. Revoking permit strips opencode.json AND cleans up ~/.morehelm/extensions/acme-bundle/
     const revoke = await injectJson(
       app,
       admin,
@@ -1114,7 +1114,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
     expect(revoke.json().deviceStrip?.removed).toEqual([aliceDevId])
 
     const remainingExtFiles = [...fakeAliceOt.files.keys()].filter((k) =>
-      k.startsWith('/home/alice/.overseeker/extensions/acme-bundle'),
+      k.startsWith('/home/alice/.morehelm/extensions/acme-bundle'),
     )
     expect(remainingExtFiles).toEqual([])
 
@@ -1269,7 +1269,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
     expect(aliceCfg.mcp?.servers?.['swap-ext']).toBeUndefined()
     expect(
       [...fakeAliceOt.files.keys()].filter((k) =>
-        k.startsWith('/home/alice/.overseeker/extensions/swap-ext'),
+        k.startsWith('/home/alice/.morehelm/extensions/swap-ext'),
       ),
     ).toEqual([])
 
@@ -1315,7 +1315,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
     expect(aliceCfgAfterDel.mcp?.servers?.['swap-ext']).toBeUndefined()
     expect(
       [...fakeAliceOt.files.keys()].filter((k) =>
-        k.startsWith('/home/alice/.overseeker/extensions/swap-ext'),
+        k.startsWith('/home/alice/.morehelm/extensions/swap-ext'),
       ),
     ).toEqual([])
   })

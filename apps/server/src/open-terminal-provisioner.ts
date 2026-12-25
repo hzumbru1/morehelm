@@ -528,12 +528,12 @@ export class OpenTerminalProvisioner {
 
 /**
  * Derive the docker container name for a device host:
- * `overseeker-ot-<org short>-<workspace short id>`.
+ * `morehelm-ot-<org short>-<workspace short id>`.
  */
 export function openTerminalContainerName(orgKey: string, workspaceId: string): string {
   const orgPart = shortNamePart(orgKey, 12) || 'org'
   const idPart = shortNamePart(workspaceId, 8) || 'ws'
-  return `overseeker-ot-${orgPart}-${idPart}`
+  return `morehelm-ot-${orgPart}-${idPart}`
 }
 
 /** Named home volume attached to one provisioned container. */

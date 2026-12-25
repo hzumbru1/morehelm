@@ -53,7 +53,7 @@ import {
   type ComputerUseGrant,
   type ComputerUseRegistry,
 } from '../computer-use.js'
-import type { ComputerUseApprovalReason, ComputerUseFirstAction } from '@overseeker/shared'
+import type { ComputerUseApprovalReason, ComputerUseFirstAction } from '@morehelm/shared'
 import {
   hasAcceptedCurrentTerms,
   legalAcceptanceEnforcedByDefault,

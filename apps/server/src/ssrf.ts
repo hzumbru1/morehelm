@@ -713,7 +713,7 @@ const CONNECT_FAILURE_CODES = new Set([
   'EAFNOSUPPORT',
   'ENETDOWN',
   'EHOSTDOWN',
-  'OVERSEEKER_CONNECT_TIMEOUT',
+  'MOREHELM_CONNECT_TIMEOUT',
 ])
 
 /**
@@ -777,7 +777,7 @@ export function outboundConnectAttemptMs(remainingMs: number, addressesLeft: num
 /** The connect-phase error both pinned transports raise for a black-holed address. */
 export function outboundConnectTimeoutError(): Error {
   const err = new Error('connect timed out') as Error & { code?: string }
-  err.code = 'OVERSEEKER_CONNECT_TIMEOUT'
+  err.code = 'MOREHELM_CONNECT_TIMEOUT'
   return err
 }
 

@@ -33,9 +33,9 @@ describe('deployment doctor CLI (scripts/doctor.mjs)', () => {
       env: {
         PATH: process.env.PATH ?? '',
         INSTANCE_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-        DATABASE_URL: 'postgres://overseeker:secret@postgres:5432/overseeker',
-        PUBLIC_URL: 'https://overseeker.example.com',
-        OVERSEEKER_ALLOW_LOCAL_TERMINAL: '0',
+        DATABASE_URL: 'postgres://morehelm:secret@postgres:5432/morehelm',
+        PUBLIC_URL: 'https://morehelm.example.com',
+        MOREHELM_ALLOW_LOCAL_TERMINAL: '0',
       },
     })
     const goodReport = JSON.parse(good.stdout) as {

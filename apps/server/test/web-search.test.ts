@@ -91,7 +91,7 @@ describe('built-in configurable web search', () => {
         method: 'POST',
         url: '/api/web-search',
         headers: { cookie: adminCookie, 'content-type': 'application/json' },
-        payload: { query: 'overseeker' },
+        payload: { query: 'morehelm' },
       })
       expect(disabled.statusCode).toBe(503)
 

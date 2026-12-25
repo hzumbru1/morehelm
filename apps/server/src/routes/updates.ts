@@ -5,7 +5,7 @@
  * into, so no third-party feed host is needed: the operator publishes a
  * release by dropping the signed bundler artifacts plus a `latest.json`
  * (produced by `scripts/make-update-feed.mjs`) into the directory named by
- * `OVERSEEKER_UPDATES_DIR`, and the hub serves it. With the variable unset
+ * `MOREHELM_UPDATES_DIR`, and the hub serves it. With the variable unset
  * the routes answer 404, exactly like a missing release.
  *
  * Tenancy: these routes are deliberately public, like `GET /health` — the
@@ -31,13 +31,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 export interface UpdateFeedOptions {
   /**
    * Directory holding `latest.json` plus signed artifacts. Overrides
-   * `OVERSEEKER_UPDATES_DIR`. `null` disables the feed (same as unset).
+   * `MOREHELM_UPDATES_DIR`. `null` disables the feed (same as unset).
    * Tests pass a fixture directory here.
    */
   updatesDir?: string | null
 }
 
-const UPDATES_DIR_ENV = 'OVERSEEKER_UPDATES_DIR'
+const UPDATES_DIR_ENV = 'MOREHELM_UPDATES_DIR'
 
 /** The updates directory, or `null` when the feed is not configured. */
 export function resolveUpdatesDir(options: UpdateFeedOptions = {}): string | null {
@@ -104,7 +104,7 @@ export function registerUpdateFeedRoutes(
   if (dir && !existsSync(dir)) {
     app.log.warn(
       { updatesDir: dir },
-      'OVERSEEKER_UPDATES_DIR does not exist; the desktop update feed is disabled',
+      'MOREHELM_UPDATES_DIR does not exist; the desktop update feed is disabled',
     )
   }
 

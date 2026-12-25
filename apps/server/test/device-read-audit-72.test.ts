@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { computerUseToolName, createShareeEventRedactor } from '../src/computer-use.js'
 import type { Db } from '../src/db.js'
@@ -130,7 +130,7 @@ describe('device read auditing (#72)', () => {
     app = buildApp(db)
     await app.ready()
     alice = await register('alice72@example.com', 'Alice')
-    repoDir = await mkdtemp(join(tmpdir(), 'overseeker-audit72-'))
+    repoDir = await mkdtemp(join(tmpdir(), 'morehelm-audit72-'))
     const git = (args: string[]) => execFileAsync('git', args, { cwd: repoDir })
     await git(['init', '-b', 'main'])
     await git(['config', 'user.email', 'a@example.com'])
@@ -369,9 +369,9 @@ describe('sharee event redactor shapes (#72)', () => {
   it('recognises the desktop tools however an agent spells them', () => {
     for (const name of [
       'desktop_type',
-      'overseeker-desktop_desktop_type',
-      'mcp__overseeker-desktop__desktop_key',
-      'overseeker-desktop/desktop_click',
+      'morehelm-desktop_desktop_type',
+      'mcp__morehelm-desktop__desktop_key',
+      'morehelm-desktop/desktop_click',
       'Desktop_Screenshot',
       'desktop_type: "hunter2"',
     ]) {

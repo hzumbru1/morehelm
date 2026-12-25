@@ -4,8 +4,8 @@
  * `GET /api/devices/:id/desktop/stream` upgrades to a WebSocket and bridges the
  * browser viewer to a configured `open-terminal` device's live desktop:
  *
- *   viewer ──JSON input──▶ Overseeker ──JSON input──▶ device `/desktop/stream`
- *   viewer ◀──binary JPEG regions── Overseeker ◀──binary regions── device
+ *   viewer ──JSON input──▶ MoreHelm ──JSON input──▶ device `/desktop/stream`
+ *   viewer ◀──binary JPEG regions── MoreHelm ◀──binary regions── device
  *
  * Open Terminal protocol (`open_terminal/desktop/native.py` + `frames.py`):
  *   - The client opens the socket and sends `{"type":"auth","token":…}` first;

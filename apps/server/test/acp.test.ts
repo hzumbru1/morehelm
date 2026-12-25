@@ -7,7 +7,7 @@
  */
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import {
   AcpHarness,
   DEFAULT_ACP_COMMAND,
@@ -445,7 +445,7 @@ describe('AcpHarness lifecycle (fake ACP agent over stdio)', () => {
   })
 
   it('emits error + done when the agent binary is missing', async () => {
-    const { events } = await runHarness({ command: '/nonexistent/overseeker-agent --acp' })
+    const { events } = await runHarness({ command: '/nonexistent/morehelm-agent --acp' })
     const errors = eventsOfType(events, 'error') as ErrorEvent[]
     expect(errors).toHaveLength(1)
     expect(errors[0]?.message).toMatch(/ENOENT|not found/i)
@@ -532,40 +532,40 @@ describe('createHarness', () => {
 
   it('rejects mock creation in production even with the development opt-in', () => {
     const savedNodeEnv = process.env.NODE_ENV
-    const savedAllowMock = process.env.OVERSEEKER_ALLOW_MOCK_HARNESS
+    const savedAllowMock = process.env.MOREHELM_ALLOW_MOCK_HARNESS
     try {
       process.env.NODE_ENV = 'production'
       for (const value of [undefined, '1']) {
-        if (value === undefined) delete process.env.OVERSEEKER_ALLOW_MOCK_HARNESS
-        else process.env.OVERSEEKER_ALLOW_MOCK_HARNESS = value
+        if (value === undefined) delete process.env.MOREHELM_ALLOW_MOCK_HARNESS
+        else process.env.MOREHELM_ALLOW_MOCK_HARNESS = value
         expect(() => createHarness('mock')).toThrow(/mock harness is unavailable/)
       }
       expect(createHarness('opencode', { command: fixtureCommand() })).toBeInstanceOf(AcpHarness)
     } finally {
       if (savedNodeEnv === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = savedNodeEnv
-      if (savedAllowMock === undefined) delete process.env.OVERSEEKER_ALLOW_MOCK_HARNESS
-      else process.env.OVERSEEKER_ALLOW_MOCK_HARNESS = savedAllowMock
+      if (savedAllowMock === undefined) delete process.env.MOREHELM_ALLOW_MOCK_HARNESS
+      else process.env.MOREHELM_ALLOW_MOCK_HARNESS = savedAllowMock
     }
   })
 
   it('requires the exact mock opt-in outside test and production', () => {
     const savedNodeEnv = process.env.NODE_ENV
-    const savedAllowMock = process.env.OVERSEEKER_ALLOW_MOCK_HARNESS
+    const savedAllowMock = process.env.MOREHELM_ALLOW_MOCK_HARNESS
     try {
       process.env.NODE_ENV = 'development'
       for (const value of [undefined, 'true', '01', ' 1']) {
-        if (value === undefined) delete process.env.OVERSEEKER_ALLOW_MOCK_HARNESS
-        else process.env.OVERSEEKER_ALLOW_MOCK_HARNESS = value
+        if (value === undefined) delete process.env.MOREHELM_ALLOW_MOCK_HARNESS
+        else process.env.MOREHELM_ALLOW_MOCK_HARNESS = value
         expect(() => createHarness('mock')).toThrow(/mock harness is unavailable/)
       }
-      process.env.OVERSEEKER_ALLOW_MOCK_HARNESS = '1'
+      process.env.MOREHELM_ALLOW_MOCK_HARNESS = '1'
       expect(createHarness('mock')).toBeInstanceOf(MockHarness)
     } finally {
       if (savedNodeEnv === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = savedNodeEnv
-      if (savedAllowMock === undefined) delete process.env.OVERSEEKER_ALLOW_MOCK_HARNESS
-      else process.env.OVERSEEKER_ALLOW_MOCK_HARNESS = savedAllowMock
+      if (savedAllowMock === undefined) delete process.env.MOREHELM_ALLOW_MOCK_HARNESS
+      else process.env.MOREHELM_ALLOW_MOCK_HARNESS = savedAllowMock
     }
   })
 
@@ -664,7 +664,7 @@ describe('buildPromptBlocks', () => {
     ) as { resource?: { uri?: string; mimeType?: string; text?: string } } | undefined
     expect(resource?.resource?.mimeType).toBe('application/pdf')
     expect(resource?.resource?.text).toBe('The quick brown fox.')
-    expect(resource?.resource?.uri).toBe('overseeker://attachments/doc.pdf')
+    expect(resource?.resource?.uri).toBe('morehelm://attachments/doc.pdf')
   })
 
   it('inlines PDF text into the text block without embedded context', () => {

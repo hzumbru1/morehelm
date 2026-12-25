@@ -1,13 +1,15 @@
-# Overseeker
+# MoreHelm
 
-[![CI](https://github.com/hzumbru1/overseeker/actions/workflows/ci.yml/badge.svg)](https://github.com/hzumbru1/overseeker/actions/workflows/ci.yml)
+[![CI](https://github.com/hzumbru1/morehelm/actions/workflows/ci.yml/badge.svg)](https://github.com/hzumbru1/morehelm/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **Run AI coding agents on all your computers from one place, using your own local models or a cloud provider.**
 
-Overseeker is a self-hosted hub. Install it on one machine, pair your other computers, then chat with [OpenCode](https://opencode.ai) agents that work on any of them. Use it from a browser, your phone, or the desktop app.
+MoreHelm is a self-hosted hub. Install it on one machine, pair your other computers, then chat with [OpenCode](https://opencode.ai) agents that work on any of them. Use it from a browser, your phone, or the desktop app.
 
-![Overseeker chat workspace, with pickers for the computer, model and mode](docs/guides/images/04-chat-workspace.png)
+MoreHelm was called Overseeker until version 0.7.0. If you installed it then, see [how to move](docs/renamed-from-overseeker.md).
+
+![MoreHelm chat workspace, with pickers for the computer, model and mode](docs/guides/images/04-chat-workspace.png)
 
 <a id="early-alpha-status"></a>
 
@@ -29,15 +31,15 @@ For organizations, there is also OIDC single sign-on, SCIM, two-factor sign-in, 
 You need Docker. In a macOS or Linux terminal:
 
 ```sh
-# Encrypts the secrets you save in Overseeker. Create it once, and keep a backup.
-echo "INSTANCE_SECRET_KEY=$(openssl rand -hex 32)" > overseeker.env
+# Encrypts the secrets you save in MoreHelm. Create it once, and keep a backup.
+echo "INSTANCE_SECRET_KEY=$(openssl rand -hex 32)" > morehelm.env
 
-docker run -d --name overseeker --init --restart unless-stopped \
+docker run -d --name morehelm --init --restart unless-stopped \
   -p 127.0.0.1:8787:8787 \
-  --env-file overseeker.env \
-  -e DATABASE_URL=pglite:///var/lib/overseeker/db \
-  -v overseeker:/var/lib/overseeker \
-  ghcr.io/hzumbru1/overseeker:latest
+  --env-file morehelm.env \
+  -e DATABASE_URL=pglite:///var/lib/morehelm/db \
+  -v morehelm:/var/lib/morehelm \
+  ghcr.io/hzumbru1/morehelm:latest
 ```
 
 Open <http://127.0.0.1:8787> and create the first account. It becomes the owner, and sign-ups close after that.
@@ -53,11 +55,11 @@ This quick start is only reachable from the machine it runs on. To pair other co
 | Docker Compose with PostgreSQL | A long-running server or a team | [docs/docker.md](docs/docker.md) |
 | HexOS or TrueNAS SCALE | A home server or NAS | [docs/hexos.md](docs/hexos.md) |
 | Installer without Docker or `sudo` | macOS, Linux or Windows | [scripts/install](scripts/install/README.md) |
-| Desktop app | Connecting to a hub you already run | [Releases](https://github.com/hzumbru1/overseeker/releases/latest) |
+| Desktop app | Connecting to a hub you already run | [Releases](https://github.com/hzumbru1/morehelm/releases/latest) |
 
 ## Security
 
-Overseeker lets AI agents use real computers, including their shells, files and desktops. Only pair computers you're comfortable giving an agent access to, and don't expose the hub to the internet without HTTPS and strong sign-in. Read [SECURITY.md](SECURITY.md) before going beyond a local trial.
+MoreHelm lets AI agents use real computers, including their shells, files and desktops. Only pair computers you're comfortable giving an agent access to, and don't expose the hub to the internet without HTTPS and strong sign-in. Read [SECURITY.md](SECURITY.md) before going beyond a local trial.
 
 ## Documentation
 
@@ -72,8 +74,8 @@ Overseeker lets AI agents use real computers, including their shells, files and 
 You need Node.js 24 or later, plus native build tools: Xcode Command Line Tools on macOS, or `build-essential` and `python3` on Linux.
 
 ```sh
-git clone https://github.com/hzumbru1/overseeker.git
-cd overseeker
+git clone https://github.com/hzumbru1/morehelm.git
+cd morehelm
 npm ci
 npm run dev
 ```

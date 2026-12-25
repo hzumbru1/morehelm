@@ -1,16 +1,16 @@
-# Overseeker — Self-Hosted Software Terms of Use & Operator Responsibility Agreement
+# MoreHelm — Self-Hosted Software Terms of Use & Operator Responsibility Agreement
 
 **Version:** `2026-12-16`
 
-> **Notice:** This document provides standard self-hosted software terms, warranty disclaimers, and limitation-of-liability protections for organizations deploying Overseeker. Before using Overseeker for commercial distribution, paid licensing, or regulated production environments, have qualified legal counsel review and tailor these terms for your jurisdiction.
+> **Notice:** This document provides standard self-hosted software terms, warranty disclaimers, and limitation-of-liability protections for organizations deploying MoreHelm. Before using MoreHelm for commercial distribution, paid licensing, or regulated production environments, have qualified legal counsel review and tailor these terms for your jurisdiction.
 
-By downloading, installing, self-hosting, configuring, accessing, or using Overseeker (the "Software"), you—individually and on behalf of any company, employer, or legal entity for which you deploy or operate the Software ("Operator" or "You")—agree to the following terms alongside the accompanying `LICENSE` (Apache-2.0) and `DISCLAIMER.md`.
+By downloading, installing, self-hosting, configuring, accessing, or using MoreHelm (the "Software"), you—individually and on behalf of any company, employer, or legal entity for which you deploy or operate the Software ("Operator" or "You")—agree to the following terms alongside the accompanying `LICENSE` (Apache-2.0) and `DISCLAIMER.md`.
 
 ---
 
 ## 1. Self-Hosted Deployment Model & No Managed Service
 
-Overseeker is self-hosted software designed to run solely on infrastructure controlled by the Operator. The Software's authors, copyright holders, maintainers, and contributors (collectively, the "Authors") do **not** host, operate, monitor, audit, or maintain Your deployment, do **not** have access to Your data, devices, credentials, or AI prompts, and provide **no** service-level agreement (SLA), uptime commitment, security monitoring, or technical support unless separately agreed in a signed written contract.
+MoreHelm is self-hosted software designed to run solely on infrastructure controlled by the Operator. The Software's authors, copyright holders, maintainers, and contributors (collectively, the "Authors") do **not** host, operate, monitor, audit, or maintain Your deployment, do **not** have access to Your data, devices, credentials, or AI prompts, and provide **no** service-level agreement (SLA), uptime commitment, security monitoring, or technical support unless separately agreed in a signed written contract.
 
 ## 2. "AS-IS" Provision & Disclaimer of All Warranties
 
@@ -44,7 +44,7 @@ If You deploy, operate, customize, or make the Software available within a compa
 
 ## 5. Autonomous AI Agents & Operational Responsibility
 
-Overseeker orchestrates AI coding and computer-use agents that can read and modify files, run shell commands, interact with desktop GUIs, call external APIs, and connect to Model Context Protocol (MCP) servers.
+MoreHelm orchestrates AI coding and computer-use agents that can read and modify files, run shell commands, interact with desktop GUIs, call external APIs, and connect to Model Context Protocol (MCP) servers.
 
 - **Human Oversight Required:** AI outputs may be inaccurate, insecure, incomplete, or destructive. The Operator and its authorized users are solely responsible for reviewing, testing, sandboxing, and approving agent actions, code changes, diffs, and external requests before relying on them.
 - **Least Privilege & Isolation:** The Operator is solely responsible for hardening host machines, configuring OS/container sandboxes, enforcing RBAC/SSO/governance policies, rotating credentials, and scoping MCP server permissions.
@@ -63,4 +63,4 @@ The Operator is solely responsible as the data controller/operator for:
 
 ## 8. Acceptance & Updates
 
-By clicking **"Accept & Continue"** in the Overseeker interface or deploying the Software in your environment, You represent that You have the authority to bind Yourself (and, if acting on behalf of an organization, that organization) to these terms. Updated terms versions may require re-acceptance within the application.
+By clicking **"Accept & Continue"** in the MoreHelm interface or deploying the Software in your environment, You represent that You have the authority to bind Yourself (and, if acting on behalf of an organization, that organization) to these terms. Updated terms versions may require re-acceptance within the application.

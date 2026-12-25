@@ -470,9 +470,9 @@ describe('session cookie auth flow', () => {
     expect(me.statusCode).toBe(200)
   })
 
-  it('logout destroys the session and expires Overseeker/downstream browser cookies', async () => {
+  it('logout destroys the session and expires MoreHelm/downstream browser cookies', async () => {
     const savedPublicUrl = process.env.PUBLIC_URL
-    process.env.PUBLIC_URL = 'https://overseeker.example.com'
+    process.env.PUBLIC_URL = 'https://morehelm.example.com'
     try {
       const res = await app.inject({
         method: 'POST',

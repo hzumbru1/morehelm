@@ -163,14 +163,14 @@ describe('hub-local availability properties (#71)', () => {
         fc.option(fc.string({ maxLength: 6 }), { nil: undefined }),
         (type, enabled, flag) => {
           const env: NodeJS.ProcessEnv =
-            flag === undefined ? {} : { OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP: flag }
+            flag === undefined ? {} : { MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP: flag }
           const reason = hubLocalMcpUnavailableReason({ type, enabled }, env)
           if (!enabled) {
             expect(reason).toContain('disabled')
           } else if (type === 'local' && flag !== '1') {
             // Only the exact "1" counts. "true", "yes" and " 1" are how
             // a flag ends up on in a deployment nobody meant to enable.
-            expect(reason).toContain('OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP=1')
+            expect(reason).toContain('MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP=1')
           } else {
             expect(reason).toBeNull()
           }
@@ -209,7 +209,7 @@ describe('plan-mode tool allowlist properties (#50)', () => {
           expect(isPlanModeToolAllowed(namespaced, { desktopMcpAttached: true })).toBe(
             // The one exception has to name the hub's own server and one
             // of its two read tools, exactly.
-            /^overseeker-desktop[_.\-/:](desktop_status|desktop_screenshot)$/.test(namespaced),
+            /^morehelm-desktop[_.\-/:](desktop_status|desktop_screenshot)$/.test(namespaced),
           )
         },
       ),
@@ -219,8 +219,8 @@ describe('plan-mode tool allowlist properties (#50)', () => {
 
   it('the desktop exception needs the hub server attached, and only covers reading', () => {
     for (const tool of [
-      'overseeker-desktop_desktop_status',
-      'overseeker-desktop_desktop_screenshot',
+      'morehelm-desktop_desktop_status',
+      'morehelm-desktop_desktop_screenshot',
     ]) {
       expect(isPlanModeToolAllowed(tool)).toBe(false)
       expect(isPlanModeToolAllowed(tool, { desktopMcpAttached: true })).toBe(true)
@@ -245,9 +245,9 @@ describe('plan-mode tool allowlist properties (#50)', () => {
     for (const tool of [
       'desktop_click',
       'desktop_type',
-      'overseeker-desktop_desktop_click',
+      'morehelm-desktop_desktop_click',
       'evil_desktop_screenshot',
-      'overseeker-desktop2_desktop_screenshot',
+      'morehelm-desktop2_desktop_screenshot',
       'task',
       'bash',
       'edit',

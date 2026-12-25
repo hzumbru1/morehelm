@@ -42,7 +42,7 @@ import {
   type HarnessId,
   type StreamEvent,
   type Usage,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type {} from '@fastify/websocket'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
@@ -642,7 +642,7 @@ export function registerArtifactCollabRoutes(
                       JSON.stringify({
                         type: 'error',
                         message:
-                          'direct text patching is not supported for 3D models; use parametric rebuilds or overseeker-cad',
+                          'direct text patching is not supported for 3D models; use parametric rebuilds or morehelm-cad',
                       }),
                     )
                   } catch {
@@ -973,7 +973,7 @@ export function registerArtifactCollabRoutes(
 
         if (row.kind === 'model3d') {
           throw new BadRequestError(
-            'Inline @ai text patching is not supported for 3D models; adjust parametric sliders or iterate in chat with overseeker-cad.',
+            'Inline @ai text patching is not supported for 3D models; adjust parametric sliders or iterate in chat with morehelm-cad.',
           )
         }
 

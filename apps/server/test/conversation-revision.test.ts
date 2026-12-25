@@ -8,7 +8,7 @@ import {
   filterVisibleToModel,
   prepareEditRevision,
   type RevisionNodeInput,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 const SAMPLE_NODES: RevisionNodeInput[] = [
   {

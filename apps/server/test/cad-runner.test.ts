@@ -97,7 +97,7 @@ function makeValidStep(extraHeader = ''): Buffer {
 
 function makeValidBinaryStl(triCount = 1): Buffer {
   const buf = Buffer.alloc(84 + triCount * 50)
-  buf.write('Overseeker test binary STL', 0, 'ascii')
+  buf.write('MoreHelm test binary STL', 0, 'ascii')
   buf.writeUInt32LE(triCount, 80)
   return buf
 }
@@ -636,7 +636,7 @@ describe('createCadRunner', () => {
       stdout: '',
       stdoutBuffer: Buffer.alloc(0),
       stderr:
-        'Error in /tmp/overseeker-cad-xyz/script.py from /Users/alice/secret-repo/file.py: SyntaxError',
+        'Error in /tmp/morehelm-cad-xyz/script.py from /Users/alice/secret-repo/file.py: SyntaxError',
     })
 
     const runner = createCadRunner({ commandRunner: fakeRunner })
@@ -953,12 +953,12 @@ describe('createCadRunner', () => {
     expect(called).toBe(false)
   })
 
-  it('maps exit code 127 to RUNTIME_UNAVAILABLE (503) and honors OVERSEEKER_CAD_RUNNER_IMAGE env override', async () => {
-    expect(CAD_RUNNER_IMAGE_ENV).toBe('OVERSEEKER_CAD_RUNNER_IMAGE')
+  it('maps exit code 127 to RUNTIME_UNAVAILABLE (503) and honors MOREHELM_CAD_RUNNER_IMAGE env override', async () => {
+    expect(CAD_RUNNER_IMAGE_ENV).toBe('MOREHELM_CAD_RUNNER_IMAGE')
     expect(DEFAULT_CAD_TIMEOUT_MS).toBe(60_000)
 
     const previousEnv = process.env[CAD_RUNNER_IMAGE_ENV]
-    process.env[CAD_RUNNER_IMAGE_ENV] = 'registry.internal/overseeker-cad:2.0'
+    process.env[CAD_RUNNER_IMAGE_ENV] = 'registry.internal/morehelm-cad:2.0'
     try {
       let seenArgs: readonly string[] = []
       const runner = createCadRunner({
@@ -970,7 +970,7 @@ describe('createCadRunner', () => {
       await expect(
         runner.runBuild123d({ script: 'result = None' }),
       ).rejects.toMatchObject({ code: 'RUNTIME_UNAVAILABLE', statusCode: 503 })
-      expect(seenArgs).toContain('registry.internal/overseeker-cad:2.0')
+      expect(seenArgs).toContain('registry.internal/morehelm-cad:2.0')
     } finally {
       if (previousEnv === undefined) delete process.env[CAD_RUNNER_IMAGE_ENV]
       else process.env[CAD_RUNNER_IMAGE_ENV] = previousEnv
@@ -979,8 +979,8 @@ describe('createCadRunner', () => {
 
   it('redactHostPaths removes macOS, Linux, and Windows user/temp paths without mangling /work', () => {
     const sample =
-      'failed at /var/folders/ab/cd/T/overseeker-cad-xyz/script.py and /Users/demo/code/app.ts and C:\\Users\\demo\\file.step vs /work/script.py'
-    const cleaned = redactHostPaths(sample, '/var/folders/ab/cd/T/overseeker-cad-xyz')
+      'failed at /var/folders/ab/cd/T/morehelm-cad-xyz/script.py and /Users/demo/code/app.ts and C:\\Users\\demo\\file.step vs /work/script.py'
+    const cleaned = redactHostPaths(sample, '/var/folders/ab/cd/T/morehelm-cad-xyz')
     expect(cleaned).not.toContain('/var/folders/')
     expect(cleaned).not.toContain('/Users/demo')
     expect(cleaned).not.toContain('C:\\Users\\demo')
@@ -994,7 +994,7 @@ describe('createCadRunner', () => {
 
 describe('deploy/cad-runner artifacts', () => {
   it('passes python3 -m py_compile on deploy/cad-runner/runner.py', async () => {
-    const cacheDir = await mkdtemp(join(tmpdir(), 'overseeker-pycache-'))
+    const cacheDir = await mkdtemp(join(tmpdir(), 'morehelm-pycache-'))
     try {
       const { stderr } = await execFileAsync('python3', ['-m', 'py_compile', RUNNER_PY_PATH], {
         timeout: 15_000,

@@ -6,7 +6,7 @@
 
 ## 1. Org-Managed MCPs & Per-User Credentials
 
-Overseeker lets workspace **Owners** and **Admins** standardize **Model Context Protocol (MCP)** servers across the entire company while keeping every user's personal OAuth/API credentials strictly isolated and encrypted.
+MoreHelm lets workspace **Owners** and **Admins** standardize **Model Context Protocol (MCP)** servers across the entire company while keeping every user's personal OAuth/API credentials strictly isolated and encrypted.
 
 ### Defining an Org MCP Server (Owner / Admin)
 1. Click **Settings** in the bottom-left sidebar footer → **Providers & models** (or **Skills & plugins** for bundled MCP definitions).
@@ -14,7 +14,7 @@ Overseeker lets workspace **Owners** and **Admins** standardize **Model Context 
    - **Transport & Endpoint / Command:** Remote HTTP/SSE MCP server URL or standard local stdio command (`npx`, `uvx`, internal binary).
    - **Required Credential Fields:** Declare which environment variables or headers each member must supply (e.g., `GITHUB_TOKEN`, `LINEAR_API_KEY`, `JIRA_TOKEN`).
    - **Default Enabled State & Policy:** Decide whether the MCP is enabled by default for all workspace members or opt-in per chat.
-3. Save — Overseeker seals any shared config values with **AES-256-GCM** using `INSTANCE_SECRET_KEY`.
+3. Save — MoreHelm seals any shared config values with **AES-256-GCM** using `INSTANCE_SECRET_KEY`.
 
 ### Per-User Sealed Credentials (Every Member)
 - Each employee opens **Account → Your MCP credentials & device sync** and enters **their own** personal credentials for any org MCP that requires user-level auth.

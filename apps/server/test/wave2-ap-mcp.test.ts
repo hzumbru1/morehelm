@@ -8,7 +8,7 @@ import {
   classifyActivepiecesTool,
   parseMcpServersJson,
   parseMcpbManifest,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'
 import { registerActivepiecesRoutes } from '../src/routes/activepieces.js'
 import { resetRateLimits } from '../src/rate-limit.js'

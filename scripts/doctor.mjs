@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Overseeker deployment diagnostics CLI (`npm run doctor`).
+ * MoreHelm deployment diagnostics CLI (`npm run doctor`).
  *
  * Designed for both operators and AI coding agents: inspects environment /
  * `.env` configuration, secret key format, database persistence, TLS/proxy
@@ -160,7 +160,7 @@ export async function runDoctor(argv = process.argv.slice(2), baseEnv = process.
           'public_url',
           'error',
           `PUBLIC_URL uses plain HTTP on non-loopback host (${parsed.origin}) with NODE_ENV=production`,
-          'Overseeker refuses to boot in production with a non-loopback http:// PUBLIC_URL. Use https:// via HexOS Anywhere, Tailscale Serve, Cloudflare Tunnel, or built-in TLS.',
+          'MoreHelm refuses to boot in production with a non-loopback http:// PUBLIC_URL. Use https:// via HexOS Anywhere, Tailscale Serve, Cloudflare Tunnel, or built-in TLS.',
         )
       } else {
         add(
@@ -203,12 +203,12 @@ export async function runDoctor(argv = process.argv.slice(2), baseEnv = process.
   }
 
   // 5. Control plane shell safety
-  if (env.OVERSEEKER_ALLOW_LOCAL_TERMINAL === '1') {
+  if (env.MOREHELM_ALLOW_LOCAL_TERMINAL === '1') {
     add(
       'local_terminal',
       'warn',
-      'OVERSEEKER_ALLOW_LOCAL_TERMINAL=1 exposes the hub container/host shell to org members',
-      'Set OVERSEEKER_ALLOW_LOCAL_TERMINAL=0 in multiuser/production deployments.',
+      'MOREHELM_ALLOW_LOCAL_TERMINAL=1 exposes the hub container/host shell to org members',
+      'Set MOREHELM_ALLOW_LOCAL_TERMINAL=0 in multiuser/production deployments.',
     )
   } else {
     add('local_terminal', 'ok', 'Control-plane local terminal is disabled (safe default)')
@@ -224,14 +224,14 @@ export async function runDoctor(argv = process.argv.slice(2), baseEnv = process.
   }
 
   // 7. Desktop updates directory check (when enabled)
-  const updatesDir = env.OVERSEEKER_UPDATES_DIR?.trim() ?? ''
+  const updatesDir = env.MOREHELM_UPDATES_DIR?.trim() ?? ''
   if (updatesDir) {
     if (!existsSync(updatesDir)) {
-      add('updates_dir', 'error', `OVERSEEKER_UPDATES_DIR does not exist: ${updatesDir}`)
+      add('updates_dir', 'error', `MOREHELM_UPDATES_DIR does not exist: ${updatesDir}`)
     } else {
       const latestPath = resolve(updatesDir, 'latest.json')
       if (!existsSync(latestPath)) {
-        add('updates_dir', 'warn', `OVERSEEKER_UPDATES_DIR exists but has no latest.json yet (${updatesDir})`)
+        add('updates_dir', 'warn', `MOREHELM_UPDATES_DIR exists but has no latest.json yet (${updatesDir})`)
       } else {
         try {
           const manifest = JSON.parse(readFileSync(latestPath, 'utf8'))

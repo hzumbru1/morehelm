@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { OrgDiagnosticsReport } from '@overseeker/shared'
+import type { OrgDiagnosticsReport } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { createTestDb } from './helpers/db.js'

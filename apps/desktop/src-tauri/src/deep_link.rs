@@ -1,18 +1,18 @@
 //! Native OS folder drag-and-drop, `.mcpb` bundle file associations,
-//! `overseeker://` deep links, single-instance argument forwarding, and
-//! cold-start event buffering for the Overseeker desktop shell.
+//! `morehelm://` deep links, single-instance argument forwarding, and
+//! cold-start event buffering for the MoreHelm desktop shell.
 //!
 //! Security invariants:
 //! - `.mcpb` bundles must have the `.mcpb` extension, be regular files (no
 //!   symlinks or directories, with Unix `(dev, ino)` verification against
 //!   TOCTOU swaps), and stay within `MAX_MCPB_BYTES` (25 MiB) via bounded reads.
-//! - `overseeker://` URLs are checked against a strict internal route allowlist
+//! - `morehelm://` URLs are checked against a strict internal route allowlist
 //!   (`chat`, `artifact`, `extensions`, `settings`, `projects`) and rebuilt from
 //!   validated components — arbitrary hosts, schemes, credentials, ports,
 //!   queries, fragments, and traversal segments are rejected.
 //! - Native OS folder drops validate that the path is an existing local
 //!   directory with no NUL, control, or bidi override characters, and ONLY
-//!   notify the web UI (`overseeker:desktop-folder-drop`) so the user confirms
+//!   notify the web UI (`morehelm:desktop-folder-drop`) so the user confirms
 //!   before binding — the shell never modifies sandbox config silently.
 //! - Live DOM `CustomEvent` dispatch happens ONLY when the `main` webview is on
 //!   the configured hub origin AND the web bridge has signaled readiness via
@@ -65,10 +65,10 @@ pub enum PendingDesktopEvent {
 impl PendingDesktopEvent {
     pub fn event_name(&self) -> &'static str {
         match self {
-            Self::McpbOpen { .. } => "overseeker:mcpb-open",
-            Self::DeepLink { .. } => "overseeker:deep-link",
-            Self::DesktopFolderDrop { .. } => "overseeker:desktop-folder-drop",
-            Self::UpdateAvailable { .. } => "overseeker:update-available",
+            Self::McpbOpen { .. } => "morehelm:mcpb-open",
+            Self::DeepLink { .. } => "morehelm:deep-link",
+            Self::DesktopFolderDrop { .. } => "morehelm:desktop-folder-drop",
+            Self::UpdateAvailable { .. } => "morehelm:update-available",
         }
     }
 
@@ -250,7 +250,7 @@ pub fn emit_or_buffer_event(app: &AppHandle, event: PendingDesktopEvent) {
     buffer_event(event);
 }
 
-/// Flush any buffered cold-start desktop events (`.mcpb` open, `overseeker://`
+/// Flush any buffered cold-start desktop events (`.mcpb` open, `morehelm://`
 /// deep link, folder drop, or pending update banner) and mark the web bridge
 /// ready for live `CustomEvent` dispatch.
 #[tauri::command]
@@ -289,36 +289,36 @@ fn is_safe_route_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Strictly validate an `overseeker://` deep link against the internal route
+/// Strictly validate a `morehelm://` deep link against the internal route
 /// allowlist and return its normalized canonical URL.
 pub fn validate_deep_link_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_DEEP_LINK_LEN {
-        return Err("invalid overseeker:// URL length".to_string());
+        return Err("invalid morehelm:// URL length".to_string());
     }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("overseeker:// URL contains control or whitespace characters".to_string());
+        return Err("morehelm:// URL contains control or whitespace characters".to_string());
     }
-    let url = Url::parse(trimmed).map_err(|_| "malformed overseeker:// URL".to_string())?;
-    if url.scheme() != "overseeker" {
+    let url = Url::parse(trimmed).map_err(|_| "malformed morehelm:// URL".to_string())?;
+    if url.scheme() != "morehelm" {
         return Err(format!("disallowed URL scheme: {}", url.scheme()));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("overseeker:// URL must not contain credentials".to_string());
+        return Err("morehelm:// URL must not contain credentials".to_string());
     }
     if url.port().is_some() {
-        return Err("overseeker:// URL must not specify a port".to_string());
+        return Err("morehelm:// URL must not specify a port".to_string());
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err("overseeker:// URL must not include query or fragment".to_string());
+        return Err("morehelm:// URL must not include query or fragment".to_string());
     }
     let raw_path = url.path();
     if raw_path.contains('%') || raw_path.contains('\\') || raw_path.contains("..") {
-        return Err("overseeker:// URL path contains forbidden characters".to_string());
+        return Err("morehelm:// URL path contains forbidden characters".to_string());
     }
     let host = url
         .host_str()
-        .ok_or_else(|| "overseeker:// URL missing route host".to_string())?;
+        .ok_or_else(|| "morehelm:// URL missing route host".to_string())?;
 
     let trimmed_path = raw_path.trim_matches('/');
     let segments: Vec<&str> = if trimmed_path.is_empty() {
@@ -329,31 +329,31 @@ pub fn validate_deep_link_url(raw: &str) -> Result<String, String> {
 
     match host.to_ascii_lowercase().as_str() {
         "chat" => match segments.as_slice() {
-            [] => Ok("overseeker://chat".to_string()),
-            [id] if is_safe_route_id(id) => Ok(format!("overseeker://chat/{id}")),
-            _ => Err("invalid overseeker://chat route".to_string()),
+            [] => Ok("morehelm://chat".to_string()),
+            [id] if is_safe_route_id(id) => Ok(format!("morehelm://chat/{id}")),
+            _ => Err("invalid morehelm://chat route".to_string()),
         },
         "artifact" => match segments.as_slice() {
-            [id] if is_safe_route_id(id) => Ok(format!("overseeker://artifact/{id}")),
-            _ => Err("invalid overseeker://artifact route".to_string()),
+            [id] if is_safe_route_id(id) => Ok(format!("morehelm://artifact/{id}")),
+            _ => Err("invalid morehelm://artifact route".to_string()),
         },
         "extensions" => match segments.as_slice() {
-            [] => Ok("overseeker://extensions".to_string()),
-            _ => Err("overseeker://extensions does not accept subpaths".to_string()),
+            [] => Ok("morehelm://extensions".to_string()),
+            _ => Err("morehelm://extensions does not accept subpaths".to_string()),
         },
         "settings" => match segments.as_slice() {
-            [] => Ok("overseeker://settings".to_string()),
+            [] => Ok("morehelm://settings".to_string()),
             [section] if is_safe_route_id(section) => {
-                Ok(format!("overseeker://settings/{section}"))
+                Ok(format!("morehelm://settings/{section}"))
             }
-            _ => Err("invalid overseeker://settings route".to_string()),
+            _ => Err("invalid morehelm://settings route".to_string()),
         },
         "projects" => match segments.as_slice() {
-            [] => Ok("overseeker://projects".to_string()),
-            [id] if is_safe_route_id(id) => Ok(format!("overseeker://projects/{id}")),
-            _ => Err("invalid overseeker://projects route".to_string()),
+            [] => Ok("morehelm://projects".to_string()),
+            [id] if is_safe_route_id(id) => Ok(format!("morehelm://projects/{id}")),
+            _ => Err("invalid morehelm://projects route".to_string()),
         },
-        other => Err(format!("disallowed overseeker:// route: {other}")),
+        other => Err(format!("disallowed morehelm:// route: {other}")),
     }
 }
 
@@ -567,10 +567,10 @@ pub fn validate_dropped_folder(path: &Path) -> Result<String, String> {
 }
 
 /// Classify a URL received from macOS `RunEvent::Opened` (either an
-/// `overseeker://` deep link or a local `file://` `.mcpb` bundle).
+/// `morehelm://` deep link or a local `file://` `.mcpb` bundle).
 pub fn classify_opened_url(url: &Url) -> Option<ExternalTarget> {
     match url.scheme() {
-        "overseeker" => validate_deep_link_url(url.as_str())
+        "morehelm" => validate_deep_link_url(url.as_str())
             .ok()
             .map(ExternalTarget::DeepLink),
         "file" => {
@@ -598,7 +598,7 @@ pub fn classify_opened_url(url: &Url) -> Option<ExternalTarget> {
     }
 }
 
-/// Extract `.mcpb` file paths and `overseeker://` URLs from CLI argv
+/// Extract `.mcpb` file paths and `morehelm://` URLs from CLI argv
 /// (skipping `argv[0]`, the executable name).
 pub fn parse_cli_external_targets(argv: &[String], cwd: &str) -> Vec<ExternalTarget> {
     parse_cli_external_targets_for_platform(argv, cwd, cfg!(windows))
@@ -619,7 +619,7 @@ fn parse_cli_external_targets_for_platform(
             continue;
         }
         let lower = arg.to_ascii_lowercase();
-        if lower.starts_with("overseeker://") {
+        if lower.starts_with("morehelm://") {
             if let Ok(canonical) = validate_deep_link_url(arg) {
                 out.push(ExternalTarget::DeepLink(canonical));
             }
@@ -691,10 +691,10 @@ fn dispatch_external_targets(app: &AppHandle, targets: Vec<ExternalTarget>) {
                             );
                         }
                         Ok(Err(e)) => {
-                            eprintln!("[overseeker-desktop] rejected .mcpb file: {e}");
+                            eprintln!("[morehelm-desktop] rejected .mcpb file: {e}");
                         }
                         Err(e) => {
-                            eprintln!("[overseeker-desktop] failed to read .mcpb file: {e}");
+                            eprintln!("[morehelm-desktop] failed to read .mcpb file: {e}");
                         }
                     }
                 });
@@ -705,7 +705,7 @@ fn dispatch_external_targets(app: &AppHandle, targets: Vec<ExternalTarget>) {
 
 /// Handle a second instance launch forwarded by `tauri-plugin-single-instance`:
 /// focus the existing main window and forward any `.mcpb` files or
-/// `overseeker://` URLs from CLI argv.
+/// `morehelm://` URLs from CLI argv.
 pub fn handle_single_instance(app: &AppHandle, argv: &[String], cwd: &str) {
     focus_main_window(app);
     let targets = parse_cli_external_targets(argv, cwd);
@@ -714,7 +714,7 @@ pub fn handle_single_instance(app: &AppHandle, argv: &[String], cwd: &str) {
     }
 }
 
-/// Process any `.mcpb` files or `overseeker://` URLs passed on cold-start CLI
+/// Process any `.mcpb` files or `morehelm://` URLs passed on cold-start CLI
 /// launch (Windows / Linux).
 pub fn handle_startup_args(app: &AppHandle) {
     let argv: Vec<String> = std::env::args().collect();
@@ -729,7 +729,7 @@ pub fn handle_startup_args(app: &AppHandle) {
 }
 
 /// Handle macOS `RunEvent::Opened` for `.mcpb` file associations and
-/// `overseeker://` deep links.
+/// `morehelm://` deep links.
 pub fn handle_run_event(app: &AppHandle, event: &tauri::RunEvent) {
     let _ = (app, event);
     #[cfg(target_os = "macos")]
@@ -748,7 +748,7 @@ pub fn handle_run_event(app: &AppHandle, event: &tauri::RunEvent) {
 
 /// Handle native OS drag-and-drop events on the main window. When a dropped
 /// path is an existing local directory, validate it and dispatch
-/// `'overseeker:desktop-folder-drop'` so the web UI can ask the user to confirm
+/// `'morehelm:desktop-folder-drop'` so the web UI can ask the user to confirm
 /// binding it (never modifies sandbox silently).
 pub fn handle_drag_drop_event(app: &AppHandle, event: &DragDropEvent) {
     if let DragDropEvent::Drop { paths, .. } = event {
@@ -774,7 +774,7 @@ mod tests {
     fn unique_temp_dir(prefix: &str) -> PathBuf {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "overseeker-{prefix}-{}-{}",
+            "morehelm-{prefix}-{}-{}",
             std::process::id(),
             seq
         ));
@@ -786,28 +786,28 @@ mod tests {
     #[test]
     fn deep_link_allowlist_accepts_safe_internal_routes_and_rejects_abuse() {
         assert_eq!(
-            validate_deep_link_url("overseeker://chat").unwrap(),
-            "overseeker://chat"
+            validate_deep_link_url("morehelm://chat").unwrap(),
+            "morehelm://chat"
         );
         assert_eq!(
-            validate_deep_link_url("overseeker://chat/conv_123-abc").unwrap(),
-            "overseeker://chat/conv_123-abc"
+            validate_deep_link_url("morehelm://chat/conv_123-abc").unwrap(),
+            "morehelm://chat/conv_123-abc"
         );
         assert_eq!(
-            validate_deep_link_url("overseeker://artifact/art-99").unwrap(),
-            "overseeker://artifact/art-99"
+            validate_deep_link_url("morehelm://artifact/art-99").unwrap(),
+            "morehelm://artifact/art-99"
         );
         assert_eq!(
-            validate_deep_link_url("overseeker://extensions").unwrap(),
-            "overseeker://extensions"
+            validate_deep_link_url("morehelm://extensions").unwrap(),
+            "morehelm://extensions"
         );
         assert_eq!(
-            validate_deep_link_url("overseeker://settings/desktop").unwrap(),
-            "overseeker://settings/desktop"
+            validate_deep_link_url("morehelm://settings/desktop").unwrap(),
+            "morehelm://settings/desktop"
         );
         assert_eq!(
-            validate_deep_link_url("overseeker://projects/proj-1").unwrap(),
-            "overseeker://projects/proj-1"
+            validate_deep_link_url("morehelm://projects/proj-1").unwrap(),
+            "morehelm://projects/proj-1"
         );
 
         // Reject foreign hosts, foreign schemes, credentials, ports, queries, fragments, traversal.
@@ -816,19 +816,19 @@ mod tests {
             "https://evil.example/chat/1",
             "javascript:alert(1)",
             "file:///etc/passwd",
-            "overseeker://evil.example/foo",
-            "overseeker://admin/reset",
-            "overseeker://user:pass@chat/123",
-            "overseeker://chat:8080/123",
-            "overseeker://chat/123?x=1",
-            "overseeker://chat/123#frag",
-            "overseeker://chat/../../etc/passwd",
-            "overseeker://chat/a%2fb",
-            "overseeker://chat/a/b",
-            "overseeker://artifact",
-            "overseeker://artifact/",
-            "overseeker://extensions/evil",
-            "overseeker://chat/bad\nid",
+            "morehelm://evil.example/foo",
+            "morehelm://admin/reset",
+            "morehelm://user:pass@chat/123",
+            "morehelm://chat:8080/123",
+            "morehelm://chat/123?x=1",
+            "morehelm://chat/123#frag",
+            "morehelm://chat/../../etc/passwd",
+            "morehelm://chat/a%2fb",
+            "morehelm://chat/a/b",
+            "morehelm://artifact",
+            "morehelm://artifact/",
+            "morehelm://extensions/evil",
+            "morehelm://chat/bad\nid",
         ] {
             assert!(
                 validate_deep_link_url(bad).is_err(),
@@ -929,7 +929,7 @@ mod tests {
 
         // Windows Explorer argv parsing preserves spaces/Unicode/verbatim local paths and filters UNC.
         let argv = vec![
-            r"C:\Users\demo\AppData\Local\Overseeker\overseeker-desktop.exe".to_string(),
+            r"C:\Users\demo\AppData\Local\MoreHelm\morehelm-desktop.exe".to_string(),
             r"C:\Users\demo\My Extensions\日本語 ツール.mcpb".to_string(),
             r"\\?\C:\Users\demo\Long Path\café bundle.mcpb".to_string(),
             r#""C:\Users\demo\Quoted Folder\tool.mcpb""#.to_string(),
@@ -1048,10 +1048,10 @@ mod tests {
         );
 
         let argv = vec![
-            "overseeker-desktop".to_string(),
+            "morehelm-desktop".to_string(),
             "--from-autostart".to_string(),
-            "overseeker://chat/conv-7".to_string(),
-            "overseeker://evil.example/pwn".to_string(),
+            "morehelm://chat/conv-7".to_string(),
+            "morehelm://evil.example/pwn".to_string(),
             "relative/ext.mcpb".to_string(),
             abs_arg.to_string(),
             "ignored.txt".to_string(),
@@ -1060,16 +1060,16 @@ mod tests {
         assert_eq!(
             targets,
             vec![
-                ExternalTarget::DeepLink("overseeker://chat/conv-7".to_string()),
+                ExternalTarget::DeepLink("morehelm://chat/conv-7".to_string()),
                 ExternalTarget::McpbFile(expected_rel),
                 ExternalTarget::McpbFile(expected_abs),
             ]
         );
 
         assert_eq!(
-            classify_opened_url(&Url::parse("overseeker://extensions").unwrap()),
+            classify_opened_url(&Url::parse("morehelm://extensions").unwrap()),
             Some(ExternalTarget::DeepLink(
-                "overseeker://extensions".to_string()
+                "morehelm://extensions".to_string()
             ))
         );
         assert_eq!(
@@ -1096,9 +1096,9 @@ mod tests {
             "version": "0.5.0",
             "notes": "</script><img onerror=alert(1)>&\u{2028}\u{2029}'\""
         });
-        let script = build_custom_event_script("overseeker:update-available", &detail)
+        let script = build_custom_event_script("morehelm:update-available", &detail)
             .expect("script");
-        assert!(script.starts_with("window.dispatchEvent(new CustomEvent('overseeker:update-available',"));
+        assert!(script.starts_with("window.dispatchEvent(new CustomEvent('morehelm:update-available',"));
         assert!(!script.contains("</script>"));
         assert!(!script.contains('\u{2028}'));
         assert!(!script.contains('\u{2029}'));
@@ -1112,7 +1112,7 @@ mod tests {
         assert!(!state.bridge_ready);
 
         state.push(PendingDesktopEvent::DeepLink {
-            url: "overseeker://extensions".to_string(),
+            url: "morehelm://extensions".to_string(),
         });
         state.push(PendingDesktopEvent::UpdateAvailable {
             version: "0.4.1".to_string(),
@@ -1130,7 +1130,7 @@ mod tests {
         assert_eq!(
             drained[0],
             PendingDesktopEvent::DeepLink {
-                url: "overseeker://extensions".to_string()
+                url: "morehelm://extensions".to_string()
             }
         );
         assert_eq!(

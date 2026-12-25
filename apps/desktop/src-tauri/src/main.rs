@@ -1,8 +1,8 @@
-// Suppress the console window on Windows release builds so launching Overseeker
+// Suppress the console window on Windows release builds so launching MoreHelm
 // does not open a blank Windows Terminal window behind the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Overseeker desktop shell (Tauri v2).
+//! MoreHelm desktop shell (Tauri v2).
 //!
 //! A thin native shell around the existing React SPA: the main window loads
 //! the hub URL directly (in dev, the Vite dev server), so the SPA, its API
@@ -83,7 +83,7 @@ fn main() {
             let hub_url = config::resolve_hub_url(&handle);
             if let Some(hub) = &hub_url {
                 if let Err(e) = local_agent::grant_hub_local_agent_capability(&handle, hub) {
-                    eprintln!("[overseeker-desktop] {e}");
+                    eprintln!("[morehelm-desktop] {e}");
                 }
             }
 
@@ -91,7 +91,7 @@ fn main() {
             // setup page (a local asset) when it is not.
             let window = match &hub_url {
                 Some(hub) => WebviewWindowBuilder::new(app, "main", WebviewUrl::External(hub.clone()))
-                    .title("Overseeker")
+                    .title("MoreHelm")
                     .inner_size(1280.0, 800.0)
                     .min_inner_size(900.0, 600.0)
                     .build()?,
@@ -100,7 +100,7 @@ fn main() {
                     "main",
                     WebviewUrl::App("setup.html".into()),
                 )
-                .title("Overseeker — Set up")
+                .title("MoreHelm — Set up")
                 .inner_size(480.0, 640.0)
                 .min_inner_size(420.0, 560.0)
                 .build()?,
@@ -129,7 +129,7 @@ fn main() {
             tray::build_tray(&handle)?;
             menu::refresh_menu_bar(&handle);
 
-            // Handle any cold-start .mcpb file paths or overseeker:// URLs.
+            // Handle any cold-start .mcpb file paths or morehelm:// URLs.
             deep_link::handle_startup_args(&handle);
 
             // Silent startup (+15s) and periodic (6h) signed update checker.
@@ -150,11 +150,11 @@ fn main() {
             Ok(())
         })
         .build(app_context())
-        .expect("error while building the Overseeker desktop shell");
+        .expect("error while building the MoreHelm desktop shell");
 
     // Reopen (macOS dock-icon / notification activation) focuses the main
     // window and follows the newest notification's conversation deep link;
-    // Opened handles macOS .mcpb file associations and overseeker:// links.
+    // Opened handles macOS .mcpb file associations and morehelm:// links.
     app.run(|handle, event| {
         notify::handle_run_event(handle, &event);
         deep_link::handle_run_event(handle, &event);

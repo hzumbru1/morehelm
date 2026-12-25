@@ -234,7 +234,7 @@ function extractNameFromScimUser(body: Record<string, unknown>, fallbackEmail: s
 }
 
 /**
- * Extract the highest-precedence recognized Overseeker role from a SCIM `roles`
+ * Extract the highest-precedence recognized MoreHelm role from a SCIM `roles`
  * value (`owner` > `admin` > `member`), or `null` when absent/unrecognized.
  */
 function extractRoleFromScimRoles(rawRoles: unknown): 'owner' | 'admin' | 'member' | null {

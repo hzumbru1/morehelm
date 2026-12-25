@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ConversationApprovalMode, DeviceProviders, DeviceSandboxMode } from '@overseeker/shared'
-import { modelFactsLine, modelOptionSuffix } from '@overseeker/shared'
+import type { ConversationApprovalMode, DeviceProviders, DeviceSandboxMode } from '@morehelm/shared'
+import { modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
   autoNeedsConfirm,
   COMPOSER_MODES,

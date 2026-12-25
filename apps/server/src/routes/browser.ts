@@ -11,7 +11,7 @@
  * `<device baseUrl>/browser/view/<id>/<token>/`; the per-tab token only ever
  * exists inside that URL and is never returned as its own field. The iframe
  * therefore loads the device directly (the device must be reachable from the
- * browser, e.g. over the user's tailnet) — the Overseeker server is not a
+ * browser, e.g. over the user's tailnet) — the MoreHelm server is not a
  * generic HTTP relay for proxied pages.
  *
  * `viewUrl` is a view *prefix*, not an HTML page: Open Terminal serves proxied
@@ -210,11 +210,11 @@ async function requireBrowserDevice(db: Db, request: FastifyRequest): Promise<Br
 
 /**
  * Open Terminal scopes browser tabs to its `x-session-id` ("chat") header.
- * One tab scope per device+user keeps two Overseeker users of the same device
+ * One tab scope per device+user keeps two MoreHelm users of the same device
  * from seeing or closing each other's tabs.
  */
 function browserSessionKey(device: BrowserDevice): string {
-  return `overseeker-browser-${device.deviceId}-${device.userId}`
+  return `morehelm-browser-${device.deviceId}-${device.userId}`
 }
 
 function readDeviceId(request: FastifyRequest): string {

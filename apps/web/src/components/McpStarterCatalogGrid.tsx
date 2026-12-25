@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import type { StarterCatalogItem } from '@overseeker/shared'
+import type { StarterCatalogItem } from '@morehelm/shared'
 import { Banner, Button, EmptyState, Input, Tag } from '../ui/index.js'
 
 export interface McpStarterCatalogGridProps {

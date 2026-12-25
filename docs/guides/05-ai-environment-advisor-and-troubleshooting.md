@@ -6,7 +6,7 @@
 
 ## 1. In-App Searchable How-To Guides
 
-You don't need to leave Overseeker to look up how a feature works:
+You don't need to leave MoreHelm to look up how a feature works:
 
 1. Click **Help & legal (?)** in the sidebar footer → **Setup & help** (or press `Cmd/Ctrl+K` → **Open Setup & help**).
 2. Use the top jump chips (**Searchable guides**, **AI security advisor**, **Setup checklist**, **Remote computers**, **Workspaces & SSO**, **Troubleshooting**) to navigate straight to any section.
@@ -23,13 +23,13 @@ Workspace **Owners** and **Admins** get a live, **100% secret-free** security & 
 ![AI Environment and Security Advisor displaying live OK and WARN checks and one-click AI audit prompt button](images/15-ai-security-advisor.png)
 
 ### What the Advisor Inspects Live
-- **Runtime metadata:** Overseeker version, Node.js version, DB schema version, database backend (`postgres` vs `pglite`), member/device/MCP/skill counts.
+- **Runtime metadata:** MoreHelm version, Node.js version, DB schema version, database backend (`postgres` vs `pglite`), member/device/MCP/skill counts.
 - **Encryption key check:** Verifies `INSTANCE_SECRET_KEY` is valid 32-byte AES-256-GCM sealing.
 - **Transport & proxy safety:** Checks whether `PUBLIC_URL` uses `https://` and flags loopback or non-HTTPS remote origins.
-- **Control-plane isolation:** Confirms `OVERSEEKER_ALLOW_LOCAL_TERMINAL` is disabled on multi-user servers.
+- **Control-plane isolation:** Confirms `MOREHELM_ALLOW_LOCAL_TERMINAL` is disabled on multi-user servers.
 - **Identity strength:** Checks whether OIDC SSO, SCIM 2.0, and/or TOTP 2FA are active.
 - **Governance & telemetry:** Checks whether conversation retention archival policies and signed SIEM webhooks are configured.
-- **Desktop updates feed:** Reports whether `OVERSEEKER_UPDATES_DIR` is active for internal signed desktop releases.
+- **Desktop updates feed:** Reports whether `MOREHELM_UPDATES_DIR` is active for internal signed desktop releases.
 
 > **Zero secret leakage:** The diagnostics payload and copied AI prompt **never** include `INSTANCE_SECRET_KEY`, `DATABASE_URL` credentials, OIDC secrets, SCIM bearer tokens, API keys, user emails, or chat content.
 
@@ -43,7 +43,7 @@ You can analyze and troubleshoot your deployment using **any AI model you choose
 1. Click **AI security advisor** in **Setup & help**.
 2. Click **Copy secret-free AI audit prompt** (accent primary button).
 3. Paste it into:
-   - A **local private model** (even inside an Overseeker Temporary Chat!)
+   - A **local private model** (even inside a MoreHelm Temporary Chat!)
    - Any AI coding assistant or LLM (or your company's approved enterprise model).
 4. Ask follow-up questions like *"Generate a hardened `docker-compose.yml` for TrueNAS SCALE that fixes all `[WARN]` items"* or *"Walk me through connecting Okta OIDC + SCIM 2.0 step by step."*
 
@@ -61,12 +61,12 @@ The playbook enforces strict secret hygiene rules and includes decision trees fo
 Run the offline + live health check from the repository root anytime:
 
 ```sh
-npm run doctor -- --json --url https://overseeker.company.internal
+npm run doctor -- --json --url https://morehelm.company.internal
 ```
 
 | Issue | Fast Fix |
 | --- | --- |
-| Container `EACCES` on `/data` (TrueNAS / HexOS) | Run `chown -R 1000:1000 /mnt/<pool>/apps/overseeker/data` |
+| Container `EACCES` on `/data` (TrueNAS / HexOS) | Run `chown -R 1000:1000 /mnt/<pool>/apps/morehelm/data` |
 | Production boot fails on `PUBLIC_URL` | Set `PUBLIC_URL=https://...` and `TRUST_PROXY=1` behind TLS reverse proxy |
 | OIDC login loops or `redirect_uri_mismatch` | Register `<PUBLIC_URL>/api/auth/oidc/callback` and forward `X-Forwarded-Proto: https` |
 | Chat streaming drops after 60s on Nginx | Set `proxy_buffering off;` and `proxy_read_timeout 3600s;` |

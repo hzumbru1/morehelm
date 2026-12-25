@@ -1,6 +1,6 @@
-# Production Overseeker update / backup / rollback
+# Production MoreHelm update / backup / rollback
 
-These scripts update an **existing per-user Overseeker hub**. They do not run or
+These scripts update an **existing per-user MoreHelm hub**. They do not run or
 replace the installer, change application files out of band, install Node, or
 change service definitions.
 
@@ -18,7 +18,7 @@ The expected repository layout is deliberately strict:
 
 `--source` / `-Source` names the **repository root** (where
 `apps/server/package.json` lives; legacy checkouts with
-`overseeker/apps/server/package.json` are also accepted automatically). The
+`morehelm/apps/server/package.json` are also accepted automatically). The
 source root must be the git top level; a checkout discovered through a parent
 directory is not accepted.
 
@@ -31,14 +31,14 @@ Do not run two updates or an installer concurrently.
 macOS / Linux:
 
 ```sh
-bash "$HOME/.overseeker/src/scripts/update/update.sh" --dry-run
-bash "$HOME/.overseeker/src/scripts/update/update.sh"
+bash "$HOME/.morehelm/src/scripts/update/update.sh" --dry-run
+bash "$HOME/.morehelm/src/scripts/update/update.sh"
 ```
 
 Options:
 
 ```text
---prefix DIR   existing installation, default ~/.overseeker
+--prefix DIR   existing installation, default ~/.morehelm
 --source DIR   existing repository root, default <prefix>/src
 --dry-run      print all actions; do not change files, checkout, or services
 --no-pull      build the current commit instead of pulling
@@ -47,13 +47,13 @@ Options:
 Windows:
 
 ```powershell
-$Updater = "$env:USERPROFILE\.overseeker\src\scripts\update\update.ps1"
+$Updater = "$env:USERPROFILE\.morehelm\src\scripts\update\update.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File $Updater -DryRun
 powershell -NoProfile -ExecutionPolicy Bypass -File $Updater
 ```
 
 Parameters are `-Prefix`, `-Source`, `-DryRun`, `-NoPull`, and optionally
-`-HealthTimeout 60`. The default prefix is `%USERPROFILE%\.overseeker`. Use
+`-HealthTimeout 60`. The default prefix is `%USERPROFILE%\.morehelm`. Use
 `-NoPull` for an intentional offline rebuild; it does not skip backup,
 typecheck, build, restart, health check, or failure rollback.
 
@@ -72,15 +72,15 @@ A normal run performs these steps:
 4. Copy `hub.env` when present and back up the selected database (details below).
 5. Run `git pull --ff-only` unless disabled. There is no force pull or merge of
    local edits. Record the new commit.
-6. In the app directory (`<source>`, or legacy `<source>/overseeker`), run
+6. In the app directory (`<source>`, or legacy `<source>/morehelm`), run
    `npm ci --include=dev`, `npm run typecheck`, and
    `npm run build -w apps/web`; require `apps/web/dist/index.html` afterward.
-7. Restart only the Overseeker server service:
-   - launchd: `gui/<uid>/dev.overseeker.server`;
-   - systemd: `systemctl --user`, unit `overseeker-server.service`;
-   - Windows: per-user Scheduled Task `Overseeker Server`.
+7. Restart only the MoreHelm server service:
+   - launchd: `gui/<uid>/dev.morehelm.server`;
+   - systemd: `systemctl --user`, unit `morehelm-server.service`;
+   - Windows: per-user Scheduled Task `MoreHelm Server`.
 8. Poll `http://127.0.0.1:<PORT>/health`. The default timeout is 60 seconds.
-   Unix also accepts `OVERSEEKER_HEALTH_TIMEOUT=1..600`.
+   Unix also accepts `MOREHELM_HEALTH_TIMEOUT=1..600`.
 9. Move Open Terminal to the pinned version (`OPEN_TERMINAL_VERSION` in the
    updated checkout's installer — the source of truth). The step reads the
    installed version with `uv tool list`, reports current vs target, and
@@ -99,7 +99,7 @@ do not upgrade Node.
 ### Failure and rollback
 
 A pull, install, typecheck, build, restart, or new-version health failure starts
-rollback. Rollback stops only the Overseeker server, checks out the old commit
+rollback. Rollback stops only the MoreHelm server, checks out the old commit
 (and restores its original branch ref when there was one), restores the saved
 environment, restores the database, rebuilds, restarts, and checks health again.
 The process exits **nonzero even when rollback succeeds**, so automation cannot
@@ -147,7 +147,7 @@ exist and pass overlap checks: it cannot be a root/profile, contain the
 installation or source, or live inside the source or backups. Relative PGlite
 paths are supported but absolute paths are recommended for production.
 
-The updater stops only the Overseeker server and copies the directory with
+The updater stops only the MoreHelm server and copies the directory with
 metadata to `pglite/` in the backup. On Unix it restarts the old server while
 npm/build run, then restarts it again for the new build. On Windows the server
 stays stopped through npm/build because Node/native module files can be locked.
@@ -192,7 +192,7 @@ remote history available.
 ## Manual restore after a failed rollback
 
 Automatic rollback is preferred. Manual restoration must use code/schema from
-the same old commit as the database backup. Stop the Overseeker server before
+the same old commit as the database backup. Stop the MoreHelm server before
 restoring PGlite or PostgreSQL, preserve the current failed state under a new
 name/path, and do not delete anything until recovery is verified.
 
@@ -202,21 +202,21 @@ Set `BACKUP` to one exact reviewed backup directory and `DATA` to the configured
 PGlite directory. The following moves rather than deletes failed data:
 
 ```sh
-PREFIX="$HOME/.overseeker"
+PREFIX="$HOME/.morehelm"
 BACKUP="$PREFIX/backups/20260102T030405Z-abc12"  # replace with the actual name
 DATA="$PREFIX/data"                              # or the configured PGlite path
 
 # macOS
-launchctl bootout "gui/$(id -u)/dev.overseeker.server"
-# Linux instead: systemctl --user stop overseeker-server.service
+launchctl bootout "gui/$(id -u)/dev.morehelm.server"
+# Linux instead: systemctl --user stop morehelm-server.service
 
 mv "$DATA" "$BACKUP/manual-failed-pglite"
 cp -a "$BACKUP/pglite" "$DATA"
 cp -p "$BACKUP/hub.env" "$PREFIX/etc/hub.env"
 
 # macOS (the bootout above unloaded it)
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.overseeker.server.plist"
-# Linux instead: systemctl --user start overseeker-server.service
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.morehelm.server.plist"
+# Linux instead: systemctl --user start morehelm-server.service
 
 curl -fsS "http://127.0.0.1:8787/health"  # use the configured PORT
 ```
@@ -228,11 +228,11 @@ target rather than assuming the example path is correct.
 ### Windows PGlite example
 
 ```powershell
-$Prefix = "$env:USERPROFILE\.overseeker"
+$Prefix = "$env:USERPROFILE\.morehelm"
 $Backup = "$Prefix\backups\20260102T030405Z-abc12"  # replace with actual name
 $Data = "$Prefix\data"                              # or configured PGlite path
 
-Stop-ScheduledTask -TaskName 'Overseeker Server'
+Stop-ScheduledTask -TaskName 'MoreHelm Server'
 # Ensure the launcher and its Node child are stopped. The updater normally
 # verifies run\server.pid and the child command line before stopping an orphan.
 
@@ -241,7 +241,7 @@ Copy-Item -LiteralPath "$Backup\pglite" -Destination $Data -Recurse
 if (Test-Path -LiteralPath "$Backup\hub.env") {
     Copy-Item -LiteralPath "$Backup\hub.env" -Destination "$Prefix\etc\hub.env" -Force
 }
-Start-ScheduledTask -TaskName 'Overseeker Server'
+Start-ScheduledTask -TaskName 'MoreHelm Server'
 Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8787/health'
 ```
 
@@ -250,7 +250,7 @@ server or a Node child still has the data directory open.
 
 ### PostgreSQL example
 
-First stop Overseeker, dump the current failed database to a **different** file,
+First stop MoreHelm, dump the current failed database to a **different** file,
 then restore the initial dump using the configured URL and suitable privileges:
 
 ```sh
@@ -262,11 +262,11 @@ pg_restore --clean --if-exists --exit-on-error \
 
 Use the same commands with paths and quoting appropriate to PowerShell on
 Windows. Do not paste real credentials into shared logs or shell history. Start
-Overseeker and verify `/health` after the restore.
+MoreHelm and verify `/health` after the restore.
 
 ## Operational limits
 
-- One host, one per-user Overseeker server, one configured database. There is no
+- One host, one per-user MoreHelm server, one configured database. There is no
   multi-host coordination, leader election, replication, or high availability.
 - Updates and PGlite copies involve downtime; this is not a zero-downtime or
   blue/green deployment mechanism.

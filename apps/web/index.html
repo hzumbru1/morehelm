@@ -8,14 +8,23 @@
     <meta name="color-scheme" content="dark" />
     <meta
       name="description"
-      content="Overseeker: self-hosted, multiuser agent workspace for chats, devices, terminals, files, browsers and desktops."
+      content="MoreHelm: self-hosted, multiuser agent workspace for chats, devices, terminals, files, browsers and desktops."
     />
-    <title>Overseeker</title>
+    <title>MoreHelm</title>
     <script>
       // Apply saved surface mode and cached HCT accent tokens before first paint
       // so reloads and secondary windows render with zero theme flash.
       try {
-        var rawMode = window.localStorage.getItem('overseeker-theme')
+        // Settings saved in this browser before the rename from Overseeker.
+        Object.keys(window.localStorage).forEach(function (name) {
+          if (name.indexOf('overseeker') !== 0) return
+          var current = name.replace('overseeker', 'morehelm')
+          if (window.localStorage.getItem(current) === null) {
+            window.localStorage.setItem(current, window.localStorage.getItem(name))
+          }
+          window.localStorage.removeItem(name)
+        })
+        var rawMode = window.localStorage.getItem('morehelm-theme')
         var mode = rawMode === 'oled' || rawMode === 'light' || rawMode === 'dark' ? rawMode : 'dark'
         document.documentElement.dataset.theme = mode
         var themeColors = { dark: '#161616', oled: '#000000', light: '#ffffff' }
@@ -23,7 +32,7 @@
         if (metaTheme) metaTheme.setAttribute('content', themeColors[mode])
         var metaScheme = document.querySelector('meta[name="color-scheme"]')
         if (metaScheme) metaScheme.setAttribute('content', mode === 'light' ? 'light' : 'dark')
-        var rawCache = window.localStorage.getItem('overseeker-accent-cache')
+        var rawCache = window.localStorage.getItem('morehelm-accent-cache')
         if (rawCache) {
           var parsed = JSON.parse(rawCache)
           if (parsed && parsed.mode === mode && parsed.tokens && typeof parsed.tokens === 'object') {
@@ -50,7 +59,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="Overseeker" />
+    <meta name="apple-mobile-web-app-title" content="MoreHelm" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="format-detection" content="telephone=no" />
   </head>

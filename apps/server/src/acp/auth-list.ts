@@ -44,7 +44,7 @@ import type {
   ChatGptSubscriptionStatus,
   DeviceProvider,
   ProviderAuthKind,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildAcpChildEnv, resolveAcpCommand, type ResolvedAcpCommand } from './acp.js'
 
 /** Connection methods `opencode auth list` reports. */

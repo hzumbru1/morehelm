@@ -58,8 +58,8 @@ async function startCollector(): Promise<Collector> {
       collector.received.push({
         id,
         signature:
-          typeof req.headers['x-overseeker-signature'] === 'string'
-            ? req.headers['x-overseeker-signature']
+          typeof req.headers['x-morehelm-signature'] === 'string'
+            ? req.headers['x-morehelm-signature']
             : undefined,
         raw,
       })
@@ -132,7 +132,7 @@ describe('durable SIEM outbox (#70)', () => {
     waitFor(async () => ((await stats()).queued === 0 ? await stats() : null))
 
   beforeEach(async () => {
-    process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE = '1'
+    process.env.MOREHELM_SIEM_ALLOW_PRIVATE = '1'
     process.env.INSTANCE_SECRET_KEY = 'ab'.repeat(32)
     process.env.ALLOW_REGISTRATION = 'true'
     resetRateLimits()
@@ -162,7 +162,7 @@ describe('durable SIEM outbox (#70)', () => {
     await app.close()
     await db.close()
     await collector.close()
-    for (const key of ['OVERSEEKER_SIEM_ALLOW_PRIVATE', 'INSTANCE_SECRET_KEY', 'ALLOW_REGISTRATION']) {
+    for (const key of ['MOREHELM_SIEM_ALLOW_PRIVATE', 'INSTANCE_SECRET_KEY', 'ALLOW_REGISTRATION']) {
       if (saved[key] === undefined) delete process.env[key]
       else process.env[key] = saved[key]
     }

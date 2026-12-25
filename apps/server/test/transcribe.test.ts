@@ -243,7 +243,7 @@ describe('local transcription (#3 composer dictation)', () => {
   })
 
   it('reports localAvailable: false when LOCAL_TRANSCRIBE_CMD points to a missing binary (#18)', async () => {
-    process.env.LOCAL_TRANSCRIBE_CMD = '/nonexistent-overseeker-whisper-binary-xyz {file}'
+    process.env.LOCAL_TRANSCRIBE_CMD = '/nonexistent-morehelm-whisper-binary-xyz {file}'
     const statusRes = await app.inject({
       method: 'GET',
       url: '/api/transcribe/status',

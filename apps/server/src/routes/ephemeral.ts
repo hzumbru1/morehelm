@@ -26,7 +26,7 @@
  *     or after idle TTL expiry.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ChatMessage, Conversation, HarnessId, StreamEvent } from '@overseeker/shared'
+import type { ChatMessage, Conversation, HarnessId, StreamEvent } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import {
@@ -557,7 +557,7 @@ export function registerEphemeralRoutes(
       const planMode = parseConversationPlanMode(body.planMode)
       let cwd = parseConversationCwd(body.cwd)
       if (device.kind !== 'open-terminal') {
-        // Resolve local cwd explicitly (enforcing OVERSEEKER_WORKSPACE_ROOT) or
+        // Resolve local cwd explicitly (enforcing MOREHELM_WORKSPACE_ROOT) or
         // to the dedicated app workspace directory; never silently inherit hub
         // process.cwd() (NEW-29).
         if (cwd) {

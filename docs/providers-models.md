@@ -207,7 +207,7 @@ never reads a device-owned value into its own store.
 
 Mature sync/config systems treat version skew as normal: Kubernetes'
 supported version-skew policy keeps components working across a defined
-skew window and only refuses outside it. Overseeker applies the same
+skew window and only refuses outside it. MoreHelm applies the same
 rule to hub↔device interactions — **warn and continue wherever the
 interaction can safely proceed; hard refusal only where proceeding
 would corrupt state or mislead**:
@@ -230,7 +230,7 @@ credential store, renews itself there, and is per-machine — copying it to
 another machine signs one of them out. Once a device is signed in, its
 OpenCode serves the plan's models (the Codex backend's catalog) under the
 `openai` provider id, and those models flow through discovery like any
-others. Overseeker detects, labels, and provides guided setup for this
+others. MoreHelm detects, labels, and provides guided setup for this
 sign-in; the hub never performs, holds or moves the sign-in itself.
 
 **Detection** (local devices only) runs alongside the discovery probe:
@@ -515,8 +515,8 @@ neither is something an org admin can change from inside the app.
 
 | Flag | What it allows | Why you'd leave it off |
 |---|---|---|
-| `OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP=1` | Org-defined `local` (stdio) MCP servers attach to hub-local chat runs, so their command runs on the hub host as the hub's OS account, with the member's merged personal credentials in its environment. | Org admins aren't instance admins. With this on, anyone who can define an org MCP server can get a command executed on the hub by a member who opts in. Leave it off unless the hub is single-user or every org admin is already trusted with the host. Devices are unaffected either way: a local server synced to a member's own machine runs there. |
-| `OVERSEEKER_MCP_ALLOW_PRIVATE=1` | Remote MCP URLs may resolve to private, loopback and link-local addresses, which is what a LAN or tailnet MCP server needs. | It's the SSRF boundary for remote MCP. With it on, an org admin can point a server at the hub's own admin ports, the cloud metadata address, or anything else the hub can reach, and the rebinding limit below applies to all of it. Turn it on when your MCP servers genuinely live on your network and your org admins are trusted. |
+| `MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP=1` | Org-defined `local` (stdio) MCP servers attach to hub-local chat runs, so their command runs on the hub host as the hub's OS account, with the member's merged personal credentials in its environment. | Org admins aren't instance admins. With this on, anyone who can define an org MCP server can get a command executed on the hub by a member who opts in. Leave it off unless the hub is single-user or every org admin is already trusted with the host. Devices are unaffected either way: a local server synced to a member's own machine runs there. |
+| `MOREHELM_MCP_ALLOW_PRIVATE=1` | Remote MCP URLs may resolve to private, loopback and link-local addresses, which is what a LAN or tailnet MCP server needs. | It's the SSRF boundary for remote MCP. With it on, an org admin can point a server at the hub's own admin ports, the cloud metadata address, or anything else the hub can reach, and the rebinding limit below applies to all of it. Turn it on when your MCP servers genuinely live on your network and your org admins are trusted. |
 
 Neither flag changes plan mode, and neither one makes a local device syncable.
 
@@ -543,7 +543,7 @@ with the right SNI/Host. Split-horizon or fast-flipping DNS can therefore
 still show the hub a public answer and the connector a private one.
 Closing that window for real means proxying MCP traffic through the hub;
 until then, treat remote MCP hostnames as admin-trusted and keep
-`OVERSEEKER_MCP_ALLOW_PRIVATE` off on multi-tenant hubs.
+`MOREHELM_MCP_ALLOW_PRIVATE` off on multi-tenant hubs.
 
 **Test coverage.** The config shape above matches the
 `https://opencode.ai/config.json` schema and OpenCode's `mcp add` writer
@@ -878,7 +878,7 @@ Unsloth Studio is a first-class local provider kind (`unsloth`, default
 `http://127.0.0.1:8888`) with Bearer API key support (`sk-unsloth-...`, stored
 sealed under `INSTANCE_SECRET_KEY`).
 
-- **Live model discovery:** On local devices, Overseeker queries
+- **Live model discovery:** On local devices, MoreHelm queries
   `<origin>/v1/models` live (preserving namespaced model IDs such as
   `unsloth/gemma-3-27b-it-GGUF` and forwarded IDs such as `ollama/qwen3:8b`) so
   the picker reflects what Studio currently serves rather than a stale manual
@@ -888,13 +888,13 @@ sealed under `INSTANCE_SECRET_KEY`).
 - **Remote devices:** Because the hub cannot reach a remote device's loopback,
   remote delivery uses the OpenAI-compatible provider entry with the manually
   entered model list.
-- **Tool-execution fence:** Overseeker **never** sends `enable_tools` (or
+- **Tool-execution fence:** MoreHelm **never** sends `enable_tools` (or
   `enableTools`) to a model server. Tools always run on the user's device,
   under device ownership, approvals, and audit logging.
 - **What stays Studio's job:** Downloads, quantization fit, KV tuning, engine
   choice, and loading/unloading models stay inside Unsloth Studio. If Studio
   exposes compatible transcription or embeddings endpoints, you can point
-  `LOCAL_TRANSCRIBE_URL` at Studio separately; Overseeker does not load or
+  `LOCAL_TRANSCRIBE_URL` at Studio separately; MoreHelm does not load or
   unload models on your behalf.
 
 ## Scope & limitations

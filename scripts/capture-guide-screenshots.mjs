@@ -2,7 +2,7 @@
 /**
  * Captures crisp, up-to-date 1440×900 UI screenshots (16 images: 01–15 dark
  * mode + 16 OLED True Black with open sidebar Appearance popover) for
- * `docs/guides/images/` against a throwaway local Overseeker hub
+ * `docs/guides/images/` against a throwaway local MoreHelm hub
  * (in-memory PGlite, in-process mock Open Terminal stub, dummy QA data,
  * zero real secrets or host paths).
  *
@@ -141,7 +141,7 @@ const cdpPort = await freePort()
 const mockOt = await startMockOpenTerminalStub()
 const BASE = `http://127.0.0.1:${hubPort}`
 const DEMO_PASSWORD = 'acme-demo-password-1234'
-const userDataDir = await mkdtemp(join(tmpdir(), 'overseeker-guide-shots-'))
+const userDataDir = await mkdtemp(join(tmpdir(), 'morehelm-guide-shots-'))
 
 const server = spawn(TSX_BIN, [SERVER_ENTRY], {
   cwd: REPO_ROOT,
@@ -154,7 +154,7 @@ const server = spawn(TSX_BIN, [SERVER_ENTRY], {
     DATABASE_URL: ':memory:',
     WEB_DIST: join(REPO_ROOT, 'apps/web/dist'),
     INSTANCE_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-    OVERSEEKER_ALLOW_LOCAL_TERMINAL: '0',
+    MOREHELM_ALLOW_LOCAL_TERMINAL: '0',
   },
   stdio: 'ignore',
 })
@@ -294,7 +294,7 @@ try {
       return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && (b.textContent || '').trim().startsWith(${JSON.stringify(label)})
     })`)
     if (!visible) {
-      await clickText('.sidebar button', 'More')
+      await clickText('.sidebar button[aria-expanded]', 'More')
       await sleep(140)
     }
     await clickText('.sidebar button', label)
@@ -318,7 +318,7 @@ try {
       const dlg = document.querySelector('[role="dialog"]')
       if (!dlg) return false
       const text = dlg.textContent || ''
-      return text.includes('Review & accept Overseeker Terms of Use') &&
+      return text.includes('Review & accept MoreHelm Terms of Use') &&
         !text.includes('Loading legal documents') &&
         !text.includes('Loading document')
     })()`,
@@ -338,7 +338,10 @@ try {
     'accept button enabled',
   )
   await clickText('[role="dialog"] button', 'Accept & continue')
-  await waitFor(`!document.querySelector('[role="dialog"]')`, 'legal gate dismissed')
+  // With no computer yet, the setup wizard opens by itself next.
+  await waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run wizard')
+  await clickAria('[role="dialog"] button', 'Close dialog')
+  await waitFor(`!document.querySelector('[role="dialog"]')`, 'legal gate and wizard dismissed')
 
   // Dedicated Devices view -> Pair wizard -> manual Open Terminal pointing to clean local stub
   await clickText('.sidebar button', 'Devices')
@@ -510,7 +513,7 @@ try {
   await shot('15-ai-security-advisor')
 
   // Appearance popover in sidebar footer in OLED True Black mode + dynamic HCT Teal accent
-  await clickAria('.sidebar button', 'Overseeker — back to chat')
+  await clickAria('.sidebar button', 'MoreHelm — back to chat')
   await waitFor(`!!document.querySelector('.composer textarea')`, 'chat restored for appearance shot')
   await clickAria('.sidebar button', 'Appearance')
   await waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`, 'appearance popover open')

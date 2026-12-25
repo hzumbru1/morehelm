@@ -13,7 +13,7 @@
  *   deployment flags are omitted.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { DiagnosticCheckItem, OrgDiagnosticsReport } from '@overseeker/shared'
+import type { DiagnosticCheckItem, OrgDiagnosticsReport } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { SCHEMA_VERSION, isPostgresUrl, nowIso, resolveDatabaseUrl } from '../db.js'
 import { resolveAppVersion } from '../app-version.js'
@@ -53,8 +53,8 @@ function classifyPublicUrl(raw: string | undefined): HostPosture['publicUrlProto
 function buildAiAdvisorPrompt(report: DiagnosticsBase): string {
   const compact = JSON.stringify(report, null, 2)
   return [
-    'You are acting as a security & DevOps advisor for my self-hosted Overseeker deployment.',
-    'Below is a secret-free diagnostic snapshot exported from my Overseeker workspace (`GET /api/org/diagnostics`).',
+    'You are acting as a security & DevOps advisor for my self-hosted MoreHelm deployment.',
+    'Below is a secret-free diagnostic snapshot exported from my MoreHelm workspace (`GET /api/org/diagnostics`).',
     '',
     'Please analyze it and give me:',
     '1. Prioritized security findings (Critical / High / Medium / Low) based on the posture & checks.',
@@ -152,7 +152,7 @@ export function registerDiagnosticsRoutes(app: FastifyInstance, db: Db): void {
         const localTerminalDisabled = !isLocalTerminalEnabled(process.env)
         const tlsEnabled = resolveTlsConfig(process.env).enabled
         oidcConfigured = Boolean(oidcEffective.oidc.issuer && oidcEffective.oidc.clientId)
-        const updatesFeedConfigured = Boolean(process.env.OVERSEEKER_UPDATES_DIR?.trim())
+        const updatesFeedConfigured = Boolean(process.env.MOREHELM_UPDATES_DIR?.trim())
         const dbUrl = resolveDatabaseUrl()
         const databaseDriver: 'postgres' | 'pglite' = isPostgresUrl(dbUrl) ? 'postgres' : 'pglite'
 
@@ -219,16 +219,16 @@ export function registerDiagnosticsRoutes(app: FastifyInstance, db: Db): void {
             id: 'local_terminal',
             severity: 'warn',
             title: 'Control-plane local terminal is enabled',
-            detail: 'OVERSEEKER_ALLOW_LOCAL_TERMINAL=1 exposes the hub host shell to workspace users.',
+            detail: 'MOREHELM_ALLOW_LOCAL_TERMINAL=1 exposes the hub host shell to workspace users.',
             remediation:
-              'Set OVERSEEKER_ALLOW_LOCAL_TERMINAL=0 for multiuser hubs and connect workstations via Open Terminal instead.',
+              'Set MOREHELM_ALLOW_LOCAL_TERMINAL=0 for multiuser hubs and connect workstations via Open Terminal instead.',
           })
         } else {
           checks.push({
             id: 'local_terminal',
             severity: 'ok',
             title: 'Control-plane shell isolated',
-            detail: 'OVERSEEKER_ALLOW_LOCAL_TERMINAL is disabled.',
+            detail: 'MOREHELM_ALLOW_LOCAL_TERMINAL is disabled.',
           })
         }
       }

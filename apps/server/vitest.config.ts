@@ -26,7 +26,7 @@ export default defineConfig({
       // gate gets this explicit test switch (#49) — honored only under
       // NODE_ENV=test. There is no blanket test bypass in the gate itself:
       // a suite proving production behavior deletes this one variable.
-      OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION: '1',
+      MOREHELM_TEST_ALLOW_LOCAL_EXECUTION: '1',
     },
   },
 })

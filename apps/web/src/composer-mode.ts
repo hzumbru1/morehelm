@@ -4,7 +4,7 @@
  * hub enforces all of it again (apps/server/src/sandbox-policy.ts), so a wrong
  * label here can never widen what an agent may do.
  */
-import type { ConversationApprovalMode, DeviceSandboxMode } from '@overseeker/shared'
+import type { ConversationApprovalMode, DeviceSandboxMode } from '@morehelm/shared'
 
 export type ComposerMode = 'ask' | 'edits' | 'plan' | 'auto'
 

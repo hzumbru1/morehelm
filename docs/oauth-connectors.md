@@ -1,14 +1,14 @@
 # OAuth 2.1 + PKCE Connectors (Org-Managed, Per-User Store)
 
-Overseeker includes a built-in, org-managed OAuth 2.1 + PKCE (`S256`) connector store (schema v50/v51) so workspace admins can register an OAuth application once — such as Microsoft Entra ID for Microsoft 365 or any standard OAuth 2.1 + PKCE provider — and each workspace member can connect under their own individual account.
+MoreHelm includes a built-in, org-managed OAuth 2.1 + PKCE (`S256`) connector store (schema v50/v51) so workspace admins can register an OAuth application once — such as Microsoft Entra ID for Microsoft 365 or any standard OAuth 2.1 + PKCE provider — and each workspace member can connect under their own individual account.
 
-> **Current scope (store-only foundation):** Overseeker currently manages OAuth app registrations, browser PKCE sign-in, per-user sealed access/refresh token storage, on-demand refresh, automatic invalidation, and disconnect/offboarding cleanup. **Raw bearer tokens are intentionally NOT handed directly to OpenCode or any device/agent process.** Chat tool execution requires a hub-terminated MCP proxy with per-conversation opt-in, SSRF pinning, and write approval cards, which is not yet wired in.
+> **Current scope (store-only foundation):** MoreHelm currently manages OAuth app registrations, browser PKCE sign-in, per-user sealed access/refresh token storage, on-demand refresh, automatic invalidation, and disconnect/offboarding cleanup. **Raw bearer tokens are intentionally NOT handed directly to OpenCode or any device/agent process.** Chat tool execution requires a hub-terminated MCP proxy with per-conversation opt-in, SSRF pinning, and write approval cards, which is not yet wired in.
 
 ---
 
 ## Purpose & trust model
 
-The OAuth store applies the same ownership boundary used across Overseeker:
+The OAuth store applies the same ownership boundary used across MoreHelm:
 
 - **Admins register apps; members own their connections.** Workspace owners and admins manage app definitions (`oauth_connector_apps`) under **Settings → Providers & models → OAuth Connectors**. Each member signs in individually through their browser (`oauth_user_connections`). Registering an app never lets an admin read a member's mailbox, files, or tokens, nor run requests as that member.
 - **Per-user AEAD sealing under `INSTANCE_SECRET_KEY`.**
@@ -20,23 +20,23 @@ The OAuth store applies the same ownership boundary used across Overseeker:
   - **Self-disconnect:** A member deletes their own connection via **Disconnect** (`DELETE /api/oauth-connectors/apps/:id/connection`), removing their sealed tokens immediately and logging `oauth_connector.disconnect`.
   - **Admin disconnect-only:** Workspace owners and admins can sever a member's connection via `DELETE /api/oauth-connectors/apps/:id/connections/:userId` (audited as `oauth_connector.disconnect` with `targetUserId`). This endpoint is **disconnect-only** — it deletes the row and never reads, decrypts, or refreshes the member's tokens.
   - **Offboarding & app deletion:** Removing or SCIM-deprovisioning a workspace member deletes all of their `oauth_user_connections` rows inside the offboarding transaction. Deleting an OAuth app cascades to delete all user connections and pending flow states for that app.
-  - **Provider-side revocation note:** Disconnecting or offboarding wipes tokens stored in Overseeker; revoke the grant in Microsoft Entra ID (or your IdP) as well if immediate upstream token revocation is required.
+  - **Provider-side revocation note:** Disconnecting or offboarding wipes tokens stored in MoreHelm; revoke the grant in Microsoft Entra ID (or your IdP) as well if immediate upstream token revocation is required.
 - **PKCE `S256`, durable single-use state, SSRF & redirect protection.**
   - Every sign-in uses PKCE `S256` (`code_challenge_method=S256`) and stores a SHA-256-hashed, single-use, 10-minute state record in `oauth_pending_states` (schema v51, durable across hub restarts and multiple replicas).
   - `GET /api/oauth-connectors/callback` requires an active session matching the initiating `(org_id, user_id)` and atomically consumes the state row — including on provider error callbacks, without reflecting raw provider error descriptions.
   - `POST /api/oauth-connectors/apps/:id/connect` is rate-limited per user.
-  - Outbound token exchanges, refreshes, and optional `mcpUrl` values enforce HTTPS and SSRF checks (`redirect: 'manual'` refuses HTTP 3xx redirects so secrets/tokens cannot be forwarded to an unconfigured origin; embedded credentials, query strings, and fragments are rejected). Local development against plain HTTP/private hosts requires explicitly setting `OVERSEEKER_ALLOW_PRIVATE_OAUTH=1`.
+  - Outbound token exchanges, refreshes, and optional `mcpUrl` values enforce HTTPS and SSRF checks (`redirect: 'manual'` refuses HTTP 3xx redirects so secrets/tokens cannot be forwarded to an unconfigured origin; embedded credentials, query strings, and fragments are rejected). Local development against plain HTTP/private hosts requires explicitly setting `MOREHELM_ALLOW_PRIVATE_OAUTH=1`.
   - Token refreshes deduplicate concurrent in-flight requests per `(org_id, app_id, user_id)`, refresh within 60 seconds of `expires_at`, and proactively refresh tokens without an `expires_in` claim once they are more than 50 minutes old.
 
 ---
 
 ## Microsoft Entra ID setup
 
-Overseeker does not ship a shared OAuth client; your organization registers its own app in Microsoft Entra ID so tenant policies and consent stay under your control.
+MoreHelm does not ship a shared OAuth client; your organization registers its own app in Microsoft Entra ID so tenant policies and consent stay under your control.
 
 1. **Create an Entra ID app registration** (Azure Portal / Microsoft Entra admin center → **App registrations → New registration**):
    - Choose **Single tenant** for an internal company hub (or **Multitenant** only if the hub serves multiple Microsoft tenants).
-   - Add a **Web** Redirect URI set to the exact callback URL shown in Overseeker under **Settings → Providers & models → OAuth Connectors**:
+   - Add a **Web** Redirect URI set to the exact callback URL shown in MoreHelm under **Settings → Providers & models → OAuth Connectors**:
      ```text
      https://<your-hub-origin>/api/oauth-connectors/callback
      ```
@@ -47,13 +47,13 @@ Overseeker does not ship a shared OAuth client; your organization registers its 
    - **Never** grant Graph **Application** permissions to this app — Application permissions bypass per-user delegated access.
    - If your tenant restricts user consent, have a Microsoft 365 tenant admin grant admin consent for the configured delegated scopes.
 3. **Create a client secret (recommended for Web registrations):**
-   - Under **Certificates & secrets → Client secrets**, create a secret and copy its value once (optional for public PKCE apps; write-only and sealed under `INSTANCE_SECRET_KEY` in Overseeker).
-4. **Register the app in Overseeker:**
+   - Under **Certificates & secrets → Client secrets**, create a secret and copy its value once (optional for public PKCE apps; write-only and sealed under `INSTANCE_SECRET_KEY` in MoreHelm).
+4. **Register the app in MoreHelm:**
    - Open **Settings → Providers & models → OAuth Connectors** as a workspace owner or admin.
    - Enter your Entra **Tenant ID** (or `common` for multitenant) and click **Fill Entra ID URLs** to populate:
      - Authorization URL: `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize`
      - Token URL: `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`
-     - Provider: `Microsoft Entra ID` (Overseeker automatically sends `response_mode=query` and PKCE `S256`).
+     - Provider: `Microsoft Entra ID` (MoreHelm automatically sends `response_mode=query` and PKCE `S256`).
    - Fill in `Slug` (e.g. `microsoft-365`), `Display name`, `Client ID`, optional `Client Secret`, and space-separated `Scopes`, then click **Save OAuth app**.
 5. **Member sign-in:**
    - Each workspace member opens **Settings → Providers & models → OAuth Connectors** and clicks **Connect** to complete Microsoft sign-in and individual consent.

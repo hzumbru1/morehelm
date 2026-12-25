@@ -23,7 +23,7 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const TEMPLATE_PATH = join(REPO_ROOT, 'apps/web/public/sw.js')
-const ORIGIN = 'https://overseeker.test'
+const ORIGIN = 'https://morehelm.test'
 const INITIAL_JS = '/assets/app-a1b2c3d4.js'
 const INITIAL_CSS = '/assets/app-e5f6a7b8.css'
 const PRELOAD_JS = '/assets/chunk-c9d0e1f2.js'
@@ -39,7 +39,7 @@ function indexHtml(js = INITIAL_JS, css = INITIAL_CSS) {
 }
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'overseeker-pwa-'))
+  const root = await mkdtemp(join(tmpdir(), 'morehelm-pwa-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const distDir = join(root, 'dist')
   const packageJsonPath = join(root, 'package.json')
@@ -49,7 +49,7 @@ async function fixture(t) {
   await Promise.all([
     writeFile(join(distDir, 'index.html'), indexHtml()),
     writeFile(join(distDir, 'offline.html'), '<!doctype html><title>Offline</title>'),
-    writeFile(join(distDir, 'manifest.webmanifest'), '{"name":"Overseeker"}'),
+    writeFile(join(distDir, 'manifest.webmanifest'), '{"name":"MoreHelm"}'),
     writeFile(join(distDir, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>'),
     writeFile(join(distDir, 'icons/icon-192.png'), 'fake png fixture'),
     writeFile(join(distDir, INITIAL_JS), 'console.log("initial js")'),
@@ -85,14 +85,14 @@ test('stamping embeds hashed JS/CSS and existing offline files deterministically
   ])
   assert.deepEqual(generatedConstant(source, 'CORE_ASSETS'), result.coreAssets)
   assert.equal(generatedConstant(source, 'VERSION'), result.version)
-  assert.match(result.version, /^overseeker-1\.2\.3-[a-f0-9]{16}$/)
+  assert.match(result.version, /^morehelm-1\.2\.3-[a-f0-9]{16}$/)
   assert.ok(result.optionalAssets.includes('/manifest.webmanifest'))
   assert.ok(result.optionalAssets.includes('/favicon.svg'))
   assert.ok(result.optionalAssets.includes('/icons/icon-192.png'))
   assert.ok(!result.optionalAssets.includes('/icons/icon-512.png'), 'missing icons are omitted')
-  assert.ok(!source.includes('__OVERSEEKER_BUILD_VERSION__'))
-  assert.ok(!source.includes('__OVERSEEKER_CORE_ASSETS__'))
-  assert.ok(!source.includes('__OVERSEEKER_OPTIONAL_ASSETS__'))
+  assert.ok(!source.includes('__MOREHELM_BUILD_VERSION__'))
+  assert.ok(!source.includes('__MOREHELM_CORE_ASSETS__'))
+  assert.ok(!source.includes('__MOREHELM_OPTIONAL_ASSETS__'))
 
   const repeated = await stampFixture(paths)
   assert.equal(repeated.source, source, 'identical inputs produce byte-identical output')
@@ -123,7 +123,7 @@ test('cache version and precache entries change with assets and package version'
   await writeFile(paths.packageJsonPath, JSON.stringify({ version: '1.2.4' }))
   const packageChanged = await stampFixture(paths)
   assert.notEqual(packageChanged.result.version, contentChanged.result.version)
-  assert.match(packageChanged.result.version, /^overseeker-1\.2\.4-/)
+  assert.match(packageChanged.result.version, /^morehelm-1\.2\.4-/)
 })
 
 /** Minimal service-worker harness: no browser or real cache/network involved. */
@@ -294,18 +294,18 @@ test('a required JS failure rejects install and prevents activation', async (t) 
   assert.equal(cache.optionalAdds, 0, 'optional work does not start after a core failure')
 })
 
-test('activation removes only old Overseeker caches and API requests bypass caching', async (t) => {
+test('activation removes only old MoreHelm caches and API requests bypass caching', async (t) => {
   const paths = await fixture(t)
   const { result, source } = await stampFixture(paths)
   const worker = workerHarness(source)
   await worker.dispatch('install')
-  await worker.caches.open('overseeker-old-shell')
-  await worker.caches.open('overseeker-old-runtime')
+  await worker.caches.open('morehelm-old-shell')
+  await worker.caches.open('morehelm-old-runtime')
   await worker.caches.open('unrelated-cache')
 
   await worker.dispatch('activate')
-  assert.ok(!worker.stores.has('overseeker-old-shell'))
-  assert.ok(!worker.stores.has('overseeker-old-runtime'))
+  assert.ok(!worker.stores.has('morehelm-old-shell'))
+  assert.ok(!worker.stores.has('morehelm-old-runtime'))
   assert.ok(worker.stores.has('unrelated-cache'))
   assert.ok(worker.stores.has(`${result.version}-shell`))
   assert.equal(worker.claimCalls, 1)

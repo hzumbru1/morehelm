@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { MessagePart, MessageThinkingPart, MessageToolPart } from '@overseeker/shared'
-import { extractArtifacts, timelineText } from '@overseeker/shared'
+import type { MessagePart, MessageThinkingPart, MessageToolPart } from '@morehelm/shared'
+import { extractArtifacts, timelineText } from '@morehelm/shared'
 import {
   describeGroup,
   failedExitCode,

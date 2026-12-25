@@ -55,7 +55,7 @@ import type {
   PromptEffort,
   StreamEvent,
   Usage,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
 import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
@@ -369,7 +369,7 @@ export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
  * - an image (`image/*`) becomes an `image` block (base64 `data` +
  *   `mimeType`) when the agent advertised `promptCapabilities.image`;
  * - a text file (`text/*`) becomes an embedded `resource` block (text
- *   contents under an `overseeker://attachments/…` URI) when the agent
+ *   contents under a `morehelm://attachments/…` URI) when the agent
  *   advertised `embeddedContext`, otherwise its content is inlined into the
  *   text block (truncated, with a note);
  * - a PDF (`application/pdf`) is treated the same way, but with the text
@@ -379,7 +379,7 @@ export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
  *   images only) is named in a reference line instead, and the same
  *   reference line is used for an image the agent cannot display;
  * - anything else cannot be consumed by the agent at all — the bytes live
- *   in Overseeker's database, which the agent cannot reach — so it is named
+ *   in MoreHelm's database, which the agent cannot reach — so it is named
  *   in a reference line in the text block instead.
  *
  * The upload allowlist (routes/attachments.ts) only admits `image/*`,
@@ -396,7 +396,7 @@ export function buildPromptBlocks(
   const blocks: ContentBlock[] = []
   const references: string[] = []
   for (const attachment of attachments) {
-    const uri = `overseeker://attachments/${encodeURIComponent(attachment.filename)}`
+    const uri = `morehelm://attachments/${encodeURIComponent(attachment.filename)}`
     if (attachment.mimeType.startsWith('image/')) {
       if (capabilities.image) {
         blocks.push({
@@ -571,7 +571,7 @@ export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 /** The hub's own desktop server, whose read-only tools plan mode keeps. */
-const PLAN_MODE_DESKTOP_SERVER = 'overseeker-desktop'
+const PLAN_MODE_DESKTOP_SERVER = 'morehelm-desktop'
 const PLAN_MODE_DESKTOP_READ_TOOLS = ['desktop_status', 'desktop_screenshot']
 const HUB_DESKTOP_TOOLS = [
   ...PLAN_MODE_DESKTOP_READ_TOOLS,
@@ -613,7 +613,7 @@ export function hubDesktopTool(name: string): string | null {
  *
  * Everything about the match stays strict, for the same reason plan
  * mode's does. Attachment is required, because a server in a device's
- * own config can call itself `overseeker-desktop` and name a shell tool
+ * own config can call itself `morehelm-desktop` and name a shell tool
  * `desktop_click`; the name must be the tool's own name rather than a
  * title, since titles are prose an agent can shape; and only a genuine
  * allow-once option counts, so a harness offering nothing but "always"
@@ -654,7 +654,7 @@ export function hubDesktopAllowOnceOption(
  * itself, so the read-only half is classified by code rather than by
  * a name somebody else chose. Gating on attachment matters — without
  * it, a server in a device's own config could call itself
- * `overseeker-desktop`, name a write tool `desktop_screenshot`, and
+ * `morehelm-desktop`, name a write tool `desktop_screenshot`, and
  * walk through the exception on a run where computer use was never on.
  * The separators cover how an agent may namespace a server's tools;
  * the server name and the tool name both have to match exactly.
@@ -1355,7 +1355,7 @@ export class AcpHarness implements HarnessRun {
     // local child uses the requested cwd (or the hub's cwd as before).
     const cwd = proc.resolvedCwd ?? input.cwd ?? this.options.cwd ?? process.cwd()
 
-    const clientApp = new ClientApp({ name: 'overseeker' })
+    const clientApp = new ClientApp({ name: 'morehelm' })
     clientApp.onRequest(CLIENT_METHODS.session_request_permission, (context) =>
       bridge.handlers
         ? bridge.handlers.onPermissionRequest(context.params)
@@ -1383,7 +1383,7 @@ export class AcpHarness implements HarnessRun {
           // so without this line a run could compact silently.
           session: { compaction: {} },
         },
-        clientInfo: { name: 'overseeker', version: '0.0.0' },
+        clientInfo: { name: 'morehelm', version: '0.0.0' },
       }),
       'initialize',
     )

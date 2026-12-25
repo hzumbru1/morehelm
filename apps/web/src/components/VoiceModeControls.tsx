@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { TranscribeStatus } from '@overseeker/shared'
+import type { TranscribeStatus } from '@morehelm/shared'
 import { errorMessage, getTranscribeStatus, transcribeAudio } from '../api.js'
 import { Button, Switch, Tag, Tooltip } from '../ui/index.js'
 

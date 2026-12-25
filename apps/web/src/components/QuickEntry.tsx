@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent } from 'react'
-import type { Device, DeviceProviders, HarnessId } from '@overseeker/shared'
-import { modelFactsLine, modelOptionSuffix } from '@overseeker/shared'
+import type { Device, DeviceProviders, HarnessId } from '@morehelm/shared'
+import { modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -87,7 +87,7 @@ function isTauriDesktopShell(): boolean {
   const win = window as unknown as Record<string, unknown>
   if ('__TAURI_INTERNALS__' in win || '__TAURI__' in win) return true
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
-  return /Tauri|Overseeker/i.test(ua)
+  return /Tauri|MoreHelm/i.test(ua)
 }
 
 function shortModelLabel(modelId: string): string {
@@ -206,7 +206,7 @@ export function QuickEntry() {
     void reload()
 
     // Pick up staged screenshot handoff from URL (`?quick=1&screenshot=<id>`)
-    // or live desktop CustomEvent (`overseeker:screenshot`).
+    // or live desktop CustomEvent (`morehelm:screenshot`).
     const params = new URLSearchParams(window.location.search)
     const initialShot = params.get('screenshot')?.trim()
     if (initialShot) {
@@ -216,7 +216,7 @@ export function QuickEntry() {
       const detail = (event as CustomEvent<{ id?: string }>).detail
       if (detail?.id) void attachStagedScreenshot(detail.id)
     }
-    window.addEventListener('overseeker:screenshot', onDesktopScreenshot)
+    window.addEventListener('morehelm:screenshot', onDesktopScreenshot)
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
@@ -229,7 +229,7 @@ export function QuickEntry() {
     window.addEventListener('keydown', onKeyDown)
     return () => {
       unsubTheme()
-      window.removeEventListener('overseeker:screenshot', onDesktopScreenshot)
+      window.removeEventListener('morehelm:screenshot', onDesktopScreenshot)
       window.removeEventListener('keydown', onKeyDown)
       for (const item of attachmentsRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
@@ -658,7 +658,7 @@ export function QuickEntry() {
         className="qe-input"
         rows={3}
         autoFocus
-        placeholder="Ask Overseeker anything… (paste screenshots or drop files)"
+        placeholder="Ask MoreHelm anything… (paste screenshots or drop files)"
         value={text}
         disabled={!ready}
         onChange={(event) => setText(event.target.value)}
@@ -686,7 +686,7 @@ export function QuickEntry() {
           tone="warn"
           action={
             <Button variant="primary" size="sm" onClick={openMainWindow}>
-              Open Overseeker to sign in
+              Open MoreHelm to sign in
             </Button>
           }
         >
@@ -704,7 +704,7 @@ export function QuickEntry() {
                 Retry
               </Button>
               <Button variant="secondary" size="sm" onClick={openMainWindow}>
-                Open Overseeker
+                Open MoreHelm
               </Button>
             </div>
           }
@@ -733,7 +733,7 @@ export function QuickEntry() {
           tone="warn"
           action={
             <Button variant="primary" size="sm" onClick={openMainWindow}>
-              Open Overseeker to add a device
+              Open MoreHelm to add a device
             </Button>
           }
         >

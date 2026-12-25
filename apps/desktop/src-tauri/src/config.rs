@@ -2,7 +2,7 @@
 //! launch-at-login controls.
 //!
 //! Non-secret shell preferences live in a plain JSON file under the app config
-//! directory (`~/Library/Application Support/dev.overseeker.desktop/hub.json`
+//! directory (`~/Library/Application Support/dev.morehelm.desktop/hub.json`
 //! on macOS). Session tokens and local-agent bearer tokens are never stored
 //! here — see `session.rs` and `local_agent.rs`.
 
@@ -20,9 +20,9 @@ use crate::quick_entry::{quick_entry_shortcut, QUICK_ENTRY_SHORTCUT_LABEL};
 use crate::screenshot::{screenshot_shortcut, SCREENSHOT_SHORTCUT_LABEL};
 
 /// Environment override for the hub URL (dev convenience; wins over the file).
-pub const HUB_URL_ENV: &str = "OVERSEEKER_HUB_URL";
+pub const HUB_URL_ENV: &str = "MOREHELM_HUB_URL";
 /// Force the first-run setup page even in a debug build.
-pub const FORCE_SETUP_ENV: &str = "OVERSEEKER_DESKTOP_FORCE_SETUP";
+pub const FORCE_SETUP_ENV: &str = "MOREHELM_DESKTOP_FORCE_SETUP";
 /// Debug default: the web Vite dev server (proxies `/api` to the hub on :8787).
 pub const DEV_HUB_URL: &str = "http://127.0.0.1:5173";
 
@@ -135,8 +135,8 @@ pub fn normalize_hub_url(raw: &str) -> Result<Url, String> {
 
 /// The hub URL the shell should use, if one is configured.
 ///
-/// Precedence: `OVERSEEKER_HUB_URL` env > stored config > debug default (the
-/// Vite dev server, unless `OVERSEEKER_DESKTOP_FORCE_SETUP` is set).
+/// Precedence: `MOREHELM_HUB_URL` env > stored config > debug default (the
+/// Vite dev server, unless `MOREHELM_DESKTOP_FORCE_SETUP` is set).
 pub fn resolve_hub_url(app: &AppHandle) -> Option<Url> {
     if let Ok(env_url) = std::env::var(HUB_URL_ENV) {
         if let Ok(url) = normalize_hub_url(&env_url) {
@@ -509,13 +509,13 @@ pub fn init_global_shortcuts(app: &AppHandle) {
 
     if let Err(e) = app.global_shortcut().register(active.quick_entry) {
         eprintln!(
-            "[overseeker-desktop] cannot register the quick-entry shortcut ({}): {e}",
+            "[morehelm-desktop] cannot register the quick-entry shortcut ({}): {e}",
             active.quick_entry_label
         );
     }
     if let Err(e) = app.global_shortcut().register(active.screenshot) {
         eprintln!(
-            "[overseeker-desktop] cannot register the screenshot shortcut ({}): {e}",
+            "[morehelm-desktop] cannot register the screenshot shortcut ({}): {e}",
             active.screenshot_label
         );
     }

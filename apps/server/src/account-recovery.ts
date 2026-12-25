@@ -43,7 +43,7 @@
  * passwords, and TOTP secrets never reach the audit log.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import type { SessionUser } from '@overseeker/shared'
+import type { SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransaction } from './db.js'
 import {

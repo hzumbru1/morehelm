@@ -2,7 +2,7 @@
 
 A user-managed way to reach the hub over HTTPS from anywhere, as an
 alternative to the [Tailscale path](docker.md#remote-access-tailscale-or-cloudflare-tunnel).
-Overseeker does not bundle, install or configure cloudflared and never
+MoreHelm does not bundle, install or configure cloudflared and never
 creates the tunnel: you run Cloudflare's `cloudflared` daemon yourself,
 it dials out to Cloudflare, and Cloudflare terminates the public HTTPS
 connection and forwards each request to the hub over loopback. No inbound
@@ -46,7 +46,7 @@ whoever can reach its socket.
 1. Install the hub as usual; it binds loopback by default.
 2. Install `cloudflared` from Cloudflare and create the tunnel:
    - Named: `cloudflared tunnel login`, `cloudflared tunnel create
-     overseeker`, then `cloudflared tunnel route dns overseeker
+     morehelm`, then `cloudflared tunnel route dns morehelm
      hub.example.com`, with an ingress rule in cloudflared's config
      pointing `hub.example.com` at `http://127.0.0.1:8787`. Run it as a
      service (`cloudflared service install`) so it survives reboots.
@@ -59,7 +59,7 @@ whoever can reach its socket.
    scripts/install/install.sh --public-url=https://hub.example.com
    ```
    (Windows: `install.ps1 -PublicUrl https://hub.example.com`.) Or edit
-   `~/.overseeker/etc/hub.env` directly — set `PUBLIC_URL` and
+   `~/.morehelm/etc/hub.env` directly — set `PUBLIC_URL` and
    `TRUST_PROXY=loopback` — and restart the hub.
 4. Open `https://hub.example.com`, sign in, done. For a quick tunnel,
    repeat step 3 with the new hostname every time cloudflared restarts.
@@ -70,7 +70,7 @@ Run cloudflared on the host (or as a token-based sidecar container) with
 its ingress pointed at the app's published loopback port:
 
 ```sh
-OVERSEEKER_BIND=127.0.0.1 PUBLIC_URL=https://hub.example.com TRUST_PROXY=1 TRUST_PROXY_ALLOW_ANYWHERE=1 docker compose up -d
+MOREHELM_BIND=127.0.0.1 PUBLIC_URL=https://hub.example.com TRUST_PROXY=1 TRUST_PROXY_ALLOW_ANYWHERE=1 docker compose up -d
 cloudflared tunnel --url http://127.0.0.1:8787   # quick tunnel, or your named tunnel
 ```
 
@@ -80,7 +80,7 @@ bind) does not apply. Because full trust honours `X-Forwarded-For` from
 any peer, the hub refuses `TRUST_PROXY=1` on a non-loopback bind unless
 `TRUST_PROXY_ALLOW_ANYWHERE=1` acknowledges the posture — this shape
 sets it deliberately, and it is safe **only** while the published port
-stays bound to host loopback (`OVERSEEKER_BIND=127.0.0.1`), so the only
+stays bound to host loopback (`MOREHELM_BIND=127.0.0.1`), so the only
 callers that can reach the app are host-local processes like cloudflared.
 If you publish the port on a LAN or public interface, do not set
 `TRUST_PROXY` — use built-in TLS or `tailscale serve` for that shape
@@ -113,7 +113,7 @@ simplest answer. See [`docs/add-computers.md`](add-computers.md).
   (`ALLOW_REGISTRATION=false`) once your accounts exist.
 - **Cloudflare Access is optional.** You can put an Access policy in
   front of the hostname as an extra gate; that is your choice and your
-  configuration — Overseeker neither requires nor detects it, and its
+  configuration — MoreHelm neither requires nor detects it, and its
   own sign-in still runs behind it.
 - **Quick tunnels are public and unguessable, not private.** Anyone with
   the hostname reaches the hub's sign-in page. Treat the hostname like a

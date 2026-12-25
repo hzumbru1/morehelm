@@ -5,7 +5,7 @@
  * Contract: docs/mvp-spec.md "Auth". Session is the HttpOnly `wb_session` cookie.
  *
  *   GET /api/auth/status       → public registration/first-run setup state
- *   GET /api/auth/csrf         → `{ csrfToken }` + sets the `overseeker_csrf`
+ *   GET /api/auth/csrf         → `{ csrfToken }` + sets the `morehelm_csrf`
  *                                 double-submit cookie (see src/security.ts)
  *
  * OIDC endpoints (logic in src/oidc.ts):
@@ -22,7 +22,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { SessionUser } from '@overseeker/shared'
+import type { SessionUser } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import {
@@ -82,7 +82,7 @@ import {
 /** Explicitly allow open registration after the first account exists. */
 export const ALLOW_REGISTRATION_ENV = 'ALLOW_REGISTRATION'
 /** Optional shared secret that authorizes the zero-user bootstrap registration. */
-export const SETUP_TOKEN_ENV = 'OVERSEEKER_SETUP_TOKEN'
+export const SETUP_TOKEN_ENV = 'MOREHELM_SETUP_TOKEN'
 export const MIN_PASSWORD_LENGTH = 12
 export const MAX_PASSWORD_LENGTH = 256
 

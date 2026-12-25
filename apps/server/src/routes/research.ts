@@ -8,7 +8,7 @@
  *   DELETE /api/research/:id       remove a finished research run record
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { truncateToUtf16Length } from '@overseeker/shared'
+import { truncateToUtf16Length } from '@morehelm/shared'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { newId, nowIso, type Db } from '../db.js'
 import {

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Real headless-Chrome smoke test for the Overseeker web UI.
+ * Real headless-Chrome smoke test for the MoreHelm web UI.
  *
  * This is NOT part of the Vitest suite (`npm test -w apps/server`): it boots a
- * throwaway Overseeker server on an ephemeral port with an in-memory PGlite
+ * throwaway MoreHelm server on an ephemeral port with an in-memory PGlite
  * database, drives the built SPA in a real `--headless=new` Chrome over the
  * Chrome DevTools Protocol, and checks the surfaces this slice changed:
  *
@@ -121,7 +121,7 @@ function freePort() {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overseeker server                                                         */
+/* MoreHelm server                                                         */
 /* ------------------------------------------------------------------------- */
 
 async function startServer() {
@@ -156,7 +156,7 @@ async function startServer() {
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
-      throw new Error(`Overseeker server exited early (${child.exitCode}):\n${log}`)
+      throw new Error(`MoreHelm server exited early (${child.exitCode}):\n${log}`)
     }
     try {
       const res = await fetch(`${baseUrl}/health`)
@@ -167,7 +167,7 @@ async function startServer() {
     await delay(150)
   }
   child.kill('SIGKILL')
-  throw new Error(`Overseeker server did not start within 60s:\n${log}`)
+  throw new Error(`MoreHelm server did not start within 60s:\n${log}`)
 }
 
 /** Minimal JSON API client with a raw session cookie. */
@@ -1346,7 +1346,7 @@ let memberCookie
 let ownerBIsInstanceAdmin = true
 
 async function main() {
-  console.log('Overseeker headless UI smoke test')
+  console.log('MoreHelm headless UI smoke test')
   console.log('=================================')
 
   if (!existsSync(join(WEB_DIST, 'index.html'))) {
@@ -1356,8 +1356,8 @@ async function main() {
     throw new Error(`Chrome not found at ${CHROME_BIN}; set CHROME_BIN`)
   }
 
-  artifactsDir = await mkdtemp(join(tmpdir(), 'overseeker-ui-smoke-'))
-  chromeProfileDir = await mkdtemp(join(tmpdir(), 'overseeker-chrome-profile-'))
+  artifactsDir = await mkdtemp(join(tmpdir(), 'morehelm-ui-smoke-'))
+  chromeProfileDir = await mkdtemp(join(tmpdir(), 'morehelm-chrome-profile-'))
 
   server = await startServer()
   console.log(`server: ${server.baseUrl} (in-memory PGlite, ephemeral port)`)

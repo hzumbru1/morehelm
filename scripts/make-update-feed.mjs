@@ -20,9 +20,9 @@
  *
  * Artifact mapping (Tauri v2, `createUpdaterArtifacts: true`). The bundler
  * names updater artifacts without version or arch
- * (`Overseeker.app.tar.gz`, `Overseeker-setup.exe`, `Overseeker.AppImage`),
+ * (`MoreHelm.app.tar.gz`, `MoreHelm-setup.exe`, `MoreHelm.AppImage`),
  * so the arch comes from `--arch` (default: the machine the script runs on)
- * unless the file name carries one (`Overseeker_0.2.0_x64-setup.exe`):
+ * unless the file name carries one (`MoreHelm_0.2.0_x64-setup.exe`):
  *   macOS   `bundle/macos/*.app.tar.gz` (+ `.sig`)        -> darwin-<arch>
  *   Windows `bundle/nsis/*-setup.exe` (+ `.sig`)          -> windows-<arch>
  *           `bundle/msi/*.msi` (+ `.sig`)                 -> windows-<arch>-msi
@@ -33,7 +33,7 @@
  * must never be published, because the desktop app refuses to install them
  * and a half-published feed would strand users on a failed check.
  *
- * Publish by pointing the hub at the output dir (`OVERSEEKER_UPDATES_DIR`,
+ * Publish by pointing the hub at the output dir (`MOREHELM_UPDATES_DIR`,
  * see `docs/desktop-shell.md` and `docs/docker.md`), then restart/recreate
  * the hub so it picks the directory up. The `--base-url` must be the public
  * URL under which the hub serves that directory (`<hub origin>/updates`).
@@ -103,14 +103,14 @@ function discover(bundleDir, defaultArch) {
       found.push({ platform: platformKey(arch), artifact: join(dir, name) })
     }
   }
-  // Tauri 2.13 names (no version/arch): Overseeker.app.tar.gz,
-  // Overseeker-setup.exe, Overseeker.msi, Overseeker.AppImage. Older or
-  // versioned names (Overseeker_0.2.0_x64-setup.exe) still match, and the
+  // Tauri 2.13 names (no version/arch): MoreHelm.app.tar.gz,
+  // MoreHelm-setup.exe, MoreHelm.msi, MoreHelm.AppImage. Older or
+  // versioned names (MoreHelm_0.2.0_x64-setup.exe) still match, and the
   // arch in the name wins over --arch.
-  scan('macos', /^(?:Overseeker_.*_([a-z0-9_]+)|Overseeker)\.app\.tar\.gz$/, (arch) => `darwin-${arch}`)
-  scan('nsis', /^(?:Overseeker_.*_([a-z0-9_]+)-|Overseeker-)setup\.exe$/, (arch) => `windows-${arch}`)
-  scan('msi', /^(?:Overseeker_.*_(x64|x86_64|aarch64|arm64)(?:_[a-zA-Z0-9-]+)?|Overseeker)\.msi$/, (arch) => `windows-${arch}-msi`)
-  scan('appimage', /^(?:Overseeker_.*_([a-z0-9_]+)|Overseeker)\.AppImage$/, (arch) => `linux-${arch}`)
+  scan('macos', /^(?:MoreHelm_.*_([a-z0-9_]+)|MoreHelm)\.app\.tar\.gz$/, (arch) => `darwin-${arch}`)
+  scan('nsis', /^(?:MoreHelm_.*_([a-z0-9_]+)-|MoreHelm-)setup\.exe$/, (arch) => `windows-${arch}`)
+  scan('msi', /^(?:MoreHelm_.*_(x64|x86_64|aarch64|arm64)(?:_[a-zA-Z0-9-]+)?|MoreHelm)\.msi$/, (arch) => `windows-${arch}-msi`)
+  scan('appimage', /^(?:MoreHelm_.*_([a-z0-9_]+)|MoreHelm)\.AppImage$/, (arch) => `linux-${arch}`)
   return found
 }
 

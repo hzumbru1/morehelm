@@ -10,7 +10,7 @@
 import {
   isNativeOAuthConnectorProvider,
   type NativeOAuthConnectorProvider,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { M365_GRAPH_TOOLS, callM365GraphTool } from '../connector-mcp-proxy.js'
 import { googleWorkspaceProvider } from './google.js'
 import { githubProvider } from './github.js'

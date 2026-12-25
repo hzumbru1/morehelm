@@ -1,6 +1,6 @@
 /**
  * Schema v57, shared `model3d` manifest/blob helpers, org-scoped `artifact_blobs`
- * persistence, Open Terminal binary file reads, and `overseeker-cad` MCP grant registry tests.
+ * persistence, Open Terminal binary file reads, and `morehelm-cad` MCP grant registry tests.
  */
 import { createHash } from 'node:crypto'
 import http from 'node:http'
@@ -20,7 +20,7 @@ import {
   parseModel3dManifest,
   type ArtifactCommentAnchorKind,
   type Model3dManifest,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   CAD_MCP_PATH,
   CAD_MCP_PROMPT_GUIDANCE,
@@ -52,7 +52,7 @@ import { createTestDb } from './helpers/db.js'
 
 function sampleManifest(overrides: Partial<Model3dManifest> = {}): Model3dManifest {
   return {
-    schema: 'overseeker.model3d.v1',
+    schema: 'morehelm.model3d.v1',
     title: 'Parametric Enclosure',
     source: {
       engine: 'build123d',
@@ -119,7 +119,7 @@ describe('shared model3d manifest, kinds, and helpers', () => {
 
     for (const engine of ['build123d', 'openscad', 'solidworks', 'autodesk', 'external'] as const) {
       const minimal: Model3dManifest = {
-        schema: 'overseeker.model3d.v1',
+        schema: 'morehelm.model3d.v1',
         title: `Part (${engine})`,
         source: {
           engine,
@@ -138,7 +138,7 @@ describe('shared model3d manifest, kinds, and helpers', () => {
     expect(parseModel3dManifest('not json')).toBeNull()
     expect(parseModel3dManifest('[]')).toBeNull()
 
-    const badSchema = { ...sampleManifest(), schema: 'overseeker.model3d.v2' }
+    const badSchema = { ...sampleManifest(), schema: 'morehelm.model3d.v2' }
     expect(parseModel3dManifest(JSON.stringify(badSchema))).toBeNull()
 
     const emptyTitle = { ...sampleManifest(), title: '   ' }
@@ -231,7 +231,7 @@ describe('shared model3d manifest, kinds, and helpers', () => {
     )
 
     const minimalIds = collectModel3dBlobIds({
-      schema: 'overseeker.model3d.v1',
+      schema: 'morehelm.model3d.v1',
       title: 'Minimal',
       source: { engine: 'external' },
       geometry: { glbBlobId: 'only-glb' },
@@ -629,7 +629,7 @@ describe('readOpenTerminalBinaryFile', () => {
 describe('createCadMcpRegistry and CAD MCP constants', () => {
   it('exports MCP path, server name, prompt guidance, and JSON-schema tool definitions', () => {
     expect(CAD_MCP_PATH).toBe('/api/cad/mcp')
-    expect(CAD_MCP_SERVER_NAME).toBe('overseeker-cad')
+    expect(CAD_MCP_SERVER_NAME).toBe('morehelm-cad')
     expect(CAD_MCP_PROMPT_GUIDANCE).toContain('cad_run_build123d')
     expect(CAD_MCP_PROMPT_GUIDANCE).toContain('cad_ingest_model')
     expect(CAD_MCP_TOOLS.map((t) => t.name)).toEqual(['cad_run_build123d', 'cad_ingest_model'])

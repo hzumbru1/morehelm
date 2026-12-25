@@ -58,7 +58,7 @@ export interface SessionUser {
   instanceAdmin: boolean
   /**
    * True when the legacy Docker / OpenChamber Workspaces panel should appear
-   * in the sidebar (`OVERSEEKER_ENABLE_WORKSPACES=1` or the org already has
+   * in the sidebar (`MOREHELM_ENABLE_WORKSPACES=1` or the org already has
    * registered workspace rows). Omitted when false.
    */
   workspacesEnabled?: boolean
@@ -213,9 +213,9 @@ export interface Conversation {
   computerUse?: boolean
   /**
    * Chrome browser bridge ("My Chrome"): when true, the hub attaches the
-   * run-scoped `overseeker-chrome` MCP server to the agent session so it can
+   * run-scoped `morehelm-chrome` MCP server to the agent session so it can
    * inspect (and, with live chat approval, act on) tabs the user explicitly
-   * approved in the Overseeker Chrome extension.
+   * approved in the MoreHelm Chrome extension.
    */
   browserBridge?: boolean
   /**
@@ -316,7 +316,7 @@ export type LocalProviderKind = 'ollama' | 'lmstudio' | 'vllm' | 'unsloth' | 'cu
  * Optional versioned capabilities reported by an Unsloth Studio endpoint.
  * Every field is absent when the server did not state it.
  *
- * Overseeker never enables server-side tools on a model server (`enable_tools`
+ * MoreHelm never enables server-side tools on a model server (`enable_tools`
  * is never sent): tools always run on the user's device.
  */
 export interface UnslothStudioCapabilities {
@@ -642,7 +642,7 @@ export interface McpServer {
   /**
    * Why the hub won't attach this server to a hub-local chat run (#71),
    * when it won't: disabled by an admin, or a local (stdio) server
-   * while `OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP` is off. Absent when the
+   * while `MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP` is off. Absent when the
    * server can run hub-locally. Remote-URL validation is deliberately
    * not folded in here — DNS is rechecked fail-closed at run start and
    * a refusal there names the server, so a transient outage doesn't
@@ -1869,7 +1869,7 @@ export interface BrowserExtensionToken {
   createdAt: string
 }
 
-/** One Chrome tab explicitly approved by the user inside the Overseeker Chrome extension. */
+/** One Chrome tab explicitly approved by the user inside the MoreHelm Chrome extension. */
 export interface BrowserExtensionApprovedTab {
   tabId: number
   title: string
