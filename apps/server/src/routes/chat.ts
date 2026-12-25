@@ -182,7 +182,7 @@ import {
   type CadMcpRegistry,
 } from '../cad-mcp.js'
 import { CAD_RUNNER_IMAGE_ENV } from '../cad-runner.js'
-import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode } from '../sandbox-policy.js'
+import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode, storedApprovalMode } from '../sandbox-policy.js'
 import {
   SHARED_MODEL_PROXY_BASE_PATH,
   buildSharedModelOpencodeProviderEntry,
@@ -1972,11 +1972,9 @@ export function registerChatRoutes(
         [conversation.id, actor.orgId],
       )
       if (!stillThere) throw new NotFoundError('conversation not found')
-      const rawApprovalMode = stillThere.approval_mode ?? conversation.approval_mode ?? 'ask'
-      const conversationApprovalMode: ConversationApprovalMode =
-        rawApprovalMode === 'auto_sandbox' || rawApprovalMode === 'auto_all'
-          ? rawApprovalMode
-          : 'ask'
+      const conversationApprovalMode = storedApprovalMode(
+        stillThere.approval_mode ?? conversation.approval_mode,
+      )
       // The actor may have been removed from the org between the caller's
       // session/scheduler check and this reservation (#56): a run must not
       // start for someone who is no longer a member. A removal that commits

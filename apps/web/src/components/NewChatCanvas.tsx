@@ -3,10 +3,13 @@ import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   AtMentionItem,
   BrowserBridgeStatus,
+  ConversationApprovalMode,
   Device,
   DeviceProviders,
+  DeviceSandboxMode,
   HarnessId,
   McpServer,
+  OrgGovernancePolicy,
   OrgPlugin,
   OrgSkill,
   Project,
@@ -17,8 +20,6 @@ import {
   filterAtMentions,
   filterSlashCompletions,
   firstPromptPlaceholder,
-  modelFactsLine,
-  modelOptionSuffix,
   slashCommandQuery,
 } from '@overseeker/shared'
 import {
@@ -36,16 +37,15 @@ import {
   listUserPrompts,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
+import { composerModeSettings, composerModeState } from '../composer-mode.js'
+import { ComposerControls, type ComposerEffort } from './ComposerControls.js'
+import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import {
   Banner,
   Button,
   Dialog,
-  DropdownMenu,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  Popover,
   Tag,
   Tooltip,
 } from '../ui/index.js'
@@ -57,7 +57,9 @@ export interface StartChatPayload {
   model?: string
   cwd?: string
   projectId?: string
-  planMode?: boolean
+  planMode: boolean
+  approvalMode: ConversationApprovalMode
+  effort: ComposerEffort
   computerUse?: boolean
   browserBridge?: boolean
   ephemeral?: boolean
@@ -70,6 +72,8 @@ export interface NewChatCanvasProps {
   selectedDeviceId: string | null
   onSelectDevice: (deviceId: string) => void
   projects: Project[]
+  /** Workspace policy, which can rule out the modes that approve on their own. */
+  orgGovernance?: OrgGovernancePolicy | null
   orgName: string
   canManageDevices: boolean
   onOpenDevices: () => void
@@ -91,13 +95,15 @@ export interface NewChatCanvasProps {
   initialProjectId?: string | null
 }
 
-type RunMode = 'standard' | 'plan' | 'computer_use'
+/** Every new chat starts here, whatever the last one used. */
+const ASK_FIRST = composerModeSettings('ask', 'none')
 
 export function NewChatCanvas({
   devices,
   selectedDeviceId,
   onSelectDevice,
   projects,
+  orgGovernance = null,
   orgName,
   canManageDevices,
   onOpenDevices,
@@ -120,7 +126,9 @@ export function NewChatCanvas({
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
-  const [mode, setMode] = useState<RunMode>('standard')
+  const [modeSettings, setModeSettings] = useState(ASK_FIRST)
+  const [computerUse, setComputerUse] = useState(false)
+  const [effort, setEffort] = useState<ComposerEffort>('medium')
   const [browserBridge, setBrowserBridge] = useState(false)
   const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
@@ -128,7 +136,6 @@ export function NewChatCanvas({
   const [providers, setProviders] = useState<DeviceProviders | null>(null)
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState('')
-  const [devicePopoverOpen, setDevicePopoverOpen] = useState(false)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
   const [assistantDialogOpen, setAssistantDialogOpen] = useState(false)
@@ -203,10 +210,10 @@ export function NewChatCanvas({
     if (deviceChanged) {
       setModel(initialModel ?? '')
       setCwd('')
+      // Auto and Accept edits were chosen for the other computer.
+      setModeSettings(ASK_FIRST)
     }
-    if (activeDevice.kind !== 'open-terminal' && mode === 'computer_use') {
-      setMode('standard')
-    }
+    if (activeDevice.kind !== 'open-terminal') setComputerUse(false)
     getDeviceProviders(activeDevice.id)
       .then((loaded) => {
         if (!cancelled) setProviders(loaded)
@@ -311,15 +318,7 @@ export function NewChatCanvas({
   const atOpen = atMatches.length > 0 && !busy
 
   const modelNote = activeDevice ? modelListNote(activeDevice.name, providers) : null
-  const chosenModel = useMemo(() => {
-    const target = model || providers?.defaultModel
-    if (!target) return null
-    return (
-      (providers?.providers ?? [])
-        .flatMap((provider) => provider.models)
-        .find((candidate) => candidate.id === target) ?? null
-    )
-  }, [model, providers])
+
 
   const selectedProject = projects.find((project) => project.id === projectId) ?? null
   const canPickFolder =
@@ -462,8 +461,9 @@ export function NewChatCanvas({
         ...(model ? { model } : {}),
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         ...(projectId ? { projectId } : {}),
-        ...(mode === 'plan' ? { planMode: true } : {}),
-        ...(mode === 'computer_use' ? { computerUse: true } : {}),
+        ...modeSettings,
+        ...(computerUse ? { computerUse: true } : {}),
+        effort,
         ...(browserBridge && !ephemeral ? { browserBridge: true } : {}),
         ephemeral,
         prompt: text,
@@ -557,8 +557,36 @@ export function NewChatCanvas({
     handleQueueFiles(event.dataTransfer?.files ?? null)
   }
 
-  const modeLabel =
-    mode === 'plan' ? 'Plan' : mode === 'computer_use' ? 'Computer use' : 'Standard'
+  const deviceSandbox: DeviceSandboxMode = activeDevice?.sandbox?.mode ?? 'none'
+  // Temporary chats always ask, and cannot change that.
+  const modeState = ephemeral
+    ? null
+    : composerModeState({
+        ...modeSettings,
+        sandbox: deviceSandbox,
+        allowUnsandboxed: orgGovernance?.allowAutoApproveUnsandboxed !== false,
+      })
+  const composerActions = [
+    { label: 'Attach file…', disabled: ephemeral || attaching, onSelect: () => fileInputRef.current?.click() },
+    { label: 'Capture screenshot', disabled: ephemeral || attaching, onSelect: () => void handleCaptureScreen() },
+    ...(projects.length > 0 && !ephemeral
+      ? [{ label: 'Assign project…', onSelect: () => setProjectDialogOpen(true) }]
+      : []),
+    ...(ephemeral ? [] : [{ label: 'Use saved assistant…', onSelect: () => void openAssistantDialog() }]),
+    {
+      label: ephemeral ? 'Turn off temporary chat' : 'Temporary chat',
+      onSelect: () => {
+        if (!ephemeral) {
+          setFiles([])
+          setProjectId('')
+          setBrowserBridge(false)
+          setComputerUse(false)
+          setModeSettings(ASK_FIRST)
+        }
+        setEphemeral(!ephemeral)
+      },
+    },
+  ]
 
   return (
     <div className="chat">
@@ -666,7 +694,7 @@ export function NewChatCanvas({
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
               >
-                {files.length > 0 || cwd.trim() || selectedProject || ephemeral || (browserBridge && !ephemeral) ? (
+                {files.length > 0 || selectedProject || ephemeral || computerUse || browserBridge ? (
                   <div className="composer-chips" aria-label="Active prompt context">
                     {browserBridge && !ephemeral ? (
                       <span className="pending-attachment">
@@ -684,6 +712,19 @@ export function NewChatCanvas({
                         </button>
                       </span>
                     ) : null}
+                    {computerUse ? (
+                      <span className="pending-attachment">
+                        Computer use
+                        <button
+                          type="button"
+                          className="ghost small"
+                          aria-label="Turn off computer use"
+                          onClick={() => setComputerUse(false)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ) : null}
                     {ephemeral ? (
                       <span className="pending-attachment">
                         Temporary chat
@@ -692,19 +733,6 @@ export function NewChatCanvas({
                           className="ghost small"
                           aria-label="Turn off temporary chat"
                           onClick={() => setEphemeral(false)}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ) : null}
-                    {cwd.trim() ? (
-                      <span className="pending-attachment" title={cwd}>
-                        Folder: {shortPath(cwd)}
-                        <button
-                          type="button"
-                          className="ghost small"
-                          aria-label="Clear working folder"
-                          onClick={() => setCwd('')}
                         >
                           ×
                         </button>
@@ -828,7 +856,7 @@ export function NewChatCanvas({
                   className="composer-textarea"
                   aria-label="Message"
                   placeholder={
-                    mode === 'plan'
+                    modeSettings.planMode
                       ? 'Plan with the agent… (no file edits or terminal commands)'
                       : 'Ask anything… (Enter sends, Shift+Enter adds a line)'
                   }
@@ -840,252 +868,81 @@ export function NewChatCanvas({
                   onPaste={handlePaste}
                 />
 
+                {modeState?.note ? (
+                  <p className="muted small composer-hint">{modeState.note}</p>
+                ) : null}
+
                 <div className="composer-bar">
                   <div className="composer-bar-left">
-                    <DropdownMenu
-                      side="top"
-                      align="start"
-                      ariaLabel="Add attachment or prompt option"
-                      trigger={
-                        <button
-                          type="button"
-                          className="composer-icon-btn ghost"
-                          aria-label="Add attachment or option"
-                          title="Attach file, screenshot, folder, assistant, or temporary chat"
-                          disabled={busy || attaching}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            width="16"
-                            height="16"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M12 5v14M5 12h14" />
-                          </svg>
-                        </button>
-                      }
-                    >
-                      <DropdownMenuItem
-                        disabled={ephemeral || attaching}
-                        onSelect={() => fileInputRef.current?.click()}
-                      >
-                        Attach file…
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={ephemeral || attaching}
-                        onSelect={() => void handleCaptureScreen()}
-                      >
-                        Capture screenshot
-                      </DropdownMenuItem>
-                      {canPickFolder ? (
-                        <DropdownMenuItem onSelect={() => setFolderPickerOpen(true)}>
-                          Working folder…
-                        </DropdownMenuItem>
-                      ) : null}
-                      {projects.length > 0 && !ephemeral ? (
-                        <DropdownMenuItem onSelect={() => setProjectDialogOpen(true)}>
-                          Assign project…
-                        </DropdownMenuItem>
-                      ) : null}
-                      {!ephemeral ? (
-                        <DropdownMenuItem onSelect={() => void openAssistantDialog()}>
-                          Use saved assistant…
-                        </DropdownMenuItem>
-                      ) : null}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          setEphemeral((prev) => {
-                            const next = !prev
-                            if (next) {
-                              setFiles([])
-                              setProjectId('')
-                              setBrowserBridge(false)
+                    <ComposerControls
+                      disabled={busy}
+                      actions={composerActions}
+                      computerUseAvailable={activeDevice.kind === 'open-terminal' && !ephemeral}
+                      computerUseEnabled={computerUse}
+                      onToggleComputerUse={(on) => {
+                        setComputerUse(on)
+                        // Plan reads only, so the two do not go together.
+                        if (on && modeSettings.planMode) setModeSettings(ASK_FIRST)
+                      }}
+                      browserBridgeAvailable={!ephemeral && Boolean(browserBridgeStatus?.paired)}
+                      browserBridgeEnabled={browserBridge && !ephemeral}
+                      browserBridgeOnline={Boolean(browserBridgeStatus?.online)}
+                      onToggleBrowserBridge={setBrowserBridge}
+                    />
+                    <ComposerSetup
+                      disabled={busy}
+                      where={{
+                        name: activeDevice.name,
+                        status:
+                          providers?.deviceId === activeDevice.id && !modelsLoading
+                            ? providers.error
+                              ? 'offline'
+                              : 'online'
+                            : activeDevice.status,
+                        sandbox: deviceSandbox,
+                        computers: devices.map((device) => ({
+                          id: device.id,
+                          name: device.name,
+                          status: device.status,
+                          current: device.id === activeDevice.id,
+                          hint: '',
+                        })),
+                        onPick: onSelectDevice,
+                        folder: cwd.trim(),
+                        onPickFolder: canPickFolder ? () => setFolderPickerOpen(true) : undefined,
+                        actions: [
+                          ...(onOpenFirstRunWizard
+                            ? [{ label: 'Set up this computer', onSelect: onOpenFirstRunWizard }]
+                            : []),
+                          { label: 'Manage computers…', onSelect: onOpenDevices },
+                        ],
+                      }}
+                      model={{
+                        providers,
+                        loading: modelsLoading,
+                        value: model || null,
+                        disabled: busy || modelsLoading,
+                        onChange: (id) => setModel(id ?? ''),
+                        effort: ephemeral ? undefined : { value: effort, onChange: setEffort },
+                      }}
+                      mode={
+                        modeState
+                          ? {
+                              state: modeState,
+                              sandbox: deviceSandbox,
+                              computerName: activeDevice.name,
+                              disabled: busy,
+                              onChange: (settings) => {
+                                setModeSettings(settings)
+                                if (settings.planMode) setComputerUse(false)
+                              },
                             }
-                            return next
-                          })
-                        }}
-                      >
-                        {ephemeral ? '✓ Temporary chat' : 'Temporary chat'}
-                      </DropdownMenuItem>
-                    </DropdownMenu>
-
-                    <Popover
-                      open={devicePopoverOpen}
-                      onOpenChange={setDevicePopoverOpen}
-                      side="top"
-                      align="start"
-                      ariaLabel="Choose computer"
-                      className="composer-popover"
-                      trigger={
-                        <button
-                          type="button"
-                          className="composer-chip-btn"
-                          aria-label={`Computer: ${activeDevice.name}`}
-                          title="Choose which computer runs this conversation"
-                          disabled={busy}
-                        >
-                          <span
-                            className={`dot ${providers?.deviceId === activeDevice.id && !modelsLoading ? (providers.error ? 'offline' : 'online') : activeDevice.status}`}
-                            aria-hidden="true"
-                          />
-                          <span className="composer-chip-label">{activeDevice.name}</span>
-                          <span className="composer-caret" aria-hidden="true">▾</span>
-                        </button>
+                          : undefined
                       }
-                    >
-                      <div className="composer-popover-body">
-                        <div className="composer-popover-title">Computer</div>
-                        <ul className="composer-popover-list">
-                          {devices.map((device) => (
-                            <li key={device.id}>
-                              <button
-                                type="button"
-                                className={
-                                  device.id === activeDevice.id
-                                    ? 'composer-popover-item selected'
-                                    : 'composer-popover-item'
-                                }
-                                onClick={() => {
-                                  onSelectDevice(device.id)
-                                  setDevicePopoverOpen(false)
-                                }}
-                              >
-                                <span className={`dot ${device.status}`} aria-hidden="true" />
-                                <span className="composer-popover-item-name">{device.name}</span>
-                                <span className="muted small">{device.kind}</span>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                        <div className="composer-popover-foot">
-                          {onOpenFirstRunWizard ? (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setDevicePopoverOpen(false)
-                                onOpenFirstRunWizard()
-                              }}
-                            >
-                              Set up this computer
-                            </Button>
-                          ) : null}
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setDevicePopoverOpen(false)
-                              onOpenDevices()
-                            }}
-                          >
-                            Manage devices…
-                          </Button>
-                        </div>
-                      </div>
-                    </Popover>
-
-                    <select
-                      className="composer-select"
-                      aria-label="Model for new conversation"
-                      title={
-                        chosenModel
-                          ? modelFactsLine(chosenModel) || `Model: ${chosenModel.name}`
-                          : 'Choose model (defaults to computer default)'
-                      }
-                      value={model}
-                      disabled={busy || modelsLoading}
-                      onChange={(event) => setModel(event.target.value)}
-                    >
-                      <option value="">
-                        {modelsLoading
-                          ? 'Loading models…'
-                          : `Default${providers?.defaultModel ? ` (${shortModel(providers.defaultModel)})` : ''}`}
-                      </option>
-                      {model &&
-                      !(providers?.providers ?? []).some((p) =>
-                        p.models.some((candidate) => candidate.id === model),
-                      ) ? (
-                        <option value={model}>{shortModel(model)}</option>
-                      ) : null}
-                      {(providers?.providers ?? []).filter((p) => p.models.length > 0).map((provider) => (
-                        <optgroup key={provider.id} label={provider.name}>
-                          {provider.models.map((candidate) => (
-                            <option key={candidate.id} value={candidate.id}>
-                              {candidate.name}
-                              {modelOptionSuffix(candidate)}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
+                    />
                   </div>
 
                   <div className="composer-bar-right">
-                    {!ephemeral && browserBridgeStatus?.paired ? (
-                      <button
-                        type="button"
-                        className={browserBridge ? 'composer-chip-btn active' : 'composer-chip-btn'}
-                        aria-pressed={browserBridge}
-                        aria-label={
-                          browserBridge
-                            ? 'Disable My Chrome extension bridge'
-                            : 'Enable My Chrome extension bridge'
-                        }
-                        title={
-                          browserBridgeStatus.online
-                            ? `My Chrome online (${browserBridgeStatus.approvedTabs.length} approved tab(s))`
-                            : 'My Chrome extension paired (currently offline)'
-                        }
-                        disabled={busy}
-                        onClick={() => setBrowserBridge((prev) => !prev)}
-                      >
-                        <span
-                          className={`dot ${browserBridgeStatus.online ? 'online' : 'offline'}`}
-                          aria-hidden="true"
-                        />
-                        <span className="composer-chip-label">My Chrome</span>
-                      </button>
-                    ) : null}
-
-                    <DropdownMenu
-                      side="top"
-                      align="end"
-                      ariaLabel="Run mode"
-                      trigger={
-                        <button
-                          type="button"
-                          className={
-                            mode !== 'standard'
-                              ? 'composer-chip-btn active'
-                              : 'composer-chip-btn'
-                          }
-                          aria-label={`Mode: ${modeLabel}`}
-                          title="Choose how the agent operates on this turn"
-                          disabled={busy}
-                        >
-                          <span className="composer-chip-label">{modeLabel}</span>
-                          <span className="composer-caret" aria-hidden="true">▾</span>
-                        </button>
-                      }
-                    >
-                      <DropdownMenuItem onSelect={() => setMode('standard')}>
-                        {mode === 'standard' ? '✓ ' : ''}Standard — full coding &amp; tools
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => setMode('plan')}>
-                        {mode === 'plan' ? '✓ ' : ''}Plan — read-only planning
-                      </DropdownMenuItem>
-                      {activeDevice.kind === 'open-terminal' && !ephemeral ? (
-                        <DropdownMenuItem onSelect={() => setMode('computer_use')}>
-                          {mode === 'computer_use' ? '✓ ' : ''}Computer use — desktop GUI
-                        </DropdownMenuItem>
-                      ) : null}
-                    </DropdownMenu>
-
                     <DictationButton
                       compact
                       disabled={busy}
@@ -1273,17 +1130,6 @@ export function NewChatCanvas({
       </Dialog>
     </div>
   )
-}
-
-function shortPath(path: string): string {
-  const parts = path.replace(/\/+$/, '').split('/').filter(Boolean)
-  if (parts.length <= 2) return path
-  return `…/${parts.slice(-2).join('/')}`
-}
-
-function shortModel(modelId: string): string {
-  const idx = modelId.lastIndexOf('/')
-  return idx >= 0 ? modelId.slice(idx + 1) : modelId
 }
 
 function formatSize(sizeBytes: number): string {

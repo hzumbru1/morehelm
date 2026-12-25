@@ -179,7 +179,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 - **Balanced Spacing Scale:**
   - Unified collapsible Sidebar: `256px` desktop (`min(86vw, 310px)` mobile slide-over drawer at `<=760px`), calm utility top bar (`44px`), clean navigation rows (`7px 10px`), two-line conversation rows (`7px 8px`), and pinned Settings/Appearance/Account footer.
   - Chat Top Bar: `44px` single slim breadcrumb + overflow menu + right workspace panel toggle.
-  - Chat Stream & Floating Composer: centered `780px` reading column (`20px` message gap) with a sharp `0px` floating composer frame containing an integrated bottom control bar (`+` menu, Computer selector, Model selector, Mode selector, Dictation, Send/Stop).
+  - Chat Stream & Floating Composer: centered `780px` reading column (`20px` message gap) with a sharp `0px` floating composer frame containing an integrated bottom control bar (`+` menu, Computer, Model, Mode, Dictation, Send/Stop) that never wraps; at `<=760px` Computer, Model and Mode share one button.
   - Collapsible Right Workspace Panel: closed by default; `400px` resizable split pane on desktop (with 1-click full-width maximize and full-bleed sheet on `<=1024px`) housing `Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, and `Artifacts`.
   - Pane content padding: `22px 28px` desktop (`16px` tablet `<=1024px`, `14px` mobile `<=760px`).
   - Header bar padding: `14px 24px` desktop (`12px 14px` mobile).

@@ -6,6 +6,7 @@
  * routes, chat execution enforcement, and `AcpHarness`.
  */
 import { homedir } from 'node:os'
+import { posix, win32 } from 'node:path'
 import type {
   ConversationApprovalMode,
   DeviceSandboxBackend,
@@ -35,6 +36,7 @@ export const DEVICE_SANDBOX_NETWORKS: readonly DeviceSandboxNetwork[] = [
 
 export const CONVERSATION_APPROVAL_MODES: readonly ConversationApprovalMode[] = [
   'ask',
+  'auto_edits',
   'auto_sandbox',
   'auto_all',
 ] as const
@@ -276,6 +278,65 @@ export function parseConversationApprovalMode(raw: unknown): ConversationApprova
   return raw as ConversationApprovalMode
 }
 
+/** A stored approval mode; anything unknown asks. */
+export function storedApprovalMode(raw: string | null | undefined): ConversationApprovalMode {
+  return CONVERSATION_APPROVAL_MODES.find((mode) => mode === raw) ?? 'ask'
+}
+
+/** Agent tools that only change files, by their exact name. */
+const FILE_EDIT_TOOLS = new Set(['edit', 'write', 'patch', 'apply_patch'])
+
+/**
+ * Whether a permission request is for editing files inside the chat's folder,
+ * which is all "Accept edits" may approve. Every path the call names has to be
+ * inside; no path, or one that cannot be placed, means no.
+ *
+ * Paths are compared as text because the files may be on another computer, so
+ * a symlink inside the folder can still lead out of it.
+ */
+export function isEditInsideFolder(
+  call: {
+    name?: string | null
+    rawInput?: unknown
+    locations?: readonly { path: string }[] | null
+  },
+  folder: string | null | undefined,
+): boolean {
+  if (!call.name || !FILE_EDIT_TOOLS.has(call.name) || !folder) return false
+  let root: string
+  try {
+    // The same rule as a sandbox root: a real folder, not a home directory or a whole disk.
+    root = validateSandboxWorkspaceRoot(folder)
+  } catch {
+    return false
+  }
+  const input = (typeof call.rawInput === 'object' && call.rawInput !== null ? call.rawInput : {}) as Record<
+    string,
+    unknown
+  >
+  const files: unknown[] = ['path', 'filePath', 'file'].filter((key) => key in input).map((key) => input[key])
+  if ('patchText' in input) {
+    const named = [
+      ...String(input.patchText).matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm),
+    ].map((match) => match[1]!.trim())
+    if (named.length === 0) return false
+    files.push(...named)
+  }
+  if (files.length === 0) return false
+  files.push(...(call.locations ?? []).map((location) => location.path))
+
+  const paths = WINDOWS_DRIVE_ABS_RE.test(root) ? win32 : posix
+  return files.every((file) => {
+    if (typeof file !== 'string' || !file.trim() || CONTROL_CHAR_RE.test(file) || file.startsWith('~')) return false
+    const relative = paths.relative(root, paths.resolve(root, file))
+    if (!relative || paths.isAbsolute(relative)) return false
+    const parts = relative.toLowerCase().split(paths.sep)
+    if (parts[0] === '..') return false
+    // These decide what runs on a commit, and what the agent may do without asking.
+    return !parts.some((part) => part === '.git' || part === '.opencode') && !/^opencode\.jsonc?$/.test(parts.at(-1)!)
+  })
+}
+
 /** Build a clean `DeviceSandboxPolicy` from database device columns (with safe defaults). */
 export function deviceSandboxPolicyFromRow(row: {
   sandbox_mode?: string | null
@@ -361,6 +422,8 @@ export interface EffectiveApprovalDecisionInput {
   toolName: string | undefined
   isReadOnlyTool: boolean
   isHubGuiTool: boolean
+  /** From {@link isEditInsideFolder}; only `auto_edits` looks at it. */
+  editInsideFolder?: boolean
 }
 
 /**
@@ -372,8 +435,9 @@ export interface EffectiveApprovalDecisionInput {
  * 2. Read-only sandbox (`deviceSandboxMode === 'read-only' && !isReadOnlyTool`) -> `'deny_readonly'`
  * 3. Hub GUI tools (computer-use / browser-bridge) -> `'ask'` (never silently auto-approved)
  * 4. `approvalMode === 'ask'` -> `'ask'`
- * 5. `approvalMode === 'auto_sandbox'` -> `'auto_approve'` iff `deviceSandboxMode !== 'none'`, else `'ask'`
- * 6. `approvalMode === 'auto_all'` -> `'auto_approve'` iff `deviceSandboxMode !== 'none' || allowAutoApproveUnsandboxed`, else `'ask'`
+ * 5. `approvalMode === 'auto_edits'` -> as `auto_all` for an edit inside the chat's folder, else `'ask'`
+ * 6. `approvalMode === 'auto_sandbox'` -> `'auto_approve'` iff `deviceSandboxMode !== 'none'`, else `'ask'`
+ * 7. `approvalMode === 'auto_all'` -> `'auto_approve'` iff `deviceSandboxMode !== 'none' || allowAutoApproveUnsandboxed`, else `'ask'`
  */
 export function resolveEffectiveApprovalDecision(
   input: EffectiveApprovalDecisionInput,
@@ -393,7 +457,7 @@ export function resolveEffectiveApprovalDecision(
   if (input.approvalMode === 'auto_sandbox') {
     return input.deviceSandboxMode !== 'none' ? 'auto_approve' : 'ask'
   }
-  if (input.approvalMode === 'auto_all') {
+  if (input.approvalMode === 'auto_all' || (input.approvalMode === 'auto_edits' && input.editInsideFolder)) {
     return input.deviceSandboxMode !== 'none' || input.allowAutoApproveUnsandboxed
       ? 'auto_approve'
       : 'ask'

@@ -58,7 +58,7 @@ import type {
 } from '@overseeker/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
-import { isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
+import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
 import type {
   AcpSessionCheckout,
   AcpSessionPool,
@@ -763,6 +763,8 @@ interface AcpSessionEventBridge {
 
 export interface AcpSessionInit {
   process: AcpProcess
+  /** The folder chosen for the session, or null when none was. */
+  cwd: string | null
   connection: ClientConnection
   activeSession: ActiveSession
   bridge: AcpSessionEventBridge
@@ -787,6 +789,7 @@ export interface AcpSessionInit {
  */
 export class AcpSession implements PoolableAcpSession {
   readonly process: AcpProcess
+  readonly cwd: string | null
   readonly connection: ClientConnection
   readonly activeSession: ActiveSession
   readonly sessionId: string
@@ -816,6 +819,7 @@ export class AcpSession implements PoolableAcpSession {
 
   constructor(init: AcpSessionInit) {
     this.process = init.process
+    this.cwd = init.cwd
     this.connection = init.connection
     this.activeSession = init.activeSession
     this.sessionId = init.activeSession.sessionId
@@ -1422,6 +1426,8 @@ export class AcpHarness implements HarnessRun {
 
     const acpSession = new AcpSession({
       process: proc,
+      // Not the hub's own directory, which nobody chose for this chat.
+      cwd: proc.resolvedCwd ?? input.cwd ?? this.options.cwd ?? null,
       connection,
       activeSession: session,
       bridge,
@@ -1793,7 +1799,7 @@ export class AcpHarness implements HarnessRun {
     if (
       allowAutoApproveUnsandboxed &&
       deviceSandboxMode === 'none' &&
-      approvalMode === 'auto_all' &&
+      (approvalMode === 'auto_all' || approvalMode === 'auto_edits') &&
       this.options.isAutoApproveUnsandboxedAllowed
     ) {
       try {
@@ -1840,6 +1846,7 @@ export class AcpHarness implements HarnessRun {
       toolName: toolCall.name ?? undefined,
       isReadOnlyTool,
       isHubGuiTool,
+      editInsideFolder: isEditInsideFolder(toolCall, this.acpSession?.cwd),
     })
     if (approvalDecision === 'deny_plan' || approvalDecision === 'deny_readonly') {
       if (approvalDecision === 'deny_plan') this.diagnostics.planModeBlocked += 1
