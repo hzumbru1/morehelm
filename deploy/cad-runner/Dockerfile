@@ -67,4 +67,7 @@ RUN chmod 0555 /app/runner.py
 WORKDIR /work
 USER 1000:1000
 
+# Runs one job and exits, so there is nothing to probe.
+HEALTHCHECK NONE
+
 ENTRYPOINT ["python3", "/app/runner.py"]

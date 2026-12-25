@@ -28,7 +28,7 @@ ARG NODE_VERSION=24
 # `docker buildx imagetools inspect node:24-bookworm-slim`, or the
 # registry's Docker-Content-Digest for the tag), set NODE_DIGEST to it,
 # and rebuild.
-ARG NODE_DIGEST=sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+ARG NODE_DIGEST=sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # ---------------------------------------------------------------------------
 # Stage 1 — build the web SPA (apps/web/dist)
@@ -98,7 +98,11 @@ ENV NODE_ENV=production \
 
 # Run the TypeScript entry point exactly like `npm start -w apps/server` does,
 # with the version pinned by package-lock.json (tsx@4.23.15).
-RUN npm install --global --no-fund --no-audit tsx@4.23.15
+# npm goes afterwards: nothing here runs it, and the packages bundled inside it
+# are the image's main source of known vulnerabilities.
+RUN npm install --global --no-fund --no-audit tsx@4.23.15 \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /root/.npm
 
 WORKDIR /app
 # Non-root runtime user (uid 1000, provided by the official image). /app and the
