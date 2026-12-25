@@ -1,7 +1,18 @@
 # MoreHelm
 
 [![CI](https://github.com/hzumbru1/morehelm/actions/workflows/ci.yml/badge.svg)](https://github.com/hzumbru1/morehelm/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/hzumbru1/morehelm?include_prereleases&label=Release&color=22c55e)](https://github.com/hzumbru1/morehelm/releases/latest)
+[![Status: Early Alpha](https://img.shields.io/badge/Status-Early_Alpha-f59e0b)](#early-alpha-status)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
+
+[![HexOS compatible](https://img.shields.io/badge/HexOS-Compatible-0ea5e9)](docs/hexos.md)
+[![TrueNAS SCALE compatible](https://img.shields.io/badge/TrueNAS_SCALE-Compatible-0095d5?logo=truenas&logoColor=white)](docs/hexos.md)
+[![Docker: amd64 and arm64](https://img.shields.io/badge/Docker-amd64_%7C_arm64-2496ed?logo=docker&logoColor=white)](docs/docker.md)
+[![Desktop app: macOS, Windows and Linux](https://img.shields.io/badge/Desktop_app-macOS_%7C_Windows_%7C_Linux-6366f1)](https://github.com/hzumbru1/morehelm/releases/latest)
+
+[![Agent: OpenCode](https://img.shields.io/badge/Agent-OpenCode-111827)](https://opencode.ai)
+[![Local models: Ollama, LM Studio, vLLM and Unsloth](https://img.shields.io/badge/Local_models-Ollama_%7C_LM_Studio_%7C_vLLM_%7C_Unsloth-7c3aed)](docs/providers-models.md)
+[![Sign-in: OIDC, SCIM 2.0 and 2FA](https://img.shields.io/badge/Sign--in-OIDC_%7C_SCIM_2.0_%7C_2FA-16a34a)](docs/guides/04-enterprise-security-sso-scim-2fa.md)
 
 **Run AI coding agents on all your computers from one place, using your own local models or a cloud provider.**
 
