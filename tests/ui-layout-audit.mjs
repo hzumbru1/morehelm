@@ -1478,20 +1478,30 @@ async function main() {
     // --- Desktop (1440x900) full sweep ---
     console.log('\n=== Desktop 1440x900 ===')
     await page.waitFor(`document.body.textContent.includes('What are we working on?')`, 'New Chat landing canvas')
-    await page.waitFor(`document.body.textContent.includes('My Chrome')`, 'My Chrome toggle on New Chat canvas')
     await auditView(page, '03b-new-chat-desktop', results)
 
     // Toggle "My Chrome" on NewChatCanvas to audit active toggle + active context chip
-    await page.clickText('.composer button', 'My Chrome')
+    await page.realClickAriaOrSelector('Add attachment or option')
+    await page.waitFor(`!!document.querySelector('.composer-controls-popover')`, 'New Chat plus menu')
+    await page.clickText('.composer-controls-popover label', 'My Chrome')
     await page.waitFor(`document.body.textContent.includes('My Chrome · 2 tabs')`, 'My Chrome active chip on New Chat canvas')
     await auditView(page, '03b2-new-chat-my-chrome-desktop', results)
-    await page.clickText('.composer button', 'My Chrome')
+    await page.pressEscape()
+    await page.eval(`document.querySelector('[aria-label="Turn off My Chrome"]')?.click()`)
     await page.sleep(150)
 
     // Open in-composer Computer selector popover on New Chat canvas
     await page.eval(`document.querySelector('button[aria-label^="Computer:"]')?.click()`)
     await page.waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Choose computer"]')`, 'New Chat computer popover')
     await auditView(page, '03c-new-chat-computer-popover-desktop', results)
+    await page.pressEscape()
+    await page.sleep(150)
+
+    // Mode menu, with the extra step Auto takes on a computer without a sandbox
+    await page.eval(`document.querySelector('button[aria-label^="Mode:"]')?.click()`)
+    await page.waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Choose mode"]')`, 'New Chat mode menu')
+    await page.eval(`[...document.querySelectorAll('.ui-popover-content button')].find((b) => b.textContent.startsWith('Auto'))?.click()`)
+    await auditView(page, '03d-new-chat-mode-menu-desktop', results)
     await page.pressEscape()
     await page.sleep(150)
 
@@ -1585,8 +1595,9 @@ async function main() {
     await page.clickText('.sidebar button', 'Quarterly Security')
     await page.sleep(200)
     await page.realClickAriaOrSelector('Add attachment or option')
-    await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'composer plus menu')
-    await page.clickText('[role="menuitem"]', 'Use saved assistant')
+    await page.waitFor(`!!document.querySelector('.composer-controls-popover')`, 'composer plus menu')
+    await auditView(page, '04g-chat-plus-menu-desktop', results)
+    await page.clickText('.composer-popover-item', 'Use saved assistant')
     await page.waitFor(`!!document.querySelector('[aria-label="Use saved assistant"]')`, 'saved assistants dialog')
     await auditView(page, '05-chat-assistants-dialog-desktop', results)
     await page.pressEscape()
@@ -1925,6 +1936,11 @@ async function main() {
     await page.clickText('.sidebar button', 'Investigate elevated P99 latency')
     await page.sleep(260)
     await auditView(page, '33a-chat-opencode-mobile', results)
+    await page.eval(`document.querySelector('button[aria-label^="Setup:"]')?.click()`)
+    await page.waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Computer, model and mode"]')`, 'mobile setup panel')
+    await auditView(page, '33a2-chat-setup-panel-mobile', results)
+    await page.pressEscape()
+    await page.sleep(150)
     // Switch back to Quarterly Security so subsequent checks match expected state
     await page.ensureSidebarVisible()
     await page.clickText('.sidebar button', 'Quarterly Security')

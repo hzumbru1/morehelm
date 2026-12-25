@@ -370,10 +370,10 @@ try {
   await sleep(250)
   await shot('04-chat-workspace')
 
-  // Folder picker modal opened from in-composer `+` menu (Radix ui/DropdownMenu -> ui/Dialog)
-  await realClickAria('.composer button', 'Add attachment or option')
-  await waitFor(`!!document.querySelector('[role="menu"]')`, 'composer plus menu')
-  await clickText('[role="menuitem"]', 'Working folder')
+  // Folder picker modal opened from the message box's Computer menu
+  await clickAria('.composer button', 'Computer: Workstation Mac')
+  await waitFor(`!!document.querySelector('.composer-folder-row')`, 'computer menu')
+  await clickText('.composer-folder-row button', 'Change')
   await waitFor(
     `(() => {
       const dlg = document.querySelector('[role="dialog"]')

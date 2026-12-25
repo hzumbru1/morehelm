@@ -970,30 +970,30 @@ export function App() {
       return
     }
 
-    let created = await createConversation({
+    // The mode goes in with the chat: set afterwards, a failed request would
+    // start a Plan chat that can write.
+    const created = await createConversation({
       deviceId: payload.deviceId,
       harness: payload.harness,
+      planMode: payload.planMode,
+      approvalMode: payload.approvalMode,
       ...(payload.model ? { model: payload.model } : {}),
       ...(payload.cwd ? { cwd: payload.cwd } : {}),
       ...(payload.projectId ? { projectId: payload.projectId } : {}),
+      ...(payload.computerUse ? { computerUse: true } : {}),
       ...(payload.browserBridge ? { browserBridge: true } : {}),
     })
-    if (payload.planMode || payload.computerUse) {
-      try {
-        created = await updateConversation(created.id, {
-          ...(payload.planMode ? { planMode: true } : {}),
-          ...(payload.computerUse ? { computerUse: true } : {}),
-        })
-      } catch {
-        /* conversation still created cleanly; user can toggle mode inside chat */
-      }
-    }
     setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setNewChatProjectId(null)
     setUsageKey((key) => key + 1)
-    setPendingDraft({ conversationId: created.id, text: payload.prompt, files: payload.files })
+    setPendingDraft({
+      conversationId: created.id,
+      text: payload.prompt,
+      files: payload.files,
+      effort: payload.effort,
+    })
     setPane(null)
     setNavOpen(false)
   }
@@ -1839,7 +1839,7 @@ export function App() {
                 onHighlightConsumed={() => setHighlightMessageId(null)}
                 initialDraft={
                   pendingDraft?.conversationId === selectedConversation.id
-                    ? { text: pendingDraft.text, files: pendingDraft.files }
+                    ? pendingDraft
                     : null
                 }
                 onInitialDraftConsumed={() => setPendingDraft(null)}
@@ -1894,6 +1894,7 @@ export function App() {
                 selectedDeviceId={selectedDeviceId}
                 onSelectDevice={handleSelectDevice}
                 projects={projects}
+                orgGovernance={orgGovernance}
                 orgName={session.org.name}
                 canManageDevices={canManageDevices}
                 onOpenDevices={handleShowDevices}

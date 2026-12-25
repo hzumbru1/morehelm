@@ -80,7 +80,7 @@ import {
 import { decodeMessageParts, encodeMessageParts, redactPartsForSharee } from '../message-parts.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
-import { parseConversationApprovalMode } from '../sandbox-policy.js'
+import { parseConversationApprovalMode, storedApprovalMode } from '../sandbox-policy.js'
 
 export const CONVERSATION_HARNESSES: readonly HarnessId[] = ['mock', 'opencode']
 
@@ -238,10 +238,7 @@ export function rowToConversation(row: ConversationRow): Conversation {
   conversation.pinnedAt = row.pinned_at ?? null
   if (row.archived_at) conversation.archivedAt = row.archived_at
   if (row.cold_archived_at) conversation.coldArchivedAt = row.cold_archived_at
-  conversation.approvalMode =
-    row.approval_mode === 'auto_sandbox' || row.approval_mode === 'auto_all'
-      ? row.approval_mode
-      : 'ask'
+  conversation.approvalMode = storedApprovalMode(row.approval_mode)
   return conversation
 }
 
@@ -1610,10 +1607,7 @@ export function registerConversationRoutes(
           : parseConversationModel(body.model)
         : row.model
       const planMode = hasPlanMode ? parseConversationPlanMode(body.planMode) : row.plan_mode === 1
-      const currentApprovalMode: ConversationApprovalMode =
-        row.approval_mode === 'auto_sandbox' || row.approval_mode === 'auto_all'
-          ? row.approval_mode
-          : 'ask'
+      const currentApprovalMode = storedApprovalMode(row.approval_mode)
       const approvalMode: ConversationApprovalMode = hasApprovalMode
         ? parseConversationApprovalMode(body.approvalMode)
         : currentApprovalMode

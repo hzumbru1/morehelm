@@ -91,7 +91,7 @@ describe('schema v10 → v11 migration (projects)', () => {
       'SELECT version FROM schema_migrations ORDER BY version',
     )
     expect(versions.map((row) => row.version)).toContain(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBe('60')
+    expect(SCHEMA_VERSION).toBe('61')
 
     // The legacy row survived, byte-for-byte, still conversation-scoped.
     const legacy = await db.get<{

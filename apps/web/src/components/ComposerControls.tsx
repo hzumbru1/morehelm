@@ -21,6 +21,9 @@ export interface ComposerConnectorItem {
 }
 
 export interface ComposerControlsProps {
+  /** What can be added to the message, listed first. */
+  actions: readonly { label: string; disabled?: boolean; onSelect: () => void }[]
+
   /** Disable all controls (e.g. archived conversation). */
   disabled?: boolean
   /** True while a run is actively streaming (locks tools that cannot change mid-run). */
@@ -62,25 +65,15 @@ export interface ComposerControlsProps {
   /** Optional callback to open the full MCP & Connectors dialog. */
   onOpenConnectorsDialog?: () => void
 
-  /** Active working folder path and optional picker shortcut. */
-  workingFolder?: string | null
-  canPickWorkingFolder?: boolean
-  workingFolderBusy?: boolean
-  onPickWorkingFolder?: () => void
+  /** Voice mode; absent where the surface has none. */
+  voice?: { enabled: boolean; available: boolean; onToggle: () => void }
 
-  /** Per-message reasoning effort level. */
-  effort: ComposerEffort
-  onEffortChange: (effort: ComposerEffort) => void
-  /** Per-message response verbosity / style. */
-  responseStyle: ComposerResponseStyle
-  onResponseStyleChange: (style: ComposerResponseStyle) => void
-  /** Optional hint displayed inside the Effort & Style popover. */
-  effortHint?: string
-  /** Hide the Tools & Connectors popover button when a surface only wants Effort & Style. */
-  hideTools?: boolean
+  /** Response verbosity; absent where the surface does not send one. */
+  responseStyle?: ComposerResponseStyle
+  onResponseStyleChange?: (style: ComposerResponseStyle) => void
 }
 
-const EFFORT_OPTIONS: readonly { value: ComposerEffort; label: string; hint: string }[] = [
+export const EFFORT_OPTIONS: readonly { value: ComposerEffort; label: string; hint: string }[] = [
   { value: 'low', label: 'Low', hint: 'Faster replies with light reasoning.' },
   { value: 'medium', label: 'Medium', hint: 'Balanced reasoning depth (default).' },
   { value: 'high', label: 'High', hint: 'Deeper multi-step analysis before answering.' },
@@ -91,26 +84,6 @@ const STYLE_OPTIONS: readonly { value: ComposerResponseStyle; label: string; hin
   { value: 'normal', label: 'Normal', hint: 'Balanced clarity and detail (default).' },
   { value: 'detailed', label: 'Detailed', hint: 'Thorough explanations with full context.' },
 ]
-
-const EFFORT_LABELS: Record<ComposerEffort, string> = {
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-}
-
-const STYLE_LABELS: Record<ComposerResponseStyle, string> = {
-  concise: 'Concise',
-  normal: 'Normal',
-  detailed: 'Detailed',
-}
-
-function shortFolderLabel(folder: string): string {
-  const normalized = folder.replace(/\\/g, '/').replace(/\/+$/, '')
-  if (!normalized) return folder
-  const parts = normalized.split('/').filter(Boolean)
-  if (parts.length <= 2) return normalized
-  return `…/${parts.slice(-2).join('/')}`
-}
 
 function handleSegmentedKeyDown<T extends string>(
   event: KeyboardEvent<HTMLButtonElement>,
@@ -139,13 +112,50 @@ function handleSegmentedKeyDown<T extends string>(
   }
 }
 
+/** One choice out of a few, as a row of buttons with the chosen one explained. */
+export function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  disabled = false,
+  onChange,
+}: {
+  label: string
+  options: readonly { value: T; label: string; hint: string }[]
+  value: T
+  disabled?: boolean
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="composer-controls-section">
+      <span className="composer-popover-title">{label}</span>
+      <div className="composer-segmented" role="radiogroup" aria-label={label}>
+        {options.map((option, index) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={value === option.value}
+            disabled={disabled}
+            className={value === option.value ? 'composer-segmented-btn selected' : 'composer-segmented-btn'}
+            onClick={() => onChange(option.value)}
+            onKeyDown={(event) => handleSegmentedKeyDown(event, options, index, onChange)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="muted small composer-popover-note">{options.find((option) => option.value === value)?.hint}</p>
+    </div>
+  )
+}
+
 /**
- * Compact Claude Desktop-style toolbar control group for the chat composer:
- * 1. Tools & Connectors popover (Web Search, Deep Research, Computer Use,
- *    My Chrome, per-chat MCP & hub connectors, and Working folder shortcut).
- * 2. Thinking / Effort & Response Style popover with crisp segmented controls.
+ * The message box's + menu: things to add to the message, then the tools the
+ * agent may use, then how it should answer.
  */
 export function ComposerControls({
+  actions,
   disabled = false,
   running = false,
   webSearchAvailable,
@@ -171,19 +181,11 @@ export function ComposerControls({
   connectorsDisabledNote,
   onToggleConnector,
   onOpenConnectorsDialog,
-  workingFolder,
-  canPickWorkingFolder = false,
-  workingFolderBusy = false,
-  onPickWorkingFolder,
-  effort,
-  onEffortChange,
+  voice,
   responseStyle,
   onResponseStyleChange,
-  effortHint,
-  hideTools = false,
 }: ComposerControlsProps) {
   const [toolsOpen, setToolsOpen] = useState(false)
-  const [effortOpen, setEffortOpen] = useState(false)
 
   const connectorList = connectors ?? []
   const connectorsSuspended = Boolean(connectorsDisabledNote)
@@ -204,100 +206,66 @@ export function ComposerControls({
   const showConnectors = Boolean(
     connectors !== undefined && (connectorList.length > 0 || onOpenConnectorsDialog),
   )
-  const showWorkingFolder = Boolean(
-    (workingFolder !== undefined && workingFolder !== null && workingFolder.trim().length > 0) ||
-      (canPickWorkingFolder && onPickWorkingFolder),
-  )
   const hasAnyToolControls =
     showWebSearch ||
     showDeepResearch ||
     showComputerUse ||
     showBrowserBridge ||
-    showConnectors ||
-    showWorkingFolder
-
-  const activeToolsCount =
-    (webSearchAvailable !== false && webSearchEnabled ? 1 : 0) +
-    (deepResearchAvailable && deepResearchEnabled ? 1 : 0) +
-    ((computerUseAvailable || computerUseEnabled) && computerUseEnabled ? 1 : 0) +
-    ((browserBridgeAvailable || browserBridgeEnabled) && browserBridgeEnabled ? 1 : 0) +
-    enabledConnectorsCount
-
-  const isCustomEffortOrStyle = effort !== 'medium' || responseStyle !== 'normal'
-  const effortChipLabel =
-    responseStyle === 'normal'
-      ? `Effort: ${EFFORT_LABELS[effort]}`
-      : `Effort: ${EFFORT_LABELS[effort]} · ${STYLE_LABELS[responseStyle]}`
-
-  const activeEffortHint =
-    EFFORT_OPTIONS.find((opt) => opt.value === effort)?.hint ?? ''
-  const activeStyleHint =
-    STYLE_OPTIONS.find((opt) => opt.value === responseStyle)?.hint ?? ''
+    Boolean(voice)
 
   return (
-    <div className="composer-controls" role="group" aria-label="Composer tools and reasoning controls">
-      {!hideTools && hasAnyToolControls ? (
-        <Popover
-          open={toolsOpen}
-          onOpenChange={setToolsOpen}
-          side="top"
-          align="start"
-          ariaLabel="Tools and connectors"
-          tooltip="Tools, connectors & working folder"
-          tooltipSide="top"
-          className="composer-controls-popover"
-          trigger={
-            <button
-              type="button"
-              className={activeToolsCount > 0 ? 'composer-chip-btn active' : 'composer-chip-btn'}
-              aria-label={
-                activeToolsCount > 0
-                  ? `Tools and connectors (${activeToolsCount} enabled)`
-                  : 'Tools and connectors'
-              }
-              disabled={disabled}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="14"
-                height="14"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <line x1="4" y1="6" x2="20" y2="6" />
-                <line x1="4" y1="12" x2="20" y2="12" />
-                <line x1="4" y1="18" x2="20" y2="18" />
-                <circle cx="9" cy="6" r="2" fill="currentColor" />
-                <circle cx="15" cy="12" r="2" fill="currentColor" />
-                <circle cx="11" cy="18" r="2" fill="currentColor" />
-              </svg>
-              <span className="composer-chip-label">Tools</span>
-              {activeToolsCount > 0 ? (
-                <Tag tone="accent" className="composer-tools-badge">
-                  {activeToolsCount}
-                </Tag>
-              ) : null}
-              <span className="composer-caret" aria-hidden="true">
-                ▾
-              </span>
-            </button>
-          }
+    <Popover
+      open={toolsOpen}
+      onOpenChange={setToolsOpen}
+      side="top"
+      align="start"
+      ariaLabel="Add to message and tools"
+      className="composer-controls-popover"
+      trigger={
+        <button
+          type="button"
+          className="composer-icon-btn ghost"
+          aria-label="Add attachment or option"
+          title="Add files, tools and options"
+          disabled={disabled}
         >
-          <div className="composer-controls-stack">
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+      }
+    >
+      <div className="composer-controls-stack">
+        <ul className="composer-popover-list">
+          {actions.map((action) => (
+            <li key={action.label}>
+              <button
+                type="button"
+                className="composer-popover-item"
+                disabled={action.disabled}
+                onClick={() => {
+                  setToolsOpen(false)
+                  action.onSelect()
+                }}
+              >
+                {action.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {hasAnyToolControls ? (
+          <>
             <div className="composer-controls-section">
-              <div className="composer-controls-section-head">
-                <span className="composer-popover-title">Tools &amp; capabilities</span>
-                {activeToolsCount > 0 ? (
-                  <Tag tone="accent">{activeToolsCount} active</Tag>
-                ) : (
-                  <Tag tone="neutral">Off</Tag>
-                )}
-              </div>
-
+              <span className="composer-popover-title">Tools</span>
               {showWebSearch ? (
                 <Switch
                   checked={webSearchAvailable !== false && webSearchEnabled}
@@ -381,6 +349,20 @@ export function ComposerControls({
                   }
                 />
               ) : null}
+
+              {voice ? (
+                <Switch
+                  checked={voice.enabled}
+                  onCheckedChange={voice.onToggle}
+                  disabled={disabled || !voice.available}
+                  label="Voice mode"
+                  description={
+                    voice.available
+                      ? 'Speaks finished replies aloud'
+                      : 'Needs a browser with speech, or text-to-speech on the hub'
+                  }
+                />
+              ) : null}
             </div>
 
             {showConnectors ? (
@@ -461,168 +443,18 @@ export function ComposerControls({
               </div>
             ) : null}
 
-            {showWorkingFolder ? (
-              <div className="composer-controls-section">
-                <span className="composer-popover-title">Working folder</span>
-                <div className="composer-folder-row">
-                  <span
-                    className="composer-folder-path"
-                    title={workingFolder?.trim() || 'Default workspace folder'}
-                  >
-                    {workingFolder?.trim()
-                      ? shortFolderLabel(workingFolder.trim())
-                      : 'Default workspace folder'}
-                  </span>
-                  {canPickWorkingFolder && onPickWorkingFolder ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={disabled || running || workingFolderBusy}
-                      onClick={() => {
-                        setToolsOpen(false)
-                        onPickWorkingFolder()
-                      }}
-                    >
-                      {workingFolder?.trim() ? 'Change…' : 'Choose…'}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </Popover>
-      ) : null}
-
-      <Popover
-        open={effortOpen}
-        onOpenChange={setEffortOpen}
-        side="top"
-        align="end"
-        ariaLabel="Thinking effort and response style"
-        tooltip="Thinking effort & response style"
-        tooltipSide="top"
-        className="composer-controls-popover"
-        trigger={
-          <button
-            type="button"
-            className={isCustomEffortOrStyle ? 'composer-chip-btn active' : 'composer-chip-btn'}
-            aria-label={`Reasoning effort ${EFFORT_LABELS[effort]}, response style ${STYLE_LABELS[responseStyle]}`}
+          </>
+        ) : null}
+        {responseStyle && onResponseStyleChange ? (
+          <Segmented
+            label="Response style"
+            options={STYLE_OPTIONS}
+            value={responseStyle}
             disabled={disabled}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              width="14"
-              height="14"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 3v3" />
-              <path d="M12 18v3" />
-              <path d="M4.93 4.93l2.12 2.12" />
-              <path d="M16.95 16.95l2.12 2.12" />
-              <path d="M3 12h3" />
-              <path d="M18 12h3" />
-              <path d="M4.93 19.07l2.12-2.12" />
-              <path d="M16.95 7.05l2.12-2.12" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-            <span className="composer-chip-label">{effortChipLabel}</span>
-            <span className="composer-caret" aria-hidden="true">
-              ▾
-            </span>
-          </button>
-        }
-      >
-        <div className="composer-controls-stack">
-          <div className="composer-controls-section">
-            <div className="composer-controls-section-head">
-              <span className="composer-popover-title">Thinking effort</span>
-              <Tag tone={effort === 'medium' ? 'neutral' : 'accent'}>
-                {EFFORT_LABELS[effort]}
-              </Tag>
-            </div>
-            <div className="composer-segmented" role="radiogroup" aria-label="Thinking effort">
-              {EFFORT_OPTIONS.map((option, index) => {
-                const selected = effort === option.value
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    disabled={disabled}
-                    className={
-                      selected ? 'composer-segmented-btn selected' : 'composer-segmented-btn'
-                    }
-                    onClick={() => onEffortChange(option.value)}
-                    onKeyDown={(event) =>
-                      handleSegmentedKeyDown(event, EFFORT_OPTIONS, index, onEffortChange)
-                    }
-                  >
-                    {option.label}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="muted small composer-popover-note">{activeEffortHint}</p>
-          </div>
-
-          <div className="composer-controls-section">
-            <div className="composer-controls-section-head">
-              <span className="composer-popover-title">Response style</span>
-              <Tag tone={responseStyle === 'normal' ? 'neutral' : 'accent'}>
-                {STYLE_LABELS[responseStyle]}
-              </Tag>
-            </div>
-            <div className="composer-segmented" role="radiogroup" aria-label="Response style">
-              {STYLE_OPTIONS.map((option, index) => {
-                const selected = responseStyle === option.value
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    disabled={disabled}
-                    className={
-                      selected ? 'composer-segmented-btn selected' : 'composer-segmented-btn'
-                    }
-                    onClick={() => onResponseStyleChange(option.value)}
-                    onKeyDown={(event) =>
-                      handleSegmentedKeyDown(event, STYLE_OPTIONS, index, onResponseStyleChange)
-                    }
-                  >
-                    {option.label}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="muted small composer-popover-note">{activeStyleHint}</p>
-          </div>
-
-          {effortHint ? (
-            <p className="muted small composer-popover-note">{effortHint}</p>
-          ) : null}
-
-          <div className="composer-popover-foot">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={disabled || !isCustomEffortOrStyle}
-              onClick={() => {
-                onEffortChange('medium')
-                onResponseStyleChange('normal')
-              }}
-            >
-              Reset defaults
-            </Button>
-          </div>
-        </div>
-      </Popover>
-    </div>
+            onChange={onResponseStyleChange}
+          />
+        ) : null}
+      </div>
+    </Popover>
   )
 }

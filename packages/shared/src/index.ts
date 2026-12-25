@@ -16,7 +16,8 @@ export type DeviceAccessLevel = 'read' | 'full'
 export type DeviceSandboxMode = 'none' | 'read-only' | 'workspace'
 export type DeviceSandboxBackend = 'auto' | 'container' | 'os-native'
 export type DeviceSandboxNetwork = 'none' | 'allowlist' | 'full'
-export type ConversationApprovalMode = 'ask' | 'auto_sandbox' | 'auto_all'
+/** `auto_edits` accepts file edits in the chat's folder and asks for the rest. */
+export type ConversationApprovalMode = 'ask' | 'auto_edits' | 'auto_sandbox' | 'auto_all'
 export interface DeviceSandboxPolicy {
   mode: DeviceSandboxMode
   backend: DeviceSandboxBackend

@@ -42,7 +42,7 @@ Beyond raw tools, teams rely on reusable SOPs, coding conventions, and domain pr
 ## 3. Member Self-Sync & Per-Chat Overrides
 
 - **One-Click Member Sync:** Members open **Account → Your MCP credentials & device sync** to choose which approved org MCPs, skills (`~/.config/opencode/skills/<slug>/SKILL.md`), and plugin bundles to sync to each Open Terminal workstation (unchecked or admin-disabled servers are cleanly removed with their secrets; local devices attach MCP servers per conversation without syncing).
-- **Per-Chat MCP Toggle:** Inside any conversation, click **`+` → MCP servers** in the composer bottom bar (or **`⋯` → MCP servers** in the top header / **Overview** in the right Workspace Panel) to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
+- **Per-Chat MCP Toggle:** Inside any conversation, click **`+`** in the composer bottom bar (or **`⋯` → MCP servers** in the top header / **Overview** in the right Workspace Panel) to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
 - **Governance Enforcement:** Any tool or MCP pattern blocked by **Settings → Workspace → Governance** takes precedence over individual chat toggles.
 
 ---

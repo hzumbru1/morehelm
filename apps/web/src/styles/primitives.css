@@ -311,7 +311,9 @@
   min-width: 0;
 }
 
-.ui-switch-row-disabled {
+/* The description often says why the switch is off, so it stays readable. */
+.ui-switch-row-disabled .ui-switch-label,
+.ui-switch-row-disabled .ui-switch {
   opacity: 0.55;
 }
 

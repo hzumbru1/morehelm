@@ -8,7 +8,9 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { homedir } from 'node:os'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import WebSocket, { WebSocketServer } from 'ws'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -40,6 +42,7 @@ import {
   isHubGuiToolName,
   parseConversationApprovalMode,
   parseDeviceSandboxPolicy,
+  isEditInsideFolder,
   resolveEffectiveApprovalDecision,
   validateSandboxWorkspaceRoot,
 } from '../src/sandbox-policy.js'
@@ -308,8 +311,9 @@ describe('sandbox-policy validation helpers', () => {
     )
   })
 
-  it('parseConversationApprovalMode accepts only ask | auto_sandbox | auto_all', () => {
+  it('parseConversationApprovalMode accepts only ask | auto_edits | auto_sandbox | auto_all', () => {
     expect(parseConversationApprovalMode('ask')).toBe('ask')
+    expect(parseConversationApprovalMode('auto_edits')).toBe('auto_edits')
     expect(parseConversationApprovalMode('auto_sandbox')).toBe('auto_sandbox')
     expect(parseConversationApprovalMode('auto_all')).toBe('auto_all')
     for (const bad of ['', 'auto', 'always', null, undefined, 123, true]) {
@@ -475,6 +479,76 @@ describe('resolveEffectiveApprovalDecision', () => {
 /* AcpHarness auto-approval, audit hook & defense-in-depth             */
 /* ------------------------------------------------------------------ */
 
+describe('Accept edits (auto_edits)', () => {
+  const inside = (
+    path: unknown,
+    { cwd = '/Users/alice/app', name = 'edit', locations }: { cwd?: string; name?: string; locations?: { path: string }[] } = {},
+  ) => isEditInsideFolder({ name, rawInput: typeof path === 'string' ? { path } : path, locations }, cwd)
+
+  it('recognises edits inside the chat folder, relative or absolute, on any system', () => {
+    expect(inside('src/a.ts')).toBe(true)
+    expect(inside('/Users/alice/app/src/a.ts')).toBe(true)
+    expect(inside({ filePath: 'src/a.ts' }, { name: 'write' })).toBe(true)
+    expect(inside({ patchText: '*** Begin Patch\n*** Update File: a.ts\n*** Add File: b/c.ts\n*** End Patch' }, { name: 'patch' })).toBe(true)
+    expect(inside('src\\a.ts', { cwd: 'C:\\Users\\alice\\app' })).toBe(true)
+    expect(inside('c:/users/ALICE/app/a.ts', { cwd: 'C:\\Users\\alice\\app' })).toBe(true)
+  })
+
+  it('refuses paths that leave the folder or cannot be placed', () => {
+    for (const path of ['../b.ts', 'src/../../b.ts', '/etc/hosts', '/Users/alice/app-other/a.ts', '~/.zshrc', '.', '', 'a\0b']) {
+      expect(inside(path), path).toBe(false)
+    }
+    expect(inside('D:\\a.ts', { cwd: 'C:\\Users\\alice\\app' })).toBe(false)
+    expect(inside({})).toBe(false)
+    expect(inside(null)).toBe(false)
+    expect(inside({ path: 'a.ts', filePath: '/etc/hosts' })).toBe(false)
+    expect(inside('a.ts', { locations: [{ path: '/etc/hosts' }] })).toBe(false)
+    expect(inside({ patchText: '*** Update File: a.ts\n*** Move to: ../b.ts' }, { name: 'patch' })).toBe(false)
+    expect(inside({ patchText: 'not a patch' }, { name: 'patch' })).toBe(false)
+  })
+
+  it('refuses a folder too broad to be a project, and tools that are not edits', () => {
+    for (const cwd of ['/', '/Users/alice', '/home/alice', 'C:\\', 'relative', '']) {
+      expect(inside('a.ts', { cwd }), cwd).toBe(false)
+    }
+    expect(inside('a.ts', { name: 'bash' })).toBe(false)
+    expect(inside('a.ts', { name: 'github_edit' })).toBe(false)
+  })
+
+  it('still asks for files that decide what runs or what the agent may do', () => {
+    for (const path of ['.git/hooks/pre-commit', 'sub/.git/config', '.GIT/config', '.opencode/plugin/x.ts', 'opencode.json', 'opencode.jsonc']) {
+      expect(inside(path), path).toBe(false)
+    }
+    expect(inside('.github/workflows/ci.yml')).toBe(true)
+    expect(inside('.gitignore')).toBe(true)
+  })
+
+  it('approves only those edits, below plan mode, sandbox and workspace rules', () => {
+    const base = {
+      approvalMode: 'auto_edits' as const,
+      planMode: false,
+      deviceSandboxMode: 'none' as const,
+      allowAutoApproveUnsandboxed: true,
+      toolName: 'edit',
+      isReadOnlyTool: false,
+      isHubGuiTool: false,
+      editInsideFolder: true,
+    }
+    expect(resolveEffectiveApprovalDecision(base)).toBe('auto_approve')
+    expect(resolveEffectiveApprovalDecision({ ...base, editInsideFolder: false })).toBe('ask')
+    expect(resolveEffectiveApprovalDecision({ ...base, editInsideFolder: undefined })).toBe('ask')
+    expect(resolveEffectiveApprovalDecision({ ...base, planMode: true })).toBe('deny_plan')
+    expect(resolveEffectiveApprovalDecision({ ...base, deviceSandboxMode: 'read-only' })).toBe('deny_readonly')
+    expect(resolveEffectiveApprovalDecision({ ...base, isHubGuiTool: true })).toBe('ask')
+    expect(resolveEffectiveApprovalDecision({ ...base, allowAutoApproveUnsandboxed: false })).toBe('ask')
+    expect(
+      resolveEffectiveApprovalDecision({ ...base, allowAutoApproveUnsandboxed: false, deviceSandboxMode: 'workspace' }),
+    ).toBe('auto_approve')
+    // Asking stays asking, wherever the edit is.
+    expect(resolveEffectiveApprovalDecision({ ...base, approvalMode: 'ask' })).toBe('ask')
+  })
+})
+
 describe('AcpHarness auto-approval enforcement', () => {
   async function runHarness(
     options: AcpHarnessOptions & { planMode?: boolean; answer?: 'allow_once' | 'reject_once' },
@@ -540,6 +614,31 @@ describe('AcpHarness auto-approval enforcement', () => {
       (e): e is Extract<StreamEvent, { type: 'tool.result' }> => e.type === 'tool.result',
     )
     expect(result?.ok).toBe(true)
+  })
+
+  it('AcpHarness accepts an edit in the chat folder under auto_edits, and still asks for everything else', async () => {
+    const run = (scenario: string | undefined, cwd: string | undefined, allowed = true) =>
+      runHarness({
+        command: fixtureCommand(scenario),
+        approvalMode: 'auto_edits',
+        deviceSandboxMode: 'none',
+        ...(cwd ? { cwd } : {}),
+        isAutoApproveUnsandboxedAllowed: async () => allowed,
+      })
+    const asked = (events: StreamEvent[]) => events.some((e) => e.type === 'permission.request')
+    const folder = mkdtempSync(join(tmpdir(), 'auto-edits-'))
+    try {
+      const edit = await run('edit', folder)
+      expect(asked(edit.events)).toBe(false)
+      expect(edit.events).toContainEqual(
+        expect.objectContaining({ type: 'permission.auto_approved', tool: 'edit', approvalMode: 'auto_edits' }),
+      )
+      expect(asked((await run(undefined, folder)).events)).toBe(true)
+      expect(asked((await run('edit', homedir())).events)).toBe(true)
+      expect(asked((await run('edit', folder, false)).events)).toBe(true)
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 
   it('AcpHarness denies mutating edit under read-only sandbox even when approvalMode=auto_all', async () => {
@@ -897,6 +996,22 @@ describe('Device, Conversation & Chat sandbox/auto-approval routes', () => {
     })
     expect(getRes.statusCode).toBe(200)
     expect((getRes.json() as Conversation).approvalMode).toBe('auto_sandbox')
+
+    // Accept edits is stored and read back by both routes.
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      headers: { cookie: alice.cookie },
+      payload: { deviceId: device.id, harness: 'mock', approvalMode: 'auto_edits', planMode: true },
+    })
+    expect(created.json()).toMatchObject({ approvalMode: 'auto_edits', planMode: true })
+    const kept = await app.inject({
+      method: 'PATCH',
+      url: `/api/conversations/${(created.json() as Conversation).id}`,
+      headers: { cookie: alice.cookie },
+      payload: { planMode: false },
+    })
+    expect(kept.json()).toMatchObject({ approvalMode: 'auto_edits' })
   })
 
   it('POST /api/conversations/:id/prompt refuses runs on sandboxMode=none device when org requireSandboxedDevices=true', async () => {

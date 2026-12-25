@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '60'
+export const SCHEMA_VERSION = '61'
 
 /** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2053,6 +2053,12 @@ CREATE INDEX IF NOT EXISTS idx_mcp_server_bundles_org
 -- Written and read by message-parts.ts; content stays the only copy of the text.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS parts_json TEXT;
 -- END schema v60.
+
+-- BEGIN schema v61: the 'auto_edits' approval mode ("Accept edits").
+ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_approval_mode_check;
+ALTER TABLE conversations ADD CONSTRAINT conversations_approval_mode_check
+  CHECK (approval_mode IN ('ask', 'auto_edits', 'auto_sandbox', 'auto_all'));
+-- END schema v61.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

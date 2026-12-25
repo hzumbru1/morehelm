@@ -37,7 +37,7 @@ import type {
   VoiceCapabilities,
   WebSearchSettingsView,
 } from '@overseeker/shared'
-import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelOptionSuffix, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelSwitchWarning, slashCommandQuery } from '@overseeker/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -93,6 +93,7 @@ import {
   uploadAttachment,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
+import { composerModeState } from '../composer-mode.js'
 import { chatShortcut, composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { CopyButton } from './CopyButton.js'
@@ -106,6 +107,7 @@ import {
   type ComposerEffort,
   type ComposerResponseStyle,
 } from './ComposerControls.js'
+import { ComposerSetup } from './ComposerSetup.js'
 import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
@@ -115,7 +117,7 @@ import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TerminalPanel } from './Terminal.js'
-import { VoiceModeControls, VoiceModeToggleButton } from './VoiceModeControls.js'
+import { VoiceModeControls } from './VoiceModeControls.js'
 import {
   EMPTY_REPLY_TIMELINE,
   extractArtifactsFromMessages,
@@ -132,9 +134,7 @@ import {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  Popover,
   ResizeHandle,
-  Select,
   Tag,
   Textarea,
   Tooltip,
@@ -153,6 +153,7 @@ export type WorkspaceRightTab =
 export interface InitialChatDraft {
   text: string
   files: File[]
+  effort?: ComposerEffort
 }
 
 interface ChatProps {
@@ -690,11 +691,10 @@ export function Chat({
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [planMode, setPlanMode] = useState<boolean>(conversation.planMode ?? false)
-  const [planBusy, setPlanBusy] = useState(false)
   const [approvalMode, setApprovalMode] = useState<ConversationApprovalMode>(
     conversation.approvalMode ?? 'ask',
   )
-  const [approvalModeBusy, setApprovalModeBusy] = useState(false)
+  const [modeBusy, setModeBusy] = useState(false)
   const [computerUse, setComputerUse] = useState<boolean>(conversation.computerUse ?? false)
   const [computerUseBusy, setComputerUseBusy] = useState(false)
   const [browserBridge, setBrowserBridge] = useState<boolean>(conversation.browserBridge ?? false)
@@ -721,7 +721,6 @@ export function Chat({
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [renameDraft, setRenameDraft] = useState(conversation.title)
   const [renameBusy, setRenameBusy] = useState(false)
-  const [devicePopoverOpen, setDevicePopoverOpen] = useState(false)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
@@ -1301,44 +1300,37 @@ export function Chat({
    * reason. Applies from the next run, like the model picker.
    */
   /**
-   * Toggle plan mode (PATCHes the conversation; applies from the next run,
-   * like the model picker). A rejected value restores the previous one and
-   * shows the reason.
+   * Change plan and approval mode in one request, so no run can start with
+   * half of it. Applies from the next run, like the model picker; a rejected
+   * change restores the previous one and shows the reason.
    */
-  async function handlePlanModeChange(next: boolean) {
-    if (planBusy || running) return
-    const previous = planMode
-    if (next === previous) return
-    setPlanBusy(true)
-    setPlanMode(next)
+  async function handleModeChange(next: { planMode: boolean; approvalMode: ConversationApprovalMode }) {
+    if (modeBusy || running || conversation.ephemeral || conversation.sharedWithMe) return
+    const previous = { planMode, approvalMode }
+    // Plan reads only, so the agent does not get the desktop as well.
+    const dropComputerUse = next.planMode && computerUse
+    setModeBusy(true)
+    setPlanMode(next.planMode)
+    setApprovalMode(next.approvalMode)
     try {
-      const updated = await updateConversation(conversation.id, { planMode: next })
+      const updated = await updateConversation(conversation.id, {
+        ...next,
+        ...(dropComputerUse ? { computerUse: false } : {}),
+      })
       setPlanMode(updated.planMode ?? false)
+      setApprovalMode(updated.approvalMode ?? 'ask')
       onPlanModeChanged?.(updated.planMode ?? false)
+      onApprovalModeChanged?.(updated.approvalMode ?? 'ask')
+      if (dropComputerUse) {
+        setComputerUse(updated.computerUse ?? false)
+        onComputerUseChanged?.(updated.computerUse ?? false)
+      }
     } catch (err) {
-      setPlanMode(previous)
+      setPlanMode(previous.planMode)
+      setApprovalMode(previous.approvalMode)
       setError(errorMessage(err))
     } finally {
-      setPlanBusy(false)
-    }
-  }
-
-  async function handleApprovalModeChange(next: ConversationApprovalMode) {
-    if (approvalModeBusy || running || conversation.ephemeral || conversation.sharedWithMe) return
-    const previous = approvalMode
-    if (next === previous) return
-    setApprovalModeBusy(true)
-    setApprovalMode(next)
-    try {
-      const updated = await updateConversation(conversation.id, { approvalMode: next })
-      const resolved = updated.approvalMode ?? 'ask'
-      setApprovalMode(resolved)
-      onApprovalModeChanged?.(resolved)
-    } catch (err) {
-      setApprovalMode(previous)
-      setError(errorMessage(err))
-    } finally {
-      setApprovalModeBusy(false)
+      setModeBusy(false)
     }
   }
 
@@ -1518,7 +1510,16 @@ export function Chat({
     setComputerUseBusy(true)
     setComputerUse(next)
     try {
-      const updated = await updateConversation(conversation.id, { computerUse: next })
+      // Plan reads only, so turning the desktop on leaves it.
+      const leavePlan = next && planMode
+      const updated = await updateConversation(conversation.id, {
+        computerUse: next,
+        ...(leavePlan ? { planMode: false } : {}),
+      })
+      if (leavePlan) {
+        setPlanMode(updated.planMode ?? false)
+        onPlanModeChanged?.(updated.planMode ?? false)
+      }
       const enabled = updated.computerUse ?? false
       setComputerUse(enabled)
       onComputerUseChanged?.(enabled)
@@ -2026,7 +2027,8 @@ export function Chat({
           if (!cancelled) setAttaching(false)
         }
         if (!cancelled && (initialDraft.text.trim() || uploaded.length > 0)) {
-          await submitPromptText(initialDraft.text.trim(), uploaded)
+          if (initialDraft.effort) setEffort(initialDraft.effort)
+          await submitPromptText(initialDraft.text.trim(), uploaded, { effort: initialDraft.effort })
         }
       } catch (err: unknown) {
         if (!cancelled) {
@@ -2143,7 +2145,7 @@ export function Chat({
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { alreadyStarted?: boolean } = {},
+    options: { alreadyStarted?: boolean; effort?: ComposerEffort } = {},
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
 
@@ -2190,7 +2192,7 @@ export function Chat({
           conversation.id,
           text,
           attachments.map((attachment) => attachment.id),
-          { effort, responseStyle },
+          { effort: options.effort ?? effort, responseStyle },
         )
         if (result.queued) {
           // The device is down and the prompt was queued server-side (not
@@ -2603,17 +2605,16 @@ export function Chat({
   const activeProjectName = projectId
     ? (projects.find((project) => project.id === projectId)?.name ?? null)
     : null
-  const activeMode: 'standard' | 'plan' | 'computer_use' = planMode
-    ? 'plan'
-    : computerUse
-      ? 'computer_use'
-      : 'standard'
-  const activeModeLabel =
-    activeMode === 'plan'
-      ? 'Plan'
-      : activeMode === 'computer_use'
-        ? 'Computer use'
-        : 'Standard'
+  const deviceSandbox: DeviceSandboxMode = device?.sandbox?.mode ?? 'none'
+  // Temporary chats always ask, and cannot change that.
+  const modeState = conversation.ephemeral
+    ? null
+    : composerModeState({
+        planMode,
+        approvalMode,
+        sandbox: deviceSandbox,
+        allowUnsandboxed: orgGovernance?.allowAutoApproveUnsandboxed !== false,
+      })
   const canPickFolder =
     conversation.harness === 'opencode' &&
     (device?.kind === 'open-terminal' || device?.kind === 'local')
@@ -2730,19 +2731,28 @@ export function Chat({
     }
   }
 
-  async function handleSelectMode(nextMode: 'standard' | 'plan' | 'computer_use') {
-    if (nextMode === activeMode) return
-    if (nextMode === 'plan') {
-      if (computerUse) await handleComputerUseChange(false)
-      await handlePlanModeChange(true)
-    } else if (nextMode === 'computer_use') {
-      if (planMode) await handlePlanModeChange(false)
-      await handleComputerUseChange(true)
-    } else {
-      if (planMode) await handlePlanModeChange(false)
-      if (computerUse) await handleComputerUseChange(false)
-    }
-  }
+  const cannotAttach = running || attaching || Boolean(conversation.archivedAt)
+  const composerActions = [
+    {
+      label: attaching ? 'Attaching…' : 'Attach file…',
+      disabled: cannotAttach || Boolean(conversation.ephemeral),
+      onSelect: () => fileInputRef.current?.click(),
+    },
+    ...(conversation.ephemeral
+      ? []
+      : [
+          {
+            label: 'Capture screenshot',
+            disabled: cannotAttach,
+            onSelect: () => void handleCaptureScreen(),
+          },
+          {
+            label: 'Use saved assistant…',
+            disabled: running || Boolean(conversation.archivedAt),
+            onSelect: () => void handleAssistantPickerOpenChange(true),
+          },
+        ]),
+  ]
 
   function triggerMarkdownExport() {
     const anchor = document.createElement('a')
@@ -3634,7 +3644,12 @@ export function Chat({
         onDragLeave={handleComposerDragLeave}
         onDrop={handleComposerDrop}
       >
-        {pendingAttachments.length > 0 || cwd.trim() || activeProjectName || computerUse || browserBridge ? (
+        {pendingAttachments.length > 0 ||
+        activeProjectName ||
+        computerUse ||
+        browserBridge ||
+        activeToolsCount > 0 ||
+        responseStyle !== 'normal' ? (
           <div className="composer-chips" aria-label="Active prompt context">
             {browserBridge ? (
               <span className="pending-attachment">
@@ -3652,17 +3667,6 @@ export function Chat({
                   ×
                 </button>
               </span>
-            ) : null}
-            {cwd.trim() ? (
-              <button
-                type="button"
-                className="pending-attachment composer-chip-link"
-                title={`Working folder: ${cwd}`}
-                disabled={cwdBusy || running || conversation.ephemeral}
-                onClick={() => setFolderPickerOpen(true)}
-              >
-                Folder: {shortChatPath(cwd)}
-              </button>
             ) : null}
             {activeProjectName ? (
               <button
@@ -3684,6 +3688,30 @@ export function Chat({
               >
                 Computer use · View Desktop
               </button>
+            ) : null}
+            {activeToolsCount > 0 && !planMode ? (
+              <button
+                type="button"
+                className="pending-attachment composer-chip-link"
+                title="Choose connected tools for this chat"
+                disabled={running || mcpBusy}
+                onClick={() => setMcpPickerOpen(true)}
+              >
+                {activeToolsCount === 1 ? '1 connected tool' : `${activeToolsCount} connected tools`}
+              </button>
+            ) : null}
+            {responseStyle !== 'normal' ? (
+              <span className="pending-attachment">
+                {responseStyle === 'concise' ? 'Concise replies' : 'Detailed replies'}
+                <button
+                  type="button"
+                  className="ghost small"
+                  aria-label="Back to normal replies"
+                  onClick={() => setResponseStyle('normal')}
+                >
+                  ×
+                </button>
+              </span>
             ) : null}
             {pendingAttachments.map((attachment) => (
               <span key={attachment.id} className="pending-attachment">
@@ -3747,6 +3775,12 @@ export function Chat({
         {attachError ? <div className="error">{attachError}</div> : null}
         {modelNote && !modelsLoading && !conversation.archivedAt ? (
           <Banner tone="warn">{modelNote.text}</Banner>
+        ) : null}
+        {device && deviceSandbox === 'none' && orgGovernance?.requireSandboxedDevices ? (
+          <Banner tone="warn">
+            Your workspace only allows computers with a sandbox, so this chat cannot run until{' '}
+            {device.name} has one.
+          </Banner>
         ) : null}
         {busyNotice ? (
           <p className="muted small" role="status">
@@ -3842,206 +3876,27 @@ export function Chat({
           onError={(msg) => setAttachError(msg)}
         />
 
+        {modeState?.note ? <p className="muted small composer-hint">{modeState.note}</p> : null}
+
         <div className="composer-bar">
           <div className="composer-bar-left">
-            <DropdownMenu
-              side="top"
-              align="start"
-              ariaLabel="Add attachment or prompt option"
-              trigger={
-                <button
-                  type="button"
-                  className="composer-icon-btn ghost"
-                  aria-label="Add attachment or option"
-                  title="Attach file, screenshot, working folder, saved assistant, or MCPs"
-                  disabled={running || attaching || Boolean(conversation.archivedAt)}
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="16"
-                    height="16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                </button>
-              }
-            >
-              <DropdownMenuItem
-                disabled={running || attaching || Boolean(conversation.ephemeral)}
-                onSelect={() => fileInputRef.current?.click()}
-              >
-                {attaching ? 'Attaching…' : 'Attach file…'}
-              </DropdownMenuItem>
-              {!conversation.ephemeral ? (
-                <DropdownMenuItem
-                  disabled={running || attaching || Boolean(conversation.archivedAt)}
-                  onSelect={() => void handleCaptureScreen()}
-                >
-                  Capture screenshot
-                </DropdownMenuItem>
-              ) : null}
-              {canPickFolder && device && !conversation.ephemeral ? (
-                <DropdownMenuItem
-                  disabled={cwdBusy || running}
-                  onSelect={() => setFolderPickerOpen(true)}
-                >
-                  Working folder…
-                </DropdownMenuItem>
-              ) : null}
-              {!conversation.ephemeral ? (
-                <DropdownMenuItem
-                  disabled={running || Boolean(conversation.archivedAt)}
-                  onSelect={() => void handleAssistantPickerOpenChange(true)}
-                >
-                  Use saved assistant…
-                </DropdownMenuItem>
-              ) : null}
-              {!conversation.ephemeral && hasMcpOrConnectors ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    disabled={running || mcpBusy}
-                    onSelect={() => setMcpPickerOpen(true)}
-                  >
-                    MCP &amp; connectors ({planMode ? 'off in plan' : `${activeToolsCount}/${totalToolsCount}`})
-                  </DropdownMenuItem>
-                </>
-              ) : null}
-            </DropdownMenu>
-
-            <Popover
-              open={devicePopoverOpen}
-              onOpenChange={setDevicePopoverOpen}
-              side="top"
-              align="start"
-              ariaLabel="Conversation computer"
-              className="composer-popover"
-              trigger={
-                <button
-                  type="button"
-                  className="composer-chip-btn"
-                  aria-label={`Computer: ${device?.name ?? 'Unknown device'}`}
-                  title="Active computer for this conversation (click to start or fork on another computer)"
-                >
-                  <span className={`dot ${device?.status ?? 'unknown'}`} aria-hidden="true" />
-                  <span className="composer-chip-label">{device?.name ?? 'Unknown device'}</span>
-                  <span className="composer-caret" aria-hidden="true">▾</span>
-                </button>
-              }
-            >
-              <div className="composer-popover-body">
-                <div className="composer-popover-title">Active computer</div>
-                <p className="muted small composer-popover-note">
-                  This conversation runs on <strong>{device?.name ?? 'Unknown device'}</strong>.
-                  Start a new chat on another computer below:
-                </p>
-                {runnableForkDevices.length > 0 ? (
-                  <ul className="composer-popover-list">
-                    {runnableForkDevices.map((candidate) => {
-                      const isCurrent = candidate.id === conversation.deviceId
-                      return (
-                        <li key={candidate.id}>
-                          <button
-                            type="button"
-                            className={
-                              isCurrent
-                                ? 'composer-popover-item selected'
-                                : 'composer-popover-item'
-                            }
-                            onClick={() => {
-                              setDevicePopoverOpen(false)
-                              if (!isCurrent) onStartNewChatOnDevice?.(candidate.id)
-                            }}
-                          >
-                            <span className={`dot ${candidate.status}`} aria-hidden="true" />
-                            <span className="composer-popover-item-name">{candidate.name}</span>
-                            <span className="muted small">
-                              {isCurrent ? 'Current' : 'New chat'}
-                            </span>
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                ) : null}
-                {onOpenDevices ? (
-                  <div className="composer-popover-foot">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setDevicePopoverOpen(false)
-                        onOpenDevices()
-                      }}
-                    >
-                      Manage devices…
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </Popover>
-
-            {conversation.harness === 'opencode' ? (
-              <select
-                className="composer-select"
-                aria-label="Model for this conversation"
-                title={
-                  chosenModel
-                    ? modelFactsLine(chosenModel) || `Model: ${chosenModel.name}`
-                    : 'Model for the next run'
-                }
-                value={model ?? ''}
-                disabled={modelBusy || running || modelsLoading || Boolean(conversation.archivedAt)}
-                onChange={(event) => void handleModelChange(event.target.value)}
-              >
-                <option value="">
-                  {modelsLoading
-                    ? 'Loading models…'
-                    : `Default${providers?.defaultModel ? ` (${shortChatModel(providers.defaultModel)})` : ''}`}
-                </option>
-                {(providers?.providers ?? []).filter((p) => p.models.length > 0).map((provider) => (
-                  <optgroup key={provider.id} label={provider.name}>
-                    {provider.models.map((candidate) => (
-                      <option key={candidate.id} value={candidate.id}>
-                        {candidate.name}
-                        {modelOptionSuffix(candidate)}
-                        {providers?.defaultModel === candidate.id ? ' (default)' : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-                {model !== null &&
-                !(providers?.providers ?? []).some((provider) =>
-                  provider.models.some((candidate) => candidate.id === model),
-                ) ? (
-                  <option value={model}>{model} (no longer offered)</option>
-                ) : null}
-              </select>
-            ) : null}
-          </div>
-
-          <div className="composer-bar-right">
             <ComposerControls
               disabled={Boolean(conversation.archivedAt)}
               running={running}
+              actions={composerActions}
               webSearchAvailable={webSearchConfigured}
               webSearchEnabled={webSearchConfigured && !planMode}
               onToggleWebSearch={webSearchConfigured ? undefined : () => {}}
               deepResearchAvailable={Boolean(onOpenResearch) && !conversation.ephemeral}
               onOpenDeepResearch={onOpenResearch}
               computerUseAvailable={
-                conversation.harness === 'opencode' && device?.kind === 'open-terminal'
+                conversation.harness === 'opencode' &&
+                device?.kind === 'open-terminal' &&
+                !conversation.ephemeral
               }
               computerUseEnabled={computerUse}
               computerUseBusy={computerUseBusy}
-              onToggleComputerUse={(enabled) =>
-                handleSelectMode(enabled ? 'computer_use' : 'standard')
-              }
+              onToggleComputerUse={handleComputerUseChange}
               browserBridgeAvailable={
                 conversation.harness === 'opencode' &&
                 !conversation.ephemeral &&
@@ -4064,69 +3919,65 @@ export function Chat({
                   ? () => setMcpPickerOpen(true)
                   : undefined
               }
-              workingFolder={canPickFolder ? cwd : undefined}
-              canPickWorkingFolder={canPickFolder && Boolean(device) && !conversation.ephemeral}
-              workingFolderBusy={cwdBusy}
-              onPickWorkingFolder={() => setFolderPickerOpen(true)}
-              effort={effort}
-              onEffortChange={setEffort}
-              responseStyle={responseStyle}
+              voice={{
+                enabled: voiceModeEnabled,
+                available: voiceModeAvailable,
+                onToggle: () => setVoiceModeEnabled((on) => !on),
+              }}
+              responseStyle={conversation.ephemeral ? undefined : responseStyle}
               onResponseStyleChange={setResponseStyle}
             />
-
-            {conversation.harness === 'opencode' ? (
-              <DropdownMenu
-                side="top"
-                align="end"
-                ariaLabel="Run mode"
-                trigger={
-                  <button
-                    type="button"
-                    className={
-                      activeMode !== 'standard'
-                        ? 'composer-chip-btn active'
-                        : 'composer-chip-btn'
-                    }
-                    aria-label={`Mode: ${activeModeLabel}`}
-                    title="Choose agent execution mode"
-                    disabled={planBusy || computerUseBusy || Boolean(conversation.archivedAt) || (running && !computerUse)}
-                  >
-                    <span className="composer-chip-label">{activeModeLabel}</span>
-                    <span className="composer-caret" aria-hidden="true">▾</span>
-                  </button>
-                }
-              >
-                <DropdownMenuItem
-                  disabled={running && !computerUse}
-                  onSelect={() => void handleSelectMode('standard')}
-                >
-                  {activeMode === 'standard' ? '✓ ' : ''}Standard — full coding &amp; tools
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={running}
-                  onSelect={() => void handleSelectMode('plan')}
-                >
-                  {activeMode === 'plan' ? '✓ ' : ''}Plan — read-only planning
-                </DropdownMenuItem>
-                {device?.kind === 'open-terminal' ? (
-                  <DropdownMenuItem
-                    disabled={running && !computerUse}
-                    onSelect={() => void handleSelectMode('computer_use')}
-                  >
-                    {activeMode === 'computer_use' ? '✓ ' : ''}Computer use — desktop GUI
-                  </DropdownMenuItem>
-                ) : null}
-              </DropdownMenu>
-            ) : null}
-
-            <VoiceModeToggleButton
-              enabled={voiceModeEnabled}
-              available={voiceModeAvailable}
+            <ComposerSetup
               disabled={Boolean(conversation.archivedAt)}
-              phase={running ? 'thinking' : 'idle'}
-              onToggle={() => setVoiceModeEnabled((v) => !v)}
+              where={{
+                name: device?.name ?? 'Unknown device',
+                status: device?.status ?? 'unknown',
+                sandbox: deviceSandbox,
+                computers: runnableForkDevices.map((candidate) => ({
+                  id: candidate.id,
+                  name: candidate.name,
+                  status: candidate.status,
+                  current: candidate.id === conversation.deviceId,
+                  hint: candidate.id === conversation.deviceId ? 'This chat' : 'New chat',
+                })),
+                note: 'A chat stays on one computer. Choosing another starts a new chat there.',
+                onPick: (id) => onStartNewChatOnDevice?.(id),
+                folder: cwd.trim(),
+                onPickFolder:
+                  canPickFolder && device && !conversation.ephemeral && !cwdBusy && !running
+                    ? () => setFolderPickerOpen(true)
+                    : undefined,
+                actions: onOpenDevices ? [{ label: 'Manage computers…', onSelect: onOpenDevices }] : [],
+              }}
+              model={
+                conversation.harness === 'opencode'
+                  ? {
+                      providers,
+                      loading: modelsLoading,
+                      value: model,
+                      disabled: modelBusy || running || modelsLoading,
+                      onChange: (id) => void handleModelChange(id ?? ''),
+                      effort: conversation.ephemeral
+                        ? undefined
+                        : { value: effort, onChange: setEffort },
+                    }
+                  : undefined
+              }
+              mode={
+                modeState
+                  ? {
+                      state: modeState,
+                      sandbox: deviceSandbox,
+                      computerName: device?.name ?? 'This computer',
+                      disabled: modeBusy || running,
+                      onChange: (settings) => void handleModeChange(settings),
+                    }
+                  : undefined
+              }
             />
+          </div>
 
+          <div className="composer-bar-right">
             <DictationButton
               compact
               disabled={Boolean(conversation.archivedAt) || running}
@@ -4176,83 +4027,6 @@ export function Chat({
             )}
           </div>
         </div>
-
-        {(() => {
-          const deviceSandboxMode: DeviceSandboxMode = device?.sandbox?.mode ?? 'none'
-          const deviceIsSandboxed =
-            deviceSandboxMode === 'workspace' || deviceSandboxMode === 'read-only'
-          const deviceSandboxLabel =
-            deviceSandboxMode === 'workspace'
-              ? 'Sandboxed: Workspace'
-              : deviceSandboxMode === 'read-only'
-                ? 'Sandboxed: Read-only'
-                : 'No Sandbox'
-          const deviceSandboxTitle =
-            deviceSandboxMode === 'workspace'
-              ? 'Isolated to one workspace folder (Container or OS sandbox).'
-              : deviceSandboxMode === 'read-only'
-                ? 'Inspect workspace files without write or network access.'
-                : 'Direct host access; required for local SolidWorks / Autodesk COM.'
-          const requireSandboxedDevices = orgGovernance?.requireSandboxedDevices === true
-          const allowAutoApproveUnsandboxed = orgGovernance?.allowAutoApproveUnsandboxed !== false
-          const overrideNotes: string[] = []
-          if (device && requireSandboxedDevices && !deviceIsSandboxed) {
-            overrideNotes.push(
-              'Workspace policy requires sandboxed devices — prompts on this No Sandbox device are blocked until it is sandboxed.',
-            )
-          }
-          if (planMode) {
-            overrideNotes.push('Plan mode overrides approvals (writes blocked).')
-          } else if (deviceSandboxMode === 'read-only' && approvalMode !== 'ask') {
-            overrideNotes.push('Read-only sandbox blocks write tools.')
-          } else if (approvalMode === 'auto_sandbox' && !deviceIsSandboxed) {
-            overrideNotes.push('Auto (sandbox) falls back to Ask on a No Sandbox device.')
-          } else if (
-            approvalMode === 'auto_all' &&
-            !deviceIsSandboxed &&
-            !allowAutoApproveUnsandboxed
-          ) {
-            overrideNotes.push(
-              'Workspace policy disables Auto (all) on No Sandbox devices — approvals fall back to Ask.',
-            )
-          }
-          const approvalOverrideNote = overrideNotes.join(' ')
-          return (
-            <div
-              className="composer-policy-strip"
-              aria-label="Device sandbox and tool approval policy"
-            >
-              {device ? (
-                <Tag tone={deviceIsSandboxed ? 'ok' : 'warn'} title={deviceSandboxTitle}>
-                  {deviceSandboxLabel}
-                </Tag>
-              ) : null}
-              {!conversation.ephemeral && !conversation.sharedWithMe ? (
-                <label className="composer-approval-group">
-                  <span className="muted small">Approvals</span>
-                  <Select
-                    className="composer-approval-select"
-                    aria-label="Tool approval mode"
-                    value={approvalMode}
-                    disabled={approvalModeBusy || running || Boolean(conversation.archivedAt)}
-                    onChange={(event) =>
-                      void handleApprovalModeChange(event.target.value as ConversationApprovalMode)
-                    }
-                  >
-                    <option value="ask">Ask</option>
-                    <option value="auto_sandbox">Auto (sandbox)</option>
-                    <option value="auto_all">Auto (all)</option>
-                  </Select>
-                </label>
-              ) : null}
-              {approvalOverrideNote ? (
-                <span className="muted small composer-policy-note" role="status">
-                  {approvalOverrideNote}
-                </span>
-              ) : null}
-            </div>
-          )
-        })()}
       </form>
       </div>
       )}
@@ -5045,17 +4819,6 @@ function isAutoOpenableArtifact(artifact: Artifact): boolean {
   if (artifact.kind !== 'code') return true
   const lineCount = artifact.content.length === 0 ? 0 : artifact.content.split('\n').length
   return lineCount >= 10 || artifact.content.length >= 360
-}
-
-function shortChatPath(path: string): string {
-  const parts = path.replace(/\/+$/, '').split('/').filter(Boolean)
-  if (parts.length <= 2) return path
-  return `…/${parts.slice(-2).join('/')}`
-}
-
-function shortChatModel(modelId: string): string {
-  const idx = modelId.lastIndexOf('/')
-  return idx >= 0 ? modelId.slice(idx + 1) : modelId
 }
 
 type PermissionOption = { id: string; label: string }

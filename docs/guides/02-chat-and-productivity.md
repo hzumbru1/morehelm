@@ -49,14 +49,21 @@ Opening Overseeker or clicking **+ New conversation** lands directly on a calm, 
 ![Overseeker Chat-First New Conversation canvas with unified sidebar and in-composer Computer, Model, and Mode controls](images/04-chat-workspace.png)
 
 ### Bottom Control Bar Inside the Composer
-- **`+` Add Menu:** Attach files/images, **Capture screenshot**, open the visual **Working folder** picker, assign a **Project**, insert a **Saved assistant**, configure per-chat **MCP servers**, or toggle **Temporary chat**.
-- **Computer Selector (`Workstation Mac ▾`):** Choose which registered computer runs a new conversation (automatically loading that device's available models). Inside an existing conversation, click the chip to jump straight into a new chat on another computer or manage devices.
-- **Model Selector:** Pick `Default` or any model discovered from your cloud providers and local servers (**Unsloth Studio**, Ollama, LM Studio, vLLM), with model facts on hover and overflow warnings before shrinking context windows.
-- **Mode Selector (`Standard ▾`):** Switch cleanly between **Standard** (full coding agent), **Plan** (read-only planning, no file edits/terminal/MCPs), and **Computer use** (approval-gated GUI desktop automation on Open Terminal devices).
+- **`+` Menu:** Attach files, **Capture screenshot**, insert a **Saved assistant**, and switch tools on or off: **Web search**, **Computer use**, **My Chrome**, connected **MCP servers**, **Voice mode** and **Response style**. On the home screen it also assigns a **Project** and starts a **Temporary chat**. What you switch on shows as a chip above the message.
+- **Computer (`Workstation Mac / acme-api ▾`):** Which computer the agent runs on, its folder, and whether it has a sandbox. A chat stays on one computer, so choosing another starts a new chat there.
+- **Model (`Model · Medium ▾`):** Any model from your cloud providers and local servers (**Unsloth Studio**, Ollama, LM Studio, vLLM), and how much the agent should think.
+- **Mode (`Ask first ▾`):** What the agent may do without asking.
+  - **Ask first:** asks whenever the agent requests permission. New chats start here.
+  - **Accept edits:** edits files in the chat's folder without asking, and asks before running commands. It still asks for edits elsewhere, and for `.git`, `.opencode` and `opencode.json`.
+  - **Plan:** reads and plans, and changes nothing.
+  - **Auto:** edits files and runs commands without asking. On a computer without a sandbox you confirm this first, because the agent can then run anything there.
+
+  Computer use and My Chrome always ask, whatever the mode. OpenCode decides when to request permission, so what it is set to allow on that computer runs without a request in every mode except Plan.
+- **On a phone:** one button opens Computer, Model and Mode together.
 - **Dictate & Send / Stop:** Click the compact microphone icon for local Whisper (`LOCAL_TRANSCRIBE_URL/CMD`) or browser Web Speech dictation, and press **Enter** or click **↑** to send (**■** to stop).
 
 ### Visual Folder Picker, Attachments & Turn Controls
-- **Visual Folder Picker:** Click **`+` → Working folder…** (or **Browse…** in the right Workspace Panel's **Overview** tab) to browse remote directories visually instead of typing paths by hand.
+- **Visual Folder Picker:** Click **Computer → Change…** (or **Browse…** in the right Workspace Panel's **Overview** tab) to browse remote directories visually instead of typing paths by hand.
 
 ![Visual remote folder picker modal for selecting a project working directory](images/05-folder-picker.png)
 
@@ -122,7 +129,7 @@ When an AI generates interactive HTML/SVG/JS widgets, dashboards, calculators, o
 
 The optional **Overseeker Desktop** app (Tauri, in `apps/desktop/`) adds native OS workflows on top of the web UI:
 - **Global Screenshot-to-Chat (`Cmd/Ctrl+Shift+S`):** Capture a region or window anywhere on your desktop and attach it directly into your active Overseeker chat (or New Conversation composer).
-- **Computer Use & Local Companion:** Select **Computer use** from the composer's **Mode** menu to attach approval-gated desktop tools and watch live in the right Workspace Panel's **Desktop** tab.
+- **Computer Use & Local Companion:** Switch on **Computer use** in the composer's **`+`** menu to attach approval-gated desktop tools and watch live in the right Workspace Panel's **Desktop** tab.
 - **Free Internal Code Signing & Self-Hosted Auto-Updates:** Companies can sign macOS, Windows, and Linux builds with their **internal PKI CA** (zero Apple/Windows commercial cert fees) and serve Ed25519-signed updates directly from Overseeker via `OVERSEEKER_UPDATES_DIR`. Follow [`docs/AGENT-INTERNAL-SIGNING.md`](../AGENT-INTERNAL-SIGNING.md).
 
 ---

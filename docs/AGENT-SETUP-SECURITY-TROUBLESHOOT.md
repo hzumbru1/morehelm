@@ -150,11 +150,12 @@ Every paired device declares an explicit sandbox policy (`mode`, `backend`, `net
 
 ### Per-Chat Auto-Approval Modes & Org Governance
 
-Each conversation carries an `approvalMode` (`ask` | `auto_sandbox` | `auto_all`) selectable from the chat composer strip (`PATCH /api/conversations/:id`):
+Each conversation carries an `approvalMode` (`ask` | `auto_edits` | `auto_sandbox` | `auto_all`) set by the **Mode** menu of the message box (`PATCH /api/conversations/:id`):
 
 - **`ask` (default):** Prompts the user for every tool permission request.
-- **`auto_sandbox`:** Automatically approves eligible tools (selecting `allow_once`, never blindly choosing `allow_always`) **only** when the active device is sandboxed (`workspace` or `read-only`). On `none` (unsandboxed) devices it automatically falls back to `ask`.
-- **`auto_all`:** Automatically approves eligible tools on sandboxed devices, and on `none` devices **only** if the organization enables `allowAutoApproveUnsandboxed`.
+- **`auto_edits`** (**Accept edits**): Approves only `edit`, `write` and `patch` calls whose every path is inside the chat's working folder, under the same device and organization rules as `auto_all`. It asks for everything else: commands, paths outside the folder or that cannot be placed, `.git`, `.opencode` and `opencode.json`, and any chat whose folder is a home directory or a whole disk. Paths are compared as text, so a symlink inside the folder can still lead out of it; use a `workspace` sandbox where that matters.
+- **`auto_sandbox`** (**Auto** on a sandboxed device): Automatically approves eligible tools (selecting `allow_once`, never blindly choosing `allow_always`) **only** when the active device is sandboxed (`workspace` or `read-only`). On `none` (unsandboxed) devices it automatically falls back to `ask`.
+- **`auto_all`** (**Auto** elsewhere, after a confirmation): Automatically approves eligible tools on sandboxed devices, and on `none` devices **only** if the organization enables `allowAutoApproveUnsandboxed`.
 
 **Non-bypassable guardrails & auditing:**
 1. **Plan mode always wins:** Mutating tools are denied in Plan mode even when `approvalMode` is `auto_all`.
@@ -162,7 +163,7 @@ Each conversation carries an `approvalMode` (`ask` | `auto_sandbox` | `auto_all`
 3. **GUI actions always prompt:** Computer-use and browser-bridge GUI tools never auto-approve.
 4. **Org Governance toggles (`PUT /api/org/governance` → Settings → Workspace → Governance):**
    - `requireSandboxedDevices` (boolean, default `false`): When `true`, refuses to start runs on any device with `sandbox.mode === 'none'` (`403 Forbidden`).
-   - `allowAutoApproveUnsandboxed` (boolean, default `true`): Controls whether `auto_all` is permitted to auto-approve tools on unsandboxed (`none`) devices. Set this to `false` in hardened deployments to force `ask` on unsandboxed devices (matching Security Audit Rubric item #11).
+   - `allowAutoApproveUnsandboxed` (boolean, default `true`): Controls whether `auto_all` and `auto_edits` are permitted to auto-approve tools on unsandboxed (`none`) devices. Set this to `false` in hardened deployments to force `ask` on unsandboxed devices (matching Security Audit Rubric item #11).
 5. **Audit trail:** Every auto-approved tool call emits a `permission.auto_approved` SSE event and records `chat.tool_auto_approved` (`{ conversationId, deviceId, tool, approvalMode, sandboxMode }` — never tool arguments or prompts) in `audit_events`. Device sandbox changes are audited under `device.sandbox_update` (`{ mode, backend, network, hasWorkspaceRoot }` — never raw host paths).
 
 ### Sandboxed 3D CAD Runner (`OVERSEEKER_CAD_RUNNER_IMAGE`)
