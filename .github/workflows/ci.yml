@@ -228,6 +228,11 @@ jobs:
             npm run build -w apps/desktop
           fi
 
+      # An app signed only by the linker reads as damaged once downloaded.
+      - name: Verify the macOS app signature
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict "${{ matrix.bundle-dir }}/macos/MoreHelm.app"
+
       - name: Validate update feed generation (signed builds)
         shell: bash
         env:

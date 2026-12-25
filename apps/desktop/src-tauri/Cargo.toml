@@ -1,6 +1,6 @@
 [package]
 name = "morehelm-desktop"
-version = "0.7.0"
+version = "0.8.0"
 description = "MoreHelm desktop shell (Tauri v2) — wraps the MoreHelm web UI and talks to a MoreHelm hub."
 authors = ["MoreHelm Contributors"]
 edition = "2021"

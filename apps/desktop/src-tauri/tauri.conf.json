@@ -41,7 +41,9 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-",
+      "hardenedRuntime": false
     },
     "windows": {
       "nsis": {
@@ -71,5 +73,5 @@
     }
   },
   "productName": "MoreHelm",
-  "version": "0.7.0"
+  "version": "0.8.0"
 }

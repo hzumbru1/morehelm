@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MoreHelm in Chrome",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Explicit per-tab bridge connecting approved Chrome tabs to your self-hosted MoreHelm hub.",
   "permissions": [
     "tabs",
