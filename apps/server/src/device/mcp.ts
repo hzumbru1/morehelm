@@ -32,7 +32,7 @@
  *   on-device value still hashes to the delivered one. If the device user
  *   changed it meanwhile, removal refuses instead of deleting their server.
  * - What the hub stores is the delivery record (`device_mcp_servers`: org,
- *   device, name, SHA-256 of the canonical delivered entry, timestamps) —
+ *   device, name, keyed hash of the canonical delivered entry, timestamps) —
  *   a hash identifies the delivered entry without carrying its secrets.
  *   The plaintext environment/headers are held only in memory for one
  *   delivery call and are never logged, returned or audited.
@@ -62,7 +62,8 @@ import {
   type OpenTerminalConfig,
 } from './open-terminal.js'
 import { withDeviceConfigLock } from './delivery-lock.js'
-import { OPENCODE_CONFIG_RELATIVE_PATH, sha256Hex } from './credentials.js'
+import { OPENCODE_CONFIG_RELATIVE_PATH } from './credentials.js'
+import { deliveryFingerprint, matchesDeliveryFingerprint } from './delivery-fingerprint.js'
 import {
   MCPB_MARKER_FILENAME,
   extractMcpbEntriesFromZip,
@@ -102,9 +103,9 @@ export function canonicalMcpServerJson(config: unknown): string {
   return JSON.stringify(canonicalize(config))
 }
 
-/** SHA-256 hex of a server entry's canonical JSON. Identifies a delivered entry; it cannot be used as a credential. */
+/** Stored fingerprint of a server entry's canonical JSON. Identifies a delivered entry; it cannot be used as a credential. */
 export function mcpServerHash(config: McpServerConfig): string {
-  return sha256Hex(canonicalMcpServerJson(config))
+  return deliveryFingerprint(canonicalMcpServerJson(config))
 }
 
 function canonicalize(value: unknown): unknown {
@@ -132,7 +133,7 @@ export interface MergeResult {
  * `mcp.servers.<name>`.
  *
  * `configText` is the file's current content (`null` when the file does not
- * exist yet). `deliveredHash` is the SHA-256 of a server entry this org
+ * exist yet). `deliveredHash` is the stored fingerprint of a server entry this org
  * previously delivered to this device (null when none was): an existing
  * entry whose hash matches it is the hub's own old entry and may be replaced
  * (update / enable-disable toggle); any other existing entry is the device
@@ -200,8 +201,7 @@ export function mergeMcpServer(
     )
   }
   if (existing !== undefined) {
-    const existingHash = sha256Hex(canonicalMcpServerJson(existing))
-    if (deliveredHash === null || existingHash !== deliveredHash) {
+    if (!matchesDeliveryFingerprint(canonicalMcpServerJson(existing), deliveredHash)) {
       if (!options?.force) return { status: 'already-present', json: null }
       overrode = true
     }
@@ -229,7 +229,7 @@ export interface RemoveResult {
  * Remove a previously delivered MCP server from an OpenCode config file's
  * text.
  *
- * `deliveredHash` is the SHA-256 of the entry the hub delivered. The entry
+ * `deliveredHash` is the stored fingerprint of the entry the hub delivered. The entry
  * is deleted only when the on-device value still hashes to it; `changed`
  * means the device user replaced the entry meanwhile and removal refuses
  * rather than deleting their server. `absent` means the file holds no entry
@@ -258,7 +258,7 @@ export function removeMcpServer(
       `device OpenCode config has an "mcp.servers.${name}" entry that is not an object; refusing to overwrite it`,
     )
   }
-  const overrode = sha256Hex(canonicalMcpServerJson(existing)) !== deliveredHash
+  const overrode = !matchesDeliveryFingerprint(canonicalMcpServerJson(existing), deliveredHash)
   if (overrode && !options?.force) {
     return { status: 'changed', json: null }
   }

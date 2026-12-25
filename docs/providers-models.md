@@ -131,8 +131,10 @@ owners/admins; `DELETE …/deliver` removes it):
   case. A device user's own `opencode auth login` key is therefore never
   destroyed or silently replaced.
 - What the hub records is `device_provider_credentials` (org, device,
-  provider, env var, SHA-256 of the delivered key, timestamps) — a hash
-  identifies the delivered key without being usable as one. Removal deletes
+  provider, env var, a hash of the delivered key, timestamps). The hash is
+  keyed with `INSTANCE_SECRET_KEY`, so a copy of the database alone is not
+  enough to guess a short key. Changing that key makes delivered entries read
+  as changed on the device until they are delivered again with force. Removal deletes
   the field only when the on-device value still hashes to the delivered key;
   if the device user replaced it meanwhile, removal answers 409 instead of
   deleting their key. The plaintext is never logged, returned or audited
@@ -357,7 +359,7 @@ channel as credential delivery:
   device user's own MCP server is therefore never destroyed or silently
   replaced.
 - What the hub records is `device_mcp_servers` (org, device, name, type,
-  SHA-256 of the canonical delivered entry, enabled flag, timestamps) — a
+  keyed hash of the canonical delivered entry, enabled flag, timestamps) — a
   hash identifies the delivered entry without carrying its secrets. Removal
   deletes the entry only when the on-device value still hashes to the
   delivered one; if the device user changed it meanwhile, removal answers

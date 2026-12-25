@@ -42,8 +42,8 @@ import {
   DeviceCredentialConfigError,
   mergeProviderApiKey,
   removeProviderApiKey,
-  sha256Hex,
 } from '../src/device/credentials.js'
+import { deliveryFingerprint } from '../src/device/delivery-fingerprint.js'
 import {
   DeviceMcpConfigError,
   mergeMcpServer,
@@ -103,7 +103,7 @@ describe('merge force semantics', () => {
 
     // Rotation (hash matches the delivered key) is not an override.
     const delivered = JSON.stringify({ provider: { anthropic: { apiKey: 'old-hub-key' } } })
-    const rotated = mergeProviderApiKey(delivered, 'anthropic', 'hub-key', sha256Hex('old-hub-key'), {
+    const rotated = mergeProviderApiKey(delivered, 'anthropic', 'hub-key', deliveryFingerprint('old-hub-key'), {
       force: true,
     })
     expect(rotated.status).toBe('merged')
@@ -122,7 +122,7 @@ describe('merge force semantics', () => {
 
   it('credentials: forced removal deletes a changed key', () => {
     const changed = JSON.stringify({ provider: { anthropic: { apiKey: 'replaced' } } })
-    const hash = sha256Hex('delivered-key')
+    const hash = deliveryFingerprint('delivered-key')
     expect(removeProviderApiKey(changed, 'anthropic', hash).status).toBe('changed')
     const forced = removeProviderApiKey(changed, 'anthropic', hash, { force: true })
     expect(forced.status).toBe('removed')
