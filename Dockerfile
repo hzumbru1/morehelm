@@ -98,7 +98,11 @@ ENV NODE_ENV=production \
 
 # Run the TypeScript entry point exactly like `npm start -w apps/server` does,
 # with the version pinned by package-lock.json (tsx@4.23.15).
-RUN npm install --global --no-fund --no-audit tsx@4.23.15
+# npm goes afterwards: nothing here runs it, and the packages bundled inside it
+# are the image's main source of known vulnerabilities.
+RUN npm install --global --no-fund --no-audit tsx@4.23.15 \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /root/.npm
 
 WORKDIR /app
 # Non-root runtime user (uid 1000, provided by the official image). /app and the
