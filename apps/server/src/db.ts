@@ -254,8 +254,8 @@ CREATE TABLE IF NOT EXISTS provider_credentials (
 -- Delivered provider credentials (Settings → Providers, remote delivery).
 -- One row per org, device and provider id: the record that the hub wrote its
 -- sealed key for this provider into the device's OpenCode config. The secret
--- itself is never stored here — secret_sha256 is the SHA-256 of the delivered
--- key, which identifies it (and guards removal against a key the device user
+-- itself is never stored here — secret_sha256 is a keyed hash of the delivered
+-- key (device/delivery-fingerprint.ts), which identifies it (and guards removal against a key the device user
 -- replaced meanwhile) without being usable as a credential. Rows are removed
 -- only by the undeliver endpoint; clearing the hub credential does not
 -- remove delivered copies — remove them per device first.
@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
 -- One row per org, device and server name: the record that the hub wrote
 -- this server into the device's OpenCode config (mcp.servers.<name>). The
 -- delivered entry itself is never stored here — config_sha256 is the
--- SHA-256 of its canonical JSON, which identifies it (and guards removal
+-- keyed hash of its canonical JSON (device/delivery-fingerprint.ts), which identifies it (and guards removal
 -- against an entry the device user changed meanwhile) without being usable
 -- as a credential. The type column is kept so the status endpoint can still
 -- list a delivery whose definition was deleted. Rows are removed only by the
@@ -326,7 +326,7 @@ CREATE TABLE IF NOT EXISTS device_mcp_servers (
 -- requires a Bearer key cannot be probed or run without it; the plaintext
 -- is never stored or returned. delivered_at / delivered_sha256 record a delivery of the
 -- endpoint into a remote device's OpenCode config (NULL when never
--- delivered, or for a local device, which needs no delivery): the SHA-256
+-- delivered, or for a local device, which needs no delivery): the keyed hash
 -- of the canonical delivered entry, which identifies it and guards
 -- removal against an entry the device user changed meanwhile. Rows are
 -- removed only by the endpoint delete endpoint, which refuses while a
@@ -2820,6 +2820,9 @@ async function applyMigration(tx: Db, kind: Backend['kind'] | undefined): Promis
   // A database that already carries v42 still gets the pass, and a
   // crash that left a delivery unflagged gets caught on the next boot.
   await flagUnchosenMcpDeliveries(tx)
+  // Imported here because settings.js, which it needs, imports this module.
+  const { upgradeDeliveryFingerprints } = await import('./device/delivery-fingerprint.js')
+  await upgradeDeliveryFingerprints(tx)
   await tx.run(
     `INSERT INTO schema_migrations (version, applied_at)
      VALUES ($1, $2)

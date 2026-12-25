@@ -61,7 +61,8 @@ import {
   type OpenTerminalConfig,
 } from './open-terminal.js'
 import { withDeviceConfigLock } from './delivery-lock.js'
-import { resolveOpencodeConfigPath, sha256Hex } from './credentials.js'
+import { resolveOpencodeConfigPath } from './credentials.js'
+import { deliveryFingerprint, matchesDeliveryFingerprint } from './delivery-fingerprint.js'
 
 /**
  * The device's OpenCode config cannot be merged safely (not valid JSON, or
@@ -75,9 +76,9 @@ export class DeviceLocalProviderConfigError extends Error {
   }
 }
 
-/** SHA-256 hex of a local-provider entry's canonical JSON. */
+/** Stored fingerprint of a local-provider entry's canonical JSON. */
 export function localProviderHash(entry: LocalProviderConfigEntry): string {
-  return sha256Hex(canonicalLocalProviderJson(entry))
+  return deliveryFingerprint(canonicalLocalProviderJson(entry))
 }
 
 export type MergeStatus = 'merged' | 'already-present'
@@ -95,7 +96,7 @@ export interface MergeResult {
  * `providers.<id>`.
  *
  * `configText` is the file's current content (`null` when the file does not
- * exist yet). `deliveredHash` is the SHA-256 of an entry this org previously
+ * exist yet). `deliveredHash` is the stored fingerprint of an entry this org previously
  * delivered to this device (null when none was): an existing entry whose hash
  * matches it is the hub's own old entry and may be replaced (re-deliver
  * after editing the endpoint); any other existing entry — under `providers`
@@ -155,7 +156,7 @@ export function mergeLocalProvider(
         `device OpenCode config has a "providers.${provider}" entry that is not an object; refusing to overwrite it`,
       )
     }
-    if (deliveredHash === null || sha256Hex(canonicalLocalProviderJson(existing)) !== deliveredHash) {
+    if (!matchesDeliveryFingerprint(canonicalLocalProviderJson(existing), deliveredHash)) {
       if (!options?.force) return { status: 'already-present', json: null }
       overrode = true
     }
@@ -183,7 +184,7 @@ export interface RemoveResult {
  * Remove a previously delivered local-provider entry from an OpenCode
  * config file's text.
  *
- * `deliveredHash` is the SHA-256 of the entry the hub delivered. The entry
+ * `deliveredHash` is the stored fingerprint of the entry the hub delivered. The entry
  * is deleted only when the on-device value still hashes to it; `changed`
  * means the device user replaced the entry meanwhile and removal refuses
  * rather than deleting their endpoint. `absent` means the file holds no
@@ -210,7 +211,7 @@ export function removeLocalProvider(
       `device OpenCode config has a "providers.${provider}" entry that is not an object; refusing to overwrite it`,
     )
   }
-  const overrode = sha256Hex(canonicalLocalProviderJson(existing)) !== deliveredHash
+  const overrode = !matchesDeliveryFingerprint(canonicalLocalProviderJson(existing), deliveredHash)
   if (overrode && !options?.force) {
     return { status: 'changed', json: null }
   }

@@ -1559,7 +1559,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
    * and nothing is written — unless the on-device entry is the one this org
    * previously delivered, which is the update case (the stored delivery
    * row's hash says so). The secrets are decrypted in memory for this call
-   * only; the delivery row stores only the entry's SHA-256, and the audit
+   * only; the delivery row stores only a keyed hash of it, and the audit
    * event carries only the name and device.
    *
    * `?force=true` is the hub-wins override (docs/providers-models.md):

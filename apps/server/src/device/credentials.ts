@@ -22,7 +22,7 @@
  * - The plaintext key is held only in memory for one delivery call and is
  *   never logged, returned, audited or stored. What the hub does store is
  *   the delivery record (`device_provider_credentials`: org, device,
- *   provider, env var, SHA-256 of the key, timestamps) — a hash identifies
+ *   provider, env var, keyed hash of the key, timestamps) — it identifies
  *   the delivered key without being usable as one.
  * - Delivery is a read-modify-write of the device's own config file: the
  *   existing file is read first (missing = start from `{}`), only the one
@@ -53,7 +53,6 @@
  * Providers tab is the mechanism; remote runs then use the delivered key
  * exactly as they would use a key from `opencode auth login`.
  */
-import { createHash } from 'node:crypto'
 import {
   listOpenTerminalFiles,
   readOpenTerminalFile,
@@ -62,14 +61,10 @@ import {
   type OpenTerminalConfig,
 } from './open-terminal.js'
 import { withDeviceConfigLock } from './delivery-lock.js'
+import { matchesDeliveryFingerprint } from './delivery-fingerprint.js'
 
 /** OpenCode's config, relative to the device user's home. */
 export const OPENCODE_CONFIG_RELATIVE_PATH = '.config/opencode/opencode.json'
-
-/** SHA-256 hex of a secret. A hash identifies a delivered key; it cannot be used as one. */
-export function sha256Hex(secret: string): string {
-  return createHash('sha256').update(secret, 'utf8').digest('hex')
-}
 
 /**
  * The device's OpenCode config cannot be merged safely (not valid JSON, or a
@@ -101,7 +96,7 @@ export interface MergeResult {
  * Merge one provider API key into an OpenCode config file's text.
  *
  * `configText` is the file's current content (`null` when the file does not
- * exist yet). `deliveredHash` is the SHA-256 of a key this org previously
+ * exist yet). `deliveredHash` is the stored fingerprint of a key this org previously
  * delivered to this device (null when none was): an existing `apiKey` whose
  * hash matches it is the hub's own old key and may be overwritten (key
  * rotation); any other existing key is the device user's own and delivery
@@ -143,7 +138,7 @@ export function mergeProviderApiKey(
     existing !== undefined && typeof existing.apiKey === 'string' ? existing.apiKey : ''
   let overrode = false
   if (currentKey.length > 0) {
-    if (deliveredHash !== null && sha256Hex(currentKey) === deliveredHash) {
+    if (matchesDeliveryFingerprint(currentKey, deliveredHash)) {
       // The hub's own previously delivered key: rotate it in place.
     } else if (options?.force) {
       overrode = true
@@ -173,7 +168,7 @@ export interface RemoveResult {
  * Remove a previously delivered provider API key from an OpenCode config
  * file's text.
  *
- * `deliveredHash` is the SHA-256 of the key the hub delivered. The field is
+ * `deliveredHash` is the stored fingerprint of the key the hub delivered. The field is
  * deleted only when the on-device value still hashes to it; `changed` means
  * the device user replaced the key meanwhile and removal refuses rather than
  * deleting their key. `absent` means the file holds no key for the provider
@@ -197,7 +192,7 @@ export function removeProviderApiKey(
   if (!isRecord(existing)) return { status: 'absent', json: null }
   const currentKey = typeof existing.apiKey === 'string' ? existing.apiKey : ''
   if (currentKey.length === 0) return { status: 'absent', json: null }
-  const overrode = sha256Hex(currentKey) !== deliveredHash
+  const overrode = !matchesDeliveryFingerprint(currentKey, deliveredHash)
   if (overrode && !options?.force) return { status: 'changed', json: null }
   const { apiKey: _removed, ...rest } = existing
   void _removed

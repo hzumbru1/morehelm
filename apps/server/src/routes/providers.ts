@@ -85,8 +85,8 @@ import {
   DeviceCredentialConfigError,
   deliverProviderCredentialToDevice,
   removeDeliveredProviderCredentialFromDevice,
-  sha256Hex,
 } from '../device/credentials.js'
+import { deliveryFingerprint } from '../device/delivery-fingerprint.js'
 import {
   BadRequestError,
   ForbiddenError,
@@ -118,7 +118,7 @@ interface ProviderDeviceRow {
   config_json: string | null
 }
 
-/** A delivered-key record (no secret — only the SHA-256 of the delivered key). */
+/** A delivered-key record (no secret — only a keyed hash of the delivered key). */
 interface DeviceProviderCredentialRow {
   org_id: string
   device_id: string
@@ -591,7 +591,7 @@ export function registerProviderRoutes(
    * nothing is written — unless the on-device key is the one this org
    * previously delivered, which is the key-rotation case (the stored delivery
    * row's hash says so). The plaintext is decrypted in memory for this call
-   * only; the delivery row stores only its SHA-256, and the audit event
+   * only; the delivery row stores only a keyed hash of it, and the audit event
    * carries only the provider and device.
    *
    * `?force=true` is the hub-wins override (docs/providers-models.md):
@@ -669,7 +669,7 @@ export function registerProviderRoutes(
                  secret_sha256 = EXCLUDED.secret_sha256,
                  delivered_at = EXCLUDED.delivered_at,
                  updated_at = EXCLUDED.updated_at`,
-          [session.org.id, device.id, provider, row.env_var, sha256Hex(secret), now, now],
+          [session.org.id, device.id, provider, row.env_var, deliveryFingerprint(secret), now, now],
         )
         await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
