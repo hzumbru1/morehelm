@@ -28,7 +28,7 @@ ARG NODE_VERSION=24
 # `docker buildx imagetools inspect node:24-bookworm-slim`, or the
 # registry's Docker-Content-Digest for the tag), set NODE_DIGEST to it,
 # and rebuild.
-ARG NODE_DIGEST=sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+ARG NODE_DIGEST=sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # ---------------------------------------------------------------------------
 # Stage 1 — build the web SPA (apps/web/dist)
