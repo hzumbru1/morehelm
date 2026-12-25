@@ -34,16 +34,34 @@ export function matchesDeliveryFingerprint(text: string, stored: string | null):
 /** Key the plain hashes older versions stored. Runs with every migration; keyed rows are left alone. */
 export async function upgradeDeliveryFingerprints(db: Db): Promise<void> {
   if (!resolveInstanceSecretKey()) return
-  for (const [table, column] of [
-    ['device_provider_credentials', 'secret_sha256'],
-    ['device_mcp_servers', 'config_sha256'],
-    ['device_local_providers', 'delivered_sha256'],
-  ]) {
-    const rows = await db.all<{ stored: string }>(
-      `SELECT DISTINCT ${column} AS stored FROM ${table} WHERE ${column} NOT LIKE '${PREFIX}%'`,
-    )
-    for (const { stored } of rows) {
-      await db.run(`UPDATE ${table} SET ${column} = $1 WHERE ${column} = $2`, [keyed(stored), stored])
-    }
+  const keys = await db.all<{ stored: string }>(
+    `SELECT DISTINCT secret_sha256 AS stored FROM device_provider_credentials
+      WHERE secret_sha256 NOT LIKE 'hmac:%'`,
+  )
+  for (const { stored } of keys) {
+    await db.run('UPDATE device_provider_credentials SET secret_sha256 = $1 WHERE secret_sha256 = $2', [
+      keyed(stored),
+      stored,
+    ])
+  }
+  const servers = await db.all<{ stored: string }>(
+    `SELECT DISTINCT config_sha256 AS stored FROM device_mcp_servers
+      WHERE config_sha256 NOT LIKE 'hmac:%'`,
+  )
+  for (const { stored } of servers) {
+    await db.run('UPDATE device_mcp_servers SET config_sha256 = $1 WHERE config_sha256 = $2', [
+      keyed(stored),
+      stored,
+    ])
+  }
+  const models = await db.all<{ stored: string }>(
+    `SELECT DISTINCT delivered_sha256 AS stored FROM device_local_providers
+      WHERE delivered_sha256 NOT LIKE 'hmac:%'`,
+  )
+  for (const { stored } of models) {
+    await db.run('UPDATE device_local_providers SET delivered_sha256 = $1 WHERE delivered_sha256 = $2', [
+      keyed(stored),
+      stored,
+    ])
   }
 }
