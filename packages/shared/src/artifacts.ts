@@ -13,6 +13,7 @@
  * {@link artifactFromFileContent}; `source` says where an artifact came
  * from.
  */
+import { trimChars } from './text.js'
 
 /** How an artifact is rendered in the panel. */
 export type ArtifactKind = 'html' | 'markdown' | 'svg' | 'code' | 'document' | 'sheet' | 'slides' | 'app' | 'model3d'
@@ -987,10 +988,6 @@ export function artifactFilename(artifact: Pick<Artifact, 'title' | 'language' |
                 : artifact.language === 'bash'
                   ? 'sh'
                   : artifact.language
-  const slug = artifact.title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
+  const slug = trimChars(artifact.title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), '-').slice(0, 40)
   return `${slug || 'artifact'}.${ext}`
 }

@@ -102,6 +102,7 @@ self.addEventListener('activate', (event) => {
 })
 
 self.addEventListener('message', (event) => {
+  if (event.origin !== self.location.origin) return
   const data = event.data
   if (data === 'SKIP_WAITING') {
     void self.skipWaiting()

@@ -2,6 +2,7 @@ import type { RichArtifactKind } from './artifacts.js'
 import type { McpUserConfigField } from './mcp-import.js'
 import type { MessagePart } from './message-parts.js'
 
+export * from './text.js'
 export * from './artifacts.js'
 export * from './sheets.js'
 export * from './xlsx-core.js'

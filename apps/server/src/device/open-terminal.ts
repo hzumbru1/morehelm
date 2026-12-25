@@ -54,6 +54,7 @@
  * which also means it can't tell a device from some other service on
  * a private address; that's a posture question, not an address one.
  */
+import { trimEndChars } from '@morehelm/shared'
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import type {
@@ -177,7 +178,7 @@ interface OpenTerminalAuthFrame {
 /** Normalize a stored/request `baseUrl`; null unless it is an HTTP(S) origin. */
 export function normaliseOpenTerminalBaseUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  const trimmed = value.trim().replace(/\/+$/, '')
+  const trimmed = trimEndChars(value.trim(), '/')
   if (!trimmed) return null
   let url: URL
   try {

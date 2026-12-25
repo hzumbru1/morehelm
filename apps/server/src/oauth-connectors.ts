@@ -7,6 +7,7 @@
  * under `INSTANCE_SECRET_KEY`, never returned by any API route, refreshed on
  * demand, and deleted immediately on disconnect or offboarding.
  */
+import { trimEndChars } from '@morehelm/shared'
 import { createHash, randomBytes } from 'node:crypto'
 import type { OAuthConnectorProvider } from '@morehelm/shared'
 import type { Db } from './db.js'
@@ -222,7 +223,9 @@ export function validateOAuthEndpointUrl(raw: string, label: string): string {
   if (parsed.search || parsed.hash) {
     throw new BadRequestError(`${label} must not contain query parameters or fragments`)
   }
-  return parsed.toString().replace(/\/+$/, parsed.pathname === '/' ? '' : '/')
+  const url = parsed.toString()
+  const trimmed = trimEndChars(url, '/')
+  return trimmed === url || parsed.pathname === '/' ? trimmed : `${trimmed}/`
 }
 
 /** Validate an optional OAuth app MCP URL against SSRF rules (#110). */

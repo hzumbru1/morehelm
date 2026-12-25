@@ -68,7 +68,8 @@ export function isValidSavedPromptName(name: string): boolean {
  * letter/digit/underscore/space run (trimmed), e.g. `{{topic}}` or
  * `{{file path}}`. Unclosed `{{` and empty `{{}}` are literal text.
  */
-const PLACEHOLDER_PATTERN = /\{\{\s*([A-Za-z0-9_][A-Za-z0-9_ ]*?)\s*\}\}/g
+const PLACEHOLDER_PATTERN = /\{\{([^{}]*)\}\}/g
+const PLACEHOLDER_NAME = /^[A-Za-z0-9_][A-Za-z0-9_ ]*$/
 
 /** One `{{variable}}` occurrence in a prompt body. */
 export interface PromptPlaceholder {
@@ -85,7 +86,7 @@ export function extractPromptPlaceholders(body: string): PromptPlaceholder[] {
   const found: PromptPlaceholder[] = []
   for (const match of body.matchAll(PLACEHOLDER_PATTERN)) {
     const name = (match[1] ?? '').trim()
-    if (!name) continue
+    if (!PLACEHOLDER_NAME.test(name)) continue
     found.push({ name, start: match.index, end: match.index + match[0].length })
   }
   return found
@@ -117,7 +118,7 @@ export function firstPromptPlaceholder(text: string): PromptPlaceholder | null {
 export function substitutePromptPlaceholders(body: string, values: Record<string, string>): string {
   return body.replace(PLACEHOLDER_PATTERN, (whole, rawName: string) => {
     const name = rawName.trim()
-    const value = values[name]
+    const value = PLACEHOLDER_NAME.test(name) ? values[name] : undefined
     return value !== undefined && value.length > 0 ? value : whole
   })
 }
