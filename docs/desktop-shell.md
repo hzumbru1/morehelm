@@ -270,9 +270,10 @@ signed release artifacts are built (including CI). Operator checklist:
   `--config '{"bundle":{"createUpdaterArtifacts":false}}'` so native installers
   still build end-to-end, and skips the signed feed validation step.
 
-**2. macOS code signing + notarization.** Without a signing identity, the
-bundle is built **unsigned (ad-hoc)** — fine for local development on the build
-machine, while Gatekeeper blocks ad-hoc apps on other Macs. For **zero-cost
+**2. macOS code signing + notarization.** By default the
+bundle is signed **ad-hoc** (`signingIdentity: "-"`), with no certificate. It runs
+on the build machine. On other Macs Gatekeeper blocks the first launch, and the
+person can allow it under System Settings > Privacy & Security. For **zero-cost
 internal corporate signing** (internal PKI CA + MDM), follow
 [`docs/AGENT-INTERNAL-SIGNING.md`](AGENT-INTERNAL-SIGNING.md). For public
 distribution outside managed devices, you need:
@@ -287,7 +288,9 @@ distribution outside managed devices, you need:
   password** for that Apple ID (`APPLE_PASSWORD`, created at
   appleid.apple.com — never the real Apple ID password), and the Team ID
   (`APPLE_TEAM_ID`). Tauri notarizes automatically when all three are set
-  at build time. Without notarization Gatekeeper still blocks the app on
+  at build time. Notarization also needs `bundle.macOS.hardenedRuntime` set to
+  `true`, with an entitlement for the microphone, which dictation uses. Without
+  notarization Gatekeeper still blocks the app on
   other Macs even when it is Developer ID signed.
 - Nothing here is needed for the updater to work: the updater verifies its
   own minisign signature, not the macOS code signature.
