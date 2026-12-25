@@ -10,6 +10,7 @@
  * and opens `/?screenshot=<id>` in the main webview so the Chat composer
  * fetches and attaches it directly into `pendingAttachments`.
  */
+import { trimChars } from '@morehelm/shared'
 import { randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
@@ -36,13 +37,9 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {}
 }
 
-function sanitizeFilename(raw: unknown): string {
+export function sanitizeFilename(raw: unknown): string {
   if (typeof raw !== 'string') return 'screenshot.png'
-  const cleaned = raw
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80)
+  const cleaned = trimChars(raw.trim().replace(/[^A-Za-z0-9._-]+/g, '-'), '-').slice(0, 80)
   if (!cleaned) return 'screenshot.png'
   return cleaned.toLowerCase().endsWith('.png') ? cleaned : `${cleaned}.png`
 }

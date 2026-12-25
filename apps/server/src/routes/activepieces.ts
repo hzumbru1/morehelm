@@ -12,6 +12,7 @@
  * - `POST /api/activepieces/connection/probe` — caller-owned; run JSON-RPC
  *   `tools/list` and persist the read/write-classified tool snapshot.
  */
+import { trimEndChars } from '@morehelm/shared'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
@@ -83,7 +84,7 @@ function assertNoTokenQueryParams(rawUrl: string, label = 'mcpUrl'): void {
 }
 
 function normalizeUrlPathname(pathname: string): string {
-  const stripped = pathname.replace(/\/+$/, '')
+  const stripped = trimEndChars(pathname, '/')
   return stripped.length === 0 ? '/' : stripped
 }
 

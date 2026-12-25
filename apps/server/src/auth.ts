@@ -7,6 +7,7 @@
  *
  * Every database call is async (Postgres dialect: `$1` placeholders, see db.ts).
  */
+import { trimChars } from '@morehelm/shared'
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import type { Org, Role, SessionUser, User } from '@morehelm/shared'
 import type { Db } from './db.js'
@@ -701,12 +702,7 @@ async function uniqueOrgSlug(db: Db, name: string): Promise<string> {
 }
 
 function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
+  return trimChars(value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-'), '-').slice(0, 40)
 }
 
 /** Human-ish org name from a configured slug (`acme-corp` → `Acme corp`). */

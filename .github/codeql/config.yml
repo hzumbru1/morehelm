@@ -1,0 +1,4 @@
+# Tests build hostile input on purpose, and nothing in them ships.
+paths-ignore:
+  - tests
+  - '**/test/**'

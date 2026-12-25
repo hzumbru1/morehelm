@@ -66,6 +66,7 @@
  * `parseModelRef` splits on the *first* slash). No translation layer sits
  * between the picker and `session/set_config_option`.
  */
+import { trimEndChars } from '@morehelm/shared'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type {
@@ -185,7 +186,7 @@ export function normalizeLocalProviderBaseUrl(
   if (url.hash.length > 0 || trimmed.includes('#')) return null
   // Reject query strings (including bare trailing `?`) unless explicitly opted in (Activepieces mcpUrl).
   if (!options.allowQuery && (url.search.length > 0 || trimmed.includes('?'))) return null
-  return url.toString().replace(/\/+$/, '')
+  return trimEndChars(url.toString(), '/')
 }
 
 /**
@@ -193,12 +194,12 @@ export function normalizeLocalProviderBaseUrl(
  * segments stripped (Ollama's native paths and vLLM's `/health` hang off it).
  */
 export function localProviderOrigin(baseUrl: string): string {
-  let origin = baseUrl.replace(/\/+$/, '')
+  let origin = trimEndChars(baseUrl, '/')
   for (;;) {
     if (origin.endsWith('/v1')) origin = origin.slice(0, -3)
     else if (origin.endsWith('/api')) origin = origin.slice(0, -4)
     else break
-    origin = origin.replace(/\/+$/, '')
+    origin = trimEndChars(origin, '/')
   }
   return origin
 }

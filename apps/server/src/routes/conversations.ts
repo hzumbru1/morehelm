@@ -11,6 +11,7 @@
  * forking onto their own device. Hard delete allows the creator OR an
  * org owner/admin; see the DELETE route.
  */
+import { trimChars } from '@morehelm/shared'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   ChatAttachment,
@@ -2508,11 +2509,7 @@ export async function bindEnabledMcpConsents(
 }
 
 function slugifyExportFilename(title: string): string {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80)
+  const slug = trimChars(title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), '-').slice(0, 80)
   return slug || 'conversation'
 }
 

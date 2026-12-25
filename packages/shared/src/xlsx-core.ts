@@ -12,6 +12,7 @@
  * - Bold header row styling and currency/percentage number formats;
  * - Auto-sized column widths (`<cols>`) clamped to readable bounds.
  */
+import { trimChars } from './text.js'
 import { parseCsv } from './artifacts.js'
 import { columnIndexToLabel, evaluateSheetGrid, isSafeExcelFormula } from './sheets.js'
 
@@ -209,11 +210,11 @@ function normalizeExcelError(code: string): string {
 
 /** Sanitize a worksheet tab title per Excel rules (max 31 chars, no `\ / ? * [ ] :`). */
 export function sanitizeExcelSheetName(title?: string): string {
-  const cleaned = (title ?? '')
+  const spaced = (title ?? '')
     .replace(/[\\/?*[\]:]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/^'+|'+$/g, '')
+  const cleaned = trimChars(spaced, "'")
     .slice(0, 31)
     .trim()
   return cleaned || 'Sheet1'
