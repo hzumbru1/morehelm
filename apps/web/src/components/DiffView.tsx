@@ -176,7 +176,16 @@ export function resolveAgentPath(cwd: string | undefined, path: string): string 
 }
 
 /** Render one unified diff as lines with `+`/`-`/context styling. */
-export function DiffView({ hunks, filePath }: { hunks: DiffHunk[]; filePath: string }) {
+export function DiffView({
+  hunks,
+  filePath,
+  excerpt = false,
+}: {
+  hunks: DiffHunk[]
+  filePath: string
+  /** The text is part of a file, so its line numbers would be wrong: leave them out. */
+  excerpt?: boolean
+}) {
   if (hunks.length === 0) {
     return <p className="empty-hint">No changes — the new content matches the file.</p>
   }
@@ -184,9 +193,11 @@ export function DiffView({ hunks, filePath }: { hunks: DiffHunk[]; filePath: str
     <div className="diff" aria-label={`Diff for ${filePath}`}>
       {hunks.map((hunk, index) => (
         <div key={index} className="diff-hunk">
-          <div className="diff-hunk-header">
-            @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
-          </div>
+          {excerpt ? null : (
+            <div className="diff-hunk-header">
+              @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
+            </div>
+          )}
           {hunk.lines.map((line, lineIndex) => (
             <div
               key={lineIndex}

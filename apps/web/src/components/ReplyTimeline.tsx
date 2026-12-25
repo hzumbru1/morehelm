@@ -1,14 +1,25 @@
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { Device, MessagePart, MessageToolPart } from '@overseeker/shared'
+import type { MessagePart, MessageThinkingPart, MessageToolPart } from '@overseeker/shared'
 import { extractArtifacts, timelineText } from '@overseeker/shared'
-import { DiffPreview, isDiffTool } from './DiffView.js'
-import { Tag } from '../ui/index.js'
+import {
+  describeGroup,
+  failedExitCode,
+  groupActivity,
+  labelledFields,
+  outputText,
+  patchTextOf,
+  stepKind,
+} from '../chat-activity.js'
+import type { ActivityGroup } from '../chat-activity.js'
+import { computeUnifiedDiff, DiffView, editTargetPath } from './DiffView.js'
+
+type Live = 'running' | 'waiting'
 
 export interface ReplyTimelineProps {
   parts: readonly MessagePart[]
-  device: Device | null
-  cwd?: string
+  /** Set for the reply being written now; `waiting` while it needs an approval. */
+  live?: Live
   /**
    * Render one stretch of reply text. `artifactOffset` is how many artifacts
    * the reply's earlier text already produced.
@@ -16,108 +27,154 @@ export interface ReplyTimelineProps {
   renderText: (text: string, artifactOffset: number) => ReactNode
 }
 
-/** One assistant reply in the order it happened: text, thinking and tool steps. */
-export function ReplyTimeline({ parts, device, cwd, renderText }: ReplyTimelineProps) {
-  const nodes: ReactNode[] = []
-  let steps: ReactNode[] = []
-  const flushSteps = (key: number) => {
-    if (steps.length === 0) return
-    nodes.push(
-      <div key={`steps-${key}`} className="msg-activity">
-        {steps}
-      </div>,
-    )
-    steps = []
-  }
-  // Parts are only ever appended or filled in, so an index is a stable key —
-  // and tool call ids are not unique.
-  parts.forEach((part, index) => {
-    if (part.type === 'text') {
-      if (part.text.trim().length === 0) return
-      flushSteps(index)
-      const mayHoldArtifact = part.text.includes('```') || part.text.includes('~~~')
-      const offset = mayHoldArtifact
-        ? extractArtifacts('', timelineText(parts.slice(0, index))).length
-        : 0
-      nodes.push(<Fragment key={`text-${index}`}>{renderText(part.text, offset)}</Fragment>)
-    } else if (part.type === 'tool') {
-      steps.push(<ToolStep key={index} tool={part} device={device} cwd={cwd} />)
-    } else if (part.type === 'omitted') {
-      steps.push(
-        <p key={index} className="muted small step-note">
-          {part.count === 1 ? '1 more step was' : `${part.count} more steps were`} not saved.
-        </p>,
-      )
-    } else if (part.text.trim().length > 0) {
-      steps.push(
-        <details key={index} className="thinking">
-          <summary>Thinking</summary>
-          <pre>{part.text}</pre>
-        </details>,
-      )
-    }
-  })
-  flushSteps(parts.length)
-  return <>{nodes}</>
+/** One assistant reply in the order it happened: text, and a line for what was done between. */
+export function ReplyTimeline({ parts, live, renderText }: ReplyTimelineProps) {
+  const items = groupActivity(parts)
+  return (
+    <>
+      {items.map((item, i) => {
+        if (item.type === 'text') {
+          const mayHoldArtifact = item.part.text.includes('```') || item.part.text.includes('~~~')
+          const offset = mayHoldArtifact
+            ? extractArtifacts('', timelineText(parts.slice(0, item.index))).length
+            : 0
+          return <Fragment key={item.index}>{renderText(item.part.text, offset)}</Fragment>
+        }
+        if (item.type === 'omitted') {
+          return (
+            <p key={item.index} className="muted small step-line-note">
+              {item.count === 1 ? '1 more step was' : `${item.count} more steps were`} not saved.
+            </p>
+          )
+        }
+        // Parts are only ever appended or filled in, so an index is a stable
+        // key — and tool call ids are not unique.
+        return <Activity key={item.index} group={item} live={i === items.length - 1 ? live : undefined} />
+      })}
+    </>
+  )
 }
 
-function ToolStep({
-  tool,
-  device,
-  cwd,
-}: {
-  tool: MessageToolPart
-  device: Device | null
-  cwd?: string
-}) {
-  // Mount the body on first open: a diff preview reads the file from the
-  // device, and a reloaded chat can hold hundreds of closed steps.
+function Activity({ group, live }: { group: Pick<ActivityGroup, 'steps'>; live?: Live }) {
+  // Build the body on first open: a reloaded chat can hold hundreds of closed lines.
   const [opened, setOpened] = useState(false)
+  const line = describeGroup(group, live)
+  const [only] = group.steps
   return (
     <details
-      className="tool"
+      className={`step-line ${line.tone}`}
       onToggle={(event) => {
         if (event.currentTarget.open) setOpened(true)
       }}
     >
       <summary>
-        {tool.name}
-        {tool.autoApproved ? (
-          <Tag
-            tone="neutral"
-            title={`Auto-approved (${tool.autoApproved.approvalMode}, ${tool.autoApproved.sandboxMode} sandbox)`}
-          >
-            Auto-approved
-          </Tag>
+        <span className="step-line-label">{line.label}</span>
+        {line.changes ? (
+          <span className="step-line-changes">
+            <span className="step-line-added">+{line.changes.added}</span>{' '}
+            <span className="step-line-removed">−{line.changes.removed}</span>
+          </span>
         ) : null}
-        {tool.ok === true ? <span className="tool-status ok">ok</span> : null}
-        {tool.ok === false ? <span className="tool-status fail">failed</span> : null}
+        {line.note ? <span className="step-line-outcome">{line.note}</span> : null}
       </summary>
       {opened ? (
-        <>
-          {isDiffTool(tool.name) ? (
-            <DiffPreview toolName={tool.name} args={tool.args} device={device} cwd={cwd} />
+        <div className="step-line-body">
+          {group.steps.length === 1 && only ? (
+            <StepDetails step={only} />
           ) : (
-            <pre>{pretty(tool.args)}</pre>
+            group.steps.map((step, index) => <Activity key={index} group={{ steps: [step] }} live={live} />)
           )}
-          {tool.result !== undefined ? <pre>{pretty(tool.result)}</pre> : null}
-          {tool.argsTruncated || tool.resultTruncated ? (
-            <p className="muted small step-note">
-              The saved {tool.argsTruncated ? (tool.resultTruncated ? 'input and output are' : 'input is') : 'output is'}{' '}
-              incomplete: long or binary data is left out.
-            </p>
-          ) : null}
-        </>
+        </div>
       ) : null}
     </details>
   )
 }
 
-function pretty(value: unknown): string {
-  if (typeof value === 'string') return value
+function StepDetails({ step }: { step: MessageToolPart | MessageThinkingPart }) {
+  if (step.type === 'thinking') {
+    return (
+      <>
+        <p className="step-line-thinking">{step.text}</p>
+        {step.truncated ? <p className="muted small step-line-note">Only the start was saved.</p> : null}
+      </>
+    )
+  }
+  const kind = stepKind(step)
+  const exitCode = failedExitCode(step)
+  const output = kind === 'edit' || kind === 'write' ? (step.ok === false ? step.result : undefined) : step.result
+  const lost = [step.argsTruncated && 'input', step.resultTruncated && 'output'].filter(Boolean)
+  return (
+    <>
+      <StepInput step={step} />
+      {kind === 'other' && output !== undefined ? <p className="muted small step-line-note">Result</p> : null}
+      <Value value={output} parseJson={kind === 'other'} />
+      {exitCode !== null && !/exit code/i.test(outputText(output) ?? '') ? <p className="muted small step-line-note">Exit code {exitCode}</p> : null}
+      {step.autoApproved ? (
+        <p className="muted small step-line-note">
+          Allowed without asking ({step.autoApproved.approvalMode} approvals, {step.autoApproved.sandboxMode} sandbox)
+        </p>
+      ) : null}
+      {lost.length > 0 ? (
+        <p className="muted small step-line-note">
+          The saved {lost.join(' and ')} {lost.length > 1 ? 'are' : 'is'} incomplete: long or binary data is left out.
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+function StepInput({ step }: { step: MessageToolPart }) {
+  const kind = stepKind(step)
+  const args = (typeof step.args === 'object' && step.args !== null ? step.args : {}) as Record<string, unknown>
+  if (kind === 'run') return <pre>$ {String(args.command)}</pre>
+  if (kind === 'edit' || kind === 'write') {
+    const path = editTargetPath(args)
+    const { oldString, newString, content } = args
+    const patch = patchTextOf(step)
+    // The call's own before and after, not the file as it is today: it may have changed since.
+    const change =
+      typeof oldString === 'string' && typeof newString === 'string' ? (
+        <DiffView hunks={computeUnifiedDiff(oldString, newString)} filePath={path ?? 'file'} excerpt />
+      ) : (patch ?? typeof content === 'string') ? (
+        <pre>{patch ?? String(content)}</pre>
+      ) : null
+    if (change) {
+      return (
+        <>
+          {path ? <div className="diff-path">{path}</div> : null}
+          {change}
+        </>
+      )
+    }
+  }
+  return <Value value={step.args} parseJson />
+}
+
+/** Text as it is; anything else as labelled fields. */
+function Value({ value, parseJson }: { value: unknown; parseJson: boolean }) {
+  const text = outputText(value)
+  const parsed = parseJson && text !== null ? parseObject(text) : null
+  if (text !== null && parsed === null) return text.trim() === '' ? null : <pre>{text}</pre>
+  const fields = labelledFields(parsed ?? value)
+  if (fields.length === 0) return null
+  return (
+    <dl className="step-line-fields">
+      {fields.map((field, index) => (
+        <div key={index}>
+          <dt>{field.label}</dt>
+          <dd>{field.value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** Connected tools often answer with JSON inside a string. */
+function parseObject(text: string): object | null {
+  if (!/^\s*[[{]/.test(text)) return null
   try {
-    return JSON.stringify(value, null, 2) ?? String(value)
+    return JSON.parse(text) as object
   } catch {
-    return String(value)
+    return null
   }
 }

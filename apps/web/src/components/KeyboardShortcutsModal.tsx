@@ -10,7 +10,9 @@ const SHORTCUTS: Array<{ keys: string; description: string }> = [
   { keys: '?', description: 'Toggle keyboard shortcuts' },
   { keys: 'Enter', description: 'Send message' },
   { keys: 'Shift + Enter', description: 'Add newline in composer' },
-  { keys: 'Escape', description: 'Close modal, menu, or drawer' },
+  { keys: 'Escape', description: 'Stop the run, or close a modal, menu, or drawer' },
+  { keys: 'Cmd/Ctrl + Enter', description: 'Accept the edit on screen' },
+  { keys: 'Cmd/Ctrl + Backspace', description: 'Reject the edit on screen' },
 ]
 
 /** Compact cheat sheet modal listing Overseeker's keyboard shortcuts. */
@@ -45,7 +47,7 @@ export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModal
       </div>
       <p className="muted small shortcuts-note">
         Press <kbd className="shortcuts-kbd">?</kbd> outside text inputs or terminals to toggle this
-        sheet.
+        sheet. Chat shortcuts work when you are not typing.
       </p>
     </Dialog>
   )

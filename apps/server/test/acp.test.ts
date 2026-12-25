@@ -337,6 +337,21 @@ describe('AcpHarness lifecycle (fake ACP agent over stdio)', () => {
     expect(result.ok).toBe(true)
   })
 
+  it('reports the command and output of an OpenCode 2 shell call', async () => {
+    const { events } = await runHarness({
+      command: fixtureCommand('opencode-shell'),
+      handshakeTimeoutMs: 10_000,
+    })
+    const calls = eventsOfType(events, 'tool.call')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ name: 'shell', args: { command: 'echo hi; exit 3' } })
+    const result = eventsOfType(events, 'tool.result')[0] as ToolResultEvent
+    expect(result.result).toEqual({
+      metadata: { status: 'completed', truncated: false, exit: 3 },
+      output: 'hi\nExit code: 3',
+    })
+  })
+
   it('reports a denied tool call as failed and still finishes the turn', async () => {
     const { events, harness } = await runHarness({
       command: fixtureCommand(),

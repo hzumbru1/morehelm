@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   Artifact,
@@ -93,8 +93,9 @@ import {
   uploadAttachment,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
-import { composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { chatShortcut, composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
+import { CopyButton } from './CopyButton.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
@@ -2299,6 +2300,40 @@ export function Chat({
     await handlePermission(option.id)
   }
 
+  const permissionCardRef = useRef<HTMLDivElement | null>(null)
+  const handleChatKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (event.defaultPrevented || conversation.sharedWithMe) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    const field = target?.closest('.xterm, [data-terminal], input, textarea, select, [contenteditable]')
+    const card = permissionCardRef.current?.getBoundingClientRect()
+    const action = chatShortcut({
+      key: event.key,
+      mod: event.metaKey || event.ctrlKey,
+      repeat: event.repeat,
+      // Sending leaves focus in the message box, so an empty one does not count as typing.
+      typing: Boolean(field) && !(field === composerRef.current && input === ''),
+      overlayOpen:
+        document.querySelector(
+          '[aria-modal="true"], .ui-menu-content, .ui-popover-content, .slash-menu',
+        ) !== null,
+      running,
+      editWaiting:
+        permission !== null &&
+        isDiffTool(permission.tool) &&
+        card !== undefined &&
+        card.top < window.innerHeight &&
+        card.bottom > 0,
+    })
+    if (!action) return
+    event.preventDefault()
+    if (action === 'stop') void handleStop()
+    else void handleDiffDecision(action)
+  })
+  useEffect(() => {
+    window.addEventListener('keydown', handleChatKey)
+    return () => window.removeEventListener('keydown', handleChatKey)
+  }, [])
+
   const modelNote = device ? modelListNote(device.name, providers) : null
 
   /** One stretch of an assistant reply's text, with its artifact cards. */
@@ -2453,6 +2488,8 @@ export function Chat({
         return
       }
     }
+    // In an empty box, Cmd/Ctrl+Enter is left to the shortcut that accepts a waiting edit.
+    if (permission && input === '' && (event.metaKey || event.ctrlKey)) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       event.currentTarget.form?.requestSubmit()
@@ -3058,68 +3095,69 @@ export function Chat({
                       Hidden from export/search/sharees
                     </Tag>
                   ) : null}
-                  {canEditOrRegenerate || canToggleHidden || canBranch ? (
-                    <div className="chat-msg-actions">
-                      {canToggleHidden ? (
-                        <button
-                          type="button"
-                          className="ghost small"
-                          disabled={hiddenBusyId === message.id}
-                          title={
-                            isHidden
-                              ? 'Include this message in model context again'
-                              : 'Hide this message from model context on future turns'
-                          }
-                          onClick={() => void handleToggleMessageHidden(message.id, isHidden)}
+                  <div className="chat-msg-actions">
+                    {message.content.trim() ? (
+                      <CopyButton
+                        text={message.content}
+                        label={message.role === 'user' ? 'message' : 'reply'}
+                      />
+                    ) : null}
+                    {canEditOrRegenerate ? (
+                      message.role === 'user' ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Edit this message into a new branch"
+                          disabled={editingBusy || branchSwitchingId !== null}
+                          onClick={() => handleStartEditUserMessage(message)}
                         >
-                          {hiddenBusyId === message.id ? '…' : isHidden ? 'Unhide' : 'Hide'}
-                        </button>
-                      ) : null}
-                      {canBranch ? (
-                        <button
-                          type="button"
-                          className="ghost small"
-                          disabled={forkBusy}
-                          title="Fork the full conversation to continue separately"
-                          onClick={() => void handleBranchFromMessage()}
+                          Edit
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Regenerate this response"
+                          onClick={() => void handleRegenerateAssistantMessage(messageIndex)}
                         >
-                          {forkBusy ? 'Forking…' : 'Fork chat'}
-                        </button>
-                      ) : null}
-                      {canEditOrRegenerate ? (
-                        <button
-                          type="button"
-                          className="ghost small"
-                          title="Save a fact or preference from this message to cross-chat memory"
-                          onClick={() => openRememberDialog(message.content)}
-                        >
-                          Remember
-                        </button>
-                      ) : null}
-                      {canEditOrRegenerate ? (
-                        message.role === 'user' ? (
-                          <button
-                            type="button"
-                            className="ghost small"
-                            title="Edit this message into a new branch"
-                            disabled={editingBusy || branchSwitchingId !== null}
-                            onClick={() => handleStartEditUserMessage(message)}
+                          Regenerate
+                        </Button>
+                      )
+                    ) : null}
+                    {canEditOrRegenerate || canToggleHidden || canBranch ? (
+                      <DropdownMenu
+                        align="end"
+                        ariaLabel="More message actions"
+                        trigger={
+                          <Button variant="ghost" size="sm" iconOnly aria-label="More message actions">
+                            ⋯
+                          </Button>
+                        }
+                      >
+                        {canBranch ? (
+                          <DropdownMenuItem
+                            disabled={forkBusy}
+                            onSelect={() => void handleBranchFromMessage()}
                           >
-                            Edit
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="ghost small"
-                            title="Regenerate this response"
-                            onClick={() => void handleRegenerateAssistantMessage(messageIndex)}
+                            Fork chat
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canEditOrRegenerate ? (
+                          <DropdownMenuItem onSelect={() => openRememberDialog(message.content)}>
+                            Remember
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canToggleHidden ? (
+                          <DropdownMenuItem
+                            disabled={hiddenBusyId === message.id}
+                            onSelect={() => void handleToggleMessageHidden(message.id, isHidden)}
                           >
-                            Regenerate
-                          </button>
-                        )
-                      ) : null}
-                    </div>
-                  ) : null}
+                            {isHidden ? 'Unhide' : 'Hide from agent and exports'}
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenu>
+                    ) : null}
+                  </div>
                 </div>
                 {editingMessageId === message.id && message.role === 'user' ? (
                   <div className="msg-branch-editor">
@@ -3172,8 +3210,6 @@ export function Chat({
                 ) : message.role === 'assistant' && message.parts ? (
                   <ReplyTimeline
                     parts={message.parts}
-                    device={device}
-                    cwd={conversation.cwd}
                     renderText={(text, artifactOffset) =>
                       renderReplyText(text, message.id, artifactOffset)
                     }
@@ -3329,8 +3365,7 @@ export function Chat({
               </div>
               <ReplyTimeline
                 parts={liveParts}
-                device={device}
-                cwd={conversation.cwd}
+                live={permission || computerApproval ? 'waiting' : 'running'}
                 renderText={(text, artifactOffset) =>
                   renderReplyText(text, 'streaming', artifactOffset)
                 }
@@ -3341,7 +3376,7 @@ export function Chat({
         ) : null}
 
         {permission ? (
-          <div className="permission">
+          <div className="permission" ref={permissionCardRef}>
             <h3>Permission requested: {permission.tool}</h3>
             {conversation.sharedWithMe ? (
               <p className="muted small">
@@ -3365,6 +3400,7 @@ export function Chat({
                   <button
                     type="button"
                     className="primary"
+                    title="Accept (Cmd/Ctrl+Enter)"
                     onClick={() => void handleDiffDecision('accept')}
                   >
                     Accept
@@ -3372,6 +3408,7 @@ export function Chat({
                   <button
                     type="button"
                     className="danger"
+                    title="Reject (Cmd/Ctrl+Backspace)"
                     onClick={() => void handleDiffDecision('reject')}
                   >
                     Reject

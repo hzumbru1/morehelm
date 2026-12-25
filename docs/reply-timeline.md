@@ -21,6 +21,24 @@ the live one, so the two agree.
 - An approval card is not a part. It is shown at the end of the live reply,
   which is the point the run is waiting at.
 
+## How it is shown
+
+`apps/web/src/chat-activity.ts` sums up the steps between two stretches of text
+as short lines: "Searched for “limit” and read 2 files", "Edited rate-limit.ts
++2 −1", "Ran npm test, 4 passed". Clicking a line shows the command, file,
+diff or output as text. A tool it does not know keeps its own name, and its
+input and result appear as labelled fields.
+
+- A line never claims more than the agent reported. Steps that failed, were
+  rejected or were stopped say so, and so does a command with a non-zero exit
+  code.
+- Test totals appear only when the output holds exactly one total in a format
+  the app knows.
+- An edit's diff comes from the edit itself, not from the file as it is now.
+
+OpenCode 2 sends a step's text in the ACP `content` field and only metadata in
+`rawOutput`. The hub adds that text to the stored result as `output`.
+
 ## What is stored
 
 The steps live in `messages.parts_json` (schema v60) and are returned as
@@ -67,4 +85,5 @@ applied again when stored steps are read or forked, as a second safeguard.
 
 `apps/server/test/message-parts.test.ts` covers the reducer, limits and
 redaction; `apps/server/test/reply-timeline.test.ts` covers runs through the
-real routes, including sharing, forks, branches, archival and backup.
+real routes, including sharing, forks, branches, archival and backup;
+`apps/server/test/chat-activity.test.ts` covers the lines and their details.
