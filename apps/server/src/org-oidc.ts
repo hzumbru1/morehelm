@@ -24,7 +24,7 @@
  * not retroactively re-role anyone, which keeps an IdP group change from
  * silently demoting an org owner on their next login.
  */
-import type { Role } from '@overseeker/shared'
+import type { Role } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 

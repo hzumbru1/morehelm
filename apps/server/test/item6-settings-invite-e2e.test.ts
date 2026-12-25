@@ -267,7 +267,7 @@ describe('invite acceptance end-to-end (throwaway hub, real HTTP)', () => {
     expect(ok.body).toEqual({ ok: true, source: 'settings' })
     const message = mockSmtp.messages.at(-1)
     expect(message?.to).toEqual(['someone@example.com'])
-    expect(message?.data).toContain('Subject: Overseeker test email')
+    expect(message?.data).toContain('Subject: MoreHelm test email')
 
     // Point the provider at a dead port: the failure surface is a 502 that
     // names the host/port, and changing only the port keeps the password.

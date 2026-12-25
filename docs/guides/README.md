@@ -1,9 +1,9 @@
-# Overseeker Illustrated How-To Guides
+# MoreHelm Illustrated How-To Guides
 
 > [!WARNING]
-> **Early Alpha:** Overseeker is a very early-stage project under active development. Features, screens, and workflows are evolving rapidly — expect rough edges and back up your data before upgrading.
+> **Early Alpha:** MoreHelm is a very early-stage project under active development. Features, screens, and workflows are evolving rapidly — expect rough edges and back up your data before upgrading.
 
-Welcome to the complete, searchable documentation set for **Overseeker**. Every guide includes step-by-step instructions and real UI screenshots captured directly from the live application.
+Welcome to the complete, searchable documentation set for **MoreHelm**. Every guide includes step-by-step instructions and real UI screenshots captured directly from the live application.
 
 > **Search inside the app:** Click **Help & legal (?)** in the sidebar footer → **Setup & help** (or press `Cmd/Ctrl+K` → **Open Setup & help**) for instant keyword + category search across all guides **and** the live **AI Environment & Security Advisor**.
 >

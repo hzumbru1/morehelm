@@ -7,7 +7,7 @@
  * - Last-owner protection & group-to-role reconciliation
  */
 import { createHash, randomBytes } from 'node:crypto'
-import type { Role, ScimGroupSummary, ScimTokenSummary } from '@overseeker/shared'
+import type { Role, ScimGroupSummary, ScimTokenSummary } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
 

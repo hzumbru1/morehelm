@@ -25,7 +25,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { McpServer } from '@agentclientprotocol/sdk'
-import type { ConversationApprovalMode, DeviceSandboxMode, PromptEffort } from '@overseeker/shared'
+import type { ConversationApprovalMode, DeviceSandboxMode, PromptEffort } from '@morehelm/shared'
 
 /** Default maximum number of warm ACP sessions retained in memory. */
 export const DEFAULT_ACP_POOL_MAX_SESSIONS = 20

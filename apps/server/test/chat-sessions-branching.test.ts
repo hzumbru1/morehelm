@@ -24,7 +24,7 @@ import {
   type Conversation,
   type Device,
   type StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import {
   AcpHarness,
@@ -547,11 +547,11 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
   let baseUrl: string
   let pool: AcpSessionPool<AcpSession>
   const prevAcpCommand = process.env.ACP_COMMAND
-  const prevLocalExec = process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION
+  const prevLocalExec = process.env.MOREHELM_ALLOW_LOCAL_EXECUTION
   const prevSecretKey = process.env.INSTANCE_SECRET_KEY
 
   beforeEach(async () => {
-    process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION = '1'
+    process.env.MOREHELM_ALLOW_LOCAL_EXECUTION = '1'
     process.env.INSTANCE_SECRET_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
     db = await createTestDb()
     pool = createAcpSessionPool<AcpSession>({ sweepIntervalMs: 0 })
@@ -565,8 +565,8 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     await db.close()
     if (prevAcpCommand === undefined) delete process.env.ACP_COMMAND
     else process.env.ACP_COMMAND = prevAcpCommand
-    if (prevLocalExec === undefined) delete process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION
-    else process.env.OVERSEEKER_ALLOW_LOCAL_EXECUTION = prevLocalExec
+    if (prevLocalExec === undefined) delete process.env.MOREHELM_ALLOW_LOCAL_EXECUTION
+    else process.env.MOREHELM_ALLOW_LOCAL_EXECUTION = prevLocalExec
     if (prevSecretKey === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecretKey
   })
@@ -1161,7 +1161,7 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
       'write',
       'bash',
       'github_create_issue',
-      'overseeker-desktop_desktop_click',
+      'morehelm-desktop_desktop_click',
     ]) {
       expect(
         isChatAllowlistEligibleTool(forbidden, { toolNameVerified: true, harness: 'opencode' }),

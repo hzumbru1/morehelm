@@ -139,7 +139,7 @@ async function seedUser(
   const csrf = randomBytes(32).toString('base64url')
   return {
     id,
-    cookie: `wb_session=${token}; overseeker_csrf=${csrf}`,
+    cookie: `wb_session=${token}; morehelm_csrf=${csrf}`,
     csrf,
   }
 }
@@ -205,15 +205,15 @@ describe('device grants adversarial matrix (schema v44)', () => {
   let app: FastifyInstance
   let fx: Fixture
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevAllowLocal = process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
-  const prevTestAllowLocal = process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION
-  const prevMock = process.env.OVERSEEKER_ENABLE_MOCK_HARNESS
+  const prevAllowLocal = process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+  const prevTestAllowLocal = process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION
+  const prevMock = process.env.MOREHELM_ENABLE_MOCK_HARNESS
 
   beforeEach(async () => {
     process.env.INSTANCE_SECRET_KEY = TEST_SECRET_KEY
-    process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = '1'
-    delete process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION
-    process.env.OVERSEEKER_ENABLE_MOCK_HARNESS = '1'
+    process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = '1'
+    delete process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION
+    process.env.MOREHELM_ENABLE_MOCK_HARNESS = '1'
     db = await createDb(':memory:')
     const stub = await startStubOpenTerminal()
     app = buildApp(db, { enforceLegalAcceptance: false })
@@ -287,12 +287,12 @@ describe('device grants adversarial matrix (schema v44)', () => {
     }
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevAllowLocal === undefined) delete process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
-    else process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = prevAllowLocal
-    if (prevTestAllowLocal === undefined) delete process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION
-    else process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION = prevTestAllowLocal
-    if (prevMock === undefined) delete process.env.OVERSEEKER_ENABLE_MOCK_HARNESS
-    else process.env.OVERSEEKER_ENABLE_MOCK_HARNESS = prevMock
+    if (prevAllowLocal === undefined) delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+    else process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = prevAllowLocal
+    if (prevTestAllowLocal === undefined) delete process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION
+    else process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION = prevTestAllowLocal
+    if (prevMock === undefined) delete process.env.MOREHELM_ENABLE_MOCK_HARNESS
+    else process.env.MOREHELM_ENABLE_MOCK_HARNESS = prevMock
   })
 
   it('1. fresh, empty, expired-only, and revoked-only devices all return 404 identically', async () => {

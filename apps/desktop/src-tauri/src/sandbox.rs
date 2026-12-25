@@ -1,5 +1,5 @@
 //! Fail-closed container and OS-native sandbox launchers for the local
-//! `open-terminal` agent in Overseeker Desktop.
+//! `open-terminal` agent in MoreHelm Desktop.
 //!
 //! Security invariants:
 //! - `SandboxMode::None` (No Sandbox) is first-class and launches
@@ -14,7 +14,7 @@
 //! - macOS Seatbelt (`.sb`) profile generation rejects control characters and
 //!   newlines, escapes `\` and `"` inside SBPL string literals, denies reads
 //!   and writes of credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`,
-//!   `~/Library/Keychains`, `~/.overseeker/etc`, `~/.overseeker/data`,
+//!   `~/Library/Keychains`, `~/.morehelm/etc`, `~/.morehelm/data`,
 //!   `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`,
 //!   `~/.pypirc`), restricts writes strictly to `workspace_root` (in
 //!   `Workspace` mode) and `temp_dir` (in `ReadOnly` mode: `temp_dir` only),
@@ -49,7 +49,7 @@ pub const DEFAULT_OPEN_TERMINAL_CONTAINER_IMAGE: &str = "ghcr.io/open-webui/open
 
 /// Fixed container name used for sandboxed Open Terminal containers so
 /// restarts and reinstalls can clean up any stale orphan container cleanly.
-pub const OPEN_TERMINAL_CONTAINER_NAME: &str = "overseeker-open-terminal";
+pub const OPEN_TERMINAL_CONTAINER_NAME: &str = "morehelm-open-terminal";
 
 /// Maximum duration to wait when probing whether Docker / Podman daemon is
 /// reachable during capability detection (`docker info` / `podman info`).
@@ -247,7 +247,7 @@ pub fn is_container_daemon_reachable(runtime: &Path, timeout: Duration) -> bool 
     run_short_silent_command(runtime, &["info"], timeout)
 }
 
-/// Best-effort stop/remove of any stale `overseeker-open-terminal` container
+/// Best-effort stop/remove of any stale `morehelm-open-terminal` container
 /// before launching or after a failed startup so containers are never orphaned.
 pub fn cleanup_stale_open_terminal_container(runtime: &Path) {
     let _ = run_short_silent_command(
@@ -292,7 +292,7 @@ pub(crate) fn current_process_uid() -> Option<u32> {
         let mut rand_bytes = [0u8; 8];
         if getrandom::fill(&mut rand_bytes).is_ok() {
             let probe = std::env::temp_dir().join(format!(
-                ".overseeker-uid-probe-{}",
+                ".morehelm-uid-probe-{}",
                 encode_hex(&rand_bytes)
             ));
             if let Ok(file) = OpenOptions::new()
@@ -606,7 +606,7 @@ fn escape_sbpl_string(raw: &str) -> Result<String, String> {
 ///   characters/newlines, and invalid workspace/temp paths.
 /// - Properly escapes `\` and `"` in all SBPL string literals.
 /// - Denies reads and writes of `~/.ssh`, `~/.aws`, `~/.gnupg`,
-///   `~/Library/Keychains`, `~/.overseeker/etc`, `~/.overseeker/data`,
+///   `~/Library/Keychains`, `~/.morehelm/etc`, `~/.morehelm/data`,
 ///   `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, and
 ///   `~/.pypirc`.
 /// - Restricts file writes strictly to `workspace_root` (in `Workspace` mode)
@@ -673,8 +673,8 @@ pub fn generate_seatbelt_profile(
         ".aws",
         ".gnupg",
         "Library/Keychains",
-        ".overseeker/etc",
-        ".overseeker/data",
+        ".morehelm/etc",
+        ".morehelm/data",
         ".kube",
         ".docker",
         ".config/gh",
@@ -688,8 +688,8 @@ pub fn generate_seatbelt_profile(
         "  (regex #\"^/Users/[^/]+/\\.aws(/|$)\")".to_string(),
         "  (regex #\"^/Users/[^/]+/\\.gnupg(/|$)\")".to_string(),
         "  (regex #\"^/Users/[^/]+/Library/Keychains(/|$)\")".to_string(),
-        "  (regex #\"^/Users/[^/]+/\\.overseeker/etc(/|$)\")".to_string(),
-        "  (regex #\"^/Users/[^/]+/\\.overseeker/data(/|$)\")".to_string(),
+        "  (regex #\"^/Users/[^/]+/\\.morehelm/etc(/|$)\")".to_string(),
+        "  (regex #\"^/Users/[^/]+/\\.morehelm/data(/|$)\")".to_string(),
         "  (regex #\"^/Users/[^/]+/\\.kube(/|$)\")".to_string(),
         "  (regex #\"^/Users/[^/]+/\\.docker(/|$)\")".to_string(),
         "  (regex #\"^/Users/[^/]+/\\.config/gh(/|$)\")".to_string(),
@@ -759,7 +759,7 @@ pub fn generate_seatbelt_profile(
 
     Ok(format!(
         "(version 1)\n\
-         ;; Overseeker macOS Seatbelt profile (mode: {mode_label})\n\
+         ;; MoreHelm macOS Seatbelt profile (mode: {mode_label})\n\
          (deny default)\n\
          \n\
          ;; Process & runtime primitives required by open-terminal\n\
@@ -1131,7 +1131,7 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
 }
 
 fn prepare_seatbelt_xdg_dirs(temp_dir: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let base = temp_dir.join("overseeker-sandbox-xdg");
+    let base = temp_dir.join("morehelm-sandbox-xdg");
     let data = base.join("data");
     let state = base.join("state");
     let cache = base.join("cache");
@@ -1148,7 +1148,7 @@ fn write_private_seatbelt_profile_file(profile: &str) -> Result<PathBuf, String>
     getrandom::fill(&mut rand_bytes)
         .map_err(|e| format!("OS random generator unavailable for Seatbelt profile: {e}"))?;
     let tmp_path = base_tmp.join(format!(
-        ".overseeker-seatbelt-{}.sb.tmp",
+        ".morehelm-seatbelt-{}.sb.tmp",
         encode_hex(&rand_bytes)
     ));
 
@@ -1177,12 +1177,12 @@ fn write_private_seatbelt_profile_file(profile: &str) -> Result<PathBuf, String>
                 .ok()
                 .or_else(current_process_uid);
             match uid {
-                Some(uid) => format!("overseeker-seatbelt-{uid}.sb"),
-                None => "overseeker-seatbelt.sb".to_string(),
+                Some(uid) => format!("morehelm-seatbelt-{uid}.sb"),
+                None => "morehelm-seatbelt.sb".to_string(),
             }
         };
         #[cfg(not(unix))]
-        let final_name = "overseeker-seatbelt.sb".to_string();
+        let final_name = "morehelm-seatbelt.sb".to_string();
 
         file.write_all(profile.as_bytes())
             .map_err(|e| format!("cannot write Seatbelt profile: {e}"))?;
@@ -1263,8 +1263,8 @@ fn is_bwrap_denied_home_subpath(home: &Path, candidate: &Path) -> bool {
         ".aws",
         ".gnupg",
         "Library/Keychains",
-        ".overseeker/etc",
-        ".overseeker/data",
+        ".morehelm/etc",
+        ".morehelm/data",
         ".kube",
         ".docker",
         ".config/gh",
@@ -1288,11 +1288,11 @@ fn is_bwrap_denied_home_subpath(home: &Path, candidate: &Path) -> bool {
 /// inside `bwrap` (where `--tmpfs $HOME` hides all user secrets).
 ///
 /// Includes `binary.parent()`, the canonicalized tool/uv tree of `binary`
-/// (resolving `uv` symlinks like `~/.overseeker/bin/open-terminal ->
-/// ~/.overseeker/uv/tools/open-terminal/bin/open-terminal`), and existing
-/// runtime directories (`.overseeker/bin`, `.overseeker/uv`, `.local/bin`,
+/// (resolving `uv` symlinks like `~/.morehelm/bin/open-terminal ->
+/// ~/.morehelm/uv/tools/open-terminal/bin/open-terminal`), and existing
+/// runtime directories (`.morehelm/bin`, `.morehelm/uv`, `.local/bin`,
 /// `.local/share/uv`, `.opencode/bin`, `.config/opencode`) while strictly
-/// excluding `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.overseeker/etc`, and other
+/// excluding `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.morehelm/etc`, and other
 /// secret stores.
 pub fn collect_bwrap_ro_runtime_dirs(
     home: &Path,
@@ -1330,17 +1330,17 @@ pub fn collect_bwrap_ro_runtime_dirs(
     // Canonicalize `binary` so symlinked uv tools resolve their real runtime tree.
     if let Ok(canon_bin) = std::fs::canonicalize(binary) {
         if canon_bin.starts_with(home) {
-            let overseeker_uv = home.join(".overseeker").join("uv");
+            let morehelm_uv = home.join(".morehelm").join("uv");
             let local_uv = home.join(".local").join("share").join("uv");
-            if canon_bin.starts_with(&overseeker_uv) {
-                try_push(overseeker_uv);
+            if canon_bin.starts_with(&morehelm_uv) {
+                try_push(morehelm_uv);
             } else if canon_bin.starts_with(&local_uv) {
                 try_push(local_uv);
             } else if let Some(parent) = canon_bin.parent() {
                 if parent.file_name() == Some(OsStr::new("bin")) {
                     if let Some(grandparent) = parent.parent() {
                         if grandparent != home
-                            && grandparent != home.join(".overseeker")
+                            && grandparent != home.join(".morehelm")
                             && grandparent != home.join(".local")
                             && grandparent != home.join(".local").join("share")
                             && grandparent != home.join(".config")
@@ -1360,8 +1360,8 @@ pub fn collect_bwrap_ro_runtime_dirs(
     }
 
     for rel in [
-        ".overseeker/bin",
-        ".overseeker/uv",
+        ".morehelm/bin",
+        ".morehelm/uv",
         ".local/bin",
         ".local/share/uv",
         ".opencode/bin",
@@ -1425,19 +1425,19 @@ fn build_bwrap_command(
         "--tmpfs",
         "/tmp",
         "--dir",
-        "/tmp/overseeker-sandbox-xdg",
+        "/tmp/morehelm-sandbox-xdg",
         "--dir",
-        "/tmp/overseeker-sandbox-xdg/data",
+        "/tmp/morehelm-sandbox-xdg/data",
         "--dir",
-        "/tmp/overseeker-sandbox-xdg/state",
+        "/tmp/morehelm-sandbox-xdg/state",
         "--dir",
-        "/tmp/overseeker-sandbox-xdg/cache",
+        "/tmp/morehelm-sandbox-xdg/cache",
     ]);
     cmd.arg("--tmpfs");
     cmd.arg(&home);
 
     // Mount only explicit read-only tool/uv/opencode directories under $HOME
-    // while keeping ~/.ssh, ~/.aws, ~/.gnupg, and ~/.overseeker/etc masked.
+    // while keeping ~/.ssh, ~/.aws, ~/.gnupg, and ~/.morehelm/etc masked.
     for ro_dir in collect_bwrap_ro_runtime_dirs(&home, &spec.binary, workspace_root) {
         cmd.arg("--ro-bind");
         cmd.arg(&ro_dir);
@@ -1458,9 +1458,9 @@ fn build_bwrap_command(
     cmd.env("OPEN_TERMINAL_HOST", &spec.host);
     cmd.env("OPEN_TERMINAL_PORT", &port_str);
     cmd.env("TMPDIR", "/tmp");
-    cmd.env("XDG_DATA_HOME", "/tmp/overseeker-sandbox-xdg/data");
-    cmd.env("XDG_STATE_HOME", "/tmp/overseeker-sandbox-xdg/state");
-    cmd.env("XDG_CACHE_HOME", "/tmp/overseeker-sandbox-xdg/cache");
+    cmd.env("XDG_DATA_HOME", "/tmp/morehelm-sandbox-xdg/data");
+    cmd.env("XDG_STATE_HOME", "/tmp/morehelm-sandbox-xdg/state");
+    cmd.env("XDG_CACHE_HOME", "/tmp/morehelm-sandbox-xdg/cache");
     if let Some(origin) = &spec.cors_origin {
         cmd.env("OPEN_TERMINAL_CORS_ALLOWED_ORIGINS", origin);
     }
@@ -1787,7 +1787,7 @@ mod tests {
         {
             use std::os::unix::fs::symlink;
             let tmp_dir = std::env::temp_dir().join(format!(
-                "overseeker-sandbox-symlink-test-{}",
+                "morehelm-sandbox-symlink-test-{}",
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1855,13 +1855,13 @@ mod tests {
 
     #[test]
     fn test_validate_existing_workspace_root_requires_existing_directory() {
-        let missing = Path::new("/tmp/overseeker-definitely-nonexistent-workspace-99999");
+        let missing = Path::new("/tmp/morehelm-definitely-nonexistent-workspace-99999");
         let err = validate_existing_workspace_root(missing)
             .expect_err("nonexistent workspace root must fail closed");
         assert!(err.contains("does not exist"), "unexpected error: {err}");
 
         let tmp_dir = std::env::temp_dir().join(format!(
-            "overseeker-sandbox-existing-ws-{}",
+            "morehelm-sandbox-existing-ws-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1875,7 +1875,7 @@ mod tests {
     #[test]
     fn test_seatbelt_profile_escapes_quotes_rejects_newlines_and_denies_secrets() {
         let quoted_ws = Path::new(r#"/Users/demo/my "quoted" \ (work) dir"#);
-        let temp_dir = Path::new("/tmp/overseeker-sb-temp");
+        let temp_dir = Path::new("/tmp/morehelm-sb-temp");
 
         let ws_profile = generate_seatbelt_profile(
             SandboxMode::Workspace,
@@ -1897,16 +1897,16 @@ mod tests {
             ws_profile.contains(r#"(subpath "/Users/demo/my \"quoted\" \\ (work) dir")"#),
             "expected escaped workspace subpath in profile:\n{ws_profile}"
         );
-        assert!(ws_profile.contains(r#"(subpath "/tmp/overseeker-sb-temp")"#));
-        // Denies ~/.ssh, ~/.aws, ~/.gnupg, ~/Library/Keychains, ~/.overseeker/{etc,data},
+        assert!(ws_profile.contains(r#"(subpath "/tmp/morehelm-sb-temp")"#));
+        // Denies ~/.ssh, ~/.aws, ~/.gnupg, ~/Library/Keychains, ~/.morehelm/{etc,data},
         // ~/.kube, ~/.docker, ~/.config/gh, ~/.netrc, ~/.npmrc, ~/.pypirc
         for needle in [
             "\\.ssh",
             "\\.aws",
             "\\.gnupg",
             "Library/Keychains",
-            "\\.overseeker/etc",
-            "\\.overseeker/data",
+            "\\.morehelm/etc",
+            "\\.morehelm/data",
             "\\.kube",
             "\\.docker",
             "\\.config/gh",
@@ -1948,7 +1948,7 @@ mod tests {
             !ro_profile.contains("/Users/demo/projects/read-only-repo"),
             "read-only profile must not grant file-write* to workspace_root:\n{ro_profile}"
         );
-        assert!(ro_profile.contains(r#"(subpath "/tmp/overseeker-sb-temp")"#));
+        assert!(ro_profile.contains(r#"(subpath "/tmp/morehelm-sb-temp")"#));
         assert!(ro_profile.contains("(allow network-outbound)"));
         assert!(!ro_profile.contains("(deny network-outbound)"));
 
@@ -2019,9 +2019,9 @@ mod tests {
         }
         let envs = cmd_env_map(&cmd1);
         for (env_key, suffix) in [
-            ("XDG_DATA_HOME", "overseeker-sandbox-xdg/data"),
-            ("XDG_STATE_HOME", "overseeker-sandbox-xdg/state"),
-            ("XDG_CACHE_HOME", "overseeker-sandbox-xdg/cache"),
+            ("XDG_DATA_HOME", "morehelm-sandbox-xdg/data"),
+            ("XDG_STATE_HOME", "morehelm-sandbox-xdg/state"),
+            ("XDG_CACHE_HOME", "morehelm-sandbox-xdg/cache"),
         ] {
             let val = envs
                 .get(OsStr::new(env_key))
@@ -2335,9 +2335,9 @@ mod tests {
         assert!(args
             .windows(3)
             .any(|w| w == [OsStr::new("--ro-bind"), OsStr::new("/"), OsStr::new("/")]));
-        assert!(has_arg_pair(&args, "--dir", "/tmp/overseeker-sandbox-xdg/data"));
-        assert!(has_arg_pair(&args, "--dir", "/tmp/overseeker-sandbox-xdg/state"));
-        assert!(has_arg_pair(&args, "--dir", "/tmp/overseeker-sandbox-xdg/cache"));
+        assert!(has_arg_pair(&args, "--dir", "/tmp/morehelm-sandbox-xdg/data"));
+        assert!(has_arg_pair(&args, "--dir", "/tmp/morehelm-sandbox-xdg/state"));
+        assert!(has_arg_pair(&args, "--dir", "/tmp/morehelm-sandbox-xdg/cache"));
         let home = resolve_linux_home_for_bwrap();
         assert!(has_arg_pair(&args, "--tmpfs", &home.to_string_lossy()));
         assert!(args.windows(3).any(|w| {
@@ -2365,15 +2365,15 @@ mod tests {
         let envs = cmd_env_map(&cmd);
         assert_eq!(
             envs.get(OsStr::new("XDG_DATA_HOME")).and_then(|v| v.as_deref()),
-            Some(OsStr::new("/tmp/overseeker-sandbox-xdg/data"))
+            Some(OsStr::new("/tmp/morehelm-sandbox-xdg/data"))
         );
         assert_eq!(
             envs.get(OsStr::new("XDG_STATE_HOME")).and_then(|v| v.as_deref()),
-            Some(OsStr::new("/tmp/overseeker-sandbox-xdg/state"))
+            Some(OsStr::new("/tmp/morehelm-sandbox-xdg/state"))
         );
         assert_eq!(
             envs.get(OsStr::new("XDG_CACHE_HOME")).and_then(|v| v.as_deref()),
-            Some(OsStr::new("/tmp/overseeker-sandbox-xdg/cache"))
+            Some(OsStr::new("/tmp/morehelm-sandbox-xdg/cache"))
         );
         for arg in &args {
             assert!(!arg.to_string_lossy().contains(&spec.token));
@@ -2422,15 +2422,15 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let base = std::env::temp_dir().join(format!(
-            "overseeker-bwrap-dirs-test-{}",
+            "morehelm-bwrap-dirs-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let fake_home = std::fs::canonicalize(&base).unwrap();
 
-        let ot_bin_dir = fake_home.join(".overseeker/bin");
-        let uv_tool_bin = fake_home.join(".overseeker/uv/tools/open-terminal/bin");
+        let ot_bin_dir = fake_home.join(".morehelm/bin");
+        let uv_tool_bin = fake_home.join(".morehelm/uv/tools/open-terminal/bin");
         let local_uv = fake_home.join(".local/share/uv");
         let opencode_bin = fake_home.join(".opencode/bin");
         let opencode_cfg = fake_home.join(".config/opencode");
@@ -2445,8 +2445,8 @@ mod tests {
             &fake_home.join(".ssh"),
             &fake_home.join(".aws"),
             &fake_home.join(".gnupg"),
-            &fake_home.join(".overseeker/etc"),
-            &fake_home.join(".overseeker/data"),
+            &fake_home.join(".morehelm/etc"),
+            &fake_home.join(".morehelm/data"),
         ] {
             std::fs::create_dir_all(d).unwrap();
         }
@@ -2457,7 +2457,7 @@ mod tests {
 
         let ro_dirs = collect_bwrap_ro_runtime_dirs(&fake_home, &symlink_bin, &ws);
         assert!(ro_dirs.contains(&ot_bin_dir));
-        assert!(ro_dirs.contains(&fake_home.join(".overseeker/uv")));
+        assert!(ro_dirs.contains(&fake_home.join(".morehelm/uv")));
         assert!(ro_dirs.contains(&local_uv));
         assert!(ro_dirs.contains(&opencode_bin));
         assert!(ro_dirs.contains(&opencode_cfg));
@@ -2465,8 +2465,8 @@ mod tests {
             fake_home.join(".ssh"),
             fake_home.join(".aws"),
             fake_home.join(".gnupg"),
-            fake_home.join(".overseeker/etc"),
-            fake_home.join(".overseeker/data"),
+            fake_home.join(".morehelm/etc"),
+            fake_home.join(".morehelm/data"),
         ] {
             assert!(
                 !ro_dirs.contains(&secret),
@@ -2484,7 +2484,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!(
-            "overseeker-daemon-probe-test-{}",
+            "morehelm-daemon-probe-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

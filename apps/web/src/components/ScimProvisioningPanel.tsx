@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { ScimGroupSummary, ScimTokenSummary } from '@overseeker/shared'
+import type { ScimGroupSummary, ScimTokenSummary } from '@morehelm/shared'
 import {
   createScimToken,
   errorMessage,
@@ -16,7 +16,7 @@ import { ReauthFields } from './ReauthFields.js'
  * SCIM 2.0 Provisioning & Deprovisioning admin panel:
  * - Copyable SCIM 2.0 Base URL for Okta, Microsoft Entra ID, and Google Workspace
  * - Create / copy-once / revoke per-org SCIM bearer tokens
- * - Map SCIM-synced IdP groups to Overseeker workspace roles (`admin` / `member`)
+ * - Map SCIM-synced IdP groups to MoreHelm workspace roles (`admin` / `member`)
  */
 export function ScimProvisioningPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [endpointUrl, setEndpointUrl] = useState('')

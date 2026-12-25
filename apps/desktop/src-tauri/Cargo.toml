@@ -1,8 +1,8 @@
 [package]
-name = "overseeker-desktop"
+name = "morehelm-desktop"
 version = "0.7.0"
-description = "Overseeker desktop shell (Tauri v2) — wraps the Overseeker web UI and talks to an Overseeker hub."
-authors = ["Overseeker Contributors"]
+description = "MoreHelm desktop shell (Tauri v2) — wraps the MoreHelm web UI and talks to a MoreHelm hub."
+authors = ["MoreHelm Contributors"]
 edition = "2021"
 rust-version = "1.94"
 

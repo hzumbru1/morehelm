@@ -12,8 +12,8 @@ import type {
   NativeOAuthConnectorProvider,
   ProviderCredential,
   Role,
-} from '@overseeker/shared'
-import { modelFactsLine, safeHttpUrl } from '@overseeker/shared'
+} from '@morehelm/shared'
+import { modelFactsLine, safeHttpUrl } from '@morehelm/shared'
 import {
   ApiError,
   DEFAULT_OIDC_SCOPES,
@@ -141,7 +141,7 @@ import {
   getAutostartEnabled,
   getDesktopShortcuts,
   installDesktopUpdate,
-  isOverseekerDesktop,
+  isMoreHelmDesktop,
   resetDesktopShortcuts,
   setAutostartEnabled,
   setDesktopShortcuts,
@@ -164,7 +164,7 @@ interface SettingsPanelProps {
   canManageMembers?: boolean
   /** Optional known instance-admin flag so non-admin desktop sessions skip 403 probes. */
   isInstanceAdmin?: boolean
-  /** Pre-staged `.mcpb` bundle opened via Overseeker Desktop OS file handoff. */
+  /** Pre-staged `.mcpb` bundle opened via MoreHelm Desktop OS file handoff. */
   stagedMcpbFile?: File | null
   /** Called once the pre-staged `.mcpb` bundle is approved or dismissed. */
   onStagedMcpbConsumed?: () => void
@@ -353,7 +353,7 @@ export function SettingsPanel({
   onDesktopUpdateFound,
   onSessionChanged,
 }: SettingsPanelProps) {
-  const desktopApp = isOverseekerDesktop()
+  const desktopApp = isMoreHelmDesktop()
   // Open on the requested tab, else the first tab this account can actually
   // use: instance-admin-only accounts have no Members tab, so they land on
   // Instance; non-admin desktop users land on Desktop (or Skills on .mcpb handoff).
@@ -373,7 +373,7 @@ export function SettingsPanel({
     if (initialWorkspaceTab !== undefined) setWorkspaceTab(initialWorkspaceTab)
   }, [initialWorkspaceTab])
 
-  // Overseeker Desktop native shell preferences (loaded only inside Tauri).
+  // MoreHelm Desktop native shell preferences (loaded only inside Tauri).
   const [desktopAutostart, setDesktopAutostart] = useState(false)
   const [desktopShortcuts, setDesktopShortcutsState] = useState<DesktopShortcutsState>(() => ({
     ...DEFAULT_DESKTOP_SHORTCUTS,
@@ -436,7 +436,7 @@ export function SettingsPanel({
       return {
         available: false,
         version: res.version,
-        message: `Overseeker Desktop v${res.version} is up to date.`,
+        message: `MoreHelm Desktop v${res.version} is up to date.`,
       }
     }
     return {
@@ -510,7 +510,7 @@ export function SettingsPanel({
   ) => {
     if (section === 'oauth-connectors' && oauthPresetProvider) {
       window.dispatchEvent(
-        new CustomEvent('overseeker:select-oauth-preset', { detail: oauthPresetProvider }),
+        new CustomEvent('morehelm:select-oauth-preset', { detail: oauthPresetProvider }),
       )
     }
     const id = section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'
@@ -1431,7 +1431,7 @@ export function SettingsPanel({
             {desktopApp ? (
               <TabsTrigger
                 value="desktop"
-                title="Overseeker Desktop launch behavior, global keyboard shortcuts, and signed updates"
+                title="MoreHelm Desktop launch behavior, global keyboard shortcuts, and signed updates"
                 onClick={() => setTab('desktop')}
               >
                 Desktop
@@ -2581,7 +2581,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
             <SectionTile icon={TILE.id} />
             <span>
               ChatGPT subscription{' '}
-              <Hint text="OpenCode on the device can sign in with a ChatGPT Plus or Pro plan ('Sign in with ChatGPT') and run its models against the plan instead of an OpenAI API key. The sign-in lives in the device's own OpenCode, renews itself there, and is per-machine — Overseeker never copies, stores or sends it, and cannot sign in for you. On this hub's own (local) device Overseeker can see whether the sign-in exists and is the active OpenAI login; on a remote device it cannot inspect sign-ins at all, so it can only guide you and re-check discovery." />
+              <Hint text="OpenCode on the device can sign in with a ChatGPT Plus or Pro plan ('Sign in with ChatGPT') and run its models against the plan instead of an OpenAI API key. The sign-in lives in the device's own OpenCode, renews itself there, and is per-machine — MoreHelm never copies, stores or sends it, and cannot sign in for you. On this hub's own (local) device MoreHelm can see whether the sign-in exists and is the active OpenAI login; on a remote device it cannot inspect sign-ins at all, so it can only guide you and re-check discovery." />
             </span>
             {selectedDevice?.kind === 'local' && providers.chatgpt ? (
               providers.chatgpt.connected && providers.chatgpt.active ? (
@@ -2652,8 +2652,8 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
                 {selectedDevice?.kind === 'local'
                   ? providers.chatgpt
                     ? 'No ChatGPT sign-in was found in this device’s OpenCode. '
-                    : 'Overseeker could not read this device’s OpenCode sign-ins just now. '
-                  : 'Overseeker cannot see a remote device’s sign-ins — the sign-in happens on the device itself. '}
+                    : 'MoreHelm could not read this device’s OpenCode sign-ins just now. '
+                  : 'MoreHelm cannot see a remote device’s sign-ins — the sign-in happens on the device itself. '}
                 To connect a ChatGPT Plus or Pro plan:
               </p>
               <ol className="muted small">
@@ -4098,7 +4098,7 @@ export function InstanceSettingsForm({ settings, onSaved, onForbidden }: Instanc
         ) : (
           <span className="instance-field-note">
             The provider&apos;s discovery base URL (used for <code>/.well-known/openid-configuration</code>).{' '}
-            <Hint text="It must be reachable from the Overseeker server, not just your browser: the discovery document supplies the authorization, token and JWKS endpoints used during login." />
+            <Hint text="It must be reachable from the MoreHelm server, not just your browser: the discovery document supplies the authorization, token and JWKS endpoints used during login." />
           </span>
         )}
       </div>
@@ -4107,7 +4107,7 @@ export function InstanceSettingsForm({ settings, onSaved, onForbidden }: Instanc
         <label htmlFor="instance-client-id">Client ID</label>
         <input
           id="instance-client-id"
-          placeholder="overseeker"
+          placeholder="morehelm"
           value={form.clientId}
           autoComplete="off"
           spellCheck={false}
@@ -4892,7 +4892,7 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
         <>
           <dl className="instance-runtime-grid">
             <div className="instance-runtime-item">
-              <dt>Overseeker version</dt>
+              <dt>MoreHelm version</dt>
               <dd className="instance-runtime-value">{info.version || 'unknown'}</dd>
             </div>
 
@@ -5188,7 +5188,7 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
               <SectionTile icon={TILE.update} />
               <span>
                 Available updates{' '}
-                <Hint text="Compares Overseeker itself and the installed OpenChamber, OpenCode and Open Terminal versions with their latest releases, with a release-notes link for each. Checks only — nothing is installed automatically. A scheduled check is off by default; set UPGRADE_CHECK_INTERVAL_MS on the server to enable it." />
+                <Hint text="Compares MoreHelm itself and the installed OpenChamber, OpenCode and Open Terminal versions with their latest releases, with a release-notes link for each. Checks only — nothing is installed automatically. A scheduled check is off by default; set UPGRADE_CHECK_INTERVAL_MS on the server to enable it." />
               </span>
               <button
                 type="button"
@@ -6319,7 +6319,7 @@ export function BackupRestoreSection() {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = 'overseeker-backup.json'
+      a.download = 'morehelm-backup.json'
       a.click()
       URL.revokeObjectURL(url)
     } catch (err: unknown) {
@@ -7281,7 +7281,7 @@ export function OrgOidcSettingsSection({ refreshKey }: { refreshKey: number }) {
             {mapping.length === 0 ? (
               <EmptyState
                 title="No group mappings yet"
-                description="Map an identity provider group name to an Overseeker role below."
+                description="Map an identity provider group name to a MoreHelm role below."
               />
             ) : (
               <DataTable ariaLabel="SSO group role mappings">
@@ -7339,7 +7339,7 @@ export function OrgOidcSettingsSection({ refreshKey }: { refreshKey: number }) {
             <div className="member-form-actions">
               <input
                 className="settings-grow"
-                placeholder="Group name (e.g. overseeker-admins)"
+                placeholder="Group name (e.g. morehelm-admins)"
                 value={newGroup}
                 autoComplete="off"
                 spellCheck={false}

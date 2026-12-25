@@ -18,9 +18,9 @@ import type {
   Project,
   ProjectSearchResponse,
   RichArtifact,
-} from '@overseeker/shared'
-import { buildZipArchive } from '@overseeker/shared'
-import { buildSheetXlsxBuffer } from '@overseeker/shared/xlsx-export'
+} from '@morehelm/shared'
+import { buildZipArchive } from '@morehelm/shared'
+import { buildSheetXlsxBuffer } from '@morehelm/shared/xlsx-export'
 import type { Db } from '../src/db.js'
 import { newId, nowIso } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
@@ -839,7 +839,7 @@ describe('project RAG (16+ files, hybrid ranking, citations, lazy backfill) & Of
       expect(resourceBlocks[1]).toEqual({
         type: 'resource',
         resource: {
-          uri: 'overseeker://attachments/memo.docx',
+          uri: 'morehelm://attachments/memo.docx',
           mimeType: 'text/plain',
           text: 'Chat attached Word memo content',
         },

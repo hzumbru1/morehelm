@@ -18,7 +18,7 @@ Double-submit cookie, the standard approach for cookie-authenticated SPAs:
 
 1. The browser fetches `GET /api/auth/csrf` (public, unauthenticated). The
    hub generates a random 256-bit token, returns `{ csrfToken }`, and sets
-   it as the readable `overseeker_csrf` cookie (`Path=/`, `SameSite=Lax`,
+   it as the readable `morehelm_csrf` cookie (`Path=/`, `SameSite=Lax`,
    `Secure` exactly when the session cookie is, 30-day `Max-Age`).
 2. The web SPA (and the desktop-shell webview, which runs the same SPA)
    sends the token back as the `x-csrf-token` header on every unsafe
@@ -134,12 +134,12 @@ and will fail to proxy a hub that serves HTTPS there. Pick one terminator.
    the hub is reached that way):
 
    ```sh
-   scripts/generate-local-cert.sh --out ~/.overseeker/tls \
+   scripts/generate-local-cert.sh --out ~/.morehelm/tls \
        --host hub.example.ts.net --host 100.64.0.1
    ```
 
-   This writes `~/.overseeker/tls/fullchain.pem` (certificate) and
-   `~/.overseeker/tls/privkey.pem` (private key, mode `0600`), valid for
+   This writes `~/.morehelm/tls/fullchain.pem` (certificate) and
+   `~/.morehelm/tls/privkey.pem` (private key, mode `0600`), valid for
    825 days, and prints the certificate's SHA-256 fingerprint. The script
    refuses to overwrite existing files unless `--force` is given, and the
    key is never printed or logged. (It needs only `openssl`.)
@@ -158,15 +158,15 @@ and will fail to proxy a hub that serves HTTPS there. Pick one terminator.
    ```
 
    Where the variables go depends on the install:
-   - **Per-user installer:** add them to `~/.overseeker/etc/hub.env`,
-     then restart the hub (`launchctl kickstart -k gui/$UID/dev.overseeker.server`
-     on macOS, or `systemctl --user restart overseeker-server.service` on Linux).
+   - **Per-user installer:** add them to `~/.morehelm/etc/hub.env`,
+     then restart the hub (`launchctl kickstart -k gui/$UID/dev.morehelm.server`
+     on macOS, or `systemctl --user restart morehelm-server.service` on Linux).
    - **Docker Compose:** mount the directory read-only into the app
      container and set the in-container paths (see the commented block in
      `docker-compose.yml`):
      ```yaml
      volumes:
-       - ~/.overseeker/tls:/tls:ro
+       - ~/.morehelm/tls:/tls:ro
      environment:
        TLS_ENABLED: "1"
        TLS_CERT_FILE: /tls/fullchain.pem
@@ -181,7 +181,7 @@ and will fail to proxy a hub that serves HTTPS there. Pick one terminator.
    never the certificate or key:
 
    ```text
-   overseeker server listening on https://0.0.0.0:8787
+   morehelm server listening on https://0.0.0.0:8787
    {"tlsFingerprintSha256": "AA:BB:CC:…"}
    ```
 
@@ -221,7 +221,7 @@ certificate is rejected until the operator explicitly trusts it:
   Authorities* for the current user (`certmgr.msc` → import), after
   comparing the fingerprint.
 - **Linux:** copy `fullchain.pem` to the system trust store (e.g.
-  `/usr/local/share/ca-certificates/overseeker.crt` + `update-ca-certificates`
+  `/usr/local/share/ca-certificates/morehelm.crt` + `update-ca-certificates`
   on Debian/Ubuntu) after comparing the fingerprint.
 - **Browsers:** the same OS trust store applies (Chrome/Edge/Safari use
   it; Firefox uses its own — import the certificate into Firefox's

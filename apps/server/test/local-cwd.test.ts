@@ -32,7 +32,7 @@ import type {
   ScheduledTask,
   ScheduledTaskRun,
   StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'
@@ -303,7 +303,7 @@ describe('local conversation working directory (routes)', () => {
   })
 
   async function makeTempDir(): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), 'overseeker-local-cwd-'))
+    const dir = await mkdtemp(join(tmpdir(), 'morehelm-local-cwd-'))
     tempDirs.push(dir)
     return dir
   }
@@ -369,7 +369,7 @@ describe('local conversation working directory (routes)', () => {
     try {
       const user = await registerUser(app, 'a@example.com', 'A')
       const device = await addLocalDevice(app, user)
-      const missing = join(tmpdir(), 'overseeker-local-cwd-definitely-missing')
+      const missing = join(tmpdir(), 'morehelm-local-cwd-definitely-missing')
 
       const created = await createConversationRaw(app, user, {
         deviceId: device.id,
@@ -441,7 +441,7 @@ describe('local conversation working directory (routes)', () => {
     try {
       const user = await registerUser(app, 'a@example.com', 'A')
       const device = await addLocalDevice(app, user)
-      const missing = join(tmpdir(), 'overseeker-local-cwd-definitely-missing')
+      const missing = join(tmpdir(), 'morehelm-local-cwd-definitely-missing')
 
       const created = await createConversationRaw(app, user, {
         deviceId: device.id,
@@ -533,7 +533,7 @@ describe('local run working directory (ACP session wiring)', () => {
     try {
       const user = await registerUser(app, 'a@example.com', 'A')
       const device = await addLocalDevice(app, user)
-      const dir = await mkdtemp(join(tmpdir(), 'overseeker-local-cwd-gone-'))
+      const dir = await mkdtemp(join(tmpdir(), 'morehelm-local-cwd-gone-'))
       tempDirs.push(dir)
       const conversation = await createConversation(app, user, device.id, {
         harness: 'opencode',
@@ -571,7 +571,7 @@ describe('local run working directory (ACP session wiring)', () => {
 
       const user = await registerUser(app, 'a@example.com', 'A')
       const device = await addLocalDevice(app, user)
-      const dir = await mkdtemp(join(tmpdir(), 'overseeker-local-cwd-run-'))
+      const dir = await mkdtemp(join(tmpdir(), 'morehelm-local-cwd-run-'))
       tempDirs.push(dir)
 
       const conversation = await createConversation(app, user, device.id, {
@@ -587,15 +587,15 @@ describe('local run working directory (ACP session wiring)', () => {
 
   it('runs a local conversation with no cwd in the default workspace folder', async () => {
     // K-f (docs/remote-execution.md): a conversation created without a
-    // cwd stores the default workspace folder — OVERSEEKER_WORKSPACE_DIR
+    // cwd stores the default workspace folder — MOREHELM_WORKSPACE_DIR
     // points it at a temp dir here — and the run roots there, exactly
     // like an explicit cwd. Before K-f this test pinned the hub's own
     // working directory; that is now only the legacy meaning of a NULL
     // cwd on conversations created before the default existed.
-    const workspace = await mkdtemp(join(tmpdir(), 'overseeker-default-workspace-'))
+    const workspace = await mkdtemp(join(tmpdir(), 'morehelm-default-workspace-'))
     tempDirs.push(workspace)
-    const savedOverride = process.env.OVERSEEKER_WORKSPACE_DIR
-    process.env.OVERSEEKER_WORKSPACE_DIR = workspace
+    const savedOverride = process.env.MOREHELM_WORKSPACE_DIR
+    process.env.MOREHELM_WORKSPACE_DIR = workspace
     const { app } = await buildApp(db)
     try {
       await app.listen({ port: 0, host: '127.0.0.1' })
@@ -613,8 +613,8 @@ describe('local run working directory (ACP session wiring)', () => {
       expect(reply).toContain(`[cwd ${await realpath(workspace)}]`)
     } finally {
       await app.close()
-      if (savedOverride === undefined) delete process.env.OVERSEEKER_WORKSPACE_DIR
-      else process.env.OVERSEEKER_WORKSPACE_DIR = savedOverride
+      if (savedOverride === undefined) delete process.env.MOREHELM_WORKSPACE_DIR
+      else process.env.MOREHELM_WORKSPACE_DIR = savedOverride
     }
   }, 20_000)
 })
@@ -645,7 +645,7 @@ describe('checkpoint capture and rewind root at the chosen cwd', () => {
       // hub's cwd, the assertions below fail: the root is wrong, the
       // captures degrade to uncheckpointed, or the rewind reports the
       // files not-restored.
-      const chosen = await mkdtemp(join(tmpdir(), 'overseeker-local-cwd-checkpoint-'))
+      const chosen = await mkdtemp(join(tmpdir(), 'morehelm-local-cwd-checkpoint-'))
       tempDirs.push(chosen)
       const root = await realpath(chosen)
       expect(root).not.toBe(process.cwd())
@@ -761,7 +761,7 @@ describe('rewind roots at the checkpoint capture-time cwd', () => {
   })
 
   async function makeTempDir(): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), 'overseeker-rewind-root-'))
+    const dir = await mkdtemp(join(tmpdir(), 'morehelm-rewind-root-'))
     tempDirs.push(dir)
     return dir
   }
@@ -975,8 +975,8 @@ describe('rewind spans a working-directory change', () => {
     try {
       const user = await registerUser(app, 'a@example.com', 'A')
       const device = await addLocalDevice(app, user)
-      const rootA = await realpath(await makeTempDir('overseeker-rewind-span-a-'))
-      const rootB = await realpath(await makeTempDir('overseeker-rewind-span-b-'))
+      const rootA = await realpath(await makeTempDir('morehelm-rewind-span-a-'))
+      const rootB = await realpath(await makeTempDir('morehelm-rewind-span-b-'))
       for (const [root, label] of [
         [rootA, 'A'],
         [rootB, 'B'],
@@ -1033,13 +1033,13 @@ describe('rewind spans a working-directory change', () => {
       // A hub-cwd run's jail root is the hub's own working directory,
       // so its files live in a scratch subdirectory of it (cleaned up
       // with the other temp dirs).
-      const hubDir = await mkdtemp(join(process.cwd(), 'overseeker-hub-cwd-span-'))
+      const hubDir = await mkdtemp(join(process.cwd(), 'morehelm-hub-cwd-span-'))
       tempDirs.push(hubDir)
       const hubRoot = await realpath(hubDir)
       await writeFile(join(hubDir, 'hello.txt'), 'hub version one')
       await writeFile(join(hubDir, 'gone.txt'), 'keep me hub')
 
-      const rootA = await realpath(await makeTempDir('overseeker-rewind-span-a-'))
+      const rootA = await realpath(await makeTempDir('morehelm-rewind-span-a-'))
       await writeFile(join(rootA, 'hello.txt'), 'A version one')
       await writeFile(join(rootA, 'gone.txt'), 'keep me A')
 
@@ -1097,7 +1097,7 @@ describe('scheduled task working directory on a local device', () => {
     try {
       const user = await registerUser(app, 'a@example.com', 'A')
       const device = await addLocalDevice(app, user)
-      const chosen = await mkdtemp(join(tmpdir(), 'overseeker-local-cwd-task-'))
+      const chosen = await mkdtemp(join(tmpdir(), 'morehelm-local-cwd-task-'))
       tempDirs.push(chosen)
 
       const created = await app.inject({

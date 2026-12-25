@@ -66,7 +66,7 @@ import type {
   AppNotification,
   NotificationPreferences,
   NotificationType,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransaction } from './db.js'
 import {
@@ -960,10 +960,10 @@ export function resolveVapidSubject(env: NodeJS.ProcessEnv): string {
     // the operator's deployments apart.
     try {
       const host = new URL(publicUrl).hostname
-      if (host) return `mailto:overseeker@${host}`
+      if (host) return `mailto:morehelm@${host}`
     } catch {
       /* not a URL — fall through to the placeholder */
     }
   }
-  return 'mailto:overseeker@localhost'
+  return 'mailto:morehelm@localhost'
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Device, GitStatus } from '@overseeker/shared'
+import type { Device, GitStatus } from '@morehelm/shared'
 import {
   ApiError,
   errorMessage,
@@ -24,7 +24,7 @@ import { Banner, EmptyState, Tag } from '../ui/index.js'
  *
  * The git bar above the tree shows `GET /api/devices/:id/git` for the same
  * root (branch, ahead/behind, changed files). Git is read-only here: no
- * commits from Overseeker in this slice.
+ * commits from MoreHelm in this slice.
  */
 
 interface ConversationFilesProps {

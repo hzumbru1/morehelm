@@ -15,7 +15,7 @@ import {
   timelineText,
   type ChatMessage,
   type StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
 import { coldArchiveConversation } from '../src/conversation-cold-archive.js'
@@ -290,7 +290,7 @@ describe('ordered reply timeline', () => {
   })
 
   const DESKTOP = [
-    start('d1', 'overseeker-desktop_desktop_type', { text: SECRET }),
+    start('d1', 'morehelm-desktop_desktop_type', { text: SECRET }),
     finish('d1', { screenshot: SECRET }),
     start('r1', 'read', { path: 'README.md' }),
     finish('r1', 'readme text'),

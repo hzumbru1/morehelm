@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Real headless-Chrome layout, geometry, and visual regression audit for Overseeker.
+ * Real headless-Chrome layout, geometry, and visual regression audit for MoreHelm.
  *
- * Boots an isolated in-memory Overseeker hub serving `apps/web/dist`, seeds realistic
+ * Boots an isolated in-memory MoreHelm hub serving `apps/web/dist`, seeds realistic
  * multi-entity stress data (long device/conversation/project names, assistants, OAuth apps),
  * drives headless Chrome over CDP across Desktop (1440x900), Laptop (1280x720), and
  * Mobile (390x844) viewports in both dark and light themes, and fails on:
@@ -112,7 +112,7 @@ function startMockOpenTerminalStub() {
       }))
       res.end(
         JSON.stringify({
-          dir: '/Users/dev/overseeker-demo',
+          dir: '/Users/dev/morehelm-demo',
           writable: true,
           entries: [
             { name: 'src', type: 'directory' },
@@ -129,7 +129,7 @@ function startMockOpenTerminalStub() {
     if (pathname === '/files/read') {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
       res.end(
-        '# Overseeker Demo Project\n\nThis file is served by the isolated audit mock open-terminal stub.\n\n- Zero external network calls\n- Safe read-only fixture\n',
+        '# MoreHelm Demo Project\n\nThis file is served by the isolated audit mock open-terminal stub.\n\n- Zero external network calls\n- Safe read-only fixture\n',
       )
       return
     }
@@ -354,14 +354,14 @@ class CdpPage {
         return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && (b.textContent || '').trim().startsWith(${JSON.stringify(label)})
       })`)
       if (!visible) {
-        await this.clickText('.sidebar button', 'More')
+        await this.clickText('.sidebar button[aria-expanded]', 'More')
         await this.sleep(160)
       }
     }
     if (label === 'Account' || label === 'Settings' || label === 'Search') {
       await this.clickExactAriaOrTitle(label)
     } else if (label === 'Chat') {
-      await this.clickExactAriaOrTitle('Overseeker — back to chat')
+      await this.clickExactAriaOrTitle('MoreHelm — back to chat')
     } else {
       await this.clickText('.sidebar button', label)
     }
@@ -894,7 +894,7 @@ async function main() {
   const dummyPort1 = mockOt.port
   const dummyPort2 = await freePort()
   const baseUrl = `http://127.0.0.1:${hubPort}`
-  const userDataDir = await mkdtemp(join(tmpdir(), 'overseeker-ui-audit-'))
+  const userDataDir = await mkdtemp(join(tmpdir(), 'morehelm-ui-audit-'))
 
   const serverProc = spawn(TSX_BIN, [SERVER_ENTRY], {
     cwd: REPO_ROOT,
@@ -907,8 +907,8 @@ async function main() {
       DATABASE_URL: ':memory:',
       WEB_DIST: join(REPO_ROOT, 'apps/web/dist'),
       INSTANCE_SECRET_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      OVERSEEKER_ALLOW_LOCAL_TERMINAL: '0',
-      OVERSEEKER_ALLOW_MOCK_HARNESS: '1',
+      MOREHELM_ALLOW_LOCAL_TERMINAL: '0',
+      MOREHELM_ALLOW_MOCK_HARNESS: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -947,7 +947,7 @@ async function main() {
     // --- Pre-login surfaces (Desktop 1440x900) ---
     await page.setViewport(1440, 900)
     await page.send('Page.navigate', { url: baseUrl })
-    await page.waitFor(`document.body.textContent.includes('Overseeker')`, 'login screen')
+    await page.waitFor(`document.body.textContent.includes('MoreHelm')`, 'login screen')
     await auditView(page, '01-login-desktop', results)
 
     await page.clickText('button', 'License, Terms of Use')
@@ -978,14 +978,14 @@ async function main() {
     const sessMatch = /wb_session=([^;]+)/.exec(joinedCookies)
     const csrfMatch = /wb_csrf=([^;]+)/.exec(joinedCookies)
     if (!sessMatch) throw new Error('Missing wb_session cookie')
-    // Fetch CSRF token via GET /api/auth/csrf (overseeker_csrf cookie + x-csrf-token header)
+    // Fetch CSRF token via GET /api/auth/csrf (morehelm_csrf cookie + x-csrf-token header)
     const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`, {
       headers: { cookie: `wb_session=${sessMatch[1]}` },
     })
     const csrfJson = csrfRes.ok ? await csrfRes.json() : {}
     const csrfToken = csrfJson.csrfToken || ''
     const cookieHeader = csrfToken
-      ? `wb_session=${sessMatch[1]}; overseeker_csrf=${csrfToken}`
+      ? `wb_session=${sessMatch[1]}; morehelm_csrf=${csrfToken}`
       : `wb_session=${sessMatch[1]}`
     const apiHeaders = {
       'content-type': 'application/json',
@@ -1337,7 +1337,7 @@ async function main() {
           '```',
           '',
           '```bash',
-          'npm run doctor -- --url https://overseeker-hub.example.ts.net/api/health/very-long-diagnostic-path-without-spaces-0123456789abcdef',
+          'npm run doctor -- --url https://morehelm-hub.example.ts.net/api/health/very-long-diagnostic-path-without-spaces-0123456789abcdef',
           '```',
           '',
           'Reference: https://status.internal.acmecorp.example.com/incidents/2026-12-20/very-long-unbroken-reference-token-0123456789abcdef0123456789abcdef',
@@ -1416,7 +1416,7 @@ async function main() {
       headers: apiHeaders,
       body: JSON.stringify({
         kind: 'slides',
-        title: 'Overseeker Architecture & Zero-Trust Review Deck',
+        title: 'MoreHelm Architecture & Zero-Trust Review Deck',
         content: [
           '# Zero-Trust Device Isolation',
           '',
@@ -1456,7 +1456,7 @@ async function main() {
     })
     if (csrfToken) {
       await page.send('Network.setCookie', {
-        name: 'overseeker_csrf',
+        name: 'morehelm_csrf',
         value: csrfToken,
         url: baseUrl,
         path: '/',
@@ -2170,13 +2170,13 @@ async function main() {
     console.log('\n=== OLED Login & Closed-Registration Login 1440x900 ===')
     await page.setViewport(1440, 900, false)
     await page.send('Network.clearBrowserCookies')
-    await page.eval(`try { localStorage.setItem('overseeker-theme', 'oled'); localStorage.removeItem('overseeker-accent-cache') } catch {}`)
+    await page.eval(`try { localStorage.setItem('morehelm-theme', 'oled'); localStorage.removeItem('morehelm-accent-cache') } catch {}`)
     await page.send('Page.navigate', { url: baseUrl })
     await page.waitFor(`document.body.textContent.includes('Registration is closed')`, 'OLED login screen')
     await auditView(page, '40d-login-oled-desktop', results)
 
     // Closed-registration Sign-in screen (default dark): must show only ONE "Sign in" button
-    await page.eval(`try { localStorage.removeItem('overseeker-theme'); localStorage.removeItem('overseeker-accent'); localStorage.removeItem('overseeker-accent-cache') } catch {}`)
+    await page.eval(`try { localStorage.removeItem('morehelm-theme'); localStorage.removeItem('morehelm-accent'); localStorage.removeItem('morehelm-accent-cache') } catch {}`)
     await page.send('Page.navigate', { url: baseUrl })
     await page.waitFor(`document.body.textContent.includes('Registration is closed')`, 'closed-registration login screen')
     const signInBtnCount = await page.eval(

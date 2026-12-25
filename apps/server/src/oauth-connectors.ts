@@ -8,7 +8,7 @@
  * demand, and deleted immediately on disconnect or offboarding.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import type { OAuthConnectorProvider } from '@overseeker/shared'
+import type { OAuthConnectorProvider } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 import {
@@ -212,7 +212,7 @@ export function validateOAuthEndpointUrl(raw: string, label: string): string {
   } catch {
     throw new BadRequestError(`${label} must be a valid absolute URL`)
   }
-  const allowHttp = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1'
+  const allowHttp = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1'
   if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
     throw new BadRequestError(`${label} must use https://`)
   }
@@ -229,7 +229,7 @@ export function validateOAuthEndpointUrl(raw: string, label: string): string {
 export async function validateOAuthMcpUrl(raw: string): Promise<string> {
   const cleaned = validateOAuthEndpointUrl(raw, 'mcpUrl')
   await validateOutboundUrl(cleaned, {
-    allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
+    allowPrivate: process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1',
     resolveDns: true,
     failOnDnsError: true,
     label: 'mcpUrl',
@@ -442,7 +442,7 @@ async function postTokenForm(
   fetchFn: typeof fetch = fetch,
 ): Promise<TokenResponsePayload> {
   await validateOutboundUrl(app.token_url, {
-    allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
+    allowPrivate: process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1',
     resolveDns: true,
     failOnDnsError: true,
     label: 'tokenUrl',
@@ -484,7 +484,7 @@ async function postTokenForm(
         method: 'POST',
         headers,
         body: requestBody,
-        allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
+        allowPrivate: process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1',
         label: 'tokenUrl',
       })
   if (response.status >= 300 && response.status < 400) {

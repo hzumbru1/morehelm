@@ -1,12 +1,12 @@
 #!/bin/sh
-# Overseeker hub update for Docker Compose deployments.
+# MoreHelm hub update for Docker Compose deployments.
 #
 #   bash scripts/docker-update.sh [--no-pull] [--skip-health-check]
 #
 # Run from anywhere; the script finds the checkout from its own path. Steps:
 #   1. fast-forward-only `git pull` of the checkout (skipped with --no-pull,
 #      and skipped entirely when this is not a git checkout)
-#   2. tag the currently running app image as `overseeker:rollback`, so the
+#   2. tag the currently running app image as `morehelm:rollback`, so the
 #      update can be undone (skipped when no app image exists yet, e.g. a
 #      first install)
 #   3. `docker compose pull postgres` (only postgres comes from a registry;
@@ -16,11 +16,11 @@
 #      orgs and audit history survive)
 #   5. poll GET /health until the hub answers (120 s budget, skipped with
 #      --skip-health-check). If the updated hub never becomes healthy and a
-#      rollback image was saved, restore it (`docker tag overseeker:rollback
-#      overseeker:local`, then `up -d --no-build`) and poll again.
+#      rollback image was saved, restore it (`docker tag morehelm:rollback
+#      morehelm:local`, then `up -d --no-build`) and poll again.
 #
 # Roll back by hand at any time with:
-#   docker tag overseeker:rollback overseeker:local
+#   docker tag morehelm:rollback morehelm:local
 #   docker compose up -d --no-build
 #
 # Never runs `docker compose down -v` (that would delete the database).
@@ -75,15 +75,23 @@ else
   echo "==> not a git checkout; skipping pull (updating the image from this tree)"
 fi
 
+# The project name decides which volumes Compose uses, so under the new name an
+# existing database would look gone. Stop before that happens.
+if ! grep -qs '^COMPOSE_PROJECT_NAME=' .env && docker volume inspect overseeker_pgdata >/dev/null 2>&1 && ! docker volume inspect morehelm_pgdata >/dev/null 2>&1; then
+  echo "docker-update: your data is in the volume of Overseeker, the earlier name of" >&2
+  echo "  MoreHelm. Follow docs/renamed-from-overseeker.md first, so it is not left behind." >&2
+  exit 1
+fi
+
 if [ ! -f .env ]; then
   echo "docker-update: no .env next to docker-compose.yml — POSTGRES_PASSWORD and" >&2
   echo "  INSTANCE_SECRET_KEY are required. Copy .env.example to .env and fill them in." >&2
   exit 1
 fi
 
-# Host port from .env (OVERSEEKER_PORT) or the 8787 default; tolerate spaces,
+# Host port from .env (MOREHELM_PORT) or the 8787 default; tolerate spaces,
 # quotes and trailing comments in the .env line.
-PORT=$(sed -n 's/^OVERSEEKER_PORT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '"' | sed 's/[[:space:]]*#.*//' | tr -d '[:space:]')
+PORT=$(sed -n 's/^MOREHELM_PORT[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d '"' | sed 's/[[:space:]]*#.*//' | tr -d '[:space:]')
 PORT=${PORT:-8787}
 # Built-in TLS: the hub serves HTTPS on the same port, so poll it over HTTPS
 # (-k: the local self-signed cert is not verifiable from the host script;
@@ -115,7 +123,7 @@ wait_for_health() {
 # replaces it. Prefer the image the running app container uses;
 # fall back to the locally built image tag. On a first install neither
 # exists yet and there is nothing to roll back to.
-ROLLBACK_TAG=overseeker:rollback
+ROLLBACK_TAG=morehelm:rollback
 ROLLBACK_SAVED=0
 if command -v docker >/dev/null 2>&1; then
   APP_IMAGE=""
@@ -123,8 +131,8 @@ if command -v docker >/dev/null 2>&1; then
   if [ -n "$APP_CONTAINER" ]; then
     APP_IMAGE=$(docker inspect --format '{{.Image}}' "$APP_CONTAINER" 2>/dev/null || true)
   fi
-  if [ -z "$APP_IMAGE" ] && docker image inspect overseeker:local >/dev/null 2>&1; then
-    APP_IMAGE=overseeker:local
+  if [ -z "$APP_IMAGE" ] && docker image inspect morehelm:local >/dev/null 2>&1; then
+    APP_IMAGE=morehelm:local
   fi
   if [ -n "$APP_IMAGE" ]; then
     docker tag "$APP_IMAGE" "$ROLLBACK_TAG" || {
@@ -134,7 +142,7 @@ if command -v docker >/dev/null 2>&1; then
     }
     ROLLBACK_SAVED=1
     echo "==> rollback point saved: $ROLLBACK_TAG (was $APP_IMAGE)"
-    echo "    roll back by hand: docker tag $ROLLBACK_TAG overseeker:local && $COMPOSE up -d --no-build"
+    echo "    roll back by hand: docker tag $ROLLBACK_TAG morehelm:local && $COMPOSE up -d --no-build"
   fi
 fi
 if [ "$ROLLBACK_SAVED" -eq 0 ]; then
@@ -161,7 +169,7 @@ fi
 # one was saved and give it the same health budget.
 if [ "$ROLLBACK_SAVED" -eq 1 ]; then
   echo "docker-update: the updated hub did not become healthy; rolling back to $ROLLBACK_TAG." >&2
-  docker tag "$ROLLBACK_TAG" overseeker:local || {
+  docker tag "$ROLLBACK_TAG" morehelm:local || {
     echo "docker-update: rollback failed while restoring the image tag." >&2
     exit 4
   }

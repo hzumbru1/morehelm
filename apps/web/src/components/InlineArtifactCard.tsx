@@ -1,5 +1,5 @@
-import type { Artifact, ArtifactKind } from '@overseeker/shared'
-import { artifactFilename } from '@overseeker/shared'
+import type { Artifact, ArtifactKind } from '@morehelm/shared'
+import { artifactFilename } from '@morehelm/shared'
 import { Button, Tag, Tooltip } from '../ui/index.js'
 
 /**
@@ -156,7 +156,7 @@ export function resolveArtifactDownloadMeta(artifact: Artifact): ArtifactDownloa
     return { filename: base, mimeType: mime, extension: ext }
   }
 
-  // Slides are markdown by default in Overseeker, or JSON if serialized as a JSON deck.
+  // Slides are markdown by default in MoreHelm, or JSON if serialized as a JSON deck.
   if (artifact.kind === 'slides' && looksLikeJsonPayload(artifact.content)) {
     return {
       filename: `${slugifyTitle(artifact.title)}.json`,
@@ -310,7 +310,7 @@ export function computeArtifactVersions(
   return versions
 }
 
-/** Crisp 16×16 inline SVG type icon matching Overseeker's sharp Carbon geometry. */
+/** Crisp 16×16 inline SVG type icon matching MoreHelm's sharp Carbon geometry. */
 export function ArtifactTypeIcon({ kind }: { kind: ArtifactKind }) {
   switch (kind) {
     case 'html':

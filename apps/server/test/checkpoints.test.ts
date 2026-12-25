@@ -32,7 +32,7 @@ import type {
   Device,
   GitStatus,
   RewindResult,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -1039,8 +1039,8 @@ describe('local checkpoint access', () => {
   let outside: string
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), 'overseeker-local-access-'))
-    outside = await mkdtemp(join(tmpdir(), 'overseeker-local-outside-'))
+    root = await mkdtemp(join(tmpdir(), 'morehelm-local-access-'))
+    outside = await mkdtemp(join(tmpdir(), 'morehelm-local-outside-'))
   })
 
   afterEach(async () => {

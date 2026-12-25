@@ -587,7 +587,7 @@ describe('F-U8: local git read-only filter neutralization & untracked file harde
   }
 
   beforeEach(async () => {
-    repoDir = await mkdtemp(join(tmpdir(), 'overseeker-fu8-git-'))
+    repoDir = await mkdtemp(join(tmpdir(), 'morehelm-fu8-git-'))
     await git(['init', '-b', 'main'])
     await git(['config', 'user.email', 'test@example.com'])
     await git(['config', 'user.name', 'Test'])

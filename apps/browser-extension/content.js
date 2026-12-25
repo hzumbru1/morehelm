@@ -1,14 +1,14 @@
 /*
- * Overseeker in Chrome — on-demand content script bridge.
+ * MoreHelm in Chrome — on-demand content script bridge.
  *
  * Injected ONLY into tabs the user explicitly approved in the extension popup.
  * Enforces strict password isolation: never reads or writes <input type="password">
  * or password-autocomplete fields, and bounds extracted DOM text cleanly.
  */
-(function installOverseekerContentBridge() {
+(function installMoreHelmContentBridge() {
   'use strict'
 
-  if (globalThis.__overseekerContentBridge) return
+  if (globalThis.__morehelmContentBridge) return
 
   const MAX_TEXT_CHARS = 50000
   const MAX_ELEMENTS = 120
@@ -149,7 +149,7 @@
     }
 
     if (isPasswordElement(target)) {
-      return { ok: false, error: 'Refused: password inputs are never accessible to Overseeker.' }
+      return { ok: false, error: 'Refused: password inputs are never accessible to MoreHelm.' }
     }
 
     if (typeof target.scrollIntoView === 'function') {
@@ -194,7 +194,7 @@
       return { ok: false, error: `No element matched selector "${selector}".` }
     }
     if (isPasswordElement(target)) {
-      return { ok: false, error: 'Refused: password inputs are never accessible to Overseeker.' }
+      return { ok: false, error: 'Refused: password inputs are never accessible to MoreHelm.' }
     }
 
     const tag = target.tagName ? target.tagName.toUpperCase() : ''
@@ -283,7 +283,7 @@
     }
   }
 
-  globalThis.__overseekerContentBridge = {
+  globalThis.__morehelmContentBridge = {
     execute(tool, args) {
       switch (tool) {
         case 'chrome_read_tab':

@@ -7,7 +7,7 @@
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { ChatMessage, Conversation, Device } from '@overseeker/shared'
+import type { ChatMessage, Conversation, Device } from '@morehelm/shared'
 import type { AuditEvent } from '../src/audit.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../src/audit.js'
 import type { Db } from '../src/db.js'

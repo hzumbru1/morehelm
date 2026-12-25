@@ -7,7 +7,7 @@
  * diff-able):
  *
  *   {
- *     "format": "overseeker-backup",
+ *     "format": "morehelm-backup",
  *     "formatVersion": 1,
  *     "manifest": { "schemaVersion": "18", "createdAt": "<iso>",
  *                   "appVersion": "0.2.0", "tables": 33, "rows": 1234 },
@@ -77,7 +77,7 @@ import {
   isRichArtifactKind,
   truncateToUtf16Length,
   type RichArtifactKind,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   DEVICE_GRANTS_UNIQUE_ACTIVE_INDEX_SQL,
   DEVICE_GRANT_REQUESTS_UNIQUE_PENDING_INDEX_SQL,
@@ -102,8 +102,9 @@ import { oauthAppSecretAad, openOAuthUserToken, type OAuthUserTokenKind } from '
 import { webSearchKeyAad } from './web-search.js'
 import { resolveAppVersion } from './routes/system.js'
 import { BadRequestError } from './tenancy.js'
+import { LEGACY_BACKUP_FORMAT } from './legacy-names.js'
 
-export const BACKUP_FORMAT = 'overseeker-backup'
+export const BACKUP_FORMAT = 'morehelm-backup'
 export const BACKUP_FORMAT_VERSION = 1
 /** Confirmation string the restore caller must send verbatim. */
 export const RESTORE_CONFIRMATION = 'RESTORE'
@@ -361,7 +362,7 @@ function parseSchemaVersion(value: unknown): number | null {
  */
 export async function validateBackup(db: Db, input: unknown): Promise<BackupArchive> {
   if (!isRecord(input)) fail('archive must be a JSON object')
-  if (input.format !== BACKUP_FORMAT) fail('format is not "overseeker-backup"')
+  if (input.format !== BACKUP_FORMAT && input.format !== LEGACY_BACKUP_FORMAT) fail('format is not "morehelm-backup"')
   if (input.formatVersion !== BACKUP_FORMAT_VERSION) {
     fail(`unsupported formatVersion (expected ${BACKUP_FORMAT_VERSION})`)
   }

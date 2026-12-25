@@ -10,7 +10,7 @@ import {
   RESPONSE_STYLES,
   type ResponseStyle,
   type UserInstructions,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { nowIso, type Db } from './db.js'
 import { BadRequestError } from './tenancy.js'
 

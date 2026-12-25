@@ -282,7 +282,7 @@ describe('HTTP and WebSocket security', () => {
   })
 
   it('accepts PUBLIC_URL and trusted forwarded origins, including local Vite development', async () => {
-    process.env.PUBLIC_URL = 'https://overseeker.example.com'
+    process.env.PUBLIC_URL = 'https://morehelm.example.com'
     const proxied = await buildSecurityApp()
     apps.push(proxied.app)
     const proxiedToken = await fetchToken(proxied.app)
@@ -291,7 +291,7 @@ describe('HTTP and WebSocket security', () => {
       url: '/api/state',
       headers: {
         host: 'internal:8787',
-        origin: 'https://overseeker.example.com',
+        origin: 'https://morehelm.example.com',
         cookie: proxiedToken.cookie,
         [CSRF_HEADER]: proxiedToken.token,
       },

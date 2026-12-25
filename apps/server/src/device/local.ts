@@ -4,13 +4,13 @@
  * SECURITY: this is a shell as the hub's OS account, not a tenant sandbox. It
  * is therefore disabled by default in production and for normal multiuser
  * deployments. A trusted single-user hub may opt in with the process
- * environment `OVERSEEKER_ALLOW_LOCAL_TERMINAL=1`. Prefer registering the
+ * environment `MOREHELM_ALLOW_LOCAL_TERMINAL=1`. Prefer registering the
  * machine as a remote Open Terminal device instead of enabling this escape
  * hatch. The route checks this flag before upgrade and this module checks it
  * again before spawning, so hiding a UI control is not the security boundary.
  *
  * An enabled shell receives only a small environment allowlist, never the
- * hub's database/OIDC/instance secrets, and starts in OVERSEEKER_WORKSPACE_ROOT
+ * hub's database/OIDC/instance secrets, and starts in MOREHELM_WORKSPACE_ROOT
  * or the OS home directory rather than the source checkout.
  *
  * Cross-platform shell default (docs/cross-platform.md):
@@ -39,9 +39,9 @@ export const DEFAULT_TERMINAL_ROWS = 24
 export const DEFAULT_POSIX_SHELL = '/bin/zsh'
 /** Windows fallback when `%ComSpec%` is unset. */
 export const DEFAULT_WINDOWS_SHELL = 'powershell.exe'
-export const WORKSPACE_ROOT_ENV = 'OVERSEEKER_WORKSPACE_ROOT'
+export const WORKSPACE_ROOT_ENV = 'MOREHELM_WORKSPACE_ROOT'
 export const LOCAL_TERMINAL_DISABLED =
-  'local terminal is disabled; set OVERSEEKER_ALLOW_LOCAL_TERMINAL=1 only on a trusted single-user hub, or register an Open Terminal device'
+  'local terminal is disabled; set MOREHELM_ALLOW_LOCAL_TERMINAL=1 only on a trusted single-user hub, or register an Open Terminal device'
 
 /** Non-secret values a shell needs; all other parent variables are dropped. */
 const LOCAL_ENV_KEYS = ['PATH', 'HOME', 'SHELL', 'LANG', 'TERM'] as const
@@ -59,7 +59,7 @@ export interface LocalTerminalOptions {
   shell?: string
   /** Shell arguments; defaults to the platform default (see defaultShellArgs). */
   shellArgs?: string[]
-  /** Working directory; defaults to OVERSEEKER_WORKSPACE_ROOT or the OS home. */
+  /** Working directory; defaults to MOREHELM_WORKSPACE_ROOT or the OS home. */
   cwd?: string
   /**
    * Explicit safe overrides for the allowlisted shell variables only. Secret
@@ -70,7 +70,7 @@ export interface LocalTerminalOptions {
   rows?: number
 }
 
-/** Configured `OVERSEEKER_WORKSPACE_ROOT` path, or null when unset. */
+/** Configured `MOREHELM_WORKSPACE_ROOT` path, or null when unset. */
 export function configuredWorkspaceRoot(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = env[WORKSPACE_ROOT_ENV]?.trim()
   return raw ? raw : null

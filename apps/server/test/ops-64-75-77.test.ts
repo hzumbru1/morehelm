@@ -314,8 +314,8 @@ describe('URL and SSRF properties (#75)', () => {
     const tool = fc.constantFrom(
       'desktop_type',
       'desktop_key',
-      'overseeker-desktop_desktop_type',
-      'mcp__overseeker-desktop__desktop_screenshot',
+      'morehelm-desktop_desktop_type',
+      'mcp__morehelm-desktop__desktop_screenshot',
     )
     fc.assert(
       fc.property(tool, fc.string({ minLength: 4, maxLength: 40 }), (name, raw) => {
@@ -403,7 +403,7 @@ describe('Public CI workflows and HexOS honesty (#64, #77)', () => {
     expect(active).not.toContain('macos-latest')
     expect(active).toContain('windows-latest')
     expect(active).toContain('windows-11-arm')
-    expect(active).not.toContain('working-directory: overseeker')
+    expect(active).not.toContain('working-directory: morehelm')
   })
 
   it('runs security.yml on GitHub-hosted ubuntu-latest with SHA-pinned scanners and hygiene guard', () => {
@@ -419,18 +419,18 @@ describe('Public CI workflows and HexOS honesty (#64, #77)', () => {
     expect(active).toContain('sha256sum -c -')
   })
 
-  it('defaults HexOS compose files to locally built overseeker:local and documents the local build', () => {
+  it('defaults HexOS compose files to locally built morehelm:local and documents the local build', () => {
     for (const file of ['deploy/hexos/docker-compose.hexos.yml', 'deploy/hexos/docker-compose.hexos-lite.yml']) {
       const active = activeLines(read(file)).join('\n')
-      expect(active, file).toContain('image: overseeker:local')
+      expect(active, file).toContain('image: morehelm:local')
       expect(active, file).toContain('pull_policy: never')
       expect(active, file).not.toContain('ghcr.io')
     }
     expect(read('deploy/hexos/docker-compose.hexos.yml')).toMatch(/postgres:16@sha256:[0-9a-f]{64}/)
     const docs = read('docs/hexos.md')
-    expect(docs).toContain('overseeker:local')
+    expect(docs).toContain('morehelm:local')
     expect(docs).toContain('pull_policy: never')
-    expect(docs).toContain('docker build -t overseeker:local')
+    expect(docs).toContain('docker build -t morehelm:local')
     expect(docs).toContain('.github/workflows/docker-publish.yml')
   })
 })
@@ -462,7 +462,7 @@ describe('git credential handling (#77)', () => {
   })
 
   it('really stops git running a credential helper a repository planted', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'overseeker-git-creds-'))
+    const dir = await mkdtemp(join(tmpdir(), 'morehelm-git-creds-'))
     const marker = join(dir, 'helper-ran')
     try {
       await execFileAsync('git', ['init', '-b', 'main'], { cwd: dir })

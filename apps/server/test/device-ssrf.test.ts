@@ -623,7 +623,7 @@ describe('the three device WebSockets', () => {
       ctx.skip()
       return
     }
-    const dir = mkdtempSync(join(tmpdir(), 'overseeker-device-sni-'))
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-device-sni-'))
     const sni: string[] = []
     let server: Server | undefined
     try {

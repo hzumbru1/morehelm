@@ -21,7 +21,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Conversation, ConversationCheckpoint, Device, RewindResult } from '@overseeker/shared'
+import type { Conversation, ConversationCheckpoint, Device, RewindResult } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -157,7 +157,7 @@ describe('local device checkpoints', () => {
 
       // The tree the run works in: a temp directory inside the local
       // access's jail root (the process working directory).
-      workspace = await mkdtemp(join(process.cwd(), '.overseeker-local-checkpoint-'))
+      workspace = await mkdtemp(join(process.cwd(), '.morehelm-local-checkpoint-'))
       await writeFile(join(workspace, 'hello.txt'), 'alpha version one')
       await writeFile(join(workspace, 'gone.txt'), 'keep me')
 
@@ -243,7 +243,7 @@ describe('local device checkpoints', () => {
       // workspace jail: it must not be readable through the access.
       const read = await access?.read('/etc/hostname')
       expect(read?.status).toBe('unreadable')
-      await expect(access?.write('/tmp/overseeker-jail-escape.txt', 'x')).rejects.toThrow(
+      await expect(access?.write('/tmp/morehelm-jail-escape.txt', 'x')).rejects.toThrow(
         'outside the conversation working directory',
       )
     } finally {

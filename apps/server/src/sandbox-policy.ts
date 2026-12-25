@@ -13,7 +13,7 @@ import type {
   DeviceSandboxMode,
   DeviceSandboxNetwork,
   DeviceSandboxPolicy,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { BadRequestError } from './tenancy.js'
 
 export const DEVICE_SANDBOX_MODES: readonly DeviceSandboxMode[] = [
@@ -393,7 +393,7 @@ const HUB_GUI_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /**
  * True when a tool name identifies a hub computer-use or browser-bridge GUI tool
- * (bare or namespaced under `overseeker-desktop` / `overseeker-chrome`).
+ * (bare or namespaced under `morehelm-desktop` / `morehelm-chrome`).
  */
 export function isHubGuiToolName(name: string | null | undefined): boolean {
   if (!name) return false
@@ -401,10 +401,10 @@ export function isHubGuiToolName(name: string | null | undefined): boolean {
   if (!normalized) return false
   if (HUB_GUI_TOOL_NAMES.has(normalized)) return true
   return (
-    normalized.startsWith('overseeker-desktop_') ||
-    normalized.startsWith('overseeker-desktop:') ||
-    normalized.startsWith('overseeker-chrome_') ||
-    normalized.startsWith('overseeker-chrome:')
+    normalized.startsWith('morehelm-desktop_') ||
+    normalized.startsWith('morehelm-desktop:') ||
+    normalized.startsWith('morehelm-chrome_') ||
+    normalized.startsWith('morehelm-chrome:')
   )
 }
 

@@ -1,9 +1,9 @@
 //! Local agent auto-bootstrap, silent Open Terminal daemon management, and
-//! loopback local model-server discovery for the Overseeker desktop shell.
+//! loopback local model-server discovery for the MoreHelm desktop shell.
 //!
 //! Security invariants:
 //! - Bearer tokens are 256-bit OS-CSPRNG values stored strictly in the OS
-//!   keychain (`keyring` crate, service `dev.overseeker.desktop`, account
+//!   keychain (`keyring` crate, service `dev.morehelm.desktop`, account
 //!   `local-open-terminal-token`) — never written to plaintext files on disk
 //!   and never passed on the command line (always via `OPEN_TERMINAL_API_KEY`).
 //! - Spawned `open-terminal` processes run completely silently with zero
@@ -262,7 +262,7 @@ fn get_or_create_local_agent_token() -> Result<String, String> {
 
 /// Collect deduplicated standard executable search directories across macOS,
 /// Linux, and Windows (`PATH`, `~/.local/bin`, `~/.opencode/bin`,
-/// `~/.overseeker/bin`, `/opt/homebrew/bin`, `%LOCALAPPDATA%`, etc.).
+/// `~/.morehelm/bin`, `/opt/homebrew/bin`, `%LOCALAPPDATA%`, etc.).
 pub fn candidate_bin_dirs(
     home: Option<&Path>,
     local_app_data: Option<&Path>,
@@ -298,7 +298,7 @@ pub fn candidate_bin_dirs(
     }
 
     if let Some(home_dir) = home {
-        push(home_dir.join(".overseeker").join("bin"));
+        push(home_dir.join(".morehelm").join("bin"));
         push(home_dir.join(".local").join("bin"));
         push(home_dir.join(".opencode").join("bin"));
         push(home_dir.join(".cargo").join("bin"));
@@ -586,7 +586,7 @@ fn loopback_client(timeout_ms: u64) -> Result<Client, String> {
         .timeout(Duration::from_millis(timeout_ms))
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .user_agent(concat!("Overseeker-Desktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoreHelm-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("cannot build local probe HTTP client: {e}"))
 }
@@ -996,11 +996,11 @@ fn open_local_agent_stderr_log() -> Option<(PathBuf, std::fs::File)> {
     let base_tmp = std::env::temp_dir();
     #[cfg(unix)]
     let file_name = match crate::sandbox::current_process_uid() {
-        Some(uid) => format!("overseeker-local-agent-stderr-{uid}.log"),
-        None => "overseeker-local-agent-stderr.log".to_string(),
+        Some(uid) => format!("morehelm-local-agent-stderr-{uid}.log"),
+        None => "morehelm-local-agent-stderr.log".to_string(),
     };
     #[cfg(not(unix))]
-    let file_name = "overseeker-local-agent-stderr.log".to_string();
+    let file_name = "morehelm-local-agent-stderr.log".to_string();
 
     let path = base_tmp.join(file_name);
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
@@ -1473,7 +1473,7 @@ mod tests {
         assert!(dirs.contains(&PathBuf::from("/custom/bin")));
         assert!(dirs.contains(&PathBuf::from("/Users/demo/.local/bin")));
         assert!(dirs.contains(&PathBuf::from("/Users/demo/.opencode/bin")));
-        assert!(dirs.contains(&PathBuf::from("/Users/demo/.overseeker/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/demo/.morehelm/bin")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
         let homebrew_count = dirs
@@ -1501,7 +1501,7 @@ mod tests {
     #[test]
     fn find_tool_in_dirs_locates_executable_and_skips_missing() {
         let dir = std::env::temp_dir().join(format!(
-            "overseeker-local-agent-test-{}",
+            "morehelm-local-agent-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

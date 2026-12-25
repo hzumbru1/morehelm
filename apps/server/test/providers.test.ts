@@ -24,7 +24,7 @@ import type {
   McpServer,
   ProviderCredential,
   SessionUser,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import type { Db } from '../src/db.js'
 import { providerCredentialAad } from '../src/providers.js'
@@ -211,7 +211,7 @@ interface TestUser {
   cookie: string
 }
 
-async function buildOverseeker(): Promise<{ db: Db; app: FastifyInstance }> {
+async function buildMoreHelm(): Promise<{ db: Db; app: FastifyInstance }> {
   const db = await createTestDb()
   const app = await buildApp(db, {
     // Remote MCP delivery revalidates DNS fail-closed (#44); tests resolve
@@ -305,7 +305,7 @@ describe('provider/model discovery', () => {
 
   it('lists the local hub models from the ACP probe, with the default', async () => {
     process.env.ACP_COMMAND = fixtureCommand()
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'local@example.com', 'Local')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -333,7 +333,7 @@ describe('provider/model discovery', () => {
 
   it('reports a discovery error instead of failing when the agent is missing', async () => {
     process.env.ACP_COMMAND = 'definitely-not-a-binary-xyz'
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'missing@example.com', 'Missing')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -354,7 +354,7 @@ describe('provider/model discovery', () => {
   })
 
   it('lists a remote device models through its GET /agents discovery', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'remote@example.com', 'Remote')
       const device = await addDevice(app, user, {
@@ -393,7 +393,7 @@ describe('provider/model discovery', () => {
   })
 
   it('reports a discovery error instead of failing when the remote device cannot be reached', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'down@example.com', 'Down')
       const device = await addDevice(app, user, {
@@ -420,7 +420,7 @@ describe('provider/model discovery', () => {
   })
 
   it('answers 404 for an unknown or foreign device', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'owner@example.com', 'Owner')
       const other = await registerUser(app, 'other@example.com', 'Other')
@@ -446,7 +446,7 @@ describe('provider/model discovery', () => {
 
 describe('provider credentials', () => {
   it('stores a credential sealed and never returns it', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'cred@example.com', 'Cred')
       const put = await app.inject({
@@ -550,7 +550,7 @@ describe('provider credentials', () => {
   })
 
   it('refuses credential writes from members and invalid payloads', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const owner = await registerUser(app, 'boss@example.com', 'Boss')
       await addMember(app, owner, 'member@example.com', 'member')
@@ -621,7 +621,7 @@ describe('provider credentials', () => {
   })
 
   it('answers 503 and writes nothing without INSTANCE_SECRET_KEY', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'nokey@example.com', 'NoKey')
       delete process.env[INSTANCE_SECRET_KEY_ENV]
@@ -647,7 +647,7 @@ describe('provider credentials', () => {
 
 describe('conversation model', () => {
   it('stores a model at creation, changes it with PATCH, and clears it', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'model@example.com', 'Model')
       const other = await registerUser(app, 'model-other@example.com', 'ModelOther')
@@ -757,7 +757,7 @@ describe('remote credential delivery', () => {
   }
 
   it('delivers the stored key into the device config and reports it in discovery', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'deliver@example.com', 'Deliver')
       const device = await remoteDevice(app, user)
@@ -804,7 +804,7 @@ describe('remote credential delivery', () => {
   })
 
   it('refuses to overwrite a key the device user configured', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'ownkey@example.com', 'OwnKey')
       const device = await remoteDevice(app, user)
@@ -829,7 +829,7 @@ describe('remote credential delivery', () => {
   })
 
   it('removes a delivered key and prunes the provider entry', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'remove@example.com', 'Remove')
       const device = await remoteDevice(app, user)
@@ -868,7 +868,7 @@ describe('remote credential delivery', () => {
   })
 
   it('refuses removal when the on-device key changed since delivery', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'changed@example.com', 'Changed')
       const device = await remoteDevice(app, user)
@@ -900,7 +900,7 @@ describe('remote credential delivery', () => {
   })
 
   it('rotates a delivered key when the hub key is replaced', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'rotate@example.com', 'Rotate')
       const device = await remoteDevice(app, user)
@@ -928,7 +928,7 @@ describe('remote credential delivery', () => {
   })
 
   it('enforces tenancy, roles and device kind on deliver/remove', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const owner = await registerUser(app, 'owner@example.com', 'Owner')
       await addMember(app, owner, 'member@example.com', 'member')
@@ -1063,7 +1063,7 @@ describe('mcp connector management', () => {
   }
 
   it('creates and lists definitions without ever returning secrets', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'mcp-list@example.com', 'McpList')
       const local = await createLocalServer(app, user)
@@ -1103,7 +1103,7 @@ describe('mcp connector management', () => {
   })
 
   it('delivers a local server into the device config and reports it', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'mcp-deliver@example.com', 'McpDeliver')
       const device = await mcpDevice(app, user)
@@ -1162,7 +1162,7 @@ describe('mcp connector management', () => {
   })
 
   it('disabling takes the delivered entry and its secrets off the device (#45)', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'mcp-disable@example.com', 'McpDisable')
       const device = await mcpDevice(app, user)
@@ -1209,7 +1209,7 @@ describe('mcp connector management', () => {
   })
 
   it('refuses to overwrite a device-owned server entry', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'mcp-own@example.com', 'McpOwn')
       const device = await mcpDevice(app, user)
@@ -1237,7 +1237,7 @@ describe('mcp connector management', () => {
   })
 
   it('removes a delivered server and prunes mcp', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'mcp-remove@example.com', 'McpRemove')
       const device = await mcpDevice(app, user)
@@ -1275,7 +1275,7 @@ describe('mcp connector management', () => {
   })
 
   it('refuses removal when the on-device entry changed since delivery', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'mcp-changed@example.com', 'McpChanged')
       const device = await mcpDevice(app, user)
@@ -1309,7 +1309,7 @@ describe('mcp connector management', () => {
   })
 
   it('enforces tenancy, roles and device kind, and validates input', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const owner = await registerUser(app, 'mcp-owner@example.com', 'McpOwner')
       await addMember(app, owner, 'mcp-member@example.com', 'member')
@@ -1472,7 +1472,7 @@ token: FAKE_TOKEN,
   }
 
   it('configures, lists, updates and deletes a local endpoint', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-crud@example.com', 'LpCrud')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1530,7 +1530,7 @@ token: FAKE_TOKEN,
   })
 
   it('rejects invalid endpoint payloads', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-bad@example.com', 'LpBad')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1579,7 +1579,7 @@ token: FAKE_TOKEN,
   })
 
   it('enforces tenancy and per-user device ownership', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const owner = await registerUser(app, 'lp-owner@example.com', 'LpOwner')
       const other = await registerUser(app, 'lp-other@example.com', 'LpOther')
@@ -1631,7 +1631,7 @@ token: FAKE_TOKEN,
   })
 
   it('delivers an endpoint to a remote device, flags staleness, and removes it guarded', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-deliver@example.com', 'LpDeliver')
       const device = await remoteDevice(app, user)
@@ -1717,7 +1717,7 @@ token: FAKE_TOKEN,
   })
 
   it('refuses delivery when the device holds its own endpoint', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-owned@example.com', 'LpOwned')
       const device = await remoteDevice(app, user)
@@ -1744,7 +1744,7 @@ token: FAKE_TOKEN,
   })
 
   it('refuses delivery and discovery on the wrong device kind', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-kinds@example.com', 'LpKinds')
       const local = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1777,7 +1777,7 @@ token: FAKE_TOKEN,
   })
 
   it('discovers a local endpoint on demand and reports a down one', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-discover@example.com', 'LpDiscover')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1817,7 +1817,7 @@ token: FAKE_TOKEN,
 
   it('merges a configured local endpoint into provider discovery', async () => {
     process.env.ACP_COMMAND = fixtureCommand()
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-merge@example.com', 'LpMerge')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1846,7 +1846,7 @@ token: FAKE_TOKEN,
 
   it('reports an unreachable configured endpoint as unavailable in discovery', async () => {
     process.env.ACP_COMMAND = fixtureCommand()
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-down@example.com', 'LpDown')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1873,7 +1873,7 @@ token: FAKE_TOKEN,
   })
 
   it('accepts a multi-slash local model at conversation creation', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-model@example.com', 'LpModel')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1892,7 +1892,7 @@ token: FAKE_TOKEN,
   })
 
   it('stores an endpoint API key sealed and never returns it; blank keeps, null clears', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-key@example.com', 'LpKey')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1976,7 +1976,7 @@ token: FAKE_TOKEN,
   })
 
   it('refuses to store an endpoint API key without INSTANCE_SECRET_KEY (503)', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-keyless@example.com', 'LpKeyless')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1997,7 +1997,7 @@ token: FAKE_TOKEN,
   it('probes an auth-requiring endpoint with its stored key on discover and in discovery', async () => {
     process.env.ACP_COMMAND = fixtureCommand()
     const guarded = await startFakeAuthEndpoint('discover-test-key')
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-auth@example.com', 'LpAuth')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -2067,7 +2067,7 @@ token: FAKE_TOKEN,
   })
 
   it('delivers the API key inside the endpoint entry; a key-only change goes stale', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'lp-deliver-key@example.com', 'LpDeliverKey')
       const device = await remoteDevice(app, user)

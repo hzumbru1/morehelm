@@ -23,7 +23,7 @@ import {
   type RichArtifactKind,
   type RichArtifactSummary,
   type RichArtifactVersionMeta,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransactionOrJoin } from './db.js'
 import { BadRequestError, ConflictError } from './tenancy.js'

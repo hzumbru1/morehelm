@@ -126,10 +126,10 @@ looking already follows the toggle.
 
 The match stays strict, and the strictness is the feature. The server name and
 the canonical tool name have to make up the exact spelling OpenCode produces
-(`<server>_<tool>`, e.g. `overseeker-desktop_desktop_click`); loose or
+(`<server>_<tool>`, e.g. `morehelm-desktop_desktop_click`); loose or
 invented separator spellings are rejected. The run has to have attached the
 hub's server, because a server in a device's own config can call itself
-`overseeker-desktop` and name a shell tool `desktop_click`; a title never
+`morehelm-desktop` and name a shell tool `desktop_click`; a title never
 counts — neither for auto-allow nor for plan mode's read-only list — since
 titles are prose an agent can shape; and only a genuine allow-once option
 gets picked, so a harness offering nothing but "always" gets its card shown

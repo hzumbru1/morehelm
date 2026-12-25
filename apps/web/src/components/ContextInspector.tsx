@@ -4,7 +4,7 @@ import type {
   ContextSnapshot,
   ContextSnapshotDiff,
   ToolSearchResult,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   errorMessage,
   getContextInspector,

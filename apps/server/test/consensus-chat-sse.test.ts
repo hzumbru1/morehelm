@@ -2,7 +2,7 @@
  * Consensus security tests for:
  *   - [F-G2]/[F-U2] Live chat SSE teardown, periodic + pre-broadcast re-auth, and subscriber cap
  *   - [F-G3]/[F-U6] Device disconnect/delete owner ephemeral disposal + cancelRun/loadDeviceForUse permission hardening
- *   - [F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail across conversation, ephemeral, default workspace, and run start
+ *   - [F-G4]/[F-U4] MOREHELM_WORKSPACE_ROOT jail across conversation, ephemeral, default workspace, and run start
  *   - [F-G5]        Backup restore live state teardown + 503 restoring gate + read-only validation first
  *   - [F-U7]        Computer-use & web-search loopback/unspecified origin check (remote vs same-host loopback)
  *   - [F-U3]        Project instructions fence escaping + scheduled-task exclusion of project instructions/attachments
@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { exportBackup } from '../src/backup.js'
 import { COMPUTER_USE_MCP_SERVER_NAME, createComputerUseRegistry } from '../src/computer-use.js'
@@ -753,10 +753,10 @@ describe('[F-G3]/[F-U6] device disconnect/delete ephemeral owner disposal & perm
 })
 
 /* ========================================================================= */
-/* 3. [F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail                           */
+/* 3. [F-G4]/[F-U4] MOREHELM_WORKSPACE_ROOT jail                           */
 /* ========================================================================= */
 
-describe('[F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail', () => {
+describe('[F-G4]/[F-U4] MOREHELM_WORKSPACE_ROOT jail', () => {
   const tempDirs: string[] = []
   afterEach(async () => {
     for (const dir of tempDirs.splice(0)) {
@@ -764,8 +764,8 @@ describe('[F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail', () => {
     }
   })
 
-  it('enforces OVERSEEKER_WORKSPACE_ROOT in defaultLocalWorkspaceDir, ensureLocalWorkspaceDir, and resolveAndAssertLocalWorkspaceCwd', async () => {
-    const base = await mkdtemp(join(tmpdir(), 'overseeker-wsroot-'))
+  it('enforces MOREHELM_WORKSPACE_ROOT in defaultLocalWorkspaceDir, ensureLocalWorkspaceDir, and resolveAndAssertLocalWorkspaceCwd', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'morehelm-wsroot-'))
     tempDirs.push(base)
     const rootDir = join(base, 'root')
     const insideSub = join(rootDir, 'project-a')
@@ -778,11 +778,11 @@ describe('[F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail', () => {
     const realRoot = await realpath(rootDir)
     const realInside = await realpath(insideSub)
 
-    // Unset OVERSEEKER_WORKSPACE_DIR defaults to realWorkspaceRoot
+    // Unset MOREHELM_WORKSPACE_DIR defaults to realWorkspaceRoot
     expect(defaultLocalWorkspaceDir({ [WORKSPACE_ROOT_ENV]: rootDir })).toBe(realRoot)
     expect(await ensureLocalWorkspaceDir({ [WORKSPACE_ROOT_ENV]: rootDir })).toBe(realRoot)
 
-    // Explicit OVERSEEKER_WORKSPACE_DIR inside root (even not yet created) succeeds
+    // Explicit MOREHELM_WORKSPACE_DIR inside root (even not yet created) succeeds
     const nestedNew = join(rootDir, 'fresh', 'sub')
     const resolvedNested = await ensureLocalWorkspaceDir({
       [WORKSPACE_ROOT_ENV]: rootDir,
@@ -790,19 +790,19 @@ describe('[F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail', () => {
     })
     expect(resolvedNested).toBe(join(realRoot, 'fresh', 'sub'))
 
-    // Explicit OVERSEEKER_WORKSPACE_DIR outside root or via symlink escape throws ForbiddenError
+    // Explicit MOREHELM_WORKSPACE_DIR outside root or via symlink escape throws ForbiddenError
     expect(() =>
       defaultLocalWorkspaceDir({
         [WORKSPACE_ROOT_ENV]: rootDir,
         [WORKSPACE_DIR_ENV]: outsideDir,
       }),
-    ).toThrow(/outside OVERSEEKER_WORKSPACE_ROOT/)
+    ).toThrow(/outside MOREHELM_WORKSPACE_ROOT/)
     expect(() =>
       defaultLocalWorkspaceDir({
         [WORKSPACE_ROOT_ENV]: rootDir,
         [WORKSPACE_DIR_ENV]: join(escapeLink, 'sub'),
       }),
-    ).toThrow(/outside OVERSEEKER_WORKSPACE_ROOT/)
+    ).toThrow(/outside MOREHELM_WORKSPACE_ROOT/)
 
     // resolveAndAssertLocalWorkspaceCwd allows inside, refuses outside & symlink escape
     expect(
@@ -810,14 +810,14 @@ describe('[F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail', () => {
     ).toBe(realInside)
     await expect(
       resolveAndAssertLocalWorkspaceCwd(outsideDir, { env: { [WORKSPACE_ROOT_ENV]: rootDir } }),
-    ).rejects.toThrow(/outside OVERSEEKER_WORKSPACE_ROOT/)
+    ).rejects.toThrow(/outside MOREHELM_WORKSPACE_ROOT/)
     await expect(
       resolveAndAssertLocalWorkspaceCwd(escapeLink, { env: { [WORKSPACE_ROOT_ENV]: rootDir } }),
-    ).rejects.toThrow(/outside OVERSEEKER_WORKSPACE_ROOT/)
+    ).rejects.toThrow(/outside MOREHELM_WORKSPACE_ROOT/)
   })
 
   it('blocks ephemeral create outside root, run-start symlink swap TOCTOU, and null-cwd fallback to process.cwd()', async () => {
-    const base = await mkdtemp(join(tmpdir(), 'overseeker-wsjail-'))
+    const base = await mkdtemp(join(tmpdir(), 'morehelm-wsjail-'))
     tempDirs.push(base)
     const rootDir = join(base, 'root')
     const swappableDir = join(rootDir, 'swappable')
@@ -836,7 +836,7 @@ describe('[F-G4]/[F-U4] OVERSEEKER_WORKSPACE_ROOT jail', () => {
       const owner = await registerUser(app, 'wsjail@example.com', 'Owner')
       const deviceId = await addLocalDevice(app, owner)
 
-      // 1) Ephemeral conversation outside OVERSEEKER_WORKSPACE_ROOT is refused with 403
+      // 1) Ephemeral conversation outside MOREHELM_WORKSPACE_ROOT is refused with 403
       const badEph = await app.inject({
         method: 'POST',
         url: '/api/ephemeral/conversations',

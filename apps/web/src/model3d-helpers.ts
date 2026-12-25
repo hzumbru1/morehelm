@@ -37,7 +37,7 @@ export interface Model3dPartDef {
 export type Model3dEngine = 'build123d' | 'openscad' | 'solidworks' | 'autodesk' | 'external'
 
 export interface Model3dManifestLike {
-  schema: 'overseeker.model3d.v1'
+  schema: 'morehelm.model3d.v1'
   title: string
   source: {
     engine: Model3dEngine

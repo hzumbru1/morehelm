@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { TotpSetupResponse } from '@overseeker/shared'
+import type { TotpSetupResponse } from '@morehelm/shared'
 import {
   type AccountTotpStatus,
   disableTotp,

@@ -178,7 +178,7 @@ describe('schema v10 → v11 migration (projects)', () => {
   // Guard the downgrade helper itself: if a future schema change makes the
   // hand-written downgrade drift from the real v10 shape, this fails loudly
   // instead of silently testing the wrong thing. PGlite is imported here
-  // only to prove a fresh raw instance has no overseeker tables at all.
+  // only to prove a fresh raw instance has no morehelm tables at all.
   it('raw PGlite starts empty (the downgrade, not the driver, provides the v10 shape)', async () => {
     const raw = new PGlite()
     try {

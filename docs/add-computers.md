@@ -57,7 +57,7 @@ On the hub, an owner/admin opens **Devices → Add device → Pair a new node**:
    Windows (PowerShell):
 
    ```powershell
-   irm <hub-url>/install.ps1 -OutFile "$env:TEMP\overseeker-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\overseeker-install.ps1" -Mode node -Hub <hub-url> -PairCode <code>
+   irm <hub-url>/install.ps1 -OutFile "$env:TEMP\morehelm-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\morehelm-install.ps1" -Mode node -Hub <hub-url> -PairCode <code>
    ```
 
    The macOS/Linux command carries `--hub` for two reasons, and only one of
@@ -77,7 +77,7 @@ On the hub, an owner/admin opens **Devices → Add device → Pair a new node**:
    its hostname (rename it any time with Edit).
 
 If the claim cannot reach the hub (wrong URL, code expired), the install
-still succeeds and prints a **pairing string** (`overseeker-pair:…`):
+still succeeds and prints a **pairing string** (`morehelm-pair:…`):
 paste it into the wizard's "Have a pairing string?" box to register with
 the name, URL and token it carries.
 
@@ -115,8 +115,8 @@ decides what the installed service runs.
 Clone the repository and run the node installer from the repository root:
 
 ```sh
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git ~/.overseeker/src
-bash ~/.overseeker/src/scripts/install/install.sh --mode node --source ~/.overseeker/src
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src
+bash ~/.morehelm/src/scripts/install/install.sh --mode node --source ~/.morehelm/src
 ```
 
 The node installer auto-binds Open Terminal to the machine's Tailscale IPv4.
@@ -124,33 +124,33 @@ If Tailscale is unavailable it warns and stays on `127.0.0.1`; in that case
 re-run with:
 
 ```sh
-bash ~/.overseeker/src/scripts/install/install.sh --mode node --source ~/.overseeker/src \
+bash ~/.morehelm/src/scripts/install/install.sh --mode node --source ~/.morehelm/src \
   --terminal-bind "$(tailscale ip -4)"
 ```
 
 It prints the **device URL** and **token**. The token is also in
-`~/.overseeker/etc/open-terminal.env`.
+`~/.morehelm/etc/open-terminal.env`.
 
 ## Windows remote machine
 
 Install Tailscale and sign in. In PowerShell:
 
 ```powershell
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git "$env:USERPROFILE\.overseeker\src"
-powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.overseeker\src\scripts\install\install.ps1" -Mode node -Source "$env:USERPROFILE\.overseeker\src"
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode node -Source "$env:USERPROFILE\.morehelm\src"
 ```
 
 The installer auto-detects the Tailscale IPv4 and binds Open Terminal to it. If
 it warns that Tailscale was not found, re-run with:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.overseeker\src\scripts\install\install.ps1" -Mode node -Source "$env:USERPROFILE\.overseeker\src" -TerminalBind (tailscale ip -4 | Select-Object -First 1)
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode node -Source "$env:USERPROFILE\.morehelm\src" -TerminalBind (tailscale ip -4 | Select-Object -First 1)
 ```
 
 The token is in:
 
 ```powershell
-Get-Content $env:USERPROFILE\.overseeker\open-terminal.key
+Get-Content $env:USERPROFILE\.morehelm\open-terminal.key
 ```
 
 Find the device URL in the installer output, or use
@@ -158,7 +158,7 @@ Find the device URL in the installer output, or use
 (admin PowerShell, Private profile):
 
 ```powershell
-New-NetFirewallRule -DisplayName "Overseeker Open Terminal" -Direction Inbound -Protocol TCP -LocalPort 18080 -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "MoreHelm Open Terminal" -Direction Inbound -Protocol TCP -LocalPort 18080 -Action Allow -Profile Private
 ```
 
 ## Register the machine in the hub (manual)
@@ -205,8 +205,8 @@ device is a `404`).
   token field always starts blank. Leaving it blank **keeps** the current token;
   typing a value **replaces** it. To rotate an Open Terminal key, change it on
   the device (restart Open Terminal with a new `--api-key`, or edit
-  `~/.overseeker/etc/open-terminal.env` on macOS/Linux /
-  `%USERPROFILE%\.overseeker\open-terminal.key` on Windows and restart its
+  `~/.morehelm/etc/open-terminal.env` on macOS/Linux /
+  `%USERPROFILE%\.morehelm\open-terminal.key` on Windows and restart its
   service/task), then use **Devices → Edit → paste the new token → Save**.
   Until both sides hold the same key the Terminal/Files/Browser/Desktop panes
   fail with `401`/`502`; the hub never displays the old or the new token, and
@@ -223,8 +223,8 @@ device is a `404`).
 The hub was installed with its own Open Terminal:
 
 - Base URL: `http://127.0.0.1:18080`
-- Token on macOS: `grep OPEN_TERMINAL_API_KEY ~/.overseeker/etc/open-terminal.env`
-- Token on Windows: `%USERPROFILE%\.overseeker\open-terminal.key`
+- Token on macOS: `grep OPEN_TERMINAL_API_KEY ~/.morehelm/etc/open-terminal.env`
+- Token on Windows: `%USERPROFILE%\.morehelm\open-terminal.key`
 
 Add it once with the same **Devices** form (kind `open-terminal`, name e.g.
 “This machine”, base URL above, that token) — the installer prints the same

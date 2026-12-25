@@ -1,5 +1,5 @@
 /*
- * Overseeker service worker (production only — main.tsx registers it just for
+ * MoreHelm service worker (production only — main.tsx registers it just for
  * `import.meta.env.PROD`; Vite's dev server and HMR stay untouched).
  *
  * Strategy:
@@ -20,27 +20,27 @@
  * placeholders below after every Vite build. The content-derived version
  * changes with the package version, this template, or any precached file. A
  * new worker calls skipWaiting only after its complete core cache succeeds,
- * then activation deletes older Overseeker caches and claims clients. Reload
+ * then activation deletes older MoreHelm caches and claims clients. Reload
  * open tabs after an update so already-running code and the active shell move
  * to the new release together. Never serve this unstamped source in production.
  */
 
-const VERSION = '__OVERSEEKER_BUILD_VERSION__'
+const VERSION = '__MOREHELM_BUILD_VERSION__'
 const SHELL_CACHE = `${VERSION}-shell`
 const RUNTIME_CACHE = `${VERSION}-runtime`
-const SHELL_PREFIX = 'overseeker-'
+const SHELL_PREFIX = 'morehelm-'
 
 /** Offline entry that needs no network and no app bundle. */
 const OFFLINE_URL = '/offline.html'
 
 /** Required HTML + Vite entry JS/CSS; stamped from dist/index.html. */
 const CORE_ASSETS = [
-  '__OVERSEEKER_CORE_ASSETS__'
+  '__MOREHELM_CORE_ASSETS__'
 ]
 
 /** Existing manifest/icons; unavailable optional files do not block install. */
 const OPTIONAL_ASSETS = [
-  '__OVERSEEKER_OPTIONAL_ASSETS__'
+  '__MOREHELM_OPTIONAL_ASSETS__'
 ]
 
 const STATIC_DESTINATIONS = new Set([
@@ -139,7 +139,7 @@ self.addEventListener('push', (event) => {
     }
   }
   const title =
-    typeof payload.title === 'string' && payload.title ? payload.title : 'Overseeker'
+    typeof payload.title === 'string' && payload.title ? payload.title : 'MoreHelm'
   const url = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/'
   event.waitUntil(
     self.registration.showNotification(title, {
@@ -278,7 +278,7 @@ async function cacheFirst(request) {
   const cached = await caches.match(request)
   if (cached && !isHtmlResponse(cached)) return cached
   if (cached) {
-    // Evict a previously poisoned HTML entry across all Overseeker caches.
+    // Evict a previously poisoned HTML entry across all MoreHelm caches.
     const keys = await caches.keys()
     await Promise.all(
       keys
@@ -319,11 +319,11 @@ function offlinePageFallback() {
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
     '<meta name="theme-color" content="#161616">',
-    '<title>Overseeker — offline</title></head>',
+    '<title>MoreHelm — offline</title></head>',
     '<body style="margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;',
     'background:#161616;color:#f4f4f4;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:center;padding:24px">',
     '<main style="width:100%;max-width:400px;background:#212124;border:1px solid #383840;border-top:3px solid #7c5cbf;padding:28px 24px">',
-    '<h1 style="margin:0 0 8px;font-size:22px;font-weight:600">Overseeker is offline</h1>',
+    '<h1 style="margin:0 0 8px;font-size:22px;font-weight:600">MoreHelm is offline</h1>',
     '<p style="margin:0 0 18px;color:#c2c4cc;font-size:14px">Reconnect to the network and reload to continue.</p>',
     '<button onclick="location.reload()" style="padding:9px 18px;border-radius:0;border:1px solid #7c5cbf;',
     'background:#7c5cbf;color:#ffffff;font:inherit;font-weight:600;cursor:pointer">Retry</button></main></body></html>',

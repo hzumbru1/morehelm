@@ -23,7 +23,7 @@
  * already-registered device — those are governed by device ownership
  * (see src/device-access.ts), not by this policy.
  */
-import type { Role } from '@overseeker/shared'
+import type { Role } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 

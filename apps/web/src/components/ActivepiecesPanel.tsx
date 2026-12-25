@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type {
   ActivepiecesOrgConfig,
   ActivepiecesUserConnection,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   deleteActivepiecesConnection,
   errorMessage,
@@ -214,7 +214,7 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
           <div className="settings-subbox">
             <strong className="small">Your personal Activepieces MCP connection</strong>
             <span className="muted small">
-              Owner-only inside Overseeker: workspace admins cannot read, probe, or use your token.
+              Owner-only inside MoreHelm: workspace admins cannot read, probe, or use your token.
             </span>
             <input
               type="url"

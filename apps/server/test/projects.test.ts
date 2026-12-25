@@ -17,7 +17,7 @@ import { Buffer } from 'node:buffer'
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { ChatAttachment, ChatMessage, Conversation, Device, Project } from '@overseeker/shared'
+import type { ChatAttachment, ChatMessage, Conversation, Device, Project } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { makePdf } from './helpers/pdf-fixture.js'
@@ -1025,7 +1025,7 @@ describe('project context in prompts', () => {
     expect(blocks[1]).toEqual({
       type: 'resource',
       resource: {
-        uri: 'overseeker://attachments/guide.txt',
+        uri: 'morehelm://attachments/guide.txt',
         mimeType: 'text/plain',
         text: 'PROJECT FILE BODY',
       },
@@ -1077,12 +1077,12 @@ describe('project context in prompts', () => {
       type: 'image',
       data: pngBase64,
       mimeType: 'image/png',
-      uri: 'overseeker://attachments/dot.png',
+      uri: 'morehelm://attachments/dot.png',
     })
     expect(blocks[2]).toEqual({
       type: 'resource',
       resource: {
-        uri: 'overseeker://attachments/spec.pdf',
+        uri: 'morehelm://attachments/spec.pdf',
         mimeType: 'application/pdf',
         text: 'EXTRACTED PDF TEXT',
       },

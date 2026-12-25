@@ -5,7 +5,7 @@ import type {
   OrgGroup,
   OrgSharedModel,
   SharedModelVisibility,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   createOrgGroup,
   deleteOrgGroup,

@@ -1,5 +1,5 @@
 /**
- * Streamable HTTP MCP endpoint for Hub 3D CAD (`overseeker-cad`):
+ * Streamable HTTP MCP endpoint for Hub 3D CAD (`morehelm-cad`):
  *
  *   POST   /api/cad/mcp   JSON-RPC 2.0 MCP endpoint (run-scoped Bearer grant)
  *   DELETE /api/cad/mcp   204 session close & grant revocation
@@ -17,7 +17,7 @@ import {
   isValidModel3dParamName,
   type Model3dParameter,
   type Model3dSourceEngine,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

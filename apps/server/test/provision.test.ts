@@ -526,28 +526,28 @@ describe('OpenChamber provisioning', () => {
       ownerUserId: null,
       createdBy: alice.id,
       name: 'Running',
-      containerName: 'overseeker-oc-alice-running1',
+      containerName: 'morehelm-oc-alice-running1',
     })
     const stopped = await seedProvisionedWorkspace(db, {
       orgId: alice.orgId,
       ownerUserId: null,
       createdBy: alice.id,
       name: 'Stopped',
-      containerName: 'overseeker-oc-alice-stopped',
+      containerName: 'morehelm-oc-alice-stopped',
     })
     const gone = await seedProvisionedWorkspace(db, {
       orgId: alice.orgId,
       ownerUserId: null,
       createdBy: alice.id,
       name: 'Gone',
-      containerName: 'overseeker-oc-alice-gone',
+      containerName: 'morehelm-oc-alice-gone',
     })
     const unreachable = await seedProvisionedWorkspace(db, {
       orgId: alice.orgId,
       ownerUserId: null,
       createdBy: alice.id,
       name: 'Unreachable',
-      containerName: 'overseeker-oc-alice-unreach',
+      containerName: 'morehelm-oc-alice-unreach',
     })
     const externalId = await seedExternalWorkspace(db, {
       orgId: alice.orgId,
@@ -695,7 +695,7 @@ describe('OpenChamber provisioning', () => {
   })
 
   it('uses the macOS Tailscale app CLI when its candidate path exists', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'overseeker-tailscale-'))
+    const dir = await mkdtemp(join(tmpdir(), 'morehelm-tailscale-'))
     const cli = join(dir, 'Tailscale')
     await writeFile(cli, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     try {

@@ -30,7 +30,7 @@ import {
   splitMarkdownTableRow,
   splitSlides,
   type MarkdownFence,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 /* ------------------------------------------------------------ blocks -- */
 

@@ -209,7 +209,7 @@ test('bounds, triangle count, engine labels, exports, and parameter helpers beha
   assert.equal(formatEngineLabel('external'), 'External CAD')
 
   const manifest: Model3dManifestLike = {
-    schema: 'overseeker.model3d.v1',
+    schema: 'morehelm.model3d.v1',
     title: 'Gearbox Housing',
     source: {
       engine: 'build123d',
@@ -227,7 +227,7 @@ test('bounds, triangle count, engine labels, exports, and parameter helpers beha
   )
 
   const swManifest: Model3dManifestLike = {
-    schema: 'overseeker.model3d.v1',
+    schema: 'morehelm.model3d.v1',
     title: 'Imported Flange',
     source: { engine: 'solidworks' },
     geometry: { glbBlobId: 'blob-glb', threemfBlobId: 'blob-3mf' },

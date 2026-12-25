@@ -20,7 +20,7 @@ import {
   parseMcpbManifest,
   type NativeOAuthConnectorProvider,
   type StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { createDb, newId, nowIso, SCHEMA_VERSION, type Db } from '../src/db.js'
 import { createSession, hashPassword } from '../src/auth.js'
@@ -117,7 +117,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
   ])
   const token = await createSession(db, userId, 'password')
   const csrf = randomBytes(32).toString('base64url')
-  return { userId, cookie: `wb_session=${token}; overseeker_csrf=${csrf}`, csrf }
+  return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
 }
 
 function injectJson(
@@ -181,14 +181,14 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
   let localDeviceId: string
   let conversationId: string
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
   const registry = createConnectorProxyRegistry()
   const upstreamCalls: Array<{ url: string; method: string; auth: string; body?: string; headers: Headers }> = []
   let forceRedirectOnce = false
 
   beforeEach(async () => {
     process.env.INSTANCE_SECRET_KEY = TEST_SECRET_KEY
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
     resetRateLimits()
     registry.revokeAll()
     upstreamCalls.length = 0
@@ -273,7 +273,7 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
 
       // GitHub
       if (url.startsWith('https://api.github.com/user/repos')) {
-        return new Response(JSON.stringify([{ id: 1, full_name: 'acme/overseeker' }]), {
+        return new Response(JSON.stringify([{ id: 1, full_name: 'acme/morehelm' }]), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
@@ -290,7 +290,7 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
           headers: { 'content-type': 'application/json' },
         })
       }
-      if (url.includes('https://api.github.com/repos/acme/overseeker/issues')) {
+      if (url.includes('https://api.github.com/repos/acme/morehelm/issues')) {
         if (method === 'POST') {
           return new Response(JSON.stringify({ number: 99, title: 'New bug' }), {
             status: 201,
@@ -302,7 +302,7 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
           headers: { 'content-type': 'application/json' },
         })
       }
-      if (url.includes('https://api.github.com/repos/acme/overseeker/pulls')) {
+      if (url.includes('https://api.github.com/repos/acme/morehelm/pulls')) {
         return new Response(JSON.stringify([{ number: 7, title: 'Add native connectors' }]), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -401,8 +401,8 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
     await db?.close()
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
   })
 
   async function seedNativeConnector(provider: NativeOAuthConnectorProvider, rawToken: string) {
@@ -552,17 +552,17 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
         expectedHeader: ['x-github-api-version', '2022-11-28'],
       },
       extraReadCalls: [
-        { name: 'gh_list_issues', args: { owner: 'acme', repo: 'overseeker' } },
-        { name: 'gh_get_issue', args: { owner: 'acme', repo: 'overseeker', issueNumber: 42 } },
-        { name: 'gh_list_prs', args: { owner: 'acme', repo: 'overseeker' } },
+        { name: 'gh_list_issues', args: { owner: 'acme', repo: 'morehelm' } },
+        { name: 'gh_get_issue', args: { owner: 'acme', repo: 'morehelm', issueNumber: 42 } },
+        { name: 'gh_list_prs', args: { owner: 'acme', repo: 'morehelm' } },
       ],
       writeCall: {
         name: 'gh_create_issue',
-        args: { owner: 'acme', repo: 'overseeker', title: 'New bug', body: 'Repro steps' },
+        args: { owner: 'acme', repo: 'morehelm', title: 'New bug', body: 'Repro steps' },
       },
       extraWriteCall: {
         name: 'gh_comment_issue',
-        args: { owner: 'acme', repo: 'overseeker', issueNumber: 42, body: 'Looks good' },
+        args: { owner: 'acme', repo: 'morehelm', issueNumber: 42, body: 'Looks good' },
       },
     },
     {
@@ -772,7 +772,7 @@ describe('Pillar 5: Native OAuth 2.1 Connectors (5 new providers) + .mcpb user_c
     // Unknown tool fails closed before approval or dispatch
     const unknown = await rpcCall(app, grant.token, 'tools/call', {
       name: 'gh_delete_repo',
-      arguments: { owner: 'acme', repo: 'overseeker' },
+      arguments: { owner: 'acme', repo: 'morehelm' },
     })
     expect(unknown.result?.isError).toBe(true)
     expect(unknown.result?.content?.[0]?.text).toMatch(/Unknown GitHub tool/)

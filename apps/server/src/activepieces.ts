@@ -13,7 +13,7 @@ import {
   type ActivepiecesDiscoveredTool,
   type ActivepiecesOrgConfig,
   type ActivepiecesUserConnection,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { normalizeLocalProviderBaseUrl } from './local-providers.js'

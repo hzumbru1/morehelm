@@ -17,7 +17,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { FastifyInstance } from 'fastify'
-import type { Conversation, Device } from '@overseeker/shared'
+import type { Conversation, Device } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { buildApp } from '../src/app.js'

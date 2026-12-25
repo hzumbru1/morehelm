@@ -12,7 +12,7 @@ import {
   type RichArtifact,
   type RichArtifactKind,
   type SessionUser,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   WORKSPACE_OPEN_ERROR_PARAM,
   archiveConversation,
@@ -37,7 +37,7 @@ import {
 import type { CreateDeviceInput } from './api.js'
 import {
   installDesktopUpdate,
-  isOverseekerDesktop,
+  isMoreHelmDesktop,
   onDesktopDeepLink,
   onDesktopFolderDrop,
   onDesktopMcpbOpen,
@@ -251,7 +251,7 @@ export function App() {
   const [pendingDeepLink, setPendingDeepLink] = useState<string | null>(null)
   const [pendingMcpbFile, setPendingMcpbFile] = useState<File | null>(null)
   const [pendingDroppedFolder, setPendingDroppedFolder] = useState<string | null>(null)
-  const desktopApp = isOverseekerDesktop()
+  const desktopApp = isMoreHelmDesktop()
   // Offline banner: the app shell can load from the service-worker cache while
   // the API is unreachable, so say so instead of looking mysteriously broken.
   const online = useOnlineStatus()
@@ -260,7 +260,7 @@ export function App() {
     initTheme(),
   )
   const sidebarPane = useResizablePane({
-    storageKey: 'overseeker-pane-sidebar',
+    storageKey: 'morehelm-pane-sidebar',
     defaultWidth: 256,
     minWidth: 220,
     maxWidth: 420,
@@ -291,12 +291,12 @@ export function App() {
         setPendingScreenshotId(detail.id.trim())
       }
     }
-    window.addEventListener('overseeker:screenshot', onDesktopScreenshot)
-    return () => window.removeEventListener('overseeker:screenshot', onDesktopScreenshot)
+    window.addEventListener('morehelm:screenshot', onDesktopScreenshot)
+    return () => window.removeEventListener('morehelm:screenshot', onDesktopScreenshot)
   }, [])
 
-  // Subscribe to Overseeker Desktop native bridge events (signed updates,
-  // allowlisted overseeker:// deep links, .mcpb file associations, and OS
+  // Subscribe to MoreHelm Desktop native bridge events (signed updates,
+  // allowlisted morehelm:// deep links, .mcpb file associations, and OS
   // folder drops) and flush any events buffered before React mounted.
   useEffect(() => {
     if (!desktopApp) return
@@ -366,8 +366,8 @@ export function App() {
         setOrgGovernance(detail)
       }
     }
-    window.addEventListener('overseeker:governance-changed', onGovernanceChanged)
-    return () => window.removeEventListener('overseeker:governance-changed', onGovernanceChanged)
+    window.addEventListener('morehelm:governance-changed', onGovernanceChanged)
+    return () => window.removeEventListener('morehelm:governance-changed', onGovernanceChanged)
   }, [])
 
   useEffect(() => {
@@ -428,7 +428,7 @@ export function App() {
   const canManageDevices = canViewAudit
   // Workspace links are visible to every member; only owners/admins may add,
   // manage every entry (personal entries stay editable by their owner) or
-  // provision an Overseeker-managed OpenChamber.
+  // provision a MoreHelm-managed OpenChamber.
   const canManageWorkspaces = canViewAudit
   const showWorkspacesNav = Boolean(
     session?.workspacesEnabled || openErrorCode !== null || pane === 'workspaces',
@@ -662,7 +662,7 @@ export function App() {
           : input.kind === 'app'
             ? 'Format the interactive app as a self-contained HTML/CSS/JS document inside a fenced ```app block.'
             : input.kind === 'model3d'
-              ? 'Use the overseeker-cad MCP tool (`cad_run_build123d`) to build a parametric 3D model artifact with adjustable parameters, or `cad_ingest_model` to import an exported STEP/STL/3MF/GLB file from the paired device.'
+              ? 'Use the morehelm-cad MCP tool (`cad_run_build123d`) to build a parametric 3D model artifact with adjustable parameters, or `cad_ingest_model` to import an exported STEP/STL/3MF/GLB file from the paired device.'
               : 'Format the document in rich Markdown inside a fenced ```document block.'
     const fullPrompt = `Create a ${fenceTag} artifact${titleHint}.\n\n${formatNote}\n\nRequest:\n${input.prompt}`
     setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
@@ -716,7 +716,7 @@ export function App() {
         : ''
       editPrompt =
         `I want to iterate on this existing 3D model artifact ("${artifact.title}", artifactId: "${artifact.id}", engine: ${engine}).\n` +
-        `Use the overseeker-cad MCP tool (\`cad_run_build123d\` with \`artifactId: "${artifact.id}"\` to update the parametric build123d model in place, or \`cad_ingest_model\` with \`artifactId: "${artifact.id}"\` to import an updated STEP/STL/3MF/GLB file from the paired device). Do not output raw \`\`\`model3d JSON fences.\n` +
+        `Use the morehelm-cad MCP tool (\`cad_run_build123d\` with \`artifactId: "${artifact.id}"\` to update the parametric build123d model in place, or \`cad_ingest_model\` with \`artifactId: "${artifact.id}"\` to import an updated STEP/STL/3MF/GLB file from the paired device). Do not output raw \`\`\`model3d JSON fences.\n` +
         `Please summarize what you see and wait for my requested geometry changes.` +
         paramSummary +
         scriptSnippet
@@ -1245,7 +1245,7 @@ export function App() {
     setNavOpen(false)
   }, [session?.user.id, termsAccepted, pendingDroppedFolder])
 
-  // Route strictly allowlisted `overseeker://` deep links once signed in,
+  // Route strictly allowlisted `morehelm://` deep links once signed in,
   // legal terms are accepted, and initial workspace data has finished loading.
   useEffect(() => {
     if (!session || !termsAccepted || !pendingDeepLink || loadingData) return
@@ -1365,7 +1365,7 @@ export function App() {
   if (authState.status === 'loading') {
     return (
       <TooltipProvider>
-        <div className="loading">Loading Overseeker…</div>
+        <div className="loading">Loading MoreHelm…</div>
       </TooltipProvider>
     )
   }
@@ -1397,7 +1397,7 @@ export function App() {
           </ButtonGroup>
         }
       >
-        <strong>Overseeker v{desktopUpdate.version} is available.</strong>
+        <strong>MoreHelm v{desktopUpdate.version} is available.</strong>
         {desktopUpdate.notes ? ` ${desktopUpdate.notes}` : ''}
         {desktopUpdateError ? ` (${desktopUpdateError})` : ''}
       </Banner>
@@ -1449,8 +1449,8 @@ export function App() {
             <button
               type="button"
               className="sidebar-brand"
-              aria-label="Overseeker — back to chat"
-              title="Overseeker (Early Alpha)"
+              aria-label="MoreHelm — back to chat"
+              title="MoreHelm (Early Alpha)"
               onClick={() => {
                 setPane(null)
                 setNavOpen(false)
@@ -1465,7 +1465,7 @@ export function App() {
                   <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
                 </svg>
               </span>
-              <span className="sidebar-brand-name">Overseeker</span>
+              <span className="sidebar-brand-name">MoreHelm</span>
             </button>
             <div className="sidebar-head-actions">
               <Tooltip content="Search (⌘K)" side="bottom">
@@ -2115,7 +2115,7 @@ export function App() {
           dismissible={false}
           size="sm"
           title="Could not verify terms acceptance"
-          description="Overseeker must verify that you have accepted the current Terms of Use before loading your workspace."
+          description="MoreHelm must verify that you have accepted the current Terms of Use before loading your workspace."
           ariaLabel="Terms verification required"
           footer={
             <>
@@ -2214,7 +2214,7 @@ function useOnlineStatus(): boolean {
 
 /**
  * "A new version is ready" banner: main.tsx dispatches
- * `overseeker:update-ready` when a new service worker takes over an
+ * `morehelm:update-ready` when a new service worker takes over an
  * already-controlled page (a fresh deploy went live). Reloading swaps the
  * running bundle for the new one; dismissing keeps the old bundle until
  * the next navigation.
@@ -2223,13 +2223,13 @@ function UpdateBanner() {
   const [visible, setVisible] = useState(false)
   useEffect(() => {
     const onReady = () => setVisible(true)
-    window.addEventListener('overseeker:update-ready', onReady)
-    return () => window.removeEventListener('overseeker:update-ready', onReady)
+    window.addEventListener('morehelm:update-ready', onReady)
+    return () => window.removeEventListener('morehelm:update-ready', onReady)
   }, [])
   if (!visible) return null
   return (
     <div className="update-banner" role="status">
-      <span>A new version of Overseeker is ready.</span>
+      <span>A new version of MoreHelm is ready.</span>
       <button type="button" className="update-banner-reload" onClick={() => window.location.reload()}>
         Reload
       </button>
@@ -2306,7 +2306,7 @@ function OfflineBanner({ online }: { online: boolean }) {
   return (
     <div className="offline-banner" role="status" aria-live="polite">
       <span aria-hidden="true">⚠</span>
-      You are offline — Overseeker needs a connection to the server. Actions will fail until the
+      You are offline — MoreHelm needs a connection to the server. Actions will fail until the
       network returns.
     </div>
   )
@@ -2445,14 +2445,14 @@ type ParsedDesktopDeepLink =
   | { kind: 'settings'; section?: string }
   | { kind: 'projects'; id?: string }
 
-/** Strictly parse an allowlisted `overseeker://` desktop deep link. */
+/** Strictly parse an allowlisted `morehelm://` desktop deep link. */
 function parseDesktopDeepLink(rawUrl: string): ParsedDesktopDeepLink | null {
   const trimmed = rawUrl.trim()
-  if (!trimmed.startsWith('overseeker://') || trimmed.length > 512) return null
+  if (!trimmed.startsWith('morehelm://') || trimmed.length > 512) return null
   if (/[\s\x00-\x1f\x7f?#\\]/.test(trimmed) || trimmed.includes('%') || trimmed.includes('..')) {
     return null
   }
-  const rest = trimmed.slice('overseeker://'.length)
+  const rest = trimmed.slice('morehelm://'.length)
   const parts = rest.split('/').filter((segment) => segment.length > 0)
   const route = parts[0]?.toLowerCase()
   const param = parts[1]

@@ -1,6 +1,6 @@
 # 07 — Plain-English UI Testing Guide (Checklist)
 
-Use this printable, scannable checklist to test Overseeker in your browser today. Check **Pass** or **Fail** for each row and jot down anything surprising in **Notes**.
+Use this printable, scannable checklist to test MoreHelm in your browser today. Check **Pass** or **Fail** for each row and jot down anything surprising in **Notes**.
 
 > **Safety reminder:** Don't paste real API keys, passwords, or private tokens into bug notes or screenshots.
 > **Automated counterpart:** For repeatable layout & WCAG AA (`4.5:1` / `3.0:1`) verification across all 105 views (`dark` / `oled` / `light`, alternate HCT accents, desktop/tablet/mobile), run `npm run test:ui:layout` and `node --test tests/*.test.ts` from the repository root (see [06 — LLM Testing Playbook](06-llm-testing-playbook.md)).
@@ -13,7 +13,7 @@ Use this printable, scannable checklist to test Overseeker in your browser today
 
 | # | What to do | What should happen | Pass | Fail | Notes |
 | --- | --- | --- | :---: | :---: | --- |
-| 1.1 | Open your Overseeker URL (via Cloudflare Tunnel or reverse proxy). | URL starts with **`https://`**, browser shows a valid padlock/secure connection, and no mixed-content errors appear. | [ ] | [ ] | |
+| 1.1 | Open your MoreHelm URL (via Cloudflare Tunnel or reverse proxy). | URL starts with **`https://`**, browser shows a valid padlock/secure connection, and no mixed-content errors appear. | [ ] | [ ] | |
 | 1.2 | Sign in on the first run (accept Legal Gate if prompted). | Terms/Disclaimer gate accepts cleanly and lands you in the main workspace without a redirect loop. | [ ] | [ ] | |
 | 1.3 | Click your **Account** profile row (bottom-left of sidebar) and verify session/security options. | Active sessions list loads; TOTP 2FA setup option is visible (enable it if testing Full use device sharing). | [ ] | [ ] | |
 | 1.4 | Open **Help & legal (?) → Setup & help → AI security advisor** (owner/admin). | Live checks render as `OK`/`WARN` with no secrets displayed. Plain HTTP warning is absent on HTTPS. | [ ] | [ ] | |

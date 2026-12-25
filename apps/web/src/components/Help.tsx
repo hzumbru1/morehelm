@@ -38,10 +38,10 @@ const HELP_SECTIONS = [
 
 /** Repo guide for the remote-computer setup. */
 const ADD_COMPUTERS_DOC_URL =
-  'https://github.com/hzumbru1/overseeker/blob/main/docs/add-computers.md'
+  'https://github.com/hzumbru1/morehelm/blob/main/docs/add-computers.md'
 
 /** Where the setup checklist ticks are remembered between visits. */
-const CHECKLIST_STORAGE_KEY = 'overseeker.help.checklist.v1'
+const CHECKLIST_STORAGE_KEY = 'morehelm.help.checklist.v1'
 
 type ChecklistState = Record<string, boolean>
 
@@ -122,12 +122,12 @@ export function HelpPanel({
         </nav>
 
         <Banner tone="warn">
-          <strong>Early Alpha:</strong> Overseeker is a very early-stage project under active
+          <strong>Early Alpha:</strong> MoreHelm is a very early-stage project under active
           development. Expect rough edges and rapid changes — keep backups before upgrading.
         </Banner>
 
         <p className="help-intro">
-          Overseeker has no separate admin console: open <strong>Devices</strong> in the left
+          MoreHelm has no separate admin console: open <strong>Devices</strong> in the left
           sidebar to pair and manage computers, open <strong>Settings</strong> or{' '}
           <strong>Account</strong> in the sidebar footer for providers, members, and security, and
           pick your computer, model, and mode directly in the bottom bar of the chat composer. Work
@@ -178,8 +178,8 @@ export function HelpPanel({
                 <span className="help-check-title">Add a computer</span>
               </label>
               <p className="help-step-body">
-                Install <Hint text="Open Terminal is the small service that gives Overseeker a shell, file browser, browser and desktop on a machine. The hub install already runs one on this server, but it is not registered as a device automatically.">Open Terminal</Hint> in{' '}
-                <code>node</code> mode on every <em>remote</em> machine Overseeker should control.
+                Install <Hint text="Open Terminal is the small service that gives MoreHelm a shell, file browser, browser and desktop on a machine. The hub install already runs one on this server, but it is not registered as a device automatically.">Open Terminal</Hint> in{' '}
+                <code>node</code> mode on every <em>remote</em> machine MoreHelm should control.
                 The easy path is pairing: Devices → Add device → <strong>Pair a new node</strong>{' '}
                 shows a one-line command to run on that machine — it installs Open Terminal and
                 registers the device here automatically, no form to fill in.
@@ -235,8 +235,8 @@ export function HelpPanel({
                 <span className="help-check-title">Create or link a workspace</span>
               </label>
               <p className="help-step-body">
-                <strong>Workspaces</strong> are the OpenChamber links that sit beside Overseeker.
-                Provision an Overseeker-managed OpenChamber (the password is shown once), or add an
+                <strong>Workspaces</strong> are the OpenChamber links that sit beside MoreHelm.
+                Provision a MoreHelm-managed OpenChamber (the password is shown once), or add an
                 existing app by URL. This is separate from Devices: a workspace is not a machine
                 you remote-control.
               </p>
@@ -344,7 +344,7 @@ export function HelpPanel({
           <p className="help-section-intro">
             Most confusion comes from mixing up <strong>Devices</strong> (remote control of a
             machine) and <strong>Workspaces</strong> (links to the chat/agent apps beside
-            Overseeker). They are not the same thing and neither is managed by the other.
+            MoreHelm). They are not the same thing and neither is managed by the other.
           </p>
           <div className="help-table-wrap">
             <table className="help-table">
@@ -392,8 +392,8 @@ export function HelpPanel({
                 <tr>
                   <th scope="row">Workspaces</th>
                   <td data-label="What lives there">
-                    Links to the apps beside Overseeker: managed OpenChamber instances and external
-                    URLs. They keep their own login and are not proxied by Overseeker.
+                    Links to the apps beside MoreHelm: managed OpenChamber instances and external
+                    URLs. They keep their own login and are not proxied by MoreHelm.
                   </td>
                   <td data-label="Where to find it">
                     Left sidebar → <strong>More → Workspaces</strong>
@@ -450,7 +450,7 @@ export function HelpPanel({
             — or use an existing local clone with <code>--source &quot;$PWD&quot;</code>{' '}
             (<code>-Source (Get-Location)</code> on Windows).
             The target machine and the hub must reach each other over your{' '}
-            <Hint text="A user-managed Tailscale tailnet: Overseeker does not create tunnels, ACLs or TLS. Install Tailscale and sign in to the same tailnet on both machines.">
+            <Hint text="A user-managed Tailscale tailnet: MoreHelm does not create tunnels, ACLs or TLS. Install Tailscale and sign in to the same tailnet on both machines.">
               tailnet
             </Hint>
             .
@@ -461,7 +461,7 @@ export function HelpPanel({
             <CommandBlock
               label="1 · Install Open Terminal (node mode)"
               command={
-                'git clone --depth 1 https://github.com/hzumbru1/overseeker.git ~/.overseeker/src \\\n  && bash ~/.overseeker/src/scripts/install/install.sh --mode node'
+                'git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src \\\n  && bash ~/.morehelm/src/scripts/install/install.sh --mode node'
               }
               hint={
                 <>
@@ -475,7 +475,7 @@ export function HelpPanel({
             />
             <CommandBlock
               label="2 · Read the token"
-              command={'grep OPEN_TERMINAL_API_KEY ~/.overseeker/etc/open-terminal.env'}
+              command={'grep OPEN_TERMINAL_API_KEY ~/.morehelm/etc/open-terminal.env'}
               hint={
                 <>
                   The token file is mode <code>600</code>. After rotating the key, restart Open
@@ -500,19 +500,19 @@ export function HelpPanel({
             <CommandBlock
               label="1 · Install Open Terminal (node mode)"
               command={
-                'git clone --depth 1 https://github.com/hzumbru1/overseeker.git "$env:USERPROFILE\\.overseeker\\src"; `\n  powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.overseeker\\src\\scripts\\install\\install.ps1" -Mode node'
+                'git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\\.morehelm\\src"; `\n  powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.morehelm\\src\\scripts\\install\\install.ps1" -Mode node'
               }
               hint="Needs Git; the installer uses per-user Scheduled Tasks, so no administrator rights. Node mode auto-detects the Tailscale IPv4 and binds Open Terminal to it (it falls back to 127.0.0.1 with a warning only when Tailscale is missing) and prints the Base URL and token."
             />
             <CommandBlock
               label="2 · Read the token"
-              command={'Get-Content $env:USERPROFILE\\.overseeker\\open-terminal.key'}
+              command={'Get-Content $env:USERPROFILE\\.morehelm\\open-terminal.key'}
               hint="The key file is ACL-restricted to the current user. After rotating it, restart Open Terminal, then use Devices → Edit on that row, paste the new token and Save."
             />
             <CommandBlock
               label="3 · Allow port 18080 (Windows Firewall)"
               command={
-                'New-NetFirewallRule -DisplayName "Overseeker Open Terminal" -Direction Inbound `\n  -Protocol TCP -LocalPort 18080 -Action Allow -Profile Private'
+                'New-NetFirewallRule -DisplayName "MoreHelm Open Terminal" -Direction Inbound `\n  -Protocol TCP -LocalPort 18080 -Action Allow -Profile Private'
               }
               hint={
                 <>
@@ -529,8 +529,8 @@ export function HelpPanel({
           <p className="help-section-intro">
             An owner or admin can use the same form for the hub's own Open Terminal: kind{' '}
             <code>open-terminal</code>, Base URL <code>http://127.0.0.1:18080</code>, token from{' '}
-            <code>~/.overseeker/etc/open-terminal.env</code> (macOS/Linux) or{' '}
-            <code>%USERPROFILE%\.overseeker\open-terminal.key</code> (Windows). The hub install runs
+            <code>~/.morehelm/etc/open-terminal.env</code> (macOS/Linux) or{' '}
+            <code>%USERPROFILE%\.morehelm\open-terminal.key</code> (Windows). The hub install runs
             that service but does not add it to Devices for you, and <code>node</code> mode must not
             be installed on the hub again. Use this Open Terminal connection rather than the legacy{' '}
             <code>local</code> shell.
@@ -555,7 +555,7 @@ export function HelpPanel({
             <p>
               <strong>Legacy local shell.</strong> A <code>local</code> device's direct terminal runs
               as the hub's OS account, so it is disabled by default. A server administrator may set{' '}
-              <code>OVERSEEKER_ALLOW_LOCAL_TERMINAL=1</code> only on a trusted single-user hub; do
+              <code>MOREHELM_ALLOW_LOCAL_TERMINAL=1</code> only on a trusted single-user hub; do
               not enable it for a multi-user deployment. Registering the hub's Open Terminal at{' '}
               <code>http://127.0.0.1:18080</code> is the normal path.
             </p>
@@ -587,7 +587,7 @@ export function HelpPanel({
           <div className="help-notes">
             <p>
               <strong>Managed vs external workspace.</strong>{' '}
-              <Hint text="Owners and admins create it from Workspaces → Provision OpenChamber on the hub's own Docker. Overseeker seals the UI password so Open signs in with single sign-on; the password is shown only once.">
+              <Hint text="Owners and admins create it from Workspaces → Provision OpenChamber on the hub's own Docker. MoreHelm seals the UI password so Open signs in with single sign-on; the password is shown only once.">
                 Provisioned OpenChamber
               </Hint>{' '}
               opens with one click and no password prompt, and gets Start / Stop / Restart /
@@ -617,7 +617,7 @@ export function HelpPanel({
                 href={ADD_COMPUTERS_DOC_URL}
                 target="_blank"
                 rel="noreferrer"
-                title="Full guide in the hzumbru1/overseeker repository"
+                title="Full guide in the hzumbru1/morehelm repository"
               >
                 docs/add-computers.md
               </a>{' '}
@@ -638,7 +638,7 @@ export function HelpPanel({
             <ul className="help-bullets">
               <li>
                 Terminal, Files, Browser and Desktop only enable for a{' '}
-                <Hint text="A device saved with kind open-terminal and a stored Base URL. The token authenticates the hub's requests to Open Terminal. Unconfigured remotes have no panes. A legacy local device has no Terminal pane unless the trusted-single-user OVERSEEKER_ALLOW_LOCAL_TERMINAL=1 opt-in is set; prefer the hub's Open Terminal at http://127.0.0.1:18080.">
+                <Hint text="A device saved with kind open-terminal and a stored Base URL. The token authenticates the hub's requests to Open Terminal. Unconfigured remotes have no panes. A legacy local device has no Terminal pane unless the trusted-single-user MOREHELM_ALLOW_LOCAL_TERMINAL=1 opt-in is set; prefer the hub's Open Terminal at http://127.0.0.1:18080.">
                   configured open-terminal device
                 </Hint>
                 ; a missing Base URL keeps them greyed out, and a wrong or missing token makes their
@@ -654,11 +654,11 @@ export function HelpPanel({
                 quickstart), restart Open Terminal, then use Devices → Edit on the existing row, paste the new token and Save.
               </li>
               <li>
-                Service logs: <code>~/.overseeker/logs/open-terminal.log</code> on macOS/Linux,{' '}
-                <code>%USERPROFILE%\.overseeker\logs\terminal.log</code> on Windows. Restart the
-                per-user unit/task (launchd <code>dev.overseeker.open-terminal</code>, systemd{' '}
-                <code>--user overseeker-open-terminal.service</code>, Windows Scheduled Task{' '}
-                <em>Overseeker Open Terminal</em>).
+                Service logs: <code>~/.morehelm/logs/open-terminal.log</code> on macOS/Linux,{' '}
+                <code>%USERPROFILE%\.morehelm\logs\terminal.log</code> on Windows. Restart the
+                per-user unit/task (launchd <code>dev.morehelm.open-terminal</code>, systemd{' '}
+                <code>--user morehelm-open-terminal.service</code>, Windows Scheduled Task{' '}
+                <em>MoreHelm Open Terminal</em>).
               </li>
             </ul>
 
@@ -673,7 +673,7 @@ export function HelpPanel({
                 container is missing, Deprovision and provision again — the UI password changes.
               </li>
               <li>
-                External link: Overseeker does not proxy it, so <em>your browser</em> must reach it.
+                External link: MoreHelm does not proxy it, so <em>your browser</em> must reach it.
                 Check the stored URL and the app's own login.
               </li>
               <li>

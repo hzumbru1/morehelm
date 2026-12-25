@@ -158,7 +158,7 @@ Open Terminal's `GET /git/status?root=…`
 The git bar at the top of the file-tree pane shows the branch, ↑ ahead /
 ↓ behind, and the changed-file count; expanding it lists the changed files
 with status badges and line counts, and a click opens the file in the
-preview. Read-only: Overseeker does not run commits or other mutating git commands
+preview. Read-only: MoreHelm does not run commits or other mutating git commands
 through this endpoint — it only runs `git status` and `git diff --numstat`
 on the device.
 
@@ -209,7 +209,7 @@ confirmation before it runs, never silent:
   chose. Its history rows (`scheduled_task_runs`) are kept with the
   conversation link nulled.
 
-**Permissions.** Overseeker conversations are org-shared (any member can
+**Permissions.** MoreHelm conversations are org-shared (any member can
 read, prompt, and reconfigure org conversations), so deletion follows a
 shared-workspace model: **the creator or an org owner/admin may delete; any
 other member gets a 404** — the same response as a foreign-org conversation,

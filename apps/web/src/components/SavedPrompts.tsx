@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import type { SavedPrompt } from '@overseeker/shared'
+import type { SavedPrompt } from '@morehelm/shared'
 import { errorMessage } from '../api.js'
 import { Banner, ButtonGroup, EmptyState } from '../ui/index.js'
 

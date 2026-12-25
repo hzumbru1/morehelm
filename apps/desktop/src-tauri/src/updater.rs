@@ -4,7 +4,7 @@
 //! signed into (see `apps/server/src/routes/updates.ts` and
 //! `docs/desktop-shell.md`), so private/air-gapped hubs stay self-contained.
 //! Fallback feed: when the hub has not published a private feed (404), the
-//! updater checks GitHub Releases (`hzumbru1/overseeker`) for a signed
+//! updater checks GitHub Releases (`hzumbru1/morehelm`) for a signed
 //! `latest.json` manifest (working for Early Alpha `v0.*` prereleases too).
 //!
 //! Trust: every artifact is minisign-signed at build time and verified by
@@ -34,9 +34,9 @@ use crate::deep_link::{emit_or_buffer_event, PendingDesktopEvent};
 use crate::local_agent::assert_authorized_caller;
 
 const GITHUB_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/hzumbru1/overseeker/releases?per_page=5";
-const GITHUB_FEED_PREFIX: &str = "/hzumbru1/overseeker/releases/download/";
-const GITHUB_TAG_PREFIX: &str = "/hzumbru1/overseeker/releases/tag/";
+    "https://api.github.com/repos/hzumbru1/morehelm/releases?per_page=5";
+const GITHUB_FEED_PREFIX: &str = "/hzumbru1/morehelm/releases/download/";
+const GITHUB_TAG_PREFIX: &str = "/hzumbru1/morehelm/releases/tag/";
 const GITHUB_TIMEOUT_SECS: u64 = 10;
 const MAX_GITHUB_RESPONSE_BYTES: usize = 512 * 1024;
 
@@ -296,7 +296,7 @@ async fn resolve_github_release_feed() -> Option<GitHubReleaseInfo> {
     let client = Client::builder()
         .timeout(Duration::from_secs(GITHUB_TIMEOUT_SECS))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Overseeker-Desktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoreHelm-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .ok()?;
     let mut response = client
@@ -374,7 +374,7 @@ async fn resolve_update(app: &AppHandle) -> Result<ResolvedUpdate, String> {
 }
 
 /// Run one silent background update check: record any signed update, refresh
-/// the tray menu, and emit `'overseeker:update-available'` once per version per
+/// the tray menu, and emit `'morehelm:update-available'` once per version per
 /// session without interrupting active work.
 async fn run_background_update_check_once(app: &AppHandle) {
     match resolve_update(app).await {
@@ -479,14 +479,14 @@ pub async fn install_desktop_update(
         match resolve_update(&app).await? {
             ResolvedUpdate::SignedAvailable { endpoint, .. } => endpoint,
             ResolvedUpdate::UpToDate { version } => {
-                return Err(format!("Overseeker {version} is already up to date"));
+                return Err(format!("MoreHelm {version} is already up to date"));
             }
             ResolvedUpdate::NotConfigured => {
                 return Err("automatic updates are not configured for this hub".to_string());
             }
             ResolvedUpdate::ManualAvailable { version, .. } => {
                 return Err(format!(
-                    "Overseeker {version} must be downloaded manually from GitHub Releases"
+                    "MoreHelm {version} must be downloaded manually from GitHub Releases"
                 ));
             }
         }
@@ -517,13 +517,13 @@ pub async fn check_for_updates_interactive(app: AppHandle) {
                      Ask the person who manages the hub to publish a release — \
                      see docs/desktop-shell.md.",
                 )
-                .title("Overseeker — Updates")
+                .title("MoreHelm — Updates")
                 .show(|_| {});
         }
         Ok(ResolvedUpdate::UpToDate { version }) => {
             app.dialog()
-                .message(format!("Overseeker {version} is up to date."))
-                .title("Overseeker — Updates")
+                .message(format!("MoreHelm {version} is up to date."))
+                .title("MoreHelm — Updates")
                 .show(|_| {});
         }
         Ok(ResolvedUpdate::SignedAvailable {
@@ -531,7 +531,7 @@ pub async fn check_for_updates_interactive(app: AppHandle) {
             notes,
             endpoint,
         }) => {
-            let mut message = format!("Overseeker {version} is available.");
+            let mut message = format!("MoreHelm {version} is available.");
             if let Some(notes) = notes {
                 if !notes.trim().is_empty() {
                     message.push_str(&format!("\n\n{notes}"));
@@ -541,7 +541,7 @@ pub async fn check_for_updates_interactive(app: AppHandle) {
             let handle = app.clone();
             app.dialog()
                 .message(message)
-                .title("Overseeker — Update available")
+                .title("MoreHelm — Update available")
                 .buttons(MessageDialogButtons::OkCancel)
                 .show(move |confirmed| {
                     if confirmed {
@@ -556,13 +556,13 @@ pub async fn check_for_updates_interactive(app: AppHandle) {
             release_url,
         }) => {
             let message = format!(
-                "Overseeker {version} is available on GitHub Releases.\n\n\
+                "MoreHelm {version} is available on GitHub Releases.\n\n\
                  Open the download page in your browser?"
             );
             let handle = app.clone();
             app.dialog()
                 .message(message)
-                .title("Overseeker — Update available")
+                .title("MoreHelm — Update available")
                 .buttons(MessageDialogButtons::OkCancel)
                 .show(move |confirmed| {
                     if confirmed {
@@ -572,10 +572,10 @@ pub async fn check_for_updates_interactive(app: AppHandle) {
         }
         Err(e) => {
             // The raw error goes to the log; the dialog gets plain words.
-            eprintln!("[overseeker-desktop] update check failed: {e}");
+            eprintln!("[morehelm-desktop] update check failed: {e}");
             app.dialog()
                 .message(plain_check_failure_message(&e))
-                .title("Overseeker — Updates")
+                .title("MoreHelm — Updates")
                 .show(|_| {});
         }
     }
@@ -588,12 +588,12 @@ pub async fn check_for_updates_interactive(app: AppHandle) {
 /// the operator publishes a release, so that case gets its own wording.
 fn plain_check_failure_message(error: &str) -> String {
     if error.contains("Could not fetch a valid release JSON") {
-        "Overseeker couldn't check for updates: this hub has not published \
+        "MoreHelm couldn't check for updates: this hub has not published \
          an update feed yet. Once the person who manages the hub publishes \
          a release, checking here will find it."
             .to_string()
     } else {
-        "Overseeker couldn't check for updates. The hub may be unreachable, \
+        "MoreHelm couldn't check for updates. The hub may be unreachable, \
          or the connection failed — try again later."
             .to_string()
     }
@@ -631,10 +631,10 @@ async fn install_update(app: AppHandle, endpoint: Url) {
     }
     let _guard = InstallGuard;
     if let Err(e) = install_update_checked(&app, endpoint).await {
-        eprintln!("[overseeker-desktop] update install failed: {e}");
+        eprintln!("[morehelm-desktop] update install failed: {e}");
         app.dialog()
             .message(e)
-            .title("Overseeker — Updates")
+            .title("MoreHelm — Updates")
             .show(|_| {});
     }
 }
@@ -687,18 +687,18 @@ mod tests {
                 "tag_name": "v0.9.9",
                 "draft": true,
                 "prerelease": true,
-                "html_url": "https://github.com/hzumbru1/overseeker/releases/tag/v0.9.9",
+                "html_url": "https://github.com/hzumbru1/morehelm/releases/tag/v0.9.9",
                 "assets": []
             },
             {
                 "tag_name": "v0.3.1",
                 "draft": false,
                 "prerelease": true,
-                "html_url": "https://github.com/hzumbru1/overseeker/releases/tag/v0.3.1",
+                "html_url": "https://github.com/hzumbru1/morehelm/releases/tag/v0.3.1",
                 "assets": [
                     {
                         "name": "latest.json",
-                        "browser_download_url": "https://github.com/hzumbru1/overseeker/releases/download/v0.3.1/latest.json"
+                        "browser_download_url": "https://github.com/hzumbru1/morehelm/releases/download/v0.3.1/latest.json"
                     }
                 ]
             }
@@ -707,11 +707,11 @@ mod tests {
         assert_eq!(info.version, "0.3.1");
         assert_eq!(
             info.feed_url.as_ref().map(Url::as_str),
-            Some("https://github.com/hzumbru1/overseeker/releases/download/v0.3.1/latest.json")
+            Some("https://github.com/hzumbru1/morehelm/releases/download/v0.3.1/latest.json")
         );
         assert_eq!(
             info.release_url.as_ref().map(Url::as_str),
-            Some("https://github.com/hzumbru1/overseeker/releases/tag/v0.3.1")
+            Some("https://github.com/hzumbru1/morehelm/releases/tag/v0.3.1")
         );
 
         let spoofed = serde_json::json!([
@@ -722,7 +722,7 @@ mod tests {
                 "assets": [
                     {
                         "name": "latest.json",
-                        "browser_download_url": "https://evil.example/hzumbru1/overseeker/releases/download/v0.3.2/latest.json"
+                        "browser_download_url": "https://evil.example/hzumbru1/morehelm/releases/download/v0.3.2/latest.json"
                     }
                 ]
             }

@@ -1,11 +1,11 @@
-# AGENTS.md — Overseeker Repository Guide for AI Coding Agents
+# AGENTS.md — MoreHelm Repository Guide for AI Coding Agents
 
-Welcome. Overseeker is a TypeScript and Rust monorepo (`packages/shared`, `apps/server`, `apps/web`, `apps/desktop`) rooted directly at the repository root.
+Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/server`, `apps/web`, `apps/desktop`) rooted directly at the repository root.
 
 ## Key Playbooks & Entry Points
 - **AI Setup, Security Analysis & Troubleshooting Playbook:** [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md) — secret-free diagnostic commands (`npm run doctor -- --json`, `GET /api/org/diagnostics`), security audit rubric, and troubleshooting decision trees for owners hooking up their own AI model.
 - **Illustrated Searchable How-To Guides (with UI screenshots):** [`docs/guides/README.md`](docs/guides/README.md) — step-by-step guides (`01`–`07`) covering deployment, chat, MCPs/skills/plugins, SSO/SCIM/2FA, the in-app AI Environment & Security Advisor, and testing playbooks.
-- **Internal Desktop Code Signing (zero paid certs):** [`docs/AGENT-INTERNAL-SIGNING.md`](docs/AGENT-INTERNAL-SIGNING.md) — step-by-step instructions for signing macOS/Windows/Linux Tauri desktop releases with a company's internal PKI/CA + MDM/GPO and hosting Tauri Ed25519 updates via `OVERSEEKER_UPDATES_DIR`.
+- **Internal Desktop Code Signing (zero paid certs):** [`docs/AGENT-INTERNAL-SIGNING.md`](docs/AGENT-INTERNAL-SIGNING.md) — step-by-step instructions for signing macOS/Windows/Linux Tauri desktop releases with a company's internal PKI/CA + MDM/GPO and hosting Tauri Ed25519 updates via `MOREHELM_UPDATES_DIR`.
 - **HexOS / TrueNAS SCALE Deployment:** [`docs/hexos.md`](docs/hexos.md) and [`deploy/hexos/`](deploy/hexos/).
 - **UI Design System & Layout Contract:** [`docs/DESIGN.md`](docs/DESIGN.md) — `0px` balanced-spacing contract, 3 surface modes (`dark`, `oled`, `light`), dynamic HCT single-accent engine, `apps/web/src/ui/` primitive catalog, z-index scale, and automated anti-regression guards.
 - **Deployment Health Check (`doctor`):** `npm run doctor -- --json` (checks `INSTANCE_SECRET_KEY`, `DATABASE_URL`, TLS/proxy safety, OIDC, updates feed, legal files, and optional `--url <hub-url>` probe).

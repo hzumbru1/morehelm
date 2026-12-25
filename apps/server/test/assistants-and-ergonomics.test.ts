@@ -9,7 +9,7 @@ import {
   renderConversationHtmlExport,
   reorderQueuedPrompts,
   type AssistantBundle,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 describe('Slice 46: assistants saved bundles', () => {
   it('strips private fields recursively while preserving unknown non-private fields', () => {

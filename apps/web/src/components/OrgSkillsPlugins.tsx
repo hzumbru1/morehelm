@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import type { OrgPlugin, OrgSkill } from '@overseeker/shared'
+import type { OrgPlugin, OrgSkill } from '@morehelm/shared'
 import {
   deleteOrgPlugin,
   deleteOrgSkill,

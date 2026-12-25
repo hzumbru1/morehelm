@@ -14,7 +14,7 @@
  * only manage rows and hand Run now to the same fire function.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { HarnessId, ScheduledTask } from '@overseeker/shared'
+import type { HarnessId, ScheduledTask } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

@@ -2,7 +2,7 @@
  * Deterministic triggered project knowledge engine tests (Slice 37).
  */
 import { describe, expect, it } from 'vitest'
-import { evaluateTriggeredKnowledge, type KnowledgeEntry } from '@overseeker/shared'
+import { evaluateTriggeredKnowledge, type KnowledgeEntry } from '@morehelm/shared'
 
 function makeEntry(overrides: Partial<KnowledgeEntry> & Pick<KnowledgeEntry, 'id'>): KnowledgeEntry {
   return {

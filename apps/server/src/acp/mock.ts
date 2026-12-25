@@ -8,7 +8,7 @@
  * `respondPermission` unblocks the run; `cancel` ends it with `done`. No timers
  * or randomness are involved, so tests can drive it synchronously.
  */
-import type { StreamEvent, Usage } from '@overseeker/shared'
+import type { StreamEvent, Usage } from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput } from '../harness.js'
 
 /** Usage numbers are fixed so tests can assert on them. */

@@ -192,7 +192,7 @@ export function startMockSmtpServer(): Promise<MockSmtpServer> {
       }
     })
 
-    send('220 localhost Overseeker mock SMTP')
+    send('220 localhost MoreHelm mock SMTP')
   })
 
   return new Promise((resolvePromise, rejectPromise) => {

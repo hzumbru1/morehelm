@@ -53,7 +53,7 @@ const TABLES = [
   'users',
 ] as const
 
-/** Open a fresh isolated PGlite database with the Overseeker schema applied. */
+/** Open a fresh isolated PGlite database with the MoreHelm schema applied. */
 export function createTestDb(): Promise<Db> {
   return createDb(':memory:')
 }

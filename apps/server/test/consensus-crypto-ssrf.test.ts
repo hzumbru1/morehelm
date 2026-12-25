@@ -117,7 +117,7 @@ async function seedUser(
   ])
   const token = await createSession(db, userId, 'password')
   const csrf = randomBytes(32).toString('base64url')
-  return { userId, cookie: `wb_session=${token}; overseeker_csrf=${csrf}`, csrf }
+  return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
 }
 
 function injectJson(
@@ -352,13 +352,13 @@ describe('[F-C2] & [F-C10.2] & isLoopbackOrUnspecifiedHost (ssrf.ts)', () => {
 
 describe('[F-C3] & [F-G1] lock (settings.ts, oauth-connectors.ts)', () => {
   const prevKey = process.env[INSTANCE_SECRET_KEY_ENV]
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
 
   afterEach(() => {
     if (prevKey === undefined) delete process.env[INSTANCE_SECRET_KEY_ENV]
     else process.env[INSTANCE_SECRET_KEY_ENV] = prevKey
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
   })
 
   it('refuses v1 ciphertext when an AAD is required while still opening v1 without AAD', () => {
@@ -400,7 +400,7 @@ describe('[F-C3] & [F-G1] lock (settings.ts, oauth-connectors.ts)', () => {
 
   it('separates OAuth access_token and refresh_token AAD, rejects swapped columns, and upgrades v50 legacy tokens on refresh', async () => {
     process.env[INSTANCE_SECRET_KEY_ENV] = TEST_KEY_HEX
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
 
     const accAad = oauthUserTokenAad('org-1', 'app-1', 'user-1', 'access_token')
     const refAad = oauthUserTokenAad('org-1', 'app-1', 'user-1', 'refresh_token')
@@ -490,7 +490,7 @@ describe('[F-C3] & [F-G1] lock (settings.ts, oauth-connectors.ts)', () => {
 
   it('invalidateInFlightOAuthRefreshes prevents pre-restore in-flight refresh from writing post-restore', async () => {
     process.env[INSTANCE_SECRET_KEY_ENV] = TEST_KEY_HEX
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
     const db = await createDb(':memory:')
     try {
       const orgId = await seedOrg(db)
@@ -648,19 +648,19 @@ describe('[F-C4] backup restore with Web Search key & aadTables sealed count int
 
 describe('[F-C5] & [F-C10.3] OAuth state identity binding, races, disabled-app check & whitespace secrets', () => {
   const prevKey = process.env[INSTANCE_SECRET_KEY_ENV]
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
 
   afterEach(() => {
     if (prevKey === undefined) delete process.env[INSTANCE_SECRET_KEY_ENV]
     else process.env[INSTANCE_SECRET_KEY_ENV] = prevKey
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
     resetRateLimits()
   })
 
   it('purges pending states on identity edit/disable, fails closed on NULL/mismatched hash, blocks disabled-app token reads, and guards post-exchange race', async () => {
     process.env[INSTANCE_SECRET_KEY_ENV] = TEST_KEY_HEX
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
     resetRateLimits()
 
     const db = await createDb(':memory:')

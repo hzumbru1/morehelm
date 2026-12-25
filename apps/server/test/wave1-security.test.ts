@@ -65,7 +65,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
   return {
     userId,
     email,
-    cookie: `wb_session=${token}; overseeker_csrf=${csrf}`,
+    cookie: `wb_session=${token}; morehelm_csrf=${csrf}`,
     csrf,
   }
 }

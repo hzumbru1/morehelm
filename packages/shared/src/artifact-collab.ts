@@ -168,9 +168,9 @@ export function userInitials(name: string | null | undefined, email?: string | n
   return '??'
 }
 
-/** True when comment text addresses `@ai` or `@overseeker` as a standalone mention. */
+/** True when comment text addresses `@ai` or `@morehelm` as a standalone mention. */
 export function commentMentionsAi(body: string): boolean {
-  return /(?:^|[\s([{"'])@(?:ai|overseeker)(?=$|[\s.,!?;:)\]}"'])/i.test(body)
+  return /(?:^|[\s([{"'])@(?:ai|morehelm)(?=$|[\s.,!?;:)\]}"'])/i.test(body)
 }
 
 /** Parse a 1-based document line reference such as `L10` or `L10-L15` (or `L10-15`). */

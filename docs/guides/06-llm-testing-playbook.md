@@ -1,6 +1,6 @@
 # 06 — LLM-Friendly Testing & Verification Playbook
 
-> **Audience:** AI coding/ops agents and developers verifying Overseeker without guessing.
+> **Audience:** AI coding/ops agents and developers verifying MoreHelm without guessing.
 > **Hard rules:** Never print or log secrets (`INSTANCE_SECRET_KEY`, `DATABASE_URL` credentials, API keys, SCIM tokens, session cookies, TOTP seeds, or `.env` contents). Never restart a live production hub or cut/push a version tag unless explicitly asked.
 
 ---

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { SearchHit } from '@overseeker/shared'
+import type { SearchHit } from '@morehelm/shared'
 import { errorMessage, searchChats } from '../api.js'
 import { Hint } from './Hint.js'
 import { Banner, EmptyState } from '../ui/index.js'

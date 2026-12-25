@@ -9,12 +9,12 @@
  * deletion removing its prompts, the combined available-prompts read for
  * a conversation (own user prompts + that conversation's project prompts,
  * no leaks), and the pure placeholder / slash-query helpers from
- * @overseeker/shared.
+ * @morehelm/shared.
  */
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Conversation, Device, Project, SavedPrompt } from '@overseeker/shared'
+import type { Conversation, Device, Project, SavedPrompt } from '@morehelm/shared'
 import {
   extractPromptPlaceholders,
   filterSavedPrompts,
@@ -23,7 +23,7 @@ import {
   promptPlaceholderNames,
   slashCommandQuery,
   substitutePromptPlaceholders,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'

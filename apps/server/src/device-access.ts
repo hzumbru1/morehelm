@@ -27,7 +27,7 @@
  * device (the fire / the pane still pass this gate).
  */
 import type { FastifyRequest } from 'fastify'
-import type { Device, DeviceAccessLevel, DeviceKind, DeviceSandboxMode } from '@overseeker/shared'
+import type { Device, DeviceAccessLevel, DeviceKind, DeviceSandboxMode } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { clientIp, writeAudit } from './audit.js'

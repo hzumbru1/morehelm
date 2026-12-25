@@ -309,7 +309,7 @@ describe('ephemeral conversations (#9)', () => {
         payload: {
           deviceId: device.id,
           harness: 'opencode',
-          cwd: '/nonexistent-overseeker-dir-xyz-99999',
+          cwd: '/nonexistent-morehelm-dir-xyz-99999',
         },
       })
       expect(badCwdRes.statusCode).toBe(400)
@@ -555,7 +555,7 @@ describe('ephemeral conversations (#9)', () => {
               mode: 'workspace',
               backend: 'os-native',
               network: 'none',
-              workspaceRoot: '/opt/overseeker/eph-work',
+              workspaceRoot: '/opt/morehelm/eph-work',
             },
           },
         })

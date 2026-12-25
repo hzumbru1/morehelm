@@ -226,7 +226,7 @@ describe('MCP credential AAD identity binding (#28)', () => {
     )!
 
     const archive = {
-      format: 'overseeker-backup',
+      format: 'morehelm-backup',
       formatVersion: 1,
       manifest: { schemaVersion: '40', createdAt: NOW, appVersion: '0.2.0', tables: 2, rows: 2 },
       tables: {

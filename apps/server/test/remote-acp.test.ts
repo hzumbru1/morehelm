@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 import WebSocket, { WebSocketServer } from 'ws'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { ChatMessage, Conversation, Device, SessionUser, StreamEvent } from '@overseeker/shared'
+import type { ChatMessage, Conversation, Device, SessionUser, StreamEvent } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { RICH_ARTIFACT_PROMPT_GUIDANCE } from '../src/routes/chat.js'
@@ -494,7 +494,7 @@ async function startFakeAgentServer(agentCwd: string): Promise<FakeAgentServer> 
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overseeker test helpers (same shape as test/remote.test.ts + chat.test.ts) */
+/* MoreHelm test helpers (same shape as test/remote.test.ts + chat.test.ts) */
 /* ------------------------------------------------------------------------- */
 
 interface TestUser {
@@ -509,7 +509,7 @@ interface TestContext {
   port: number
 }
 
-async function buildOverseeker(): Promise<TestContext> {
+async function buildMoreHelm(): Promise<TestContext> {
   const db = await createTestDb()
   const app = await buildApp(db)
   await app.listen({ port: 0, host: '127.0.0.1' })
@@ -745,7 +745,7 @@ describe('remote ACP execution', () => {
   let fake: FakeAgentServer
 
   beforeAll(async () => {
-    agentCwd = await mkdtemp(join(tmpdir(), 'overseeker-remote-acp-'))
+    agentCwd = await mkdtemp(join(tmpdir(), 'morehelm-remote-acp-'))
     fake = await startFakeAgentServer(agentCwd)
   })
 
@@ -756,7 +756,7 @@ describe('remote ACP execution', () => {
 
   it('runs an opencode turn on the device and streams events, usage and the reply', async () => {
     const createsBefore = fake.creates.length
-    const { db, app, port } = await buildOverseeker()
+    const { db, app, port } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'remote@example.com', 'Remote')
       const device = await addDevice(app, user, {
@@ -866,7 +866,7 @@ describe('remote ACP execution', () => {
   })
 
   it('starts a remote turn on the conversation model, not the device default', async () => {
-    const { db, app, port } = await buildOverseeker()
+    const { db, app, port } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'model@example.com', 'Model')
       const device = await addDevice(app, user, {
@@ -908,7 +908,7 @@ describe('remote ACP execution', () => {
     fake.scenario = 'cancel'
     const createsBefore = fake.creates.length
     try {
-      const { db, app, port } = await buildOverseeker()
+      const { db, app, port } = await buildMoreHelm()
       try {
         const user = await registerUser(app, 'cancel@example.com', 'Cancel')
         const device = await addDevice(app, user, {
@@ -945,7 +945,7 @@ describe('remote ACP execution', () => {
     fake.scenario = 'cancel'
     const createsBefore = fake.creates.length
     try {
-      const { db, app, port } = await buildOverseeker()
+      const { db, app, port } = await buildMoreHelm()
       try {
         const user = await registerUser(app, 'shutdown@example.com', 'Shutdown')
         const device = await addDevice(app, user, {
@@ -1005,9 +1005,9 @@ describe('remote ACP execution', () => {
   it('keeps a local-device run on the hub and never contacts the device', async () => {
     // Force the hub spawn to fail fast so the routing decision is observable
     // without depending on whether opencode is installed in the test env.
-    process.env.ACP_COMMAND = 'overseeker-definitely-missing-binary'
+    process.env.ACP_COMMAND = 'morehelm-definitely-missing-binary'
     const createsBefore = fake.creates.length
-    const { db, app, port } = await buildOverseeker()
+    const { db, app, port } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'local@example.com', 'Local')
       const device = await addDevice(app, user, { name: 'hub', kind: 'local' })
@@ -1021,7 +1021,7 @@ describe('remote ACP execution', () => {
         )
         expect(error?.type).toBe('error')
         if (error?.type === 'error') {
-          expect(error.message).toMatch(/overseeker-definitely-missing-binary|ENOENT/)
+          expect(error.message).toMatch(/morehelm-definitely-missing-binary|ENOENT/)
         }
         await waitFor(() => client.events.find((event) => event.type === 'done'))
       } finally {
@@ -1036,7 +1036,7 @@ describe('remote ACP execution', () => {
 
   it('fails conversation creation when the device token is rejected', async () => {
     const createsBefore = fake.creates.length
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'badtoken@example.com', 'Bad Token')
       const device = await addDevice(app, user, {
@@ -1063,7 +1063,7 @@ describe('remote ACP execution', () => {
   })
 
   it('answers 404 when the conversation device was deleted', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'gone@example.com', 'Gone')
       const device = await addDevice(app, user, {
@@ -1089,7 +1089,7 @@ describe('remote ACP execution', () => {
   it('re-attaches to the same device session after a dropped socket and completes the turn', async () => {
     const createsBefore = fake.creates.length
     const attachesBefore = fake.attaches.length
-    const { db, app, port } = await buildOverseeker()
+    const { db, app, port } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'reconnect@example.com', 'Reconnect')
       const device = await addDevice(app, user, {
@@ -1148,7 +1148,7 @@ describe('remote ACP execution', () => {
 
   it('fails a turn cleanly after repeated drops, and a fresh prompt still works', async () => {
     const createsBefore = fake.creates.length
-    const { db, app, port } = await buildOverseeker()
+    const { db, app, port } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'dropstorm@example.com', 'Drop Storm')
       const device = await addDevice(app, user, {
@@ -1203,7 +1203,7 @@ describe('remote ACP execution', () => {
 
   it('creates a conversation with a working directory and runs the turn there', async () => {
     const createsBefore = fake.creates.length
-    const { db, app, port } = await buildOverseeker()
+    const { db, app, port } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'cwd@example.com', 'Cwd')
       const device = await addDevice(app, user, {
@@ -1232,7 +1232,7 @@ describe('remote ACP execution', () => {
   })
 
   it('rejects a bad working directory at creation', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'badcwd@example.com', 'Bad Cwd')
       const device = await addDevice(app, user, {
@@ -1267,7 +1267,7 @@ describe('remote ACP execution', () => {
   })
 
   it('patches a conversation working directory, and clears it', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'patchcwd@example.com', 'Patch Cwd')
       const device = await addDevice(app, user, {
@@ -1321,7 +1321,7 @@ describe('remote ACP execution', () => {
 
   it('fails conversation creation when the device has no agent', async () => {
     const createsBefore = fake.creates.length
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'noagent@example.com', 'No Agent')
       const device = await addDevice(app, user, {
@@ -1352,7 +1352,7 @@ describe('remote ACP execution', () => {
   })
 
   it('reports agent health per device', async () => {
-    const { db, app } = await buildOverseeker()
+    const { db, app } = await buildMoreHelm()
     try {
       const user = await registerUser(app, 'health@example.com', 'Health')
       const device = await addDevice(app, user, {

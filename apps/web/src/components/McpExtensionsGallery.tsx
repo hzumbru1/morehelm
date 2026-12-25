@@ -12,8 +12,8 @@ import type {
   ParsedMcpImportEntry,
   StarterCatalogItem,
   UserMcpCredentialSummary,
-} from '@overseeker/shared'
-import { STARTER_MCP_CATALOG } from '@overseeker/shared'
+} from '@morehelm/shared'
+import { STARTER_MCP_CATALOG } from '@morehelm/shared'
 import {
   ApiError,
   enableDeviceMcpServer,
@@ -261,7 +261,7 @@ export function McpExtensionsGallery({
     }
   }, [canManageAllowlist])
 
-  // If Overseeker Desktop delivers a fresh OS-opened `.mcpb` file, prioritize it
+  // If MoreHelm Desktop delivers a fresh OS-opened `.mcpb` file, prioritize it
   // over any previous local upload selection.
   useEffect(() => {
     if (stagedMcpbFile) {
@@ -607,7 +607,7 @@ export function McpExtensionsGallery({
         }
         if (section === 'oauth-connectors' && item.oauthPresetProvider) {
           window.dispatchEvent(
-            new CustomEvent('overseeker:select-oauth-preset', {
+            new CustomEvent('morehelm:select-oauth-preset', {
               detail: item.oauthPresetProvider,
             }),
           )
@@ -886,7 +886,7 @@ export function McpExtensionsGallery({
 
             <p className="muted small settings-zero-margin">
               {stagedSource === 'desktop'
-                ? 'Opened from Overseeker Desktop.'
+                ? 'Opened from MoreHelm Desktop.'
                 : 'Selected for upload.'}{' '}
               Review the extracted manifest below before adding this extension to the workspace
               allowlist — nothing is installed or executed until approved.

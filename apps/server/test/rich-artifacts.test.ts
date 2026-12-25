@@ -13,7 +13,7 @@
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Conversation, Project, RichArtifact, RichArtifactSummary } from '@overseeker/shared'
+import type { Conversation, Project, RichArtifact, RichArtifactSummary } from '@morehelm/shared'
 import {
   MAX_RICH_ARTIFACT_CONTENT_LENGTH,
   MAX_SHEET_COLUMNS,
@@ -25,7 +25,7 @@ import {
   splitMarkdownTableRow,
   splitSlides,
   validateSheetContent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -718,12 +718,12 @@ describe('transaction integrity (review round 3)', () => {
   it('rolls back the artifact row when the version-1 insert fails (Q-A2)', async () => {
     const user = await registerUser('atomic@example.com', 'Atomic')
     await db.exec(`
-      CREATE OR REPLACE FUNCTION overseeker_fail_version_insert() RETURNS trigger AS $$
+      CREATE OR REPLACE FUNCTION morehelm_fail_version_insert() RETURNS trigger AS $$
       BEGIN RAISE EXCEPTION 'injected version insert failure'; END;
       $$ LANGUAGE plpgsql;
-      CREATE TRIGGER overseeker_fail_version_insert
+      CREATE TRIGGER morehelm_fail_version_insert
         BEFORE INSERT ON rich_artifact_versions
-        FOR EACH ROW EXECUTE FUNCTION overseeker_fail_version_insert();
+        FOR EACH ROW EXECUTE FUNCTION morehelm_fail_version_insert();
     `)
     try {
       const res = await app.inject({
@@ -739,7 +739,7 @@ describe('transaction integrity (review round 3)', () => {
       const rows = await db.all<{ n: number }>('SELECT COUNT(*) AS n FROM rich_artifacts')
       expect(Number(rows[0]?.n)).toBe(0)
     } finally {
-      await db.exec('DROP TRIGGER IF EXISTS overseeker_fail_version_insert ON rich_artifact_versions')
+      await db.exec('DROP TRIGGER IF EXISTS morehelm_fail_version_insert ON rich_artifact_versions')
     }
     const ok = await createArtifact(user, { kind: 'document', content: '# Fine' })
     expect(ok.currentVersion).toBe(1)
@@ -759,12 +759,12 @@ describe('transaction integrity (review round 3)', () => {
     const user = await registerUser('del@example.com', 'Del')
     const created = await createArtifact(user, { kind: 'document', content: '# Keep me' })
     await db.exec(`
-      CREATE OR REPLACE FUNCTION overseeker_fail_artifact_delete() RETURNS trigger AS $$
+      CREATE OR REPLACE FUNCTION morehelm_fail_artifact_delete() RETURNS trigger AS $$
       BEGIN RAISE EXCEPTION 'injected artifact delete failure'; END;
       $$ LANGUAGE plpgsql;
-      CREATE TRIGGER overseeker_fail_artifact_delete
+      CREATE TRIGGER morehelm_fail_artifact_delete
         BEFORE DELETE ON rich_artifacts
-        FOR EACH ROW EXECUTE FUNCTION overseeker_fail_artifact_delete();
+        FOR EACH ROW EXECUTE FUNCTION morehelm_fail_artifact_delete();
     `)
     try {
       const res = await app.inject({
@@ -783,7 +783,7 @@ describe('transaction integrity (review round 3)', () => {
       expect(detail.statusCode).toBe(200)
       expect((detail.json() as RichArtifact).content).toBe('# Keep me')
     } finally {
-      await db.exec('DROP TRIGGER IF EXISTS overseeker_fail_artifact_delete ON rich_artifacts')
+      await db.exec('DROP TRIGGER IF EXISTS morehelm_fail_artifact_delete ON rich_artifacts')
     }
     const gone = await app.inject({
       method: 'DELETE',

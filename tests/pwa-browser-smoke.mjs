@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-browser production PWA/offline verification for Overseeker.
+ * Real-browser production PWA/offline verification for MoreHelm.
  *
  * Prerequisite: npm run build
  * Usage:       node tests/pwa-browser-smoke.mjs
@@ -106,14 +106,14 @@ async function readBuild() {
     readFile(indexPath, 'utf8'),
     readFile(swPath, 'utf8'),
   ])
-  assert.ok(!worker.includes('__OVERSEEKER_'), 'dist/sw.js must be stamped by the production build')
+  assert.ok(!worker.includes('__MOREHELM_'), 'dist/sw.js must be stamped by the production build')
 
   const versionMatch = /const VERSION = ("(?:[^"\\]|\\.)*")/.exec(worker)
   const coreMatch = /const CORE_ASSETS = (\[[\s\S]*?\])/.exec(worker)
   assert.ok(versionMatch && coreMatch, 'stamped sw.js must expose VERSION and CORE_ASSETS')
   const version = JSON.parse(versionMatch[1])
   const coreAssets = JSON.parse(coreMatch[1])
-  assert.match(version, /^overseeker-.+/)
+  assert.match(version, /^morehelm-.+/)
   assert.ok(Array.isArray(coreAssets) && coreAssets.length >= 5)
 
   const hashedAssets = []
@@ -166,7 +166,7 @@ async function startServer() {
       WEB_DIST,
       COOKIE_SECURE: '',
       ALLOW_REGISTRATION: '',
-      OVERSEEKER_SETUP_TOKEN: '',
+      MOREHELM_SETUP_TOKEN: '',
       NODE_ENV: 'production',
       INSTANCE_SECRET_KEY: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
       LOG_LEVEL: 'warn',
@@ -422,11 +422,11 @@ class Page {
 
   async navigate(url) {
     const marker = randomUUID()
-    await this.evaluate(`window.__overseekerPwaNavigation = ${JSON.stringify(marker)}`)
+    await this.evaluate(`window.__morehelmPwaNavigation = ${JSON.stringify(marker)}`)
     const result = await this.send('Page.navigate', { url })
     assert.ok(!result.errorText, `navigation to ${url}: ${result.errorText || 'failed'}`)
     await this.waitFor(
-      `window.__overseekerPwaNavigation !== ${JSON.stringify(marker)} && location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`,
+      `window.__morehelmPwaNavigation !== ${JSON.stringify(marker)} && location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`,
       `navigation to ${url}`,
     )
   }
@@ -434,10 +434,10 @@ class Page {
   async reload() {
     const marker = randomUUID()
     const url = await this.evaluate('location.href')
-    await this.evaluate(`window.__overseekerPwaNavigation = ${JSON.stringify(marker)}`)
+    await this.evaluate(`window.__morehelmPwaNavigation = ${JSON.stringify(marker)}`)
     await this.send('Page.reload', { ignoreCache: true })
     await this.waitFor(
-      `window.__overseekerPwaNavigation !== ${JSON.stringify(marker)} && location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`,
+      `window.__morehelmPwaNavigation !== ${JSON.stringify(marker)} && location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`,
       `reload of ${url}`,
     )
   }
@@ -584,7 +584,7 @@ async function inspectAndCheckCache(build, label) {
   return proof
 }
 
-async function overseekerApiCacheEntries(build) {
+async function morehelmApiCacheEntries(build) {
   return page.evaluate(`(async () => {
     const allowed = new Set(${JSON.stringify([build.shellCache, `${build.version}-runtime`])});
     const found = [];
@@ -720,7 +720,7 @@ async function checkOfflineNavigation(build, capture, expectedUrl, label) {
   )
   const dom = await offlineDomState()
   assert.equal(dom.href, expectedUrl)
-  assert.equal(dom.title, 'Overseeker')
+  assert.equal(dom.title, 'MoreHelm')
   assert.equal(dom.online, false)
   assert.equal(dom.controlled, true)
   assert.ok(dom.rootChildren > 0, '#root must not be blank')
@@ -730,7 +730,7 @@ async function checkOfflineNavigation(build, capture, expectedUrl, label) {
   assert.match(dom.offlineBanner, /You are offline/)
   assert.equal(dom.accent, '#4f8cff', 'the production CSS custom property must be applied')
   assert.equal(dom.bodyBackground, 'rgb(15, 17, 21)', 'the production body CSS must be applied')
-  assert.ok(!dom.bodyText.includes('Overseeker is offline'), 'offline.html fallback must not be rendered')
+  assert.ok(!dom.bodyText.includes('MoreHelm is offline'), 'offline.html fallback must not be rendered')
   assert.ok(!dom.bodyText.includes('Reconnect to the network and reload to continue'))
 
   const documentResponses = capture.responses.filter(
@@ -829,13 +829,13 @@ async function cleanup() {
 }
 
 async function main() {
-  console.log('Overseeker real-Chrome offline PWA smoke test')
+  console.log('MoreHelm real-Chrome offline PWA smoke test')
   console.log('============================================')
   assert.ok(existsSync(TSX_BIN), `missing tsx at ${TSX_BIN}; install dependencies first`)
   const build = await readBuild()
   pass('production build is stamped and includes hashed JS/CSS in the core precache', build.version)
 
-  tempRoot = await mkdtemp(join(tmpdir(), 'overseeker-pwa-browser-'))
+  tempRoot = await mkdtemp(join(tmpdir(), 'morehelm-pwa-browser-'))
   server = await startServer()
   pass('production server boots on an ephemeral loopback port with :memory: DB', server.baseUrl)
   const token = await registerUser(server.baseUrl)
@@ -897,8 +897,8 @@ async function main() {
     'every core response is present in Cache Storage with the exact production SHA-256',
     `${cacheProof.entries.length}/${build.coreAssets.length} entries`,
   )
-  assert.deepEqual(await overseekerApiCacheEntries(build), [], 'app runtime must not cache API responses')
-  pass('online auth/device/conversation API traffic leaves no /api entries in Overseeker caches')
+  assert.deepEqual(await morehelmApiCacheEntries(build), [], 'app runtime must not cache API responses')
+  pass('online auth/device/conversation API traffic leaves no /api entries in MoreHelm caches')
   await checkOnlineApiCanaries()
 
   // Clear only Chrome's HTTP cache after precaching. Cache Storage must survive;

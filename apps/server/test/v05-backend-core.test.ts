@@ -26,7 +26,7 @@ import {
   type Device,
   type StreamEvent,
   type VoiceCapabilities,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
 import { SCHEMA_VERSION, migrate, newId, nowIso, type Db } from '../src/db.js'
@@ -42,10 +42,10 @@ import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 import {
   MAX_TTS_AUDIO_BYTES,
   MAX_TTS_TEXT_LENGTH,
-  OVERSEEKER_TTS_API_KEY_ENV,
-  OVERSEEKER_TTS_BASE_URL_ENV,
-  OVERSEEKER_TTS_MODEL_ENV,
-  OVERSEEKER_TTS_VOICE_ENV,
+  MOREHELM_TTS_API_KEY_ENV,
+  MOREHELM_TTS_BASE_URL_ENV,
+  MOREHELM_TTS_MODEL_ENV,
+  MOREHELM_TTS_VOICE_ENV,
   getVoiceCapabilities,
   synthesizeSpeechServer,
 } from '../src/transcribe.js'
@@ -53,7 +53,7 @@ import { createTestDb } from './helpers/db.js'
 
 const FAKE_AGENT_PATH = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const TEST_INSTANCE_SECRET_KEY = '58'.repeat(32)
-const MOCK_ENV = 'OVERSEEKER_ALLOW_MOCK_HARNESS'
+const MOCK_ENV = 'MOREHELM_ALLOW_MOCK_HARNESS'
 
 function sessionCookie(res: { headers: Record<string, unknown> }): string {
   const raw = res.headers['set-cookie']
@@ -830,10 +830,10 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
   const savedEnv: Record<string, string | undefined> = {}
   const envKeys = [
     ALLOW_REGISTRATION_ENV,
-    OVERSEEKER_TTS_BASE_URL_ENV,
-    OVERSEEKER_TTS_API_KEY_ENV,
-    OVERSEEKER_TTS_MODEL_ENV,
-    OVERSEEKER_TTS_VOICE_ENV,
+    MOREHELM_TTS_BASE_URL_ENV,
+    MOREHELM_TTS_API_KEY_ENV,
+    MOREHELM_TTS_MODEL_ENV,
+    MOREHELM_TTS_VOICE_ENV,
     AUTH_RATE_LIMIT_MAX_ENV,
   ]
 
@@ -891,7 +891,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
     ).toBe(401)
   })
 
-  it('reports unavailable and returns 503 when OVERSEEKER_TTS_BASE_URL is unconfigured', async () => {
+  it('reports unavailable and returns 503 when MOREHELM_TTS_BASE_URL is unconfigured', async () => {
     const capRes = await app.inject({
       method: 'GET',
       url: '/api/voice/capabilities',
@@ -910,7 +910,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
   })
 
   it('validates text bounds (<= 4000 chars) and strict voice characters (<= 64 chars)', async () => {
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = 'http://127.0.0.1:9/v1'
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = 'http://127.0.0.1:9/v1'
 
     for (const badPayload of [
       {},
@@ -948,10 +948,10 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       res.writeHead(200, { 'content-type': 'audio/mpeg; charset=binary' })
       res.end(fakeAudio)
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = baseUrl
-    process.env[OVERSEEKER_TTS_API_KEY_ENV] = 'sk-super-secret-tts-key'
-    process.env[OVERSEEKER_TTS_MODEL_ENV] = 'kokoro-v1'
-    process.env[OVERSEEKER_TTS_VOICE_ENV] = 'af_heart'
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = baseUrl
+    process.env[MOREHELM_TTS_API_KEY_ENV] = 'sk-super-secret-tts-key'
+    process.env[MOREHELM_TTS_MODEL_ENV] = 'kokoro-v1'
+    process.env[MOREHELM_TTS_VOICE_ENV] = 'af_heart'
 
     const capRes = await app.inject({
       method: 'GET',
@@ -967,7 +967,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       method: 'POST',
       url: '/api/voice/speak',
       headers: { cookie },
-      payload: { text: '  Hello Overseeker  ', voice: 'bf_emma-1' },
+      payload: { text: '  Hello MoreHelm  ', voice: 'bf_emma-1' },
     })
     expect(speakRes.statusCode).toBe(200)
     expect(speakRes.headers['content-type']).toBe('audio/mpeg')
@@ -978,7 +978,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
     expect(seenAuth).toBe('Bearer sk-super-secret-tts-key')
     expect(seenPayload).toEqual({
       model: 'kokoro-v1',
-      input: 'Hello Overseeker',
+      input: 'Hello MoreHelm',
       voice: 'bf_emma-1',
       response_format: 'mp3',
     })
@@ -992,8 +992,8 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       res.writeHead(200, { 'content-type': 'text/html' })
       res.end('<html><body>not audio</body></html>')
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = htmlBase
-    process.env[OVERSEEKER_TTS_API_KEY_ENV] = secretKey
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = htmlBase
+    process.env[MOREHELM_TTS_API_KEY_ENV] = secretKey
 
     const badCtRes = await app.inject({
       method: 'POST',
@@ -1013,7 +1013,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       res.writeHead(500, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ error: `internal crash with ${secretKey} at /var/private` }))
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = errBase
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = errBase
 
     const errRes = await app.inject({
       method: 'POST',
@@ -1036,7 +1036,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       })
       res.end()
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = hugeBase
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = hugeBase
 
     const hugeRes = await app.inject({
       method: 'POST',
@@ -1060,7 +1060,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       }
       res.end()
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = chunkedHugeBase
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = chunkedHugeBase
 
     const chunkedHugeRes = await app.inject({
       method: 'POST',
@@ -1075,18 +1075,18 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
   it('blocks cloud metadata SSRF, DNS rebinding to IMDS, and 3xx redirects', async () => {
     // Cloud IMDS IP literal -> capabilities false & speak 502
     expect(
-      await getVoiceCapabilities({ OVERSEEKER_TTS_BASE_URL: 'http://169.254.169.254/latest' }),
+      await getVoiceCapabilities({ MOREHELM_TTS_BASE_URL: 'http://169.254.169.254/latest' }),
     ).toEqual({ serverTtsAvailable: false })
     await expect(
       synthesizeSpeechServer(
         { text: 'hello' },
-        { env: { OVERSEEKER_TTS_BASE_URL: 'http://169.254.169.254/latest' } },
+        { env: { MOREHELM_TTS_BASE_URL: 'http://169.254.169.254/latest' } },
       ),
     ).rejects.toMatchObject({ statusCode: 502 })
 
     // Cloud IMDS hostname
     expect(
-      await getVoiceCapabilities({ OVERSEEKER_TTS_BASE_URL: 'http://metadata.google.internal/v1' }),
+      await getVoiceCapabilities({ MOREHELM_TTS_BASE_URL: 'http://metadata.google.internal/v1' }),
     ).toEqual({ serverTtsAvailable: false })
 
     // DNS rebinding to IMDS
@@ -1094,7 +1094,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       synthesizeSpeechServer(
         { text: 'hello' },
         {
-          env: { OVERSEEKER_TTS_BASE_URL: 'http://tts.internal.example/v1' },
+          env: { MOREHELM_TTS_BASE_URL: 'http://tts.internal.example/v1' },
           lookup: async () => [{ address: '169.254.169.254', family: 4 }],
         },
       ),
@@ -1105,7 +1105,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' })
       res.end()
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = redirectBase
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = redirectBase
     const redirRes = await app.inject({
       method: 'POST',
       url: '/api/voice/speak',
@@ -1121,7 +1121,7 @@ describe('v0.5 Optional Self-Hosted TTS Proxy (/api/voice/*)', () => {
       res.writeHead(200, { 'content-type': 'audio/mpeg' })
       res.end(Buffer.from('audio'))
     })
-    process.env[OVERSEEKER_TTS_BASE_URL_ENV] = baseUrl
+    process.env[MOREHELM_TTS_BASE_URL_ENV] = baseUrl
     process.env[AUTH_RATE_LIMIT_MAX_ENV] = '2'
     resetRateLimits()
 

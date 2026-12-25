@@ -56,8 +56,8 @@ async function startFakeSiem(): Promise<FakeSiemServer> {
         /* ignore */
       }
       received.push({
-        signature: typeof req.headers['x-overseeker-signature'] === 'string'
-          ? req.headers['x-overseeker-signature']
+        signature: typeof req.headers['x-morehelm-signature'] === 'string'
+          ? req.headers['x-morehelm-signature']
           : undefined,
         rawBody,
         body,
@@ -128,13 +128,13 @@ async function addMember(app: FastifyInstance, db: Db, orgId: string, email: str
 describe('org governance pack (#16)', () => {
   let siem: FakeSiemServer
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevAllowPrivate = process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
+  const prevAllowPrivate = process.env.MOREHELM_SIEM_ALLOW_PRIVATE
   const prevOidcIssuer = process.env.OIDC_ISSUER
   const prevOidcClientId = process.env.OIDC_CLIENT_ID
 
   beforeAll(async () => {
     process.env.INSTANCE_SECRET_KEY = 'c'.repeat(64)
-    process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE = '1'
+    process.env.MOREHELM_SIEM_ALLOW_PRIVATE = '1'
     siem = await startFakeSiem()
   })
 
@@ -142,8 +142,8 @@ describe('org governance pack (#16)', () => {
     await siem.close()
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevAllowPrivate === undefined) delete process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
-    else process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE = prevAllowPrivate
+    if (prevAllowPrivate === undefined) delete process.env.MOREHELM_SIEM_ALLOW_PRIVATE
+    else process.env.MOREHELM_SIEM_ALLOW_PRIVATE = prevAllowPrivate
     if (prevOidcIssuer === undefined) delete process.env.OIDC_ISSUER
     else process.env.OIDC_ISSUER = prevOidcIssuer
     if (prevOidcClientId === undefined) delete process.env.OIDC_CLIENT_ID
@@ -341,7 +341,7 @@ describe('org governance pack (#16)', () => {
       expect(noOidcSso.statusCode).toBe(400)
 
       process.env.OIDC_ISSUER = 'https://idp.example.com'
-      process.env.OIDC_CLIENT_ID = 'overseeker-test-client'
+      process.env.OIDC_CLIENT_ID = 'morehelm-test-client'
       // Configuring OIDC isn't enough any more (#36): Alice and Bob both
       // hold password accounts with no identity, so the save that would
       // brick them is refused and names them.
@@ -422,12 +422,12 @@ describe('org governance pack (#16)', () => {
     const computerUse = createComputerUseRegistry()
     const app = buildApp(db, { computerUse })
     await app.ready()
-    const savedAllow = process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
+    const savedAllow = process.env.MOREHELM_SIEM_ALLOW_PRIVATE
     try {
       const alice = await signup(app, 'ssrf-alice@example.com', 'Alice', 'SSRF Org')
 
       // Fail closed even when NODE_ENV is not 'production'
-      delete process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
+      delete process.env.MOREHELM_SIEM_ALLOW_PRIVATE
       for (const badUrl of [
         'http://siem.example.com/ingest',
         'https://127.0.0.2/siem',
@@ -494,8 +494,8 @@ describe('org governance pack (#16)', () => {
       expect(disableCu.statusCode).toBe(200)
       expect(computerUse.resolveGrant(grant.token)).toBeNull()
     } finally {
-      if (savedAllow === undefined) delete process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
-      else process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE = savedAllow
+      if (savedAllow === undefined) delete process.env.MOREHELM_SIEM_ALLOW_PRIVATE
+      else process.env.MOREHELM_SIEM_ALLOW_PRIVATE = savedAllow
       await app.close()
       await db.close()
     }
@@ -505,8 +505,8 @@ describe('org governance pack (#16)', () => {
     const db = await createTestDb()
     const app = buildApp(db)
     await app.ready()
-    const savedAllow = process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
-    process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE = '1'
+    const savedAllow = process.env.MOREHELM_SIEM_ALLOW_PRIVATE
+    process.env.MOREHELM_SIEM_ALLOW_PRIVATE = '1'
     try {
       const alice = await signup(app, 'gov2-alice@example.com', 'Alice', 'Gov2 Corp')
       const localDev = (
@@ -691,8 +691,8 @@ describe('org governance pack (#16)', () => {
       stopSiemDeliveryQueue(db)
       expect((await getSiemDeliveryStats(db, alice.org.id)).queued).toBe(stats.queued)
     } finally {
-      if (savedAllow === undefined) delete process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE
-      else process.env.OVERSEEKER_SIEM_ALLOW_PRIVATE = savedAllow
+      if (savedAllow === undefined) delete process.env.MOREHELM_SIEM_ALLOW_PRIVATE
+      else process.env.MOREHELM_SIEM_ALLOW_PRIVATE = savedAllow
       await app.close()
       await db.close()
     }

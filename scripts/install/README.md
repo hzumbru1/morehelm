@@ -1,38 +1,38 @@
 # Bundled installers (macOS / Linux / Windows)
 
 `scripts/install/install.sh` (macOS, Linux) and `scripts/install/install.ps1`
-(Windows) install a complete Overseeker machine with one command — the **hub**
-(Overseeker server + Open Terminal on the same computer) or a **device host**
+(Windows) install a complete MoreHelm machine with one command — the **hub**
+(MoreHelm server + Open Terminal on the same computer) or a **device host**
 (Open Terminal only) — without `sudo`/administrator rights wherever possible,
 entirely under a per-user prefix. They install everything except Tailscale:
 Node.js, the source checkout, npm dependencies and the web build, uv + Open
 Terminal, an API key, launchers, and the per-user services. Hub installs also
 persist a 32-byte `INSTANCE_SECRET_KEY` and, on fresh configuration, a 32-byte
-first-run `OVERSEEKER_SETUP_TOKEN` in a private environment file.
+first-run `MOREHELM_SETUP_TOKEN` in a private environment file.
 
 For adding a macOS or Linux computer to an existing hub, the pairing wizard
 hands you a `curl ... | bash` command pointed at your hub with `--hub`: the hub
 serves `install.sh` and the launchd/systemd templates under `/install/`, so the
 new machine needs no checkout at all (whether the hub runs in Docker or
 natively). The commands below are the checkout route, which clones the public
-repository to `~/.overseeker/src` (`%USERPROFILE%\.overseeker\src` on Windows)
+repository to `~/.morehelm/src` (`%USERPROFILE%\.morehelm\src` on Windows)
 and runs `scripts/install/install.*` directly from the checkout root (legacy
-checkouts where the app sits at `src/overseeker` remain supported automatically).
+checkouts where the app sits at `src/morehelm` remain supported automatically).
 
 ```sh
 # macOS / Linux hub (server + Open Terminal on this machine)
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git ~/.overseeker/src && bash ~/.overseeker/src/scripts/install/install.sh --mode hub
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh --mode hub
 
 # macOS / Linux device host (register it later from the hub's Devices page)
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git ~/.overseeker/src && bash ~/.overseeker/src/scripts/install/install.sh --mode node
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh --mode node
 ```
 
 ```powershell
 # Windows hub (PowerShell)
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git "$env:USERPROFILE\.overseeker\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.overseeker\src\scripts\install\install.ps1" -Mode hub
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode hub
 
 # Windows device host
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git "$env:USERPROFILE\.overseeker\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.overseeker\src\scripts\install\install.ps1" -Mode node
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode node
 ```
 
 Both installers are **idempotent** and **non-destructive**: re-run them to repair
@@ -49,7 +49,7 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 
 | Mode | What it installs |
 | --- | --- |
-| `hub` (default) | Node.js ≥ 24.9 (the shell installer downloads the official Node 24.22.3 tarball into `<prefix>/node` when no suitable Node exists; the Windows installer uses winget when elevated or the official per-user zip), the repository checkout at `<prefix>/src` cloned/updated with `git`, `npm ci` + web build, uv + open-terminal, an API key, launchers, and the user services for **Open Terminal and the Overseeker server**. Creates/reuses the private instance key and fresh setup token, defaults later registration and local PTY to off, and prints the hub URL, device URL, API token, database path and next steps. A new setup token is printed once with first-account instructions. |
+| `hub` (default) | Node.js ≥ 24.9 (the shell installer downloads the official Node 24.22.3 tarball into `<prefix>/node` when no suitable Node exists; the Windows installer uses winget when elevated or the official per-user zip), the repository checkout at `<prefix>/src` cloned/updated with `git`, `npm ci` + web build, uv + open-terminal, an API key, launchers, and the user services for **Open Terminal and the MoreHelm server**. Creates/reuses the private instance key and fresh setup token, defaults later registration and local PTY to off, and prints the hub URL, device URL, API token, database path and next steps. A new setup token is printed once with first-account instructions. |
 | `node` | uv + open-terminal, OpenCode 2.x (which runs the agent, with Node.js when the machine has none), an API key, launchers, and the user service for **Open Terminal only**. The shell installer does no source checkout; the Windows installer still clones the repository into `<prefix>\src` (the launcher lives there) and runs `npm ci`. Prints the device URL and token to register in a hub. **Node mode creates no hub environment, instance key or setup token.** |
 
 ## Requirements
@@ -59,14 +59,14 @@ above is only for the first install; it fails once `<prefix>/src` exists.
   and the file is ASCII-only, so Windows PowerShell parses it without a BOM).
 - `curl` and `tar` (macOS/Linux); PowerShell 5.1+ and `git` (Windows).
 - Hub mode (and Windows installs) additionally need `git` to clone and update
-  `https://github.com/hzumbru1/overseeker.git`.
+  `https://github.com/hzumbru1/morehelm.git`.
 - A C/C++ toolchain for `node-pty` during `npm ci`: macOS Xcode Command Line
   Tools (`xcode-select --install`), Linux `build-essential` + `python3`.
   Windows `node-pty` ships `win32-x64`/`win32-arm64` prebuilds; install **Visual
   Studio Build Tools** (Desktop development with C++) only if npm compiles it.
   The installers warn (never install toolchains) when they look missing.
 - Optional: a user-managed Tailscale tailnet (or a Cloudflare Tunnel) for
-  phone/remote access. Overseeker does not create tunnels or ACLs, and
+  phone/remote access. MoreHelm does not create tunnels or ACLs, and
   neither installer touches Tailscale or cloudflared.
 - Windows installs need no administrator rights for the source checkout, the
   Node zip, uv, Open Terminal or the per-user Scheduled Tasks; winget is used
@@ -78,8 +78,8 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 
 ```
 --mode hub|node       hub (default) or device host
---prefix DIR          install prefix (default ~/.overseeker)
---repo OWNER/REPO     Overseeker source repository (default hzumbru1/overseeker)
+--prefix DIR          install prefix (default ~/.morehelm)
+--repo OWNER/REPO     MoreHelm source repository (default hzumbru1/morehelm)
 --branch NAME         branch to clone/update (default main)
 --host ADDR           hub bind address (default 127.0.0.1)
 --port PORT           hub port (default 8787)
@@ -97,16 +97,16 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 ```
 
 The same values can be set with environment variables:
-`OVERSEEKER_PREFIX`, `OVERSEEKER_REPO`, `OVERSEEKER_BRANCH`, `OVERSEEKER_HOST`,
-`OVERSEEKER_PORT`, `OVERSEEKER_PUBLIC_URL`, `OVERSEEKER_TERMINAL_BIND`,
-`OVERSEEKER_TERMINAL_PORT`.
+`MOREHELM_PREFIX`, `MOREHELM_REPO`, `MOREHELM_BRANCH`, `MOREHELM_HOST`,
+`MOREHELM_PORT`, `MOREHELM_PUBLIC_URL`, `MOREHELM_TERMINAL_BIND`,
+`MOREHELM_TERMINAL_PORT`.
 
 `install.ps1` (Windows):
 
 ```
 -Mode hub|node              hub (default) or device host
--InstallRoot DIR            state directory (default %USERPROFILE%\.overseeker)
--Repo OWNER/REPO            source repository (default hzumbru1/overseeker)
+-InstallRoot DIR            state directory (default %USERPROFILE%\.morehelm)
+-Repo OWNER/REPO            source repository (default hzumbru1/morehelm)
 -Ref NAME                   branch to check out/update (default main)
 -ServerPort PORT            hub port, loopback only (default 8787)
 -TerminalPort PORT          Open Terminal port (default 18080)
@@ -117,7 +117,7 @@ The same values can be set with environment variables:
 -DryRun                     print every action, change nothing
 ```
 
-On Windows, `OVERSEEKER_PUBLIC_URL` can supply the public origin instead of
+On Windows, `MOREHELM_PUBLIC_URL` can supply the public origin instead of
 `-PublicUrl`. The explicit parameter wins; otherwise an existing `PUBLIC_URL`
 in the protected hub env is reused. HTTPS on the loopback hub writes
 `TRUST_PROXY=loopback`. Without that deployment shape, an existing `TRUST_PROXY`
@@ -126,10 +126,10 @@ choice is left untouched.
 ## Layout
 
 ```
-$PREFIX/                         default ~/.overseeker (shell installer)
+$PREFIX/                         default ~/.morehelm (shell installer)
 ├── bin/
-│   ├── overseeker-server        hub launcher (reads etc/hub.env, runs npm start)
-│   ├── overseeker-terminal      Open Terminal launcher (reads etc/open-terminal.env)
+│   ├── morehelm-server        hub launcher (reads etc/hub.env, runs npm start)
+│   ├── morehelm-terminal      Open Terminal launcher (reads etc/open-terminal.env)
 │   ├── open-terminal            uv tool shim (installed by uv)
 │   └── uv                       uv, when the installer had to provide it
 ├── src/                         repository checkout (hub only; apps/web/dist is the built SPA served by the API)
@@ -147,7 +147,7 @@ $PREFIX/                         default ~/.overseeker (shell installer)
 ```
 
 ```
-%USERPROFILE%\.overseeker\       default -InstallRoot (Windows installer)
+%USERPROFILE%\.morehelm\       default -InstallRoot (Windows installer)
 ├── src\                          repository checkout (apps\web\dist is the built SPA)
 ├── node\                         Node 24 LTS per-user zip (only when installed)
 ├── node-path.txt                 absolute path of the node.exe in use
@@ -164,12 +164,12 @@ $PREFIX/                         default ~/.overseeker (shell installer)
 
 Services are the only things written outside the prefix:
 
-- macOS: `~/Library/LaunchAgents/dev.overseeker.server.plist` and
-  `dev.overseeker.open-terminal.plist`
-- Linux: `~/.config/systemd/user/overseeker-server.service` and
-  `overseeker-open-terminal.service`
-- Windows: per-user Scheduled Tasks **Overseeker Server** and
-  **Overseeker Open Terminal** (registered at logon, hidden, limited rights)
+- macOS: `~/Library/LaunchAgents/dev.morehelm.server.plist` and
+  `dev.morehelm.open-terminal.plist`
+- Linux: `~/.config/systemd/user/morehelm-server.service` and
+  `morehelm-open-terminal.service`
+- Windows: per-user Scheduled Tasks **MoreHelm Server** and
+  **MoreHelm Open Terminal** (registered at logon, hidden, limited rights)
 
 ## Services
 
@@ -180,21 +180,21 @@ template and restarts *its* service.
 macOS (launchd user agents, no root):
 
 ```sh
-launchctl print   gui/$(id -u)/dev.overseeker.server        # hub status
-launchctl kickstart -k gui/$(id -u)/dev.overseeker.server   # hub restart
-launchctl print   gui/$(id -u)/dev.overseeker.open-terminal
-launchctl kickstart -k gui/$(id -u)/dev.overseeker.open-terminal
-tail -n 100 ~/.overseeker/logs/server.log
+launchctl print   gui/$(id -u)/dev.morehelm.server        # hub status
+launchctl kickstart -k gui/$(id -u)/dev.morehelm.server   # hub restart
+launchctl print   gui/$(id -u)/dev.morehelm.open-terminal
+launchctl kickstart -k gui/$(id -u)/dev.morehelm.open-terminal
+tail -n 100 ~/.morehelm/logs/server.log
 ```
 
 Linux (systemd `--user`, no root):
 
 ```sh
-systemctl --user status  overseeker-server.service
-systemctl --user restart overseeker-server.service
-systemctl --user status  overseeker-open-terminal.service
-systemctl --user restart overseeker-open-terminal.service
-tail -n 100 ~/.overseeker/logs/server.log
+systemctl --user status  morehelm-server.service
+systemctl --user restart morehelm-server.service
+systemctl --user status  morehelm-open-terminal.service
+systemctl --user restart morehelm-open-terminal.service
+tail -n 100 ~/.morehelm/logs/server.log
 ```
 
 User units run while the user has a session. To keep them running after logout
@@ -209,12 +209,12 @@ desktop login session.
 Windows (Scheduled Tasks, per-user):
 
 ```powershell
-Stop-ScheduledTask  -TaskName 'Overseeker Server'
-Start-ScheduledTask -TaskName 'Overseeker Server'
-Stop-ScheduledTask  -TaskName 'Overseeker Open Terminal'
-Start-ScheduledTask -TaskName 'Overseeker Open Terminal'
-Get-ScheduledTask   -TaskName 'Overseeker Server' | Format-List State,TaskPath
-Get-Content "$env:USERPROFILE\.overseeker\logs\server.log" -Tail 100
+Stop-ScheduledTask  -TaskName 'MoreHelm Server'
+Start-ScheduledTask -TaskName 'MoreHelm Server'
+Stop-ScheduledTask  -TaskName 'MoreHelm Open Terminal'
+Start-ScheduledTask -TaskName 'MoreHelm Open Terminal'
+Get-ScheduledTask   -TaskName 'MoreHelm Server' | Format-List State,TaskPath
+Get-Content "$env:USERPROFILE\.morehelm\logs\server.log" -Tail 100
 ```
 
 The tasks start at logon of the installing user and run the launcher
@@ -237,31 +237,31 @@ NODE_ENV='production'
 HOST='127.0.0.1'                              # 0.0.0.0 to accept tailnet/LAN traffic
 PORT='8787'
 PUBLIC_URL='http://127.0.0.1:8787'            # the URL users actually visit
-DATABASE_URL='pglite://$HOME/.overseeker/data'
-WEB_DIST='$HOME/.overseeker/src/apps/web/dist'
+DATABASE_URL='pglite://$HOME/.morehelm/data'
+WEB_DIST='$HOME/.morehelm/src/apps/web/dist'
 INSTANCE_SECRET_KEY='<32 bytes as 64 hex characters>'
-OVERSEEKER_SETUP_TOKEN='<fresh installs only; 32 random bytes as hex>'
+MOREHELM_SETUP_TOKEN='<fresh installs only; 32 random bytes as hex>'
 ALLOW_REGISTRATION='false'                     # first account is still allowed
-OVERSEEKER_ALLOW_LOCAL_TERMINAL='0'            # register Open Terminal instead
+MOREHELM_ALLOW_LOCAL_TERMINAL='0'            # register Open Terminal instead
 # TRUST_PROXY='loopback' is added for HTTPS via Tailscale Serve on loopback.
 ```
 
 `INSTANCE_SECRET_KEY` is exactly 32 random bytes (hex from `install.sh`, URL-safe
 base64 from `install.ps1`) and seals stored device/OIDC credentials. A fresh hub
-also gets a random 32-byte `OVERSEEKER_SETUP_TOKEN`. The installer displays that
+also gets a random 32-byte `MOREHELM_SETUP_TOKEN`. The installer displays that
 token **once**, with instructions to choose **Create account** and paste it into
 **Setup token**. The first account becomes the owner even though
 `ALLOW_REGISTRATION=false`; that flag blocks only later public registration.
 Re-running reuses both values and never regenerates them, and does not echo the
 setup token again. If the first-account screen asks for it later, retrieve
-`OVERSEEKER_SETUP_TOKEN` from the private env file. An already-installed hub
+`MOREHELM_SETUP_TOKEN` from the private env file. An already-installed hub
 whose config predates setup tokens is left without one; the token is only needed
 while no user exists. Treat config backups as secrets too.
 
 `DATABASE_URL=pglite://<prefix>/data` is the persistent embedded-Postgres
 database: the server creates `<prefix>/data` if needed, keeps the schema and all
 rows in it, and flushes on shutdown, so the hub survives restarts with no
-database server. Only one Overseeker server process may use a given data
+database server. Only one MoreHelm server process may use a given data
 directory at a time. For a Postgres server instead, replace the value with a
 `postgres://…` URL; `:memory:` (or any other non-`postgres:`/`pglite:` value)
 selects the in-memory database, whose contents are lost on exit.
@@ -274,10 +274,10 @@ root, ports and terminal bind—no instance key, setup token, API key or public
 URL. Launcher logs contain no env values or database URLs.
 
 Fresh Windows hubs receive the same secrets/defaults as Unix. `-PublicUrl` (or
-`OVERSEEKER_PUBLIC_URL`) sets `PUBLIC_URL`; when it is HTTPS on the loopback hub,
+`MOREHELM_PUBLIC_URL`) sets `PUBLIC_URL`; when it is HTTPS on the loopback hub,
 the installer also writes `TRUST_PROXY=loopback`. Otherwise an existing explicit
 `TRUST_PROXY` is preserved. Edit `<root>\etc\hub.env` to change configuration or
-add `OIDC_*`, then restart **Overseeker Server**. Re-running the installer keeps
+add `OIDC_*`, then restart **MoreHelm Server**. Re-running the installer keeps
 existing secrets and unmanaged lines, backs up a changed env file with the same
 current-user-only ACL, and rewrites only installer-managed settings. The server
 requires `INSTANCE_SECRET_KEY`; if it is missing, re-run the installer rather
@@ -288,7 +288,7 @@ OIDC SSO and hardening variables go in the same `hub.env` (see
 
 ```sh
 OIDC_ISSUER='https://idp.example.com/realms/acme'
-OIDC_CLIENT_ID='overseeker'
+OIDC_CLIENT_ID='morehelm'
 OIDC_REDIRECT_URI='https://host.tailnet.ts.net/api/auth/oidc/callback'
 AUTH_RATE_LIMIT_MAX='20'
 ```
@@ -306,7 +306,7 @@ The file also carries `OPEN_TERMINAL_CORS_ALLOWED_ORIGINS`, set to the hub
 origin only: Open Terminal's own default allows **any** web origin to
 call its API cross-origin (with credentials), so the installer restricts it
 to the one origin that legitimately drives it — the hub the device is paired
-with. Override it with `OVERSEEKER_OT_CORS_ORIGINS` (shell installer) or
+with. Override it with `MOREHELM_OT_CORS_ORIGINS` (shell installer) or
 `-OpenTerminalCorsOrigins` (Windows) when the browser reaches the hub at a
 different origin than the one the installer derived; the value used is
 printed at install time. On Windows the value lives in
@@ -314,7 +314,7 @@ printed at install time. On Windows the value lives in
 (`windows-task.ps1`) exports it before starting Open Terminal.
 
 The hub install starts its own Open Terminal but deliberately does **not** use a
-direct local PTY (`OVERSEEKER_ALLOW_LOCAL_TERMINAL=0`). After creating/signing in
+direct local PTY (`MOREHELM_ALLOW_LOCAL_TERMINAL=0`). After creating/signing in
 to the owner account, open the **Devices** panel in the left sidebar (owners and
 admins), complete the inline new-device form, and save it:
 
@@ -332,7 +332,7 @@ the URL/token printed on that node; they need no hub authentication secrets.
 
 After starting the services the installers probe
 `GET http://127.0.0.1:18080/health` (Open Terminal) and, in hub mode,
-`GET http://127.0.0.1:8787/health` (Overseeker), and warn with the log path if a
+`GET http://127.0.0.1:8787/health` (MoreHelm), and warn with the log path if a
 service does not answer in time.
 
 Open Terminal binds `127.0.0.1:18080` by default, so the advertised device URL
@@ -360,14 +360,14 @@ cannot mistake it for a successful update.
 macOS / Linux:
 
 ```sh
-bash "$HOME/.overseeker/src/scripts/update/update.sh" --dry-run
-bash "$HOME/.overseeker/src/scripts/update/update.sh"
+bash "$HOME/.morehelm/src/scripts/update/update.sh" --dry-run
+bash "$HOME/.morehelm/src/scripts/update/update.sh"
 ```
 
 Windows:
 
 ```powershell
-$Updater = "$env:USERPROFILE\.overseeker\src\scripts\update\update.ps1"
+$Updater = "$env:USERPROFILE\.morehelm\src\scripts\update\update.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File $Updater -DryRun
 powershell -NoProfile -ExecutionPolicy Bypass -File $Updater
 ```
@@ -397,29 +397,29 @@ whatever PyPI serves newest.
 
 ```sh
 # macOS
-launchctl bootout gui/$(id -u)/dev.overseeker.server 2>/dev/null || true
-launchctl bootout gui/$(id -u)/dev.overseeker.open-terminal 2>/dev/null || true
-rm -f ~/Library/LaunchAgents/dev.overseeker.server.plist \
-      ~/Library/LaunchAgents/dev.overseeker.open-terminal.plist
+launchctl bootout gui/$(id -u)/dev.morehelm.server 2>/dev/null || true
+launchctl bootout gui/$(id -u)/dev.morehelm.open-terminal 2>/dev/null || true
+rm -f ~/Library/LaunchAgents/dev.morehelm.server.plist \
+      ~/Library/LaunchAgents/dev.morehelm.open-terminal.plist
 
 # Linux
-systemctl --user disable --now overseeker-server.service overseeker-open-terminal.service 2>/dev/null || true
+systemctl --user disable --now morehelm-server.service morehelm-open-terminal.service 2>/dev/null || true
 systemctl --user daemon-reload
-rm -f ~/.config/systemd/user/overseeker-server.service \
-      ~/.config/systemd/user/overseeker-open-terminal.service
+rm -f ~/.config/systemd/user/morehelm-server.service \
+      ~/.config/systemd/user/morehelm-open-terminal.service
 
 # remove the prefix (deletes database, hub secrets, API key and backups; export securely first)
-rm -rf ~/.overseeker
+rm -rf ~/.morehelm
 ```
 
 ```powershell
 # Windows (no administrator needed)
-Stop-ScheduledTask -TaskName 'Overseeker Server' -ErrorAction SilentlyContinue
-Stop-ScheduledTask -TaskName 'Overseeker Open Terminal' -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName 'Overseeker Server' -Confirm:$false -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName 'Overseeker Open Terminal' -Confirm:$false -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName 'MoreHelm Server' -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName 'MoreHelm Open Terminal' -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'MoreHelm Server' -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'MoreHelm Open Terminal' -Confirm:$false -ErrorAction SilentlyContinue
 # remove the prefix (deletes database, hub secrets, API key and backups; export securely first)
-Remove-Item -LiteralPath "$env:USERPROFILE\.overseeker" -Recurse -Force
+Remove-Item -LiteralPath "$env:USERPROFILE\.morehelm" -Recurse -Force
 ```
 
 ## Security notes
@@ -428,7 +428,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.overseeker" -Recurse -Force
   publisher's SHA-256 before anything from it runs — the same pattern as the
   Node bootstrap. The installers never pipe an unversioned vendor install
   script into a shell; a checksum mismatch aborts the install.
-- The installers bind Overseeker to `127.0.0.1` and its own Open Terminal to
+- The installers bind MoreHelm to `127.0.0.1` and its own Open Terminal to
   `127.0.0.1` by default. Hub/device secrets are mode 600 on macOS/Linux;
   Windows removes inherited/other access and grants the current user only.
   Existing values are reused, never regenerated by an installer re-run.
@@ -437,7 +437,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.overseeker" -Recurse -Force
   account but blocks subsequent public sign-up. Local PTY is off by default;
   register the hub's own `open-terminal` device instead.
 - The Open Terminal API key grants command/file access as your OS user. Register
-  it through the **Devices** panel form (kind `open-terminal`); Overseeker stores
+  it through the **Devices** panel form (kind `open-terminal`); MoreHelm stores
   it server-side and never returns it to the browser. Current servers encrypt it
   with `INSTANCE_SECRET_KEY` (legacy plaintext rows may remain readable), so
   losing/rotating the instance key can make device credentials undecryptable.
@@ -463,15 +463,15 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.overseeker" -Recurse -Force
 | Symptom | Fix |
 | --- | --- |
 | `git` missing | Install Git (`xcode-select --install` on macOS, `apt install git` on Debian/Ubuntu, or `winget install --id Git.Git --exact` on Windows) and re-run. |
-| `git clone` says the destination exists | `~/.overseeker/src` is already a checkout: use `scripts/update/update.sh` (`scripts/update/update.ps1` on Windows) for a hub update, or re-run only the installer for repair/configuration. |
+| `git clone` says the destination exists | `~/.morehelm/src` is already a checkout: use `scripts/update/update.sh` (`scripts/update/update.ps1` on Windows) for a hub update, or re-run only the installer for repair/configuration. |
 | `npm ci` fails building `node-pty` | macOS: `xcode-select --install`. Linux: install `build-essential` and `python3`. Windows: install Visual Studio Build Tools (C++ workload) or rely on the prebuilds. Delete `<prefix>/src/node_modules` (`<root>\src\node_modules` on Windows) and re-run. |
 | Node download fails or checksum mismatch | The shell installer fetches `https://nodejs.org/dist/v24.22.3` and verifies `SHASUMS256.txt`. Fix network/proxy access, or install Node ≥ 24.9 and re-run without `--bundle-node`. The Windows installer queries `nodejs.org/dist/index.json` and falls back to a pinned zip. |
 | `launchctl bootstrap` fails (macOS) | Run the printed `launchctl bootstrap gui/$(id -u) <plist>` from a logged-in desktop session; SSH-only sessions may lack the GUI domain. |
 | `systemctl --user` says no bus (Linux) | Log in on the desktop, or run the printed `systemctl --user …` commands from a session with `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`, then optionally `loginctl enable-linger "$USER"`. |
 | Scheduled task exits immediately (Windows) | Check `<root>\logs\server.launcher.log` and `server.error.log`; confirm the task runs as the interactive user (Task Scheduler → "Run only when user is logged on"), `<root>\etc\hub.env` is readable by that user and contains `INSTANCE_SECRET_KEY`, and the paths in `node-path.txt`/`open-terminal-path.txt` exist. Re-run the installer if a fresh hub env is missing; do not rotate an existing instance key casually. |
-| First-account page asks for a setup token | Use the token shown by the fresh install. On a re-run it is intentionally not printed: read `OVERSEEKER_SETUP_TOKEN` from `<prefix>/etc/hub.env` (Windows: `<root>\etc\hub.env`). Once a user exists, sign in instead; the setup token is not a login password. |
+| First-account page asks for a setup token | Use the token shown by the fresh install. On a re-run it is intentionally not printed: read `MOREHELM_SETUP_TOKEN` from `<prefix>/etc/hub.env` (Windows: `<root>\etc\hub.env`). Once a user exists, sign in instead; the setup token is not a login password. |
 | Service runs but the page is unreachable | Check `tail -n 100 <prefix>/logs/server.log` (Windows: `Get-Content <root>\logs\server.log -Tail 100`); confirm `HOST`/`PORT`/`PUBLIC_URL` in `hub.env` and that the firewall/tailnet allows the port. For Tailscale Serve or a Cloudflare Tunnel on loopback, use `TRUST_PROXY=loopback`. |
-| Open Terminal answers 401/502 in Overseeker | The device token must be the current key from `<prefix>/etc/open-terminal.env` (`<root>\open-terminal.key` on Windows). If deliberately rotating it, restart Open Terminal, then use **Devices → Edit** on the existing row, paste the new token and save. |
+| Open Terminal answers 401/502 in MoreHelm | The device token must be the current key from `<prefix>/etc/open-terminal.env` (`<root>\open-terminal.key` on Windows). If deliberately rotating it, restart Open Terminal, then use **Devices → Edit** on the existing row, paste the new token and save. |
 | Hub lost all data after restart | Keep `DATABASE_URL=pglite://<prefix>/data` (persistent embedded Postgres, one server process per directory) or a `postgres://…` URL in `hub.env`; `:memory:` and other values are in-memory. |
 | Port already in use | Another process (or an older install) owns :8787/:18080. Stop it or re-run with `--port` / `--terminal-port` (`-ServerPort` / `-TerminalPort` on Windows); the installers never kill unrelated processes. |
 
@@ -511,7 +511,7 @@ bash scripts/install/install.sh --mode hub --source "$PWD"
 powershell -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode hub -Source (Get-Location)
 ```
 
-`--source` accepts the repository root (`apps/server/package.json`) or a legacy checkout containing `overseeker/apps/server/package.json`.
+`--source` accepts the repository root (`apps/server/package.json`) or a legacy checkout containing `morehelm/apps/server/package.json`.
 
 Node mode now binds Open Terminal to the machine's Tailscale IPv4 automatically
 when `tailscale ip -4` is available, so a hub on another machine can reach it.

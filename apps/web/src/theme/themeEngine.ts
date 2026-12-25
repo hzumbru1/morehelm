@@ -18,14 +18,14 @@ export const ACCENT_PRESETS: readonly AccentPreset[] = [
   { id: 'rose', label: 'Rose', hex: '#c44d6e' },
 ] as const
 
-export const THEME_STORAGE_KEY = 'overseeker-theme'
-export const ACCENT_STORAGE_KEY = 'overseeker-accent'
-export const ACCENT_CACHE_KEY = 'overseeker-accent-cache'
+export const THEME_STORAGE_KEY = 'morehelm-theme'
+export const ACCENT_STORAGE_KEY = 'morehelm-accent'
+export const ACCENT_CACHE_KEY = 'morehelm-accent-cache'
 
 const DEFAULT_SURFACE_MODE: SurfaceMode = 'dark'
 const DEFAULT_ACCENT_ID: AccentPresetId = 'violet'
 const DEFAULT_ACCENT_HEX = '#7c5cbf'
-const THEME_CHANGE_EVENT = 'overseeker:theme-change'
+const THEME_CHANGE_EVENT = 'morehelm:theme-change'
 
 const SURFACE_META: Record<
   SurfaceMode,

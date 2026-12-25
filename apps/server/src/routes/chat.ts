@@ -20,7 +20,7 @@ import type {
   RunOutcome,
   StreamEvent,
   Usage,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
   PROMPT_EFFORTS,
@@ -42,7 +42,7 @@ import {
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
   type ReplyTimeline,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { saveContextSnapshot } from '../context-blocks.js'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
@@ -387,7 +387,7 @@ export const MAX_CHAT_SUBSCRIBERS_PER_USER_CONVERSATION = 16
 
 /**
  * Platform guidance prepended to every run's prompt, ahead of any
- * project instructions: the agent cannot discover Overseeker's rich
+ * project instructions: the agent cannot discover MoreHelm's rich
  * artifact fences on its own, and every run is a fresh session, so —
  * like the project-instructions block — it rides every prompt. Kept
  * to the lines that change behaviour: the kinds, when each fits, and
@@ -396,7 +396,7 @@ export const MAX_CHAT_SUBSCRIBERS_PER_USER_CONVERSATION = 16
  * fence-length semantics).
  */
 export const RICH_ARTIFACT_PROMPT_GUIDANCE =
-  '[Overseeker artifacts: when a reply produces a deliverable, return it as one rich artifact — a ```document fence for a prose document, a ```sheet fence for tabular data (CSV), a ```slides fence for a slide deck (slides separated by a line containing only ---), or an ```app fence for a self-contained interactive HTML/CSS/JS app. Rich artifacts are saved to the user\'s library, where they stay versioned and exportable. If the content itself contains triple-backtick fences, wrap it in a longer fence (four or more backticks) so the artifact is not cut short.]'
+  '[MoreHelm artifacts: when a reply produces a deliverable, return it as one rich artifact — a ```document fence for a prose document, a ```sheet fence for tabular data (CSV), a ```slides fence for a slide deck (slides separated by a line containing only ---), or an ```app fence for a self-contained interactive HTML/CSS/JS app. Rich artifacts are saved to the user\'s library, where they stay versioned and exportable. If the content itself contains triple-backtick fences, wrap it in a longer fence (four or more backticks) so the artifact is not cut short.]'
 
 /** Dependencies the chat routes share with the activity/notification routes. */
 export interface ChatRouteDeps {
@@ -419,7 +419,7 @@ export interface ChatRouteDeps {
    */
   browserBridge?: BrowserBridgeRegistry
   /**
-   * Run-scoped 3D CAD MCP bridge registry ("overseeker-cad").
+   * Run-scoped 3D CAD MCP bridge registry ("morehelm-cad").
    */
   cadMcp?: CadMcpRegistry
   /** Explicit flag indicating a sandboxed CAD runner is available on this hub. */
@@ -866,7 +866,7 @@ const PHYSICAL_CAD_DESIGN_INTENT_RE =
 
 /**
  * Detect whether a user prompt is requesting 3D / CAD design or file ingestion
- * so `overseeker-cad` can attach on demand (both local and remote) without
+ * so `morehelm-cad` can attach on demand (both local and remote) without
  * perturbing ordinary software-engineering prompts.
  */
 export function hasCadPromptIntent(text: string): boolean {
@@ -2501,7 +2501,7 @@ export function registerChatRoutes(
       if (cadRemoteLoopbackNotice) {
         app.log.warn(
           { conversationId: conversation.id, cadOrigin },
-          'overseeker-cad MCP skipped on remote device because PUBLIC_URL is loopback; configure PUBLIC_URL to a non-loopback hub origin to enable live 3D CAD tools',
+          'morehelm-cad MCP skipped on remote device because PUBLIC_URL is loopback; configure PUBLIC_URL to a non-loopback hub origin to enable live 3D CAD tools',
         )
       }
       const cadMcpEnabled =
@@ -2726,7 +2726,7 @@ export function registerChatRoutes(
               placement: 'preamble' as const,
               order: 54,
               content:
-                'Note: The hub overseeker-cad 3D CAD tool server could not be attached for this remote device because PUBLIC_URL is currently a loopback address. Inform the user that setting PUBLIC_URL on the hub to a LAN, Tailscale, or HTTPS origin reachable from this remote device will enable live 3D CAD generation and interactive previews.',
+                'Note: The hub morehelm-cad 3D CAD tool server could not be attached for this remote device because PUBLIC_URL is currently a loopback address. Inform the user that setting PUBLIC_URL on the hub to a LAN, Tailscale, or HTTPS origin reachable from this remote device will enable live 3D CAD generation and interactive previews.',
             }]
           : []),
         ...(revokeWebSearch

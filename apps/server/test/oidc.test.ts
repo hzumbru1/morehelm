@@ -46,7 +46,7 @@ import {
 } from '../src/oidc.js'
 import { INSTANCE_SECRET_KEY_ENV, saveInstanceSettings } from '../src/settings.js'
 
-const CLIENT_ID = 'overseeker-test'
+const CLIENT_ID = 'morehelm-test'
 const CLIENT_SECRET = 'test-secret'
 const REDIRECT_URI = 'http://127.0.0.1:8787/api/auth/oidc/callback'
 
@@ -933,13 +933,13 @@ describe('OIDC single sign-on', () => {
   })
 
   it('derives the redirect URI from PUBLIC_URL when OIDC_REDIRECT_URI is unset', async () => {
-    applyOidcEnv(provider, { PUBLIC_URL: 'https://overseeker.example.com' })
+    applyOidcEnv(provider, { PUBLIC_URL: 'https://morehelm.example.com' })
     delete process.env.OIDC_REDIRECT_URI
 
     const started = await startLogin(app)
     expect(started.status).toBe(302)
     expect(started.url?.searchParams.get('redirect_uri')).toBe(
-      'https://overseeker.example.com/api/auth/oidc/callback',
+      'https://morehelm.example.com/api/auth/oidc/callback',
     )
     expect(started.setCookie).toMatch(/Secure/i)
   })

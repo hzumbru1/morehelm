@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { safeHttpUrl, type Device } from '@overseeker/shared'
+import { safeHttpUrl, type Device } from '@morehelm/shared'
 import {
   ApiError,
   WORKSPACE_KINDS,
@@ -119,13 +119,13 @@ function statusTitle(workspace: Workspace): string {
 
 /**
  * Workspace links panel: hand-off points to the apps that run *beside*
- * Overseeker — an OpenChamber instance, an Open Terminal host, or a
+ * MoreHelm — an OpenChamber instance, an Open Terminal host, or a
  * remote-desktop link.
  *
- * Overseeker does not proxy these apps and does not share its `wb_session` with
+ * MoreHelm does not proxy these apps and does not share its `wb_session` with
  * them, but the cards open differently:
  *
- * - a **managed** (Overseeker-provisioned) OpenChamber opens in the same tab
+ * - a **managed** (MoreHelm-provisioned) OpenChamber opens in the same tab
  *   through `GET /api/workspaces/:id/open`, authorized by a one-time hand-off
  *   token the Open button first mints via `POST …/open-token`: the server signs
  *   in with the password it keeps encrypted at rest, sets the instance's own
@@ -145,7 +145,7 @@ function statusTitle(workspace: Workspace): string {
  * card; a member sees the shared entries plus their own and can edit/delete those.
  *
  * On top of the link registry, an owner/admin can **provision** an
- * Overseeker-managed OpenChamber or Open Terminal: `POST
+ * MoreHelm-managed OpenChamber or Open Terminal: `POST
  * /api/workspaces/provision` creates the container and returns its UI password,
  * shown here once (with a copy button); `POST
  * /api/workspaces/provision-open-terminal` creates the container plus a
@@ -895,7 +895,7 @@ export function WorkspacePanel({
       <div className="workspace-panel-section">
         <h3 className="workspace-section-title">
           Add an existing link{' '}
-          <Hint text="Registers an app that already runs elsewhere — an OpenChamber URL or an Open Terminal host. Overseeker does not proxy it: it opens in a new tab with that app's own login and has no lifecycle controls." />
+          <Hint text="Registers an app that already runs elsewhere — an OpenChamber URL or an Open Terminal host. MoreHelm does not proxy it: it opens in a new tab with that app's own login and has no lifecycle controls." />
         </h3>
         <form className="workspace-form" onSubmit={handleAdd} aria-label="Add a workspace">
           <div className="field">
@@ -984,7 +984,7 @@ export function WorkspacePanel({
               }}
             />
             <span className="muted small">
-              <Hint text="The absolute http(s) URL of an app that already runs elsewhere, e.g https://host:3000/. Overseeker only stores it and opens it in a new tab; it must be reachable from your browser, not just the server.">
+              <Hint text="The absolute http(s) URL of an app that already runs elsewhere, e.g https://host:3000/. MoreHelm only stores it and opens it in a new tab; it must be reachable from your browser, not just the server.">
                 app URL
               </Hint>
             </span>
@@ -1020,7 +1020,7 @@ export function WorkspacePanel({
               {busy ? 'Adding…' : 'Add workspace'}
             </button>
             <span className="muted small">
-              A link only — Overseeker does not proxy it or share your session.
+              A link only — MoreHelm does not proxy it or share your session.
             </span>
           </div>
         </form>
@@ -1032,12 +1032,12 @@ export function WorkspacePanel({
       <div className="drawer-header view-header">
         <strong>
           Workspaces{' '}
-          <Hint text="Links to apps beside Overseeker. Managed = an OpenChamber or Open Terminal Overseeker provisions for you (OpenChamber opens with single sign-on); external = a URL you already run, opening in a new tab with its own login; remote desktop = a device's live desktop pane, or a plain link." />
+          <Hint text="Links to apps beside MoreHelm. Managed = an OpenChamber or Open Terminal MoreHelm provisions for you (OpenChamber opens with single sign-on); external = a URL you already run, opening in a new tab with its own login; remote desktop = a device's live desktop pane, or a plain link." />
         </strong>
         <span className="muted small">
           {workspaces && workspaces.length > 0
             ? `${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'}`
-            : 'apps beside Overseeker'}
+            : 'apps beside MoreHelm'}
         </span>
         <span className="spacer" />
         <button
@@ -1060,7 +1060,7 @@ export function WorkspacePanel({
             <strong>Managed OpenChambers open with single sign-on.</strong> Open on a provisioned
             OpenChamber card signs you in automatically; a provisioned Open Terminal opens its
             URL directly, and a remote-desktop link opens its device’s live desktop pane.
-            Overseeker does not proxy these apps.
+            MoreHelm does not proxy these apps.
           </p>
           <p>
             Remote terminal, files, browser and desktop are the device panes (Terminal, Files,
@@ -1107,7 +1107,7 @@ export function WorkspacePanel({
             <div className="workspace-password-head">
               <strong>
                 One-time password for “{oneTimePassword.name}”{' '}
-                <Hint text="Only the provision reply carries this password. Overseeker keeps it encrypted at rest so Open can sign you in with single sign-on; no route shows it again." />
+                <Hint text="Only the provision reply carries this password. MoreHelm keeps it encrypted at rest so Open can sign you in with single sign-on; no route shows it again." />
               </strong>
               <span className="spacer" />
               <button type="button" className="ghost small" onClick={dismissOneTimePassword}>
@@ -1128,7 +1128,7 @@ export function WorkspacePanel({
                   </button>
                 </div>
                 <p className="workspace-password-warning">
-                  <strong>Shown once — copy it now.</strong> Overseeker keeps this password
+                  <strong>Shown once — copy it now.</strong> MoreHelm keeps this password
                   encrypted on the server, only so Open can sign you in to this instance with
                   single sign-on. It cannot be recovered from the UI: save a copy in a password
                   manager or hand it to the user. If it is lost, deprovision the workspace and
@@ -1162,7 +1162,7 @@ export function WorkspacePanel({
             <div className="workspace-password-head">
               <strong>
                 One-time API key for “{oneTimeToken.name}”{' '}
-                <Hint text="Only the provision reply carries this key. Overseeker keeps it sealed in the device row so the hub can authenticate to the container; no route shows it again." />
+                <Hint text="Only the provision reply carries this key. MoreHelm keeps it sealed in the device row so the hub can authenticate to the container; no route shows it again." />
               </strong>
               <span className="spacer" />
               <button type="button" className="ghost small" onClick={dismissOneTimeToken}>
@@ -1295,7 +1295,7 @@ export function WorkspacePanel({
                         <>
                           <span
                             className="badge workspace-managed"
-                            title={`Overseeker manages this ${workspace.kind === 'open-terminal' ? 'Open Terminal' : 'OpenChamber'} container`}
+                            title={`MoreHelm manages this ${workspace.kind === 'open-terminal' ? 'Open Terminal' : 'OpenChamber'} container`}
                           >
                             Managed
                           </span>
@@ -1333,16 +1333,16 @@ export function WorkspacePanel({
                       className={`workspace-url${linkable ? '' : ' invalid'}`}
                       title={
                         workspace.url ||
-                        (provisioned ? 'Overseeker has not reported a URL yet' : 'No URL stored')
+                        (provisioned ? 'MoreHelm has not reported a URL yet' : 'No URL stored')
                       }
                     >
                       {workspace.url ||
-                        (provisioned ? 'URL assigned by Overseeker' : 'No URL stored')}
+                        (provisioned ? 'URL assigned by MoreHelm' : 'No URL stored')}
                     </span>
 
                     {provisioned ? (
                       <span className="workspace-container" title={workspace.containerName ?? ''}>
-                        {workspace.containerName ?? 'Overseeker-managed container'}
+                        {workspace.containerName ?? 'MoreHelm-managed container'}
                         {workspace.httpsPort
                           ? ` · :${workspace.httpsPort}`
                           : workspace.httpPort
@@ -1396,7 +1396,7 @@ export function WorkspacePanel({
                           className="badge badge-warn"
                           title={
                             provisioned
-                              ? 'Overseeker will report this instance URL once it is reachable'
+                              ? 'MoreHelm will report this instance URL once it is reachable'
                               : 'The stored URL is not an http(s) link; edit it to fix the entry'
                           }
                         >
@@ -1496,12 +1496,12 @@ export function WorkspacePanel({
                           workspace.kind === 'open-terminal' ? (
                             <Hint text="Managed Open Terminal: Open goes to its URL in a new tab; the hub authenticates to the container with the API key it keeps sealed. Start/Stop toggle the container, Restart recovers a failed one, and Deprovision removes it (optionally purging its data) and its registered device." />
                           ) : (
-                            <Hint text="Managed OpenChamber: Open signs you in through single sign-on with the password Overseeker keeps sealed. Start/Stop toggle the container, Restart recovers a failed one, and Deprovision removes it (optionally purging its data)." />
+                            <Hint text="Managed OpenChamber: Open signs you in through single sign-on with the password MoreHelm keeps sealed. Start/Stop toggle the container, Restart recovers a failed one, and Deprovision removes it (optionally purging its data)." />
                           )
                         ) : workspace.kind === 'remote-desktop' ? (
                           <Hint text="Remote-desktop link: Open jumps to the linked device's live desktop pane when a device is set, or to the stored URL when not. Edit changes the stored name/URL; Delete removes the link only." />
                         ) : (
-                          <Hint text="External link: Open is a plain new-tab link, and the app keeps its own login page — Overseeker neither proxies it nor shares its session. Edit changes the stored name/URL; Delete removes the link only." />
+                          <Hint text="External link: Open is a plain new-tab link, and the app keeps its own login page — MoreHelm neither proxies it nor shares its session. Edit changes the stored name/URL; Delete removes the link only." />
                         )}
                       </span>
                     ) : null}
@@ -1725,7 +1725,7 @@ function workspaceActionErrorMessage(err: unknown, verb: WorkspaceActionVerb): s
     }
     if (err.status === 403) {
       if (verb === 'open') {
-        return 'Overseeker refused to start the sign-in hand-off. Reload the page, then try Open again.'
+        return 'MoreHelm refused to start the sign-in hand-off. Reload the page, then try Open again.'
       }
       return verb === 'deprovision'
         ? 'Only workspace owners and admins can deprovision a workspace.'
@@ -1769,14 +1769,14 @@ function workspaceOpenErrorMessage(rawCode: string): string {
     case 'workspace_not_found':
       return 'That workspace no longer exists or is not shared with you. Refresh the list.'
     case 'workspace_not_managed':
-      return 'This is an external link, not an Overseeker-managed OpenChamber. Open it directly instead.'
+      return 'This is an external link, not a MoreHelm-managed OpenChamber. Open it directly instead.'
     case 'workspace_sso_unavailable':
-      return 'Single sign-on is not available for this workspace: Overseeker has no usable stored password for it (it may have been added by URL, or the server key changed). Open it and sign in with its own password.'
+      return 'Single sign-on is not available for this workspace: MoreHelm has no usable stored password for it (it may have been added by URL, or the server key changed). Open it and sign in with its own password.'
     case 'workspace_login_failed':
-      return 'Overseeker could not sign you in to that OpenChamber — the instance may be stopped or still starting. Start it, then try Open again; if it keeps failing, open it and sign in with its password.'
+      return 'MoreHelm could not sign you in to that OpenChamber — the instance may be stopped or still starting. Start it, then try Open again; if it keeps failing, open it and sign in with its password.'
     case 'workspace_open_failed':
     default:
-      return 'Overseeker could not open that workspace. Try again; if it keeps failing, open the instance directly and sign in with its password.'
+      return 'MoreHelm could not open that workspace. Try again; if it keeps failing, open the instance directly and sign in with its password.'
   }
 }
 

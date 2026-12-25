@@ -1,12 +1,12 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import type { Artifact } from '@overseeker/shared'
+import type { Artifact } from '@morehelm/shared'
 import {
   ARTIFACT_LANGUAGES,
   isMarkdownFenceClose,
   matchMarkdownFence,
   splitMarkdownTableRow,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   InlineArtifactCard,
   computeArtifactVersions,

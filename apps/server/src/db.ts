@@ -1,5 +1,5 @@
 /**
- * Postgres access for Overseeker.
+ * Postgres access for MoreHelm.
  *
  * One async dialect for two drivers:
  * - `postgres://` / `postgresql://` URLs use a `pg.Pool` (production);
@@ -23,7 +23,7 @@ import { mkdir } from 'node:fs/promises'
 import { resolve as resolvePath } from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { Pool } from 'pg'
-import { MAX_RICH_ARTIFACT_TITLE_LENGTH, truncateToUtf16Length } from '@overseeker/shared'
+import { MAX_RICH_ARTIFACT_TITLE_LENGTH, truncateToUtf16Length } from '@morehelm/shared'
 
 /** Embedded/in-memory Postgres (PGlite) when no database URL is configured. */
 export const DEFAULT_DATABASE_URL = ':memory:'
@@ -66,7 +66,7 @@ export interface Db {
  */
 export const SCHEMA_VERSION = '61'
 
-/** Stable two-int32 advisory-lock key for Overseeker schema migrations. */
+/** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
 
 /**
@@ -135,12 +135,12 @@ CREATE TABLE IF NOT EXISTS devices (
   created_at        TEXT NOT NULL
 );
 
--- Workspace links. Overseeker-provisioned OpenChamber rows also carry the
+-- Workspace links. MoreHelm-provisioned OpenChamber rows also carry the
 -- container metadata and secret_ciphertext: the generated OpenChamber UI
 -- password sealed with AES-256-GCM under INSTANCE_SECRET_KEY (see settings.ts),
 -- used by GET /api/workspaces/:id/open for the one-click SSO hand-off. The
 -- ciphertext is never returned by any API; external add-by-URL links keep it
--- NULL because Overseeker never learns their credentials.
+-- NULL because MoreHelm never learns their credentials.
 CREATE TABLE IF NOT EXISTS workspaces (
   id                TEXT PRIMARY KEY,
   org_id            TEXT NOT NULL,
@@ -927,7 +927,7 @@ ALTER TABLE workspaces DROP CONSTRAINT IF EXISTS workspaces_kind_check;
 ALTER TABLE workspaces ADD CONSTRAINT workspaces_kind_check
   CHECK (kind IN ('openchamber', 'open-terminal', 'remote-desktop'));
 
--- Overseeker-provisioned workspace metadata (null for external links added by
+-- MoreHelm-provisioned workspace metadata (null for external links added by
 -- URL). Kept nullable so the registry keeps working unchanged for hand-added
 -- OpenChamber / Open Terminal links.
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS container_name TEXT;

@@ -18,7 +18,7 @@ import {
   parseCellRef,
   serializeCsv,
   STARTER_MCP_CATALOG,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { createDb, newId, nowIso, type Db } from '../src/db.js'
 import { createSession, hashPassword } from '../src/auth.js'
@@ -54,7 +54,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
   ])
   const token = await createSession(db, userId, 'password')
   const csrf = randomBytes(32).toString('base64url')
-  return { userId, cookie: `wb_session=${token}; overseeker_csrf=${csrf}`, csrf }
+  return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
 }
 
 function injectJson(
@@ -86,15 +86,15 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
   let deviceId: string
   let conversationId: string
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-  const prevWorkspaces = process.env.OVERSEEKER_ENABLE_WORKSPACES
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+  const prevWorkspaces = process.env.MOREHELM_ENABLE_WORKSPACES
   const registry = createConnectorProxyRegistry()
   let mockFetch: typeof fetch
 
   beforeEach(async () => {
     process.env.INSTANCE_SECRET_KEY = TEST_SECRET_KEY
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
-    delete process.env.OVERSEEKER_ENABLE_WORKSPACES
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
+    delete process.env.MOREHELM_ENABLE_WORKSPACES
     registry.revokeAll()
     db = await createDb(':memory:')
     orgId = `org_${newId()}`
@@ -176,10 +176,10 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
     await db?.close()
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
-    if (prevWorkspaces === undefined) delete process.env.OVERSEEKER_ENABLE_WORKSPACES
-    else process.env.OVERSEEKER_ENABLE_WORKSPACES = prevWorkspaces
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevWorkspaces === undefined) delete process.env.MOREHELM_ENABLE_WORKSPACES
+    else process.env.MOREHELM_ENABLE_WORKSPACES = prevWorkspaces
   })
 
   it('persists per-conversation enabledConnectors opt-in, rejects invalid connector keys, and supports renaming + auto-naming titles', async () => {
@@ -554,8 +554,8 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
     expect(meBefore.statusCode).toBe(200)
     expect(meBefore.json().workspacesEnabled).toBeUndefined()
 
-    // Once OVERSEEKER_ENABLE_WORKSPACES=1 is set, workspacesEnabled becomes true.
-    process.env.OVERSEEKER_ENABLE_WORKSPACES = '1'
+    // Once MOREHELM_ENABLE_WORKSPACES=1 is set, workspacesEnabled becomes true.
+    process.env.MOREHELM_ENABLE_WORKSPACES = '1'
     const meEnv = await injectJson(app, admin, 'GET', '/api/auth/me')
     expect(meEnv.json().workspacesEnabled).toBe(true)
   })

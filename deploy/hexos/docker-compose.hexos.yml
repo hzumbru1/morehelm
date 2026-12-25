@@ -1,19 +1,19 @@
-# Overseeker — HexOS / TrueNAS SCALE Custom App (Full Postgres 16 Stack)
+# MoreHelm — HexOS / TrueNAS SCALE Custom App (Full Postgres 16 Stack)
 #
 # Paste into HexOS / TrueNAS SCALE: Apps → Discover Apps → Custom App → Install via YAML.
 # Full guide: docs/hexos.md
 #
 # Before deploying:
-#   1. Create ZFS datasets on your pool (e.g. /mnt/HDDs/apps/overseeker/postgres
-#      and /mnt/HDDs/apps/overseeker/data).
+#   1. Create ZFS datasets on your pool (e.g. /mnt/HDDs/apps/morehelm/postgres
+#      and /mnt/HDDs/apps/morehelm/data).
 #   2. Replace <YOUR_POOL>, <SET_STRONG_DB_PASSWORD>, <64_HEX_CHAR_SECRET>, and
 #      <YOUR_HEXOS_HTTPS_HOST> below.
 #   3. Generate INSTANCE_SECRET_KEY with: openssl rand -hex 32
 
-name: overseeker
+name: morehelm
 
 x-portals:
-  - name: Overseeker Web UI
+  - name: MoreHelm Web UI
     scheme: http
     host: 0.0.0.0
     port: 8787
@@ -24,34 +24,34 @@ services:
     image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     environment:
-      POSTGRES_USER: overseeker
+      POSTGRES_USER: morehelm
       POSTGRES_PASSWORD: <SET_STRONG_DB_PASSWORD>
-      POSTGRES_DB: overseeker
+      POSTGRES_DB: morehelm
     volumes:
-      - /mnt/<YOUR_POOL>/apps/overseeker/postgres:/var/lib/postgresql/data
+      - /mnt/<YOUR_POOL>/apps/morehelm/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U overseeker -d overseeker"]
+      test: ["CMD-SHELL", "pg_isready -U morehelm -d morehelm"]
       interval: 5s
       timeout: 5s
       retries: 12
 
   app:
     # HexOS / TrueNAS SCALE compose files default to the locally built
-    # `overseeker:local` image (`pull_policy: never` prevents the NAS from
+    # `morehelm:local` image (`pull_policy: never` prevents the NAS from
     # querying a remote registry for a local-only tag). Build it before
     # installing this Custom App (see docs/hexos.md):
-    #   docker build -t overseeker:local <checkout>
+    #   docker build -t morehelm:local <checkout>
     #
     # Tagged releases are published via `.github/workflows/docker-publish.yml`.
     # To deploy a published release instead of building locally, replace both
     # lines below with the digest-pinned image reference from the release job
     # summary (avoid mutable tags such as `:latest`):
-    #   image: ghcr.io/<owner>/overseeker:X.Y.Z@sha256:<digest>
-    image: overseeker:local
+    #   image: ghcr.io/<owner>/morehelm:X.Y.Z@sha256:<digest>
+    image: morehelm:local
     pull_policy: never
     # Container runs as UID 1000 (`node`). If your TrueNAS/HexOS ZFS dataset is
     # owned by the built-in `apps` user (UID 568), uncomment the line below or
-    # chown the dataset to 1000:1000 to avoid EACCES on /var/lib/overseeker:
+    # chown the dataset to 1000:1000 to avoid EACCES on /var/lib/morehelm:
     # user: "568:568"
     restart: unless-stopped
     init: true
@@ -68,7 +68,7 @@ services:
       HOST: 0.0.0.0
       PORT: 8787
       SHELL: /bin/bash
-      DATABASE_URL: "postgres://overseeker:<SET_STRONG_DB_PASSWORD>@postgres:5432/overseeker"
+      DATABASE_URL: "postgres://morehelm:<SET_STRONG_DB_PASSWORD>@postgres:5432/morehelm"
       # Production mode requires an https:// PUBLIC_URL (e.g. HexOS Anywhere,
       # Tailscale Serve, or reverse proxy) — or http://127.0.0.1:8787 for local-only
       # testing. Non-loopback http:// PUBLIC_URL is refused in NODE_ENV=production.
@@ -79,9 +79,9 @@ services:
       # Generate with `openssl rand -hex 32` (required to seal provider/MCP/SIEM/TOTP secrets):
       INSTANCE_SECRET_KEY: "<64_HEX_CHAR_SECRET>"
       ALLOW_REGISTRATION: "false"
-      OVERSEEKER_ALLOW_LOCAL_TERMINAL: "0"
+      MOREHELM_ALLOW_LOCAL_TERMINAL: "0"
     volumes:
-      - /mnt/<YOUR_POOL>/apps/overseeker/data:/var/lib/overseeker
+      - /mnt/<YOUR_POOL>/apps/morehelm/data:/var/lib/morehelm
     healthcheck:
       test:
         - CMD

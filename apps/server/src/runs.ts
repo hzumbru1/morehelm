@@ -21,7 +21,7 @@
  * through the same `cancel()` the chat cancel route uses instead of letting
  * `process.exit` discard the pending cleanup and leak the sessions.
  */
-import type { HarnessId, RunOutcome, RunStatus } from '@overseeker/shared'
+import type { HarnessId, RunOutcome, RunStatus } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId } from './db.js'
 

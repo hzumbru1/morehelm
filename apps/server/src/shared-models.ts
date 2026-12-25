@@ -21,7 +21,7 @@ import type {
   LocalProviderKind,
   OrgSharedModel,
   SharedModelVisibility,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from './db.js'
 import {
   isLocalProviderKind,

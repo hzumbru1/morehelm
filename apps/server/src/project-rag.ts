@@ -10,7 +10,7 @@
  * - Never writes file contents or raw queries into audit logs.
  */
 import { Buffer } from 'node:buffer'
-import type { ProjectSearchHit } from '@overseeker/shared'
+import type { ProjectSearchHit } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
 import { extractOfficeDocument, type ExtractedSegment } from './office-extract.js'

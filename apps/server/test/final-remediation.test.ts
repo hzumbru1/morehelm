@@ -74,7 +74,7 @@ async function seedUser(db: Db, orgId: string, role: 'owner' | 'admin' | 'member
   ])
   const token = await createSession(db, userId, 'password')
   const csrf = randomBytes(32).toString('base64url')
-  return { userId, cookie: `wb_session=${token}; overseeker_csrf=${csrf}`, csrf }
+  return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
 }
 
 function injectJson(
@@ -99,18 +99,18 @@ function injectJson(
 
 describe('#111 backup restore round-trip with OAuth connectors and pre-v49 duplicate grants', () => {
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
 
   beforeEach(() => {
     process.env.INSTANCE_SECRET_KEY = TEST_SECRET_KEY
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
   })
 
   afterEach(() => {
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
   })
 
   it('round-trips OAuth apps/connections and reconciles pre-v49 duplicate active grants & pending requests', async () => {
@@ -328,12 +328,12 @@ describe('#114 OAuth refresh dedup, null-expiry staleness, admin disconnect, and
   let memberB: Awaited<ReturnType<typeof seedUser>>
   let otherAdmin: Awaited<ReturnType<typeof seedUser>>
   const prevSecret = process.env.INSTANCE_SECRET_KEY
-  const prevPriv = process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
+  const prevPriv = process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
   const prevRateMax = process.env[AUTH_RATE_LIMIT_MAX_ENV]
 
   beforeEach(async () => {
     process.env.INSTANCE_SECRET_KEY = TEST_SECRET_KEY
-    process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = '1'
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
     resetPendingOAuthStates()
     resetRateLimits()
     db = await createDb(':memory:')
@@ -353,8 +353,8 @@ describe('#114 OAuth refresh dedup, null-expiry staleness, admin disconnect, and
     resetRateLimits()
     if (prevSecret === undefined) delete process.env.INSTANCE_SECRET_KEY
     else process.env.INSTANCE_SECRET_KEY = prevSecret
-    if (prevPriv === undefined) delete process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH
-    else process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH = prevPriv
+    if (prevPriv === undefined) delete process.env.MOREHELM_ALLOW_PRIVATE_OAUTH
+    else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevPriv
     if (prevRateMax === undefined) delete process.env[AUTH_RATE_LIMIT_MAX_ENV]
     else process.env[AUTH_RATE_LIMIT_MAX_ENV] = prevRateMax
   })

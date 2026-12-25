@@ -1,5 +1,5 @@
 /**
- * Hub 3D CAD MCP Bridge (`overseeker-cad`):
+ * Hub 3D CAD MCP Bridge (`morehelm-cad`):
  *
  * Mirrors `computer-use.ts` and `browser-bridge.ts`: issues short-lived,
  * run-scoped bearer grants (stored strictly as SHA-256 hashes) bound to
@@ -16,10 +16,10 @@
  *   updates a live interactive `model3d` artifact.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { MAX_MODEL3D_SCRIPT_LENGTH, MAX_RICH_ARTIFACT_TITLE_LENGTH } from '@overseeker/shared'
+import { MAX_MODEL3D_SCRIPT_LENGTH, MAX_RICH_ARTIFACT_TITLE_LENGTH } from '@morehelm/shared'
 
 export const CAD_MCP_PATH = '/api/cad/mcp'
-export const CAD_MCP_SERVER_NAME = 'overseeker-cad'
+export const CAD_MCP_SERVER_NAME = 'morehelm-cad'
 export const DEFAULT_CAD_MCP_GRANT_TTL_MS = 2 * 60 * 60_000
 
 export type CadMcpToolName = 'cad_run_build123d' | 'cad_ingest_model'
@@ -31,7 +31,7 @@ export interface CadMcpToolDefinition {
 }
 
 export const CAD_MCP_PROMPT_GUIDANCE = [
-  '3D CAD design tools from "overseeker-cad" are available for this conversation:',
+  '3D CAD design tools from "morehelm-cad" are available for this conversation:',
   '- cad_run_build123d: execute a parametric build123d Python script in an isolated --network=none sandbox to generate a live interactive 3D model artifact (.glb, .step, .stl, .3mf). Bind the final solid/part/compound to `result` and read numeric inputs from `PARAMS` so the user can adjust parameters with live sliders.',
   '- cad_ingest_model: load an existing .step, .stp, .stl, .3mf, or .glb file from the paired device (including models just exported by SolidWorks or Autodesk Fusion/Inventor/AutoCAD MCP servers) into the interactive 3D viewer.',
   'Prefer parametric build123d designs with clear dimensions (in millimeters), named parts, and sensible parameter ranges when designing from scratch. Pass `artifactId` when iterating on an existing 3D model so changes append cleanly to its version history.',

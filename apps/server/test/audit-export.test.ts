@@ -701,7 +701,7 @@ describe('session cookie hardening', () => {
   })
 
   it('turns Secure on automatically for an https:// PUBLIC_URL', async () => {
-    process.env.PUBLIC_URL = 'https://overseeker.example.com'
+    process.env.PUBLIC_URL = 'https://morehelm.example.com'
     expect(isSessionCookieSecure()).toBe(true)
     const res = await app.inject({
       method: 'POST',

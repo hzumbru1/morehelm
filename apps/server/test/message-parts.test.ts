@@ -9,7 +9,7 @@ import {
   type MessagePart,
   type MessageToolPart,
   type StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   MAX_STORED_STEPS,
   MAX_STORED_STEPS_CHARS,

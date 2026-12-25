@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { ActivityFeed, ActivityRun, RecentRun } from '@overseeker/shared'
+import type { ActivityFeed, ActivityRun, RecentRun } from '@morehelm/shared'
 import { errorMessage, getActivity } from '../api.js'
 import { Hint } from './Hint.js'
 import { Banner, EmptyState, Tag } from '../ui/index.js'

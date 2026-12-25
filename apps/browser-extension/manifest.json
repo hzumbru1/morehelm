@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Overseeker in Chrome",
+  "name": "MoreHelm in Chrome",
   "version": "0.7.0",
-  "description": "Explicit per-tab bridge connecting approved Chrome tabs to your self-hosted Overseeker hub.",
+  "description": "Explicit per-tab bridge connecting approved Chrome tabs to your self-hosted MoreHelm hub.",
   "permissions": [
     "tabs",
     "scripting",
@@ -19,6 +19,6 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Overseeker in Chrome"
+    "default_title": "MoreHelm in Chrome"
   }
 }

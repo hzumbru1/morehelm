@@ -1,17 +1,17 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Logon-scheduled launcher for Overseeker (called by install.ps1).
+    Logon-scheduled launcher for MoreHelm (called by install.ps1).
 
 .DESCRIPTION
     Registered by scripts\install\install.ps1 as the action of the per-user
-    Scheduled Tasks "Overseeker Server" and "Overseeker Open Terminal". It is
+    Scheduled Tasks "MoreHelm Server" and "MoreHelm Open Terminal". It is
     not meant to be run by hand (you can, though: -Role server|terminal).
 
     For -Role server it parses <root>\etc\hub.env without executing it and
     imports its values into the child process. The installer gives that file a
     current-user-only ACL and persists INSTANCE_SECRET_KEY, the optional
-    first-run OVERSEEKER_SETUP_TOKEN, PUBLIC_URL, auth/local-terminal defaults,
+    first-run MOREHELM_SETUP_TOKEN, PUBLIC_URL, auth/local-terminal defaults,
     database/web paths and any operator-added OIDC settings. Loopback defaults:
 
         DATABASE_URL = pglite:///<root>/data   (file-backed embedded PGlite)
@@ -210,9 +210,9 @@ function Start-LoggedProcess {
 
 function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [string]$ErrorLogPath, [string]$PidPath) {
     # Primary layout is the flattened checkout at <root>\src; fall back to the
-    # legacy <root>\src\overseeker layout if present.
+    # legacy <root>\src\morehelm layout if present.
     $sourceDir = Join-Path $RootPath 'src'
-    $legacyAppDir = Join-Path $sourceDir 'overseeker'
+    $legacyAppDir = Join-Path $sourceDir 'morehelm'
     if (Test-Path -LiteralPath (Join-Path $sourceDir 'apps\server\src\index.ts')) {
         $appDir = $sourceDir
     } elseif (Test-Path -LiteralPath (Join-Path $legacyAppDir 'apps\server\src\index.ts')) {
@@ -224,7 +224,7 @@ function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [str
     $tsxCli = Join-Path $appDir 'node_modules\tsx\dist\cli.mjs'
 
     if (-not (Test-Path -LiteralPath $entryPoint)) {
-        throw "Overseeker source not found at $entryPoint. Re-run scripts\install\install.ps1."
+        throw "MoreHelm source not found at $entryPoint. Re-run scripts\install\install.ps1."
     }
     if (-not (Test-Path -LiteralPath $tsxCli)) {
         throw "tsx is not installed under $appDir\node_modules. Re-run scripts\install\install.ps1 (it runs npm ci)."
@@ -243,7 +243,7 @@ function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [str
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
     if ([string]::IsNullOrWhiteSpace($env:DATABASE_URL)) {
         # Forward slashes keep Windows drive paths valid inside a URL:
-        # C:\Users\me\.overseeker\data -> pglite:///C:/Users/me/.overseeker/data
+        # C:\Users\me\.morehelm\data -> pglite:///C:/Users/me/.morehelm/data
         $env:DATABASE_URL = 'pglite:///' + ($dataDir -replace '\\', '/')
     }
     if ([string]::IsNullOrWhiteSpace($env:HOST)) { $env:HOST = '127.0.0.1' }
@@ -264,8 +264,8 @@ function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [str
         $env:WEB_DIST = Join-Path $appDir 'apps\web\dist'
     }
     if ([string]::IsNullOrWhiteSpace($env:ALLOW_REGISTRATION)) { $env:ALLOW_REGISTRATION = 'false' }
-    if ([string]::IsNullOrWhiteSpace($env:OVERSEEKER_ALLOW_LOCAL_TERMINAL)) {
-        $env:OVERSEEKER_ALLOW_LOCAL_TERMINAL = '0'
+    if ([string]::IsNullOrWhiteSpace($env:MOREHELM_ALLOW_LOCAL_TERMINAL)) {
+        $env:MOREHELM_ALLOW_LOCAL_TERMINAL = '0'
     }
     $nodeDirectory = Split-Path -Parent $nodeExe
     if (-not (@($env:Path -split ';') -contains $nodeDirectory)) {
@@ -274,7 +274,7 @@ function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [str
 
     # Quote every path: %USERPROFILE% may contain spaces.
     $argumentLine = '"{0}" "{1}"' -f $tsxCli, $entryPoint
-    Write-TaskLog ("starting Overseeker on http://{0}:{1}" -f $env:HOST, $configuredPort)
+    Write-TaskLog ("starting MoreHelm on http://{0}:{1}" -f $env:HOST, $configuredPort)
     $exitCode = Start-LoggedProcess `
         -Executable $nodeExe `
         -ArgumentLine $argumentLine `
@@ -282,7 +282,7 @@ function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [str
         -ErrLog $ErrorLogPath `
         -PidPath $PidPath `
         -WorkingDirectory $appDir
-    Write-TaskLog ("Overseeker exited with code {0}" -f $exitCode)
+    Write-TaskLog ("MoreHelm exited with code {0}" -f $exitCode)
     return $exitCode
 }
 
@@ -372,7 +372,7 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
 
 try {
     if ([string]::IsNullOrWhiteSpace($Root)) {
-        $Root = Join-Path $env:USERPROFILE '.overseeker'
+        $Root = Join-Path $env:USERPROFILE '.morehelm'
     }
     $Root = [Environment]::ExpandEnvironmentVariables($Root)
     $Root = [IO.Path]::GetFullPath($Root)
@@ -392,7 +392,7 @@ try {
     Move-PreviousLog $logPath
     Move-PreviousLog $errorLogPath
 
-    Write-TaskLog ("Overseeker task launcher: role '{0}', root {1}" -f $Role, $Root)
+    Write-TaskLog ("MoreHelm task launcher: role '{0}', root {1}" -f $Role, $Root)
 
     $exitCode = 0
     if ($Role -eq 'server') {

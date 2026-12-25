@@ -23,7 +23,7 @@
  * provenance headers (`Origin` is a forbidden header name outside a
  * browser) and has no cookie jar, so the stub performs each request with
  * node:http, adding exactly what a browser adds — the `Origin` header and
- * the cookie jar (including the readable `overseeker_csrf` cookie the hub
+ * the cookie jar (including the readable `morehelm_csrf` cookie the hub
  * sets) — and hands `api.ts` a standard `Response`. Everything above the
  * transport (token fetch/cache/attach/retry in api.ts, the security hooks
  * and routes in the hub) is the production code. The browser-driven proof

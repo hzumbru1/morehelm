@@ -1,12 +1,12 @@
 /**
- * Harness abstraction for the Overseeker MVP.
+ * Harness abstraction for the MoreHelm MVP.
  *
  * Contract: docs/mvp-spec.md "Chat / ACP". A conversation runs on exactly one
  * harness at a time; `createHarness` returns a single-use run object. The mock
  * harness is deterministic and is limited to tests or explicitly enabled
  * development; the ACP harness is the real agent bridge and stays optional.
  */
-import type { HarnessId, PromptEffort, StreamEvent } from '@overseeker/shared'
+import type { HarnessId, PromptEffort, StreamEvent } from '@morehelm/shared'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import {
   AcpHarness,
@@ -41,9 +41,9 @@ import {
   type RemoteAcpOptions,
 } from './acp/remote.js'
 
-export const ALLOW_MOCK_HARNESS_ENV = 'OVERSEEKER_ALLOW_MOCK_HARNESS'
+export const ALLOW_MOCK_HARNESS_ENV = 'MOREHELM_ALLOW_MOCK_HARNESS'
 export const MOCK_HARNESS_DISABLED =
-  'mock harness is unavailable; use opencode (mock is allowed only in tests or with OVERSEEKER_ALLOW_MOCK_HARNESS=1 during development)'
+  'mock harness is unavailable; use opencode (mock is allowed only in tests or with MOREHELM_ALLOW_MOCK_HARNESS=1 during development)'
 
 /** Tests may use mock automatically; development requires an exact opt-in. */
 export function isMockHarnessEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -97,7 +97,7 @@ export interface HarnessStartInput {
   planMode?: boolean
   /**
    * Additional MCP servers to attach to the ACP session (for example,
-   * Overseeker's run-scoped desktop computer-use MCP server). Ignored by
+   * MoreHelm's run-scoped desktop computer-use MCP server). Ignored by
    * the mock harness.
    */
   mcpServers?: McpServer[]
@@ -132,11 +132,11 @@ export interface CreateHarnessOptions extends AcpHarnessOptions {
  * `start`, so constructing one is side-effect free). With `options.remote`
  * the bridge runs on the selected Open Terminal device instead of the hub.
  */
-/** `OVERSEEKER_RUN_STALL_TIMEOUT_MS`: operator override for the ACP
+/** `MOREHELM_RUN_STALL_TIMEOUT_MS`: operator override for the ACP
  * no-output deadline (0 disables the watchdog). Invalid values are
  * ignored in favour of the built-in default. */
 function envStallTimeoutMs(): number | undefined {
-  const raw = process.env.OVERSEEKER_RUN_STALL_TIMEOUT_MS
+  const raw = process.env.MOREHELM_RUN_STALL_TIMEOUT_MS
   if (!raw) return undefined
   const parsed = Number(raw)
   return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : undefined

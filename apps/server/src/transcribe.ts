@@ -29,7 +29,7 @@ import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import type { TranscribeResult, TranscribeStatus, VoiceCapabilities } from '@overseeker/shared'
+import type { TranscribeResult, TranscribeStatus, VoiceCapabilities } from '@morehelm/shared'
 import {
   SsrfBlockedError,
   SsrfRedirectError,
@@ -640,7 +640,7 @@ async function transcribeWithConfig(
   // CLI backend: write audio to a mode-0600 temp file, invoke binary directly
   // (no shell), always clean up the temp directory.
   const tokens = config.tokens
-  const dir = await mkdtemp(join(tmpdir(), 'overseeker-dictate-'))
+  const dir = await mkdtemp(join(tmpdir(), 'morehelm-dictate-'))
   const audioPath = join(dir, `audio.${input.ext}`)
   try {
     await writeFile(audioPath, input.bytes, { mode: 0o600 })
@@ -674,11 +674,11 @@ async function transcribeWithConfig(
 /* Optional self-hosted TTS proxy for hands-free voice mode                  */
 /* ------------------------------------------------------------------------- */
 
-export const OVERSEEKER_TTS_BASE_URL_ENV = 'OVERSEEKER_TTS_BASE_URL'
-export const OVERSEEKER_TTS_API_KEY_ENV = 'OVERSEEKER_TTS_API_KEY'
-export const OVERSEEKER_TTS_MODEL_ENV = 'OVERSEEKER_TTS_MODEL'
-export const OVERSEEKER_TTS_VOICE_ENV = 'OVERSEEKER_TTS_VOICE'
-export const OVERSEEKER_TTS_TIMEOUT_MS_ENV = 'OVERSEEKER_TTS_TIMEOUT_MS'
+export const MOREHELM_TTS_BASE_URL_ENV = 'MOREHELM_TTS_BASE_URL'
+export const MOREHELM_TTS_API_KEY_ENV = 'MOREHELM_TTS_API_KEY'
+export const MOREHELM_TTS_MODEL_ENV = 'MOREHELM_TTS_MODEL'
+export const MOREHELM_TTS_VOICE_ENV = 'MOREHELM_TTS_VOICE'
+export const MOREHELM_TTS_TIMEOUT_MS_ENV = 'MOREHELM_TTS_TIMEOUT_MS'
 
 export const MAX_TTS_TEXT_LENGTH = 4_000
 export const MAX_TTS_VOICE_LENGTH = 64
@@ -734,12 +734,12 @@ function buildTtsSpeechEndpoint(rawBaseUrl: string): string | null {
 }
 
 function resolveDefaultTtsVoice(env: NodeJS.ProcessEnv): string {
-  const configured = env[OVERSEEKER_TTS_VOICE_ENV]?.trim()
+  const configured = env[MOREHELM_TTS_VOICE_ENV]?.trim()
   return configured && TTS_VOICE_RE.test(configured) ? configured : DEFAULT_TTS_VOICE
 }
 
 function resolveTtsTimeoutMs(env: NodeJS.ProcessEnv): number {
-  const raw = Number(env[OVERSEEKER_TTS_TIMEOUT_MS_ENV])
+  const raw = Number(env[MOREHELM_TTS_TIMEOUT_MS_ENV])
   return Number.isInteger(raw) && raw > 0 ? Math.min(raw, MAX_TTS_TIMEOUT_MS) : DEFAULT_TTS_TIMEOUT_MS
 }
 
@@ -757,7 +757,7 @@ function normalizeAudioContentType(rawHeader: string | string[] | null | undefin
 export async function getVoiceCapabilities(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<VoiceCapabilities> {
-  const rawBaseUrl = env[OVERSEEKER_TTS_BASE_URL_ENV]?.trim()
+  const rawBaseUrl = env[MOREHELM_TTS_BASE_URL_ENV]?.trim()
   if (!rawBaseUrl) return { serverTtsAvailable: false }
   const endpoint = buildTtsSpeechEndpoint(rawBaseUrl)
   if (!endpoint) return { serverTtsAvailable: false }
@@ -765,7 +765,7 @@ export async function getVoiceCapabilities(
     await validateOutboundUrl(endpoint, {
       policy: 'device',
       resolveDns: false,
-      label: OVERSEEKER_TTS_BASE_URL_ENV,
+      label: MOREHELM_TTS_BASE_URL_ENV,
     })
   } catch {
     return { serverTtsAvailable: false }
@@ -777,7 +777,7 @@ export async function getVoiceCapabilities(
 }
 
 /**
- * Proxy text-to-speech synthesis to `${OVERSEEKER_TTS_BASE_URL}/audio/speech`
+ * Proxy text-to-speech synthesis to `${MOREHELM_TTS_BASE_URL}/audio/speech`
  * through IP-pinned `ssrfSafeFetch` (`policy: 'device'`), enforcing `audio/*`
  * responses and a 10 MiB hard cap without ever leaking upstream keys or raw
  * internal errors.
@@ -787,7 +787,7 @@ export async function synthesizeSpeechServer(
   options: { env?: NodeJS.ProcessEnv; lookup?: DnsLookupFn } = {},
 ): Promise<{ audio: Buffer; contentType: string }> {
   const env = options.env ?? process.env
-  const rawBaseUrl = env[OVERSEEKER_TTS_BASE_URL_ENV]?.trim()
+  const rawBaseUrl = env[MOREHELM_TTS_BASE_URL_ENV]?.trim()
   if (!rawBaseUrl) {
     throw new HttpError(503, 'server text-to-speech is not configured on this hub')
   }
@@ -796,9 +796,9 @@ export async function synthesizeSpeechServer(
     throw new HttpError(502, 'speech synthesis endpoint is not a valid http(s) URL')
   }
 
-  const model = env[OVERSEEKER_TTS_MODEL_ENV]?.trim() || DEFAULT_TTS_MODEL
+  const model = env[MOREHELM_TTS_MODEL_ENV]?.trim() || DEFAULT_TTS_MODEL
   const voice = input.voice ?? resolveDefaultTtsVoice(env)
-  const apiKey = env[OVERSEEKER_TTS_API_KEY_ENV]?.trim()
+  const apiKey = env[MOREHELM_TTS_API_KEY_ENV]?.trim()
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     accept: 'audio/*',
@@ -820,7 +820,7 @@ export async function synthesizeSpeechServer(
       }),
       policy: 'device',
       timeoutMs: resolveTtsTimeoutMs(env),
-      label: OVERSEEKER_TTS_BASE_URL_ENV,
+      label: MOREHELM_TTS_BASE_URL_ENV,
       ...(options.lookup ? { lookup: options.lookup } : {}),
       maxResponseBytes: ({ status, headers: resHeaders }) => {
         if (status < 200 || status >= 300) return 'discard'

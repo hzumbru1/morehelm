@@ -69,7 +69,7 @@ import {
   randomPKCECodeVerifier,
   randomState,
 } from 'openid-client'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso, withTransaction } from './db.js'
 import { hasPendingRecovery } from './account-recovery.js'

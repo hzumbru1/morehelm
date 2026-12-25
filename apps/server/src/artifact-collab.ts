@@ -24,7 +24,7 @@ import {
   type ArtifactCommentStatus,
   type ArtifactPresenceCursor,
   type RichArtifactKind,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { validateRichArtifactContent } from './rich-artifacts.js'
 import { BadRequestError } from './tenancy.js'
 
@@ -500,7 +500,7 @@ export class ArtifactCollabHub {
     if (room.kind === 'model3d') {
       sendFrame(peer.socket, {
         type: 'error',
-        message: 'direct text patching is not supported for 3D models; use parametric rebuilds or overseeker-cad',
+        message: 'direct text patching is not supported for 3D models; use parametric rebuilds or morehelm-cad',
       })
       return
     }
@@ -1028,7 +1028,7 @@ export function buildProposedArtifactContent(input: {
 export function buildMockAiPatchReply(ctx: AskAiPromptContext): string {
   const slice = extractAnchoredSlice(ctx.kind, ctx.content, ctx.anchorKind, ctx.anchorRef)
   const cleanedNote = ctx.commentBody
-    .replace(/@(?:ai|overseeker)\b/gi, '')
+    .replace(/@(?:ai|morehelm)\b/gi, '')
     .trim()
     .replace(/\s+/g, ' ')
     .slice(0, 80)

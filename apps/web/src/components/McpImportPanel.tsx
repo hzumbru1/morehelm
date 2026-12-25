@@ -7,8 +7,8 @@ import type {
   NativeOAuthConnectorProvider,
   ParsedMcpImportEntry,
   StarterCatalogItem,
-} from '@overseeker/shared'
-import { STARTER_MCP_CATALOG } from '@overseeker/shared'
+} from '@morehelm/shared'
+import { STARTER_MCP_CATALOG } from '@morehelm/shared'
 import {
   errorMessage,
   previewMcpImport,
@@ -337,7 +337,7 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
   ) {
     if (section === 'oauth-connectors' && presetProvider) {
       window.dispatchEvent(
-        new CustomEvent('overseeker:select-oauth-preset', { detail: presetProvider }),
+        new CustomEvent('morehelm:select-oauth-preset', { detail: presetProvider }),
       )
     }
     const id = section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'

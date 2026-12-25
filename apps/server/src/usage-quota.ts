@@ -26,7 +26,7 @@
  * multiple active runs. The reservation coordinates one Node.js process; it is
  * not represented as a cross-process database lock.
  */
-import type { Usage } from '@overseeker/shared'
+import type { Usage } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
 import { HttpError } from './tenancy.js'

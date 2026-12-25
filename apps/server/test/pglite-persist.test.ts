@@ -30,7 +30,7 @@ const roots: string[] = []
 const openDbs: Db[] = []
 
 async function tempRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'overseeker-pglite-'))
+  const root = await mkdtemp(join(tmpdir(), 'morehelm-pglite-'))
   roots.push(root)
   return root
 }
@@ -83,8 +83,8 @@ describe('pglite URL parsing', () => {
     for (const url of [
       ':memory:',
       '',
-      'postgres://localhost/overseeker',
-      'postgresql://localhost/overseeker',
+      'postgres://localhost/morehelm',
+      'postgresql://localhost/morehelm',
       'pglite',
       'pglitex:///tmp/db',
     ]) {
@@ -94,26 +94,26 @@ describe('pglite URL parsing', () => {
 
   it('parses POSIX paths from the URL and single-slash forms', () => {
     // File-URL style and bare-path style both name the same absolute directory.
-    expect(parsePgliteDataDir('pglite:///var/lib/overseeker')).toBe('/var/lib/overseeker')
-    expect(parsePgliteDataDir('pglite:/var/lib/overseeker')).toBe('/var/lib/overseeker')
+    expect(parsePgliteDataDir('pglite:///var/lib/morehelm')).toBe('/var/lib/morehelm')
+    expect(parsePgliteDataDir('pglite:/var/lib/morehelm')).toBe('/var/lib/morehelm')
     // Spaces may be literal or percent-encoded; malformed escapes stay literal.
-    expect(parsePgliteDataDir('pglite:///var/lib/overseeker db')).toBe('/var/lib/overseeker db')
-    expect(parsePgliteDataDir('pglite:///var/lib/overseeker%20db')).toBe('/var/lib/overseeker db')
+    expect(parsePgliteDataDir('pglite:///var/lib/morehelm db')).toBe('/var/lib/morehelm db')
+    expect(parsePgliteDataDir('pglite:///var/lib/morehelm%20db')).toBe('/var/lib/morehelm db')
     expect(parsePgliteDataDir('pglite:///var/lib/100%db')).toBe('/var/lib/100%db')
     // On POSIX (e.g. linux) a drive-letter path is just an absolute path rooted at `/`.
-    expect(parsePgliteDataDir('pglite:///C:/data/overseeker', 'linux')).toBe('/C:/data/overseeker')
-    expect(() => parsePgliteDataDir('postgres://localhost/overseeker')).toThrow(
+    expect(parsePgliteDataDir('pglite:///C:/data/morehelm', 'linux')).toBe('/C:/data/morehelm')
+    expect(() => parsePgliteDataDir('postgres://localhost/morehelm')).toThrow(
       /not a pglite URL/,
     )
   })
 
   it('parses Windows drive-letter paths without a leading authority slash', () => {
-    expect(parsePgliteDataDir('pglite:///C:/data/overseeker', 'win32')).toBe('C:/data/overseeker')
-    expect(parsePgliteDataDir('pglite:C:\\data\\overseeker', 'win32')).toBe('C:\\data\\overseeker')
+    expect(parsePgliteDataDir('pglite:///C:/data/morehelm', 'win32')).toBe('C:/data/morehelm')
+    expect(parsePgliteDataDir('pglite:C:\\data\\morehelm', 'win32')).toBe('C:\\data\\morehelm')
     expect(parsePgliteDataDir('pglite:///D:/', 'win32')).toBe('D:/')
     // A normal POSIX path is unaffected by the Windows branch.
-    expect(parsePgliteDataDir('pglite:///var/lib/overseeker', 'win32')).toBe(
-      '/var/lib/overseeker',
+    expect(parsePgliteDataDir('pglite:///var/lib/morehelm', 'win32')).toBe(
+      '/var/lib/morehelm',
     )
   })
 
@@ -129,8 +129,8 @@ describe('pglite URL parsing', () => {
       delete process.env.DATABASE_URL
       expect(resolveDatabaseUrl()).toBe(':memory:')
 
-      process.env.DATABASE_URL = 'pglite:///var/lib/overseeker'
-      expect(resolveDatabaseUrl()).toBe('pglite:///var/lib/overseeker')
+      process.env.DATABASE_URL = 'pglite:///var/lib/morehelm'
+      expect(resolveDatabaseUrl()).toBe('pglite:///var/lib/morehelm')
       expect(resolveDatabaseUrl(':memory:')).toBe(':memory:')
     } finally {
       if (previous === undefined) delete process.env.DATABASE_URL

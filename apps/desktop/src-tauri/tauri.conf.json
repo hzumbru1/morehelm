@@ -22,12 +22,12 @@
         "ext": [
           "mcpb"
         ],
-        "name": "Overseeker.mcpb",
-        "description": "Overseeker MCP Extension Bundle",
+        "name": "MoreHelm.mcpb",
+        "description": "MoreHelm MCP Extension Bundle",
         "role": "Viewer",
-        "mimeType": "application/vnd.overseeker.mcpb+zip",
+        "mimeType": "application/vnd.morehelm.mcpb+zip",
         "exportedType": {
-          "identifier": "dev.overseeker.mcpb",
+          "identifier": "dev.morehelm.mcpb",
           "conformsTo": [
             "public.zip-archive",
             "public.data"
@@ -57,7 +57,7 @@
       "deb"
     ]
   },
-  "identifier": "dev.overseeker.desktop",
+  "identifier": "dev.morehelm.desktop",
   "plugins": {
     "updater": {
       "active": true,
@@ -70,6 +70,6 @@
       "requireSignedVersion": true
     }
   },
-  "productName": "Overseeker",
+  "productName": "MoreHelm",
   "version": "0.7.0"
 }

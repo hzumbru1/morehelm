@@ -17,7 +17,7 @@
  *      `GET /api/auth/csrf` succeeds; and the SPA's own unsafe request
  *      (the Settings save, driven through the real UI) is captured over
  *      CDP carrying an `x-csrf-token` header equal to the
- *      `overseeker_csrf` cookie — proving the built client's `api.ts`
+ *      `morehelm_csrf` cookie — proving the built client's `api.ts`
  *      fetch path attaches the token itself. The transport-level client
  *      contract is also covered in-process by
  *      apps/server/test/csrf-client.test.ts.
@@ -121,7 +121,7 @@ async function startServer() {
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
-      throw new Error(`Overseeker server exited early (${child.exitCode}):\n${log}`)
+      throw new Error(`MoreHelm server exited early (${child.exitCode}):\n${log}`)
     }
     try {
       const res = await fetch(`${baseUrl}/health`)
@@ -132,7 +132,7 @@ async function startServer() {
     await delay(150)
   }
   child.kill('SIGKILL')
-  throw new Error(`Overseeker server did not start within 60s:\n${log}`)
+  throw new Error(`MoreHelm server did not start within 60s:\n${log}`)
 }
 
 async function api(baseUrl, method, path, { cookie, body } = {}) {
@@ -511,11 +511,11 @@ async function checkCsrf() {
   const issued = await page.evaluate(`(async () => {
     const res = await fetch('/api/auth/csrf', { credentials: 'same-origin' })
     const data = await res.json()
-    const cookiePair = document.cookie.split('; ').find((pair) => pair.startsWith('overseeker_csrf='))
-    return { status: res.status, token: data.csrfToken, cookieToken: cookiePair?.slice('overseeker_csrf='.length) ?? null }
+    const cookiePair = document.cookie.split('; ').find((pair) => pair.startsWith('morehelm_csrf='))
+    return { status: res.status, token: data.csrfToken, cookieToken: cookiePair?.slice('morehelm_csrf='.length) ?? null }
   })()`)
   check('GET /api/auth/csrf issues a token', issued.status === 200 && typeof issued.token === 'string')
-  check('the token is bound to the readable overseeker_csrf cookie', issued.cookieToken === issued.token)
+  check('the token is bound to the readable morehelm_csrf cookie', issued.cookieToken === issued.token)
 
   // The same raw POST with the token header succeeds.
   const withToken = await page.evaluate(`(async () => {
@@ -681,7 +681,7 @@ async function checkEmailSection(csrfToken) {
 let ownerCookieHeader
 
 async function main() {
-  console.log('Overseeker email + CSRF browser smoke test')
+  console.log('MoreHelm email + CSRF browser smoke test')
   console.log('==========================================')
 
   if (!existsSync(join(WEB_DIST, 'index.html'))) {
@@ -691,8 +691,8 @@ async function main() {
     throw new Error(`Chrome not found at ${CHROME_BIN}; set CHROME_BIN`)
   }
 
-  artifactsDir = await mkdtemp(join(tmpdir(), 'overseeker-email-csrf-smoke-'))
-  chromeProfileDir = await mkdtemp(join(tmpdir(), 'overseeker-chrome-profile-'))
+  artifactsDir = await mkdtemp(join(tmpdir(), 'morehelm-email-csrf-smoke-'))
+  chromeProfileDir = await mkdtemp(join(tmpdir(), 'morehelm-chrome-profile-'))
 
   server = await startServer()
   console.log(`server: ${server.baseUrl} (in-memory PGlite, ephemeral port)`)

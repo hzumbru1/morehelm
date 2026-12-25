@@ -539,7 +539,7 @@ class MinimalFakeOidcProvider {
       })
         .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
         .setIssuer(this.issuer)
-        .setAudience('overseeker-fc8')
+        .setAudience('morehelm-fc8')
         .setIssuedAt()
         .setExpirationTime('5m')
         .sign(this.keys.privateKey)
@@ -576,7 +576,7 @@ describe('[F-C8] OIDC existingSsoSession unconditional checks & ssoReadiness par
   beforeEach(async () => {
     savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
     process.env.OIDC_ISSUER = provider.issuer
-    process.env.OIDC_CLIENT_ID = 'overseeker-fc8'
+    process.env.OIDC_CLIENT_ID = 'morehelm-fc8'
     process.env.OIDC_CLIENT_SECRET = 'secret-fc8'
     process.env.OIDC_REDIRECT_URI = 'http://127.0.0.1:8787/api/auth/oidc/callback'
     process.env[OIDC_ALLOW_EMAIL_LINK_ENV] = 'true'

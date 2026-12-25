@@ -2,7 +2,7 @@
  * Per-chat tool search & budgeting tests (Slice 31).
  */
 import { describe, expect, it } from 'vitest'
-import { searchAndBudgetTools } from '@overseeker/shared'
+import { searchAndBudgetTools } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'

@@ -184,7 +184,7 @@ export async function callGitHubTool(
     authorization: `${ctx.tokenType} ${ctx.accessToken}`,
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
-    'user-agent': 'Overseeker-Hub',
+    'user-agent': 'MoreHelm-Hub',
   }
 
   switch (toolName) {

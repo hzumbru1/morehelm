@@ -321,7 +321,7 @@ async function seedManagedWorkspace(
   },
 ): Promise<SeededManagedWorkspace> {
   const id = newId()
-  const containerName = `overseeker-oc-test-${id.slice(0, 8)}`
+  const containerName = `morehelm-oc-test-${id.slice(0, 8)}`
   const httpPort = input.httpPort ?? HTTP_PORT
   const httpsPort = input.httpsPort === undefined ? HTTPS_PORT : input.httpsPort
   const url =

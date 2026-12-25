@@ -12,7 +12,7 @@ import {
   splitSlides,
   type ArtifactCollabPeer,
   type ArtifactPresenceCursor,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { artifactBlobUrl, sharedArtifactBlobUrl } from '../api.js'
 import {
   formatEngineLabel,
@@ -956,7 +956,7 @@ export function InteractiveAppView({ content, title }: { content: string; title?
               with an embedded viewport, SVG app icon, and offline manifest.
             </li>
             <li>
-              Double-click the downloaded file to launch it in your browser outside Overseeker&apos;s
+              Double-click the downloaded file to launch it in your browser outside MoreHelm&apos;s
               origin (works offline with no server required).
             </li>
             <li>
@@ -1018,7 +1018,7 @@ export function Model3dView({
     return (
       <div className="model3d-invalid">
         <Banner tone="danger">
-          Invalid 3D model manifest — expected a valid overseeker.model3d.v1 JSON payload.
+          Invalid 3D model manifest — expected a valid morehelm.model3d.v1 JSON payload.
         </Banner>
         <pre className="artifacts-code">{content}</pre>
       </div>
@@ -1048,7 +1048,7 @@ export function Model3dView({
         </div>
         <Banner tone="warn">
           Interactive 3D geometry is only rendered for stored 3D artifacts created via{' '}
-          <code>overseeker-cad</code> or imported into the Artifacts library. This inline message
+          <code>morehelm-cad</code> or imported into the Artifacts library. This inline message
           block contains manifest metadata only.
         </Banner>
         {parts.length > 0 ? (

@@ -1,4 +1,4 @@
-// First-run setup page for the Overseeker desktop shell.
+// First-run setup page for the MoreHelm desktop shell.
 //
 // Runs in the shell's own window (tauri:// origin), not in the hub SPA.
 // Talks to the Rust backend through the injected `window.__TAURI__` global
@@ -79,7 +79,7 @@
         })
       })
       .then(function (user) {
-        statusBox.textContent = 'Signed in as ' + (user.email || user.name || 'you') + ' — opening Overseeker…'
+        statusBox.textContent = 'Signed in as ' + (user.email || user.name || 'you') + ' — opening MoreHelm…'
       })
       .catch(function (err) {
         var msg = err && err.message ? err.message : String(err)

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { resetRateLimits } from '../src/rate-limit.js'
-import type { Device } from '@overseeker/shared'
+import type { Device } from '@morehelm/shared'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'
 import { registerDeviceRoutes } from '../src/routes/devices.js'
 import { registerConversationRoutes } from '../src/routes/conversations.js'
@@ -337,7 +337,7 @@ describe('device registry', () => {
       )
     }
 
-    // Hub-local opencode execution is also blocked when OVERSEEKER_ALLOW_LOCAL_TERMINAL is not '1'
+    // Hub-local opencode execution is also blocked when MOREHELM_ALLOW_LOCAL_TERMINAL is not '1'
     const fakeConv: ConversationRow = {
       id: 'conv-local-1',
       org_id: alice.orgId,
@@ -359,7 +359,7 @@ describe('device registry', () => {
       statusCode: 403,
     })
 
-    // With OVERSEEKER_ALLOW_LOCAL_TERMINAL=1: instance admin (Alice) succeeds,
+    // With MOREHELM_ALLOW_LOCAL_TERMINAL=1: instance admin (Alice) succeeds,
     // while non-instance-admin (Bob) is STILL blocked with 403.
     process.env[ALLOW_LOCAL_TERMINAL_ENV] = '1'
     const enabled = await addDevice(app, alice.cookie, { name: 'trusted hub', kind: 'local' })
@@ -978,15 +978,15 @@ describe('device updates and deletion', () => {
   })
 
   it('connects installer-configured hub Open Terminal for instance admins only without leaking token', async () => {
-    const prevUrl = process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL
-    const prevTok = process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN
-    const prevName = process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME
+    const prevUrl = process.env.MOREHELM_HUB_OPEN_TERMINAL_URL
+    const prevTok = process.env.MOREHELM_HUB_OPEN_TERMINAL_TOKEN
+    const prevName = process.env.MOREHELM_HUB_OPEN_TERMINAL_NAME
     const prevReg = process.env.ALLOW_REGISTRATION
     try {
       process.env.ALLOW_REGISTRATION = 'true'
-      process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL = 'http://127.0.0.1:18080'
-      process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN = 'hub-secret-ot-token-xyz'
-      process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME = 'Hub Box'
+      process.env.MOREHELM_HUB_OPEN_TERMINAL_URL = 'http://127.0.0.1:18080'
+      process.env.MOREHELM_HUB_OPEN_TERMINAL_TOKEN = 'hub-secret-ot-token-xyz'
+      process.env.MOREHELM_HUB_OPEN_TERMINAL_NAME = 'Hub Box'
 
       // Instance admin sees configured=true, connected=false, never the token
       const statusBefore = await app.inject({
@@ -1056,12 +1056,12 @@ describe('device updates and deletion', () => {
         deviceId: firstDevice.id,
       })
     } finally {
-      if (prevUrl === undefined) delete process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL
-      else process.env.OVERSEEKER_HUB_OPEN_TERMINAL_URL = prevUrl
-      if (prevTok === undefined) delete process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN
-      else process.env.OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN = prevTok
-      if (prevName === undefined) delete process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME
-      else process.env.OVERSEEKER_HUB_OPEN_TERMINAL_NAME = prevName
+      if (prevUrl === undefined) delete process.env.MOREHELM_HUB_OPEN_TERMINAL_URL
+      else process.env.MOREHELM_HUB_OPEN_TERMINAL_URL = prevUrl
+      if (prevTok === undefined) delete process.env.MOREHELM_HUB_OPEN_TERMINAL_TOKEN
+      else process.env.MOREHELM_HUB_OPEN_TERMINAL_TOKEN = prevTok
+      if (prevName === undefined) delete process.env.MOREHELM_HUB_OPEN_TERMINAL_NAME
+      else process.env.MOREHELM_HUB_OPEN_TERMINAL_NAME = prevName
       if (prevReg === undefined) delete process.env.ALLOW_REGISTRATION
       else process.env.ALLOW_REGISTRATION = prevReg
     }

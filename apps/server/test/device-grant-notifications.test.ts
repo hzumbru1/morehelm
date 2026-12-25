@@ -40,7 +40,7 @@ async function seedUser(
   const csrf = randomBytes(32).toString('base64url')
   return {
     id,
-    cookie: `wb_session=${token}; overseeker_csrf=${csrf}`,
+    cookie: `wb_session=${token}; morehelm_csrf=${csrf}`,
     csrf,
   }
 }

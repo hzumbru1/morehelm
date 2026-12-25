@@ -3,7 +3,7 @@
  */
 import { deflateRawSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { parseMcpServersJson, parseMcpbManifest } from '@overseeker/shared'
+import { parseMcpServersJson, parseMcpbManifest } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { extractMcpbManifestFromZip } from '../src/mcpb-archive.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { SessionUser } from '@overseeker/shared'
+import type { SessionUser } from '@morehelm/shared'
 import {
   completeRecovery,
   errorMessage,

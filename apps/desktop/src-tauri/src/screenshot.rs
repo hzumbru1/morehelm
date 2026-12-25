@@ -134,7 +134,7 @@ impl PrivateCaptureDir {
             .unwrap_or(0);
         let seq = CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = base.join(format!(
-            "overseeker-shot-{}-{}-{}",
+            "morehelm-shot-{}-{}-{}",
             std::process::id(),
             stamp,
             seq
@@ -319,7 +319,7 @@ fn capture_linux_png(cache_base: &Path) -> Result<Option<Vec<u8>>, String> {
             SlurpGrimOutcome::Captured(bytes) => return Ok(Some(bytes)),
             SlurpGrimOutcome::Cancelled => return Ok(None),
             SlurpGrimOutcome::Unavailable(reason) => {
-                eprintln!("[overseeker-desktop] {reason}; falling back to gnome-screenshot");
+                eprintln!("[morehelm-desktop] {reason}; falling back to gnome-screenshot");
                 slurp_grim_failure = Some(reason);
             }
         }
@@ -371,7 +371,7 @@ fn encode_powershell_command(script: &str) -> String {
 /// `Clipboard::GetImage()` fallback for up to 60s (cancelling within ~1.5s
 /// after the snipping overlay closes or hides, even if Windows UWP leaves the
 /// host process suspended), and writes the PNG to
-/// `$env:OVERSEEKER_SCREENSHOT_OUT` without interpolating any path into script
+/// `$env:MOREHELM_SCREENSHOT_OUT` without interpolating any path into script
 /// source.
 #[cfg(any(target_os = "windows", test))]
 fn windows_powershell_clipboard_script() -> &'static str {
@@ -379,8 +379,8 @@ fn windows_powershell_clipboard_script() -> &'static str {
         "$ErrorActionPreference = 'Stop'\n",
         "Add-Type -AssemblyName System.Windows.Forms\n",
         "Add-Type -AssemblyName System.Drawing\n",
-        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class OverseekerClipUtil { [DllImport(\"user32.dll\")] public static extern uint GetClipboardSequenceNumber(); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId); [DllImport(\"user32.dll\")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport(\"user32.dll\")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool SetProcessDPIAware(); public static int GetForegroundProcessId() { IntPtr hwnd = GetForegroundWindow(); if (hwnd == IntPtr.Zero) return 0; uint pid = 0; GetWindowThreadProcessId(hwnd, out pid); return (int)pid; } }'\n",
-        "try { [void][OverseekerClipUtil]::SetProcessDPIAware() } catch {}\n",
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MoreHelmClipUtil { [DllImport(\"user32.dll\")] public static extern uint GetClipboardSequenceNumber(); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId); [DllImport(\"user32.dll\")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport(\"user32.dll\")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool SetProcessDPIAware(); public static int GetForegroundProcessId() { IntPtr hwnd = GetForegroundWindow(); if (hwnd == IntPtr.Zero) return 0; uint pid = 0; GetWindowThreadProcessId(hwnd, out pid); return (int)pid; } }'\n",
+        "try { [void][MoreHelmClipUtil]::SetProcessDPIAware() } catch {}\n",
         "function Save-ClipboardPng([string]$destPath) {\n",
         "  $pngMagic = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)\n",
         "  foreach ($fmt in @('PNG', 'image/png')) {\n",
@@ -427,15 +427,15 @@ fn windows_powershell_clipboard_script() -> &'static str {
         "  }\n",
         "  return $false\n",
         "}\n",
-        "$outPath = $env:OVERSEEKER_SCREENSHOT_OUT\n",
+        "$outPath = $env:MOREHELM_SCREENSHOT_OUT\n",
         "if ([string]::IsNullOrWhiteSpace($outPath)) { exit 2 }\n",
         "$timeoutMs = 60000\n",
-        "if ($env:OVERSEEKER_SCREENSHOT_TIMEOUT_MS) { [void][int]::TryParse($env:OVERSEEKER_SCREENSHOT_TIMEOUT_MS, [ref]$timeoutMs) }\n",
-        "$initialSeq = [OverseekerClipUtil]::GetClipboardSequenceNumber()\n",
-        "$initialFgPid = [OverseekerClipUtil]::GetForegroundProcessId()\n",
+        "if ($env:MOREHELM_SCREENSHOT_TIMEOUT_MS) { [void][int]::TryParse($env:MOREHELM_SCREENSHOT_TIMEOUT_MS, [ref]$timeoutMs) }\n",
+        "$initialSeq = [MoreHelmClipUtil]::GetClipboardSequenceNumber()\n",
+        "$initialFgPid = [MoreHelmClipUtil]::GetForegroundProcessId()\n",
         "$initialHosts = @(Get-Process -Name ScreenClippingHost -ErrorAction SilentlyContinue)\n",
         "$initialHostIds = @($initialHosts | Select-Object -ExpandProperty Id)\n",
-        "$initialVisibleHostIds = @($initialHosts | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and [OverseekerClipUtil]::IsWindowVisible($_.MainWindowHandle) } | Select-Object -ExpandProperty Id)\n",
+        "$initialVisibleHostIds = @($initialHosts | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and [MoreHelmClipUtil]::IsWindowVisible($_.MainWindowHandle) } | Select-Object -ExpandProperty Id)\n",
         "$initialSnipIds = @(Get-Process -Name SnippingTool -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)\n",
         "[Console]::Out.WriteLine('READY')\n",
         "[Console]::Out.Flush()\n",
@@ -445,7 +445,7 @@ fn windows_powershell_clipboard_script() -> &'static str {
         "$sw = [System.Diagnostics.Stopwatch]::StartNew()\n",
         "while ($sw.ElapsedMilliseconds -lt $timeoutMs) {\n",
         "  Start-Sleep -Milliseconds 150\n",
-        "  $seq = [OverseekerClipUtil]::GetClipboardSequenceNumber()\n",
+        "  $seq = [MoreHelmClipUtil]::GetClipboardSequenceNumber()\n",
         "  if ($seq -ne $initialSeq) {\n",
         "    try {\n",
         "      if (Save-ClipboardPng $outPath) {\n",
@@ -457,7 +457,7 @@ fn windows_powershell_clipboard_script() -> &'static str {
         "    }\n",
         "  }\n",
         "  try {\n",
-        "    $fgPid = [OverseekerClipUtil]::GetForegroundProcessId()\n",
+        "    $fgPid = [MoreHelmClipUtil]::GetForegroundProcessId()\n",
         "    $hosts = @(Get-Process -Name ScreenClippingHost -ErrorAction SilentlyContinue)\n",
         "    $snips = @(Get-Process -Name SnippingTool -ErrorAction SilentlyContinue)\n",
         "    $newHosts = @($hosts | Where-Object { $initialHostIds -notcontains $_.Id })\n",
@@ -465,14 +465,14 @@ fn windows_powershell_clipboard_script() -> &'static str {
         "    $visibleHost = @($hosts | Where-Object {\n",
         "      ($_.Id -eq $fgPid) -or (\n",
         "        $_.MainWindowHandle -ne [IntPtr]::Zero -and\n",
-        "        [OverseekerClipUtil]::IsWindowVisible($_.MainWindowHandle) -and\n",
+        "        [MoreHelmClipUtil]::IsWindowVisible($_.MainWindowHandle) -and\n",
         "        ($initialVisibleHostIds -notcontains $_.Id)\n",
         "      )\n",
         "    })\n",
         "    $visibleNewSnip = @($newSnips | Where-Object {\n",
         "      ($_.Id -eq $fgPid) -or (\n",
         "        $_.MainWindowHandle -ne [IntPtr]::Zero -and\n",
-        "        [OverseekerClipUtil]::IsWindowVisible($_.MainWindowHandle)\n",
+        "        [MoreHelmClipUtil]::IsWindowVisible($_.MainWindowHandle)\n",
         "      )\n",
         "    })\n",
         "    $activatedOldSnip = @($snips | Where-Object {\n",
@@ -552,7 +552,7 @@ fn build_windows_snip_launch_command() -> Command {
 
 /// Build the hidden STA PowerShell clipboard-polling command using
 /// `-EncodedCommand` (UTF-16LE Base64), passing the private PNG destination
-/// strictly via `OVERSEEKER_SCREENSHOT_OUT`.
+/// strictly via `MOREHELM_SCREENSHOT_OUT`.
 #[cfg(any(target_os = "windows", test))]
 fn build_windows_clipboard_poll_command(out_path: &Path, timeout_ms: u64) -> Command {
     let encoded = encode_powershell_command(windows_powershell_clipboard_script());
@@ -566,8 +566,8 @@ fn build_windows_clipboard_poll_command(out_path: &Path, timeout_ms: u64) -> Com
         "-EncodedCommand",
         &encoded,
     ]);
-    cmd.env("OVERSEEKER_SCREENSHOT_OUT", out_path);
-    cmd.env("OVERSEEKER_SCREENSHOT_TIMEOUT_MS", timeout_ms.to_string());
+    cmd.env("MOREHELM_SCREENSHOT_OUT", out_path);
+    cmd.env("MOREHELM_SCREENSHOT_TIMEOUT_MS", timeout_ms.to_string());
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -837,7 +837,7 @@ async fn upload_pending_screenshot(
     let upload_url = hub
         .join("api/account/pending-screenshot")
         .map_err(|e| format!("bad hub URL: {e}"))?;
-    let cookie_header = format!("{SESSION_COOKIE_NAME}={session_token}; overseeker_csrf={csrf_token}");
+    let cookie_header = format!("{SESSION_COOKIE_NAME}={session_token}; morehelm_csrf={csrf_token}");
     let res = client
         .post(upload_url)
         .header("cookie", cookie_header)
@@ -885,11 +885,11 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(hub) = resolve_hub_url(&handle) else {
-            eprintln!("[overseeker-desktop] screenshot skipped: hub URL is not configured");
+            eprintln!("[morehelm-desktop] screenshot skipped: hub URL is not configured");
             return;
         };
         let Some(token) = stored_session_token(&hub) else {
-            eprintln!("[overseeker-desktop] screenshot skipped: no saved keychain session");
+            eprintln!("[morehelm-desktop] screenshot skipped: no saved keychain session");
             crate::deep_link::focus_main_window(&handle);
             return;
         };
@@ -914,7 +914,7 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
                     return; // user cancelled
                 }
                 Ok(Err(e)) => {
-                    eprintln!("[overseeker-desktop] screenshot capture failed: {e}");
+                    eprintln!("[morehelm-desktop] screenshot capture failed: {e}");
                     if restore_on_cancel && ACTIVE_CAPTURE_GEN.load(Ordering::SeqCst) == my_gen {
                         if let Some(window) = handle.get_webview_window(target_window) {
                             let _ = window.unminimize();
@@ -925,7 +925,7 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
                     return;
                 }
                 Err(e) => {
-                    eprintln!("[overseeker-desktop] screenshot task failed: {e}");
+                    eprintln!("[morehelm-desktop] screenshot task failed: {e}");
                     return;
                 }
             };
@@ -937,7 +937,7 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
         let id = match upload_pending_screenshot(&hub, &token, &captured).await {
             Ok(id) => id,
             Err(e) => {
-                eprintln!("[overseeker-desktop] {e}");
+                eprintln!("[morehelm-desktop] {e}");
                 if restore_on_cancel {
                     if let Some(window) = handle.get_webview_window(target_window) {
                         let _ = window.unminimize();
@@ -970,7 +970,7 @@ fn capture_and_deliver(app: &AppHandle, target_window: &'static str, restore_on_
             let dispatched = same_origin
                 && window
                     .eval(&format!(
-                        "window.dispatchEvent(new CustomEvent('overseeker:screenshot', {{ detail: {{ id: '{id}' }} }}));"
+                        "window.dispatchEvent(new CustomEvent('morehelm:screenshot', {{ detail: {{ id: '{id}' }} }}));"
                     ))
                     .is_ok();
             if !dispatched {
@@ -1178,7 +1178,7 @@ mod tests {
         let snip_args: Vec<&OsStr> = snip.get_args().collect();
         assert_eq!(snip_args, vec![OsStr::new("ms-screenclip:")]);
 
-        let out_path = PathBuf::from(r"C:\Users\demo\AppData\Local\overseeker\capture'test.png");
+        let out_path = PathBuf::from(r"C:\Users\demo\AppData\Local\morehelm\capture'test.png");
         let ps = build_windows_clipboard_poll_command(&out_path, WINDOWS_CAPTURE_TIMEOUT_MS);
         assert_eq!(ps.get_program(), OsStr::new("powershell.exe"));
         let ps_args: Vec<String> = ps
@@ -1222,7 +1222,7 @@ mod tests {
             .find("System.Windows.Forms.Clipboard]::GetImage()")
             .expect("GetImage");
         assert!(png_idx < img_idx, "PNG stream check must precede GetImage()");
-        assert!(script.contains("OVERSEEKER_SCREENSHOT_OUT"));
+        assert!(script.contains("MOREHELM_SCREENSHOT_OUT"));
         assert!(script.contains("ScreenClippingHost"));
         assert!(script.contains("SnippingTool"));
         // Pre-existing overlay windows must be snapshotted before READY so they
@@ -1243,12 +1243,12 @@ mod tests {
             .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
             .collect();
         assert_eq!(
-            envs.get(OsStr::new("OVERSEEKER_SCREENSHOT_OUT"))
+            envs.get(OsStr::new("MOREHELM_SCREENSHOT_OUT"))
                 .and_then(|v| v.as_deref()),
             Some(out_path.as_os_str())
         );
         assert_eq!(
-            envs.get(OsStr::new("OVERSEEKER_SCREENSHOT_TIMEOUT_MS"))
+            envs.get(OsStr::new("MOREHELM_SCREENSHOT_TIMEOUT_MS"))
                 .and_then(|v| v.as_deref()),
             Some(OsStr::new("60000"))
         );

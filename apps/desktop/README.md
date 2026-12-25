@@ -1,6 +1,6 @@
-# Overseeker Desktop
+# MoreHelm Desktop
 
-Tauri v2 shell wrapping the Overseeker web UI. macOS first; Windows/Linux follow
+Tauri v2 shell wrapping the MoreHelm web UI. macOS first; Windows/Linux follow
 the same layout.
 
 See [`../../docs/desktop-shell.md`](../../docs/desktop-shell.md) for architecture,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CSSProperties, FormEvent, ReactNode } from 'react'
-import type { Device } from '@overseeker/shared'
+import type { Device } from '@morehelm/shared'
 import { ApiError, errorMessage, listDeviceFiles, readDeviceFile, settleWithin } from '../api.js'
 import type { DeviceFileContent, DeviceFileEntry } from '../api.js'
 import { Banner, EmptyState, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
@@ -37,7 +37,7 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
   const [fileError, setFileError] = useState('')
   const [fileReloadKey, setFileReloadKey] = useState(0)
   const listPane = useResizablePane({
-    storageKey: 'overseeker-pane-files',
+    storageKey: 'morehelm-pane-files',
     defaultWidth: 260,
     minWidth: 180,
     maxWidth: 520,

@@ -1,6 +1,6 @@
 # Desktop shell (Tauri v2)
 
-An installable native desktop app wrapping the Overseeker React SPA across
+An installable native desktop app wrapping the MoreHelm React SPA across
 macOS, Windows, and Linux — with OS keychain session storage, a system tray
 and quick-entry window, a hub-served signed update feed, and cross-platform
 packaging.
@@ -9,7 +9,7 @@ packaging.
 
 ```
 ┌──────────────────────────────┐      https://hub:8787 (or http://127.0.0.1:8787)
-│ Overseeker.app (Tauri v2)    │ ─────────────────────────────────────────────►
+│ MoreHelm.app (Tauri v2)    │ ─────────────────────────────────────────────►
 │  main window = WKWebView     │      the hub serves apps/web/dist (the same
 │  Rust backend:               │      bundle the web/PWA client uses) + /api
 │   · keychain session store   │      + /updates (the desktop update feed)
@@ -45,11 +45,11 @@ asset — not part of the SPA) asking for the hub URL, e.g. the Tailscale URL
 `https://<host>.<tailnet>.ts.net` or `http://127.0.0.1:8787` when the hub
 runs on the same machine. Precedence:
 
-1. `OVERSEEKER_HUB_URL` environment variable (dev convenience),
-2. stored config `~/Library/Application Support/dev.overseeker.desktop/hub.json`
+1. `MOREHELM_HUB_URL` environment variable (dev convenience),
+2. stored config `~/Library/Application Support/dev.morehelm.desktop/hub.json`
    (plain JSON — the URL is not a secret),
 3. debug builds only: `http://127.0.0.1:5173` (Vite dev server), unless
-   `OVERSEEKER_DESKTOP_FORCE_SETUP=1` is set.
+   `MOREHELM_DESKTOP_FORCE_SETUP=1` is set.
 
 The URL is validated on save: `http(s)` only, no embedded credentials, any
 path/query/fragment is dropped. Changing the hub URL deletes the stored
@@ -78,7 +78,7 @@ so the shell obtains the token itself:
    the token.
 2. **Store** — the token goes into the OS keychain via the `keyring` crate
    (macOS Keychain Services, Windows Credential Manager, Linux Secret
-   Service), service `dev.overseeker.desktop`, account = hub origin
+   Service), service `dev.morehelm.desktop`, account = hub origin
    (`https://host:8787`). It is never written to a plaintext file or a log.
    The creating app can read its own item without a macOS prompt.
 3. **Present** — Rust injects the token into the webview with Tauri's
@@ -110,7 +110,7 @@ them.
 Closing the window hides the app to the tray instead of quitting (macOS
 convention for a menu-bar app); Quit lives in the tray menu. The menu is:
 
-- **Show Overseeker** — show + focus the window (also on double-clicking
+- **Show MoreHelm** — show + focus the window (also on double-clicking
   the tray icon),
 - **Quick Entry** — summon the quick-entry window (see *Quick entry*
   below; the menu shows its shortcut),
@@ -118,7 +118,7 @@ convention for a menu-bar app); Quit lives in the tray menu. The menu is:
   browser (opener plugin),
 - **Check for Updates…** — see below,
 - **Sign Out** — hub logout + keychain/webview session removal,
-- **Quit Overseeker**.
+- **Quit MoreHelm**.
 
 The tray icon is a 44px template image (`src-tauri/icons/tray-icon@2x.png`,
 derived from the PWA icon) rendered monochrome so it follows light/dark
@@ -162,7 +162,7 @@ while the app is resident in the tray with its main window hidden:
   the next summon reloads the page, so no stale prompt, device list or
   session state is presented.
 - **Failure honesty** — an unreachable hub and an expired session are
-  stated in plain words in the window, with Retry / *Open Overseeker*
+  stated in plain words in the window, with Retry / *Open MoreHelm*
   offered; a failed submit keeps the typed prompt in the field, and a
   retry after a half-completed submit reuses the created conversation
   instead of duplicating it. With no hub configured, the shortcut simply
@@ -197,7 +197,7 @@ host, and no rebuild to change where updates come from:
   SPA fallback.
 - **Hub side** (`apps/server/src/routes/updates.ts`): `GET /updates/latest.json`
   and `GET /updates/:file` serve the files the operator placed in the
-  directory named by `OVERSEEKER_UPDATES_DIR`. Unset (or no release
+  directory named by `MOREHELM_UPDATES_DIR`. Unset (or no release
   published yet) → both routes answer 404 and the desktop app reports
   updates as not set up. The routes are public, like `GET /health`: the
   feed is identical for every org and carries no org/user data. Only
@@ -207,7 +207,7 @@ host, and no rebuild to change where updates come from:
   bundler output, read each `.sig`, and write `latest.json` (Tauri static
   JSON: `version`, `notes`, `pub_date`, `platforms`) plus copies of the
   artifacts into an output dir (default `./updates/`, git-ignored). Then
-  point the hub at that dir (`OVERSEEKER_UPDATES_DIR`, or the read-only
+  point the hub at that dir (`MOREHELM_UPDATES_DIR`, or the read-only
   volume in `docker-compose.yml` for a Docker hub) and recreate the hub.
   An artifact without a matching `.sig` aborts the script — unsigned
   artifacts are never published. Artifact mapping (Tauri v2,
@@ -254,7 +254,7 @@ Two different signatures, two different keys — do not confuse them:
 **1. Updater signing.** The Ed25519/minisign keypair above signs updater
 artifacts, and `apps/desktop/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`)
 holds the matching public key. Store the private key outside the repository
-(for example `~/.secrets/overseeker-signing/tauri-updater.key`, mode `600`),
+(for example `~/.secrets/morehelm-signing/tauri-updater.key`, mode `600`),
 protect production signing keys with a strong passphrase, and pass both
 `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` everywhere
 signed release artifacts are built (including CI). Operator checklist:
@@ -343,7 +343,7 @@ Over SSH there is no GUI session, so the DMG bundler's Finder styling step
 (`bundle_dmg.sh` driving Finder through AppleScript) times out
 (`AppleEvent -1712` / `-10810`) and the `.dmg` step fails — the `.app`
 itself builds fine. With `CI=true` the bundler skips the Finder styling and
-produces a plain DMG containing `Overseeker.app` and the `Applications`
+produces a plain DMG containing `MoreHelm.app` and the `Applications`
 symlink (drag-to-install still works, without an arranged icon layout or
 background image). The styled-DMG path used by interactive GUI builds is
 unchanged — `npm run build -w apps/desktop` without `CI=true` still applies
@@ -352,7 +352,7 @@ Finder styling when a GUI session exists.
 Notes:
 
 - `--bundles dmg` builds only the DMG: it consumes the standalone
-  `bundle/macos/Overseeker.app` (the bundler cleans it after packing), so
+  `bundle/macos/MoreHelm.app` (the bundler cleans it after packing), so
   run the full `npm run build -w apps/desktop` when the standalone `.app`
   (or the updater `.app.tar.gz`) is also wanted.
 - An unsigned full build exits 1 at the updater-signing step ("A public key
@@ -381,7 +381,7 @@ Packaging is wired, not yet run on those OSes:
   secret when present), a feed-generation validation step
   (`make-update-feed.mjs` against that runner's artifacts — it must find
   every signed artifact and emit a well-formed `latest.json`), then uploads
-  the bundles as `overseeker-desktop-<os>` artifacts. Cross-compiling across
+  the bundles as `morehelm-desktop-<os>` artifacts. Cross-compiling across
   host operating systems is not used: each target platform requires its
   native bundler toolchain (WiX/NSIS on Windows, WebKitGTK on Linux), so CI
   builds natively on each target OS runner. On Windows the CLI downloads the
@@ -409,12 +409,12 @@ session):
    keychain entry is stored and the SPA loads authenticated.
 2. Quit and relaunch → confirm the saved session restores from the OS
    keychain without showing the login page.
-3. Tray menu actions (*Show Overseeker*, *Quick Entry*, *Open Hub in Browser*,
-   *Sign Out*, *Quit Overseeker*) and global Quick Entry shortcut
+3. Tray menu actions (*Show MoreHelm*, *Quick Entry*, *Open Hub in Browser*,
+   *Sign Out*, *Quit MoreHelm*) and global Quick Entry shortcut
    (`Cmd+Shift+O` / `Ctrl+Shift+O`).
 4. OIDC login inside the webview (*Continue without signing in*).
 5. *Check for Updates…* against a hub serving a signed feed in
-   `OVERSEEKER_UPDATES_DIR` (download → signature verify → install → restart).
+   `MOREHELM_UPDATES_DIR` (download → signature verify → install → restart).
 
 ## Known limitations
 

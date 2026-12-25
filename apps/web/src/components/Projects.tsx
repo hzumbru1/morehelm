@@ -6,7 +6,7 @@ import type {
   Project,
   ProjectSearchResponse,
   SavedPrompt,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   createProject,

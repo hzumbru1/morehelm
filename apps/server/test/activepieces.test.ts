@@ -14,7 +14,7 @@
 import { describe, expect, it } from 'vitest'
 import Fastify from 'fastify'
 import cookie from '@fastify/cookie'
-import { classifyActivepiecesTool } from '@overseeker/shared'
+import { classifyActivepiecesTool } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { probeActivepiecesMcp } from '../src/activepieces.js'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'

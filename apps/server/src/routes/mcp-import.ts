@@ -7,7 +7,7 @@
  * without executing anything or writing to the database.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { parseMcpServersJson, parseMcpbManifest } from '@overseeker/shared'
+import { parseMcpServersJson, parseMcpbManifest } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import {
   MAX_MCPB_ARCHIVE_BYTES,

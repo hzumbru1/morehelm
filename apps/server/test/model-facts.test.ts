@@ -28,7 +28,7 @@ import {
   modelSwitchWarning,
   type ProviderModel,
   type StreamEvent,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { mergeLocalProvidersIntoDiscovery, probeLocalEndpoint } from '../src/local-providers.js'
 import { AcpHarness } from '../src/acp/acp.js'
 import type { Db } from '../src/db.js'

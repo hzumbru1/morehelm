@@ -284,7 +284,7 @@ describe('agent computer use from chat (#8)', () => {
         payload: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
       })
       expect(initRes.statusCode).toBe(200)
-      expect(initRes.json().result.serverInfo.name).toBe('overseeker-desktop')
+      expect(initRes.json().result.serverInfo.name).toBe('morehelm-desktop')
 
       const listRes = await app.inject({
         method: 'POST',

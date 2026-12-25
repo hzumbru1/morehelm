@@ -40,7 +40,7 @@ export const HANDOFF_TOKEN_TTL_MS = 60_000
 const HANDOFF_TOKEN_VERSION = 'h1'
 
 /** Domain-separation label for deriving the signing key. */
-const HANDOFF_SIGNING_DOMAIN = 'overseeker workspace hand-off token v1'
+const HANDOFF_SIGNING_DOMAIN = 'morehelm workspace hand-off token v1'
 
 /** Claims carried by a hand-off token (all inside the signed payload). */
 export interface HandoffTokenClaims {

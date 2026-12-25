@@ -11,7 +11,7 @@
  */
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { AcpHarness } from '../src/acp/acp.js'
 import { newId, repairLegacyRowsV42 } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'

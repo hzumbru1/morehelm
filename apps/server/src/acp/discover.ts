@@ -22,7 +22,7 @@ import {
   ndJsonStream,
   type SessionConfigSelectOption,
 } from '@agentclientprotocol/sdk'
-import type { DeviceProvider, DeviceProviders, ProviderModel } from '@overseeker/shared'
+import type { DeviceProvider, DeviceProviders, ProviderModel } from '@morehelm/shared'
 import {
   resolveAcpCommand,
   spawnLocalAcpProcess,
@@ -93,7 +93,7 @@ async function runProbe(
   cwd: string,
 ): Promise<{ providers: DeviceProvider[]; defaultModel: string | null; warnings: string[] }> {
   const warnings: string[] = []
-  const clientApp = new ClientApp({ name: 'overseeker' })
+  const clientApp = new ClientApp({ name: 'morehelm' })
   clientApp.onRequest(CLIENT_METHODS.session_request_permission, async () => ({
     outcome: { outcome: 'cancelled' },
   }))
@@ -115,7 +115,7 @@ async function runProbe(
       connection.agent.request('initialize', {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-        clientInfo: { name: 'overseeker', version: '0.0.0' },
+        clientInfo: { name: 'morehelm', version: '0.0.0' },
       }),
       exited,
     ])

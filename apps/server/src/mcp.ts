@@ -22,7 +22,7 @@
  */
 import { createHash, createHmac } from 'node:crypto'
 import type { McpServer as AcpMcpServer } from '@agentclientprotocol/sdk'
-import type { McpUserConfigField } from '@overseeker/shared'
+import type { McpUserConfigField } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import {
@@ -37,6 +37,7 @@ import {
 import type { McpServerConfig } from './device/mcp.js'
 import { validateOutboundUrl, type DnsLookupFn } from './ssrf.js'
 import { BadRequestError } from './tenancy.js'
+import { MCP_TARGET_HASH_DOMAIN } from './legacy-names.js'
 
 export type { DnsLookupFn }
 
@@ -45,7 +46,7 @@ export type { DnsLookupFn }
  * servers into hub-local OpenCode runs. Off by default: org admins are not
  * instance admins, and hub-local stdio MCP commands execute on the hub host.
  */
-export const ALLOW_HUB_LOCAL_ORG_MCP_ENV = 'OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP'
+export const ALLOW_HUB_LOCAL_ORG_MCP_ENV = 'MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP'
 
 /** True only when the hub explicitly opted in to hub-local org stdio MCP injection. */
 export function isHubLocalOrgMcpAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -117,7 +118,7 @@ export function mcpServerTargetHash(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const tuple: unknown[] = [
-    'overseeker-mcp-target-v2',
+    MCP_TARGET_HASH_DOMAIN,
     target.type,
     target.command ?? null,
     target.url ?? null,
@@ -947,14 +948,14 @@ export function hubLocalMcpUnavailableReason(
   if (server.type === 'local' && !isHubLocalOrgMcpAllowed(env)) {
     return (
       'local (stdio) org MCP servers don\'t run on the hub host unless the operator sets ' +
-      'OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP=1; sync it to a device instead'
+      'MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP=1; sync it to a device instead'
     )
   }
   return null
 }
 
 /** Operator opt-in that lets remote MCP servers live on private/LAN addresses. */
-export const MCP_ALLOW_PRIVATE_ENV = 'OVERSEEKER_MCP_ALLOW_PRIVATE'
+export const MCP_ALLOW_PRIVATE_ENV = 'MOREHELM_MCP_ALLOW_PRIVATE'
 
 /**
  * Revalidate a remote MCP definition immediately before it is attached
@@ -974,7 +975,7 @@ export const MCP_ALLOW_PRIVATE_ENV = 'OVERSEEKER_MCP_ALLOW_PRIVATE'
  * a private one. Closing it for real means proxying MCP traffic
  * through the hub with `ssrfSafeFetch`-style pinning, which is a
  * feature, not a fix — until then, treat remote MCP hostnames as
- * admin-trusted and keep `OVERSEEKER_MCP_ALLOW_PRIVATE` off on
+ * admin-trusted and keep `MOREHELM_MCP_ALLOW_PRIVATE` off on
  * multi-tenant hubs. See docs/providers-models.md.
  */
 export async function assertRemoteMcpServerAllowed(
@@ -1407,7 +1408,7 @@ export async function buildChatOrgMcpServers(
  * `type: 'remote'`).
  *
  * Security: `type: 'local'` stdio servers are omitted unless `allowLocal` is
- * true (defaults to `OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP=1`), so org-admin
+ * true (defaults to `MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP=1`), so org-admin
  * definitions cannot execute arbitrary commands on the hub host.
  */
 export function buildAcpMcpServers(

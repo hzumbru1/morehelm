@@ -28,7 +28,7 @@ export interface DesktopUpdateCheckResult {
 }
 
 export interface DesktopPrefsCardProps {
-  /** Whether Overseeker Desktop is currently configured to launch at login. */
+  /** Whether MoreHelm Desktop is currently configured to launch at login. */
   autostartEnabled: boolean
   /** True while desktop preferences are initially loading from the native shell. */
   loading?: boolean
@@ -56,8 +56,8 @@ export interface DesktopPrefsCardProps {
 }
 
 /**
- * Overseeker Desktop preferences card rendered inside Settings when running
- * inside the Tauri desktop shell (`isOverseekerDesktop()`).
+ * MoreHelm Desktop preferences card rendered inside Settings when running
+ * inside the Tauri desktop shell (`isMoreHelmDesktop()`).
  *
  * Pure callback-driven component so Settings/Account can bind directly to
  * `desktop-bridge.ts` without tight coupling.
@@ -210,7 +210,7 @@ export function DesktopPrefsCard({
           setUpdateNotice('')
         } else {
           setCheckedUpdate(null)
-          setUpdateNotice(result.message ?? 'Overseeker Desktop is up to date.')
+          setUpdateNotice(result.message ?? 'MoreHelm Desktop is up to date.')
         }
       } else {
         setUpdateNotice('Update check completed.')
@@ -238,7 +238,7 @@ export function DesktopPrefsCard({
   return (
     <SectionCard
       title="Desktop preferences"
-      description="Control Overseeker Desktop launch behavior, global keyboard shortcuts, and signed updates."
+      description="Control MoreHelm Desktop launch behavior, global keyboard shortcuts, and signed updates."
       actions={<Tag tone="accent">Desktop</Tag>}
     >
       <div className="settings-stack">
@@ -248,7 +248,7 @@ export function DesktopPrefsCard({
             onCheckedChange={(checked) => void handleAutostartChange(checked)}
             disabled={loading || autostartBusy}
             label="Launch at login"
-            description="Start Overseeker Desktop automatically in the menu bar or system tray when you sign in."
+            description="Start MoreHelm Desktop automatically in the menu bar or system tray when you sign in."
           />
           {autostartError ? <Banner tone="danger">{autostartError}</Banner> : null}
         </div>
@@ -353,7 +353,7 @@ export function DesktopPrefsCard({
             <div className="settings-stack-sm">
               <h4 className="desktop-prefs-section-title">Updates</h4>
               <p className="muted small settings-zero-margin">
-                Overseeker Desktop checks for signed updates automatically in the background.
+                MoreHelm Desktop checks for signed updates automatically in the background.
               </p>
             </div>
             <Button

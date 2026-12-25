@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { OrgDiagnosticsReport } from '@overseeker/shared'
+import type { OrgDiagnosticsReport } from '@morehelm/shared'
 import { errorMessage, getOrgDiagnostics } from '../api.js'
 import { Banner, ButtonGroup, EmptyState, Tag } from '../ui/index.js'
 
@@ -19,10 +19,10 @@ const GUIDES: readonly GuideEntry[] = [
     id: 'hexos-docker-deploy',
     category: 'Setup',
     title: 'Deploy on HexOS, TrueNAS SCALE, or Docker Compose',
-    summary: 'Run Overseeker on a NAS or server with persistent ZFS/Postgres storage and HTTPS.',
+    summary: 'Run MoreHelm on a NAS or server with persistent ZFS/Postgres storage and HTTPS.',
     whereInUi: 'Host / NAS Custom App YAML + npm run doctor',
     steps: [
-      'Create persistent ZFS dataset(s) on your pool (/mnt/<pool>/apps/overseeker/data).',
+      'Create persistent ZFS dataset(s) on your pool (/mnt/<pool>/apps/morehelm/data).',
       'Paste deploy/hexos/docker-compose.hexos-lite.yml (1-container PGlite) or docker-compose.hexos.yml (Postgres 16).',
       'Set INSTANCE_SECRET_KEY (openssl rand -hex 32) and an https:// PUBLIC_URL (HexOS Anywhere or Tailscale Serve).',
       'Run npm run doctor -- --url https://<your-hub> to confirm 0 errors.',
@@ -183,7 +183,7 @@ const GUIDES: readonly GuideEntry[] = [
     whereInUi: 'docs/AGENT-INTERNAL-SIGNING.md · Sidebar footer → Help & legal (?) → License & terms',
     steps: [
       'Point your AI coding agent at docs/AGENT-INTERNAL-SIGNING.md to generate free Tauri Ed25519 updater keys and sign with your internal PKI/CA.',
-      'Distribute only your public Root CA via Jamf/Kandji/Intune/AD GPO and host signed updates via OVERSEEKER_UPDATES_DIR.',
+      'Distribute only your public Root CA via Jamf/Kandji/Intune/AD GPO and host signed updates via MOREHELM_UPDATES_DIR.',
       'Every user reviews and accepts Apache-2.0 TERMS.md & DISCLAIMER.md on first sign-in (recorded in legal_acceptances and audit log).',
     ],
     keywords: ['signing', 'codesign', 'signtool', 'mdm', 'gpo', 'intune', 'tauri', 'updater', 'license', 'terms', 'legal', 'liability'],
@@ -192,7 +192,7 @@ const GUIDES: readonly GuideEntry[] = [
   {
     id: 'ai-environment-advisor',
     category: 'AI Troubleshooting',
-    title: 'Use your own AI model to audit security & troubleshoot Overseeker',
+    title: 'Use your own AI model to audit security & troubleshoot MoreHelm',
     summary: 'Export a secret-free diagnostic snapshot and let your AI model inspect and fix issues.',
     whereInUi: 'Sidebar footer → Help & legal (?) → Setup & help · CLI: npm run doctor -- --json',
     steps: [
@@ -205,7 +205,7 @@ const GUIDES: readonly GuideEntry[] = [
   },
 ]
 
-const DOCS_REPO_BASE = 'https://github.com/hzumbru1/overseeker/blob/main/'
+const DOCS_REPO_BASE = 'https://github.com/hzumbru1/morehelm/blob/main/'
 
 export function GuidesAndAdvisor({ canViewAdmin }: { canViewAdmin: boolean }) {
   const [query, setQuery] = useState('')
@@ -293,7 +293,7 @@ export function GuidesAndAdvisor({ canViewAdmin }: { canViewAdmin: boolean }) {
           Searchable how-to guides
         </h3>
         <p className="muted small settings-zero-margin">
-          Filter step-by-step instructions for every Overseeker feature. Illustrated Markdown guides
+          Filter step-by-step instructions for every MoreHelm feature. Illustrated Markdown guides
           with full UI screenshots live in <code>docs/guides/</code>.
         </p>
 
@@ -399,7 +399,7 @@ export function GuidesAndAdvisor({ canViewAdmin }: { canViewAdmin: boolean }) {
         </div>
         <p className="muted small settings-zero-margin">
           Generate a <strong>100% secret-free</strong> environment &amp; security snapshot and hand
-          it to your own AI model (Claude, Qwen, Gemini, ChatGPT, or an Overseeker chat) to audit
+          it to your own AI model (Claude, Qwen, Gemini, ChatGPT, or a MoreHelm chat) to audit
           risks and guide configuration fixes.
         </p>
 

@@ -83,7 +83,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { FastifyRequest } from 'fastify'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { SCHEMA_VERSION, nowIso, withTransaction } from './db.js'
 import { resolveAuditRetentionDays } from './audit.js'

@@ -1,5 +1,5 @@
 /**
- * Hub Browser Extension Bridge routes ("Overseeker in Chrome"):
+ * Hub Browser Extension Bridge routes ("MoreHelm in Chrome"):
  *
  * Session-authenticated pairing & status (strictly per-user within org):
  *   GET    /api/browser-bridge/tokens      List caller's extension pairing tokens (metadata only)
@@ -14,11 +14,11 @@
  *   POST   /api/browser-bridge/extension/result     Submit bounded JSON/screenshot result
  *
  * Run-scoped Streamable HTTP MCP server (authenticated via run-scoped bearer grant):
- *   POST   /api/browser-bridge/mcp         JSON-RPC 2.0 MCP endpoint (`overseeker-chrome`)
+ *   POST   /api/browser-bridge/mcp         JSON-RPC 2.0 MCP endpoint (`morehelm-chrome`)
  *   DELETE /api/browser-bridge/mcp         204 session close acknowledgement
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { BrowserBridgeStatus } from '@overseeker/shared'
+import type { BrowserBridgeStatus } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -619,7 +619,7 @@ export function registerBrowserBridgeRoutes(
               reply,
               id,
               toolError(
-                'Your Overseeker Chrome extension is offline. Open Chrome and verify the extension is connected.',
+                'Your MoreHelm Chrome extension is offline. Open Chrome and verify the extension is connected.',
               ),
             )
           }
@@ -627,7 +627,7 @@ export function registerBrowserBridgeRoutes(
             reply,
             id,
             toolError(
-              `Tab ${tabId} is not approved in your Overseeker Chrome extension. Open the extension popup on that tab and click "Allow Overseeker on this tab" first.`,
+              `Tab ${tabId} is not approved in your MoreHelm Chrome extension. Open the extension popup on that tab and click "Allow MoreHelm on this tab" first.`,
             ),
           )
         }

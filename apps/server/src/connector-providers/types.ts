@@ -9,7 +9,7 @@
  *   across hosts.
  * - Error messages never echo Authorization headers or raw upstream secrets.
  */
-import type { NativeOAuthConnectorProvider } from '@overseeker/shared'
+import type { NativeOAuthConnectorProvider } from '@morehelm/shared'
 import { ssrfSafeFetch, type DnsLookupFn } from '../ssrf.js'
 
 export const CONNECTOR_MAX_RESPONSE_BYTES = 512 * 1024

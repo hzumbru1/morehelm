@@ -10,7 +10,7 @@
  */
 import type { FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { ChatMessage, Conversation, Device, UserInstructions } from '@overseeker/shared'
+import type { ChatMessage, Conversation, Device, UserInstructions } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { buildApp } from '../src/app.js'
 import { createTestDb } from './helpers/db.js'

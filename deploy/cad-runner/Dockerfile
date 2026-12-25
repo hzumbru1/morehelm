@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Overseeker sandboxed parametric CAD runner (build123d + STEP/STL/3MF -> GLB).
+# MoreHelm sandboxed parametric CAD runner (build123d + STEP/STL/3MF -> GLB).
 #
 # Multi-arch (linux/amd64, linux/arm64) clean-room Apache-2.0 image designed to
 # run strictly offline and locked down:
@@ -9,7 +9,7 @@
 #     --tmpfs /tmp:rw,noexec,nosuid,size=256m \
 #     --pids-limit 64 --memory 2g --cpus 2 --user 1000:1000 \
 #     -v /host/workdir:/work:rw \
-#     ghcr.io/hzumbru1/overseeker-cad-runner:latest build
+#     ghcr.io/hzumbru1/morehelm-cad-runner:latest build
 
 FROM python:3.12-slim-bookworm
 

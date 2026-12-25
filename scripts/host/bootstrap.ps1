@@ -1,6 +1,6 @@
-﻿# Overseeker host bootstrap — Windows (PowerShell 5.1+ / PowerShell 7+).
+﻿# MoreHelm host bootstrap — Windows (PowerShell 5.1+ / PowerShell 7+).
 #
-# Prepares a Windows machine that will run the Overseeker server with Node:
+# Prepares a Windows machine that will run the MoreHelm server with Node:
 # checks Node 24+, installs npm workspace dependencies, optionally builds the
 # web bundle and typechecks, and prints the optional Open Terminal setup for
 # using this machine as a device host.
@@ -40,14 +40,14 @@ if (-not $node) {
 }
 $nodeMajor = [int](node -p "process.versions.node.split('.')[0]")
 if ($nodeMajor -lt 24) {
-  Write-Error "Node $(node -v) is too old; Overseeker needs Node 24+."
+  Write-Error "Node $(node -v) is too old; MoreHelm needs Node 24+."
   exit 1
 }
 node -v
 npm -v
 
 if (-not (Test-Path (Join-Path $Root 'package-lock.json'))) {
-  Write-Error "package-lock.json missing — run this from the Overseeker checkout."
+  Write-Error "package-lock.json missing — run this from the MoreHelm checkout."
   exit 1
 }
 
@@ -90,7 +90,7 @@ Next steps (PowerShell):
      or production-ish:     npm start -w apps/server
   2. Web UI in dev:         npm run dev:web             (http://127.0.0.1:5173)
      or serve apps\web\dist with the server / a static host.
-  3. Durable database:      `$env:DATABASE_URL='postgres://overseeker:overseeker@localhost:5432/overseeker'
+  3. Durable database:      `$env:DATABASE_URL='postgres://morehelm:morehelm@localhost:5432/morehelm'
      (unset means embedded in-memory PGlite; data is lost on restart)
   4. Device host (optional): open-terminal run --host 127.0.0.1 --port 18080 --api-key `$env:OPEN_TERMINAL_API_KEY
      then register it in Devices (kind: open-terminal, base URL + token).

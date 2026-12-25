@@ -9,7 +9,7 @@ import {
   extractArtifacts,
   extractArtifactsFromMessages,
   languageForFilePath,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 
 describe('extractArtifacts', () => {
   it('ignores prose, inline code and unfenced text', () => {

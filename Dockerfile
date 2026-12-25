@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 #
-# Overseeker production image.
+# MoreHelm production image.
 #
-#   docker build -t overseeker:latest .
+#   docker build -t morehelm:latest .
 #   docker run --rm -p 8787:8787 \
-#     -e DATABASE_URL='postgres://overseeker:overseeker@host:5432/overseeker' \
+#     -e DATABASE_URL='postgres://morehelm:morehelm@host:5432/morehelm' \
 #     -e PUBLIC_URL='http://127.0.0.1:8787' \
-#     overseeker:latest
+#     morehelm:latest
 #
 # The image mirrors the repository layout under /app so the built SPA lands at
 # /app/apps/web/dist, the static integration's default (`apps/server/src/app.ts`
@@ -104,7 +104,7 @@ WORKDIR /app
 # Non-root runtime user (uid 1000, provided by the official image). /app and the
 # embedded-database directory must be writable; declaring the directory in the
 # image also gives a fresh named volume the correct ownership.
-RUN mkdir -p /var/lib/overseeker && chown -R node:node /app /var/lib/overseeker
+RUN mkdir -p /var/lib/morehelm && chown -R node:node /app /var/lib/morehelm
 
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json package-lock.json ./

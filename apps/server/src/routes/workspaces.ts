@@ -12,7 +12,7 @@
  * only via device panes: it optionally points at one of the org's devices
  * (`device_id`), and the panel opens that device's live desktop pane for it;
  * without a device it is a plain link to a remote-desktop URL (e.g. a VNC web
- * client). Only Overseeker-provisioned OpenChamber rows support the one-click
+ * client). Only MoreHelm-provisioned OpenChamber rows support the one-click
  * sign-in hand-off; `remote-desktop` rows open like any external link.
  *
  * Visibility and rights (the org always comes from the session, never from the
@@ -36,7 +36,7 @@
  *                               any member who can see the row, presenting
  *                               a valid hand-off token (`?hand-off=<token>`,
  *                               minted by the open-token route): one-click
- *                               sign-in into an Overseeker-provisioned
+ *                               sign-in into a MoreHelm-provisioned
  *                               OpenChamber. The token is verified and
  *                               consumed before anything else happens, so
  *                               a tokenless request — e.g. a cross-site
@@ -77,7 +77,7 @@
  * / `workspace.delete` / `workspace.open` with the workspace as the target.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Role, SessionUser } from '@overseeker/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -135,7 +135,7 @@ export interface Workspace {
   createdBy: string
   createdAt: string
   /**
-   * Docker container Overseeker manages for a provisioned workspace, or `null`
+   * Docker container MoreHelm manages for a provisioned workspace, or `null`
    * for an external add-by-URL link.
    */
   containerName: string | null
@@ -143,7 +143,7 @@ export interface Workspace {
   httpPort: number | null
   /** Tailscale HTTPS port of a provisioned container, `null` otherwise. */
   httpsPort: number | null
-  /** True when Overseeker provisioned the instance (i.e. `containerName` is set). */
+  /** True when MoreHelm provisioned the instance (i.e. `containerName` is set). */
   provisioned: boolean
   /**
    * Live container status for provisioned rows (`unknown` for external links
@@ -241,7 +241,7 @@ export type OpenChamberLogin = (input: OpenChamberLoginInput) => Promise<OpenCha
  * Build the default login client: `POST <url>` with `{"password": …}` as JSON,
  * no redirect following and a 10 s timeout. The response body is deliberately
  * not read — only the status and `Set-Cookie` matter, so a verbose/leaky error
- * body can never reach Overseeker's response, logs or audit.
+ * body can never reach MoreHelm's response, logs or audit.
  */
 export function createOpenChamberLogin(
   fetchImpl: typeof fetch = fetch,
@@ -380,7 +380,7 @@ interface OpenableWorkspaceRow extends WorkspaceRow {
 /** Options for {@link registerWorkspaceRoutes}. */
 export interface WorkspaceRouteOptions {
   /**
-   * Provisioner used only to derive `status` for Overseeker-provisioned rows
+   * Provisioner used only to derive `status` for MoreHelm-provisioned rows
    * (`docker inspect`). Without it every row reports `unknown`, which is what
    * the isolated route tests want; the real app passes the shared instance.
    */
@@ -553,7 +553,7 @@ export function registerWorkspaceRoutes(
   )
 
   /**
-   * One-click sign-in into an Overseeker-provisioned OpenChamber.
+   * One-click sign-in into a MoreHelm-provisioned OpenChamber.
    *
    * The Workspaces panel mints a hand-off token (see the open-token route
    * above) and navigates here with it. The handler loads the row with
@@ -599,12 +599,12 @@ export function registerWorkspaceRoutes(
           throw new WorkspaceHandoffTokenError()
         }
 
-        // External add-by-URL links keep their own sign-in page: Overseeker has
+        // External add-by-URL links keep their own sign-in page: MoreHelm has
         // no credential for them and does not proxy them.
         if (row.kind !== 'openchamber' || !row.container_name) {
           throw new WorkspaceHandoffError(
             'workspace_not_managed',
-            'this workspace is an external link; open it directly — one-click sign-in only works for Overseeker-provisioned OpenChamber instances',
+            'this workspace is an external link; open it directly — one-click sign-in only works for MoreHelm-provisioned OpenChamber instances',
           )
         }
         const httpPort = row.http_port
@@ -749,7 +749,7 @@ export function registerWorkspaceRoutes(
         deviceId,
         createdBy: session.user.id,
         createdAt: nowIso(),
-        // Add-by-URL links are not managed by Overseeker: no container, no ports.
+        // Add-by-URL links are not managed by MoreHelm: no container, no ports.
         containerName: null,
         httpPort: null,
         httpsPort: null,

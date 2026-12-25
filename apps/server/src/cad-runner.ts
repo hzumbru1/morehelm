@@ -23,10 +23,10 @@ import type { CommandOutcome, CommandRunner } from './openchamber-provisioner.js
 import { HttpError } from './tenancy.js'
 
 /** Environment variable overriding the CAD runner container image. */
-export const CAD_RUNNER_IMAGE_ENV = 'OVERSEEKER_CAD_RUNNER_IMAGE'
+export const CAD_RUNNER_IMAGE_ENV = 'MOREHELM_CAD_RUNNER_IMAGE'
 
 /** Default published multi-arch CAD runner container image. */
-export const DEFAULT_CAD_RUNNER_IMAGE = 'ghcr.io/hzumbru1/overseeker-cad-runner:latest'
+export const DEFAULT_CAD_RUNNER_IMAGE = 'ghcr.io/hzumbru1/morehelm-cad-runner:latest'
 
 /** Maximum size for any single CAD input or exported binary blob (25 MiB). */
 export const MAX_CAD_BLOB_BYTES = 25 * 1024 * 1024
@@ -256,7 +256,7 @@ export function redactHostPaths(
   out = out
     .replace(/\/private\/var\/folders\/[^\s:'"`)\]]+/g, '<redacted-path>')
     .replace(/\/var\/folders\/[^\s:'"`)\]]+/g, '<redacted-path>')
-    .replace(/\/tmp\/overseeker-cad-[A-Za-z0-9._-]+/g, '/work')
+    .replace(/\/tmp\/morehelm-cad-[A-Za-z0-9._-]+/g, '/work')
     .replace(/\/Users\/[^/\s:'"`)\]]+(?:\/[^\s:'"`)\]]*)?/g, '<redacted-path>')
     .replace(/\/home\/[^/\s:'"`)\]]+(?:\/[^\s:'"`)\]]*)?/g, '<redacted-path>')
     .replace(/[A-Za-z]:\\(?:Users|Temp|Windows)\\[^\s:'"`)\]]+/gi, '<redacted-path>')
@@ -1385,7 +1385,7 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
     try {
       const stdinTar = createTarArchive(stdinEntries)
       const containerName = usesDefaultRunner
-        ? `overseeker-cad-${randomUUID().replace(/-/g, '').slice(0, 12)}`
+        ? `morehelm-cad-${randomUUID().replace(/-/g, '').slice(0, 12)}`
         : undefined
 
       const args = buildCadContainerArgs({

@@ -99,7 +99,7 @@ test('tracked text files contain no personal paths, real hex tailnets, real emai
 })
 
 test('scanContentForLeaks catches real leaks and accepts legitimate placeholders', () => {
-  assert.equal(scanContentForLeaks('docs/sample.md', '/Users/demo/workspace /Users/you/.overseeker').length, 0)
+  assert.equal(scanContentForLeaks('docs/sample.md', '/Users/demo/workspace /Users/you/.morehelm').length, 0)
   assert.equal(scanContentForLeaks('docs/sample.md', 'https://hub.example.ts.net ada@example.com').length, 0)
   assert.equal(scanContentForLeaks('docs/sample.md', '12345+user@users.noreply.github.com').length, 0)
 

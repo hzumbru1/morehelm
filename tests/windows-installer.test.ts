@@ -28,7 +28,7 @@ test('both installers set up the OpenCode generation the hub is written for', ()
 })
 
 test('install.sh plans Node.js and OpenCode for a device-only install', { skip: process.platform === 'win32' }, (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'overseeker-agent-test-'))
+  const home = mkdtempSync(join(tmpdir(), 'morehelm-agent-test-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const res = spawnSync('bash', [INSTALL_SH, '--mode', 'node', '--dry-run', '--prefix', join(home, 'o')], {
     encoding: 'utf8',
@@ -45,7 +45,7 @@ test(
   'Windows: protected files are readable by the installing user and nobody else',
   { skip: process.platform !== 'win32' },
   (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'overseeker-acl-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-acl-test-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const target = join(dir, 'secret.key')
     const script = join(dir, 'check.ps1')
@@ -96,9 +96,9 @@ if ((Get-Content -LiteralPath $Target -Raw).Trim() -ne 'new') { throw 'content w
 
 test(
   'Windows: a machine without Node.js ends up with a working OpenCode',
-  { skip: process.platform !== 'win32' || process.env.OVERSEEKER_TEST_DOWNLOADS !== '1' },
+  { skip: process.platform !== 'win32' || process.env.MOREHELM_TEST_DOWNLOADS !== '1' },
   (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'overseeker-agent-test-'))
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-agent-test-'))
     t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
     const script = join(dir, 'check.ps1')
     writeFileSync(

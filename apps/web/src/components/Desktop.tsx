@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode, SyntheticEvent } from 'react'
-import type { Device } from '@overseeker/shared'
+import type { Device } from '@morehelm/shared'
 import {
   ApiError,
   desktopErrorMessage,

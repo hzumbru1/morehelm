@@ -23,7 +23,7 @@ A single JSON document (no compression, no extra tooling needed to inspect):
 
 ```json
 {
-  "format": "overseeker-backup",
+  "format": "morehelm-backup",
   "formatVersion": 1,
   "manifest": {
     "schemaVersion": "18",

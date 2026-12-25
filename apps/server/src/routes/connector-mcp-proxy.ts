@@ -9,7 +9,7 @@
  * explicit per-call user approval in the live chat stream before dispatch.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { classifyActivepiecesTool } from '@overseeker/shared'
+import { classifyActivepiecesTool } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { hasPendingRecovery } from '../account-recovery.js'
@@ -434,7 +434,7 @@ export function registerConnectorProxyRoutes(
               url: appRow.mcp_url,
               authorization: `${fresh.tokenType} ${fresh.accessToken}`,
               policy: 'public',
-              allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
+              allowPrivate: process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1',
               method: 'tools/list',
               params: {},
               label: `OAuth connector (${appRow.slug})`,
@@ -653,7 +653,7 @@ export function registerConnectorProxyRoutes(
               url: appRow.mcp_url,
               authorization: `${fresh.tokenType} ${fresh.accessToken}`,
               policy: 'public',
-              allowPrivate: process.env.OVERSEEKER_ALLOW_PRIVATE_OAUTH === '1',
+              allowPrivate: process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1',
               method: 'tools/call',
               params: { name: toolName, arguments: args },
               label: `OAuth connector (${appRow.slug})`,

@@ -11,7 +11,7 @@
  *   are enabled so default prompts stay byte-for-byte unchanged.
  */
 import { createHash } from 'node:crypto'
-import type { OrgPlugin, OrgSkill } from '@overseeker/shared'
+import type { OrgPlugin, OrgSkill } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { isMcpServerName } from './mcp.js'

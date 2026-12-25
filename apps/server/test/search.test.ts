@@ -17,7 +17,7 @@
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Conversation, Device, Project, SearchResponse } from '@overseeker/shared'
+import type { Conversation, Device, Project, SearchResponse } from '@morehelm/shared'
 import { migrate, type Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'

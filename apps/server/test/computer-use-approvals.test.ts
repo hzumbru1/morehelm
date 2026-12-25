@@ -18,7 +18,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { fileURLToPath } from 'node:url'
 import { AcpHarness, hubDesktopAllowOnceOption, isPlanModeToolAllowed } from '../src/acp/acp.js'
 import { buildApp } from '../src/app.js'
@@ -1029,23 +1029,23 @@ describe('the harness asking about the hub\'s own desktop tools', () => {
 
   it('answers allow-once ONLY for OpenCode <server>_<tool> spellings, so the hub can ask itself', () => {
     for (const name of [
-      'overseeker-desktop_desktop_click',
-      'overseeker-desktop_desktop_type',
-      'overseeker-desktop_desktop_key',
-      'overseeker-desktop_desktop_scroll',
-      'overseeker-desktop_desktop_screenshot',
-      '  Overseeker-Desktop_Desktop_Status ',
+      'morehelm-desktop_desktop_click',
+      'morehelm-desktop_desktop_type',
+      'morehelm-desktop_desktop_key',
+      'morehelm-desktop_desktop_scroll',
+      'morehelm-desktop_desktop_screenshot',
+      '  MoreHelm-Desktop_Desktop_Status ',
     ]) {
       expect(hubDesktopAllowOnceOption(name, options, attached), name).toBe('once')
     }
     // Loose or invented separator spellings must NOT auto-allow.
     for (const rejected of [
-      'overseeker-desktop/desktop_key',
-      'overseeker-desktop.desktop_scroll',
-      'overseeker-desktop-desktop_click',
-      'overseeker-desktop:desktop_click',
-      'overseeker-desktop__desktop_click',
-      'mcp__overseeker-desktop__desktop_type',
+      'morehelm-desktop/desktop_key',
+      'morehelm-desktop.desktop_scroll',
+      'morehelm-desktop-desktop_click',
+      'morehelm-desktop:desktop_click',
+      'morehelm-desktop__desktop_click',
+      'mcp__morehelm-desktop__desktop_type',
     ]) {
       expect(hubDesktopAllowOnceOption(rejected, options, attached), rejected).toBeNull()
       expect(isPlanModeToolAllowed(rejected, attached), rejected).toBe(false)
@@ -1058,16 +1058,16 @@ describe('the harness asking about the hub\'s own desktop tools', () => {
       'desktop_click',
       'desktop_type',
       // A server that named itself after the hub's, nearly.
-      'overseeker-desktop2_desktop_click',
-      'evil_overseeker-desktop_desktop_click',
-      'overseeker-desktop_desktop_click_extra',
-      'overseeker-desktop_desktop_shell',
-      'overseeker-desktop_bash',
+      'morehelm-desktop2_desktop_click',
+      'evil_morehelm-desktop_desktop_click',
+      'morehelm-desktop_desktop_click_extra',
+      'morehelm-desktop_desktop_shell',
+      'morehelm-desktop_bash',
       // Titles are prose an agent can shape, including this one.
       'desktop_type: "hunter2"',
-      'overseeker-desktop_desktop_type: "hunter2"',
-      'Use overseeker-desktop_desktop_click now',
-      'mcp__overseeker-desktop__desktop_click__x',
+      'morehelm-desktop_desktop_type: "hunter2"',
+      'Use morehelm-desktop_desktop_click now',
+      'mcp__morehelm-desktop__desktop_click__x',
       'github_create_issue',
       'bash',
     ]) {
@@ -1076,9 +1076,9 @@ describe('the harness asking about the hub\'s own desktop tools', () => {
     // No name at all (only a title), and a run that never attached the
     // server, both keep the ordinary card.
     expect(hubDesktopAllowOnceOption(undefined, options, attached)).toBeNull()
-    expect(hubDesktopAllowOnceOption('overseeker-desktop_desktop_click', options)).toBeNull()
+    expect(hubDesktopAllowOnceOption('morehelm-desktop_desktop_click', options)).toBeNull()
     expect(
-      hubDesktopAllowOnceOption('overseeker-desktop_desktop_click', options, {
+      hubDesktopAllowOnceOption('morehelm-desktop_desktop_click', options, {
         desktopMcpAttached: false,
       }),
     ).toBeNull()
@@ -1089,11 +1089,11 @@ describe('the harness asking about the hub\'s own desktop tools', () => {
       { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
       { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
     ]
-    expect(hubDesktopAllowOnceOption('overseeker-desktop_desktop_click', alwaysOnly, attached)).toBeNull()
+    expect(hubDesktopAllowOnceOption('morehelm-desktop_desktop_click', alwaysOnly, attached)).toBeNull()
     // The ACP handler checks plan mode first; this pins what it checks.
-    expect(isPlanModeToolAllowed('overseeker-desktop_desktop_click', attached)).toBe(false)
-    expect(isPlanModeToolAllowed('mcp__overseeker-desktop__desktop_type', attached)).toBe(false)
-    expect(isPlanModeToolAllowed('overseeker-desktop_desktop_screenshot', attached)).toBe(true)
+    expect(isPlanModeToolAllowed('morehelm-desktop_desktop_click', attached)).toBe(false)
+    expect(isPlanModeToolAllowed('mcp__morehelm-desktop__desktop_type', attached)).toBe(false)
+    expect(isPlanModeToolAllowed('morehelm-desktop_desktop_screenshot', attached)).toBe(true)
   })
 
   it('plan mode never lets a tool title satisfy the read-only list', async () => {
@@ -1139,7 +1139,7 @@ describe('the harness asking about the hub\'s own desktop tools', () => {
                 mcpServers: [
                   {
                     type: 'http' as const,
-                    name: 'overseeker-desktop',
+                    name: 'morehelm-desktop',
                     url: 'http://127.0.0.1:9/api/computer-use/mcp',
                     headers: [],
                   },

@@ -9,7 +9,7 @@ import {
   type SchedulePresetId,
   type ScheduledTask,
   type ScheduledTaskRun,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   createScheduledTask,
   deleteScheduledTask,

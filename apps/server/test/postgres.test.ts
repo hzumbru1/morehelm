@@ -1,7 +1,7 @@
 /**
  * Postgres dialect + migration tests.
  *
- * Overseeker has a single async Postgres dialect (`src/db.ts`):
+ * MoreHelm has a single async Postgres dialect (`src/db.ts`):
  *   - production: a `pg.Pool` when `DATABASE_URL` is `postgres://...`;
  *   - tests/local: embedded in-memory PGlite, same SQL and same facade.
  *
@@ -16,7 +16,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 import { Pool, type PoolClient } from 'pg'
-import type { Conversation, Device, SessionUser } from '@overseeker/shared'
+import type { Conversation, Device, SessionUser } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import type { Db } from '../src/db.js'
 import {
@@ -89,19 +89,19 @@ describe('postgres dialect', () => {
 
       expect(isPostgresUrl(':memory:')).toBe(false)
       expect(isPostgresUrl('')).toBe(false)
-      expect(isPostgresUrl('postgres://user:pass@localhost:5432/overseeker')).toBe(true)
-      expect(isPostgresUrl('postgresql://localhost/overseeker')).toBe(true)
-      expect(isPostgresUrl('POSTGRESQL://localhost/overseeker')).toBe(true)
+      expect(isPostgresUrl('postgres://user:pass@localhost:5432/morehelm')).toBe(true)
+      expect(isPostgresUrl('postgresql://localhost/morehelm')).toBe(true)
+      expect(isPostgresUrl('POSTGRESQL://localhost/morehelm')).toBe(true)
 
-      process.env.DATABASE_URL = 'postgres://env-host/overseeker'
-      expect(resolveDatabaseUrl()).toBe('postgres://env-host/overseeker')
+      process.env.DATABASE_URL = 'postgres://env-host/morehelm'
+      expect(resolveDatabaseUrl()).toBe('postgres://env-host/morehelm')
       // An explicit argument (even with whitespace) wins over the environment.
       expect(resolveDatabaseUrl('  postgres://explicit-host/db  ')).toBe(
         'postgres://explicit-host/db',
       )
       // null/undefined fall through to the environment.
-      expect(resolveDatabaseUrl(null)).toBe('postgres://env-host/overseeker')
-      expect(resolveDatabaseUrl(undefined)).toBe('postgres://env-host/overseeker')
+      expect(resolveDatabaseUrl(null)).toBe('postgres://env-host/morehelm')
+      expect(resolveDatabaseUrl(undefined)).toBe('postgres://env-host/morehelm')
     } finally {
       if (previous === undefined) delete process.env.DATABASE_URL
       else process.env.DATABASE_URL = previous
@@ -304,7 +304,7 @@ describe('postgres dialect', () => {
     const endSpy = vi.spyOn(Pool.prototype, 'end').mockResolvedValue()
     let db: Db | undefined
     try {
-      db = await createDb('postgres://overseeker.invalid/test')
+      db = await createDb('postgres://morehelm.invalid/test')
       await migrate(db)
 
       // createDb() and the explicit migrate() each use one client/transaction.

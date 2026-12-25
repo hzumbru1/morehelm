@@ -1,20 +1,20 @@
 # Cross-platform deployment
 
-How to install Overseeker on macOS, Windows and Linux (bundled one-command
+How to install MoreHelm on macOS, Windows and Linux (bundled one-command
 installer, bare Node, or Docker), use other machines as device hosts through
 Open Terminal, and open the app on a phone as a PWA over a user-managed
 Tailscale tailnet.
 
-Overseeker targets Node.js 24+ across macOS, Linux, and Windows, and ships a
+MoreHelm targets Node.js 24+ across macOS, Linux, and Windows, and ships a
 Docker image (`node:24-bookworm-slim`) alongside per-user installers for Unix
 (`scripts/install/install.sh`) and Windows (`scripts/install/install.ps1`).
 See §8 for platform notes and [`scripts/install/README.md`](../scripts/install/README.md)
 for installer options and `-DryRun` / `--dry-run` validation.
 
-Overseeker is three things on the network:
+MoreHelm is three things on the network:
 
 ```
- phone / laptop / tablet ── HTTPS or tailnet ──► Overseeker server  (Node + Postgres)
+ phone / laptop / tablet ── HTTPS or tailnet ──► MoreHelm server  (Node + Postgres)
                                                      │  serves API + built SPA
                                                      │  talks to devices
                                                      ▼
@@ -32,7 +32,7 @@ Overseeker is three things on the network:
   **Devices**. The built-in `local` device opens a shell on the server host
   itself.
 - **Phone/PWA** — the same web UI, reachable over Tailscale and installed to the
-  home screen. Overseeker does not create tunnels or manage the tailnet.
+  home screen. MoreHelm does not create tunnels or manage the tailnet.
 
 ---
 
@@ -40,36 +40,36 @@ Overseeker is three things on the network:
 
 `scripts/install/install.sh` (macOS, Linux) and
 `scripts/install/install.ps1` (Windows) install a complete machine —
-the **hub** (Overseeker server + Open Terminal) or a **node** (device host) —
+the **hub** (MoreHelm server + Open Terminal) or a **node** (device host) —
 without `sudo`/administrator rights, entirely under a per-user prefix. They
 install everything except Tailscale.
 
 macOS / Linux — hub:
 
 ```sh
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git ~/.overseeker/src && bash ~/.overseeker/src/scripts/install/install.sh --mode hub
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh --mode hub
 ```
 
 macOS / Linux — node:
 
 ```sh
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git ~/.overseeker/src && bash ~/.overseeker/src/scripts/install/install.sh --mode node
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh --mode node
 ```
 
 Windows (PowerShell) — hub:
 
 ```powershell
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git "$env:USERPROFILE\.overseeker\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.overseeker\src\scripts\install\install.ps1" -Mode hub
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode hub
 ```
 
 Windows — node:
 
 ```powershell
-git clone --depth 1 https://github.com/hzumbru1/overseeker.git "$env:USERPROFILE\.overseeker\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.overseeker\src\scripts\install\install.ps1" -Mode node
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode node
 ```
 
-The repository checkout lives directly at `~/.overseeker/src` (Windows:
-`%USERPROFILE%\.overseeker\src`). The installer updates that checkout
+The repository checkout lives directly at `~/.morehelm/src` (Windows:
+`%USERPROFILE%\.morehelm\src`). The installer updates that checkout
 on re-runs; **to upgrade, re-run only the installer command** (the trailing
 `bash …` / `powershell …`), because the leading `git clone` fails once the
 destination exists.
@@ -85,7 +85,7 @@ destination exists.
 | uv + Open Terminal | uv 0.13.15 pinned + SHA-256 verified; `uv tool install 'open-terminal==0.18.9'`, shim in `<prefix>/bin` (Windows: `%USERPROFILE%\.local\bin`) |
 | Open Terminal API token | `<prefix>/etc/open-terminal.env` (mode 600); Windows: `<root>\open-terminal.key` (current-user ACL) |
 | Persistent database | `<prefix>/data` via `DATABASE_URL=pglite://<prefix>/data` (Windows: `<root>\data`) |
-| Launchers + services | `<prefix>/bin/overseeker-server`, `overseeker-terminal`; launchd agents, systemd user units or Scheduled Tasks (below) |
+| Launchers + services | `<prefix>/bin/morehelm-server`, `morehelm-terminal`; launchd agents, systemd user units or Scheduled Tasks (below) |
 
 **Ports and URLs.** The hub listens on `127.0.0.1:8787` (web UI, API, WebSocket)
 and Open Terminal on `127.0.0.1:18080` (device panes). Both bind loopback by
@@ -105,7 +105,7 @@ sensitive material.
 **Default database.** Hub mode sets
 `DATABASE_URL=pglite://<prefix>/data` — a persistent, embedded Postgres in the
 prefix. It needs no database server, survives restarts and is flushed on
-shutdown; only one Overseeker server process may use a directory at a time. Edit
+shutdown; only one MoreHelm server process may use a directory at a time. Edit
 `<prefix>/etc/hub.env` (or the `windows-task.ps1` assignment) to use a
 `postgres://…` server instead; `:memory:` is in-memory and data is lost on exit.
 
@@ -113,9 +113,9 @@ shutdown; only one Overseeker server process may use a directory at a time. Edit
 
 | OS | Hub service | Device service | Status / restart |
 | --- | --- | --- | --- |
-| macOS | launchd agent `dev.overseeker.server` | `dev.overseeker.open-terminal` | `launchctl print gui/$(id -u)/dev.overseeker.server`, `launchctl kickstart -k gui/$(id -u)/dev.overseeker.server` |
-| Linux (systemd `--user`) | `overseeker-server.service` | `overseeker-open-terminal.service` | `systemctl --user status overseeker-server.service`, `systemctl --user restart overseeker-server.service` |
-| Windows | Scheduled Task `Overseeker Server` | `Overseeker Open Terminal` | `Get-ScheduledTask -TaskName 'Overseeker Server'`, `Start-ScheduledTask` / `Stop-ScheduledTask` |
+| macOS | launchd agent `dev.morehelm.server` | `dev.morehelm.open-terminal` | `launchctl print gui/$(id -u)/dev.morehelm.server`, `launchctl kickstart -k gui/$(id -u)/dev.morehelm.server` |
+| Linux (systemd `--user`) | `morehelm-server.service` | `morehelm-open-terminal.service` | `systemctl --user status morehelm-server.service`, `systemctl --user restart morehelm-server.service` |
+| Windows | Scheduled Task `MoreHelm Server` | `MoreHelm Open Terminal` | `Get-ScheduledTask -TaskName 'MoreHelm Server'`, `Start-ScheduledTask` / `Stop-ScheduledTask` |
 
 Logs: `<prefix>/logs/server.log` and `open-terminal.log` (Windows:
 `<root>\logs\server.log`, `terminal.log`, plus `.error.log`/`.launcher.log`).
@@ -169,7 +169,7 @@ machines, set `HOST=0.0.0.0` (and use a firewall/ACL), or keep it on loopback an
 front it with `tailscale serve` / a reverse proxy:
 
 ```sh
-HOST=0.0.0.0 PORT=8787 PUBLIC_URL='https://overseeker.example.com' npm start -w apps/server
+HOST=0.0.0.0 PORT=8787 PUBLIC_URL='https://morehelm.example.com' npm start -w apps/server
 ```
 
 Optional convenience script: `scripts/host/bootstrap.sh` checks Node, runs
@@ -203,7 +203,7 @@ the equivalent:
    allow the port on the **Private** profile, then set `HOST`:
 
    ```powershell
-   New-NetFirewallRule -DisplayName "Overseeker 8787" -Direction Inbound `
+   New-NetFirewallRule -DisplayName "MoreHelm 8787" -Direction Inbound `
      -Protocol TCP -LocalPort 8787 -Action Allow -Profile Private
 
    $env:HOST = "0.0.0.0"
@@ -239,22 +239,22 @@ sudo apt-get update && sudo apt-get install -y build-essential python3 git
 # From the repository root:
 npm ci
 npm run build -w apps/web
-HOST=0.0.0.0 PUBLIC_URL='https://overseeker.example.com' npm start -w apps/server
+HOST=0.0.0.0 PUBLIC_URL='https://morehelm.example.com' npm start -w apps/server
 ```
 
 A minimal systemd unit (adjust `User`, `WorkingDirectory` and the npm path):
 
 ```ini
 [Unit]
-Description=Overseeker server
+Description=MoreHelm server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=overseeker
-WorkingDirectory=/opt/overseeker
-EnvironmentFile=/etc/overseeker.env
+User=morehelm
+WorkingDirectory=/opt/morehelm
+EnvironmentFile=/etc/morehelm.env
 ExecStart=/usr/bin/npm start -w apps/server
 Restart=on-failure
 KillMode=mixed
@@ -264,7 +264,7 @@ TimeoutStopSec=20
 WantedBy=multi-user.target
 ```
 
-`/etc/overseeker.env` holds `NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=8787`,
+`/etc/morehelm.env` holds `NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=8787`,
 `DATABASE_URL=…`, `PUBLIC_URL=…` and any `OIDC_*` values. Put a TLS reverse
 proxy (Caddy/nginx/`tailscale serve`) in front for anything beyond localhost;
 the app does not terminate TLS itself. Set `PUBLIC_URL=https://…` (or
@@ -282,11 +282,11 @@ stage, and produces a slim runtime image that runs
 at the repository root.
 
 ```sh
-docker build -t overseeker:latest .
+docker build -t morehelm:latest .
 docker run --rm -p 127.0.0.1:8787:8787 \
-  -e DATABASE_URL='postgres://overseeker:overseeker@host.docker.internal:5432/overseeker' \
+  -e DATABASE_URL='postgres://morehelm:morehelm@host.docker.internal:5432/morehelm' \
   -e PUBLIC_URL='http://127.0.0.1:8787' \
-  overseeker:latest
+  morehelm:latest
 curl -fsS http://127.0.0.1:8787/health
 ```
 
@@ -321,9 +321,9 @@ curl -fsS http://127.0.0.1:8787/health
 refuses to start without them, and there are deliberately no default
 credentials or keys. The remaining environment is optional (see
 `.env.example`): `POSTGRES_USER`, `POSTGRES_DB`, `PUBLIC_URL`,
-`OVERSEEKER_BIND`, `OVERSEEKER_PORT`, and `OIDC_*` (empty
+`MOREHELM_BIND`, `MOREHELM_PORT`, and `OIDC_*` (empty
 `OIDC_ISSUER`/`OIDC_CLIENT_ID` disables SSO). The app is published on loopback
-by default; set `OVERSEEKER_BIND=<tailnet-ip>` or `0.0.0.0` to reach it from
+by default; set `MOREHELM_BIND=<tailnet-ip>` or `0.0.0.0` to reach it from
 other devices. Update a running stack with `bash scripts/docker-update.sh`
 (pull + recreate, `pgdata` preserved); never `docker compose down -v` on a
 live install — that deletes the database.
@@ -356,9 +356,9 @@ what to edit there.
 
 ## 6. Device hosts (Open Terminal)
 
-Open Terminal is a separate self-hosted service that gives Overseeker a shell,
+Open Terminal is a separate self-hosted service that gives MoreHelm a shell,
 files, browser tabs and (optionally) a desktop on another machine. Install it on
-each device host; Overseeker only stores its base URL and API key.
+each device host; MoreHelm only stores its base URL and API key.
 
 > The API key grants command/file access as the Open Terminal OS user. Keep it
 > secret, bind Open Terminal to loopback or the tailnet, and don't expose it to
@@ -370,10 +370,10 @@ each device host; Overseeker only stores its base URL and API key.
 brew install uv                    # the bundled installer instead pins uv 0.13.15 and verifies its SHA-256
 uv tool install 'open-terminal==0.18.9'
 
-# local-only (Overseeker on this machine, or over an SSH/Tailscale tunnel)
+# local-only (MoreHelm on this machine, or over an SSH/Tailscale tunnel)
 open-terminal run --host 127.0.0.1 --port 18080 --api-key "$OPEN_TERMINAL_API_KEY"
 
-# reachable from another Overseeker server on the tailnet
+# reachable from another MoreHelm server on the tailnet
 open-terminal run --host "$(tailscale ip -4)" --port 18080 --api-key "$OPEN_TERMINAL_API_KEY"
 ```
 
@@ -445,8 +445,8 @@ server host (POSIX shell or Windows ComSpec/PowerShell, see §2).
 
 ## 7. Phone PWA over user-managed Tailscale
 
-Overseeker ships a web-app manifest and a production-only service worker, so
-the UI can be installed to a phone home screen. Overseeker does not create
+MoreHelm ships a web-app manifest and a production-only service worker, so
+the UI can be installed to a phone home screen. MoreHelm does not create
 tunnels, wireguard configs or ACLs — the tailnet is yours to manage.
 
 1. **Join the tailnet.** Install Tailscale on the server host and the phone,
@@ -454,7 +454,7 @@ tunnels, wireguard configs or ACLs — the tailnet is yours to manage.
    (DNS → MagicDNS). `tailscale status` should list the server by name.
 2. **Reach the server.**
    - Plain tailnet HTTP: `http://<server>.<tailnet>.ts.net:8787` (WireGuard-
-     encrypted in transit). Set `OVERSEEKER_BIND`/`HOST` so the server listens
+     encrypted in transit). Set `MOREHELM_BIND`/`HOST` so the server listens
      on the tailnet interface.
    - HTTPS (recommended, and required for the service worker/PWA install):
      ```sh
@@ -473,22 +473,22 @@ tunnels, wireguard configs or ACLs — the tailnet is yours to manage.
 4. **Restrict access with ACLs.** Example (adapt tags to your tailnet):
    ```jsonc
    {
-     "tagOwners": { "tag:overseeker": ["autogroup:admin"], "tag:device": ["autogroup:admin"] },
+     "tagOwners": { "tag:morehelm": ["autogroup:admin"], "tag:device": ["autogroup:admin"] },
      "acls": [
        // members may use the web app
-       { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:overseeker:8787"] },
-       // only the Overseeker server may reach device Open Terminal ports
-       { "action": "accept", "src": ["tag:overseeker"], "dst": ["tag:device:18080"] }
+       { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:morehelm:8787"] },
+       // only the MoreHelm server may reach device Open Terminal ports
+       { "action": "accept", "src": ["tag:morehelm"], "dst": ["tag:device:18080"] }
      ]
    }
    ```
    Put the server and device hosts behind ACL tags, and don't expose the
-   Overseeker port to the public internet.
+   MoreHelm port to the public internet.
 5. **Mixed-content caveat.** The Browser pane loads the device's capability URL
-   in an iframe. If Overseeker is served over HTTPS, the browser blocks an
+   in an iframe. If MoreHelm is served over HTTPS, the browser blocks an
    `http://` device frame ("mixed content"). Fixes: put Open Terminal behind
    HTTPS on the device (or use `tailscale serve` there too), or access
-   Overseeker over HTTP on the tailnet/localhost instead of HTTPS. Desktop,
+   MoreHelm over HTTP on the tailnet/localhost instead of HTTPS. Desktop,
    terminal and files panes are proxied by the server and are not affected.
 
 The phone experience: chats, terminals and panes work on a phone browser, but
@@ -512,7 +512,7 @@ CI can run `npm ci`, `npm run typecheck`, `npm run build -w apps/web`, and the
 Why: the terminal, e2e and remote suites spawn a real POSIX PTY and expect POSIX
 shell behavior (`$SHELL`, `/bin/zsh` fallbacks, Unix sockets/ports). PGlite is
 WASM, so no external database service is required in CI. When changing
-`Dockerfile`, verify it locally with `docker build -t overseeker:latest .` from
+`Dockerfile`, verify it locally with `docker build -t morehelm:latest .` from
 the repository root, and let `docker compose up -d --build` pick it up for
 deployments.
 
@@ -539,38 +539,38 @@ Backing up the bundled installer's persistent embedded database means copying
 
 ```sh
 # macOS (stop the hub agent, copy the data directory, start it again)
-launchctl bootout gui/$(id -u)/dev.overseeker.server 2>/dev/null || true
-cp -a ~/.overseeker/data "$HOME/overseeker-data-$(date +%F)"
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.overseeker.server.plist
+launchctl bootout gui/$(id -u)/dev.morehelm.server 2>/dev/null || true
+cp -a ~/.morehelm/data "$HOME/morehelm-data-$(date +%F)"
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.morehelm.server.plist
 
 # Linux (systemd user unit)
-systemctl --user stop overseeker-server.service
-cp -a ~/.overseeker/data "$HOME/overseeker-data-$(date +%F)"
-systemctl --user start overseeker-server.service
+systemctl --user stop morehelm-server.service
+cp -a ~/.morehelm/data "$HOME/morehelm-data-$(date +%F)"
+systemctl --user start morehelm-server.service
 ```
 
 ```powershell
 # Windows
-Stop-ScheduledTask -TaskName 'Overseeker Server'
-Copy-Item "$env:USERPROFILE\.overseeker\data" "$env:USERPROFILE\overseeker-data-$(Get-Date -Format yyyy-MM-dd)" -Recurse
-Start-ScheduledTask -TaskName 'Overseeker Server'
+Stop-ScheduledTask -TaskName 'MoreHelm Server'
+Copy-Item "$env:USERPROFILE\.morehelm\data" "$env:USERPROFILE\morehelm-data-$(Get-Date -Format yyyy-MM-dd)" -Recurse
+Start-ScheduledTask -TaskName 'MoreHelm Server'
 ```
 
 Docker Compose:
 
 ```sh
 # logical dump (recommended; restores into a same-or-later Postgres 16)
-docker compose exec -T postgres pg_dump -U overseeker -d overseeker -Fc \
-  > overseeker-$(date +%F).dump
+docker compose exec -T postgres pg_dump -U morehelm -d morehelm -Fc \
+  > morehelm-$(date +%F).dump
 
 # restore after recreating the stack
 docker compose up -d postgres
-docker compose exec -T postgres pg_restore -U overseeker -d overseeker --clean --if-exists \
-  < overseeker-<YYYY-MM-DD>.dump
+docker compose exec -T postgres pg_restore -U morehelm -d morehelm --clean --if-exists \
+  < morehelm-<YYYY-MM-DD>.dump
 
 # or snapshot the volume while the stack is stopped
 docker compose stop app postgres
-docker run --rm -v overseeker_pgdata:/data -v "$PWD":/backup alpine \
+docker run --rm -v morehelm_pgdata:/data -v "$PWD":/backup alpine \
   tar czf /backup/pgdata-$(date +%F).tgz -C /data .
 docker compose start postgres app
 ```
@@ -606,15 +606,15 @@ archiving or point-in-time recovery.
 | Symptom | Fix |
 | --- | --- |
 | `node-pty` build error during `npm ci` | macOS: `xcode-select --install`. Linux: `build-essential python3 make g++`. Windows: install VS Build Tools (C++ workload) or rely on the win32 prebuilds. Then `rm -rf node_modules && npm ci` at the repository root. |
-| `git clone` fails: destination already exists | `~/.overseeker/src` is already a checkout. Upgrade by re-running only the installer command (see §0); the installer updates that checkout itself. |
+| `git clone` fails: destination already exists | `~/.morehelm/src` is already a checkout. Upgrade by re-running only the installer command (see §0); the installer updates that checkout itself. |
 | Bundled-install hub serves the API but the UI is 404 | Hub mode builds the SPA itself; re-run the installer and check `<prefix>/logs/server.log`. The built bundle is at `<prefix>/src/apps/web/dist` (`WEB_DIST` in `hub.env`). |
-| Windows Scheduled Task won't start or the service exits | Check `<root>\logs\server.launcher.log` and `terminal.error.log`; confirm `node-path.txt`/`open-terminal-path.txt` point at existing executables and that the task runs only when the user is logged on (`Get-ScheduledTask -TaskName 'Overseeker Server'`). |
+| Windows Scheduled Task won't start or the service exits | Check `<root>\logs\server.launcher.log` and `terminal.error.log`; confirm `node-path.txt`/`open-terminal-path.txt` point at existing executables and that the task runs only when the user is logged on (`Get-ScheduledTask -TaskName 'MoreHelm Server'`). |
 | Local terminal fails immediately on Windows | Check `%ComSpec%` / PowerShell is on `PATH`; the terminal spawns `ComSpec` (fallback `powershell.exe -NoLogo`). For PowerShell 7, set `ComSpec` to the shim or run the server from a PowerShell session where `pwsh` resolves. |
 | Docker container healthy but UI is API-only/404 | The static SPA must be served from `apps/web/dist`; build it (`npm run build -w apps/web`) so the image contains it, and start the server from the app root (`/app` in the image). |
 | `docker compose` says `unknown command` | The Compose v2 plugin isn't installed; use standalone `docker-compose`, or install the plugin (`docker-compose-plugin`). |
-| App unreachable from phone over Tailscale | Server must bind the tailnet interface: `HOST=0.0.0.0` / `OVERSEEKER_BIND=<tailnet-ip>`, host firewall allows :8787, and ACLs allow the source device. Try `curl http://<server>:8787/health` from the phone's tailnet context. |
+| App unreachable from phone over Tailscale | Server must bind the tailnet interface: `HOST=0.0.0.0` / `MOREHELM_BIND=<tailnet-ip>`, host firewall allows :8787, and ACLs allow the source device. Try `curl http://<server>:8787/health` from the phone's tailnet context. |
 | PWA doesn't install / no offline page | Service worker needs a secure context: use `tailscale serve` (HTTPS) or localhost. Plain-HTTP tailnet URLs fall back to a home-screen bookmark. |
-| Browser pane says "Mixed content" | Page is HTTPS and the device iframe is HTTP; serve the device over HTTPS or access Overseeker over HTTP on the tailnet/localhost. |
+| Browser pane says "Mixed content" | Page is HTTPS and the device iframe is HTTP; serve the device over HTTPS or access MoreHelm over HTTP on the tailnet/localhost. |
 | Device panes 502 | The server can't route to the device base URL or the token is wrong: check `baseUrl` from the server's network namespace, that `open-terminal run` is listening, and the `--api-key`. |
 | OIDC redirect URI mismatch after a deploy | `PUBLIC_URL` changed (HTTP→HTTPS, new hostname); set it to the exact external origin and re-register `${PUBLIC_URL}/api/auth/oidc/callback` at the IdP. |
 | Windows service/terminal session issues | Desktop/browser panes need an interactive logged-in session; run Open Terminal as that user (Task Scheduler "Run only when user is logged on"), or use WSL2/Linux. |

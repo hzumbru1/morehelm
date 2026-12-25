@@ -5,7 +5,7 @@
  * Tool names and arguments come from the agent, so everything here is a best
  * guess from known shapes: anything unknown keeps the name the agent gave it.
  */
-import type { MessagePart, MessageTextPart, MessageThinkingPart, MessageToolPart } from '@overseeker/shared'
+import type { MessagePart, MessageTextPart, MessageThinkingPart, MessageToolPart } from '@morehelm/shared'
 import { computeUnifiedDiff, editTargetPath } from './components/DiffView.js'
 
 type StepKind = 'read' | 'search' | 'list' | 'fetch' | 'web' | 'edit' | 'write' | 'run' | 'plan' | 'other'

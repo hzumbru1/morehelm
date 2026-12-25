@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import type { StreamEvent } from '@overseeker/shared'
+import type { StreamEvent } from '@morehelm/shared'
 import { AcpHarness } from '../src/acp/acp.js'
 import { markdownToPdf, slidesToPdf, MAX_EXPORT_SLIDES } from '../src/artifact-export.js'
 import { writeAudit } from '../src/audit.js'

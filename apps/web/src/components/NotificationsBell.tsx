@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { AppNotification } from '@overseeker/shared'
+import type { AppNotification } from '@morehelm/shared'
 import {
   actOnNotification,
   errorMessage,

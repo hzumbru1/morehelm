@@ -11,7 +11,7 @@
  * - `DELETE /api/oauth-connectors/apps/:id/connections/:userId` org owners/admins disconnect a member's sealed tokens (disconnect-only)
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { isNativeOAuthConnectorProvider } from '@overseeker/shared'
+import { isNativeOAuthConnectorProvider } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

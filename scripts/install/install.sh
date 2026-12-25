@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# Overseeker one-command installer — macOS and Linux.
+# MoreHelm one-command installer — macOS and Linux.
 #
-# Installs a complete Overseeker machine without sudo, entirely under a
-# per-user prefix (default ~/.overseeker):
+# Installs a complete MoreHelm machine without sudo, entirely under a
+# per-user prefix (default ~/.morehelm):
 #
 #   --mode hub (default)
-#     Overseeker server (hub) + Open Terminal, on this machine:
+#     MoreHelm server (hub) + Open Terminal, on this machine:
 #       * Node.js >= 24.9 — downloads the official Node 24.22.3 tarball
 #         (SHA-256 verified) into <prefix>/node when no suitable Node exists;
-#       * the Overseeker repository at <prefix>/src, cloned/updated with git
-#         (legacy checkouts with the app at <prefix>/src/overseeker are also
+#       * the MoreHelm repository at <prefix>/src, cloned/updated with git
+#         (legacy checkouts with the app at <prefix>/src/morehelm are also
 #         supported);
 #       * npm ci + the web bundle build (src/apps/web/dist);
 #       * uv + Open Terminal (the device runtime), an API key, launchers;
 #       * launchd user agents (macOS) or systemd --user units (Linux) for
-#         Open Terminal and the Overseeker server.
+#         Open Terminal and the MoreHelm server.
 #
 #   --mode node
-#     Device host only: uv + Open Terminal + its service. No Overseeker
+#     Device host only: uv + Open Terminal + its service. No MoreHelm
 #     server, no source checkout, no Node.js. Prints the device URL and token
 #     to add to an existing hub. This is the mode the hub's pairing wizard
 #     pipes over curl, and it works on a bare machine because the hub named
@@ -32,7 +32,7 @@
 #   scripts/install/install.sh                    # full hub install on this machine
 #   scripts/install/install.sh --mode node        # device host only
 #   scripts/install/install.sh --dry-run          # print every action, change nothing
-#   OVERSEEKER_PREFIX=/srv/me/overseeker scripts/install/install.sh
+#   MOREHELM_PREFIX=/srv/me/morehelm scripts/install/install.sh
 #
 # The installer is idempotent (re-run it to repair or reconfigure), non-destructive
 # (existing files are backed up before replacement; it never deletes the
@@ -47,7 +47,7 @@ set -euo pipefail
 # Constants (override the ones that make sense via environment/flags)
 # --------------------------------------------------------------------------
 INSTALLER_VERSION="0.1.3"
-DEFAULT_REPO="hzumbru1/overseeker"
+DEFAULT_REPO="hzumbru1/morehelm"
 DEFAULT_BRANCH="main"
 NODE_BUNDLE_VERSION="24.22.3"
 NODE_MIN_VERSION="24.9.0"
@@ -70,26 +70,26 @@ UV_VERSION="0.13.15"
 # to $OpenCodeVersion in install.ps1.
 OPENCODE_VERSION="2.6.7"
 UV_DIST_URL="https://github.com/astral-sh/uv/releases/download"
-HUB_LABEL="dev.overseeker.server"
-TERMINAL_LABEL="dev.overseeker.open-terminal"
-HUB_UNIT="overseeker-server.service"
-TERMINAL_UNIT="overseeker-open-terminal.service"
+HUB_LABEL="dev.morehelm.server"
+TERMINAL_LABEL="dev.morehelm.open-terminal"
+HUB_UNIT="morehelm-server.service"
+TERMINAL_UNIT="morehelm-open-terminal.service"
 
 # --------------------------------------------------------------------------
-# Defaults (flags and OVERSEEKER_* variables override these)
+# Defaults (flags and MOREHELM_* variables override these)
 # --------------------------------------------------------------------------
 MODE="hub"
-SOURCE_RAW="${OVERSEEKER_SOURCE:-}"
-PREFIX_RAW="${OVERSEEKER_PREFIX:-$HOME/.overseeker}"
-REPO="${OVERSEEKER_REPO:-$DEFAULT_REPO}"
-BRANCH="${OVERSEEKER_BRANCH:-$DEFAULT_BRANCH}"
-HUB_HOST="${OVERSEEKER_HOST:-$DEFAULT_HUB_HOST}"
-HUB_PORT="${OVERSEEKER_PORT:-$DEFAULT_HUB_PORT}"
-PUBLIC_URL="${OVERSEEKER_PUBLIC_URL:-}"
-TERMINAL_BIND="${OVERSEEKER_TERMINAL_BIND:-$DEFAULT_TERMINAL_BIND}"
+SOURCE_RAW="${MOREHELM_SOURCE:-}"
+PREFIX_RAW="${MOREHELM_PREFIX:-$HOME/.morehelm}"
+REPO="${MOREHELM_REPO:-$DEFAULT_REPO}"
+BRANCH="${MOREHELM_BRANCH:-$DEFAULT_BRANCH}"
+HUB_HOST="${MOREHELM_HOST:-$DEFAULT_HUB_HOST}"
+HUB_PORT="${MOREHELM_PORT:-$DEFAULT_HUB_PORT}"
+PUBLIC_URL="${MOREHELM_PUBLIC_URL:-}"
+TERMINAL_BIND="${MOREHELM_TERMINAL_BIND:-$DEFAULT_TERMINAL_BIND}"
 TERMINAL_BIND_EXPLICIT=0
-if [ -n "${OVERSEEKER_TERMINAL_BIND:-}" ]; then TERMINAL_BIND_EXPLICIT=1; fi
-TERMINAL_PORT="${OVERSEEKER_TERMINAL_PORT:-$DEFAULT_TERMINAL_PORT}"
+if [ -n "${MOREHELM_TERMINAL_BIND:-}" ]; then TERMINAL_BIND_EXPLICIT=1; fi
+TERMINAL_PORT="${MOREHELM_TERMINAL_PORT:-$DEFAULT_TERMINAL_PORT}"
 DRY_RUN=0
 DO_SERVICES=1
 BUNDLE_NODE=0
@@ -98,10 +98,10 @@ AUTO_CONNECT_HUB_TERMINAL=1
 AUTO_CONNECT_HUB_TERMINAL_EXPLICIT=0
 ALLOW_LOCAL_TERMINAL_OPT=""
 ALLOW_LOCAL_TERMINAL_EXPLICIT=0
-SANDBOX_MODE="${OVERSEEKER_SANDBOX:-none}"
-SANDBOX_BACKEND="${OVERSEEKER_SANDBOX_BACKEND:-auto}"
-SANDBOX_NETWORK="${OVERSEEKER_SANDBOX_NETWORK:-none}"
-SANDBOX_ROOT_RAW="${OVERSEEKER_SANDBOX_ROOT:-}"
+SANDBOX_MODE="${MOREHELM_SANDBOX:-none}"
+SANDBOX_BACKEND="${MOREHELM_SANDBOX_BACKEND:-auto}"
+SANDBOX_NETWORK="${MOREHELM_SANDBOX_NETWORK:-none}"
+SANDBOX_ROOT_RAW="${MOREHELM_SANDBOX_ROOT:-}"
 SANDBOX_ROOT=""
 SANDBOX_EFFECTIVE_BACKEND="none"
 SANDBOX_RUNTIME_BIN=""
@@ -437,13 +437,13 @@ merge_env_file() {
 # --------------------------------------------------------------------------
 usage() {
   cat <<'USAGE'
-Overseeker installer — macOS and Linux (no sudo, per-user prefix)
+MoreHelm installer — macOS and Linux (no sudo, per-user prefix)
 
 Usage:
   install.sh [options]
 
 Modes:
-  --mode hub    (default) Overseeker server + Open Terminal on this machine.
+  --mode hub    (default) MoreHelm server + Open Terminal on this machine.
                 Installs Node >= 24.9 (downloading the official Node 24.22.3
                 tarball into <prefix>/node if no suitable Node exists),
                 clones/updates the repository into <prefix>/src with git, runs
@@ -451,18 +451,18 @@ Modes:
                 an API key and persistent hub secrets, writes launchers/services,
                 and prints a fresh setup token once with first-account steps.
   --mode node   Device host only: uv + Open Terminal + its service. No
-                Overseeker server, no source checkout, no Node.js. Prints the
+                MoreHelm server, no source checkout, no Node.js. Prints the
                 device URL and token to add to an existing hub.
 
 Options:
-  --prefix DIR          Install prefix (default ~/.overseeker; env OVERSEEKER_PREFIX)
-  --repo OWNER/REPO     Overseeker source repository (default hzumbru1/overseeker)
+  --prefix DIR          Install prefix (default ~/.morehelm; env MOREHELM_PREFIX)
+  --repo OWNER/REPO     MoreHelm source repository (default hzumbru1/morehelm)
   --branch NAME         Branch to clone/update (default main)
   --source DIR          Use a local clone/DIR instead of cloning from GitHub.
                         DIR may be the repository root (containing apps/server)
-                        or a legacy checkout containing overseeker/apps/server.
-  --host ADDR           Hub bind address (default 127.0.0.1; env OVERSEEKER_HOST)
-  --port PORT           Hub port (default 8787; env OVERSEEKER_PORT)
+                        or a legacy checkout containing morehelm/apps/server.
+  --host ADDR           Hub bind address (default 127.0.0.1; env MOREHELM_HOST)
+  --port PORT           Hub port (default 8787; env MOREHELM_PORT)
   --public-url URL      Hub public URL (e.g. https://host.tailnet.ts.net or https://hub.example.com)
   --hub URL             Hub base URL (node mode). The service templates are
                         fetched from it when they aren't next to this script,
@@ -477,21 +477,21 @@ Options:
   --terminal-port PORT  Open Terminal port (default 18080)
   --sandbox MODE        Node sandbox level: none (default, full host — required
                         for local SolidWorks/Autodesk COM), read-only, or
-                        workspace (env OVERSEEKER_SANDBOX)
+                        workspace (env MOREHELM_SANDBOX)
   --sandbox-backend KIND
                         Sandbox backend: auto (default), container
                         (Docker/Podman), or os-native (macOS Seatbelt / Linux
-                        bwrap) (env OVERSEEKER_SANDBOX_BACKEND)
+                        bwrap) (env MOREHELM_SANDBOX_BACKEND)
   --sandbox-network MODE
                         Sandbox outbound network: none (default, macOS Seatbelt
                         loopback-only) or full (filesystem-isolated; required
                         for Container and Linux bwrap). allowlist is rejected
-                        until enforced (env OVERSEEKER_SANDBOX_NETWORK)
+                        until enforced (env MOREHELM_SANDBOX_NETWORK)
   --sandbox-root DIR    Absolute workspace directory to mount when --sandbox is
                         read-only or workspace (must not be / or $HOME;
-                        env OVERSEEKER_SANDBOX_ROOT)
+                        env MOREHELM_SANDBOX_ROOT)
   --allow-local-terminal
-                        Enable direct hub-host local devices (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1,
+                        Enable direct hub-host local devices (MOREHELM_ALLOW_LOCAL_TERMINAL=1,
                         trusted single-user hub only)
   --no-auto-connect-terminal
                         Skip writing hub Open Terminal auto-connect settings into hub.env
@@ -503,10 +503,10 @@ Options:
   -h, --help            Show this help
 
 Environment:
-  OVERSEEKER_PREFIX, OVERSEEKER_REPO, OVERSEEKER_BRANCH, OVERSEEKER_SOURCE, OVERSEEKER_HOST,
-  OVERSEEKER_PORT, OVERSEEKER_PUBLIC_URL, OVERSEEKER_TERMINAL_BIND,
-  OVERSEEKER_TERMINAL_PORT, OVERSEEKER_SANDBOX, OVERSEEKER_SANDBOX_BACKEND,
-  OVERSEEKER_SANDBOX_NETWORK, OVERSEEKER_SANDBOX_ROOT
+  MOREHELM_PREFIX, MOREHELM_REPO, MOREHELM_BRANCH, MOREHELM_SOURCE, MOREHELM_HOST,
+  MOREHELM_PORT, MOREHELM_PUBLIC_URL, MOREHELM_TERMINAL_BIND,
+  MOREHELM_TERMINAL_PORT, MOREHELM_SANDBOX, MOREHELM_SANDBOX_BACKEND,
+  MOREHELM_SANDBOX_NETWORK, MOREHELM_SANDBOX_ROOT
 
 The installer never runs sudo and never installs or configures Tailscale.
 See scripts/install/README.md for paths, service management and uninstall.
@@ -695,7 +695,7 @@ parse_args() {
         shift
         ;;
       --version)
-        printf 'overseeker-installer %s\n' "$INSTALLER_VERSION"
+        printf 'morehelm-installer %s\n' "$INSTALLER_VERSION"
         exit 0
         ;;
       -h|--help)
@@ -791,7 +791,7 @@ validate_args() {
     PUBLIC_URL="${PUBLIC_URL%/}"
   fi
   if [ -z "${PREFIX_RAW:-}" ]; then
-    PREFIX_RAW="$HOME/.overseeker"
+    PREFIX_RAW="$HOME/.morehelm"
   fi
   case "$SANDBOX_MODE" in
     none|read-only|workspace) ;;
@@ -921,7 +921,7 @@ resolve_prefix() {
     PREFIX="/"
   fi
   case "$PREFIX" in
-    "/"|"$HOME") die "refusing to use '$PREFIX' as the install prefix; choose a dedicated directory such as ~/.overseeker" ;;
+    "/"|"$HOME") die "refusing to use '$PREFIX' as the install prefix; choose a dedicated directory such as ~/.morehelm" ;;
   esac
   derive_paths
 }
@@ -929,8 +929,8 @@ resolve_prefix() {
 resolve_app_dir() {
   if [ -f "$SRC_DIR/apps/server/package.json" ]; then
     APP_DIR="$SRC_DIR"
-  elif [ -f "$SRC_DIR/overseeker/apps/server/package.json" ]; then
-    APP_DIR="$SRC_DIR/overseeker"
+  elif [ -f "$SRC_DIR/morehelm/apps/server/package.json" ]; then
+    APP_DIR="$SRC_DIR/morehelm"
   else
     APP_DIR="$SRC_DIR"
   fi
@@ -948,11 +948,11 @@ derive_paths() {
     if [ -f "$SOURCE_DIR/apps/server/package.json" ]; then
       SRC_DIR="$SOURCE_DIR"
       APP_DIR="$SOURCE_DIR"
-    elif [ -f "$SOURCE_DIR/overseeker/apps/server/package.json" ]; then
+    elif [ -f "$SOURCE_DIR/morehelm/apps/server/package.json" ]; then
       SRC_DIR="$SOURCE_DIR"
-      APP_DIR="$SOURCE_DIR/overseeker"
+      APP_DIR="$SOURCE_DIR/morehelm"
     else
-      die "--source is not an Overseeker checkout (expected apps/server/package.json or legacy overseeker/apps/server/package.json under $SOURCE_DIR)"
+      die "--source is not a MoreHelm checkout (expected apps/server/package.json or legacy morehelm/apps/server/package.json under $SOURCE_DIR)"
     fi
   else
     SRC_DIR="$PREFIX/src"
@@ -962,8 +962,8 @@ derive_paths() {
   HUB_ENV_FILE="$ETC_DIR/hub.env"
   OT_ENV_FILE="$ETC_DIR/open-terminal.env"
   INSTALL_ENV_FILE="$ETC_DIR/install.env"
-  SERVER_LAUNCHER="$BIN_DIR/overseeker-server"
-  TERMINAL_LAUNCHER="$BIN_DIR/overseeker-terminal"
+  SERVER_LAUNCHER="$BIN_DIR/morehelm-server"
+  TERMINAL_LAUNCHER="$BIN_DIR/morehelm-terminal"
   LAUNCHD_DIR="$HOME/Library/LaunchAgents"
   SYSTEMD_DIR="$HOME/.config/systemd/user"
 }
@@ -1115,7 +1115,7 @@ cleanup_stale_open_terminal_container() {
   for rt_name in docker podman; do
     rt_bin="$(command -v "$rt_name" 2>/dev/null || true)"
     if [ -n "$rt_bin" ] && container_daemon_ready "$rt_bin"; then
-      "$rt_bin" rm -f overseeker-open-terminal >/dev/null 2>&1 || true
+      "$rt_bin" rm -f morehelm-open-terminal >/dev/null 2>&1 || true
     fi
   done
 }
@@ -1228,6 +1228,10 @@ resolve_sandbox_backend() {
 
 preflight() {
   step "Checking the host"
+  # A second install beside the old one would fight it for the same ports.
+  if [ -d "$HOME/.overseeker/etc" ] && [ ! -d "$PREFIX/etc" ]; then
+    die "this computer still has Overseeker, the earlier name of MoreHelm, in ~/.overseeker. Follow docs/renamed-from-overseeker.md first, so nothing is lost."
+  fi
   case "$(uname -s)" in
     Darwin) OS="macos" ;;
     Linux) OS="linux" ;;
@@ -1242,7 +1246,7 @@ preflight() {
   esac
   log "platform: $OS/$ARCH"
   if [ "$(id -u)" -eq 0 ]; then
-    warn "running as root: the prefix and the per-user services are meant for a normal account. Run this installer as the user who will use Overseeker."
+    warn "running as root: the prefix and the per-user services are meant for a normal account. Run this installer as the user who will use MoreHelm."
   fi
   require_tool curl
   require_tool tar
@@ -1270,14 +1274,14 @@ ensure_dirs() {
 # --------------------------------------------------------------------------
 sync_source() {
   if [ -n "$SOURCE_RAW" ]; then
-    step "Using local Overseeker source at $APP_DIR"
+    step "Using local MoreHelm source at $APP_DIR"
     [ -f "$APP_DIR/package-lock.json" ] || die "package-lock.json is missing from $APP_DIR; --source must point at a complete checkout."
     SOURCE_COMMIT="$(git -C "$APP_DIR" rev-parse --short HEAD 2>/dev/null || printf 'local')"
     log "source: $APP_DIR ($SOURCE_COMMIT)"
     return 0
   fi
   repo_url="https://github.com/$REPO.git"
-  step "Syncing the Overseeker source into $SRC_DIR"
+  step "Syncing the MoreHelm source into $SRC_DIR"
   if [ -d "$SRC_DIR/.git" ]; then
     log "existing checkout found"
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1326,7 +1330,7 @@ update_source_with_git() {
   return 1
 }
 
-build_overseeker() {
+build_morehelm() {
   step "Installing npm dependencies and building the web UI"
   if [ "$DRY_RUN" -eq 0 ] && [ ! -f "$APP_DIR/package-lock.json" ]; then
     die "package-lock.json is missing from $APP_DIR; the checkout looks incomplete."
@@ -1645,20 +1649,20 @@ ensure_hub_secrets() {
     log "generated a new 32-byte INSTANCE_SECRET_KEY"
   fi
 
-  existing_setup_token="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_SETUP_TOKEN")"
+  existing_setup_token="$(read_env_value "$HUB_ENV_FILE" "MOREHELM_SETUP_TOKEN")"
   SHOW_SETUP_TOKEN=0
   if [ -n "$existing_setup_token" ]; then
     SETUP_TOKEN="$existing_setup_token"
-    log "reusing OVERSEEKER_SETUP_TOKEN from $HUB_ENV_FILE (not printing it again)"
+    log "reusing MOREHELM_SETUP_TOKEN from $HUB_ENV_FILE (not printing it again)"
   elif [ "$HUB_INSTALL_PREEXISTED" -eq 1 ]; then
     # The token protects only creation of the first user. Do not surprise an
     # existing installation by adding one; fresh configurations always get one.
     SETUP_TOKEN=""
-    log "existing hub has no setup token; leaving OVERSEEKER_SETUP_TOKEN unset"
+    log "existing hub has no setup token; leaving MOREHELM_SETUP_TOKEN unset"
   elif [ "$DRY_RUN" -eq 1 ]; then
     SETUP_TOKEN="<generated-on-first-run>"
     SHOW_SETUP_TOKEN=1
-    log "[dry-run] generate a 32-byte first-run OVERSEEKER_SETUP_TOKEN in $HUB_ENV_FILE (mode 600)"
+    log "[dry-run] generate a 32-byte first-run MOREHELM_SETUP_TOKEN in $HUB_ENV_FILE (mode 600)"
   else
     SETUP_TOKEN="$(generate_api_key)"
     SHOW_SETUP_TOKEN=1
@@ -1675,14 +1679,14 @@ build_service_path() {
 }
 
 # Open Terminal's own CORS default allows ANY origin (with credentials).
-# No supported Overseeker flow calls Open Terminal cross-origin from a
+# No supported MoreHelm flow calls Open Terminal cross-origin from a
 # browser — the hub proxies device APIs — so the installer restricts it
-# to the hub origin only (D-11). An explicit OVERSEEKER_OT_CORS_ORIGINS
+# to the hub origin only (D-11). An explicit MOREHELM_OT_CORS_ORIGINS
 # (comma-separated, Open Terminal's format) overrides the default; in
 # node mode with --hub, the pairing hub's origin is the default.
 resolve_ot_cors_origins() {
-  if [ -n "${OVERSEEKER_OT_CORS_ORIGINS:-}" ]; then
-    OT_CORS_ORIGINS="$OVERSEEKER_OT_CORS_ORIGINS"
+  if [ -n "${MOREHELM_OT_CORS_ORIGINS:-}" ]; then
+    OT_CORS_ORIGINS="$MOREHELM_OT_CORS_ORIGINS"
   elif [ -n "$PAIR_HUB_URL" ]; then
     OT_CORS_ORIGINS="$PAIR_HUB_URL"
   else
@@ -1700,11 +1704,11 @@ write_open_terminal_env() {
   if [ -n "$OPENCODE_BIN" ]; then
     kvs+=("OPEN_TERMINAL_OPENCODE_COMMAND=$(shq "$OPENCODE_BIN")")
   fi
-  kvs+=("OVERSEEKER_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
-  kvs+=("OVERSEEKER_SANDBOX_BACKEND=$(shq "$SANDBOX_BACKEND")")
-  kvs+=("OVERSEEKER_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
-  kvs+=("OVERSEEKER_SANDBOX_ROOT=$(shq "$SANDBOX_ROOT")")
-  merge_env_file "$OT_ENV_FILE" "# Open Terminal environment for the Overseeker device host.
+  kvs+=("MOREHELM_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
+  kvs+=("MOREHELM_SANDBOX_BACKEND=$(shq "$SANDBOX_BACKEND")")
+  kvs+=("MOREHELM_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
+  kvs+=("MOREHELM_SANDBOX_ROOT=$(shq "$SANDBOX_ROOT")")
+  merge_env_file "$OT_ENV_FILE" "# Open Terminal environment for the MoreHelm device host.
 # Generated by scripts/install/install.sh. Keep this file private (mode 600):
 # OPEN_TERMINAL_API_KEY grants a shell as this user. The launcher exports it
 # in the process environment and Open Terminal reads it from there; it is
@@ -1722,12 +1726,12 @@ prompt_hub_setup() {
   [ -t 0 ] && [ -t 1 ] || return 0
 
   local existing_ot_url existing_local ans
-  existing_ot_url="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_HUB_OPEN_TERMINAL_URL")"
-  existing_local="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_ALLOW_LOCAL_TERMINAL")"
+  existing_ot_url="$(read_env_value "$HUB_ENV_FILE" "MOREHELM_HUB_OPEN_TERMINAL_URL")"
+  existing_local="$(read_env_value "$HUB_ENV_FILE" "MOREHELM_ALLOW_LOCAL_TERMINAL")"
 
   if [ "$AUTO_CONNECT_HUB_TERMINAL_EXPLICIT" -eq 0 ] && [ -z "$existing_ot_url" ]; then
     printf '\n'
-    printf '    Auto-connect this computer'\''s Open Terminal device to Overseeker? [Y/n]: '
+    printf '    Auto-connect this computer'\''s Open Terminal device to MoreHelm? [Y/n]: '
     if IFS= read -r ans; then
       case "$ans" in
         [Nn]*) AUTO_CONNECT_HUB_TERMINAL=0 ;;
@@ -1737,7 +1741,7 @@ prompt_hub_setup() {
   fi
 
   if [ "$ALLOW_LOCAL_TERMINAL_EXPLICIT" -eq 0 ] && [ -z "$existing_local" ]; then
-    printf '    Trusted single-user hub: also allow direct local hub access (OVERSEEKER_ALLOW_LOCAL_TERMINAL=1)? [y/N]: '
+    printf '    Trusted single-user hub: also allow direct local hub access (MOREHELM_ALLOW_LOCAL_TERMINAL=1)? [y/N]: '
     if IFS= read -r ans; then
       case "$ans" in
         [Yy]*) ALLOW_LOCAL_TERMINAL_OPT="1" ;;
@@ -1754,7 +1758,7 @@ write_hub_env() {
   if [ -n "$ALLOW_LOCAL_TERMINAL_OPT" ]; then
     allow_local_terminal="$ALLOW_LOCAL_TERMINAL_OPT"
   else
-    allow_local_terminal="$(read_env_value "$HUB_ENV_FILE" "OVERSEEKER_ALLOW_LOCAL_TERMINAL")"
+    allow_local_terminal="$(read_env_value "$HUB_ENV_FILE" "MOREHELM_ALLOW_LOCAL_TERMINAL")"
     if [ -z "$allow_local_terminal" ]; then allow_local_terminal="0"; fi
   fi
   kvs=()
@@ -1766,24 +1770,24 @@ write_hub_env() {
   kvs+=("WEB_DIST=$(shq "$APP_DIR/apps/web/dist")")
   kvs+=("INSTANCE_SECRET_KEY=$(shq "$INSTANCE_SECRET_KEY")")
   kvs+=("ALLOW_REGISTRATION=$(shq "$allow_registration")")
-  kvs+=("OVERSEEKER_ALLOW_LOCAL_TERMINAL=$(shq "$allow_local_terminal")")
+  kvs+=("MOREHELM_ALLOW_LOCAL_TERMINAL=$(shq "$allow_local_terminal")")
   if [ "$AUTO_CONNECT_HUB_TERMINAL" -eq 1 ]; then
     hub_ot_name="$(node_display_name)"
     if [ -z "$hub_ot_name" ]; then hub_ot_name="This hub"; fi
-    kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_URL=$(shq "$DEVICE_URL")")
-    kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_TOKEN=$(shq "$API_KEY")")
-    kvs+=("OVERSEEKER_HUB_OPEN_TERMINAL_NAME=$(shq "$hub_ot_name")")
-    kvs+=("OVERSEEKER_HUB_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
-    kvs+=("OVERSEEKER_HUB_SANDBOX_BACKEND=$(shq "$(sandbox_schema_backend)")")
-    kvs+=("OVERSEEKER_HUB_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
+    kvs+=("MOREHELM_HUB_OPEN_TERMINAL_URL=$(shq "$DEVICE_URL")")
+    kvs+=("MOREHELM_HUB_OPEN_TERMINAL_TOKEN=$(shq "$API_KEY")")
+    kvs+=("MOREHELM_HUB_OPEN_TERMINAL_NAME=$(shq "$hub_ot_name")")
+    kvs+=("MOREHELM_HUB_SANDBOX_MODE=$(shq "$SANDBOX_MODE")")
+    kvs+=("MOREHELM_HUB_SANDBOX_BACKEND=$(shq "$(sandbox_schema_backend)")")
+    kvs+=("MOREHELM_HUB_SANDBOX_NETWORK=$(shq "$SANDBOX_NETWORK")")
     if [ "$SANDBOX_MODE" != "none" ]; then
-      kvs+=("OVERSEEKER_HUB_SANDBOX_ROOT=$(shq "$SANDBOX_ROOT")")
+      kvs+=("MOREHELM_HUB_SANDBOX_ROOT=$(shq "$SANDBOX_ROOT")")
     else
-      kvs+=("OVERSEEKER_HUB_SANDBOX_ROOT=$(shq "")")
+      kvs+=("MOREHELM_HUB_SANDBOX_ROOT=$(shq "")")
     fi
   fi
   if [ -n "$SETUP_TOKEN" ]; then
-    kvs+=("OVERSEEKER_SETUP_TOKEN=$(shq "$SETUP_TOKEN")")
+    kvs+=("MOREHELM_SETUP_TOKEN=$(shq "$SETUP_TOKEN")")
   fi
   # Tailscale Serve (and equivalent loopback HTTPS proxies) supplies forwarded
   # request metadata. Trust only loopback peers, and leave other explicit proxy
@@ -1795,10 +1799,10 @@ write_hub_env() {
       esac
       ;;
   esac
-  merge_env_file "$HUB_ENV_FILE" "# Overseeker hub environment.
+  merge_env_file "$HUB_ENV_FILE" "# MoreHelm hub environment.
 # Generated by scripts/install/install.sh and sourced by the hub launcher.
 # Keep this file private (mode 600): INSTANCE_SECRET_KEY seals stored device
-# credentials and OVERSEEKER_SETUP_TOKEN protects first-account creation.
+# credentials and MOREHELM_SETUP_TOKEN protects first-account creation.
 # The setup token is shown only when first generated. Existing secrets are
 # reused, never rotated by a re-run. Registration defaults to false after the
 # first account; the legacy local terminal defaults to disabled. Other lines
@@ -1812,7 +1816,7 @@ write_launchers() {
   {
     cat <<EOF
 #!/usr/bin/env bash
-# Open Terminal launcher for this Overseeker device host.
+# Open Terminal launcher for this MoreHelm device host.
 # Generated by scripts/install/install.sh — re-run the installer to regenerate.
 set -euo pipefail
 
@@ -1823,7 +1827,7 @@ EOF
     cat <<'LAUNCHER_BODY'
 
 if [ ! -f "$ENV_FILE" ]; then
-  echo "overseeker-terminal: missing environment file $ENV_FILE (re-run the installer)" >&2
+  echo "morehelm-terminal: missing environment file $ENV_FILE (re-run the installer)" >&2
   exit 1
 fi
 set -a
@@ -1832,21 +1836,21 @@ set -a
 set +a
 
 if [ -z "${OPEN_TERMINAL_API_KEY:-}" ]; then
-  echo "overseeker-terminal: OPEN_TERMINAL_API_KEY is empty in $ENV_FILE" >&2
+  echo "morehelm-terminal: OPEN_TERMINAL_API_KEY is empty in $ENV_FILE" >&2
   exit 1
 fi
 
 OT_HOST="${OPEN_TERMINAL_HOST:-127.0.0.1}"
 OT_PORT="${OPEN_TERMINAL_PORT:-18080}"
-SB_MODE="${OVERSEEKER_SANDBOX_MODE:-none}"
-SB_BACKEND="${OVERSEEKER_SANDBOX_BACKEND:-auto}"
-SB_NETWORK="${OVERSEEKER_SANDBOX_NETWORK:-none}"
-SB_ROOT="${OVERSEEKER_SANDBOX_ROOT:-}"
+SB_MODE="${MOREHELM_SANDBOX_MODE:-none}"
+SB_BACKEND="${MOREHELM_SANDBOX_BACKEND:-auto}"
+SB_NETWORK="${MOREHELM_SANDBOX_NETWORK:-none}"
+SB_ROOT="${MOREHELM_SANDBOX_ROOT:-}"
 
 # First-class No Sandbox mode (required for direct host tools / local CAD COM).
 if [ "$SB_MODE" = "none" ]; then
   if [ ! -x "$OT_BIN" ]; then
-    echo "overseeker-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
+    echo "morehelm-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
     exit 1
   fi
   # The API key travels in the environment (exported from the env file above):
@@ -1858,7 +1862,7 @@ fi
 case "$SB_MODE" in
   read-only|workspace) ;;
   *)
-    echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_MODE '$SB_MODE'; refusing to start unsandboxed" >&2
+    echo "morehelm-terminal: unknown MOREHELM_SANDBOX_MODE '$SB_MODE'; refusing to start unsandboxed" >&2
     exit 1
     ;;
 esac
@@ -1866,7 +1870,7 @@ esac
 case "$SB_BACKEND" in
   auto|container|os-native) ;;
   *)
-    echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_BACKEND '$SB_BACKEND'; refusing to start unsandboxed" >&2
+    echo "morehelm-terminal: unknown MOREHELM_SANDBOX_BACKEND '$SB_BACKEND'; refusing to start unsandboxed" >&2
     exit 1
     ;;
 esac
@@ -1874,35 +1878,35 @@ esac
 case "$SB_NETWORK" in
   none|full) ;;
   allowlist)
-    echo "overseeker-terminal: Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)." >&2
+    echo "morehelm-terminal: Network allowlist mode is not yet enforced; use 'none' (macOS Seatbelt loopback-only) or 'full' (filesystem-isolated)." >&2
     exit 1
     ;;
   *)
-    echo "overseeker-terminal: unknown OVERSEEKER_SANDBOX_NETWORK '$SB_NETWORK'; refusing to start unsandboxed" >&2
+    echo "morehelm-terminal: unknown MOREHELM_SANDBOX_NETWORK '$SB_NETWORK'; refusing to start unsandboxed" >&2
     exit 1
     ;;
 esac
 
-# Validate OVERSEEKER_SANDBOX_ROOT fail-closed before invoking any backend.
+# Validate MOREHELM_SANDBOX_ROOT fail-closed before invoking any backend.
 if [ -z "$SB_ROOT" ]; then
-  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT is required when OVERSEEKER_SANDBOX_MODE=$SB_MODE" >&2
+  echo "morehelm-terminal: MOREHELM_SANDBOX_ROOT is required when MOREHELM_SANDBOX_MODE=$SB_MODE" >&2
   exit 1
 fi
 sb_ctrl_count="$(printf '%s' "$SB_ROOT" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
 if [ "${sb_ctrl_count:-0}" -gt 0 ]; then
-  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT contains control characters; refusing to start" >&2
+  echo "morehelm-terminal: MOREHELM_SANDBOX_ROOT contains control characters; refusing to start" >&2
   exit 1
 fi
 case "$SB_ROOT" in
   /*) ;;
   *)
-    echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT must be an absolute path; refusing to start" >&2
+    echo "morehelm-terminal: MOREHELM_SANDBOX_ROOT must be an absolute path; refusing to start" >&2
     exit 1
     ;;
 esac
 case "/$SB_ROOT/" in
   */../*|*/./*)
-    echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT must not contain '..' or '.'; refusing to start" >&2
+    echo "morehelm-terminal: MOREHELM_SANDBOX_ROOT must not contain '..' or '.'; refusing to start" >&2
     exit 1
     ;;
 esac
@@ -1915,7 +1919,7 @@ check_runtime_root_not_root_or_home() {
   lower="$(printf '%s' "$candidate" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   case "$lower" in
     "/"|"/root"|"/users"|"/home")
-      echo "overseeker-terminal: refusing to mount '$candidate' as sandbox workspace" >&2
+      echo "morehelm-terminal: refusing to mount '$candidate' as sandbox workspace" >&2
       exit 1
       ;;
     "/users/"*|"/home/"*)
@@ -1924,7 +1928,7 @@ check_runtime_root_not_root_or_home() {
       case "$rest" in
         */*) ;;
         *)
-          echo "overseeker-terminal: refusing to mount bare home directory '$candidate' as sandbox workspace" >&2
+          echo "morehelm-terminal: refusing to mount bare home directory '$candidate' as sandbox workspace" >&2
           exit 1
           ;;
       esac
@@ -1936,7 +1940,7 @@ check_runtime_root_not_root_or_home() {
     if [ -z "$home_norm" ]; then home_norm="/"; fi
     home_lower="$(printf '%s' "$home_norm" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
     if [ "$lower" = "$home_lower" ]; then
-      echo "overseeker-terminal: refusing to mount \$HOME as sandbox workspace" >&2
+      echo "morehelm-terminal: refusing to mount \$HOME as sandbox workspace" >&2
       exit 1
     fi
   fi
@@ -1944,11 +1948,11 @@ check_runtime_root_not_root_or_home() {
 
 check_runtime_root_not_root_or_home "$SB_ROOT"
 if [ ! -e "$SB_ROOT" ] && [ ! -L "$SB_ROOT" ]; then
-  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT '$SB_ROOT' does not exist; create the directory first" >&2
+  echo "morehelm-terminal: MOREHELM_SANDBOX_ROOT '$SB_ROOT' does not exist; create the directory first" >&2
   exit 1
 fi
 if [ ! -d "$SB_ROOT" ]; then
-  echo "overseeker-terminal: OVERSEEKER_SANDBOX_ROOT '$SB_ROOT' is not a directory" >&2
+  echo "morehelm-terminal: MOREHELM_SANDBOX_ROOT '$SB_ROOT' is not a directory" >&2
   exit 1
 fi
 SB_ROOT="$(CDPATH= cd -P -- "$SB_ROOT" && pwd -P)"
@@ -2000,7 +2004,7 @@ case "$SB_BACKEND" in
   container)
     if [ -n "$CONTAINER_BIN" ]; then
       if [ "$SB_NETWORK" = "none" ]; then
-        echo "overseeker-terminal: Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use network 'full' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        echo "morehelm-terminal: Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use network 'full' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'." >&2
         exit 1
       fi
       CHOSEN="container"
@@ -2011,7 +2015,7 @@ case "$SB_BACKEND" in
       CHOSEN="seatbelt"
     elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
       if [ "$SB_NETWORK" = "none" ]; then
-        echo "overseeker-terminal: Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use network 'full' (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        echo "morehelm-terminal: Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use network 'full' (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'." >&2
         exit 1
       fi
       CHOSEN="bwrap"
@@ -2022,10 +2026,10 @@ case "$SB_BACKEND" in
       if [ "$SB_OS" = "Darwin" ] && [ -x "/usr/bin/sandbox-exec" ]; then
         CHOSEN="seatbelt"
       elif [ -n "$CONTAINER_BIN" ]; then
-        echo "overseeker-terminal: Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use network 'full' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        echo "morehelm-terminal: Container sandbox does not support network 'none' (a container with --network=none cannot answer host health/hub requests); use network 'full' (filesystem-isolated with loopback/Tailscale -p port binding), or macOS Seatbelt for loopback-only network 'none'." >&2
         exit 1
       elif [ "$SB_OS" = "Linux" ] && [ -n "$BWRAP_BIN" ]; then
-        echo "overseeker-terminal: Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use network 'full' (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'." >&2
+        echo "morehelm-terminal: Linux bubblewrap (bwrap) sandbox does not support network 'none' (--unshare-net isolates loopback and blocks host/hub health probes); use network 'full' (filesystem-isolated with loopback/Tailscale binding), or macOS Seatbelt for loopback-only network 'none'." >&2
         exit 1
       fi
     else
@@ -2041,13 +2045,13 @@ case "$SB_BACKEND" in
 esac
 
 if [ -z "$CHOSEN" ]; then
-  echo "overseeker-terminal: sandbox mode '$SB_MODE' (backend '$SB_BACKEND') requested, but no supported sandbox backend is available. Refusing to start unsandboxed." >&2
+  echo "morehelm-terminal: sandbox mode '$SB_MODE' (backend '$SB_BACKEND') requested, but no supported sandbox backend is available. Refusing to start unsandboxed." >&2
   exit 1
 fi
 
 if [ "$CHOSEN" = "container" ]; then
   if [ "$SB_NETWORK" != "full" ]; then
-    echo "overseeker-terminal: Container sandbox requires OVERSEEKER_SANDBOX_NETWORK=full; refusing to start." >&2
+    echo "morehelm-terminal: Container sandbox requires MOREHELM_SANDBOX_NETWORK=full; refusing to start." >&2
     exit 1
   fi
   MOUNT_OPT="rw"
@@ -2059,10 +2063,10 @@ if [ "$CHOSEN" = "container" ]; then
     *:*) PUBLISH_HOST="[$PUBLISH_HOST]" ;;
   esac
   # Stop/remove any stale container from a previous run so restarts never leak orphans.
-  "$CONTAINER_BIN" rm -f overseeker-open-terminal >/dev/null 2>&1 || true
+  "$CONTAINER_BIN" rm -f morehelm-open-terminal >/dev/null 2>&1 || true
   c_args=(
     run --rm
-    --name overseeker-open-terminal
+    --name morehelm-open-terminal
     --entrypoint open-terminal
     --cap-drop=ALL
     --security-opt=no-new-privileges
@@ -2092,7 +2096,7 @@ if [ "$CHOSEN" = "container" ]; then
 fi
 
 if [ ! -x "$OT_BIN" ]; then
-  echo "overseeker-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
+  echo "morehelm-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
   exit 1
 fi
 
@@ -2102,7 +2106,7 @@ if [ "$CHOSEN" = "seatbelt" ]; then
     anc_val="$2"
     anc_count="$(printf '%s' "$anc_val" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
     if [ "${anc_count:-0}" -gt 0 ]; then
-      echo "overseeker-terminal: $anc_label contains control characters or newlines; refusing to generate Seatbelt profile" >&2
+      echo "morehelm-terminal: $anc_label contains control characters or newlines; refusing to generate Seatbelt profile" >&2
       exit 1
     fi
   }
@@ -2114,19 +2118,19 @@ if [ "$CHOSEN" = "seatbelt" ]; then
   case "$SB_TMP" in
     /*) ;;
     *)
-      echo "overseeker-terminal: TMPDIR must be an absolute POSIX path; refusing to generate Seatbelt profile" >&2
+      echo "morehelm-terminal: TMPDIR must be an absolute POSIX path; refusing to generate Seatbelt profile" >&2
       exit 1
       ;;
   esac
   case "$SB_TMP" in
     //*)
-      echo "overseeker-terminal: TMPDIR must not start with '//'; refusing to generate Seatbelt profile" >&2
+      echo "morehelm-terminal: TMPDIR must not start with '//'; refusing to generate Seatbelt profile" >&2
       exit 1
       ;;
   esac
   case "/$SB_TMP/" in
     */../*|*/./*)
-      echo "overseeker-terminal: TMPDIR must not contain '..' or '.'; refusing to generate Seatbelt profile" >&2
+      echo "morehelm-terminal: TMPDIR must not contain '..' or '.'; refusing to generate Seatbelt profile" >&2
       exit 1
       ;;
   esac
@@ -2143,10 +2147,10 @@ if [ "$CHOSEN" = "seatbelt" ]; then
 
   # Redirect XDG writable data/state/cache into private 0700 dirs under TMPDIR
   # so opencode writes logs/state cleanly while still reading ~/.config/opencode.
-  SB_XDG_BASE="${SB_TMP}/overseeker-sandbox-xdg"
+  SB_XDG_BASE="${SB_TMP}/morehelm-sandbox-xdg"
   for sb_xdg_dir in "$SB_XDG_BASE" "$SB_XDG_BASE/data" "$SB_XDG_BASE/state" "$SB_XDG_BASE/cache"; do
     if [ -L "$sb_xdg_dir" ]; then
-      echo "overseeker-terminal: refusing to use symlinked XDG directory '$sb_xdg_dir'" >&2
+      echo "morehelm-terminal: refusing to use symlinked XDG directory '$sb_xdg_dir'" >&2
       exit 1
     fi
   done
@@ -2161,7 +2165,7 @@ if [ "$CHOSEN" = "seatbelt" ]; then
   SB_PROFILE="$SB_PROFILE_DIR/seatbelt.sb"
   if [ -L "$SB_PROFILE_DIR" ] || ! mkdir -p "$SB_PROFILE_DIR" 2>/dev/null; then
     SB_PROFILE_DIR="$SB_TMP"
-    SB_PROFILE="${SB_TMP}/overseeker-seatbelt-$(id -u).sb"
+    SB_PROFILE="${SB_TMP}/morehelm-seatbelt-$(id -u).sb"
   else
     chmod 700 "$SB_PROFILE_DIR" 2>/dev/null || true
   fi
@@ -2192,8 +2196,8 @@ if [ "$CHOSEN" = "seatbelt" ]; then
     printf '  (regex #"^/Users/[^/]+/\\.aws(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/\\.gnupg(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/Library/Keychains(/|$)")\n'
-    printf '  (regex #"^/Users/[^/]+/\\.overseeker/etc(/|$)")\n'
-    printf '  (regex #"^/Users/[^/]+/\\.overseeker/data(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.morehelm/etc(/|$)")\n'
+    printf '  (regex #"^/Users/[^/]+/\\.morehelm/data(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/\\.kube(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/\\.docker(/|$)")\n'
     printf '  (regex #"^/Users/[^/]+/\\.config/gh(/|$)")\n'
@@ -2210,7 +2214,7 @@ if [ "$CHOSEN" = "seatbelt" ]; then
               //*) ;;
               *)
                 SB_HOME_ESC="$(escape_sbpl "$SB_HOME_NORM")"
-                for sb_sec_sub in .ssh .aws .gnupg Library/Keychains .overseeker/etc .overseeker/data .kube .docker .config/gh .netrc .npmrc .pypirc; do
+                for sb_sec_sub in .ssh .aws .gnupg Library/Keychains .morehelm/etc .morehelm/data .kube .docker .config/gh .netrc .npmrc .pypirc; do
                   printf '\n  (subpath "%s/%s")' "$SB_HOME_ESC" "$sb_sec_sub"
                 done
                 ;;
@@ -2255,13 +2259,13 @@ fi
 
 if [ "$CHOSEN" = "bwrap" ]; then
   if [ "$SB_NETWORK" != "full" ]; then
-    echo "overseeker-terminal: Linux bubblewrap (bwrap) sandbox requires OVERSEEKER_SANDBOX_NETWORK=full; refusing to start." >&2
+    echo "morehelm-terminal: Linux bubblewrap (bwrap) sandbox requires MOREHELM_SANDBOX_NETWORK=full; refusing to start." >&2
     exit 1
   fi
   SB_HOME="${HOME:-/home/sandbox}"
   sb_home_ctrl="$(printf '%s' "$SB_HOME" | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d '[:space:]')"
   if [ "${sb_home_ctrl:-0}" -gt 0 ]; then
-    echo "overseeker-terminal: HOME contains control characters or newlines; refusing to start bwrap" >&2
+    echo "morehelm-terminal: HOME contains control characters or newlines; refusing to start bwrap" >&2
     exit 1
   fi
   while [ "${SB_HOME%/}" != "$SB_HOME" ]; do SB_HOME="${SB_HOME%/}"; done
@@ -2277,14 +2281,14 @@ if [ "$CHOSEN" = "bwrap" ]; then
     --dev /dev
     --proc /proc
     --tmpfs /tmp
-    --dir /tmp/overseeker-sandbox-xdg
-    --dir /tmp/overseeker-sandbox-xdg/data
-    --dir /tmp/overseeker-sandbox-xdg/state
-    --dir /tmp/overseeker-sandbox-xdg/cache
+    --dir /tmp/morehelm-sandbox-xdg
+    --dir /tmp/morehelm-sandbox-xdg/data
+    --dir /tmp/morehelm-sandbox-xdg/state
+    --dir /tmp/morehelm-sandbox-xdg/cache
     --tmpfs "$SB_HOME"
   )
   # Collect read-only tool/uv/opencode directories under $HOME while keeping
-  # ~/.ssh, ~/.aws, ~/.gnupg, ~/.overseeker/etc, and ~/.overseeker/data masked.
+  # ~/.ssh, ~/.aws, ~/.gnupg, ~/.morehelm/etc, and ~/.morehelm/data masked.
   bwrap_ro_seen=""
   add_bwrap_ro_dir() {
     local d="$1"
@@ -2294,7 +2298,7 @@ if [ "$CHOSEN" = "bwrap" ]; then
     case "$d" in
       "$SB_ROOT"|"$SB_ROOT"/*) return 0 ;;
       "$SB_HOME/.ssh"|"$SB_HOME/.ssh"/*|"$SB_HOME/.aws"|"$SB_HOME/.aws"/*|"$SB_HOME/.gnupg"|"$SB_HOME/.gnupg"/*) return 0 ;;
-      "$SB_HOME/.overseeker/etc"|"$SB_HOME/.overseeker/etc"/*|"$SB_HOME/.overseeker/data"|"$SB_HOME/.overseeker/data"/*) return 0 ;;
+      "$SB_HOME/.morehelm/etc"|"$SB_HOME/.morehelm/etc"/*|"$SB_HOME/.morehelm/data"|"$SB_HOME/.morehelm/data"/*) return 0 ;;
       "$OT_PREFIX/etc"|"$OT_PREFIX/etc"/*|"$OT_PREFIX/data"|"$OT_PREFIX/data"/*) return 0 ;;
     esac
     case ":$bwrap_ro_seen:" in
@@ -2307,7 +2311,7 @@ if [ "$CHOSEN" = "bwrap" ]; then
   OT_BIN_REAL="$(readlink -f "$OT_BIN" 2>/dev/null || true)"
   if [ -n "$OT_BIN_REAL" ]; then
     case "$OT_BIN_REAL" in
-      "$SB_HOME/.overseeker/uv"/*) add_bwrap_ro_dir "$SB_HOME/.overseeker/uv" ;;
+      "$SB_HOME/.morehelm/uv"/*) add_bwrap_ro_dir "$SB_HOME/.morehelm/uv" ;;
       "$OT_PREFIX/uv"/*) add_bwrap_ro_dir "$OT_PREFIX/uv" ;;
       "$SB_HOME/.local/share/uv"/*) add_bwrap_ro_dir "$SB_HOME/.local/share/uv" ;;
       "$SB_HOME"/*)
@@ -2315,7 +2319,7 @@ if [ "$CHOSEN" = "bwrap" ]; then
         if [ "$(basename "$ot_real_dir")" = "bin" ]; then
           ot_real_parent="$(dirname "$ot_real_dir")"
           case "$ot_real_parent" in
-            "$SB_HOME"|"$SB_HOME/.overseeker"|"$SB_HOME/.local"|"$SB_HOME/.local/share"|"$SB_HOME/.config")
+            "$SB_HOME"|"$SB_HOME/.morehelm"|"$SB_HOME/.local"|"$SB_HOME/.local/share"|"$SB_HOME/.config")
               add_bwrap_ro_dir "$ot_real_dir"
               ;;
             *) add_bwrap_ro_dir "$ot_real_parent" ;;
@@ -2328,7 +2332,7 @@ if [ "$CHOSEN" = "bwrap" ]; then
   fi
   add_bwrap_ro_dir "$OT_PREFIX/bin"
   add_bwrap_ro_dir "$OT_PREFIX/uv"
-  add_bwrap_ro_dir "$SB_HOME/.overseeker/uv"
+  add_bwrap_ro_dir "$SB_HOME/.morehelm/uv"
   add_bwrap_ro_dir "$SB_HOME/.local/bin"
   add_bwrap_ro_dir "$SB_HOME/.local/share/uv"
   add_bwrap_ro_dir "$SB_HOME/.opencode/bin"
@@ -2338,13 +2342,13 @@ if [ "$CHOSEN" = "bwrap" ]; then
   bwrap_args+=("$MOUNT_FLAG" "$SB_ROOT" "$SB_ROOT" --chdir "$SB_ROOT")
   bwrap_args+=(-- "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT")
   export TMPDIR="/tmp"
-  export XDG_DATA_HOME="/tmp/overseeker-sandbox-xdg/data"
-  export XDG_STATE_HOME="/tmp/overseeker-sandbox-xdg/state"
-  export XDG_CACHE_HOME="/tmp/overseeker-sandbox-xdg/cache"
+  export XDG_DATA_HOME="/tmp/morehelm-sandbox-xdg/data"
+  export XDG_STATE_HOME="/tmp/morehelm-sandbox-xdg/state"
+  export XDG_CACHE_HOME="/tmp/morehelm-sandbox-xdg/cache"
   exec "$BWRAP_BIN" "${bwrap_args[@]}"
 fi
 
-echo "overseeker-terminal: internal error resolving sandbox backend; refusing to start unsandboxed" >&2
+echo "morehelm-terminal: internal error resolving sandbox backend; refusing to start unsandboxed" >&2
 exit 1
 LAUNCHER_BODY
   } | write_file "$TERMINAL_LAUNCHER" 755
@@ -2352,7 +2356,7 @@ LAUNCHER_BODY
   if [ "$MODE" = "hub" ]; then
     write_file "$SERVER_LAUNCHER" 755 <<EOF
 #!/usr/bin/env bash
-# Overseeker hub server launcher.
+# MoreHelm hub server launcher.
 # Generated by scripts/install/install.sh — re-run the installer to regenerate.
 set -euo pipefail
 
@@ -2364,7 +2368,7 @@ NPM_BIN=$(shq "$NPM_BIN")
 export PATH="\$NODE_BIN_DIR:\${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
 
 if [ ! -f "\$ENV_FILE" ]; then
-  echo "overseeker-server: missing environment file \$ENV_FILE (re-run the installer)" >&2
+  echo "morehelm-server: missing environment file \$ENV_FILE (re-run the installer)" >&2
   exit 1
 fi
 set -a
@@ -2379,7 +2383,7 @@ EOF
 }
 
 write_install_info() {
-  installed_at="$(read_env_value "$INSTALL_ENV_FILE" "OVERSEEKER_INSTALLED_AT")"
+  installed_at="$(read_env_value "$INSTALL_ENV_FILE" "MOREHELM_INSTALLED_AT")"
   if [ -z "$installed_at" ]; then
     installed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   fi
@@ -2388,17 +2392,17 @@ write_install_info() {
   node_version="${NODE_VERSION_ACTUAL:-none}"
   node_bin="${NODE_BIN:-none}"
   kvs=()
-  kvs+=("OVERSEEKER_INSTALLER_VERSION=$(shq "$INSTALLER_VERSION")")
-  kvs+=("OVERSEEKER_INSTALL_MODE=$(shq "$MODE")")
-  kvs+=("OVERSEEKER_PREFIX=$(shq "$PREFIX")")
-  kvs+=("OVERSEEKER_REPO=$(shq "$REPO")")
-  kvs+=("OVERSEEKER_BRANCH=$(shq "$BRANCH")")
-  kvs+=("OVERSEEKER_SOURCE_COMMIT=$(shq "$source_commit")")
-  kvs+=("OVERSEEKER_NODE_VERSION=$(shq "$node_version")")
-  kvs+=("OVERSEEKER_NODE_BIN=$(shq "$node_bin")")
-  kvs+=("OVERSEEKER_INSTALLED_AT=$(shq "$installed_at")")
-  kvs+=("OVERSEEKER_UPDATED_AT=$(shq "$updated_at")")
-  merge_env_file "$INSTALL_ENV_FILE" "# Overseeker install metadata (written by scripts/install/install.sh).
+  kvs+=("MOREHELM_INSTALLER_VERSION=$(shq "$INSTALLER_VERSION")")
+  kvs+=("MOREHELM_INSTALL_MODE=$(shq "$MODE")")
+  kvs+=("MOREHELM_PREFIX=$(shq "$PREFIX")")
+  kvs+=("MOREHELM_REPO=$(shq "$REPO")")
+  kvs+=("MOREHELM_BRANCH=$(shq "$BRANCH")")
+  kvs+=("MOREHELM_SOURCE_COMMIT=$(shq "$source_commit")")
+  kvs+=("MOREHELM_NODE_VERSION=$(shq "$node_version")")
+  kvs+=("MOREHELM_NODE_BIN=$(shq "$node_bin")")
+  kvs+=("MOREHELM_INSTALLED_AT=$(shq "$installed_at")")
+  kvs+=("MOREHELM_UPDATED_AT=$(shq "$updated_at")")
+  merge_env_file "$INSTALL_ENV_FILE" "# MoreHelm install metadata (written by scripts/install/install.sh).
 # Informational only; nothing reads these values at run time." \
     "${kvs[@]}"
 }
@@ -2604,7 +2608,7 @@ ensure_templates() {
     mkdir -p "$TMP_DIR/templates"
     for tpl in launchd.plist.template systemd.service.template; do
       if ! gh api "repos/$REPO/contents/scripts/install/$tpl" -H 'Accept: application/vnd.github.raw' > "$TMP_DIR/templates/$tpl" 2>/dev/null \
-        && ! gh api "repos/$REPO/contents/overseeker/scripts/install/$tpl" -H 'Accept: application/vnd.github.raw' > "$TMP_DIR/templates/$tpl" 2>/dev/null; then
+        && ! gh api "repos/$REPO/contents/morehelm/scripts/install/$tpl" -H 'Accept: application/vnd.github.raw' > "$TMP_DIR/templates/$tpl" 2>/dev/null; then
         die "could not fetch $tpl from $REPO with gh api"
       fi
       if ! template_looks_right "$tpl" "$TMP_DIR/templates/$tpl"; then
@@ -2631,7 +2635,7 @@ ensure_templates() {
     fi
     die "couldn't get service templates that match this installer, so there's nothing to install a service from: $template_problems, and this machine has no authenticated gh to fall back on. Update the hub (its image or checkout needs scripts/install/) and re-run this same command, or run the installer from a current repository checkout, or install and authenticate gh. Nothing was downloaded or installed as a service yet, and re-running is safe."
   fi
-  die "service templates were not found next to this script, and no --hub was given to fetch them from. Re-run with --hub <hub base URL> (the pairing wizard's command already includes it), run the installer from a repository checkout (git clone --depth 1 https://github.com/$REPO.git ~/.overseeker/src && bash ~/.overseeker/src/scripts/install/install.sh), or install and authenticate gh."
+  die "service templates were not found next to this script, and no --hub was given to fetch them from. Re-run with --hub <hub base URL> (the pairing wizard's command already includes it), run the installer from a repository checkout (git clone --depth 1 https://github.com/$REPO.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh), or install and authenticate gh."
 }
 
 render_launchd_plist() {
@@ -2784,7 +2788,7 @@ install_services() {
     step "Skipping service installation (--no-services)"
     log "start Open Terminal manually: $(shq "$TERMINAL_LAUNCHER")"
     if [ "$MODE" = "hub" ]; then
-      log "start the Overseeker server manually: $(shq "$SERVER_LAUNCHER")"
+      log "start the MoreHelm server manually: $(shq "$SERVER_LAUNCHER")"
     fi
     return 0
   fi
@@ -2796,9 +2800,9 @@ install_services() {
       launchd_install "$HUB_LABEL" "$APP_DIR" "$LOG_DIR/server.log" /bin/bash "$SERVER_LAUNCHER"
     fi
   else
-    systemd_install "$TERMINAL_UNIT" "Open Terminal (Overseeker device host)" "$HOME" "$LOG_DIR/open-terminal.log" /bin/bash "$TERMINAL_LAUNCHER"
+    systemd_install "$TERMINAL_UNIT" "Open Terminal (MoreHelm device host)" "$HOME" "$LOG_DIR/open-terminal.log" /bin/bash "$TERMINAL_LAUNCHER"
     if [ "$MODE" = "hub" ]; then
-      systemd_install "$HUB_UNIT" "Overseeker server (hub)" "$APP_DIR" "$LOG_DIR/server.log" /bin/bash "$SERVER_LAUNCHER"
+      systemd_install "$HUB_UNIT" "MoreHelm server (hub)" "$APP_DIR" "$LOG_DIR/server.log" /bin/bash "$SERVER_LAUNCHER"
     fi
   fi
 }
@@ -2861,9 +2865,9 @@ probe_services() {
   if [ "$MODE" = "hub" ]; then
     hub_probe_host="$(probe_host "$HUB_HOST")"
     if wait_for_http "http://$hub_probe_host:$HUB_PORT/health" 60; then
-      ok "Overseeker is answering on http://$hub_probe_host:$HUB_PORT"
+      ok "MoreHelm is answering on http://$hub_probe_host:$HUB_PORT"
     else
-      warn "Overseeker did not answer on port $HUB_PORT within 60s; check $LOG_DIR/server.log"
+      warn "MoreHelm did not answer on port $HUB_PORT within 60s; check $LOG_DIR/server.log"
     fi
   fi
 }
@@ -2909,9 +2913,9 @@ print_summary() {
     fi
     cat <<EOF
 
-  ${C_BOLD}Overseeker hub installed.${C_RESET}
+  ${C_BOLD}MoreHelm hub installed.${C_RESET}
 
-  mode            hub (Overseeker server + Open Terminal on this machine)
+  mode            hub (MoreHelm server + Open Terminal on this machine)
   prefix          $PREFIX
   web UI          $HUB_URL
   device base URL $DEVICE_URL
@@ -2939,7 +2943,7 @@ EOF
   Next steps:
   1. Open $HUB_URL and sign in, or create the first account if none exists.
      If prompted for a setup token that is not shown above, retrieve
-     OVERSEEKER_SETUP_TOKEN from $HUB_ENV_FILE; it is not echoed on re-runs.
+     MOREHELM_SETUP_TOKEN from $HUB_ENV_FILE; it is not echoed on re-runs.
   2. In the Devices panel (left sidebar; owners/admins), complete and save the
      new-device form: name "This machine", kind "open-terminal", base URL
      $DEVICE_URL, token = the API token stored in $OT_ENV_FILE. Select that Open Terminal
@@ -2964,7 +2968,7 @@ EOF
   fi
   cat <<EOF
 
-  ${C_BOLD}Open Terminal installed as an Overseeker device host.${C_RESET}
+  ${C_BOLD}Open Terminal installed as a MoreHelm device host.${C_RESET}
 
   mode            node (device host only)
   prefix          $PREFIX
@@ -2982,7 +2986,7 @@ $(service_summary)
 
   Next steps:
   1. If this install printed "Paired with ..." above, the device is already
-     registered on the hub — skip this step. Otherwise, on the Overseeker
+     registered on the hub — skip this step. Otherwise, on the MoreHelm
      hub an owner/admin opens Devices, chooses "Pair a new node" and pastes
      the pairing string above — or completes the manual form: name
      "<this host>", kind "open-terminal", base URL $DEVICE_URL,
@@ -3055,7 +3059,7 @@ sandbox_policy_json() {
 pairing_string() {
   local payload
   payload="{\"v\":1,\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
-  printf 'overseeker-pair:%s' "$(printf '%s' "$payload" | base64 | tr -d '\n')"
+  printf 'morehelm-pair:%s' "$(printf '%s' "$payload" | base64 | tr -d '\n')"
 }
 
 # With --pair-code, exchange the one-time code for a device row on the hub.
@@ -3085,7 +3089,7 @@ main() {
   validate_args
   resolve_prefix
   detect_existing_hub
-  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/overseeker-install.XXXXXX")"
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/morehelm-install.XXXXXX")"
   trap cleanup EXIT
   preflight
   prompt_hub_setup
@@ -3094,7 +3098,7 @@ main() {
   if [ "$MODE" = "hub" ]; then
     ensure_node
     sync_source
-    build_overseeker
+    build_morehelm
   fi
   # Resolve the service templates before downloading anything. They're the
   # one repo file a node install can't do without, and a hub too old to

@@ -35,7 +35,7 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let autostart_enabled = autostart_is_enabled_safe(app);
     let pending_update = pending_update_version();
 
-    let show = MenuItemBuilder::with_id("show", "Show Overseeker")
+    let show = MenuItemBuilder::with_id("show", "Show MoreHelm")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let qe_accel = menu_accelerator_for_current_os(&shortcuts.quick_entry);
@@ -76,7 +76,7 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let sign_out = MenuItemBuilder::with_id("sign-out", "Sign Out")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit Overseeker")
+    let quit = MenuItemBuilder::with_id("quit", "Quit MoreHelm")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
 
@@ -116,10 +116,10 @@ pub fn refresh_tray_menu(app: &AppHandle) {
     match build_tray_menu(app) {
         Ok(menu) => {
             if let Err(e) = tray.set_menu(Some(menu)) {
-                eprintln!("[overseeker-desktop] cannot update tray menu: {e}");
+                eprintln!("[morehelm-desktop] cannot update tray menu: {e}");
             }
         }
-        Err(e) => eprintln!("[overseeker-desktop] {e}"),
+        Err(e) => eprintln!("[morehelm-desktop] {e}"),
     }
 }
 
@@ -133,7 +133,7 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(icon)
-        .tooltip("Overseeker")
+        .tooltip("MoreHelm")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
@@ -143,14 +143,14 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
             "screenshot" => crate::screenshot::capture_and_send(app),
             "launch-at-login" => {
                 if let Err(e) = toggle_autostart_safe(app) {
-                    eprintln!("[overseeker-desktop] cannot toggle launch at login: {e}");
+                    eprintln!("[morehelm-desktop] cannot toggle launch at login: {e}");
                 }
                 refresh_tray_menu(app);
             }
             "open-hub" => {
                 if let Some(hub) = resolve_hub_url(app) {
                     if let Err(e) = app.opener().open_url(hub.as_str(), None::<String>) {
-                        eprintln!("[overseeker-desktop] cannot open hub in browser: {e}");
+                        eprintln!("[morehelm-desktop] cannot open hub in browser: {e}");
                     }
                 }
             }
@@ -170,7 +170,7 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = crate::session::sign_out(&handle).await {
-                        eprintln!("[overseeker-desktop] sign out failed: {e}");
+                        eprintln!("[morehelm-desktop] sign out failed: {e}");
                     }
                 });
             }

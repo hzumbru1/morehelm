@@ -1,20 +1,20 @@
 /*
- * Overseeker in Chrome — Manifest V3 background service worker.
+ * MoreHelm in Chrome — Manifest V3 background service worker.
  *
  * Manages pairing configuration (`chrome.storage.local`), explicit per-tab
  * consent (bound to tabId + origin), heartbeat presence reporting, long-poll
- * command execution, and bounded result submission to the user's Overseeker hub.
+ * command execution, and bounded result submission to the user's MoreHelm hub.
  */
 'use strict'
 
 const STORAGE_KEYS = {
-  hubUrl: 'overseekerHubUrl',
-  bearerToken: 'overseekerBearerToken',
-  approvedTabs: 'overseekerApprovedTabs',
-  connectionState: 'overseekerConnectionState',
+  hubUrl: 'morehelmHubUrl',
+  bearerToken: 'morehelmBearerToken',
+  approvedTabs: 'morehelmApprovedTabs',
+  connectionState: 'morehelmConnectionState',
 }
 
-const KEEPALIVE_ALARM = 'overseeker-bridge-keepalive'
+const KEEPALIVE_ALARM = 'morehelm-bridge-keepalive'
 const HEARTBEAT_INTERVAL_MS = 15000
 const POLL_WAIT_MS = 20000
 const BACKOFF_MS = 5000
@@ -165,7 +165,7 @@ async function sendHeartbeat(force) {
     await postHeartbeat(hubUrl, bearerToken, approvedList)
   } catch (err) {
     if (err && err.message === 'auth_error') {
-      await setConnectionState('auth_error', 'Pairing token rejected or revoked. Generate a new token in Overseeker Account.')
+      await setConnectionState('auth_error', 'Pairing token rejected or revoked. Generate a new token in MoreHelm Account.')
     }
     throw err
   }
@@ -204,7 +204,7 @@ async function executeApprovedCommand(cmd) {
   if (!approvedEntry) {
     return {
       ok: false,
-      error: `Tab ${tabId} is not approved in Overseeker in Chrome. Open the extension popup on that tab and click "Allow Overseeker on this tab".`,
+      error: `Tab ${tabId} is not approved in MoreHelm in Chrome. Open the extension popup on that tab and click "Allow MoreHelm on this tab".`,
     }
   }
 
@@ -223,7 +223,7 @@ async function executeApprovedCommand(cmd) {
     if (!tab.active) {
       return {
         ok: false,
-        error: 'Switch to the approved tab in Chrome before capturing a screenshot so Overseeker never captures an unapproved tab.',
+        error: 'Switch to the approved tab in Chrome before capturing a screenshot so MoreHelm never captures an unapproved tab.',
       }
     }
     try {
@@ -253,10 +253,10 @@ async function executeApprovedCommand(cmd) {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       func: (toolName, toolArgs) => {
-        if (!globalThis.__overseekerContentBridge) {
+        if (!globalThis.__morehelmContentBridge) {
           return { ok: false, error: 'Content bridge failed to initialize.' }
         }
-        return globalThis.__overseekerContentBridge.execute(toolName, toolArgs)
+        return globalThis.__morehelmContentBridge.execute(toolName, toolArgs)
       },
       args: [cmd.tool, args],
     })
@@ -310,7 +310,7 @@ async function runPollLoop() {
         if (pollRes.status === 401 || pollRes.status === 403) {
           await setConnectionState(
             'auth_error',
-            'Pairing token rejected or revoked. Generate a new token in Overseeker Account.',
+            'Pairing token rejected or revoked. Generate a new token in MoreHelm Account.',
           )
           return
         }
@@ -334,7 +334,7 @@ async function runPollLoop() {
         if (err && err.name === 'AbortError') continue
         await setConnectionState(
           'error',
-          err && err.message ? err.message : 'Cannot reach Overseeker hub.',
+          err && err.message ? err.message : 'Cannot reach MoreHelm hub.',
         )
         await new Promise((r) => setTimeout(r, BACKOFF_MS))
       }
@@ -447,7 +447,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!token.startsWith('ovk_ext_') || token.length < 24) {
           sendResponse({
             ok: false,
-            error: 'Enter a valid ovk_ext_... pairing token from Overseeker Account.',
+            error: 'Enter a valid ovk_ext_... pairing token from MoreHelm Account.',
           })
           return
         }
@@ -497,7 +497,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!activeTab || !activeTab.id || !parsed) {
           sendResponse({
             ok: false,
-            error: 'Only standard http(s) web pages can be approved for Overseeker.',
+            error: 'Only standard http(s) web pages can be approved for MoreHelm.',
           })
           return
         }

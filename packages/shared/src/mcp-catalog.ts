@@ -6,7 +6,7 @@
  * - `device-local` entries stage into the workspace MCP allowlist and run
  *   locally on each member's own device (using per-user credentials under
  *   Account -> MCP credentials or the 1-click Extensions Gallery).
- * - `hub-connector` entries point to Overseeker's built-in Hub-Terminated MCP
+ * - `hub-connector` entries point to MoreHelm's built-in Hub-Terminated MCP
  *   Proxy sections (OAuth 2.1 + PKCE Connectors and self-hosted Activepieces)
  *   so raw OAuth/API tokens never leave the hub.
  */

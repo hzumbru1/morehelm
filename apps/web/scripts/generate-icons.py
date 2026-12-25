@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Overseeker PWA icons (PNG) used by manifest.webmanifest.
+"""Generate the MoreHelm PWA icons (PNG) used by manifest.webmanifest.
 
 Run from anywhere:
 
@@ -141,7 +141,7 @@ def make_icon(size: int, *, flavor: str = "tile") -> Image.Image:
 
 def favicon_svg() -> str:
     """A tiny SVG favicon matching the PNG tiles (crisp at any tab size)."""
-    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Overseeker">
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="MoreHelm">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#141b2a"/>

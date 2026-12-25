@@ -1,5 +1,5 @@
 /**
- * Upgrade/version checks for Overseeker itself and the components it
+ * Upgrade/version checks for MoreHelm itself and the components it
  * composes with (OpenChamber, OpenCode, Open Terminal).
  *
  * Checks only — nothing is ever installed or updated here. An instance admin
@@ -12,7 +12,7 @@
  *
  * How each upstream's latest version is determined:
  *
- *   Overseeker — latest GitHub release of `hzumbru1/overseeker`. The
+ *   MoreHelm — latest GitHub release of `hzumbru1/morehelm`. The
  *     installed version is the running hub's package.json version (see
  *     `src/app-version.ts`); a hub built from source between releases
  *     therefore reports "up to date" until the next release is cut.
@@ -55,7 +55,7 @@ import {
 } from './settings.js'
 
 /** Components this module can check for a newer version. */
-export type UpgradeComponentId = 'overseeker' | 'openchamber' | 'opencode' | 'open-terminal'
+export type UpgradeComponentId = 'morehelm' | 'openchamber' | 'opencode' | 'open-terminal'
 
 /** One component's installed vs latest version, as the runtime panel shows it. */
 export interface UpgradeComponentStatus {
@@ -118,8 +118,8 @@ export const OPENCODE_GITHUB_REPO = 'anomalyco/opencode'
 /** GitHub repo whose releases carry the latest Open Terminal version. */
 export const OPEN_TERMINAL_GITHUB_REPO = 'open-webui/open-terminal'
 
-/** GitHub repo whose releases carry the latest Overseeker version. */
-export const OVERSEEKER_GITHUB_REPO = 'hzumbru1/overseeker'
+/** GitHub repo whose releases carry the latest MoreHelm version. */
+export const MOREHELM_GITHUB_REPO = 'hzumbru1/morehelm'
 
 /** Options for {@link runUpgradeCheck}. Everything is injectable for tests. */
 export interface UpgradeCheckOptions {
@@ -130,7 +130,7 @@ export interface UpgradeCheckOptions {
   /** Environment read for the effective images (default: `process.env`). */
   env?: NodeJS.ProcessEnv
   /**
-   * Installed Overseeker version (default: the running hub's package.json
+   * Installed MoreHelm version (default: the running hub's package.json
    * version via {@link resolveAppVersion}; tests inject a fixed value).
    */
   appVersion?: string
@@ -185,7 +185,7 @@ export async function runUpgradeCheck(
 
   const components: UpgradeComponentStatus[] = []
   components.push(
-    await checkOverseekerComponent({ fetchImpl, appVersion: options.appVersion }),
+    await checkMoreHelmComponent({ fetchImpl, appVersion: options.appVersion }),
   )
   components.push(
     await checkImageComponent({
@@ -292,7 +292,7 @@ type LatestReleaseLookup =
   | { kind: 'not-found' }
   | { kind: 'error' }
 
-/** Detailed latest-release lookup (the Overseeker check reports 404 apart). */
+/** Detailed latest-release lookup (the MoreHelm check reports 404 apart). */
 async function fetchLatestGitHubReleaseDetailed(
   fetchImpl: typeof fetch,
   repo: string,
@@ -302,7 +302,7 @@ async function fetchLatestGitHubReleaseDetailed(
     response = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: {
         accept: 'application/vnd.github+json',
-        'user-agent': 'overseeker-upgrade-check',
+        'user-agent': 'morehelm-upgrade-check',
       },
       signal: AbortSignal.timeout(UPGRADE_CHECK_FETCH_TIMEOUT_MS),
     })
@@ -335,7 +335,7 @@ async function fetchLatestGitHubRelease(
     response = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: {
         accept: 'application/vnd.github+json',
-        'user-agent': 'overseeker-upgrade-check',
+        'user-agent': 'morehelm-upgrade-check',
       },
       signal: AbortSignal.timeout(UPGRADE_CHECK_FETCH_TIMEOUT_MS),
     })
@@ -355,17 +355,17 @@ async function fetchLatestGitHubRelease(
   return { tag: record.tag_name, htmlUrl: record.html_url }
 }
 
-/** Check Overseeker itself: latest GitHub release vs the running version. */
-async function checkOverseekerComponent(input: {
+/** Check MoreHelm itself: latest GitHub release vs the running version. */
+async function checkMoreHelmComponent(input: {
   fetchImpl: typeof fetch
   appVersion?: string
 }): Promise<UpgradeComponentStatus> {
   const installed = input.appVersion?.trim() || resolveAppVersion()
-  const lookup = await fetchLatestGitHubReleaseDetailed(input.fetchImpl, OVERSEEKER_GITHUB_REPO)
+  const lookup = await fetchLatestGitHubReleaseDetailed(input.fetchImpl, MOREHELM_GITHUB_REPO)
   if (lookup.kind === 'not-found') {
     return {
-      component: 'overseeker',
-      label: 'Overseeker',
+      component: 'morehelm',
+      label: 'MoreHelm',
       installed: installed === 'unknown' ? null : installed,
       latest: null,
       upToDate: null,
@@ -376,8 +376,8 @@ async function checkOverseekerComponent(input: {
   const latest = lookup.kind === 'ok' ? { tag: lookup.tag, htmlUrl: lookup.htmlUrl } : null
   if (!latest) {
     return {
-      component: 'overseeker',
-      label: 'Overseeker',
+      component: 'morehelm',
+      label: 'MoreHelm',
       installed: installed === 'unknown' ? null : installed,
       latest: null,
       upToDate: null,
@@ -388,8 +388,8 @@ async function checkOverseekerComponent(input: {
   }
   if (installed === 'unknown') {
     return {
-      component: 'overseeker',
-      label: 'Overseeker',
+      component: 'morehelm',
+      label: 'MoreHelm',
       installed: null,
       latest: latest.tag,
       upToDate: null,
@@ -399,8 +399,8 @@ async function checkOverseekerComponent(input: {
   }
   const compared = compareVersions(installed, latest.tag)
   return {
-    component: 'overseeker',
-    label: 'Overseeker',
+    component: 'morehelm',
+    label: 'MoreHelm',
     installed,
     latest: latest.tag,
     upToDate: compared === null ? null : compared >= 0,

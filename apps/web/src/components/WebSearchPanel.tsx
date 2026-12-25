@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { safeHttpUrl, type WebSearchProvider, type WebSearchResultItem, type WebSearchSettingsView } from '@overseeker/shared'
+import { safeHttpUrl, type WebSearchProvider, type WebSearchResultItem, type WebSearchSettingsView } from '@morehelm/shared'
 import {
   errorMessage,
   getWebSearchSettings,
@@ -86,7 +86,7 @@ export function WebSearchPanel({ canManageOrg }: WebSearchPanelProps) {
           <strong>Brave Search</strong>, or <strong>Tavily</strong>. API keys are sealed at rest
           and raw queries are never written to the audit log. Search queries leave the hub to the
           configured provider. A durable per-user daily quota is enforced
-          (<code>OVERSEEKER_WEB_SEARCH_DAILY_QUOTA</code>, default 100 searches/day).
+          (<code>MOREHELM_WEB_SEARCH_DAILY_QUOTA</code>, default 100 searches/day).
         </p>
       </div>
 

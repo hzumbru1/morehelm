@@ -6,7 +6,7 @@ import {
   type Project,
   type ResearchDepth,
   type ResearchRun,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   cancelResearchRun,
   deleteResearchRun,

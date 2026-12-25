@@ -4,7 +4,7 @@
  * pre-existing local devices (#49).
  *
  * The gate suite is the one that proves the test switch isn't a blanket
- * bypass: it deletes `OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION` and then
+ * bypass: it deletes `MOREHELM_TEST_ALLOW_LOCAL_EXECUTION` and then
  * observes the real production gate — operator flag on, org admin (not
  * instance admin) holding an old local device, every hub-host surface
  * refusing.
@@ -675,8 +675,8 @@ describe('MCP consent binding, remote SSRF, and the hub-host gate (#42/#43/#44/#
     const address = app.server.address()
     const port = typeof address === 'object' && address ? address.port : 0
     const saved = {
-      test: process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION,
-      flag: process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL,
+      test: process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION,
+      flag: process.env.MOREHELM_ALLOW_LOCAL_TERMINAL,
     }
     try {
       const alice = await signup(app, 'gate-alice@example.com', 'GateAlice')
@@ -707,8 +707,8 @@ describe('MCP consent binding, remote SSRF, and the hub-host gate (#42/#43/#44/#
 
       // The real gate now: no test switch, and the operator flag ON — the
       // exact scenario where a member's old device used to inherit a shell.
-      delete process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION
-      process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = '1'
+      delete process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION
+      process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = '1'
 
       const surfaces: Array<[string, () => Promise<{ statusCode: number; json: () => any }>]> = [
         ['provider discovery', () => app.inject({ method: 'GET', url: `/api/devices/${bobLocal.id}/providers`, headers: bob.headers })],
@@ -752,7 +752,7 @@ describe('MCP consent binding, remote SSRF, and the hub-host gate (#42/#43/#44/#
       })
       expect(aliceDirs.statusCode).toBe(200)
       // …and with the flag off, nobody gets the hub host.
-      delete process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
+      delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
       const shut = await app.inject({
         method: 'GET',
         url: `/api/devices/${aliceLocal.id}/dirs`,
@@ -760,10 +760,10 @@ describe('MCP consent binding, remote SSRF, and the hub-host gate (#42/#43/#44/#
       })
       expect(shut.statusCode).toBe(403)
     } finally {
-      if (saved.test === undefined) delete process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION
-      else process.env.OVERSEEKER_TEST_ALLOW_LOCAL_EXECUTION = saved.test
-      if (saved.flag === undefined) delete process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL
-      else process.env.OVERSEEKER_ALLOW_LOCAL_TERMINAL = saved.flag
+      if (saved.test === undefined) delete process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION
+      else process.env.MOREHELM_TEST_ALLOW_LOCAL_EXECUTION = saved.test
+      if (saved.flag === undefined) delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+      else process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = saved.flag
       await app.close()
       await db.close()
     }

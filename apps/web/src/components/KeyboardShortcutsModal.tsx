@@ -15,7 +15,7 @@ const SHORTCUTS: Array<{ keys: string; description: string }> = [
   { keys: 'Cmd/Ctrl + Backspace', description: 'Reject the edit on screen' },
 ]
 
-/** Compact cheat sheet modal listing Overseeker's keyboard shortcuts. */
+/** Compact cheat sheet modal listing MoreHelm's keyboard shortcuts. */
 export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModalProps) {
   return (
     <Dialog

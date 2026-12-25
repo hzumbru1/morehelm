@@ -512,7 +512,7 @@ async function handlePrompt(id, params) {
         sessionUpdate: 'tool_call',
         toolCallId: 'tool-1',
         title: `desktop_type: "${typed}"`,
-        name: 'overseeker-desktop_desktop_type',
+        name: 'morehelm-desktop_desktop_type',
         kind: 'other',
         status: 'pending',
         rawInput: { text: typed },
@@ -523,7 +523,7 @@ async function handlePrompt(id, params) {
           toolCall: {
             toolCallId: 'tool-1',
             title: `desktop_type: "${typed}"`,
-            name: 'overseeker-desktop_desktop_type',
+            name: 'morehelm-desktop_desktop_type',
             kind: 'other',
             status: 'pending',
             rawInput: { text: typed },

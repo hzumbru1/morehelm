@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Safely update one per-user Overseeker hub on macOS or Linux.
-# This script does not install Overseeker or modify its service definitions.
+# Safely update one per-user MoreHelm hub on macOS or Linux.
+# This script does not install MoreHelm or modify its service definitions.
 set -Eeuo pipefail
 
-HUB_LABEL="dev.overseeker.server"
-HUB_UNIT="overseeker-server.service"
-TERMINAL_LABEL="dev.overseeker.open-terminal"
-TERMINAL_UNIT="overseeker-open-terminal.service"
+HUB_LABEL="dev.morehelm.server"
+HUB_UNIT="morehelm-server.service"
+TERMINAL_LABEL="dev.morehelm.open-terminal"
+TERMINAL_UNIT="morehelm-open-terminal.service"
 DRY_RUN=0
 NO_PULL=0
-PREFIX_RAW="${OVERSEEKER_PREFIX:-$HOME/.overseeker}"
-SOURCE_RAW="${OVERSEEKER_SOURCE:-}"
-HEALTH_TIMEOUT="${OVERSEEKER_HEALTH_TIMEOUT:-60}"
+PREFIX_RAW="${MOREHELM_PREFIX:-$HOME/.morehelm}"
+SOURCE_RAW="${MOREHELM_SOURCE:-}"
+HEALTH_TIMEOUT="${MOREHELM_HEALTH_TIMEOUT:-60}"
 
 PREFIX=""
 SOURCE_DIR=""
@@ -52,23 +52,23 @@ plan() { printf '    [dry-run] %s\n' "$*"; }
 
 usage() {
   cat <<'USAGE'
-Overseeker production updater for macOS and Linux
+MoreHelm production updater for macOS and Linux
 
 Usage:
   update.sh [--prefix DIR] [--source DIR] [--dry-run] [--no-pull]
 
 Options:
-  --prefix DIR  Existing per-user installation (default: ~/.overseeker).
+  --prefix DIR  Existing per-user installation (default: ~/.morehelm).
   --source DIR  Existing repository checkout (default: <prefix>/src).
-                Expects apps/server/package.json under <source> (or legacy <source>/overseeker).
+                Expects apps/server/package.json under <source> (or legacy <source>/morehelm).
   --dry-run     Print all actions without changing files or services.
   --no-pull     Update/build the current commit without contacting the remote.
   -h, --help    Show this help.
 
 The checkout must be clean. DATABASE_URL in <prefix>/etc/hub.env must select
 postgres://, postgresql://, or persistent pglite:. PostgreSQL backups require
-pg_dump and pg_restore. The updater restarts only the Overseeker server user
-service (launchd: dev.overseeker.server; systemd: overseeker-server.service).
+pg_dump and pg_restore. The updater restarts only the MoreHelm server user
+service (launchd: dev.morehelm.server; systemd: morehelm-server.service).
 USAGE
 }
 
@@ -100,10 +100,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$HEALTH_TIMEOUT" in
-  ''|*[!0-9]*) die "OVERSEEKER_HEALTH_TIMEOUT must be a positive whole number" ;;
+  ''|*[!0-9]*) die "MOREHELM_HEALTH_TIMEOUT must be a positive whole number" ;;
 esac
 if [ "$HEALTH_TIMEOUT" -lt 1 ] || [ "$HEALTH_TIMEOUT" -gt 600 ]; then
-  die "OVERSEEKER_HEALTH_TIMEOUT must be between 1 and 600 seconds"
+  die "MOREHELM_HEALTH_TIMEOUT must be between 1 and 600 seconds"
 fi
 
 # Print a command without interpreting any argument as shell code.
@@ -235,7 +235,7 @@ configure_node() {
   else
     NODE_BIN="$(command -v node 2>/dev/null || true)"
   fi
-  [ -n "$NODE_BIN" ] || die "Node.js was not found; run the Overseeker installer first"
+  [ -n "$NODE_BIN" ] || die "Node.js was not found; run the MoreHelm installer first"
   node_dir="$(dirname "$NODE_BIN")"
   if [ -x "$node_dir/npm" ]; then
     NPM_BIN="$node_dir/npm"
@@ -302,7 +302,7 @@ service_name() {
 
 stop_service() {
   if [ "$DRY_RUN" -eq 1 ]; then
-    plan "stop only the Overseeker server service ($(service_name))"
+    plan "stop only the MoreHelm server service ($(service_name))"
     return 0
   fi
   if [ "$OS" = "macos" ]; then
@@ -312,12 +312,12 @@ stop_service() {
     systemctl --user stop "$HUB_UNIT" || { warn "could not stop systemd user unit $HUB_UNIT"; return 1; }
   fi
   SERVER_STOPPED=1
-  log "stopped only the Overseeker server service"
+  log "stopped only the MoreHelm server service"
 }
 
 start_service() {
   if [ "$DRY_RUN" -eq 1 ]; then
-    plan "start only the Overseeker server service ($(service_name))"
+    plan "start only the MoreHelm server service ($(service_name))"
     return 0
   fi
   if [ "$OS" = "macos" ]; then
@@ -331,12 +331,12 @@ start_service() {
     systemctl --user start "$HUB_UNIT" || return 1
   fi
   SERVER_STOPPED=0
-  log "started the Overseeker server service"
+  log "started the MoreHelm server service"
 }
 
 restart_service() {
   if [ "$DRY_RUN" -eq 1 ]; then
-    plan "restart only the Overseeker server service ($(service_name))"
+    plan "restart only the MoreHelm server service ($(service_name))"
     return 0
   fi
   if [ "$OS" = "macos" ]; then
@@ -350,7 +350,7 @@ restart_service() {
     systemctl --user restart "$HUB_UNIT" || return 1
   fi
   SERVER_STOPPED=0
-  log "restarted only the Overseeker server service"
+  log "restarted only the MoreHelm server service"
 }
 
 wait_for_health() {
@@ -636,7 +636,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-step "Validating the existing Overseeker installation"
+step "Validating the existing MoreHelm installation"
 require_command git
 PREFIX="$(existing_dir "$PREFIX_RAW")"
 assert_not_dangerous_root "$PREFIX" "installation prefix"
@@ -649,10 +649,10 @@ case "$PREFIX/" in
 esac
 if [ -f "$SOURCE_DIR/apps/server/package.json" ]; then
   APP_DIR="$SOURCE_DIR"
-elif [ -f "$SOURCE_DIR/overseeker/apps/server/package.json" ]; then
-  APP_DIR="$SOURCE_DIR/overseeker"
+elif [ -f "$SOURCE_DIR/morehelm/apps/server/package.json" ]; then
+  APP_DIR="$SOURCE_DIR/morehelm"
 else
-  die "server workspace not found under $SOURCE_DIR (expected apps/server/package.json or legacy overseeker/apps/server/package.json)"
+  die "server workspace not found under $SOURCE_DIR (expected apps/server/package.json or legacy morehelm/apps/server/package.json)"
 fi
 [ -f "$APP_DIR/package.json" ] || die "app not found at $APP_DIR"
 [ -f "$APP_DIR/package-lock.json" ] || die "package-lock.json not found at $APP_DIR"
@@ -715,7 +715,7 @@ fi
 log "update target: $NEW_COMMIT"
 
 build_app
-restart_service || die "could not restart the updated Overseeker server"
+restart_service || die "could not restart the updated MoreHelm server"
 if ! wait_for_health; then
   die "updated server failed its health check at $HEALTH_URL"
 fi

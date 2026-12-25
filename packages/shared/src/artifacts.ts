@@ -24,7 +24,7 @@ export type ArtifactKind = 'html' | 'markdown' | 'svg' | 'code' | 'document' | '
  * meant to be read as a document, a `sheet` is CSV tabular data,
  * `slides` is markdown split into slides on `---` lines, `app` is a
  * persistent interactive HTML app rendered in a sandboxed iframe, and
- * `model3d` is a JSON manifest (`overseeker.model3d.v1`) pointing to
+ * `model3d` is a JSON manifest (`morehelm.model3d.v1`) pointing to
  * immutable binary CAD blobs (`.glb`, `.step`, `.stl`, `.3mf`, preview
  * `.png`). The other kinds stay derived-only, exactly as before.
  */
@@ -78,7 +78,7 @@ export interface Model3dPart {
 }
 
 export interface Model3dManifest {
-  schema: 'overseeker.model3d.v1'
+  schema: 'morehelm.model3d.v1'
   title: string
   source: {
     engine: Model3dSourceEngine
@@ -705,7 +705,7 @@ export function sheetGridWindow(rows: readonly string[][], columnCap: number): S
 }
 
 /* ------------------------------------------------------------------ */
-/* 3D models (`overseeker.model3d.v1`)                                 */
+/* 3D models (`morehelm.model3d.v1`)                                 */
 /* ------------------------------------------------------------------ */
 
 const MAX_MODEL3D_PARAMETERS = 200
@@ -780,7 +780,7 @@ function isModel3dSourceEngine(value: unknown): value is Model3dSourceEngine {
 }
 
 /**
- * Parse and validate an `overseeker.model3d.v1` JSON manifest.
+ * Parse and validate a `morehelm.model3d.v1` JSON manifest.
  * Returns a normalized copy on success, or `null` when malformed or out of bounds.
  */
 export function parseModel3dManifest(raw: string): Model3dManifest | null {
@@ -793,7 +793,8 @@ export function parseModel3dManifest(raw: string): Model3dManifest | null {
     return null
   }
   if (!isPlainObject(parsed)) return null
-  if (parsed.schema !== 'overseeker.model3d.v1') return null
+  // The second is what models saved before the rename to MoreHelm carry.
+  if (parsed.schema !== 'morehelm.model3d.v1' && parsed.schema !== 'overseeker.model3d.v1') return null
 
   if (typeof parsed.title !== 'string') return null
   const title = parsed.title.trim()
@@ -931,7 +932,7 @@ export function parseModel3dManifest(raw: string): Model3dManifest | null {
   }
 
   const manifest: Model3dManifest = {
-    schema: 'overseeker.model3d.v1',
+    schema: 'morehelm.model3d.v1',
     title,
     source,
     geometry,

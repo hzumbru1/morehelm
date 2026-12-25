@@ -28,7 +28,7 @@
  * user's own slice of the hub.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ActivityFeed, ActivityRun, HarnessId, RecentRun } from '@overseeker/shared'
+import type { ActivityFeed, ActivityRun, HarnessId, RecentRun } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import { requireSession, sendError } from '../tenancy.js'

@@ -446,7 +446,7 @@ describe('instance image update (POST /api/admin/system/update)', () => {
     expect(res.body.updated.map((item) => item.name).sort()).toEqual(['Alpha', 'Beta'])
     for (const item of res.body.updated) {
       expect(item.status).toBe('ready')
-      expect((item as { containerName?: string }).containerName).toMatch(/^overseeker-oc-/)
+      expect((item as { containerName?: string }).containerName).toMatch(/^morehelm-oc-/)
     }
 
     // Probe, then exactly one pull of the effective image, then per workspace a
@@ -507,7 +507,7 @@ describe('instance image update (POST /api/admin/system/update)', () => {
   it('recreates a container with the same name, loopback port, volumes and password, only changing the image', async () => {
     const seeded = await seedManagedWorkspace(db, {
       name: 'Preserve me',
-      containerName: 'overseeker-oc-preserve',
+      containerName: 'morehelm-oc-preserve',
       httpPort: 3222,
       httpsPort: 8622,
       password: 'preserved-ui-password-42',

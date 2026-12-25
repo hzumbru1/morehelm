@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Overseeker",
-  "short_name": "Overseeker",
+  "name": "MoreHelm",
+  "short_name": "MoreHelm",
   "description": "Self-hosted, multiuser agent workspace: chats, devices, terminals, files, browsers and desktops on your own computers.",
   "start_url": "/",
   "scope": "/",

@@ -15,13 +15,13 @@ import type {
   Project,
   SavedPrompt,
   SlashCompletionItem,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   filterAtMentions,
   filterSlashCompletions,
   firstPromptPlaceholder,
   slashCommandQuery,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   consumePendingScreenshot,
@@ -651,7 +651,7 @@ export function NewChatCanvas({
             <Tag tone="warn">Early Alpha</Tag>
             {devices.length === 0 ? (
               <>
-                <h2>Welcome to Overseeker</h2>
+                <h2>Welcome to MoreHelm</h2>
                 <p className="muted">
                   Connect a computer to start chatting with agents, browsing files, and running
                   commands in {orgName}.

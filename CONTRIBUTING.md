@@ -1,6 +1,6 @@
-# Contributing to Overseeker
+# Contributing to MoreHelm
 
-Thank you for contributing to Overseeker! All contributions are governed by our [Code of Conduct](CODE_OF_CONDUCT.md) and licensed under the [Apache License 2.0](LICENSE).
+Thank you for contributing to MoreHelm! All contributions are governed by our [Code of Conduct](CODE_OF_CONDUCT.md) and licensed under the [Apache License 2.0](LICENSE).
 
 ## Prerequisites
 
@@ -17,7 +17,7 @@ Thank you for contributing to Overseeker! All contributions are governed by our 
 Fork and clone the repository, then run all commands directly from the repository root:
 
 ```sh
-git clone https://github.com/hzumbru1/overseeker.git
+git clone https://github.com/hzumbru1/morehelm.git
 npm ci
 npm run dev
 ```

@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, GitDiffResult, GitPrResult, GitStatus } from '@overseeker/shared'
+import type { Device, GitDiffResult, GitPrResult, GitStatus } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { buildApp } from '../src/app.js'
 import { createTestDb } from './helpers/db.js'
@@ -97,7 +97,7 @@ describe('diff / PR pane git routes (#4)', () => {
     expect(devRes.statusCode).toBe(200)
     localDevice = devRes.json() as Device
 
-    repoDir = await mkdtemp(join(tmpdir(), 'overseeker-git-pane-'))
+    repoDir = await mkdtemp(join(tmpdir(), 'morehelm-git-pane-'))
     await git(repoDir, ['init', '-b', 'main'])
     await git(repoDir, ['config', 'user.email', 'alice@example.com'])
     await git(repoDir, ['config', 'user.name', 'Alice'])
@@ -275,7 +275,7 @@ describe('diff / PR pane git routes (#4)', () => {
     expect(calls).toContain('POST /git/pr/create')
   })
 
-  it('strips SSH_AUTH_SOCK and GH_CONFIG_DIR by default unless OVERSEEKER_GIT_INHERIT_CREDS=1 (NEW-1)', () => {
+  it('strips SSH_AUTH_SOCK and GH_CONFIG_DIR by default unless MOREHELM_GIT_INHERIT_CREDS=1 (NEW-1)', () => {
     const sampleEnv: NodeJS.ProcessEnv = {
       PATH: '/usr/bin',
       HOME: '/home/hub',
@@ -295,8 +295,8 @@ describe('diff / PR pane git routes (#4)', () => {
     expect(inherited.INSTANCE_SECRET_KEY).toBeUndefined()
   })
 
-  it('jails local /dirs and /git/* to OVERSEEKER_WORKSPACE_ROOT and blocks local routes in production without opt-in (NEW-1)', async () => {
-    const jailDir = await mkdtemp(join(tmpdir(), 'overseeker-jail-'))
+  it('jails local /dirs and /git/* to MOREHELM_WORKSPACE_ROOT and blocks local routes in production without opt-in (NEW-1)', async () => {
+    const jailDir = await mkdtemp(join(tmpdir(), 'morehelm-jail-'))
     const prevJail = process.env[WORKSPACE_ROOT_ENV]
     const prevNodeEnv = process.env.NODE_ENV
     const prevAllowLocal = process.env[ALLOW_LOCAL_TERMINAL_ENV]
@@ -327,7 +327,7 @@ describe('diff / PR pane git routes (#4)', () => {
       expect(insideDirs.statusCode).toBe(200)
       expect(insideDirs.json().parent).toBeNull()
 
-      // In production without OVERSEEKER_ALLOW_LOCAL_TERMINAL=1, local /dirs & /git return 403
+      // In production without MOREHELM_ALLOW_LOCAL_TERMINAL=1, local /dirs & /git return 403
       process.env.NODE_ENV = 'production'
       delete process.env[ALLOW_LOCAL_TERMINAL_ENV]
       const prodDirs = await app.inject({

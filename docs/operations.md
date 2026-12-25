@@ -1,7 +1,7 @@
 # Operations & workspace readiness
 
 Upgrade checks, container readiness waiting after a recreate, one shared
-OpenChamber per org, and chat attachments in Overseeker's native chat. Schema
+OpenChamber per org, and chat attachments in MoreHelm's native chat. Schema
 additions: `chat_attachments`, `messages.attachments_json`.
 
 ## 1. Upgrade checks (OpenChamber / OpenCode / Open Terminal)
@@ -83,7 +83,7 @@ Alongside per-user isolation, one OpenChamber per org:
 like `POST /api/workspaces/provision` — same container, Tailscale publish,
 sealed UI password returned once — but always org-scoped, and **at most
 one per org**: while the org already has a managed org-scoped OpenChamber
-row (provisioned by Overseeker, `container_name` set, `owner_user_id`
+row (provisioned by MoreHelm, `container_name` set, `owner_user_id`
 NULL), a second call is a `409` ("this org already has a shared
 OpenChamber workspace…"). A personal (`user`-scoped) provision does not
 block it, and the check only looks at managed rows — external add-by-URL
@@ -153,12 +153,12 @@ Native chat accepts images and files on a prompt:
   |---|---|---|
   | Image | `promptCapabilities.image` | `{ type: 'image', data: base64, mimeType }` block |
   | Image | no image support | Reference line in the text ("was not sent… does not advertise image support") |
-  | Text file | `promptCapabilities.embeddedContext` | `{ type: 'resource', resource: { uri: 'overseeker://attachments/…', mimeType, text } }` block |
+  | Text file | `promptCapabilities.embeddedContext` | `{ type: 'resource', resource: { uri: 'morehelm://attachments/…', mimeType, text } }` block |
   | Text file | no embedded support | Content inlined into the text block (truncated at 8,000 chars, with a note) |
-  | PDF | `promptCapabilities.embeddedContext` | Extracted text (capped at 20,000 chars / 100 pages) as a `{ type: 'resource', resource: { uri: 'overseeker://attachments/…', mimeType: 'application/pdf', text } }` block |
+  | PDF | `promptCapabilities.embeddedContext` | Extracted text (capped at 20,000 chars / 100 pages) as a `{ type: 'resource', resource: { uri: 'morehelm://attachments/…', mimeType: 'application/pdf', text } }` block |
   | PDF | no embedded support | Extracted text inlined into the text block (truncated at 8,000 chars, with a note) |
   | PDF with no extractable text | — | Reference line only ("no text could be extracted … may contain only scanned images") |
-  | Other | — (no mechanism) | Reference line only — the bytes live in Overseeker's database, which the agent cannot reach |
+  | Other | — (no mechanism) | Reference line only — the bytes live in MoreHelm's database, which the agent cannot reach |
 
   Limitations, stated plainly: a PDF's *bytes* never reach the agent —
   only its extracted text, capped as above; a PDF with no extractable text

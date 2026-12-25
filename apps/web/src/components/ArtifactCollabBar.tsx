@@ -1,4 +1,4 @@
-import type { ArtifactCollabPeer } from '@overseeker/shared'
+import type { ArtifactCollabPeer } from '@morehelm/shared'
 import { Button, Switch, Tag } from '../ui/index.js'
 
 export type ArtifactCollabConnectionState =

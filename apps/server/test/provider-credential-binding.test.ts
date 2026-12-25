@@ -118,7 +118,7 @@ describe('provider credential AAD binding (C10)', () => {
   it('the restore key check understands bound credentials (right key passes, wrong key refuses)', () => {
     const ciphertext = sealProviderCredential('sk-bound', ANTHROPIC, ENV)
     const archive = {
-      format: 'overseeker-backup',
+      format: 'morehelm-backup',
       formatVersion: 1,
       manifest: { schemaVersion: '24', createdAt: NOW, appVersion: '0.2.0', tables: 1, rows: 1 },
       tables: {

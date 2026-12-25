@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { safeHttpUrl, type Device, type GitDiffResult, type GitFileStatus, type GitStatus } from '@overseeker/shared'
+import { safeHttpUrl, type Device, type GitDiffResult, type GitFileStatus, type GitStatus } from '@morehelm/shared'
 import {
   commitDeviceGit,
   createDeviceGitPr,

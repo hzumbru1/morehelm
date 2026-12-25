@@ -39,8 +39,8 @@ import {
   type Model3dSourceEngine,
   type RichArtifactKind,
   type RichArtifactVersionContent,
-} from '@overseeker/shared'
-import { buildSheetXlsxBuffer } from '@overseeker/shared/xlsx-export'
+} from '@morehelm/shared'
+import { buildSheetXlsxBuffer } from '@morehelm/shared/xlsx-export'
 import type { Db } from '../db.js'
 import { DEFAULT_ORG_SHARE_EXPIRY_DAYS, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -146,7 +146,7 @@ export interface PersistedModel3dManifest {
 /**
  * Store all binary geometry outputs from a CAD build or import into org-scoped
  * `artifact_blobs` (enforcing the 100 MiB per-version cap) and return the
- * validated `overseeker.model3d.v1` JSON manifest string.
+ * validated `morehelm.model3d.v1` JSON manifest string.
  */
 export async function persistModel3dOutputs(
   db: Db,
@@ -200,7 +200,7 @@ export async function persistModel3dOutputs(
     : undefined
 
   const manifest: Model3dManifest = {
-    schema: 'overseeker.model3d.v1',
+    schema: 'morehelm.model3d.v1',
     title: input.title,
     source: input.source,
     geometry: {

@@ -289,13 +289,13 @@ describe('instance settings', () => {
   it('returns env-backed defaults when no settings row exists', async () => {
     process.env.AUDIT_RETENTION_DAYS = '14'
     process.env.OIDC_ISSUER = 'https://idp.example.com/realms/acme'
-    process.env.OIDC_CLIENT_ID = 'overseeker'
+    process.env.OIDC_CLIENT_ID = 'morehelm'
     process.env.OIDC_CLIENT_SECRET = 'env-only-secret'
     process.env.OIDC_SCOPES = 'openid email'
     process.env.OIDC_DEFAULT_ORG_SLUG = 'acme'
     process.env.OIDC_AUTO_PROVISION = 'false'
     process.env.OIDC_ROLE = 'admin'
-    process.env.PUBLIC_URL = 'https://overseeker.example.com'
+    process.env.PUBLIC_URL = 'https://morehelm.example.com'
 
     const admin = await registerUser(app, 'env-admin@example.com', 'Env Admin')
     const res = await getSettings(app, admin)
@@ -303,9 +303,9 @@ describe('instance settings', () => {
     expect(res.body.settings).toEqual({
       oidc: {
         issuer: 'https://idp.example.com/realms/acme',
-        clientId: 'overseeker',
+        clientId: 'morehelm',
         clientSecretSet: true,
-        redirectUri: 'https://overseeker.example.com/api/auth/oidc/callback',
+        redirectUri: 'https://morehelm.example.com/api/auth/oidc/callback',
         scopes: 'openid email',
         defaultOrgSlug: 'acme',
         autoProvision: false,
@@ -456,7 +456,7 @@ describe('instance settings', () => {
 
     // A later partial PUT only touches the fields it carries.
     const second = await putSettings(app, admin, {
-      oidc: { issuer: 'https://idp.example.com', clientId: 'overseeker' },
+      oidc: { issuer: 'https://idp.example.com', clientId: 'morehelm' },
       password: 'password1234',
     })
     expect(second.status).toBe(200)
@@ -532,8 +532,8 @@ describe('instance settings', () => {
     const saved = await putSettings(app, admin, {
       oidc: {
         issuer: 'https://idp.example.com',
-        clientId: 'overseeker',
-        redirectUri: 'https://overseeker.example.com/api/auth/oidc/callback',
+        clientId: 'morehelm',
+        redirectUri: 'https://morehelm.example.com/api/auth/oidc/callback',
         scopes: 'openid email profile',
         defaultOrgSlug: 'acme',
         autoProvision: false,
@@ -546,7 +546,7 @@ describe('instance settings', () => {
     expect(saved.raw).not.toContain(CLIENT_SECRET)
     expect(saved.body.settings.oidc).toMatchObject({
       issuer: 'https://idp.example.com',
-      clientId: 'overseeker',
+      clientId: 'morehelm',
       clientSecretSet: true,
       scopes: 'openid email profile',
       defaultOrgSlug: 'acme',
@@ -582,7 +582,7 @@ describe('instance settings', () => {
     expect(config?.clientSecret).toBe(CLIENT_SECRET)
     expect(config).toMatchObject({
       issuer: 'https://idp.example.com',
-      clientId: 'overseeker',
+      clientId: 'morehelm',
       scopes: 'openid email profile',
       defaultOrgSlug: 'acme',
       autoProvision: false,
@@ -613,7 +613,7 @@ describe('instance settings', () => {
   it('keeps a stored client secret on an omitted/empty value and clears it on null', async () => {
     process.env[INSTANCE_SECRET_KEY_ENV] = SECRET_KEY_HEX
     process.env.OIDC_ISSUER = 'https://idp.example.com'
-    process.env.OIDC_CLIENT_ID = 'overseeker'
+    process.env.OIDC_CLIENT_ID = 'morehelm'
     process.env.OIDC_CLIENT_SECRET = 'env-fallback-secret'
     const admin = await registerUser(app, 'clear-secret@example.com', 'Clear Secret')
 
@@ -658,7 +658,7 @@ describe('instance settings', () => {
     const before = await getSettings(app, admin)
 
     const rejected = await putSettings(app, admin, {
-      oidc: { issuer: 'https://idp.example.com', clientId: 'overseeker', clientSecret: CLIENT_SECRET },
+      oidc: { issuer: 'https://idp.example.com', clientId: 'morehelm', clientSecret: CLIENT_SECRET },
       password: 'password1234',
     })
     expect(rejected.status).toBe(503)

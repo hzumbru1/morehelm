@@ -9,7 +9,7 @@
 //!   the `Set-Cookie` response header.
 //! - The token is stored in the OS keychain via the `keyring` crate
 //!   (macOS Keychain Services, Windows Credential Manager, Linux Secret
-//!   Service) under service `dev.overseeker.desktop`, account = hub origin.
+//!   Service) under service `dev.morehelm.desktop`, account = hub origin.
 //!   It is never written to a plaintext file or a log.
 //! - The token is presented to the webview with Tauri's `set_cookie`, which
 //!   on macOS writes into the WKWebView cookie store (blocking until WebKit
@@ -36,7 +36,7 @@ pub const SESSION_COOKIE_NAME: &str = "wb_session";
 /// Mirror of the hub's `SESSION_TTL_SECONDS` (30 days).
 pub const SESSION_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Keychain service for the stored session token.
-pub const KEYCHAIN_SERVICE: &str = "dev.overseeker.desktop";
+pub const KEYCHAIN_SERVICE: &str = "dev.morehelm.desktop";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,7 +82,7 @@ pub fn stored_session_token(hub: &Url) -> Option<String> {
 pub(crate) fn hub_client() -> Result<Client, String> {
     Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent(concat!("Overseeker-Desktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoreHelm-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("cannot build HTTP client: {e}"))
 }
@@ -269,7 +269,7 @@ fn session_cookie(hub: &Url, token: String) -> Cookie<'static> {
 /// Resize and retitle the main window from setup dimensions to full workspace
 /// dimensions once the user navigates into the hub (NEW-36).
 fn configure_hub_window(window: &WebviewWindow) {
-    let _ = window.set_title("Overseeker");
+    let _ = window.set_title("MoreHelm");
     let _ = window.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
     let _ = window.set_size(tauri::LogicalSize::new(1280.0, 800.0));
 }
@@ -307,7 +307,7 @@ async fn read_valid_token(hub: &Url) -> Option<String> {
             None
         }
         Err(e) => {
-            eprintln!("[overseeker-desktop] hub unreachable, keeping saved session: {e}");
+            eprintln!("[morehelm-desktop] hub unreachable, keeping saved session: {e}");
             Some(token)
         }
     }
@@ -326,11 +326,11 @@ pub async fn restore_session(app: AppHandle) {
         return;
     };
     if let Err(e) = inject_session_cookie(&window, &hub, &token) {
-        eprintln!("[overseeker-desktop] cannot restore session cookie: {e}");
+        eprintln!("[morehelm-desktop] cannot restore session cookie: {e}");
         return;
     }
     if let Err(e) = window.navigate(hub.clone()) {
-        eprintln!("[overseeker-desktop] cannot open hub: {e}");
+        eprintln!("[morehelm-desktop] cannot open hub: {e}");
     }
 }
 
@@ -413,7 +413,7 @@ pub async fn set_hub_url(app: AppHandle, url: String) -> Result<String, String> 
     cfg.hub_url = Some(normalized.to_string());
     save_config(&app, &cfg)?;
     if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &normalized) {
-        eprintln!("[overseeker-desktop] {e}");
+        eprintln!("[morehelm-desktop] {e}");
     }
     Ok(normalized.to_string())
 }
@@ -432,7 +432,7 @@ pub async fn desktop_login(
         .set_password(&token)
         .map_err(|e| format!("cannot store session in keychain: {e}"))?;
     if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &hub) {
-        eprintln!("[overseeker-desktop] {e}");
+        eprintln!("[morehelm-desktop] {e}");
     }
     let window = main_window(&app)?;
     inject_session_cookie(&window, &hub, &token)?;
@@ -452,7 +452,7 @@ pub async fn desktop_logout(app: AppHandle) -> Result<(), String> {
 pub async fn continue_without_sign_in(app: AppHandle) -> Result<(), String> {
     let hub = resolve_hub_url(&app).ok_or_else(|| "no hub URL is configured".to_string())?;
     if let Err(e) = crate::local_agent::grant_hub_local_agent_capability(&app, &hub) {
-        eprintln!("[overseeker-desktop] {e}");
+        eprintln!("[morehelm-desktop] {e}");
     }
     let window = main_window(&app)?;
     configure_hub_window(&window);
@@ -468,12 +468,12 @@ mod tests {
 
     /// Throwaway-hub login test. Needs a running hub with a user; the
     /// credentials come from the environment so no secret lands in the repo.
-    /// Skipped unless OVERSEEKER_TEST_HUB_URL + OVERSEEKER_TEST_EMAIL +
-    /// OVERSEEKER_TEST_PASSWORD are all set.
+    /// Skipped unless MOREHELM_TEST_HUB_URL + MOREHELM_TEST_EMAIL +
+    /// MOREHELM_TEST_PASSWORD are all set.
     fn test_hub() -> Option<(Url, String, String)> {
-        let hub = std::env::var("OVERSEEKER_TEST_HUB_URL").ok()?;
-        let email = std::env::var("OVERSEEKER_TEST_EMAIL").ok()?;
-        let password = std::env::var("OVERSEEKER_TEST_PASSWORD").ok()?;
+        let hub = std::env::var("MOREHELM_TEST_HUB_URL").ok()?;
+        let email = std::env::var("MOREHELM_TEST_EMAIL").ok()?;
+        let password = std::env::var("MOREHELM_TEST_PASSWORD").ok()?;
         Some((Url::parse(&hub).ok()?, email, password))
     }
 
@@ -570,12 +570,12 @@ mod tests {
     }
 
     /// One-off helper for the end-to-end restore test (see
-    /// `docs/desktop-shell.md`): stores `OVERSEEKER_TEST_SEED_TOKEN` as the
+    /// `docs/desktop-shell.md`): stores `MOREHELM_TEST_SEED_TOKEN` as the
     /// real session for the hub, exactly as `desktop_login` would, so the
     /// GUI app can restore it on launch. Not an assertion test.
     #[test]
     fn seed_keychain_for_restore_test() {
-        let Ok(token) = std::env::var("OVERSEEKER_TEST_SEED_TOKEN") else {
+        let Ok(token) = std::env::var("MOREHELM_TEST_SEED_TOKEN") else {
             return;
         };
         let Some((hub, _, _)) = test_hub() else {

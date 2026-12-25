@@ -6,7 +6,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { MessagePart, MessageToolPart } from '@overseeker/shared'
+import type { MessagePart, MessageToolPart } from '@morehelm/shared'
 import {
   describeGroup,
   groupActivity,

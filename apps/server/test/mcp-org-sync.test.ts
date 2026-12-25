@@ -339,7 +339,7 @@ describe('org MCP self-sync, per-user credentials, local injection & per-chat to
       )
       expect(optedInDefs).toHaveLength(2)
 
-      // By default (without OVERSEEKER_ALLOW_HUB_LOCAL_ORG_MCP=1), local stdio org
+      // By default (without MOREHELM_ALLOW_HUB_LOCAL_ORG_MCP=1), local stdio org
       // MCPs are excluded from hub-local ACP injection (#1), while remote HTTP MCPs remain.
       const safeAcp = buildAcpMcpServers(optedInDefs)
       expect(safeAcp.map((s) => s.name)).toEqual(['linear'])

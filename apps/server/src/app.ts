@@ -1,5 +1,5 @@
 /**
- * Fastify application factory for the Overseeker MVP.
+ * Fastify application factory for the MoreHelm MVP.
  *
  * `buildApp(db)` wires every feature route onto one instance:
  *   - `@fastify/cookie` for the HttpOnly `wb_session` session cookie
@@ -12,7 +12,7 @@
  *     registry — including the one-click OpenChamber sign-in hand-off
  *     (`GET /api/workspaces/:id/open`, which decrypts the sealed UI password,
  *     logs in over loopback and re-issues the instance's session cookie for the
- *     public URL; see routes/workspaces.ts) — plus the Overseeker/OpenChamber
+ *     public URL; see routes/workspaces.ts) — plus the MoreHelm/OpenChamber
  *     provisioning and container lifecycle routes, org member administration,
  *     the instance-admin Settings → Instance routes (`GET`/`PUT
  *     /api/admin/settings`, see routes/settings.ts) plus the instance
@@ -45,7 +45,7 @@ import Fastify, {
 import cookie from '@fastify/cookie'
 import staticPlugin from '@fastify/static'
 import websocket from '@fastify/websocket'
-import type { ConversationContext, Usage } from '@overseeker/shared'
+import type { ConversationContext, Usage } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { HttpError, NotFoundError, requireSession, sendError } from './tenancy.js'
 import { registerAuthRoutes } from './routes/auth.js'
@@ -198,7 +198,7 @@ export interface BuildAppOptions {
   system?: SystemRouteOptions
   /**
    * Desktop update-feed directory override (default: read from
-   * `OVERSEEKER_UPDATES_DIR`; `null` disables the feed). Tests pass a
+   * `MOREHELM_UPDATES_DIR`; `null` disables the feed). Tests pass a
    * fixture directory here; production leaves it unset.
    */
   updatesDir?: string | null
@@ -749,7 +749,7 @@ function registerHealthRoutes(app: FastifyInstance): void {
     reply.send({
       ok: true,
       status: 'ok',
-      name: 'overseeker',
+      name: 'morehelm',
       uptime: Math.round(process.uptime()),
     })
   app.get('/health', handler)

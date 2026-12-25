@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Conversation, Device, Project } from '@overseeker/shared'
+import type { Conversation, Device, Project } from '@morehelm/shared'
 import {
   conversationExportUrl,
   errorMessage,

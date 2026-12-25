@@ -7,7 +7,7 @@ body:
     id: area
     attributes:
       label: Area
-      description: Which part of Overseeker does this relate to?
+      description: Which part of MoreHelm does this relate to?
       options:
         - Chat & Workspace
         - Devices / Open Terminal / Computer Use
@@ -32,7 +32,7 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: How would you like Overseeker to behave? Include API, UI, or config ideas if helpful.
+      description: How would you like MoreHelm to behave? Include API, UI, or config ideas if helpful.
     validations:
       required: true
 

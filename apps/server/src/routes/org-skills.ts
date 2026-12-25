@@ -11,7 +11,7 @@
  *   DELETE /api/org/plugins/:slug           (owner/admin)
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Role, SkillSyncResult } from '@overseeker/shared'
+import type { Role, SkillSyncResult } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

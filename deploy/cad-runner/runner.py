@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sandboxed CAD runner CLI for Overseeker.
+"""Sandboxed CAD runner CLI for MoreHelm.
 
 Clean-room Apache-2.0 entrypoint executed inside a locked-down `--network=none`
 container. Supports two subcommands, each runnable either directly against
@@ -858,7 +858,7 @@ def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="runner.py",
-        description="Overseeker sandboxed CAD build and conversion runner.",
+        description="MoreHelm sandboxed CAD build and conversion runner.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     build_parser = subparsers.add_parser("build", help="Execute /work/script.py and export CAD files.")

@@ -32,7 +32,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { Device, SessionUser } from '@overseeker/shared'
+import type { Device, SessionUser } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import type { Db } from '../src/db.js'
 import { createTestDb } from './helpers/db.js'
@@ -251,7 +251,7 @@ const REAL_OPEN_TERMINAL_URL = (process.env.OPEN_TERMINAL_URL ?? 'http://127.0.0
   '',
 )
 const REAL_OPEN_TERMINAL_KEY = process.env.OPEN_TERMINAL_API_KEY ?? 'test-key'
-const REAL_PROBE_SESSION_KEY = 'overseeker-panes-e2e-probe'
+const REAL_PROBE_SESSION_KEY = 'morehelm-panes-e2e-probe'
 
 /**
  * Probe the real Open Terminal advertised by the environment. Returns null when
@@ -315,7 +315,7 @@ async function detectRealOpenTerminal(): Promise<RealOpenTerminal | null> {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overseeker HTTP helpers                                                   */
+/* MoreHelm HTTP helpers                                                   */
 /* ------------------------------------------------------------------------- */
 
 interface TestUser {
@@ -406,7 +406,7 @@ function desktopUrl(deviceId: string, suffix: '' | '/status' | '/screenshot' | '
 /* Suite                                                                     */
 /* ------------------------------------------------------------------------- */
 
-describe('overseeker panes e2e (real app on :memory:)', () => {
+describe('morehelm panes e2e (real app on :memory:)', () => {
   let fake: FakeOpenTerminal
   let db: Db
   let app: FastifyInstance
@@ -464,7 +464,7 @@ describe('overseeker panes e2e (real app on :memory:)', () => {
 
     const session = fake.browserSessions.get(body.id)
     expect(session).toBeDefined()
-    expect(session?.sessionKey).toBe(`overseeker-browser-${device.id}-${alice.id}`)
+    expect(session?.sessionKey).toBe(`morehelm-browser-${device.id}-${alice.id}`)
     expect(session?.url).toBe('')
 
     // The capability token lives in the view URL only (exactly once).

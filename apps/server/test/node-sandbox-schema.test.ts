@@ -12,7 +12,7 @@ import type {
   DeviceSandboxNetwork,
   DeviceSandboxPolicy,
   OrgGovernancePolicy,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { AUDIT_ACTIONS } from '../src/audit.js'
 import { SCHEMA_VERSION, migrate, newId, nowIso } from '../src/db.js'

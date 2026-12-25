@@ -19,7 +19,7 @@ import {
   truncateToUtf16Length,
   type MessagePart,
   type MessageToolPart,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import { SHAREE_REDACTED_VALUE, computerUseToolName } from './computer-use.js'
 
 /** Most characters kept of one argument object, result or thinking block. */

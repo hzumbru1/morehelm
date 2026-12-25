@@ -1,5 +1,5 @@
 /**
- * Overseeker server entry point: opens Postgres (a `pg` pool when
+ * MoreHelm server entry point: opens Postgres (a `pg` pool when
  * `DATABASE_URL` is a `postgres://` URL, otherwise the embedded PGlite
  * `:memory:` database), builds the app, listens on :8787 (override with
  * PORT/HOST) and shuts down gracefully on signals.
@@ -28,6 +28,7 @@
  *
  * Run with `npm run dev:server` (tsx watch) or `npm start -w apps/server`.
  */
+import './legacy-env.js'
 import { createDb, DEFAULT_DATABASE_URL } from './db.js'
 import { pruneAudit, startAuditRetentionScheduler } from './audit.js'
 import { startUpgradeCheckScheduler } from './upgrade-check.js'
@@ -230,7 +231,7 @@ try {
       database: DATABASE_URL.startsWith('postgres') ? 'postgres' : 'pglite',
       ...(tlsCredentials ? { tlsFingerprintSha256: tlsCredentials.fingerprint } : {}),
     },
-    `overseeker server listening on ${scheme}://${HOST}:${PORT}`,
+    `morehelm server listening on ${scheme}://${HOST}:${PORT}`,
   )
 } catch (err) {
   app.log.error(err, 'failed to start the server')

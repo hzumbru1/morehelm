@@ -5,7 +5,7 @@ import { isQuickEntrySearch } from './quick-entry.js'
 import './styles.css'
 
 const container = document.getElementById('root')
-if (!container) throw new Error('overseeker web: missing #root element')
+if (!container) throw new Error('morehelm web: missing #root element')
 
 // The desktop shell's quick-entry window loads the hub with `?quick=1` and
 // gets the minimal prompt UI instead of the full app (see
@@ -35,7 +35,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || updateAnnounced) return
     updateAnnounced = true
-    window.dispatchEvent(new CustomEvent('overseeker:update-ready'))
+    window.dispatchEvent(new CustomEvent('morehelm:update-ready'))
   })
   window.addEventListener('load', () => {
     navigator.serviceWorker
@@ -55,7 +55,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
       .catch((err: unknown) => {
         // A failed registration must never break the app (private mode, old
         // browser, insecure origin): log and carry on.
-        console.warn('Overseeker: service worker registration failed', err)
+        console.warn('MoreHelm: service worker registration failed', err)
       })
   })
 }

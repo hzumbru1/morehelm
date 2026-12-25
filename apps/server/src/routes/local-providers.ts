@@ -55,7 +55,7 @@ import type {
   LocalProviderProbe,
   ModelServerScanResult,
   Role,
-} from '@overseeker/shared'
+} from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'

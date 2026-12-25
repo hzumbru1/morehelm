@@ -9,7 +9,7 @@ The **Usage & quotas** view (**Sidebar → More → Usage & quotas**) answers tw
   `src/usage-summary.ts`). Totals over a selectable range with breakdowns by
   model, device, user and day. This page documents the breakdown.
 
-These are tokens, not currency: Overseeker does not bill.
+These are tokens, not currency: MoreHelm does not bill.
 
 ## What is actually recorded
 

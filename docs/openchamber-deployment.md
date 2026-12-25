@@ -1,7 +1,7 @@
 # OpenChamber deployment (the complete app composition)
 
 OpenChamber is the app that actually has providers/models, chat, desktop/web/PWA,
-mobile, remote machines/SSH, terminal, costs and relay. Overseeker is the
+mobile, remote machines/SSH, terminal, costs and relay. MoreHelm is the
 multiuser hub beside it: it owns auth/orgs/roles/audit/quotas and links out to
 each per-user OpenChamber instance through the **Workspaces** panel, and it can
 now also **provision** those instances itself (one click on the server host:
@@ -14,14 +14,14 @@ that hybrid deployment.
 
 ## Example standalone setup
 
-A typical host-local OpenChamber container paired alongside an Overseeker hub:
+A typical host-local OpenChamber container paired alongside a MoreHelm hub:
 
 - Container: `openchamber` (Docker, `ghcr.io/openchamber/openchamber:latest`)
 - Local: `http://127.0.0.1:3000`
 - Tailscale HTTPS: `https://hub.example.ts.net:8443/`
 - UI password: generated, stored in `~/.openchamber-password` (mode 600)
 - Volumes: `openchamber-config`, `openchamber-data`, `openchamber-ssh`, `openchamber-workspaces`
-- Overseeker hub: `http://127.0.0.1:8787` (tailnet root via `tailscale serve`).
+- MoreHelm hub: `http://127.0.0.1:8787` (tailnet root via `tailscale serve`).
   Provisioning needs a valid `INSTANCE_SECRET_KEY` on the hub to seal the
   generated UI password (without it `POST /api/workspaces/provision` answers
   `503` before touching Docker).
@@ -43,8 +43,8 @@ SSH volume. The remote terminal is part of the app, not a separate bridge.
 OpenChamber itself is single-user. Two ways to make it multiuser:
 
 1. **From the portal (new):** an owner/admin clicks **Provision OpenChamber** in
-   Overseeker's **Workspaces** panel (or `POST /api/workspaces/provision`). Overseeker
-   runs an isolated `overseeker-oc-…` container on its own host — four named
+   MoreHelm's **Workspaces** panel (or `POST /api/workspaces/provision`). MoreHelm
+   runs an isolated `morehelm-oc-…` container on its own host — four named
    volumes per instance, a loopback HTTP port from `3100+`, a `tailscale serve
    --https` port from `8544+` — inserts the workspace row and shows the generated
    UI password **once**. The instance is then Managed in the panel with
@@ -63,19 +63,19 @@ OpenChamber itself is single-user. Two ways to make it multiuser:
    Credentials are stored in `~/.openchamber/users/<name>.env` (mode 600).
 
 Either way this is per-person isolation, not a shared org/chat space, and the
-host running Overseeker must have Docker and a working `tailscale serve`
+host running MoreHelm must have Docker and a working `tailscale serve`
 (macOS: the app-bundle CLI is auto-detected). Portal provisioning is
 OpenChamber-only: Open Terminal instances are still added by URL.
 
-## Hybrid flow: Overseeker → workspace links → per-user OpenChamber → Open Terminal panes
+## Hybrid flow: MoreHelm → workspace links → per-user OpenChamber → Open Terminal panes
 
 The deployed composition, in order:
 
-1. **Overseeker owns auth and orgs** — users register (or sign in with OIDC SSO)
-   against Overseeker; it owns org membership/roles, the audit log and monthly
+1. **MoreHelm owns auth and orgs** — users register (or sign in with OIDC SSO)
+   against MoreHelm; it owns org membership/roles, the audit log and monthly
    token quotas. OpenChamber is never the identity system.
 2. **Workspace links** — an owner/admin registers the reachable URL of each
-   per-user OpenChamber instance in Overseeker's **Workspaces** panel
+   per-user OpenChamber instance in MoreHelm's **Workspaces** panel
    (top bar) or with `POST /api/workspaces`:
 
    ```sh
@@ -86,12 +86,12 @@ The deployed composition, in order:
    ```
 
    Use `scope: "user"` to keep a person's instance link personal to its creator,
-   or `"org"` to share it with every member. Overseeker stores only name, kind and
+   or `"org"` to share it with every member. MoreHelm stores only name, kind and
    URL: a URL with userinfo (`user:pass@host`) or a credential query key is
    rejected with `400` on purpose — **never put the UI password in the link**.
 
    Or skip the manual instance entirely: the same panel's **Provision
-   OpenChamber** form creates the container on the Overseeker host, inserts the
+   OpenChamber** form creates the container on the MoreHelm host, inserts the
    row and returns the UI password once (`POST /api/workspaces/provision`, see
    below); the password is kept sealed for one-click sign-in. Provisioned rows
    show **Managed** + **Single sign-on** badges, a live status badge and
@@ -108,34 +108,34 @@ The deployed composition, in order:
    audit log or a log line, and it cannot be revealed again). An **external**
    add-by-URL OpenChamber has no stored credential: its card opens that app in a
    new tab and the member signs in there with the instance's own password
-   (script-created instances: `~/.openchamber/users/<name>.env`). Overseeker does
+   (script-created instances: `~/.openchamber/users/<name>.env`). MoreHelm does
    not proxy OpenChamber or share its `wb_session` cookie; each container is
    isolated with its own config/data/SSH/workspace volumes.
 4. **Open Terminal panes for remote desktop** — the integrated remote control is
-   Overseeker's device panes, not a workspace link: register the Open Terminal
+   MoreHelm's device panes, not a workspace link: register the Open Terminal
    host as an `open-terminal` device (see [`docs/add-computers.md`](add-computers.md)), then use
    **Terminal**, **Files**, **Browser** and **Desktop** (live JPEG stream with a
    screenshot fallback) for that machine. Add one `open-terminal` workspace link
    only for convenience if members should open the Open Terminal web UI
    directly.
 
-So: **Overseeker = accounts/orgs/audit/quotas + links + provisioning + remote
+So: **MoreHelm = accounts/orgs/audit/quotas + links + provisioning + remote
 panes; OpenChamber = the OpenCode workstation UI per person.** A managed instance
-is signed in by Overseeker's cookie hand-off, but the session stays OpenChamber's
+is signed in by MoreHelm's cookie hand-off, but the session stays OpenChamber's
 own; an external link is a plain browser navigation.
 
-## One-click provisioning (Overseeker-managed containers)
+## One-click provisioning (MoreHelm-managed containers)
 
 The registry also provisions. An owner/admin calls
 `POST /api/workspaces/provision {name, scope?}` (or uses the panel form) and
-Overseeker, running **on the same host as Docker and Tailscale**:
+MoreHelm, running **on the same host as Docker and Tailscale**:
 
 - picks a free loopback HTTP port from `3100+` (`docker ps` mappings) and a free
   Tailscale HTTPS port from `8544+` (`tailscale serve status`), resolving the
   tailnet DNS name from `TAILSCALE_DNS_NAME` / `tailscale status --json` / the
   hostname;
 - generates a 32-byte base64url UI password and runs
-  `docker run -d --name overseeker-oc-<org>-<id> -p 127.0.0.1:<http>:3000 -e
+  `docker run -d --name morehelm-oc-<org>-<id> -p 127.0.0.1:<http>:3000 -e
   OPENCHAMBER_UI_PASSWORD=… ` with four per-workspace volumes, then
   `tailscale serve --bg --https=<https> <http>`;
 - requires a valid `INSTANCE_SECRET_KEY` (AES-256-GCM key, 32 bytes as hex or
@@ -151,7 +151,7 @@ Overseeker, running **on the same host as Docker and Tailscale**:
 Lifecycle: `POST /api/workspaces/:id/{start|stop|restart}` (owners/admins, or the
 owner of a personal row) and `POST /api/workspaces/:id/deprovision` (owners/
 admins; `{purge: true}` also deletes the four data volumes). Only
-Overseeker-provisioned rows accept these — an external add-by-URL link answers
+MoreHelm-provisioned rows accept these — an external add-by-URL link answers
 `400` and keeps its ordinary Edit/Delete. `GET /api/workspaces` adds
 `containerName`/`httpPort`/`httpsPort`/`provisioned` and a live `status` from
 `docker inspect`. Actions are audited as `workspace.provision`/`start`/`stop`/
@@ -163,7 +163,7 @@ password.
 curl -s -b "$COOKIE" -H 'content-type: application/json' \
   -d '{"name":"Alice OpenChamber","scope":"user"}' \
   http://127.0.0.1:8787/api/workspaces/provision
-# → {"workspace":{...,"containerName":"overseeker-oc-…","httpPort":3100,
+# → {"workspace":{...,"containerName":"morehelm-oc-…","httpPort":3100,
 #     "httpsPort":8544,"provisioned":true,"status":"running"},
 #    "password":"<shown once — copy it now>"}
 ```
@@ -196,12 +196,12 @@ redirected back to the app with `/?open_error=<code>` — the `?sso_error=` patt
 hand-off is audited as `workspace.open` with the workspace as target and no
 password, ciphertext or session token.
 
-Caveats: the cookie is only sent if the browser reaches **Overseeker and the
-instance under the same hostname** (open Overseeker at its Tailscale HTTPS root,
+Caveats: the cookie is only sent if the browser reaches **MoreHelm and the
+instance under the same hostname** (open MoreHelm at its Tailscale HTTPS root,
 not `127.0.0.1`, or the hand-off cookie will not go to the instance's port). The
 password is never re-displayed: a rotated/invalid `INSTANCE_SECRET_KEY`, a
 hand-edited row or a pre-hand-off row needs a re-provision, and an **external**
-OpenChamber link keeps its own login page (Overseeker stores no credential for
+OpenChamber link keeps its own login page (MoreHelm stores no credential for
 it). The hand-off is a cookie transfer, not a proxy: traffic to OpenChamber still
 goes straight to the container.
 
@@ -216,7 +216,7 @@ health wait or restart policy, one-time password with no reveal/reset route
 (lost → deprovision and provision again; the sealed copy at rest is only so the
 hand-off works), and **no SSO into external OpenChamber links** — the
 add-by-URL instances still have their own login page. "Never stored in
-plaintext" refers to Overseeker (database, audit, API); the container itself
+plaintext" refers to MoreHelm (database, audit, API); the container itself
 holds the password as its `OPENCHAMBER_UI_PASSWORD` env value, so host Docker
 access is equivalent to knowing the password. The data volumes survive a plain
 deprovision and are only removed with `{purge: true}`.
@@ -253,14 +253,14 @@ hermetically with a fake command runner.
 
 ## Updating OpenChamber
 
-For an **Overseeker-managed** instance the portal does the whole update:
+For an **MoreHelm-managed** instance the portal does the whole update:
 
 - **From the portal:** the instance admin saves the target image in
   **Settings → Instance** (or passes one explicitly), pulls it with
   **Effective runtime → Pull** (`POST /api/admin/system/pull`), then confirms the
   separate primary action **Update OpenChamber image and recreate managed
   workspaces** (`POST /api/admin/system/update {image}`). Every selected
-  Overseeker-provisioned `openchamber` row is recreated with the **same container
+  MoreHelm-provisioned `openchamber` row is recreated with the **same container
   name, loopback port mapping, four named data volumes and UI password** — only
   the image changes — and the `tailscale serve` rule is left in place, so the
   workspace URL and the one-click sign-in keep working. The reply lists the
