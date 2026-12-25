@@ -588,9 +588,17 @@
   flex-wrap: wrap;
 }
 
-.chat-msg-actions button {
-  padding: 4px 10px;
-  font-size: 12px;
+/* With a mouse, actions wait until the message is pointed at or focused. */
+@media (hover: hover) {
+  .chat-msg-actions {
+    opacity: 0;
+  }
+
+  .message:hover .chat-msg-actions,
+  .chat-msg-actions:focus-within,
+  .chat-msg-actions:has([data-state='open']) {
+    opacity: 1;
+  }
 }
 
 .msg-content {
@@ -719,6 +727,64 @@
   padding: 1px 5px;
 }
 
+.code-block {
+  min-width: 0;
+  border: 1px solid var(--border);
+}
+
+.code-block-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 2px 4px 2px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.msg-content.msg-markdown .code-block pre {
+  border: 0;
+  background: var(--code-bg);
+}
+
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--muted);
+}
+
+.hljs-keyword,
+.hljs-literal,
+.hljs-section,
+.hljs-selector-tag,
+.hljs-type {
+  color: var(--accent);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-attribute {
+  color: var(--ok);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-built_in,
+.hljs-variable {
+  color: var(--warn);
+}
+
+.hljs-deletion {
+  color: var(--danger);
+}
+
+.hljs-title,
+.hljs-name {
+  font-weight: 600;
+}
+
 .msg-content.msg-markdown pre {
   margin: 0;
   padding: 12px 14px;
@@ -764,27 +830,119 @@
   white-space: nowrap;
 }
 
-.msg-activity {
+.step-line {
+  max-width: 78ch;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.msg-content + .step-line,
+.step-line + .msg-content {
+  margin-top: 8px;
+}
+
+.step-line > summary {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+  padding: 4px 0;
+  cursor: pointer;
+  list-style: none;
 }
 
-.msg-content + .msg-activity {
-  margin-top: 10px;
+.step-line > summary::-webkit-details-marker {
+  display: none;
 }
 
-.msg-activity:last-child {
-  margin-bottom: 0;
+.step-line > summary::before {
+  content: '\25b8';
+  flex: none;
+  width: 12px;
+  color: var(--accent);
 }
 
-.step-note {
+.step-line[open] > summary::before {
+  content: '\25be';
+}
+
+.step-line > summary:hover .step-line-label {
+  color: var(--text);
+}
+
+.step-line-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.step-line.active > summary .step-line-label {
+  color: var(--text);
+}
+
+.step-line-changes {
+  font-variant-numeric: tabular-nums;
+}
+
+.step-line-added {
+  color: var(--ok);
+}
+
+.step-line-removed,
+.step-line.failed > summary .step-line-outcome {
+  color: var(--danger);
+}
+
+.step-line-body {
+  margin: 2px 0 8px 5px;
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+}
+
+.step-line-body pre,
+.step-line-body .diff {
+  margin: 4px 0;
+  max-height: 22rem;
+  overflow: auto;
+}
+
+.step-line-body pre {
+  padding: var(--space-2) var(--space-3);
+  background: var(--code-bg);
+  border: 1px solid var(--border-hairline);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.step-line-thinking {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.step-line-note {
+  margin: 4px 0;
+}
+
+.step-line-fields {
+  margin: 4px 0;
+}
+
+.step-line-fields > div {
+  display: grid;
+  grid-template-columns: minmax(80px, 160px) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: 4px 0;
+}
+
+.step-line-fields dd {
   margin: 0;
-}
-
-.tool .step-note {
-  margin: 0 var(--row-pad-x) var(--row-pad-x);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .msg-sources {
@@ -871,7 +1029,7 @@
   justify-content: center;
 }
 
-.message.assistant.streaming .msg-content:not(:has(~ .msg-activity))::after {
+.message.assistant.streaming .msg-content:not(:has(~ .step-line))::after {
   content: '\258d';
   animation: blink 1s steps(2, start) infinite;
 }
@@ -918,75 +1076,6 @@
 .message.rewound .badge,
 .message.rewound .ui-tag {
   text-decoration: none;
-}
-
-.tool {
-  max-width: 78ch;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--layer-01);
-  font-size: 13px;
-  overflow: hidden;
-}
-
-.tool summary {
-  cursor: pointer;
-  font-family: var(--font-mono);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--row-pad-y) var(--row-pad-x);
-  list-style: none;
-}
-
-.tool summary::-webkit-details-marker {
-  display: none;
-}
-
-.tool summary::before {
-  content: '\25b8';
-  flex: none;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius);
-  background: var(--layer-02);
-  border: 1px solid var(--border);
-  color: var(--accent);
-  font-family: var(--font-sans);
-  transition: transform var(--duration-fast) ease;
-}
-
-.tool[open] summary::before {
-  transform: rotate(90deg);
-}
-
-.tool pre {
-  margin: 0 var(--row-pad-x) var(--row-pad-x);
-  padding: var(--space-3);
-  background: var(--code-bg);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius);
-  overflow-x: auto;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.tool .tool-status {
-  margin-left: auto;
-  font-size: 12px;
-}
-
-.tool .tool-status.ok {
-  color: var(--ok);
-}
-
-.tool .tool-status.fail {
-  color: var(--danger);
 }
 
 .permission {
@@ -1058,43 +1147,6 @@
 .computer-approval-notice {
   max-width: 78ch;
   margin: 0;
-}
-
-.thinking {
-  max-width: 78ch;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--layer-01);
-  color: var(--muted);
-  font-size: 13px;
-  overflow: hidden;
-}
-
-.thinking summary {
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  padding: var(--row-pad-y) var(--row-pad-x);
-  list-style: none;
-}
-
-.thinking summary::-webkit-details-marker {
-  display: none;
-}
-
-.thinking summary::before {
-  content: '\25b8\00a0';
-  color: var(--accent);
-}
-
-.thinking pre {
-  white-space: pre-wrap;
-  word-break: break-word;
-  margin: 0;
-  padding: 0 var(--row-pad-x) var(--row-pad-x);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .usage-inline {
@@ -6232,9 +6284,7 @@ button.search-hit:hover {
   }
 
   .message,
-  .tool,
-  .permission,
-  .thinking {
+  .permission {
     max-width: 100%;
   }
 

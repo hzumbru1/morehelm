@@ -11,6 +11,7 @@ import {
   InlineArtifactCard,
   computeArtifactVersions,
 } from './InlineArtifactCard.js'
+import { CodeBlock } from './CodeBlock.js'
 import { OfflineChartView, OfflineMermaidView } from './OfflineDiagrams.js'
 
 export interface MarkdownViewProps {
@@ -588,9 +589,12 @@ function renderParsedBlocks(
         }
 
         nodes.push(
-          <pre key={idx}>
-            <code>{block.raw}</code>
-          </pre>,
+          <CodeBlock
+            key={idx}
+            code={block.raw}
+            lang={block.lang}
+            complete={block.closed || !options.isMessageStreaming}
+          />,
         )
         break
       }

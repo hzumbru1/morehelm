@@ -36,6 +36,30 @@ export function composerSubmitAction(input: {
 }
 
 /**
+ * What a key press outside a text field does in a chat. Only edits can be
+ * answered from the keyboard: their diff is on screen, while a command or a
+ * desktop action deserves a deliberate click.
+ */
+export function chatShortcut(press: {
+  key: string
+  /** Ctrl, or Cmd on a Mac. */
+  mod: boolean
+  repeat: boolean
+  /** Focus is in a field with text in it, or in a terminal. */
+  typing: boolean
+  /** A dialog or menu is open, which has its own use for these keys. */
+  overlayOpen: boolean
+  running: boolean
+  editWaiting: boolean
+}): 'stop' | 'accept' | 'reject' | null {
+  if (press.repeat || press.typing || press.overlayOpen) return null
+  if (press.key === 'Escape') return press.running ? 'stop' : null
+  if (!press.mod || !press.editWaiting) return null
+  if (press.key === 'Enter') return 'accept'
+  return press.key === 'Backspace' ? 'reject' : null
+}
+
+/**
  * Relative URL for `href` with `?c=` naming the open conversation (or removed
  * when none is open), so a reload or bookmark returns to the same chat.
  */

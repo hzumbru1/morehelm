@@ -37,6 +37,8 @@
  *   compaction   brackets a compaction with context reports, sends a
  *                summary the hub must never keep, and repeats the ending
  *   compaction-unbracketed  a compaction with no context reports around it
+ *   opencode-shell a shell call as OpenCode 2 sends it: the folder first, the
+ *                command in an update, and the output only in `content`
  *   late-args    mirrors OpenCode's real wire shape: the initial tool_call
  *                carries an empty rawInput and the arguments only arrive
  *                in the first tool_call_update (no permission request)
@@ -466,6 +468,37 @@ async function handlePrompt(id, params) {
         rawOutput: { path: 'hello.txt', created: true },
       })
       textChunk(sessionId, 'Created hello.txt.')
+      respond(id, { stopReason: 'end_turn' })
+      return
+    }
+
+    if (scenario === 'opencode-shell') {
+      sessionUpdate(sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tool-1',
+        name: 'shell',
+        title: 'shell',
+        kind: 'execute',
+        status: 'pending',
+        rawInput: { cwd: '/workspace' },
+      })
+      sessionUpdate(sessionId, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tool-1',
+        status: 'in_progress',
+        title: 'echo hi; exit 3',
+        rawInput: { command: 'echo hi; exit 3', cwd: '/workspace' },
+      })
+      sessionUpdate(sessionId, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tool-1',
+        status: 'completed',
+        content: [
+          { type: 'content', content: { type: 'text', text: 'hi\n' } },
+          { type: 'content', content: { type: 'text', text: 'Exit code: 3' } },
+        ],
+        rawOutput: { metadata: { status: 'completed', truncated: false, exit: 3 } },
+      })
       respond(id, { stopReason: 'end_turn' })
       return
     }

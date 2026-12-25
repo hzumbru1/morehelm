@@ -45,6 +45,7 @@ import {
   type SessionConfigOption,
   type SessionConfigSelectOption,
   type SessionUpdate,
+  type ToolCallContent,
   type UsageUpdate,
 } from '@agentclientprotocol/sdk'
 import type {
@@ -2005,7 +2006,7 @@ export class AcpHarness implements HarnessRun {
           })
         } else {
           // Some agents (OpenCode) announce the call with an empty
-          // rawInput and only send the arguments in a later
+          // rawInput, or just the working directory, and only send the arguments in a later
           // tool_call_update. Hold the event until the args arrive so
           // consumers (the transcript, checkpoint capture) see the real
           // call; the terminal update flushes it if they never do.
@@ -2066,7 +2067,7 @@ export class AcpHarness implements HarnessRun {
           type: 'tool.result',
           id: update.toolCallId,
           ok: status === 'completed',
-          result: update.rawOutput ?? null,
+          result: toolResult(update.rawOutput, update.content),
         })
         break
       }
@@ -2549,8 +2550,24 @@ function hasToolArgs(rawInput: unknown): rawInput is Record<string, unknown> {
     rawInput !== null &&
     typeof rawInput === 'object' &&
     !Array.isArray(rawInput) &&
-    Object.keys(rawInput as Record<string, unknown>).length > 0
+    Object.keys(rawInput as Record<string, unknown>).some((key) => key !== 'cwd')
   )
+}
+
+/**
+ * A finished call's result. OpenCode 2 keeps only metadata in `rawOutput` and
+ * sends the text in `content`, so that text is added as `output`.
+ */
+function toolResult(rawOutput: unknown, content: readonly ToolCallContent[] | null | undefined): unknown {
+  const text = (content ?? [])
+    .map((item) => (item.type === 'content' ? textOf(item.content) : ''))
+    .filter(Boolean)
+    .map((block) => block.replace(/\n$/, ''))
+    .join('\n')
+  if (!text) return rawOutput ?? null
+  if (rawOutput === null || rawOutput === undefined) return { output: text }
+  if (typeof rawOutput !== 'object' || Array.isArray(rawOutput) || 'output' in rawOutput) return rawOutput
+  return { ...rawOutput, output: text }
 }
 
 function textOf(block: ContentBlock): string {
