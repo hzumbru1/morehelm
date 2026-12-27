@@ -37,7 +37,7 @@ import type {
   VoiceCapabilities,
   WebSearchSettingsView,
 } from '@morehelm/shared'
-import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelSwitchWarning, slashCommandQuery } from '@morehelm/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, isPendingMemory, modelFactsLine, modelSwitchWarning, slashCommandQuery, stripMemoryFences } from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -95,6 +95,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
+import { placeMemorySuggestions } from '../memory-suggestions.js'
 import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt } from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
@@ -143,6 +144,8 @@ import {
   Textarea,
   Tooltip,
   useResizablePane,
+  ListRow,
+  SectionCard,
 } from '../ui/index.js'
 
 export type WorkspaceRightTab =
@@ -525,23 +528,42 @@ export function Chat({
   const [rememberError, setRememberError] = useState('')
   const [memoryNotice, setMemoryNotice] = useState('')
 
-  async function refreshPendingMemories() {
-    if (conversation.ephemeral || conversation.sharedWithMe) {
-      setPendingMemories([])
-      return
-    }
+  const ownsSavedChat = !conversation.ephemeral && !conversation.sharedWithMe
+  const { suggestions: memorySuggestions, lastSuggestingId } = useMemo(
+    () => placeMemorySuggestions(messages, pendingMemories),
+    [messages, pendingMemories],
+  )
+
+  async function refreshPendingMemories(isCurrent: () => boolean = () => true) {
     try {
       const res = await getMemories()
-      setPendingMemories(res.memories.filter((m) => m.source === 'assistant' && !m.enabled))
+      if (!isCurrent()) return
+      setPendingMemories(
+        res.enabled
+          ? res.memories.filter(
+              (m) => isPendingMemory(m) && m.sourceConversationId === conversation.id,
+            )
+          : [],
+      )
     } catch {
       /* best-effort inline suggestions */
     }
   }
 
+  // Runs again when the saved copy of a suggesting reply arrives, because the
+  // hub stores the suggestions together with it.
   useEffect(() => {
-    void refreshPendingMemories()
+    if (!ownsSavedChat || !lastSuggestingId) {
+      setPendingMemories([])
+      return
+    }
+    let current = true
+    void refreshPendingMemories(() => current)
+    return () => {
+      current = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversation.id, conversation.ephemeral, conversation.sharedWithMe])
+  }, [conversation.id, ownsSavedChat, lastSuggestingId])
 
   async function handleApprovePendingMemory(memory: UserMemory) {
     if (memoryActionBusyId) return
@@ -549,9 +571,10 @@ export function Chat({
     try {
       await updateMemory(memory.id, { enabled: true })
       setPendingMemories((prev) => prev.filter((item) => item.id !== memory.id))
-      setMemoryNotice('Saved to your cross-chat memory.')
+      setMemoryNotice('Saved to your memory.')
     } catch (err) {
       setError(errorMessage(err))
+      void refreshPendingMemories()
     } finally {
       setMemoryActionBusyId(null)
     }
@@ -565,6 +588,7 @@ export function Chat({
       setPendingMemories((prev) => prev.filter((item) => item.id !== memory.id))
     } catch (err) {
       setError(errorMessage(err))
+      void refreshPendingMemories()
     } finally {
       setMemoryActionBusyId(null)
     }
@@ -590,7 +614,7 @@ export function Chat({
     try {
       await createMemory({ content: trimmed, category: rememberCategory })
       setRememberDialogOpen(false)
-      setMemoryNotice('Saved to your cross-chat memory.')
+      setMemoryNotice('Saved to your memory.')
     } catch (err) {
       setRememberError(errorMessage(err))
     } finally {
@@ -970,12 +994,13 @@ export function Chat({
       if (msg && msg.role === 'assistant' && !msg.rewound && msg.content.trim().length > 0) {
         const trimmed = msg.content.trim()
         const prev = stableVoiceMessageRef.current
+        const content = stripMemoryFences(msg.content)
         if (prev && prev.turnSeq === turnSeqRef.current && prev.content === trimmed) {
-          return { id: prev.id, content: msg.content }
+          return { id: prev.id, content }
         }
         const resolved = { turnSeq: turnSeqRef.current, content: trimmed, id: msg.id }
         stableVoiceMessageRef.current = resolved
-        return { id: msg.id, content: msg.content }
+        return { id: msg.id, content }
       }
     }
     return null
@@ -1617,7 +1642,7 @@ export function Chat({
     if (!syncFollowOutput(pane)) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
     lastScrollTopRef.current = pane.scrollTop
-  }, [messages, liveParts, permission, computerApproval, highlightMessageId])
+  }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories])
 
   // Search deep link: once the history containing the target message has
   // loaded, scroll it into view, flash it, and hand the scroll back.
@@ -1773,7 +1798,6 @@ export function Chat({
     }
     void reloadCheckpoints()
     void reloadQueuedPrompts()
-    void refreshPendingMemories()
     setFilesRefreshKey((key) => key + 1)
     onRunFinished()
   }
@@ -2448,7 +2472,9 @@ export function Chat({
   const modelNote = device ? modelListNote(device, providers) : null
 
   /** One stretch of an assistant reply's text, with its artifact cards. */
-  function renderReplyText(source: string, messageId: string, artifactOffset: number) {
+  function renderReplyText(reply: string, messageId: string, artifactOffset: number) {
+    const source = stripMemoryFences(reply)
+    if (!source.trim()) return null
     return (
       <div className="msg-content msg-markdown">
         <MarkdownView
@@ -3217,7 +3243,7 @@ export function Chat({
                   <div className="chat-msg-actions">
                     {message.content.trim() ? (
                       <CopyButton
-                        text={message.content}
+                        text={message.role === 'assistant' ? stripMemoryFences(message.content) : message.content}
                         label={message.role === 'user' ? 'message' : 'reply'}
                       />
                     ) : null}
@@ -3337,7 +3363,7 @@ export function Chat({
                   <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
                     {message.role === 'assistant' ? (
                       <MarkdownView
-                        source={message.content}
+                        source={stripMemoryFences(message.content)}
                         artifacts={artifacts}
                         activeArtifactId={
                           workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
@@ -3408,6 +3434,45 @@ export function Chat({
                   </div>
                 ) : null}
                 {message.role === 'assistant' ? renderSources(message.parts) : null}
+                {memorySuggestions.has(message.id) ? (
+                  <SectionCard
+                    title="Remember this?"
+                    ariaLabel="Remember this?"
+                    description="Used in your future chats only if you save it."
+                    layer="02"
+                    className="msg-remember"
+                  >
+                    {memorySuggestions.get(message.id)!.map((memory) => (
+                      <ListRow
+                        key={memory.id}
+                        trailing={
+                          <ButtonGroup>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              aria-label={`Save: ${memory.content}`}
+                              disabled={memoryActionBusyId !== null}
+                              onClick={() => void handleApprovePendingMemory(memory)}
+                            >
+                              Save
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`No, do not remember: ${memory.content}`}
+                              disabled={memoryActionBusyId !== null}
+                              onClick={() => void handleDismissPendingMemory(memory)}
+                            >
+                              No
+                            </Button>
+                          </ButtonGroup>
+                        }
+                      >
+                        {memory.content}
+                      </ListRow>
+                    ))}
+                  </SectionCard>
+                ) : null}
               </div>
             </article>
             {(checkpointsAfter.get(message.id) ?? []).map(renderCheckpoint)}
@@ -3848,37 +3913,6 @@ export function Chat({
             }
           >
             {memoryNotice}
-          </Banner>
-        ) : null}
-        {pendingMemories.length > 0 ? (
-          <Banner
-            tone="accent"
-            action={
-              <div className="settings-inline-row">
-                <button
-                  type="button"
-                  className="primary small"
-                  disabled={memoryActionBusyId === pendingMemories[0]!.id}
-                  onClick={() => void handleApprovePendingMemory(pendingMemories[0]!)}
-                >
-                  Approve
-                </button>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={memoryActionBusyId === pendingMemories[0]!.id}
-                  onClick={() => void handleDismissPendingMemory(pendingMemories[0]!)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            }
-          >
-            <strong>
-              Memory suggested
-              {pendingMemories.length > 1 ? ` (1 of ${pendingMemories.length})` : ''}:
-            </strong>{' '}
-            {pendingMemories[0]!.content}
           </Banner>
         ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
@@ -4507,9 +4541,9 @@ export function Chat({
           setRememberDialogOpen(open)
           if (!open) setRememberError('')
         }}
-        title="Save to cross-chat memory"
+        title="Save to memory"
         description="Remember a concise preference or fact across future conversations. Only you can view or edit your memories."
-        ariaLabel="Save to cross-chat memory"
+        ariaLabel="Save to memory"
         size="sm"
         footer={
           <>

@@ -327,6 +327,7 @@ describe('context inspector & steering note routes (Slices 35 & 36)', () => {
       const prevBody = prevRes.json() as { blocks: { id: string; placement: string }[] }
       const steeringBlock = prevBody.blocks.find((b) => b.id === 'steering-note')
       expect(steeringBlock?.placement).toBe('end')
+      expect(prevBody.blocks.map((b) => b.id)).toContain('memory-auto-extract-guidance')
 
       // No snapshot saved by preview alone
       const beforeRun = await app.inject({

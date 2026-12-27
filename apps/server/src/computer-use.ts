@@ -36,6 +36,7 @@ import type {
   ComputerUseFirstAction,
   StreamEvent,
 } from '@morehelm/shared'
+import { createMemoryFenceFilter } from '@morehelm/shared'
 
 export const COMPUTER_USE_MCP_PATH = '/api/computer-use/mcp'
 export const COMPUTER_USE_MCP_SERVER_NAME = 'morehelm-desktop'
@@ -828,9 +829,16 @@ export const SHAREE_REDACTED_VALUE = {
  */
 export function createShareeEventRedactor(): (event: StreamEvent) => StreamEvent {
   const computerCallIds = new Set<string>()
+  let withoutMemoryFences = createMemoryFenceFilter()
   const redacted = SHAREE_REDACTED_VALUE
   return (event) => {
     switch (event.type) {
+      case 'message.delta':
+        // Memory suggestions are about the owner, and only the owner's.
+        return { ...event, text: withoutMemoryFences(event.text) }
+      case 'done':
+        withoutMemoryFences = createMemoryFenceFilter()
+        return event
       case 'tool.call': {
         const tool = computerUseToolName(event.name)
         if (!tool) {

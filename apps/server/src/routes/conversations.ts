@@ -11,7 +11,7 @@
  * forking onto their own device. Hard delete allows the creator OR an
  * org owner/admin; see the DELETE route.
  */
-import { trimChars } from '@morehelm/shared'
+import { stripMemoryFences, trimChars } from '@morehelm/shared'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   ChatAttachment,
@@ -79,7 +79,7 @@ import {
   thawConversation,
   waitForColdArchive,
 } from '../conversation-cold-archive.js'
-import { decodeMessageParts, encodeMessageParts, redactPartsForSharee } from '../message-parts.js'
+import { decodeMessageParts, encodeMessageParts, redactReplyForSharee } from '../message-parts.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
 import { parseConversationApprovalMode, storedApprovalMode } from '../sandbox-policy.js'
@@ -472,7 +472,10 @@ export function toBranchChatMessages(
     .map((row) => {
       const message = rowToMessage(row)
       const parts = decodeMessageParts(row.parts_json, row.content)
-      if (parts) message.parts = options.isCreator ? parts : redactPartsForSharee(parts)
+      if (parts) message.parts = parts
+      if (!options.isCreator && row.role === 'assistant') {
+        Object.assign(message, redactReplyForSharee(row.content, parts))
+      }
       const parentKey = tree.parentById.get(row.id) ?? null
       const siblings = (tree.childrenByParent.get(parentKey) ?? []).filter(
         (sibling) => options.isCreator || Number(sibling.hidden_from_context) !== 1,
@@ -767,6 +770,8 @@ export async function insertMessage(
     /** Ordered timeline of an assistant reply; stored capped (see message-parts.ts). */
     parts?: readonly MessagePart[]
     createdAt?: string
+    /** False for scheduled tasks and research, which run without the person: no memories are suggested. */
+    suggestMemories?: boolean
   },
 ): Promise<ChatMessage> {
   const message: ChatMessage = {
@@ -780,6 +785,17 @@ export async function insertMessage(
   if (input.parentMessageId) message.parentMessageId = input.parentMessageId
   if (input.attachments && input.attachments.length > 0) {
     message.attachments = input.attachments
+  }
+  // Before the reply, so a browser that sees the reply also finds its suggestions.
+  if (message.role === 'assistant' && input.suggestMemories !== false) {
+    try {
+      await materializeUserMemories(db, {
+        conversationId: message.conversationId,
+        content: message.content,
+      })
+    } catch (err) {
+      console.error('[memories] failed to materialize user memories for message', message.id, err)
+    }
   }
   await db.run(
     `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
@@ -809,14 +825,6 @@ export async function insertMessage(
       })
     } catch (err) {
       console.error('[artifacts] failed to materialize rich artifacts for message', message.id, err)
-    }
-    try {
-      await materializeUserMemories(db, {
-        conversationId: message.conversationId,
-        content: message.content,
-      })
-    } catch (err) {
-      console.error('[memories] failed to materialize user memories for message', message.id, err)
     }
   }
   return message
@@ -1484,9 +1492,10 @@ export function registerConversationRoutes(
       const tree = resolveMessageTree(messages, row.active_leaf_message_id ?? null)
       const activeMessages = tree.activePath
         .filter((m) => m.rewound !== 1 && Number(m.hidden_from_context) !== 1)
+        .map(rowToMessage)
+        .map((m) => (m.role === 'assistant' ? { ...m, content: stripMemoryFences(m.content) } : m))
         // A reply that only ran tools has no text to export.
         .filter((m) => m.role !== 'assistant' || m.content.length > 0)
-        .map(rowToMessage)
       const markdown = formatConversationMarkdown(row, activeMessages, {
         deviceName: deviceRow?.name ?? null,
         projectName: projectRow?.name ?? null,
@@ -2091,10 +2100,15 @@ export function registerConversationRoutes(
       const messages = await listMessageRowsWithParts(db, source.id)
       // The fork belongs to the caller, so a sharee's copy has to lose what
       // the shared view hides before it is written, not when it is read.
-      const forkedParts = (message: MessageRow): string | null => {
-        if (source.user_id === session.user.id) return message.parts_json ?? null
-        const parts = decodeMessageParts(message.parts_json, message.content)
-        return parts ? encodeMessageParts(redactPartsForSharee(parts), message.content) : null
+      const forkedReply = (message: MessageRow): { content: string; partsJson: string | null } => {
+        if (source.user_id === session.user.id || message.role !== 'assistant') {
+          return { content: message.content, partsJson: message.parts_json ?? null }
+        }
+        const { content, parts } = redactReplyForSharee(
+          message.content,
+          decodeMessageParts(message.parts_json, message.content),
+        )
+        return { content, partsJson: encodeMessageParts(parts, content) }
       }
       const sourceTree = resolveMessageTree(messages, source.active_leaf_message_id ?? null)
       await withTransaction(db, async (tx) => {
@@ -2102,6 +2116,7 @@ export function registerConversationRoutes(
         for (const message of sourceTree.activePath) {
           if (message.rewound === 1 || Number(message.hidden_from_context) === 1) continue
           const forkedMsgId = newId()
+          const forked = forkedReply(message)
           await tx.run(
             `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -2109,11 +2124,11 @@ export function registerConversationRoutes(
               forkedMsgId,
               fork.id,
               message.role,
-              message.content,
+              forked.content,
               message.tool_name,
               null,
               prevForkMsgId,
-              forkedParts(message),
+              forked.partsJson,
               message.created_at,
             ],
           )

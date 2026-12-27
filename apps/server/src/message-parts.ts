@@ -14,6 +14,7 @@
  *   stored: those steps keep only their canonical name and outcome.
  */
 import {
+  createMemoryFenceFilter,
   timelineHasSteps,
   timelineText,
   truncateToUtf16Length,
@@ -274,4 +275,27 @@ export function redactPartsForSharee(parts: readonly MessagePart[]): MessagePart
     if (part.autoApproved) redacted.autoApproved = part.autoApproved
     return redacted
   })
+}
+
+/**
+ * An assistant reply as someone other than the owner may see it: without its
+ * memory suggestions, which are about the owner, and with
+ * {@link redactPartsForSharee} applied. Matches the live stream's text exactly,
+ * so an open tab can tell that the saved reply arrived.
+ */
+export function redactReplyForSharee(
+  content: string,
+  parts: readonly MessagePart[] | undefined,
+): { content: string; parts?: MessagePart[] } {
+  const visible = createMemoryFenceFilter()
+  return {
+    content: createMemoryFenceFilter()(content),
+    ...(parts
+      ? {
+          parts: redactPartsForSharee(parts).map((part) =>
+            part.type === 'text' ? { ...part, text: visible(part.text) } : part,
+          ),
+        }
+      : {}),
+  }
 }

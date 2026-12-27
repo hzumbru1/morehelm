@@ -31,6 +31,7 @@ import { registerConversationRoutes } from '../src/routes/conversations.js'
 import { registerAttachmentRoutes } from '../src/routes/attachments.js'
 import { registerProjectRoutes } from '../src/routes/projects.js'
 import { RICH_ARTIFACT_PROMPT_GUIDANCE, registerChatRoutes } from '../src/routes/chat.js'
+import { MEMORY_AUTO_EXTRACT_GUIDANCE } from '../src/memories.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 
 interface SessionUserBody {
@@ -985,6 +986,8 @@ describe('project context in prompts', () => {
     expect(hideTime(messages[1]?.content)).toBe(
       'You said: "' +
         RICH_ARTIFACT_PROMPT_GUIDANCE +
+        '\n\n' +
+        MEMORY_AUTO_EXTRACT_GUIDANCE +
         `\n\n${TIME_LINE}` +
         '\n\n[Project instructions for "Pirate" — follow these for every reply in this project:]\n' +
         'Always answer in pirate speak.\n[End of project instructions]\n\nhello there". (mock harness)',
@@ -999,13 +1002,13 @@ describe('project context in prompts', () => {
     const inBare = await createConversation(app, alice, device.id, { projectId: bare.id })
     const bareMessages = await runMockPrompt(app, alice, inBare.id, 'plain prompt')
     expect(hideTime(bareMessages[1]?.content)).toBe(
-      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nplain prompt". (mock harness)',
+      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nplain prompt". (mock harness)',
     )
 
     const solo = await createConversation(app, alice, device.id)
     const soloMessages = await runMockPrompt(app, alice, solo.id, 'solo prompt')
     expect(hideTime(soloMessages[1]?.content)).toBe(
-      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nsolo prompt". (mock harness)',
+      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nsolo prompt". (mock harness)',
     )
   })
 

@@ -16,6 +16,7 @@ import { registerAuthRoutes } from '../src/routes/auth.js'
 import { registerDeviceRoutes } from '../src/routes/devices.js'
 import { registerConversationRoutes } from '../src/routes/conversations.js'
 import { RICH_ARTIFACT_PROMPT_GUIDANCE, registerChatRoutes } from '../src/routes/chat.js'
+import { MEMORY_AUTO_EXTRACT_GUIDANCE } from '../src/memories.js'
 
 interface SessionUserBody {
   user: { id: string; email: string; name: string }
@@ -588,7 +589,7 @@ describe('chat with the mock harness', () => {
       (await getMessages(app, alice, conversation.id)).map((message) => hideTime(message.content)),
     ).toEqual([
       'retry succeeds',
-      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nretry succeeds". (mock harness)',
+      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nretry succeeds". (mock harness)',
     ])
   })
 
