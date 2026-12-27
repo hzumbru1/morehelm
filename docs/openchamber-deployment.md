@@ -3,7 +3,7 @@
 OpenChamber is the app that actually has providers/models, chat, desktop/web/PWA,
 mobile, remote machines/SSH, terminal, costs and relay. MoreHelm is the
 multiuser hub beside it: it owns auth/orgs/roles/audit/quotas and links out to
-each per-user OpenChamber instance through the **Workspaces** panel, and it can
+each per-user OpenChamber instance on the **Linked apps** page, and it can
 now also **provision** those instances itself (one click on the server host:
 Docker container + Tailscale serve + generated one-time password) and **sign
 the member in** with a one-click hand-off (the password is kept sealed and
@@ -43,7 +43,7 @@ SSH volume. The remote terminal is part of the app, not a separate bridge.
 OpenChamber itself is single-user. Two ways to make it multiuser:
 
 1. **From the portal (new):** an owner/admin clicks **Provision OpenChamber** in
-   MoreHelm's **Workspaces** panel (or `POST /api/workspaces/provision`). MoreHelm
+   MoreHelm's **Linked apps** page (or `POST /api/workspaces/provision`). MoreHelm
    runs an isolated `morehelm-oc-…` container on its own host — four named
    volumes per instance, a loopback HTTP port from `3100+`, a `tailscale serve
    --https` port from `8544+` — inserts the workspace row and shows the generated
@@ -75,7 +75,7 @@ The deployed composition, in order:
    against MoreHelm; it owns org membership/roles, the audit log and monthly
    token quotas. OpenChamber is never the identity system.
 2. **Workspace links** — an owner/admin registers the reachable URL of each
-   per-user OpenChamber instance in MoreHelm's **Workspaces** panel
+   per-user OpenChamber instance on MoreHelm's **Linked apps** page
    (top bar) or with `POST /api/workspaces`:
 
    ```sh
@@ -192,7 +192,7 @@ credential is `409` (deprovision and provision again to seal a new password), an
 unknown/foreign/invisible row is `404`, anonymous is `401`, and a refused or
 unreachable login is `502`. A browser navigation (`Accept: text/html`) is
 redirected back to the app with `/?open_error=<code>` — the `?sso_error=` pattern
-— and the Workspaces panel explains it; API callers keep the JSON status. Every
+— and the Linked apps page explains it; API callers keep the JSON status. Every
 hand-off is audited as `workspace.open` with the workspace as target and no
 password, ciphertext or session token.
 

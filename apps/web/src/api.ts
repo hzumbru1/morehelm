@@ -3356,7 +3356,7 @@ export const WORKSPACE_PROVISION_PATH = '/api/workspaces/provision'
  * The hand-off route answers a browser navigation (an `Accept: text/html`
  * request) with a `302` to the app root carrying `?open_error=<code>` instead of
  * a JSON body, mirroring the OIDC `?sso_error=<code>` contract. The app reads the
- * code on load, opens the Workspaces panel and explains it.
+ * code on load, opens the Linked apps page and explains it.
  */
 export const WORKSPACE_OPEN_ERROR_PARAM = 'open_error'
 

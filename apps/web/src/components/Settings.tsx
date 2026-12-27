@@ -3860,7 +3860,7 @@ export function InstanceSettingsForm({ settings, onSaved, onForbidden }: Instanc
           <span className="instance-field-note">
             Tagged container image used by one-click Open Terminal provisioning; blank uses the
             built-in default.{' '}
-            <Hint text="Used by new Open Terminal provisions from the Workspaces panel; blank falls back to OPEN_TERMINAL_IMAGE or the built-in default." />
+            <Hint text="Used by new Open Terminal provisions from the Linked apps page; blank falls back to OPEN_TERMINAL_IMAGE or the built-in default." />
           </span>
         )}
       </div>

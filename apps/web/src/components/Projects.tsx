@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, DragEvent, FormEvent } from 'react'
+import type { ChangeEvent, DragEvent, FormEvent, ReactNode } from 'react'
 import type {
   ChatAttachment,
   Conversation,
@@ -26,10 +26,42 @@ import {
 import { SavedPromptManager } from './SavedPrompts.js'
 import { Banner, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 
+/** The heading of a sidebar section, which opens and closes it. */
+export function SidebarSectionToggle({
+  title,
+  count,
+  open,
+  onOpenChange,
+}: {
+  title: string
+  count: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  return (
+    <button
+      type="button"
+      className="sidebar-section-toggle"
+      aria-expanded={open}
+      onClick={() => onOpenChange(!open)}
+    >
+      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+      <span className="sidebar-section-title">
+        {title}
+        {count > 0 ? ` (${count})` : ''}
+      </span>
+    </button>
+  )
+}
+
 interface ProjectsPanelProps {
   projects: Project[]
-  activeProjectId?: string | null
-  canManageProjects?: boolean
+  chatsByProject: Map<string, Conversation[]>
+  renderChat: (conversation: Conversation) => ReactNode
+  /** The open chat. Its project opens so the chat is in view. */
+  selectedChat: Conversation | undefined
+  activeProjectId: string | null
+  canManageProjects: boolean
   onOpenProject: (id: string) => void
   /** Re-fetch the project list (after create). */
   onProjectsChanged: () => void
@@ -37,12 +69,31 @@ interface ProjectsPanelProps {
 
 export function ProjectsPanel({
   projects,
-  activeProjectId = null,
-  canManageProjects = true,
+  chatsByProject,
+  renderChat,
+  selectedChat,
+  activeProjectId,
+  canManageProjects,
   onOpenProject,
   onProjectsChanged,
 }: ProjectsPanelProps) {
-  const [sectionOpen, setSectionOpen] = useState(projects.length > 0)
+  // Until someone opens or closes it, the section is open when there are projects.
+  const [sectionChoice, setSectionOpen] = useState<boolean | null>(null)
+  const sectionOpen = sectionChoice ?? projects.length > 0
+  const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({})
+  // Remembered so a project the person closed stays closed while its chat is open.
+  const revealed = useRef('')
+  const selectedChatId = selectedChat?.id
+  const selectedChatProjectId = selectedChat?.projectId
+  useEffect(() => {
+    if (!selectedChatId) return
+    const key = `${selectedChatId} ${selectedChatProjectId ?? ''}`
+    if (revealed.current === key) return
+    revealed.current = key
+    if (!selectedChatProjectId) return
+    setSectionOpen(true)
+    setOpenProjects((current) => ({ ...current, [selectedChatProjectId]: true }))
+  }, [selectedChatId, selectedChatProjectId])
   const [creatingOpen, setCreatingOpen] = useState(false)
   const [createName, setCreateName] = useState('')
   const [createDescription, setCreateDescription] = useState('')
@@ -74,17 +125,12 @@ export function ProjectsPanel({
   return (
     <section className="sidebar-section" aria-label="Projects">
       <div className="sidebar-section-head">
-        <button
-          type="button"
-          className="sidebar-section-toggle"
-          aria-expanded={sectionOpen}
-          onClick={() => setSectionOpen((open) => !open)}
-        >
-          <span aria-hidden="true">{sectionOpen ? '▾' : '▸'}</span>
-          <span className="sidebar-section-title">
-            Projects{projects.length > 0 ? ` (${projects.length})` : ''}
-          </span>
-        </button>
+        <SidebarSectionToggle
+          title="Projects"
+          count={projects.length}
+          open={sectionOpen}
+          onOpenChange={setSectionOpen}
+        />
         {canManageProjects ? (
           <button
             type="button"
@@ -137,28 +183,59 @@ export function ProjectsPanel({
               className="compact-empty"
             />
           ) : (
-            <ul className="list">
+            <ul className="sidebar-conv-list">
               {projects.map((project) => {
-                const selected = project.id === activeProjectId
+                const chats = chatsByProject.get(project.id) ?? []
+                const open = openProjects[project.id] ?? false
                 return (
                   <li key={project.id}>
-                    <button
-                      type="button"
-                      className={`list-item has-chevron${selected ? ' selected' : ''}`}
-                      onClick={() => onOpenProject(project.id)}
-                    >
-                      <span className="title">{project.name}</span>
-                      <span className="meta">
-                        {project.conversationCount}{' '}
-                        {project.conversationCount === 1 ? 'chat' : 'chats'}
-                        {project.attachmentCount > 0
-                          ? ` · ${project.attachmentCount} ${project.attachmentCount === 1 ? 'file' : 'files'}`
-                          : ' · 0 files'}
-                      </span>
-                      <span className="row-chevron" aria-hidden="true">
-                        ›
-                      </span>
-                    </button>
+                    <div className="sidebar-conv-row">
+                      <button
+                        type="button"
+                        className={
+                          project.id === activeProjectId
+                            ? 'sidebar-conv-btn selected'
+                            : 'sidebar-conv-btn'
+                        }
+                        aria-expanded={open}
+                        onClick={() =>
+                          setOpenProjects((current) => ({ ...current, [project.id]: !open }))
+                        }
+                      >
+                        <span className="sidebar-conv-top">
+                          <span className="sidebar-project-caret" aria-hidden="true">
+                            {open ? '▾' : '▸'}
+                          </span>
+                          <span className="sidebar-conv-title">{project.name}</span>
+                        </span>
+                        <span className="sidebar-conv-sub sidebar-project-sub">
+                          {chats.length} {chats.length === 1 ? 'chat' : 'chats'} ·{' '}
+                          {project.attachmentCount}{' '}
+                          {project.attachmentCount === 1 ? 'file' : 'files'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="sidebar-filter-btn"
+                        aria-label={`Open project ${project.name}`}
+                        title="Open the project page"
+                        onClick={() => onOpenProject(project.id)}
+                      >
+                        Open
+                      </button>
+                    </div>
+                    {!open ? null : chats.length > 0 ? (
+                      <ul
+                        className="sidebar-conv-list sidebar-project-chats"
+                        aria-label={`Chats in ${project.name}`}
+                      >
+                        {chats.map(renderChat)}
+                      </ul>
+                    ) : (
+                      <p className="muted small sidebar-empty-note sidebar-project-chats">
+                        No chats yet. Choose Open to start one.
+                      </p>
+                    )}
                   </li>
                 )
               })}

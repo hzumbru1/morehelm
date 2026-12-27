@@ -73,7 +73,7 @@ it (navigations carry no header, and `SameSite=Lax` deliberately allows
 cross-site top-level GETs). It therefore requires a dedicated credential
 (`src/handoff-tokens.ts`):
 
-1. The Workspaces panel's Open button calls
+1. The Linked apps page's Open button calls
    `POST /api/workspaces/:id/open-token` — an ordinary unsafe request, so
    the CSRF token and same-origin guard above apply; a cross-site page
    cannot make a victim's browser call it.

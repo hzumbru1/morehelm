@@ -3,9 +3,9 @@
 Workspace and instance administration features: email invitations and admin
 password reset, multi-admin instance seats with transfer, per-org IdP defaults
 and group→role mapping, Open Terminal provisioning from the portal,
-remote-desktop link management in the Workspaces panel, scheduled audit
+remote-desktop link management on the Linked apps page, scheduled audit
 retention, and a Settings-level quota editor. Settings covers **Members,
-Providers, Quota, SSO, Instance**, and the Workspaces panel provisions both
+Providers, Quota, SSO, Instance**, and the Linked apps page provisions both
 container kinds and manages remote-desktop links.
 
 Schema tables include `org_invites`, `org_oidc_settings`, and
@@ -150,7 +150,7 @@ readiness probe with a 60 s budget):
   Audited as `workspace.provision` + `device.create` (and the lifecycle
   actions), with no token in metadata.
 - No `recreate()`: `POST /api/admin/system/update` stays OpenChamber-only.
-- UI: **Workspaces → Provision Open Terminal** (name/scope, one-time API key
+- UI: **Linked apps → Provision Open Terminal** (name/scope, one-time API key
   block). Provisioned OT cards open at their URL directly (no SSO hand-off —
   the key is an API key, not a UI login) and show the same lifecycle buttons
   as OpenChamber cards.

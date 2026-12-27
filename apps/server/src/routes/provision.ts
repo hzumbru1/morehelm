@@ -230,7 +230,7 @@ export function registerProvisionRoutes(
       )
       if (existing) {
         throw new ConflictError(
-          'this org already has a shared OpenChamber workspace; open it from the Workspaces panel or deprovision it first',
+          'this org already has a shared OpenChamber workspace; open it from the Linked apps page or deprovision it first',
         )
       }
 
