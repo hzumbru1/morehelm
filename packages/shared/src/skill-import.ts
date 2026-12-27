@@ -37,7 +37,7 @@ export function parseSkillMarkdown(fileName: string, raw: string): ParsedSkill {
   const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)?.[1]?.replace(/\r/g, '') ?? ''
   const headerName = headerValue(header, 'name')
   const baseName = fileName.replace(/\.(md|markdown|txt)$/i, '')
-  const name = headerName || /^#\s+(.+)$/m.exec(raw)?.[1]?.trim() || baseName
+  const name = headerName || /^#[ \t]+(\S.*)$/m.exec(raw)?.[1]?.trim() || baseName
   return {
     slug: toSlug(headerName || (baseName.toLowerCase() === 'skill' ? name : baseName)) || 'org-skill',
     name: name.slice(0, 120),

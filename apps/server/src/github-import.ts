@@ -261,7 +261,8 @@ class NotTaken {
 
 const HOOK_RE = /(^|\/)hooks(\/|\.json$)/i
 const AGENT_RE = /(^|\/)agents\/.+\.md$/i
-const CODE_RE = /(^|\/)(scripts|bin)\/|\.(py|sh|bash|zsh|ps1|bat|cmd|js|mjs|cjs|ts|tsx|rb|pl|php|lua|go|rs|exe|dll|so|dylib|jar|wasm)$/i
+const CODE_FOLDER_RE = /(^|\/)(scripts|bin)\//i
+const CODE_FILE_RE = /\.(py|sh|bash|zsh|ps1|bat|cmd|js|mjs|cjs|ts|tsx|rb|pl|php|lua|go|rs|exe|dll|so|dylib|jar|wasm)$/i
 const PLUGIN_PART_RE = /(^|\/)(\.lsp\.json$|output-styles\/|themes\/|monitors\/)|\.mcpb$/i
 
 /** `atPinnedCommit` reads the commit the link carries (Add) instead of the newest one (preview). */
@@ -540,7 +541,7 @@ export async function readGithubLink(
       }
       if (HOOK_RE.test(file)) notTaken.add('Hooks', file)
       else if (AGENT_RE.test(file)) notTaken.add('Agents', file)
-      else if (CODE_RE.test(file)) notTaken.add('Scripts and programs', file)
+      else if ((CODE_FOLDER_RE.test(file) || CODE_FILE_RE.test(file))) notTaken.add('Scripts and programs', file)
       else if (PLUGIN_PART_RE.test(file)) notTaken.add('Other plugin parts', file)
       else if (besideSkill) notTaken.add('Other files that came with a skill', file)
     }
