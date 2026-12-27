@@ -37,7 +37,7 @@ import { createConversation, findConversationRow } from './conversations.js'
 import { withDefaultModel } from './default-models.js'
 
 export interface ResearchRouteDeps {
-  startRun: (input: StartConversationRunInput) => Promise<void>
+  startRun: (input: StartConversationRunInput) => Promise<unknown>
   runs: RunRegistry
 }
 

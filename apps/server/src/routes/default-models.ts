@@ -94,8 +94,9 @@ const ASK_COMPUTER_MS = 3_000
 
 /**
  * The default model for a new chat on this computer, or null when none
- * applies; creation then uses the first allowed model, if there are rules. Never waits long and never fails: anything wrong with the computer
- * is reported by the creation that follows.
+ * applies; creation then uses the first allowed model, if there are rules. Never
+ * waits long and never fails: anything wrong with the computer is reported by
+ * the creation that follows.
  */
 export async function defaultModelFor(
   db: Db,
@@ -116,10 +117,9 @@ export async function defaultModelFor(
   if (!unasked || parseSharedModelRef(unasked)) return unasked
   let timer: NodeJS.Timeout | undefined
   try {
+    const device = await loadDeviceForUse(db, actor.orgId, actor.userId, deviceId, 'full')
     const listed = await Promise.race([
-      loadDeviceForUse(db, actor.orgId, actor.userId, deviceId, 'full').then((device) =>
-        discoverDeviceProviders(db, actor, device),
-      ),
+      discoverDeviceProviders(db, actor, device),
       new Promise<null>((resolve) => {
         timer = setTimeout(resolve, ASK_COMPUTER_MS, null)
       }),

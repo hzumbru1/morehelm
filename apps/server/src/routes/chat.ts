@@ -538,7 +538,7 @@ export interface ChatRoutesHandle {
    * renders (404/400/409/429) when the run cannot start, with nothing
    * left behind.
    */
-  startRun(input: StartConversationRunInput): Promise<void>
+  startRun(input: StartConversationRunInput): Promise<StartConversationRunResult>
   /** Immediately disconnect open SSE streams for one user on one conversation (unshare). */
   disconnectConversationUser(conversationId: string, userId: string): number
   /** Immediately disconnect all SSE streams and clear replay buffer for one conversation (delete). */
@@ -1903,8 +1903,8 @@ export function registerChatRoutes(
    * run is in flight (completion is asynchronous, through the harness
    * events, exactly like an interactive prompt).
    */
-  async function startRun(input: StartConversationRunInput): Promise<void> {
-    await startRunInternal(input)
+  async function startRun(input: StartConversationRunInput): Promise<StartConversationRunResult> {
+    return startRunInternal(input)
   }
 
   async function startRunInternal(input: StartConversationRunInput): Promise<StartConversationRunResult> {
@@ -3353,7 +3353,7 @@ export function registerChatRoutes(
             `the device isn't reachable right now (${health.error ?? 'unavailable'}), so nothing was changed — try regenerating again when it's back`,
           )
         }
-        const started = await startRunInternal({
+        const started = await startRun({
           actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
           conversation,
           text: plan.restoredText,

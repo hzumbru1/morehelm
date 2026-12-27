@@ -281,7 +281,7 @@ async function completeHistoryRow(
 
 /** The run machinery a fire needs (satisfied by the chat routes' handle + registry). */
 export interface ScheduledTaskDeps {
-  startRun(input: StartConversationRunInput): Promise<void>
+  startRun(input: StartConversationRunInput): Promise<unknown>
   runs: RunRegistry
 }
 
