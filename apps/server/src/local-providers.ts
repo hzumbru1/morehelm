@@ -1154,15 +1154,7 @@ async function probeUnslothStudio(
     undefined,
     authHeaders,
   )
-  if (!isRecord(body) || !Array.isArray(body.data)) {
-    throw new LocalEndpointBadResponseError('missing models list')
-  }
-  const display = localProviderDisplayName('unsloth', provider)
-  const candidates = body.data
-    .filter(isRecord)
-    .map((entry) => customEntryModel(entry, provider, display))
-    .filter((model): model is ProviderModel => model !== null)
-  const result = mergeProbedModels(candidates)
+  const result = readOpenAiModels(body, 'unsloth', provider)
   let capabilities = parseUnslothCapabilities(body)
   try {
     const capsBody = await withTimeout(
@@ -1176,6 +1168,24 @@ async function probeUnslothStudio(
     // Soft-fail: /api/capabilities is optional and older Studio builds omit it.
   }
   return capabilities ? { ...result, capabilities } : result
+}
+
+/** Read a `/v1/models` answer, wherever it was fetched from. */
+export function readOpenAiModels(
+  body: unknown,
+  kind: 'unsloth' | 'custom',
+  provider: string,
+): ProbeLocalEndpointResult {
+  if (!isRecord(body) || !Array.isArray(body.data)) {
+    throw new LocalEndpointBadResponseError('missing models list')
+  }
+  const display = localProviderDisplayName(kind, provider)
+  return mergeProbedModels(
+    body.data
+      .filter(isRecord)
+      .map((entry) => customEntryModel(entry, provider, display))
+      .filter((model): model is ProviderModel => model !== null),
+  )
 }
 
 /** Generic OpenAI-compatible endpoint: `/v1/models`, plus `/props` on request. */
@@ -1194,15 +1204,7 @@ async function probeOpenAiCompatible(
     undefined,
     authHeaders,
   )
-  if (!isRecord(body) || !Array.isArray(body.data)) {
-    throw new LocalEndpointBadResponseError('missing models list')
-  }
-  const display = localProviderDisplayName('custom', provider)
-  const candidates = body.data
-    .filter(isRecord)
-    .map((entry) => customEntryModel(entry, provider, display))
-    .filter((model): model is ProviderModel => model !== null)
-  const result = mergeProbedModels(candidates)
+  const result = readOpenAiModels(body, 'custom', provider)
   return includeModelProps
     ? enrichFromProps(result, provider, localProviderOrigin(baseUrl), timeoutMs, fetchImpl, authHeaders)
     : result
@@ -1244,15 +1246,10 @@ export type LocalProviderConfigEntry = Record<string, unknown>
  * does not invent one. A model with no known served window keeps `{}`,
  * exactly as before.
  *
- * Callers that can't know the window pass nothing, and remote delivery
- * is the important one. The hub cannot reach a device's loopback, and a
- * delivered entry is a persistent file on that device: a window probed
- * at delivery time (even if it were reachable) would go stale the moment
- * the user reloads the model at a different context, and it would also
- * make the entry differ from the one the staleness hash recomputes from
- * the stored row, so every delivery would read as permanently stale.
- * Delivered custom models therefore stay unknown, honestly, until
- * there's a device-side probe that can answer at run time.
+ * Remote delivery passes no window: the entry is a lasting file, and the
+ * size can change with every reload of the model. The hub fills it in right
+ * before a run instead (`refreshDeliveredContextSizes` in
+ * `src/device/local-providers.ts`).
  */
 export function localProviderConfigEntry(
   kind: LocalProviderKind,
@@ -1531,6 +1528,20 @@ export async function buildProbedLocalProviderConfigContent(
   if (Object.keys(providers).length === 0) return null
   assertNoEnableTools(providers, 'providers')
   return JSON.stringify({ providers })
+}
+
+/** The context sizes a config document states, by model value (`<provider>/<model>`). */
+export function contextSizesInConfig(content: string): Record<string, number> {
+  const { providers } = JSON.parse(content) as {
+    providers: Record<string, { models?: Record<string, { limit?: { context?: number } }> }>
+  }
+  const sizes: Record<string, number> = {}
+  for (const [provider, entry] of Object.entries(providers)) {
+    for (const [id, model] of Object.entries(entry.models ?? {})) {
+      if (model.limit?.context !== undefined) sizes[`${provider}/${id}`] = model.limit.context
+    }
+  }
+  return sizes
 }
 
 /**
@@ -1907,7 +1918,7 @@ export async function scanAllowlistedModelServers(
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, error: Error): Promise<T> {
+export function withTimeout<T>(promise: Promise<T>, ms: number, error: Error): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(error), ms)
     timer.unref?.()

@@ -470,6 +470,34 @@
   background: var(--accent);
 }
 
+.context-ring circle {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2.5;
+}
+
+.context-ring .context-ring-fill {
+  stroke: var(--accent);
+}
+
+.context-breakdown {
+  margin: 0;
+  font-size: 13px;
+}
+
+.context-breakdown > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.context-breakdown dd {
+  margin: 0;
+  color: var(--muted);
+}
+
 .context-compacting {
   color: var(--accent);
 }

@@ -99,7 +99,9 @@ import {
 } from '../office-extract.js'
 import { retrieveProjectRagContext } from '../project-rag.js'
 import { loadProviderCredentialEnv } from '../providers.js'
-import { loadLocalProviderConfigContent } from '../local-providers.js'
+import { contextSizesInConfig, loadLocalProviderConfigContent } from '../local-providers.js'
+import { refreshDeliveredContextSizes } from '../device/local-providers.js'
+import { buildCurrentTimeBlock } from '../current-time.js'
 import {
   BadRequestError,
   ConflictError,
@@ -187,6 +189,7 @@ import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode, storedApprovalMode 
 import {
   SHARED_MODEL_PROXY_BASE_PATH,
   buildSharedModelOpencodeProviderEntry,
+  sharedModelContextSize,
   isUserAuthorizedForSharedModel,
   listUserGroupIds,
   loadOrgSharedModelBySlug,
@@ -515,6 +518,8 @@ export interface StartConversationRunInput {
   effort?: PromptEffort
   /** Optional per-turn response style override (`concise` | `normal` | `detailed`). */
   responseStyle?: PromptResponseStyle
+  /** Time zone for the current-time line; anything invalid means the hub's own. */
+  timeZone?: unknown
 }
 
 /** Identifiers returned when a conversation run starts. */
@@ -1869,6 +1874,7 @@ export function registerChatRoutes(
         attachmentIds,
         ...(effort ? { effort } : {}),
         ...(responseStyle ? { responseStyle } : {}),
+        timeZone: body.timeZone,
         ip: clientIp(request),
         hubOrigin: resolveHubOrigin(),
       })
@@ -2754,6 +2760,15 @@ export function registerChatRoutes(
                 'When you answer using web search results, cite your sources inline with standard Markdown links like [Source Title](https://example.com) next to the claims they support.',
             }]
           : []),
+        {
+          id: 'current-time',
+          label: 'Current date and time',
+          kind: 'guidance',
+          placement: 'preamble',
+          order: 60,
+          content: buildCurrentTimeBlock(input.timeZone),
+          required: true,
+        },
         ...(project?.instructions && !input.scheduledTaskFire
           ? [{
               id: 'project-instructions',
@@ -2888,7 +2903,12 @@ export function registerChatRoutes(
       }
       if (conversation.harness === 'opencode' && deps.acpSessionPool) {
         const mcpSignature = computeMcpSignature(runMcpServers)
-        const envSignature = computeEnvSignature(effectiveHarnessOptions.extraEnv)
+        // A warm agent read its config at start, so it must not be reused
+        // after a model was loaded again at another size.
+        const envSignature = computeEnvSignature({
+          ...effectiveHarnessOptions.extraEnv,
+          CONTEXT_SIZES: JSON.stringify(effectiveHarnessOptions.contextSizes ?? {}),
+        })
         const sharedModelSlug = parseSharedModelRef(effectiveModel)?.slug ?? null
         const effectivePoolCwd = harnessOptions.remote
           ? (conversation.cwd ?? null)
@@ -3336,6 +3356,7 @@ export function registerChatRoutes(
           hubOrigin: resolveHubOrigin(),
           parentMessageId: plan.parentMessageId,
           forceColdSession: true,
+          timeZone: asRecord(request.body).timeZone,
           withUserMessage: (tx) =>
             applyMessageTruncation(tx, session.org.id, conversation.id, plan),
         })
@@ -3428,6 +3449,7 @@ export function registerChatRoutes(
           branchFromMessageId: target.id,
           ...(branchTranscriptContext ? { branchTranscriptContext } : {}),
           forceColdSession: true,
+          timeZone: body.timeZone,
         })
 
         await writeAudit(db, {
@@ -3804,6 +3826,7 @@ export async function resolveHarnessOptions(
     const localProviderContent = await loadLocalProviderConfigContent(db, orgId, device.id)
     if (localProviderContent !== null) {
       extraEnv.OPENCODE_CONFIG_CONTENT = localProviderContent
+      return { extraEnv, contextSizes: contextSizesInConfig(localProviderContent) }
     }
     return { extraEnv }
   }
@@ -3859,6 +3882,17 @@ export async function resolveHarnessOptions(
     }
   }
   return {
+    // Owner runs only, like the MCP entries above: a guest's run does not
+    // write to somebody else's computer.
+    ...(isOwnerRun
+      ? {
+          contextSizes: await refreshDeliveredContextSizes(db, config, {
+            orgId,
+            deviceId: device.id,
+            model: conversation.model,
+          }),
+        }
+      : {}),
     remote: {
       config,
       owner: orgId,
@@ -4127,12 +4161,20 @@ export async function attachSharedModelForRun(
   })
   try {
     const proxyBaseUrl = `${hubOrigin}${SHARED_MODEL_PROXY_BASE_PATH}/${encodeURIComponent(sharedRow.slug)}/v1`
+    const contextSize = await sharedModelContextSize(sharedRow, ref.modelId)
     const providerEntry = buildSharedModelOpencodeProviderEntry(
       sharedRow,
       proxyBaseUrl,
       grant.token,
       ref.modelId,
+      contextSize,
     )
+    const contextSizes = {
+      ...input.harnessOptions.contextSizes,
+      ...(contextSize !== undefined && input.effectiveModel
+        ? { [input.effectiveModel]: contextSize }
+        : {}),
+    }
     if (!input.harnessOptions.remote && input.harness === 'opencode') {
       const existingEnv = { ...(input.harnessOptions.extraEnv ?? {}) }
       let mergedConfig: { providers?: Record<string, unknown>; [key: string]: unknown } = {}
@@ -4152,7 +4194,7 @@ export async function attachSharedModelForRun(
       }
       existingEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(mergedConfig)
       return {
-        harnessOptions: { ...input.harnessOptions, extraEnv: existingEnv },
+        harnessOptions: { ...input.harnessOptions, extraEnv: existingEnv, contextSizes },
         revoke: grant.revoke,
       }
     }
@@ -4161,11 +4203,11 @@ export async function attachSharedModelForRun(
         input.harnessOptions.remote.config,
         ref.providerId,
         providerEntry,
-        null,
+        { load: async () => null },
         { force: true },
       )
     }
-    return { harnessOptions: input.harnessOptions, revoke: grant.revoke }
+    return { harnessOptions: { ...input.harnessOptions, contextSizes }, revoke: grant.revoke }
   } catch (err) {
     grant.revoke()
     throw err

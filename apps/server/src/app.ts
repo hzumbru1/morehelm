@@ -46,6 +46,7 @@ import cookie from '@fastify/cookie'
 import staticPlugin from '@fastify/static'
 import websocket from '@fastify/websocket'
 import type { ConversationContext, Usage } from '@morehelm/shared'
+import { reportedContextSize } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { HttpError, NotFoundError, requireSession, sendError } from './tenancy.js'
 import { registerAuthRoutes } from './routes/auth.js'
@@ -994,7 +995,8 @@ export function registerUsageRoutes(app: FastifyInstance, db: Db): void {
       const body: ConversationContext = row
         ? {
             used: Number(row.context_used) > 0 ? Number(row.context_used) : null,
-            size: row.context_size !== null && Number(row.context_size) > 0 ? Number(row.context_size) : null,
+            // Also here, because older versions stored OpenCode's stand-in size.
+            size: reportedContextSize(Number(row.context_size) || null, row.model),
             model: row.model,
             recordedAt: row.created_at,
           }

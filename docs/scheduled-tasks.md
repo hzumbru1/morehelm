@@ -60,6 +60,8 @@ after the task is renamed or deleted.
 
 ## Schedules and timezones
 
+The agent is told the current date and time in the task's timezone.
+
 Schedules are five-field cron expressions, evaluated with
 [croner](https://github.com/Hexagon/croner) in the task's stored IANA
 timezone. The web UI offers presets — hourly, daily at HH:MM, weekdays,

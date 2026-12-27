@@ -22,6 +22,7 @@ import type { Db } from '../db.js'
 import { BadRequestError, NotFoundError, requireSession, sendError } from '../tenancy.js'
 import { loadContextInspectorState, parseSteeringNoteInput } from '../context-blocks.js'
 import { requireVisibleConversationRow } from './conversations.js'
+import { buildCurrentTimeBlock } from '../current-time.js'
 import { findProjectRow } from './projects.js'
 import { buildMemoryPromptBlock } from '../memories.js'
 import { buildUserInstructionsPromptBlock } from '../user-instructions.js'
@@ -244,6 +245,15 @@ export function registerContextInspectorRoutes(app: FastifyInstance, db: Db): vo
                 content: COMPUTER_USE_PROMPT_GUIDANCE,
               }]
             : []),
+          {
+            id: 'current-time',
+            label: 'Current date and time',
+            kind: 'guidance',
+            placement: 'preamble',
+            order: 60,
+            content: buildCurrentTimeBlock(body.timeZone),
+            required: true,
+          },
           ...(project?.instructions
             ? [{
                 id: 'project-instructions',

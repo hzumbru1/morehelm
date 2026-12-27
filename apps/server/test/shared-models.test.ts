@@ -478,7 +478,7 @@ describe('org-shared models, workspace groups, and hub proxy (schema v54)', () =
         res.end(
           JSON.stringify({
             object: 'list',
-            data: [{ id: 'unsloth-live-model', object: 'model' }],
+            data: [{ id: 'unsloth-live-model', object: 'model', context_length: 549_120 }],
           }),
         )
         return
@@ -543,9 +543,13 @@ describe('org-shared models, workspace groups, and hub proxy (schema v54)', () =
       const cfgRaw = attached!.harnessOptions.extraEnv?.OPENCODE_CONFIG_CONTENT ?? ''
       expect(cfgRaw).not.toContain('live-secret-token')
       const cfg = JSON.parse(cfgRaw) as {
-        providers: Record<string, { settings: { baseURL: string; apiKey: string } }>
+        providers: Record<string, { settings: { baseURL: string; apiKey: string }; models: unknown }>
       }
       const entry = cfg.providers['shared-live-unsloth']
+      expect(entry?.models).toEqual({ 'unsloth-live-model': { limit: { context: 549_120 } } })
+      expect(attached!.harnessOptions.contextSizes).toEqual({
+        'shared-live-unsloth/unsloth-live-model': 549_120,
+      })
       expect(entry?.settings.baseURL).toBe(
         'https://hub.example.ts.net/api/shared-models/live-unsloth/v1',
       )

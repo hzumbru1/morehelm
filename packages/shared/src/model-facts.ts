@@ -90,6 +90,69 @@ export interface ConversationContext {
   recordedAt: string | null
 }
 
+/** What OpenCode 2.4.5 reports for a model whose size nobody told it. */
+const OPENCODE_FALLBACK_CONTEXT = 200_000
+
+/** Cloud providers whose model sizes OpenCode knows from its own catalog. */
+const CATALOG_PROVIDERS: ReadonlySet<string> = new Set([
+  'alibaba',
+  'amazon-bedrock',
+  'anthropic',
+  'azure',
+  'baseten',
+  'cerebras',
+  'cloudflare-ai-gateway',
+  'cloudflare-workers-ai',
+  'cohere',
+  'deepinfra',
+  'deepseek',
+  'fireworks-ai',
+  'github-copilot',
+  'github-models',
+  'gitlab',
+  'google',
+  'google-vertex',
+  'google-vertex-anthropic',
+  'groq',
+  'huggingface',
+  'kimi-for-coding',
+  'meta',
+  'minimax',
+  'mistral',
+  'moonshotai',
+  'nvidia',
+  'openai',
+  'opencode',
+  'opencode-go',
+  'openrouter',
+  'perplexity',
+  'togetherai',
+  'venice',
+  'vercel',
+  'xai',
+  'zai',
+  'zhipuai',
+])
+
+/**
+ * The window size an agent reported, or null when it is only OpenCode's
+ * stand-in. OpenCode says exactly 200,000 for every model it has no size
+ * for, so that number counts only for a provider in its catalog.
+ */
+export function reportedContextSize(size: number | null, model: string | null): number | null {
+  if (size !== OPENCODE_FALLBACK_CONTEXT || model === null) return size
+  return CATALOG_PROVIDERS.has(model.split('/')[0] ?? '') ? size : null
+}
+
+/**
+ * The level at which OpenCode 2.4.5 compacts by itself with its default
+ * settings: it keeps 15% of the window free, and at least 16,000 tokens
+ * once the window has room for that.
+ */
+export function autoCompactionTokens(size: number): number {
+  return size - Math.max(Math.floor(size * 0.15), size >= 32_000 ? 16_000 : 0)
+}
+
 /** Compact display form for a context window: 32768 → "32k", 1048576 → "1M". */
 export function formatContextLength(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return ''
@@ -100,7 +163,7 @@ export function formatContextLength(tokens: number): string {
   if (tokens < 1024) return `${Math.round(tokens)}`
   if (tokens % 1024 === 0) return `${tokens / 1024}k`
   if (tokens % 1000 === 0) return `${tokens / 1000}k`
-  return `${Math.round(tokens / 1024)}k`
+  return `${Math.round(tokens / 1000)}k`
 }
 
 /**
@@ -150,8 +213,16 @@ export interface ContextMeterReading {
   text: string
   /** Share of the window the last run used; null when there's no denominator. */
   percent: number | null
+  /** Tokens the reading is about; null before any run reported them. */
+  used: number | null
+  /** The window it is measured against; null when nobody stated one. */
+  size: number | null
+  /** The window the agent itself worked with, which decides when it compacts. */
+  agentSize: number | null
   /** True when the recorded run used a different model than the one now chosen. */
   stale: boolean
+  /** Which run this is about, and with which model when that differs. */
+  source: string
 }
 
 /**
@@ -199,7 +270,11 @@ export function contextMeterReading(input: {
           ? `Last reported run (${recordedLabel}) context unknown — the agent didn't report it`
           : 'No run context yet — it appears after a run reports it',
       percent: null,
+      used: null,
+      size: null,
+      agentSize: null,
       stale: false,
+      source: '',
     }
   }
   const stale = last.model !== null && (input.currentModel ?? null) !== last.model
@@ -207,14 +282,23 @@ export function contextMeterReading(input: {
   const used = formatContextLength(last.used)
   let percent: number | null = null
   const subject = input.subject ?? 'Last reported run'
-  let text = `${subject} used ${used} context`
+  let text = `${subject} used ${used} context (the model's full size is unknown)`
   if (denominator && denominator > 0) {
     percent = Math.round((last.used / denominator) * 100)
     text = `${subject} ${used} of ${formatContextLength(denominator)} context (${percent}%)`
   }
-  if (recordedLabel !== null) text += ` · ${recordedLabel}`
-  if (stale) text += ` · from ${last.model}, not the model now chosen`
-  return { text, percent, stale }
+  let source = ''
+  if (recordedLabel !== null) source += ` · ${recordedLabel}`
+  if (stale) source += ` · from ${last.model}, not the model now chosen`
+  return {
+    text: text + source,
+    percent,
+    used: last.used,
+    size: denominator || null,
+    agentSize: last.size || null,
+    stale,
+    source: subject + source,
+  }
 }
 
 /** A switch that's worth a question before it happens. Never a refusal. */

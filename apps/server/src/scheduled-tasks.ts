@@ -411,6 +411,7 @@ export async function fireScheduledTask(
       // Only unattended fires (`scheduled` / `catch_up`) drop the desktop
       // server; a manual "Run now" has a person right there to answer the card.
       scheduledTaskFire: kind !== 'manual',
+      timeZone: task.timezone,
     })
   } catch (err) {
     const message = errorMessage(err)

@@ -1841,7 +1841,7 @@ export function sendEphemeralPrompt(
 ): Promise<{ ok: boolean; conversationId: string }> {
   return post<{ ok: boolean; conversationId: string }>(
     `/api/ephemeral/conversations/${encodeURIComponent(conversationId)}/prompt`,
-    { text },
+    { text, ...browserTimeZone() },
   )
 }
 
@@ -2383,7 +2383,10 @@ export function previewContextBlocks(
   totalEstimatedTokens: number
   promptBudgetTokens: number | null
 }> {
-  return post(`/api/conversations/${encodeURIComponent(conversationId)}/context/preview`, payload)
+  return post(`/api/conversations/${encodeURIComponent(conversationId)}/context/preview`, {
+    ...payload,
+    ...browserTimeZone(),
+  })
 }
 
 export function saveSteeringNote(
@@ -2488,6 +2491,11 @@ export function runWebSearch(query: string, limit = 6): Promise<WebSearchRespons
   return post<WebSearchResponse>('/api/web-search', { query, limit })
 }
 
+/** Tells the hub which time zone the agent should be told the time in. */
+function browserTimeZone(): { timeZone: string } {
+  return { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+}
+
 export interface SendPromptOptions {
   effort?: PromptEffort
   responseStyle?: PromptResponseStyle
@@ -2504,6 +2512,7 @@ export function sendPrompt(
     ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
     ...(options?.effort ? { effort: options.effort } : {}),
     ...(options?.responseStyle ? { responseStyle: options.responseStyle } : {}),
+    ...browserTimeZone(),
   })
 }
 
@@ -5668,7 +5677,7 @@ export function startResearchRun(input: {
   projectId?: string
   model?: string
 }): Promise<ResearchRun> {
-  return post<ResearchRun>('/api/research', input)
+  return post<ResearchRun>('/api/research', { ...input, ...browserTimeZone() })
 }
 
 /** `POST /api/research/:id/cancel` — cancel an active research run. */
@@ -5950,6 +5959,7 @@ export function regenerateConversationMessage(
 }> {
   return post(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+    browserTimeZone(),
   )
 }
 
@@ -5963,7 +5973,7 @@ export function branchConversationMessage(
   text: string,
   attachmentIds?: string[],
 ): Promise<BranchPromptResult> {
-  const body: Record<string, unknown> = { text }
+  const body: Record<string, unknown> = { text, ...browserTimeZone() }
   if (attachmentIds && attachmentIds.length > 0) body.attachmentIds = attachmentIds
   return post<BranchPromptResult>(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/branch`,

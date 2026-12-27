@@ -147,14 +147,31 @@ reading as the current one would report stale data. Visibility is the conversati
 transcript can read its meter and a stranger gets the same 404 as for a
 conversation that doesn't exist.
 
+**The circle.** The small ring next to the microphone shows the same reading.
+Clicking it lists what the last prompt was made of, from the Context Inspector's
+snapshot. Those parts are estimates (characters divided by four); "Everything
+else" is the reported total minus them, and is left out when the total belongs
+to another run. It also says when OpenCode compacts by itself: with default
+settings at 85% of the window it was told, or 16,000 tokens before the end if
+that comes first (read from OpenCode 2.4.5). When it was not told a size, the
+circle says that instead of naming a level.
+
+**The time.** Every prompt (chat, temporary chat, scheduled task, research)
+carries one line with the current date, weekday, time and time zone. It uses
+the browser's time zone, the task's own for a scheduled task, and the hub's
+otherwise, which includes prompts that waited in the offline queue. The line is
+listed in the Context Inspector and is never stored in the message.
+
 **Reading it.** The conversation context inspector (under the right Workspace Panel's **Overview** tab and `⋯` → **Context inspector**) clears the live reading as soon as a new
 run is submitted (ephemeral chats included), shows live readings during the
 run, then refetches the recorded one when the run ends (guarded so a slow
 post-run fetch can never clobber a newer run's readings). Recorded readings
 say **"last reported run"** with its timestamp, because the endpoint cannot
 know whether a later run simply reported nothing. The denominator is the
-window the agent itself reported first, then the window a probe found that
-run's model loaded at, and otherwise there isn't one — a numerator alone is
+size the hub read from the model server for that run, then the window the
+agent reported (unless it is OpenCode's stand-in of 200,000, see
+`docs/providers-models.md`), then the window a probe finds that run's model
+loaded at now, and otherwise there isn't one — a numerator alone is
 still worth showing, while a percentage invented from a ceiling or a
 training window isn't. When the recorded run used a different model than the
 one now chosen, the meter names that model rather than quietly adopting the

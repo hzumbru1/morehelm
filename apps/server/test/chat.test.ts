@@ -9,6 +9,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ChatMessage, Conversation, Device, StreamEvent } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
+import { TIME_LINE, hideTime } from './helpers/prompt.js'
 import { createTestDb } from './helpers/db.js'
 import { MOCK_PERMISSION_ID, MOCK_PERMISSION_OPTIONS, MOCK_USAGE } from '../src/acp/mock.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -583,9 +584,11 @@ describe('chat with the mock harness', () => {
     expect(await postPrompt(app, alice, conversation.id, 'retry succeeds')).toBe(202)
     expect(await postPrompt(app, alice, conversation.id, 'still serialized')).toBe(409)
     await finishActiveMockPrompt(app, alice, conversation.id)
-    expect((await getMessages(app, alice, conversation.id)).map((message) => message.content)).toEqual([
+    expect(
+      (await getMessages(app, alice, conversation.id)).map((message) => hideTime(message.content)),
+    ).toEqual([
       'retry succeeds',
-      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\nretry succeeds". (mock harness)',
+      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nretry succeeds". (mock harness)',
     ])
   })
 
