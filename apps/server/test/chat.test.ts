@@ -142,9 +142,10 @@ async function openEvents(
   baseUrl: string,
   user: TestUser,
   conversationId: string,
+  query = '',
 ): Promise<SseClient> {
   const controller = new AbortController()
-  const response = await fetch(`${baseUrl}/api/conversations/${conversationId}/events`, {
+  const response = await fetch(`${baseUrl}/api/conversations/${conversationId}/events${query}`, {
     headers: { cookie: user.cookie, accept: 'text/event-stream' },
     signal: controller.signal,
   })
@@ -233,6 +234,22 @@ describe('chat with the mock harness', () => {
     await app.close()
     await db.close()
   })
+
+  it('lets a page that opens mid-run follow it, and says when nothing is running', async () => {
+    const url = `${baseUrl}/api/conversations/${conversation.id}/events?active=1`
+    const open = () => fetch(url, { headers: { cookie: alice.cookie } })
+    expect((await open()).status).toBe(204)
+
+    expect(await postPrompt(app, alice, conversation.id, 'hello')).toBe(202)
+    const waiting = await openEvents(baseUrl, alice, conversation.id, '?active=1')
+    await waitFor(() => waiting.events.find((event) => event.type === 'permission.request'))
+    waiting.close()
+    await waiting.done.catch(() => {})
+
+    await finishActiveMockPrompt(app, alice, conversation.id)
+    expect((await open()).status).toBe(204)
+  })
+
 
   it('streams a mock run, approves the permission, and persists message + usage', async () => {
     const events = await openEvents(baseUrl, alice, conversation.id)

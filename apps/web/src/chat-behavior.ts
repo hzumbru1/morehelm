@@ -86,3 +86,20 @@ export function savedReplyArrived(input: {
   const savedLength = saved.reduce((sum, message) => sum + message.content.length, 0)
   return saved.length > 0 && savedLength >= input.localText.length
 }
+
+/**
+ * Loaded history plus a prompt this tab sent while it was loading. The hub may
+ * have saved that prompt already, and then it is the last message.
+ */
+export function withUnsavedPrompt<T extends { id: string; role: string; content: string }>(
+  loaded: readonly T[],
+  shown: readonly T[],
+): T[] {
+  const last = loaded.at(-1)
+  const unsaved = shown.filter(
+    (message) =>
+      message.id.startsWith('local-user-') &&
+      !(last?.role === 'user' && last.content === message.content),
+  )
+  return [...loaded, ...unsaved]
+}

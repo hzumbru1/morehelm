@@ -2678,6 +2678,24 @@ export function subscribeEvents(
   )
 }
 
+/**
+ * Follow the run that is already going on in a conversation, from its start.
+ * `onOpen(false)` means nothing is running, and then no events follow.
+ */
+export function subscribeActiveRun(
+  conversationId: string,
+  onEvent: (event: StreamEvent) => void,
+  onError: (err: Error) => void,
+  onOpen: (active: boolean) => void,
+): () => void {
+  return subscribeSseUrl(
+    `/api/conversations/${encodeURIComponent(conversationId)}/events?active=1`,
+    onEvent,
+    onError,
+    onOpen,
+  )
+}
+
 export function subscribeEphemeralEvents(
   conversationId: string,
   onEvent: (event: StreamEvent) => void,
@@ -2694,6 +2712,7 @@ function subscribeSseUrl(
   url: string,
   onEvent: (event: StreamEvent) => void,
   onError?: (err: Error) => void,
+  onOpen?: (active: boolean) => void,
 ): () => void {
   const controller = new AbortController()
 
@@ -2707,6 +2726,9 @@ function subscribeSseUrl(
       if (!response.ok) {
         throw new ApiError(response.status, `event stream failed (${response.status})`)
       }
+      if (controller.signal.aborted) return
+      onOpen?.(response.status !== 204)
+      if (response.status === 204) return
       if (!response.body) throw new Error('event stream has no body')
 
       const reader = response.body.getReader()

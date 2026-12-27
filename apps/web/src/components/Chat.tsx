@@ -81,6 +81,7 @@ import {
   sendEphemeralPrompt,
   sendPrompt,
   setMessageHidden,
+  subscribeActiveRun,
   subscribeEphemeralEvents,
   subscribeEvents,
   synthesizeSpeech,
@@ -94,7 +95,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
-import { chatShortcut, composerSubmitAction, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { chatShortcut, composerSubmitAction, withUnsavedPrompt, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
@@ -371,6 +372,9 @@ function MessageAvatar({ role }: { role: string }) {
 
 /** After a run ends: how often, and how many times, to look for its saved reply. */
 const SAVED_REPLY_RETRY_MS = 700
+/** Tries to reconnect to a running reply, waiting a little longer each time. */
+const RECONNECT_ATTEMPTS = 6
+const RECONNECT_MS = 1000
 const SAVED_REPLY_ATTEMPTS = 8
 
 export function Chat({
@@ -1046,7 +1050,12 @@ export function Chat({
             extractArtifactsFromMessages(loaded).map((item) => item.id),
           )
           messagesHydratedForConvRef.current = conversation.id
-          setMessages(loaded)
+          setMessages((shown) => withUnsavedPrompt(loaded, shown))
+          // Opened or reloaded while the agent works: pick its reply up from the start.
+          if (!isEphemeral && !conversation.sharedWithMe && !runningRef.current) {
+            knownMessageIdsRef.current = new Set(loaded.map((message) => message.id))
+            followActiveRun()
+          }
         }
       })
       .catch((err: unknown) => {
@@ -2216,6 +2225,10 @@ export function Chat({
     closeStreamRef.current?.()
     const subscribe = conversation.ephemeral ? subscribeEphemeralEvents : subscribeEvents
     const closeStream = subscribe(conversation.id, handleEvent, (err) => {
+      if (!conversation.ephemeral && runningRef.current) {
+        reconnectRun(err)
+        return
+      }
       setError(errorMessage(err))
       finishRun()
     })
@@ -2228,6 +2241,64 @@ export function Chat({
       return
     }
     closeStreamRef.current = closeStream
+  }
+
+  /**
+   * Show the run that is going on in this chat, if any. With `lost`, this tab
+   * was already following it when the connection broke.
+   */
+  function followActiveRun(lost?: Error, attempt = 0) {
+    closeStreamRef.current?.()
+    let following = false
+    const closeStream = subscribeActiveRun(
+      conversation.id,
+      handleEvent,
+      (err) => {
+        if (following) reconnectRun(err)
+        else if (lost) reconnectRun(lost, attempt + 1)
+      },
+      (active) => {
+        if (!active) {
+          if (lost) void settleLostRun(lost)
+          return
+        }
+        following = true
+        // Everything since the start of the run comes again.
+        replyRef.current = EMPTY_REPLY_TIMELINE
+        setLiveParts([])
+        setPermission(null)
+        setComputerApproval(null)
+        if (lost) return
+        runningRef.current = true
+        turnSeqRef.current += 1
+        setRunning(true)
+      },
+    )
+    closeStreamRef.current = closeStream
+  }
+
+  /** The connection broke, not the run: a computer slept, a phone was locked, a network changed. */
+  function reconnectRun(err: Error, attempt = 0) {
+    if (attempt >= RECONNECT_ATTEMPTS) {
+      setError(errorMessage(err))
+      finishRun()
+      return
+    }
+    const generation = streamGenerationRef.current
+    window.setTimeout(() => {
+      if (streamGenerationRef.current === generation && runningRef.current) followActiveRun(err, attempt)
+    }, RECONNECT_MS * (attempt + 1))
+  }
+
+  /** The run ended while the connection was down. Its reply is saved, unless the hub stopped. */
+  async function settleLostRun(err: Error) {
+    finishRun()
+    const generation = streamGenerationRef.current
+    // The hub saves the reply a moment after the run ends.
+    await new Promise((resolve) => setTimeout(resolve, 2 * SAVED_REPLY_RETRY_MS))
+    const loaded = await listMessages(conversation.id).catch(() => null)
+    if (streamGenerationRef.current !== generation || runningRef.current) return
+    if (loaded?.at(-1)?.role === 'user') setError(errorMessage(err))
   }
 
   async function handleStop() {

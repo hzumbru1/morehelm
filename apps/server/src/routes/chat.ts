@@ -3477,7 +3477,12 @@ export function registerChatRoutes(
         }
       }
       const active = runs.get(conversationId)
+      // `?active=1`: a page that was just opened, following a run only if there is one.
+      if (!active && (request.query as { active?: string }).active === '1') {
+        return reply.code(204).send()
+      }
       const replay = active ? active.events.slice() : (recent.get(conversationId) ?? [])
+      const waiting = new Set(active?.pendingPermissions)
 
       reply.hijack()
       const raw = reply.raw
@@ -3622,7 +3627,10 @@ export function registerChatRoutes(
       raw.write(': connected\n\n')
       for (const event of replay) {
         if (closed || raw.writableEnded) break
-        raw.write(`data: ${JSON.stringify(forThisViewer(event))}\n\n`)
+        const visible = forThisViewer(event)
+        // An answered question must not be asked again.
+        if (active && event.type === 'permission.request' && !waiting.has(event.id)) continue
+        raw.write(`data: ${JSON.stringify(visible)}\n\n`)
       }
 
       let set = subscribers.get(conversationId)

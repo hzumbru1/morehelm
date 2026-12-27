@@ -8,6 +8,7 @@ import {
   isNearBottom,
   shouldFollowOutput,
   savedReplyArrived,
+  withUnsavedPrompt,
   withConversationParam,
 } from '../apps/web/src/chat-behavior.ts'
 
@@ -86,4 +87,15 @@ test('a finished reply is replaced only once the hub has saved all of it', () =>
   const steps = { id: 'a3', role: 'assistant', content: '' }
   assert.equal(savedReplyArrived({ loaded: old, known, localText: '' }), false)
   assert.equal(savedReplyArrived({ loaded: [...old, steps], known, localText: '' }), true)
+})
+
+test('history that loads after the first message was sent does not hide it', () => {
+  const sent = { id: 'local-user-1', role: 'user', content: 'hello' }
+  const older = { id: 'm1', role: 'user', content: 'hello' }
+  const answer = { id: 'm2', role: 'assistant', content: 'hi' }
+  assert.deepEqual(withUnsavedPrompt([], [sent]), [sent])
+  assert.deepEqual(withUnsavedPrompt([older, answer], [sent]), [older, answer, sent])
+  // The hub already saved it: show it once.
+  assert.deepEqual(withUnsavedPrompt([older], [sent]), [older])
+  assert.deepEqual(withUnsavedPrompt([older, answer], []), [older, answer])
 })
