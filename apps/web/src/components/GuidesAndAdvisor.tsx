@@ -37,7 +37,7 @@ const GUIDES: readonly GuideEntry[] = [
     summary: 'Add remote macOS/Linux/Windows workstations or the hub host itself.',
     whereInUi: 'Sidebar → Devices → Add device',
     steps: [
-      'Click Devices in the left sidebar, then Add device → Pair a new node for a one-line installer command.',
+      'Click Devices in the left sidebar, then Add device → Create pairing code for a one-line installer command.',
       'Or click Add manually instead to register an existing Open Terminal URL + token, or a local device.',
       'Pick your computer directly in the bottom bar of the chat composer to start chatting and unlock the right Workspace Panel.',
     ],

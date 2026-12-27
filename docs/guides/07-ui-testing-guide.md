@@ -3,7 +3,7 @@
 Use this printable, scannable checklist to test MoreHelm in your browser today. Check **Pass** or **Fail** for each row and jot down anything surprising in **Notes**.
 
 > **Safety reminder:** Don't paste real API keys, passwords, or private tokens into bug notes or screenshots.
-> **Automated counterpart:** For repeatable layout & WCAG AA (`4.5:1` / `3.0:1`) verification across all 105 views (`dark` / `oled` / `light`, alternate HCT accents, desktop/tablet/mobile), run `npm run test:ui:layout` and `node --test tests/*.test.ts` from the repository root (see [06 — LLM Testing Playbook](06-llm-testing-playbook.md)).
+> **Automated counterpart:** For repeatable layout & WCAG AA (`4.5:1` / `3.0:1`) verification across all views (`dark` / `oled` / `light`, alternate HCT accents, desktop/tablet/mobile), run `npm run test:ui:layout` and `node --test tests/*.test.ts` from the repository root (see [06 — LLM Testing Playbook](06-llm-testing-playbook.md)).
 
 **Tester:** ______________________ · **Date:** ______________________ · **Hub URL:** ______________________ · **Version:** ______________________
 

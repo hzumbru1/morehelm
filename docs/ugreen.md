@@ -68,7 +68,7 @@ cannot be read and backups cannot be restored.
    The first visit can take a minute while the certificate is made.
 2. Create the first account straight away. It becomes the owner, and sign-ups
    close after that.
-3. Go to **Devices → Add device → Pair a new node** and run the command it shows
+3. Go to **Devices → Add device → Create pairing code** and run the command it shows
    on each computer you want agents to work on. See
    [add-computers.md](add-computers.md).
 

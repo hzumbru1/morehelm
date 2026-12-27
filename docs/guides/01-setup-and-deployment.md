@@ -102,7 +102,7 @@ MoreHelm itself is a lightweight hub; your actual AI coding agents (OpenCode, Ol
 
 ![Dedicated Devices view with the Add device pairing wizard for local or remote workstations](images/03-add-device.png)
 
-2. Choose **Pair a new node** for a one-line installer command (macOS, Linux, or Windows) that registers the machine automatically, **or** click **Add manually instead** to enter a friendly **Name**, **Kind** (`open-terminal` or `local`), **Base URL**, and **Token** (stored encrypted at rest with AES-256-GCM using `INSTANCE_SECRET_KEY`).
+2. Enter the folder agents can use and click **Create pairing code** for a one-line installer command (macOS, Linux, or Windows) that registers the machine automatically, **or** click **Add manually instead** to enter a friendly **Name**, **Kind** (`open-terminal` or `local`), **Base URL**, and **Token** (stored encrypted at rest with AES-256-GCM using `INSTANCE_SECRET_KEY`).
 3. Click **Add Open Terminal device** (or **Add local**) — return to **New conversation**, and your computer + discovered models (including local **Unsloth Studio** or **Ollama** providers configured under **Settings → Providers & models**) appear directly in the bottom bar of the chat composer.
 
 > **Security tip:** On shared or multi-user servers, keep `MOREHELM_ALLOW_LOCAL_TERMINAL` unset (`0`) so no user can execute commands on the hub server itself—always pair individual workstations instead.

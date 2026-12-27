@@ -180,7 +180,7 @@ export function HelpPanel({
               <p className="help-step-body">
                 Install <Hint text="Open Terminal is the small service that gives MoreHelm a shell, file browser, browser and desktop on a machine. The hub install already runs one on this server, but it is not registered as a device automatically.">Open Terminal</Hint> in{' '}
                 <code>node</code> mode on every <em>remote</em> machine MoreHelm should control.
-                The easy path is pairing: Devices → Add device → <strong>Pair a new node</strong>{' '}
+                The easy path is pairing: Devices → Add device → <strong>Create pairing code</strong>{' '}
                 shows a one-line command to run on that machine — it installs Open Terminal and
                 registers the device here automatically, no form to fill in.
                 The hub's own computer is not added as a device by the install: an owner or admin

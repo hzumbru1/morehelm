@@ -88,7 +88,7 @@ instead.
 
 ## Pairing a computer over the tunnel
 
-Pairing works unchanged: in **Devices → Add device → Pair a new node**,
+Pairing works unchanged: in **Devices → Add device → Create pairing code**,
 set **Hub URL** (under **Advanced**) to the tunnel hostname (`https://hub.example.com`). The
 wizard's command makes the new machine fetch the installer from the hub
 over the tunnel and claim its pairing code the same way — the node needs
