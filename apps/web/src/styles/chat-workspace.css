@@ -5673,6 +5673,17 @@ button.search-hit:hover {
   min-width: 0;
 }
 
+.first-run-advanced summary {
+  padding: var(--space-1) 0;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.first-run-advanced[open] summary {
+  margin-bottom: var(--space-2);
+}
+
 .first-run-tags {
   display: flex;
   align-items: center;

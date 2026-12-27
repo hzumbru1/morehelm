@@ -270,6 +270,38 @@ async function main() {
       'first-run setup wizard auto-open',
     )
     check('First-run setup wizard opens automatically once for 0-device users', wizardOpened)
+    // Claim the pairing code the way the installer does; the wizard must move on by itself.
+    await page.eval(`(() => {
+      const inp = document.querySelector('#first-run-sandbox-root')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, '/srv/projects')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Get the command')
+    await page.waitFor(`!!document.querySelector('.first-run-wizard .settings-code-block')`, 'pairing command')
+    const pairCode = await page.eval(
+      `/--pair-code (\\S+)/.exec(document.querySelector('.first-run-wizard .settings-code-block').textContent)[1]`,
+    )
+    const claimRes = await fetch(`${baseUrl}/api/pair/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: pairCode,
+        name: 'Smoke computer',
+        baseUrl: 'http://127.0.0.1:9',
+        token: 'smoke-test-token-0123456789abcdef',
+      }),
+    })
+    const claimJson = await claimRes.json()
+    const movedOn = await page.waitFor(
+      `document.querySelector('.first-run-step.active')?.textContent.includes('Find models')`,
+      'wizard step 2 after pairing',
+    )
+    check('First-run setup wizard moves to step 2 once the computer connects', movedOn)
+    await page.eval(`(async () => {
+      const { csrfToken } = await (await fetch('/api/auth/csrf')).json()
+      await fetch('/api/devices/${claimJson.deviceId}', { method: 'DELETE', headers: { 'x-csrf-token': csrfToken } })
+    })()`)
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Back')
     await page.clickText('[aria-label="First-run setup wizard"] button', 'Skip for now')
     await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'first-run wizard dismissed')
     const acceptCheckRes = await fetch(`${baseUrl}/api/account/legal-acceptance`, {
