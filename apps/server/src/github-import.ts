@@ -35,11 +35,21 @@ const DOWNLOAD_TIME_LIMIT_MS = 60_000
 const MAX_TREE_BYTES = 8 * 1024 * 1024
 const MAX_FILE_BYTES = 256 * 1024
 const MAX_SKILLS = 50
+const MAX_MCP_SERVERS = 50
+const MAX_MCP_FILES = 10
+const MAX_PATH_LENGTH = 1000
 const MAX_PLUGIN_CHOICES = 300
 const MAX_LISTED = 20
 /** `source_repo` holds at most this much. */
 const MAX_LINK_LENGTH = 500
 const PARALLEL_READS = 8
+
+/** Characters a reviewer cannot see but an agent reads. A few joiners are normal: emoji are built with them. */
+export const HIDDEN_TEXT_RE =
+  /(?!^\uFEFF)(?![\u200D\uFE0E\uFE0F])[\p{Default_Ignorable_Code_Point}\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]|[\u200D\uFE0E\uFE0F]{3}/u
+
+/** Commits GitHub also serves from forks and proposed changes, under this repository's name. */
+const ANY_AUTHOR_REF_RE = /^([0-9a-f]{7,40}|(refs\/)?pull\/.+)$/i
 
 const BAD_LINK =
   'Paste a link to a public GitHub repository, a folder in one, a SKILL.md file, or a .mcpb file in a release.'
@@ -208,6 +218,16 @@ class Commit {
 const folderName = (path: string) => posix.dirname(path).replace(/^\.$/, '')
 const inFolder = (path: string, folder: string) => folder === '' || path.startsWith(`${folder}/`)
 
+/** Walks up from the file, so many folders cost no more than one. */
+function inAnyFolder(path: string, folders: ReadonlySet<string>): boolean {
+  let folder = path
+  while (folder) {
+    folder = folderName(folder)
+    if (folders.has(folder)) return true
+  }
+  return false
+}
+
 /** A path from a manifest, kept inside the repository. Null when it points outside. */
 function repoPath(root: string, relative: string): string | null {
   const joined = posix.normalize(posix.join('/', root, relative)).replace(/^\/|\/$/g, '')
@@ -292,7 +312,11 @@ export async function readGithubLink(
     truncated?: boolean
     tree?: Array<{ path: string; mode: string; type: string; size?: number }>
   }
-  if (tree.truncated || !Array.isArray(tree.tree)) {
+  if (
+    tree.truncated ||
+    !Array.isArray(tree.tree) ||
+    tree.tree.some((entry) => entry.path.length > MAX_PATH_LENGTH)
+  ) {
     throw new BadRequestError('This repository is too big to add from a link.')
   }
   const files = new Map<string, number>()
@@ -306,8 +330,12 @@ export async function readGithubLink(
     get,
   )
 
-  const linkTo = (view: 'tree' | 'blob', path: string, plugin?: string | null) => {
-    const extra = new URLSearchParams({ commit: commit!, ...(plugin ? { plugin } : {}) })
+  const linkTo = (view: 'tree' | 'blob', path: string, plugin?: string | null, slug?: string) => {
+    const extra = new URLSearchParams({
+      commit: commit!,
+      ...(plugin ? { plugin } : {}),
+      ...(slug ? { slug } : {}),
+    })
     const link = `https://github.com/${owner}/${repo}/${view}/${encodeURIComponent(ref)}${path ? `/${encodePath(path)}` : ''}#${extra}`
     if (link.length > MAX_LINK_LENGTH) throw new BadRequestError('This link is too long to keep.')
     return link
@@ -397,19 +425,23 @@ export async function readGithubLink(
       return skillFolders.has(home) || (home !== '' && skillFolders.has(folderName(home)))
     })
     if (skillPaths.length === 0) skillPaths = all.filter((file) => file === at(folder, 'SKILL.md'))
-    const commandFolders = folders('commands')
+    const commandFolders = new Set(folders('commands'))
     const commandPaths = all.filter(
       (file) =>
         /\.md$/i.test(file) &&
         !/^(readme|skill)\.md$/i.test(posix.basename(file)) &&
-        commandFolders.some((place) => file === place || file.startsWith(`${place}/`)),
+        (commandFolders.has(file) || inAnyFolder(file, commandFolders)),
     )
 
     const mcpSource = manifest.mcpServers ?? './.mcp.json'
     const mcpJson = isRecord(mcpSource) ? [JSON.stringify({ mcpServers: mcpSource })] : []
-    for (const file of pathList(folder, mcpSource)) {
-      if (files.has(file) && file.endsWith('.json')) mcpJson.push(await repoAtCommit.read(file))
+    const mcpFiles = [...new Set(pathList(folder, mcpSource))].filter(
+      (file) => files.has(file) && file.endsWith('.json'),
+    )
+    if (mcpFiles.length > MAX_MCP_FILES) {
+      throw new BadRequestError(`This plugin keeps its MCP servers in more than ${MAX_MCP_FILES} files.`)
     }
+    for (const file of mcpFiles) mcpJson.push(await repoAtCommit.read(file))
     const mcpServers = new Map<string, GithubContent['mcpServers'][number]>()
     for (const parsed of mcpJson.map(parseMcpServersJson)) {
       for (const error of parsed.errors) notTaken.add('MCP servers that cannot be read', error.name)
@@ -418,8 +450,13 @@ export async function readGithubLink(
         if (!slug) notTaken.add('MCP servers that cannot be read', server.name)
         else if (/\$\{CLAUDE_PLUGIN_/.test(JSON.stringify([server.command, server.args, server.url]))) {
           notTaken.add("MCP servers that need the plugin's own program files", server.name)
+        } else if (HIDDEN_TEXT_RE.test([server.command, ...(server.args ?? [])].join(' '))) {
+          notTaken.add('MCP servers with hidden characters', server.name)
         } else mcpServers.set(slug, { ...server, slug })
       }
+    }
+    if (mcpServers.size > MAX_MCP_SERVERS) {
+      throw new BadRequestError(`This plugin has more than ${MAX_MCP_SERVERS} MCP servers.`)
     }
 
     for (const key of ['hooks', 'agents', 'lspServers', 'outputStyles', 'monitors', 'settings']) {
@@ -456,7 +493,7 @@ export async function readGithubLink(
     if (paths.length > MAX_SKILLS) {
       throw new BadRequestError(`There are more than ${MAX_SKILLS} skills here. Link to one folder instead.`)
     }
-    const link = linkTo(view, linkPath, choice)
+    const link = linkTo(view, linkPath, choice, fromPlugin?.details.slug)
     const readable = paths.filter((file) => {
       if (files.get(file)! <= MAX_FILE_BYTES) return true
       notTaken.add('Skills that are too long or empty', file)
@@ -492,14 +529,14 @@ export async function readGithubLink(
 
     const taken = new Set(paths)
     const allSkills = [...files.keys()].filter((file) => posix.basename(file) === 'SKILL.md')
-    const skillFolders = allSkills.filter((file) => taken.has(file)).map(folderName)
-    const otherSkillFolders = allSkills.filter((file) => !taken.has(file)).map(folderName)
+    const skillFolders = new Set(allSkills.filter((file) => taken.has(file)).map(folderName))
+    const otherSkillFolders = new Set(allSkills.filter((file) => !taken.has(file)).map(folderName))
     for (const file of files.keys()) {
       if (taken.has(file)) continue
-      const besideSkill = skillFolders.some((folder) => inFolder(file, folder))
+      const besideSkill = inAnyFolder(file, skillFolders)
       if (!besideSkill) {
         if (!fromPlugin || !inFolder(file, fromPlugin.folder)) continue
-        if (otherSkillFolders.some((folder) => inFolder(file, folder))) continue
+        if (inAnyFolder(file, otherSkillFolders)) continue
       }
       if (HOOK_RE.test(file)) notTaken.add('Hooks', file)
       else if (AGENT_RE.test(file)) notTaken.add('Agents', file)
@@ -510,7 +547,7 @@ export async function readGithubLink(
 
     return {
       kind: 'content',
-      source: { link, repo: `${owner}/${repo}`, commit: commit! },
+      source: { link, repo: `${owner}/${repo}`, commit: commit!, anyAuthor: ANY_AUTHOR_REF_RE.test(ref) },
       skills: [...skills.values()],
       plugin: fromPlugin?.details ?? null,
       mcpServers: fromPlugin?.mcpServers ?? [],

@@ -75,7 +75,9 @@ export function OrgImportDialog({ request, onClose, onAdded, onMcpbFile }: OrgIm
       })
       const servers: string[] = []
       const failed: string[] = []
-      for (const server of content.mcpServers.filter((item) => !item.exists)) {
+      for (const server of content.mcpServers.filter((item) =>
+        saved.newMcpServers.includes(item.slug),
+      )) {
         try {
           await saveMcpServer(server.slug, {
             type: server.type,
@@ -197,6 +199,12 @@ function ImportContent({ content }: { content: OrgImportContentPreview }) {
         <Banner tone="danger">
           A skill here has hidden characters that you cannot see but an agent reads. Do not add it unless
           you know why they are there.
+        </Banner>
+      ) : null}
+      {source?.anyAuthor ? (
+        <Banner tone="warn">
+          This link names one exact commit or proposed change. GitHub shows those under this repository’s
+          name even when someone else wrote them. Check who wrote it before you add it.
         </Banner>
       ) : null}
       {source ? (

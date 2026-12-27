@@ -42,7 +42,7 @@ The **Skills** and **Plugins** tabs share one box, **Add from a link**. Paste a 
 | A plugin list (`.claude-plugin/marketplace.json`) | A choice of its plugins, one at a time |
 | A `.mcpb` file under a release's Assets | The normal review on the **MCP servers** tab |
 
-1. Choose **Check link**. You see the full text of every skill, the MCP servers a plugin wants and what they run, what is **not** added, and the exact commit it comes from. Nothing is saved yet.
+1. Choose **Check link**. You see the full text of every skill, the MCP servers a plugin wants and what they run, what is **not** added, and the exact commit it comes from. It warns you about hidden characters, and about links that name a commit or proposed change that someone outside the repository may have written. Nothing is saved yet.
 2. Choose **Add**. MoreHelm saves that same commit, even if the repository changed in the meantime. The skills and the plugin are saved together or not at all. If a name is taken, you are asked before anything is replaced.
 3. MCP servers a plugin wants are added after that, **turned off**. Open **MCP servers**, choose **Edit** and turn on **Available** to use one. A server you already have under the same name is left as it is.
 4. Later, choose **Check for update** next to the skill or plugin. It says **Up to date**, or shows the new version for you to check. A plugin that came without any skills has no update button; paste its link again.

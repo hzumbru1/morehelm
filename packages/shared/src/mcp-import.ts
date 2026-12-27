@@ -82,6 +82,7 @@ export interface McpImportPreviewResult {
   bundleStats?: McpBundleStats
 }
 
+const MAX_URL_LENGTH = 2048
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const SAFE_CONFIG_KEY_RE = /^[^\s\x00-\x1f\x7f=:]{1,128}$/
 const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -269,6 +270,10 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
     }
 
     if (typeof rawDef.url === 'string' && rawDef.url.trim().length > 0) {
+      if (rawDef.url.length > MAX_URL_LENGTH) {
+        errors.push({ name, message: 'URL is too long' })
+        continue
+      }
       let url: URL
       try {
         url = new URL(rawDef.url.trim())

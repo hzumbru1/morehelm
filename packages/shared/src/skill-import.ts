@@ -14,6 +14,8 @@ export interface ParsedSkill {
 /** Lowercase letters, digits and dashes, as every skill, plugin and server name needs. */
 export function toSlug(raw: string): string {
   return raw
+    // The dash trimming below is slow on a very long run of dashes.
+    .slice(0, 500)
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
@@ -70,7 +72,13 @@ export interface OrgImportMcpServer extends ParsedMcpImportEntry {
 export interface OrgImportContentPreview {
   kind: 'content'
   /** Null for a skill written in a chat. `link` carries the commit, so Add saves what was shown. */
-  source: { link: string; repo: string; commit: string } | null
+  source: {
+    link: string
+    repo: string
+    commit: string
+    /** The link names a commit or proposed change, which may be by someone outside the repository. */
+    anyAuthor: boolean
+  } | null
   skills: OrgImportSkill[]
   plugin: OrgImportPlugin | null
   mcpServers: OrgImportMcpServer[]
@@ -94,6 +102,8 @@ export type OrgImportPreview =
 export interface OrgImportResult {
   skills: string[]
   plugin: string | null
+  /** Servers the workspace still lacks. The web app adds these, turned off. */
+  newMcpServers: string[]
 }
 
 /** What "Make one with AI" puts in a new chat. Four backticks, so the skill can hold code blocks. */

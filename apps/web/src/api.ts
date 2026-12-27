@@ -2453,8 +2453,8 @@ export function importOrgSkillBundle(payload: {
     enabled?: boolean
   }>
   sourceRepo?: string
-}): Promise<{ imported: number; skills: OrgSkill[] }> {
-  return post<{ imported: number; skills: OrgSkill[] }>('/api/org/skills/import-bundle', payload)
+}): Promise<{ imported: string[]; count: number }> {
+  return post<{ imported: string[]; count: number }>('/api/org/skills/import-bundle', payload)
 }
 
 export function getWebSearchSettings(): Promise<WebSearchSettingsView> {

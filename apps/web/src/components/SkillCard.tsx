@@ -5,6 +5,16 @@ import { Button, SectionCard } from '../ui/index.js'
 import { CodeBlock } from './CodeBlock.js'
 import { OrgImportDialog } from './OrgImportDialog.js'
 
+let askingRole: ReturnType<typeof getSession> | null = null
+
+/** One request for all the cards that appear together: a reply can hold many. */
+function askRole() {
+  askingRole ??= getSession().finally(() => {
+    askingRole = null
+  })
+  return askingRole
+}
+
 /** A skill an agent wrote in a reply. Only a click, and then the review, adds it. */
 export function SkillCard({ content }: { content: string }) {
   const [canAdd, setCanAdd] = useState<boolean | null>(null)
@@ -13,7 +23,7 @@ export function SkillCard({ content }: { content: string }) {
 
   useEffect(() => {
     let active = true
-    getSession()
+    askRole()
       .then(({ role }) => {
         if (active) setCanAdd(role === 'owner' || role === 'admin')
       })

@@ -18,7 +18,7 @@ import {
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import type { Db } from '../db.js'
 import { nowIso, withTransaction } from '../db.js'
-import { readGithubLink, type GithubContent } from '../github-import.js'
+import { HIDDEN_TEXT_RE, readGithubLink, type GithubContent } from '../github-import.js'
 import { MAX_SKILL_CONTENT_LENGTH, sha256Text, upsertOrgSkill } from '../org-skills.js'
 import { BadRequestError, ConflictError, requireSession, sendError } from '../tenancy.js'
 import { requireAdminRole } from './org-skills.js'
@@ -27,9 +27,6 @@ type ImportContent = Omit<GithubContent, 'source' | 'skills'> & {
   source: GithubContent['source'] | null
   skills: Array<Omit<GithubContent['skills'][number], 'sourceLink'> & { sourceLink: string | null }>
 }
-
-/** Zero-width, text-direction and tag characters: invisible to a reviewer, read by an agent. */
-const HIDDEN_TEXT_RE = /[\u00AD\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069]|(?!^)\uFEFF|[\u{E0000}-\u{E007F}]/u
 
 function readBody(request: FastifyRequest): Record<string, unknown> {
   const body = request.body
@@ -169,7 +166,7 @@ export function registerOrgImportRoutes(
       const orgId = session.org.id
       const now = nowIso()
       const { plugin } = content
-      await withTransaction(db, async (tx) => {
+      const newMcpServers = await withTransaction(db, async (tx) => {
         // Two admins adding the same name at once: the second one sees the first.
         await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [orgId])
         const current = await compare(tx, orgId, content)
@@ -216,6 +213,7 @@ export function registerOrgImportRoutes(
             ],
           )
         }
+        return current.mcpServers.filter((server) => !server.exists).map((server) => server.slug)
       })
 
       const from = content.source ? { sourceRepo: content.source.link } : {}
@@ -248,6 +246,7 @@ export function registerOrgImportRoutes(
       const result: OrgImportResult = {
         skills: content.skills.map((skill) => skill.slug),
         plugin: plugin?.slug ?? null,
+        newMcpServers,
       }
       return reply.send(result)
     } catch (err) {

@@ -21,6 +21,9 @@ function parseCsvList(raw: string): string[] {
     .filter(Boolean)
 }
 
+const linkExtra = (link: string, key: string) =>
+  new URLSearchParams(new URL(link).hash.slice(1)).get(key)
+
 const isFromLink = (sourceRepo: string | undefined): sourceRepo is string =>
   sourceRepo?.startsWith('https://github.com/') === true && sourceRepo.includes('#commit=')
 
@@ -28,7 +31,7 @@ const isFromLink = (sourceRepo: string | undefined): sourceRepo is string =>
 function ImportSource({ link }: { link: string }) {
   const url = new URL(link)
   const repo = url.pathname.split('/').slice(1, 3).join('/')
-  const commit = new URLSearchParams(url.hash.slice(1)).get('commit') ?? ''
+  const commit = linkExtra(link, 'commit') ?? ''
   return (
     <span className="muted small">
       From{' '}
@@ -142,7 +145,7 @@ export function OrgSkills({
       )
       const res = await importOrgSkillBundle({ skills: parsed })
       setNotice(
-        `Added ${res.imported} skill${res.imported === 1 ? '' : 's'}.`,
+        `Added ${res.count} skill${res.count === 1 ? '' : 's'}.`,
       )
       await reload()
     } catch (err) {
@@ -377,7 +380,7 @@ export function OrgPlugins({
               (skill) =>
                 plugin.skillSlugs.includes(skill.slug) &&
                 isFromLink(skill.sourceRepo) &&
-                skill.sourceRepo.includes('/tree/'),
+                linkExtra(skill.sourceRepo, 'slug') === plugin.slug,
             )?.sourceRepo
             return link ? [[plugin.slug, link]] : []
           }),

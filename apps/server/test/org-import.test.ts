@@ -163,7 +163,11 @@ describe('adding skills and plugins from a link', () => {
     expect(await skills()).toEqual([])
 
     refs['acme/skills']!.HEAD = COMMIT_2
-    expect((await add(seen)).json()).toEqual({ skills: ['review', 'write'], plugin: null })
+    expect((await add(seen)).json()).toEqual({
+      skills: ['review', 'write'],
+      plugin: null,
+      newMcpServers: [],
+    })
     const saved = await skills()
     expect(saved[0]).toMatchObject({ slug: 'review', content: skill('review'), enabled: true })
     expect(saved[0]!.sourceRepo).toBe(
@@ -255,10 +259,16 @@ describe('adding skills and plugins from a link', () => {
       'Scripts and programs': ['server.js'],
     })
 
-    expect((await add(seen)).json()).toEqual({ skills: ['review', 'ship'], plugin: 'acme-kit' })
+    expect((await add(seen)).json()).toEqual({
+      skills: ['review', 'ship'],
+      plugin: 'acme-kit',
+      newMcpServers: ['docs', 'tools'],
+    })
     expect(await plugins()).toMatchObject([
       { slug: 'acme-kit', mcpServers: ['docs', 'tools'], skillSlugs: ['review', 'ship'], enabled: true },
     ])
+    // The link names the plugin it belongs to, so another plugin that uses the same skill does not claim it.
+    expect((await skills())[0]!.sourceRepo).toContain('slug=acme-kit')
     // The servers themselves only come through the MCP route.
     expect((await app.inject({ method: 'GET', url: '/api/mcp/servers', headers: owner })).json()).toEqual([])
     expect((await preview('https://github.com/acme/kit')).upToDate).toBe(false)
@@ -332,11 +342,91 @@ describe('adding skills and plugins from a link', () => {
     expect((await post('/api/org/import/preview', { skill: ' ' })).statusCode).toBe(400)
   })
 
+  it('is not held up by a repository built to be slow to read', async () => {
+    const skills = Object.fromEntries(
+      Array.from({ length: 12_000 }, (_, i) => [`examples/${i}/SKILL.md`, 'x'] as const),
+    )
+    repos['acme/slow'] = {
+      [COMMIT_1]: {
+        ...skills,
+        '.claude-plugin/plugin.json': JSON.stringify({ name: 'Slow', commands: Object.keys(skills).map((f) => `./${f}`) }),
+        'skills/dashes/SKILL.md': `---\nname: a${'-'.repeat(60_000)}b\n---\n`,
+        '.mcp.json': JSON.stringify({ mcpServers: { slow: { url: `https://example.com${'/'.repeat(120_000)}x` } } }),
+      },
+    }
+    refs['acme/slow'] = { HEAD: COMMIT_1 }
+    const start = Date.now()
+    const seen = await preview('https://github.com/acme/slow')
+    expect(Date.now() - start).toBeLessThan(1500)
+    expect(seen.skills.map((s) => s.slug)).toEqual(['a'])
+    expect(seen.mcpServers).toEqual([])
+  })
+
+  it('reads each MCP file once and refuses a plugin with too many servers', async () => {
+    const many = (n: number) =>
+      JSON.stringify({ mcpServers: Object.fromEntries(Array.from({ length: n }, (_, i) => [`s${i}`, { command: 'x' }])) })
+    const manifest = JSON.stringify({ name: 'Many', mcpServers: Array(500).fill('./a.json') })
+    repos['acme/many'] = {
+      [COMMIT_1]: { '.claude-plugin/plugin.json': manifest, 'a.json': many(2) },
+      [COMMIT_2]: { '.claude-plugin/plugin.json': manifest, 'a.json': many(51) },
+    }
+    refs['acme/many'] = { HEAD: COMMIT_1 }
+    expect((await preview('https://github.com/acme/many')).mcpServers).toHaveLength(2)
+    expect(asked.filter((url) => url.endsWith('/a.json'))).toHaveLength(1)
+    refs['acme/many'] = { HEAD: COMMIT_2 }
+    expect((await post('/api/org/import/preview', { url: 'https://github.com/acme/many' })).statusCode).toBe(400)
+  })
+
+  it('names only the servers that are still missing when Add runs, so none is overwritten', async () => {
+    repos['acme/servers'] = {
+      [COMMIT_1]: {
+        '.claude-plugin/plugin.json': JSON.stringify({
+          name: 'Servers',
+          mcpServers: { one: { command: 'npx' }, two: { command: 'npx' }, odd: { command: 'npx', args: ['a\u202Eb'] } },
+        }),
+      },
+    }
+    refs['acme/servers'] = { HEAD: COMMIT_1 }
+    const seen = await preview('https://github.com/acme/servers')
+    expect(seen.mcpServers.map((s) => [s.slug, s.exists])).toEqual([['one', false], ['two', false]])
+    expect(seen.notTaken).toEqual([{ label: 'MCP servers with hidden characters', items: ['odd'], total: 1 }])
+    const made = await app.inject({
+      method: 'PUT',
+      url: '/api/mcp/servers/one',
+      headers: owner,
+      payload: { type: 'local', command: ['ours'] },
+    })
+    expect(made.statusCode, made.body).toBeLessThan(300)
+    expect((await add(seen)).json()).toEqual({ skills: [], plugin: 'servers', newMcpServers: ['two'] })
+    await app.inject({ method: 'DELETE', url: '/api/mcp/servers/one', headers: owner })
+  })
+
+  it('warns when a link names a commit that anyone could have written', async () => {
+    refs['acme/skills']![COMMIT_2] = COMMIT_2
+    refs['acme/skills']!['refs/pull/7/head'] = COMMIT_2
+    for (const [ref, anyAuthor] of [['main', false], ['feature/new', false], [COMMIT_2, true], ['refs/pull/7/head', true]] as const) {
+      const seen = await preview(`https://github.com/acme/skills/tree/${ref}`)
+      expect(seen.source!.anyAuthor, ref).toBe(anyAuthor)
+    }
+  })
+
+  it.each([
+    ['plain text, accents \u00E9 and emoji \u2764\uFE0F\u200D\u{1F525}', false],
+    ['variation selectors \u{E0101}\u{E0102}', true],
+    ['filler \u3164', true],
+    ['arabic letter mark \u061C', true],
+    ['terminal codes \u001B[8m', true],
+    ['joiner run \u200D\uFE0F\u200D\uFE0F', true],
+  ])('hidden characters: %j is %s', async (body, hiddenText) => {
+    const res = await post('/api/org/import/preview', { skill: skill('hidden', body) })
+    expect(res.json().skills[0].hiddenText).toBe(hiddenText)
+  })
+
   it('accepts only GitHub links', () => {
     for (const bad of [
       'http://github.com/a/b',
       'https://github.com.evil.example/a/b',
-      'https://user@github.com/a/b',
+      'https://user@' + 'github.com/a/b',
       'https://github.com:444/a/b',
       'https://127.0.0.1/a/b',
       'https://github.com/a',
