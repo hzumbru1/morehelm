@@ -77,6 +77,40 @@ Without any provider credential, OpenCode offers **no models at all**
 (`session/new` fails: "No models are available") — configuring at least one
 provider credential or local endpoint is required for model availability.
 
+## Default models
+
+A new chat that names no model uses the first of these that the computer
+offers and the workspace rules allow:
+
+1. the person's own default (Account, "Default model")
+2. the workspace default (Settings → Providers & models, owners and admins)
+3. whatever the computer's agent is set to
+
+A workspace with an allowed-models list keeps its rule that a chat without a
+model gets the first allowed one, unless a default is allowed too. A model that
+is not on the list cannot be saved as a default. When the rules change later,
+Settings and the composer say that the saved default is skipped and what is
+used instead.
+
+A default whose model server is known to be down is skipped like a missing one.
+When the computer or its agent does not answer, the first allowed default is kept: not
+knowing is no reason to start with another model, and the run checks it anyway.
+
+- `GET /api/default-model` returns `{org, user, allowedModels, shared}`. `shared`
+  lists the shared models the person may use, so they can be chosen without a
+  computer. `PUT /api/default-model` and
+  `PUT /api/org/default-model` take `{model}`, or `{model: null}` to clear, and
+  answer 403 for a model the workspace rules do not allow.
+- The provider listing carries `chatDefault: {model, source, missing}`, so the
+  composer can name the default and say when one was skipped.
+- The composer sends the default it shows. When a new chat, temporary chat,
+  research run or scheduled task names no model, the server fills it in. A
+  shared default needs no answer from the computer; for any other it waits at
+  most 3 seconds.
+- The chat or task keeps its model: changing a default never changes existing
+  ones. When only the first allowed model is left, a task saves no model and
+  follows the rules at each run. A task that runs in an existing chat uses that chat's model.
+
 ## Provider credentials
 
 `provider_credentials` (org_id, provider, env_var, secret_ciphertext) holds
@@ -649,7 +683,7 @@ served window. For example, an endpoint entry may report
 `native_context_length: 1048576`, where reading the cap first once showed a
 half-million-token model as "8k ctx". A ceiling below the served window
 doesn't survive at all, since the allocation sitting next to it already
-disproved it and "536k loaded · 8k max" helps nobody. An unloaded model gets
+disproved it and "549k loaded · 8k max" helps nobody. An unloaded model gets
 no served window whatever its entry claims, because nothing is allocated for
 it. One honest limit remains: an OpenRouter-style proxy means a maximum by
 `context_length`, and the hub can't tell that payload apart from a local
@@ -694,7 +728,7 @@ because the hub doesn't know and absence is how it says that. Nonsense numbers
 don't become windows either: fractions below one, zero, negatives and anything
 past a hundred million tokens are discarded rather than clamped.
 
-The picker shows one labelled number per option ("536k loaded", "256k max ·
+The picker shows one labelled number per option ("549k loaded", "256k max ·
 not loaded"), since a native dropdown row has no room for the story and a bare
 "256k ctx" was the original bug. The chosen model gets the full line in the
 right Workspace Panel's **Overview** tab and on the New Chat composer, Settings lists every fact, and a
@@ -788,14 +822,38 @@ reports `deliveredStale` until it is re-delivered. The hub never probes a
 remote device's loopback — a remote endpoint the device does not offer is
 reported as "not delivered to it yet", and a delivered one the device
 still does not offer as "delivered but the device offers no models — is
-the server running on the device?". A delivered custom entry therefore
-carries no context window either. The hub can't reach that loopback, and
-a number frozen into a persistent device file would be wrong the moment
-the user reloads the model at a different context — it would also make
-the entry differ from the one the staleness hash recomputes from the
-stored row, so every delivery would read as permanently stale. Remote
-custom models stay unknown until a device-side probe can answer at run
-time; OpenCode guesses for them, as it did for everything before.
+the server running on the device?".
+
+**Context size on a remote device.** OpenCode 2.4.5 gives a model without
+`limit.context` a size of 200,000, reports that to the hub and compacts by it
+(checked with a real `opencode acp` and a throwaway home). A delivery carries
+no size, because the model can be loaded again at another one at any time.
+Instead the hub updates the size right before each run
+(`refreshDeliveredContextSizes`, `apps/server/src/device/local-providers.ts`):
+it runs one `curl` for `/v1/models` on the device (`POST /execute`, address
+and key passed as environment variables), writes the loaded size as
+`limit.context`, and takes it out again when the model is not loaded.
+
+- Only Unsloth and custom endpoints the hub delivered are checked, and only
+  the one the run uses. A chat without a chosen model checks all of them.
+- Only an entry that is exactly what the hub wrote is changed. If the
+  computer's owner edited it, even just the size, it stays as it is. If the
+  file changes while the model server is being asked, nothing is written until
+  the next run.
+- `delivered_sha256` then holds three fingerprints, `<settings>+<entry before
+  the last write>+<entry after it>`. The delivery is not shown as out of date,
+  and the hub still knows its entry when the answer to a write got lost.
+- A failed check never fails the run and changes nothing.
+- Runs by somebody the device is shared with do not write to it.
+- It needs a POSIX shell and `curl` on the device, so on Windows the size
+  stays unknown.
+- A model that loads only when the run starts gets its size on the next run.
+
+A workspace-shared model is asked by the hub itself, for the model the run uses.
+
+A reported size of exactly 200,000 counts only for a cloud provider in
+OpenCode's catalog (`reportedContextSize`). For anything else the meter says
+the size is unknown.
 
 **Model values with slashes.** Model ids may contain slashes (LM Studio
 keys look like `qwen/qwen4-35b-a3b`, so the picker value is

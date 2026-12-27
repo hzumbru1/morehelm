@@ -52,6 +52,8 @@ export interface AcpConfigFingerprintInput {
   browserBridge?: boolean
   mcpSignature: string
   sharedModelSlug: string | null | undefined
+  /** Project whose context this run gets. Losing access must drop the warm session that already read it. */
+  projectId?: string | null
   /** Conversation tool approval mode (`ask` | `auto_sandbox` | `auto_all`). */
   approvalMode?: ConversationApprovalMode
   /** Effective device sandbox mode (`none` | `read-only` | `workspace`). */
@@ -139,6 +141,7 @@ export function computeAcpConfigFingerprint(input: AcpConfigFingerprintInput): s
     approvalMode: input.approvalMode ?? 'ask',
     deviceSandboxMode: input.deviceSandboxMode ?? 'none',
     allowAutoApproveUnsandboxed: input.allowAutoApproveUnsandboxed ?? true,
+    ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.envSignature ? { envSignature: input.envSignature } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
   })

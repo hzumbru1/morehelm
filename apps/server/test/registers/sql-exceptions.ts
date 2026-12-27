@@ -206,6 +206,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'conversation-cold-archive.ts', functionName: 'coldArchiveConversation', table: '__closed_list__', fingerprint: 'acdc033a28', category: 'maintenance', reason: 'Retention archival deletes archived hot rows for the conversation inside the cold-archive transaction.' },
 
   // db.ts
+  { file: 'db.ts', functionName: 'applyMigration', table: 'projects', fingerprint: '75a64d298b', category: 'maintenance', reason: 'The v63 upgrade shares every existing project with its own workspace; nothing reaches a caller.' },
   { file: 'db.ts', functionName: 'reconcileCaseDuplicateScimGroups', table: 'scim_groups', fingerprint: '7460b40ec6', category: 'maintenance', reason: 'A startup migration merging colliding SCIM groups across the instance; nothing reaches a caller.' },
   { file: 'db.ts', functionName: 'reconcileCaseDuplicateScimGroups', table: 'scim_group_members', fingerprint: '940cfe5fc4', category: 'maintenance', reason: 'A startup migration merging colliding SCIM groups across the instance; nothing reaches a caller.' },
   { file: 'db.ts', functionName: 'reconcileCaseDuplicateScimGroups', table: 'scim_group_members', fingerprint: 'fbc03e9821', category: 'maintenance', reason: 'A startup migration deleting duplicate SCIM group member rows while merging colliding groups.' },
@@ -249,7 +250,14 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'device-grants.ts', functionName: 'retryPendingBrowserSessionCloses', table: 'device_grant_browser_sessions', fingerprint: 'f9c2d02318', category: 'maintenance', reason: 'Records last_error on a pending browser tab close to retry later.' },
   { file: 'device-grants.ts', functionName: 'sweepExpiredDeviceGrants', table: 'device_grants', fingerprint: '0692d2b990', category: 'maintenance', reason: 'Periodic expiry sweeper selects active grants past expires_at and ends them via endDeviceGrant.' },
 
+  // project-access.ts: the one query that decides who may reach a project.
+  { file: 'project-access.ts', functionName: 'loadProjectAccess', table: 'projects', fingerprint: 'd5bb656651', category: 'org-wide-by-design', reason: 'The access decision itself: joins the membership of $1 to projects and their shares, and returns only ids and levels for that person.', mustContain: 'm.user_id = $1' },
+  { file: 'project-access.ts', functionName: 'loadProjectAccess', table: 'memberships', fingerprint: 'd5bb656651', category: 'org-wide-by-design', reason: 'The access decision itself: joins the membership of $1 to projects and their shares, and returns only ids and levels for that person.', mustContain: 'm.user_id = $1' },
+  { file: 'project-access.ts', functionName: 'loadProjectAccess', table: 'project_shares', fingerprint: 'd5bb656651', category: 'org-wide-by-design', reason: 'The access decision itself: joins the membership of $1 to projects and their shares, and returns only ids and levels for that person.', mustContain: 'm.user_id = $1' },
+  { file: 'project-access.ts', functionName: 'loadProjectAccess', table: 'scim_group_members', fingerprint: 'd5bb656651', category: 'org-wide-by-design', reason: 'The access decision itself: joins the membership of $1 to projects and their shares, and returns only ids and levels for that person.', mustContain: 'm.user_id = $1' },
+
   // member-cleanup.ts
+  { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'project_shares', fingerprint: 'fd37befe29', category: 'maintenance', reason: 'Offboarding deletes the project shares of the removed member in this org.' },
   { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'assistants', fingerprint: '1774a3ac9e', category: 'maintenance', reason: 'Offboarding deletes personal assistants (is_org_shared = 0) owned by the removed member in this org while keeping org-shared templates.' },
   { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'device_grants', fingerprint: '784bb3051f', category: 'maintenance', reason: 'Offboarding selects active grants held by or on devices owned by the removed member so each ended grant is audited.' },
   { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'device_grant_browser_sessions', fingerprint: '38df3a66ef', category: 'maintenance', reason: 'Offboarding captures open browser sessions held by or on devices owned by the removed member before wiping devices.config_json.' },
@@ -334,6 +342,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'memories.ts', functionName: 'getMemorySettings', table: 'user_memory_settings', fingerprint: 'f61d1aa273', category: 'derived-row', reason: 'Reads memory settings for the caller-verified user or the run conversation owner inside materializeUserMemories.' },
   { file: 'memories.ts', functionName: 'materializeUserMemories', table: 'conversations', fingerprint: 'f8557084cc', category: 'maintenance', reason: 'Run completion materializing memories for the conversation the run already belonged to.' },
   { file: 'memories.ts', functionName: 'materializeUserMemories', table: 'user_memories', fingerprint: '2242fb0c71', category: 'maintenance', reason: 'Run completion deduplicates extracted memories for the conversation owner loaded in materializeUserMemories.' },
+  { file: 'memories.ts', functionName: 'materializeUserMemories', table: 'messages', fingerprint: '0f2ae0f1f5', category: 'maintenance', reason: 'Run completion reads earlier replies of the conversation the run already belonged to, so a refused suggestion is not made again.' },
 
   // routes/pending-slices.ts
   { file: 'routes/pending-slices.ts', functionName: 'GET /api/assistants', table: 'assistants', fingerprint: '2b07397432', category: 'post-check', reason: 'Mixed-owner query returns only assistants owned by session.user.id or marked is_org_shared = 1 in session.org.id.', mustContain: 'owner_user_id = $2 OR is_org_shared = 1' },
@@ -400,8 +409,8 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/activity.ts', functionName: 'GET /api/activity', table: 'finished_runs', fingerprint: 'a93d0437b2', category: 'maintenance', reason: 'Opportunistic retention prune deleting finished_runs rows older than PRUNE_AFTER_MS on read.' },
 
   // routes/artifacts.ts
-  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'rich_artifacts', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'Org-scoped list restricts rows to creator, org_editable = 1 workspace artifacts, shared-conversation artifacts, or standalone user project artifacts, and redacts private conversation metadata.', mustContain: 'a.org_editable = 1' },
-  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'conversations', fingerprint: 'd3eb143d83', category: 'post-check', reason: 'LEFT JOIN supplies conversation title only; canSeeArtifactConversation redacts private conversation metadata from org_editable teammates.', mustContain: 'canSeeArtifactConversation' },
+  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'rich_artifacts', fingerprint: '54f5893777', category: 'post-check', reason: 'Org-scoped list restricts rows to creator, org_editable = 1 workspace artifacts, shared-conversation artifacts, or standalone user artifacts of projects from loadProjectAccess, and redacts private conversation metadata.', mustContain: 'a.org_editable = 1' },
+  { file: 'routes/artifacts.ts', functionName: 'GET /api/artifacts', table: 'conversations', fingerprint: '54f5893777', category: 'post-check', reason: 'LEFT JOIN supplies conversation title only; canSeeArtifactConversation redacts private conversation metadata from org_editable teammates.', mustContain: 'canSeeArtifactConversation' },
   { file: 'routes/artifacts.ts', functionName: 'DELETE /api/artifacts/:id', table: 'rich_artifact_versions', fingerprint: '75481e1303', category: 'maintenance', reason: 'After requireOwnedArtifactRow deletes the owned model3d artifact, scans remaining org model3d manifests inside the transaction strictly to garbage-collect unreferenced artifact_blobs; returns nothing to callers.', mustContain: 'requireOwnedArtifactRow' },
   { file: 'routes/artifacts.ts', functionName: 'DELETE /api/artifacts/:id', table: 'rich_artifacts', fingerprint: '75481e1303', category: 'maintenance', reason: 'After requireOwnedArtifactRow deletes the owned model3d artifact, scans remaining org model3d manifests inside the transaction strictly to garbage-collect unreferenced artifact_blobs; returns nothing to callers.', mustContain: 'requireOwnedArtifactRow' },
 
@@ -494,9 +503,8 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/org-skills.ts', functionName: 'DELETE /api/org/skills/:slug', table: 'device_org_skills', fingerprint: '537926a6f4', category: 'maintenance', reason: 'Org-admin skill deletion prunes tracking rows for non-open-terminal devices in that org.', mustContain: 'requireAdminRole' },
 
   // routes/projects.ts
-  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: '94873f9429', category: 'org-wide-by-design', reason: 'Attachment counts for an org project (viewer-scoped path), whose attachments members may read through the project.' },
-  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: '27032c5bb8', category: 'org-wide-by-design', reason: 'Attachment counts for an org project (internal lookup path), whose attachments members may read through the project.' },
-  { file: 'routes/projects.ts', functionName: 'GET /api/projects', table: 'chat_attachments', fingerprint: '83440c8278', category: 'org-wide-by-design', reason: 'Attachment counts for org projects, whose attachments members may read through the project anyway.' },
+  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: 'da8af17320', category: 'org-wide-by-design', reason: 'File count of one project, read only after findProjectAccess allowed it.', mustContain: 'if (!access) return null' },
+  { file: 'routes/projects.ts', functionName: 'GET /api/projects', table: 'chat_attachments', fingerprint: '7d7f1b0f83', category: 'org-wide-by-design', reason: 'File counts of the projects loadProjectAccess returned for the caller.', mustContain: 'loadProjectAccess(db, session.user.id)' },
   { file: 'routes/projects.ts', functionName: 'DELETE /api/projects/:id', table: 'conversations', fingerprint: '5e2e7d0139', category: 'org-wide-by-design', reason: 'Deleting an org project unassigns project_id on all conversations in that org project without exposing chat content.' },
 
   // routes/provision.ts

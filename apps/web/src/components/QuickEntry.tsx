@@ -25,6 +25,7 @@ import {
   readStoredModelForDevice,
   storeModelForDevice,
 } from '../quick-entry.js'
+import { listingFor } from '../default-models.js'
 import { initTheme, subscribeThemeChange } from '../theme/themeEngine.js'
 import { Banner, Button, Popover } from '../ui/index.js'
 
@@ -114,7 +115,8 @@ export function QuickEntry() {
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
   const [devices, setDevices] = useState<Device[]>([])
   const [deviceId, setDeviceId] = useState<string | null>(null)
-  const [providers, setProviders] = useState<DeviceProviders | null>(null)
+  const [listing, setListing] = useState<DeviceProviders | null>(null)
+  const providers = listingFor(listing, deviceId)
   const [modelsLoading, setModelsLoading] = useState(false)
   const [model, setModel] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -241,7 +243,7 @@ export function QuickEntry() {
   // Load models whenever the selected device changes, restoring last model choice.
   useEffect(() => {
     if (!deviceId || load.status !== 'ready') {
-      setProviders(null)
+      setListing(null)
       setModelsLoading(false)
       return
     }
@@ -252,7 +254,7 @@ export function QuickEntry() {
     getDeviceProviders(deviceId)
       .then((loaded) => {
         if (cancelled) return
-        setProviders(loaded)
+        setListing(loaded)
         if (storedModel) {
           const stillAvailable = loaded.providers.some((p) =>
             p.models.some((candidate) => candidate.id === storedModel),
@@ -261,7 +263,7 @@ export function QuickEntry() {
         }
       })
       .catch(() => {
-        if (!cancelled) setProviders(null)
+        if (!cancelled) setListing(null)
       })
       .finally(() => {
         if (!cancelled) setModelsLoading(false)
@@ -275,15 +277,16 @@ export function QuickEntry() {
     if (load.status === 'ready') textareaRef.current?.focus()
   }, [load.status])
 
+  const defaultModel = providers?.chatDefault?.model ?? providers?.defaultModel
   const chosenModel = useMemo(() => {
-    const target = model || providers?.defaultModel
+    const target = model || defaultModel
     if (!target) return null
     return (
       (providers?.providers ?? [])
         .flatMap((provider) => provider.models)
         .find((candidate) => candidate.id === target) ?? null
     )
-  }, [model, providers])
+  }, [model, defaultModel, providers])
 
   async function handleCaptureScreen() {
     if (submitting || contextBusy || load.status !== 'ready') return
@@ -442,10 +445,12 @@ export function QuickEntry() {
 
       let pending = pendingConversationRef.current
       if (!pending) {
+        // Send the default this window shows, so the chat cannot start with another.
+        const sentModel = model || (harness === 'opencode' && providers?.chatDefault?.model)
         const conversation = await createConversation({
           deviceId,
           harness,
-          ...(model ? { model } : {}),
+          ...(sentModel ? { model: sentModel } : {}),
         })
         pending = { id: conversation.id, uploadedMap: new Map() }
         pendingConversationRef.current = pending
@@ -556,7 +561,7 @@ export function QuickEntry() {
             title={
               chosenModel
                 ? modelFactsLine(chosenModel) || `Model: ${chosenModel.name}`
-                : 'Choose model (defaults to device default)'
+                : 'Choose model'
             }
             value={model}
             disabled={!ready || !selectedDevice || modelsLoading || submitting}
@@ -570,7 +575,7 @@ export function QuickEntry() {
             <option value="">
               {modelsLoading
                 ? 'Loading models…'
-                : `Default${providers?.defaultModel ? ` (${shortModelLabel(providers.defaultModel)})` : ''}`}
+                : `Default${defaultModel ? ` (${shortModelLabel(defaultModel)})` : ''}`}
             </option>
             {(providers?.providers ?? []).map((provider) => (
               <optgroup key={provider.id} label={provider.name}>

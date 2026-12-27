@@ -72,7 +72,8 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
 - **Activity Lines & Copy:** Each reply sums up what the agent did in short lines such as "Read 2 files". Click one for the details. **Copy** sits on every message and code block; point at a message (they are always visible on a touch screen) for **Edit** or **Regenerate**, and open **⋯** for **Fork chat**, **Remember** and **Hide**.
 - **Keyboard:** When you are not typing, `Escape` stops the run, `Cmd/Ctrl+Enter` accepts the edit on screen and `Cmd/Ctrl+Backspace` rejects it. Press `?` for the full list.
 - **Edit & Regenerate Turns:** Use **Edit** on any user turn or **Regenerate** on any assistant reply to rewind and retry, or **Fork chat** to branch from any message.
-- **Projects:** Group related chats with shared instructions, files, and project prompts. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
+- **Memory:** On for everyone. When you share a lasting fact or preference, the reply may end with a **Remember this?** card. **Save** keeps it for your future chats; **No** deletes it, and that chat does not suggest the same text again. Nothing is used until you save it. Review, edit, delete or turn memory off in **Account → Memory**. Only you see your memory and its suggestions, also when you share the chat; temporary chats, scheduled tasks and research never suggest any.
+- **Projects:** Group related chats with their own instructions, files, and prompts. A new project is private to you. Choose **Share** on its page to let people, groups or the whole workspace use or edit it. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
 
 ---
 
@@ -89,6 +90,7 @@ One honest exception, so nobody has to discover it in the database: token usage 
 
 ### Slim Top Bar (`⋯`) & Collapsible Right Workspace Panel
 Active conversations use a single 44px top header showing your `Computer / Conversation Title` breadcrumb on the left and two quiet controls on the right:
+- **Context circle:** The small ring next to the microphone shows how full the model's context is. Click it to see the total, what uses it, and when OpenCode shortens the chat by itself.
 - **`⋯` Conversation menu:** Open **Inspect context**, pick a **Working folder**, assign a **Project**, configure **MCP servers** or **Org skills**, or click **Export (.md)** to download a clean Markdown transcript (including tool outputs and code blocks).
 - **Workspace Panel toggle (top-right icon):** Closed by default so reading and chatting stay distraction-free. One click opens a resizable right-side panel (expandable to full width via `⇤` and full-screen on tablets/phones `<= 1024px`) with tabs for:
   - **Overview:** Live run context meter + **Inspect context**, working folder input + **Browse…**, project picker, MCPs/Org skills shortcuts, and quick Artifact list.

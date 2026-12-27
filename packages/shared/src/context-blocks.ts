@@ -327,6 +327,44 @@ export function assemblePromptContext(
   }
 }
 
+/** One line of "what uses the context": an estimate, except where noted. */
+export interface ContextBreakdownItem {
+  label: string
+  tokens: number
+}
+
+const BREAKDOWN_GROUPS: readonly { label: string; kinds: readonly ContextBlockKind[] }[] = [
+  { label: 'Instructions', kinds: ['instructions', 'guidance', 'steering'] },
+  { label: 'Memory', kinds: ['memory'] },
+  { label: 'Skills', kinds: ['skills'] },
+  { label: 'Project files', kinds: ['knowledge', 'sources'] },
+  { label: 'Conversation', kinds: ['message', 'history'] },
+  { label: 'Tools', kinds: ['tools'] },
+]
+
+/**
+ * Group the blocks of the last prompt by what they are for. `rest` is what
+ * the agent reported beyond them (its own instructions, tool definitions,
+ * earlier messages, files it opened); null when there is no such report, or
+ * when the estimates already add up to more than it.
+ */
+export function contextBreakdown(
+  blocks: readonly ContextBlockEntry[],
+  used: number | null,
+): { items: ContextBreakdownItem[]; rest: number | null } {
+  const items = BREAKDOWN_GROUPS.map(({ label, kinds }) => ({
+    label,
+    tokens: blocks
+      .filter((block) =>
+        // Earlier turns of a branched chat travel as a source block.
+        block.id === 'branch-history' ? label === 'Conversation' : kinds.includes(block.kind),
+      )
+      .reduce((sum, block) => sum + block.estimatedTokens, 0),
+  })).filter((item) => item.tokens > 0)
+  const known = items.reduce((sum, item) => sum + item.tokens, 0)
+  return { items, rest: used !== null && used > known ? used - known : null }
+}
+
 /** Diff two context snapshots block by block. */
 export function diffContextSnapshots(
   previous: ContextSnapshot,

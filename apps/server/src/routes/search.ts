@@ -33,6 +33,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { SearchHit, SearchResponse } from '@morehelm/shared'
 import type { Db } from '../db.js'
+import { loadProjectAccess } from '../project-access.js'
 import { requireSession, sendError } from '../tenancy.js'
 
 /** Shortest query that is actually searched (shorter input returns no hits). */
@@ -46,6 +47,14 @@ export const MAX_SEARCH_LIMIT = 50
 
 const HEADLINE_OPTIONS =
   'StartSel=<mark>, StopSel=</mark>, MaxWords=40, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … '
+
+/**
+ * A message without its memory suggestions, as every view shows it. The first
+ * quantifier is lazy because PostgreSQL lets it decide for the whole pattern.
+ */
+const VISIBLE_CONTENT = `CASE WHEN m.role = 'assistant' AND m.content ILIKE '%memory%'
+  THEN regexp_replace(m.content, E'(^|\\n)[ \\t]{0,3}?\`{3,}[ \\t]*memory[ \\t\\r]*\\n.*?(\\n[ \\t]{0,3}\`{3,}[ \\t\\r]*(?=\\n|$)|$)', '', 'gi')
+  ELSE m.content END`
 
 interface MessageHitRow {
   message_id: string
@@ -95,11 +104,12 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
         return reply.send({ query, hits: [], total: 0 } satisfies SearchResponse)
       }
 
+      const projectIds = [...(await loadProjectAccess(db, session.user.id)).keys()]
       const [messageRows, conversationRows, projectRows] = await Promise.all([
         db.all<MessageHitRow>(
           `SELECT m.id AS message_id, m.conversation_id, c.title AS conversation_title,
                   c.org_id, o.name AS org_name, m.role,
-                  ts_headline('english', m.content,
+                  ts_headline('english', ${VISIBLE_CONTENT},
                     websearch_to_tsquery('english', $2), $3) AS snippet,
                   ts_rank(m.search_vector, websearch_to_tsquery('english', $2)) AS rank,
                   m.created_at
@@ -109,6 +119,8 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
             WHERE c.org_id = ANY($1)
               AND m.hidden_from_context = 0
               AND m.search_vector @@ websearch_to_tsquery('english', $2)
+              AND (m.content NOT ILIKE '%memory%'
+                   OR to_tsvector('english', ${VISIBLE_CONTENT}) @@ websearch_to_tsquery('english', $2))
               AND (c.user_id = $5 OR EXISTS (
                     SELECT 1 FROM conversation_shares s
                      WHERE s.conversation_id = c.id AND s.shared_with_user_id = $5))
@@ -145,10 +157,11 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
              FROM projects p
              LEFT JOIN orgs o ON o.id = p.org_id
             WHERE p.org_id = ANY($1)
+              AND p.id = ANY($5)
               AND p.search_vector @@ websearch_to_tsquery('english', $2)
             ORDER BY rank DESC, p.updated_at DESC
             LIMIT $4`,
-          [orgIds, query, HEADLINE_OPTIONS, limit],
+          [orgIds, query, HEADLINE_OPTIONS, limit, projectIds],
         ),
       ])
 

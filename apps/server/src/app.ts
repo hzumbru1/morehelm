@@ -46,6 +46,7 @@ import cookie from '@fastify/cookie'
 import staticPlugin from '@fastify/static'
 import websocket from '@fastify/websocket'
 import type { ConversationContext, Usage } from '@morehelm/shared'
+import { reportedContextSize } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { HttpError, NotFoundError, requireSession, sendError } from './tenancy.js'
 import { registerAuthRoutes } from './routes/auth.js'
@@ -67,6 +68,7 @@ import { registerSettingsRoutes } from './routes/settings.js'
 import { registerInstanceAdminRoutes } from './routes/instance-admins.js'
 import { registerBackupRoutes } from './routes/backup.js'
 import { registerOrgOidcRoutes } from './routes/org-oidc.js'
+import { registerDefaultModelRoutes } from './routes/default-models.js'
 import { registerOrgDeviceRegistrationRoutes } from './routes/org-device-registration.js'
 import { registerSystemRoutes, type SystemRouteOptions } from './routes/system.js'
 import { registerUpdateFeedRoutes } from './routes/updates.js'
@@ -120,6 +122,7 @@ import { registerLocalProviderRoutes } from './routes/local-providers.js'
 import { registerMcpRoutes } from './routes/mcp.js'
 import type { DnsLookupFn } from './ssrf.js'
 import { registerOrgSkillRoutes } from './routes/org-skills.js'
+import { registerOrgImportRoutes } from './routes/org-import.js'
 import { registerOrgGovernanceRoutes } from './routes/org-governance.js'
 import { registerLegalAcceptanceGate, registerLegalRoutes } from './routes/legal.js'
 import { legalAcceptanceEnforcedByDefault } from './legal-acceptance.js'
@@ -250,6 +253,8 @@ export interface BuildAppOptions {
   acpSessionPool?: AcpSessionPool<AcpSession>
   /** Optional injectable fetch for org-shared model proxy tests. */
   sharedModelFetchFn?: typeof fetch
+  /** Stands in for GitHub when skills are added from a link (tests); production fetches for real. */
+  githubFetchFn?: typeof fetch
   /** Optional real-time collaborative artifact hub override (tests). */
   artifactCollab?: ArtifactCollabHub
   /** Optional injectable `@ai` patch runner for collaborative artifact comment tests. */
@@ -462,6 +467,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerOrgOidcRoutes(instance, db)
     // Per-org device-registration policy (owners/admins of the org).
     registerOrgDeviceRegistrationRoutes(instance, db)
+    registerDefaultModelRoutes(instance, db)
     // Instance-admin system status (version, host docker/tailscale availability,
     // effective provisioning image) and the on-demand `docker pull`.
     registerSystemRoutes(instance, db, options.system)
@@ -657,6 +663,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       acpSessionPool,
     })
     registerOrgSkillRoutes(instance, db)
+    registerOrgImportRoutes(instance, db, { fetchFn: options.githubFetchFn })
     registerOrgGovernanceRoutes(instance, db, { runs, acpSessionPool })
     if (options.conversationRetentionScheduler) {
       stopConversationRetention = startConversationRetentionScheduler(db, { runs })
@@ -992,7 +999,8 @@ export function registerUsageRoutes(app: FastifyInstance, db: Db): void {
       const body: ConversationContext = row
         ? {
             used: Number(row.context_used) > 0 ? Number(row.context_used) : null,
-            size: row.context_size !== null && Number(row.context_size) > 0 ? Number(row.context_size) : null,
+            // Also here, because older versions stored OpenCode's stand-in size.
+            size: reportedContextSize(Number(row.context_size) || null, row.model),
             model: row.model,
             recordedAt: row.created_at,
           }

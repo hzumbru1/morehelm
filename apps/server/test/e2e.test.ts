@@ -75,6 +75,7 @@ import type {
 import { MOCK_PERMISSION_OPTIONS, MOCK_USAGE } from '../src/acp/mock.js'
 import { buildApp } from '../src/app.js'
 import { RICH_ARTIFACT_PROMPT_GUIDANCE } from '../src/routes/chat.js'
+import { MEMORY_AUTO_EXTRACT_GUIDANCE } from '../src/memories.js'
 import { AUDIT_ACTIONS, pruneAudit, type AuditEvent } from '../src/audit.js'
 import type { Db } from '../src/db.js'
 import {
@@ -96,6 +97,7 @@ import {
   type InstanceSettingsView,
 } from '../src/settings.js'
 import { createTestDb } from './helpers/db.js'
+import { TIME_LINE, hideTime } from './helpers/prompt.js'
 
 interface TestUser {
   id: string
@@ -1240,8 +1242,8 @@ describe('morehelm e2e (real app on :memory:)', () => {
       expect(messages.map((message) => message.role)).toEqual(['user', 'assistant'])
       expect(messages[0]).toMatchObject({ role: 'user', content: 'hello from e2e' })
       expect(messages[1].conversationId).toBe(conversation.id)
-      expect(messages[1].content).toContain(
-        'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\nhello from e2e"',
+      expect(hideTime(messages[1].content)).toContain(
+        'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello from e2e"',
       )
       expect(messages[1].content).toContain('mock harness')
 

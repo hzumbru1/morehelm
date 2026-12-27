@@ -71,18 +71,51 @@ export function withConversationParam(href: string, conversationId: string | nul
 }
 
 /**
- * Whether a freshly loaded transcript already holds the reply this tab watched
- * finish. `known` are the message ids from before the run; a reply split by a
- * compaction arrives as several messages, so their text is added up.
+ * History up to and including the last prompt. A compaction saves the first
+ * part of a reply while it is still running, and the stream brings that again.
  */
-export function savedReplyArrived(input: {
-  loaded: readonly { id: string; role: string; content: string }[]
-  known: ReadonlySet<string>
-  localText: string
-}): boolean {
-  const saved = input.loaded.filter(
-    (message) => message.role === 'assistant' && !input.known.has(message.id),
-  )
+export function withoutLastReply<T extends { role: string }>(loaded: readonly T[]): T[] {
+  return loaded.slice(0, loaded.map((message) => message.role).lastIndexOf('user') + 1)
+}
+
+/**
+ * Whether a freshly loaded transcript already holds the reply this tab watched
+ * finish. A reply split by a compaction arrives as several messages after the
+ * prompt, so their text is added up. The hub saves a reply before it stores the
+ * next prompt, so a later prompt than `promptId` also means the reply is there.
+ */
+export function savedReplyArrived(
+  loaded: readonly { id: string; role: string; content: string }[],
+  localText: string,
+  promptId: string | null = null,
+): boolean {
+  const asked = withoutLastReply(loaded)
+  if (promptId !== null && asked.at(-1)?.id !== promptId) return true
+  const saved = loaded
+    .slice(asked.length)
+    .filter((message) => message.role === 'assistant')
   const savedLength = saved.reduce((sum, message) => sum + message.content.length, 0)
-  return saved.length > 0 && savedLength >= input.localText.length
+  return saved.length > 0 && savedLength >= localText.length
+}
+
+/** The message box after the hub refused a prompt: that prompt, then anything typed since. */
+export function restoredDraft(refused: string, typed: string): string {
+  return [refused, typed].filter(Boolean).join('\n\n')
+}
+
+/**
+ * Loaded history plus a prompt this tab sent while it was loading. The hub may
+ * have saved that prompt already, and then it is the last message.
+ */
+export function withUnsavedPrompt<T extends { id: string; role: string; content: string }>(
+  loaded: readonly T[],
+  shown: readonly T[],
+): T[] {
+  const last = loaded.at(-1)
+  const unsaved = shown.filter(
+    (message) =>
+      message.id.startsWith('local-user-') &&
+      !(last?.role === 'user' && last.content === message.content),
+  )
+  return [...loaded, ...unsaved]
 }

@@ -42,6 +42,7 @@ import {
   requireSession,
   sendError,
 } from '../tenancy.js'
+import { requireProjectRow } from './projects.js'
 import { requireCreatorConversationRow } from './conversations.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
 
@@ -169,14 +170,6 @@ function rowToKnowledgeEntry(row: KnowledgeEntryRow) {
   }
 }
 
-async function requireOrgProject(db: Db, orgId: string, projectId: string): Promise<void> {
-  const row = await db.get<{ id: string }>(
-    'SELECT id FROM projects WHERE id = $1 AND org_id = $2',
-    [projectId, orgId],
-  )
-  if (!row) throw new NotFoundError('project not found')
-}
-
 /* ------------------------------------------------------------------------- */
 /* Slice 39: Inspectable rolling memory summaries                            */
 /* ------------------------------------------------------------------------- */
@@ -298,7 +291,7 @@ export function registerPendingSlicesRoutes(
       try {
         const session = await requireSession(db, request)
         const projectId = requiredParam(request, 'projectId', 'projectId')
-        await requireOrgProject(db, session.org.id, projectId)
+        await requireProjectRow(db, session.org.id, projectId, session.user.id)
         const rows = await db.all<KnowledgeEntryRow>(
           `SELECT id, org_id, project_id, title, content, scope, constant,
                   keys_json, secondary_keys_json, secondary_mode, sort_order,
@@ -320,11 +313,8 @@ export function registerPendingSlicesRoutes(
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const session = await requireSession(db, request)
-        if (session.role !== 'owner' && session.role !== 'admin') {
-          throw new ForbiddenError('only workspace owners and admins can manage project knowledge entries')
-        }
         const projectId = requiredParam(request, 'projectId', 'projectId')
-        await requireOrgProject(db, session.org.id, projectId)
+        await requireProjectRow(db, session.org.id, projectId, session.user.id, 'edit')
         const countRow = await db.get<{ cnt: number }>(
           'SELECT COUNT(*) AS cnt FROM project_knowledge_entries WHERE org_id = $1 AND project_id = $2',
           [session.org.id, projectId],
@@ -442,12 +432,9 @@ export function registerPendingSlicesRoutes(
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const session = await requireSession(db, request)
-        if (session.role !== 'owner' && session.role !== 'admin') {
-          throw new ForbiddenError('only workspace owners and admins can manage project knowledge entries')
-        }
         const projectId = requiredParam(request, 'projectId', 'projectId')
         const entryId = requiredParam(request, 'entryId', 'entryId')
-        await requireOrgProject(db, session.org.id, projectId)
+        await requireProjectRow(db, session.org.id, projectId, session.user.id, 'edit')
         const deleted = await db.run(
           `DELETE FROM project_knowledge_entries
             WHERE id = $1 AND org_id = $2 AND project_id = $3`,

@@ -41,6 +41,7 @@ import type {
   DeviceLocalProviders,
   DeviceMcpStatus,
   DeviceKind,
+  DefaultModelSettings,
   DeviceProviders,
   DeviceSandboxPolicy,
   DeviceSharingDisclosure,
@@ -77,10 +78,14 @@ import type {
   OrgDiagnosticsReport,
   OrgGovernancePolicy,
   SiemDeliveryStats,
+  OrgImportPreview,
+  OrgImportResult,
   OrgPlugin,
   OrgSkill,
   Project,
   ProjectSearchResponse,
+  ProjectSharing,
+  ProjectSharingInput,
   PromptEffort,
   PromptResponseStyle,
   PromptResult,
@@ -720,6 +725,19 @@ export function getDeviceProviders(
 ): Promise<DeviceProviders> {
   return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers`, {
     signal,
+  })
+}
+
+/** `GET /api/default-model` — the workspace's default model, the caller's own and what can be chosen. */
+export function getDefaultModels(): Promise<DefaultModelSettings> {
+  return request<DefaultModelSettings>('/api/default-model')
+}
+
+/** Set or clear (null) a default model; `org` is for owners and admins. */
+export function setDefaultModel(scope: 'org' | 'user', model: string | null): Promise<DefaultModelSettings> {
+  return request<DefaultModelSettings>(scope === 'org' ? '/api/org/default-model' : '/api/default-model', {
+    method: 'PUT',
+    body: JSON.stringify({ model }),
   })
 }
 
@@ -1827,7 +1845,7 @@ export function sendEphemeralPrompt(
 ): Promise<{ ok: boolean; conversationId: string }> {
   return post<{ ok: boolean; conversationId: string }>(
     `/api/ephemeral/conversations/${encodeURIComponent(conversationId)}/prompt`,
-    { text },
+    { text, ...browserTimeZone() },
   )
 }
 
@@ -1915,6 +1933,19 @@ export function updateProject(
 /** `DELETE /api/projects/:id` — unassigns its conversations, deletes its files. */
 export function deleteProject(id: string): Promise<void> {
   return request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** `GET /api/projects/:id/sharing` — who has access; only for whoever manages the project. */
+export function getProjectSharing(id: string): Promise<ProjectSharing> {
+  return request<ProjectSharing>(`/api/projects/${encodeURIComponent(id)}/sharing`)
+}
+
+/** `PUT /api/projects/:id/sharing` — replace the whole list of who has access. */
+export function updateProjectSharing(id: string, input: ProjectSharingInput): Promise<ProjectSharing> {
+  return request<ProjectSharing>(`/api/projects/${encodeURIComponent(id)}/sharing`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
 }
 
 /** `GET /api/projects/:id/conversations` — the project's conversations. */
@@ -2369,7 +2400,10 @@ export function previewContextBlocks(
   totalEstimatedTokens: number
   promptBudgetTokens: number | null
 }> {
-  return post(`/api/conversations/${encodeURIComponent(conversationId)}/context/preview`, payload)
+  return post(`/api/conversations/${encodeURIComponent(conversationId)}/context/preview`, {
+    ...payload,
+    ...browserTimeZone(),
+  })
 }
 
 export function saveSteeringNote(
@@ -2451,8 +2485,8 @@ export function importOrgSkillBundle(payload: {
     enabled?: boolean
   }>
   sourceRepo?: string
-}): Promise<{ imported: number; skills: OrgSkill[] }> {
-  return post<{ imported: number; skills: OrgSkill[] }>('/api/org/skills/import-bundle', payload)
+}): Promise<{ imported: string[]; count: number }> {
+  return post<{ imported: string[]; count: number }>('/api/org/skills/import-bundle', payload)
 }
 
 export function getWebSearchSettings(): Promise<WebSearchSettingsView> {
@@ -2474,6 +2508,11 @@ export function runWebSearch(query: string, limit = 6): Promise<WebSearchRespons
   return post<WebSearchResponse>('/api/web-search', { query, limit })
 }
 
+/** Tells the hub which time zone the agent should be told the time in. */
+function browserTimeZone(): { timeZone: string } {
+  return { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+}
+
 export interface SendPromptOptions {
   effort?: PromptEffort
   responseStyle?: PromptResponseStyle
@@ -2490,6 +2529,7 @@ export function sendPrompt(
     ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
     ...(options?.effort ? { effort: options.effort } : {}),
     ...(options?.responseStyle ? { responseStyle: options.responseStyle } : {}),
+    ...browserTimeZone(),
   })
 }
 
@@ -2678,6 +2718,24 @@ export function subscribeEvents(
   )
 }
 
+/**
+ * Follow the run that is already going on in a conversation, from its start.
+ * `onOpen(false)` means nothing is running, and then no events follow.
+ */
+export function subscribeActiveRun(
+  conversationId: string,
+  onEvent: (event: StreamEvent) => void,
+  onError: (err: Error) => void,
+  onOpen: (active: boolean) => void,
+): () => void {
+  return subscribeSseUrl(
+    `/api/conversations/${encodeURIComponent(conversationId)}/events?active=1`,
+    onEvent,
+    onError,
+    onOpen,
+  )
+}
+
 export function subscribeEphemeralEvents(
   conversationId: string,
   onEvent: (event: StreamEvent) => void,
@@ -2694,6 +2752,7 @@ function subscribeSseUrl(
   url: string,
   onEvent: (event: StreamEvent) => void,
   onError?: (err: Error) => void,
+  onOpen?: (active: boolean) => void,
 ): () => void {
   const controller = new AbortController()
 
@@ -2707,6 +2766,9 @@ function subscribeSseUrl(
       if (!response.ok) {
         throw new ApiError(response.status, `event stream failed (${response.status})`)
       }
+      if (controller.signal.aborted) return
+      onOpen?.(response.status !== 204)
+      if (response.status === 204) return
       if (!response.body) throw new Error('event stream has no body')
 
       const reader = response.body.getReader()
@@ -5632,7 +5694,7 @@ export function startResearchRun(input: {
   projectId?: string
   model?: string
 }): Promise<ResearchRun> {
-  return post<ResearchRun>('/api/research', input)
+  return post<ResearchRun>('/api/research', { ...input, ...browserTimeZone() })
 }
 
 /** `POST /api/research/:id/cancel` — cancel an active research run. */
@@ -5833,6 +5895,19 @@ export function saveOrgSkill(
   })
 }
 
+/** A GitHub link, or the text of a skill written in a chat. */
+export type OrgImportRequest = { url: string } | { skill: string }
+
+/** Read what a link or skill holds. Nothing is saved. */
+export function previewOrgImport(input: OrgImportRequest): Promise<OrgImportPreview> {
+  return post<OrgImportPreview>('/api/org/import/preview', input)
+}
+
+/** Save what the preview showed. `replace` repeats the names the person agreed to replace. */
+export function addOrgImport(input: OrgImportRequest & { replace: string[] }): Promise<OrgImportResult> {
+  return post<OrgImportResult>('/api/org/import', input)
+}
+
 export function deleteOrgSkill(slug: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/api/org/skills/${encodeURIComponent(slug)}`, {
     method: 'DELETE',
@@ -5907,12 +5982,14 @@ export function regenerateConversationMessage(
 ): Promise<{
   ok: boolean
   conversationId: string
+  messageId: string
   removedCount: number
   restoredText: string
   restoredAttachments?: ChatAttachment[]
 }> {
   return post(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+    browserTimeZone(),
   )
 }
 
@@ -5926,7 +6003,7 @@ export function branchConversationMessage(
   text: string,
   attachmentIds?: string[],
 ): Promise<BranchPromptResult> {
-  const body: Record<string, unknown> = { text }
+  const body: Record<string, unknown> = { text, ...browserTimeZone() }
   if (attachmentIds && attachmentIds.length > 0) body.attachmentIds = attachmentIds
   return post<BranchPromptResult>(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/branch`,

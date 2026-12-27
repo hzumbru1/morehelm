@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   AtMentionItem,
@@ -38,6 +38,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
+import { listingFor, skippedDefaultNote } from '../default-models.js'
 import { BrandMark } from './BrandMark'
 import { ComposerControls, type ComposerEffort } from './ComposerControls.js'
 import { ComposerSetup } from './ComposerSetup.js'
@@ -94,6 +95,8 @@ export interface NewChatCanvasProps {
   initialEphemeral?: boolean
   /** Pre-select a project when opened from a Project workspace's "New chat in project" button. */
   initialProjectId?: string | null
+  /** Text already in the box, for the person to change or send. */
+  initialPrompt?: string
 }
 
 /** Every new chat starts here, whatever the last one used. */
@@ -120,10 +123,11 @@ export function NewChatCanvas({
   onPendingScreenshotConsumed,
   initialEphemeral = false,
   initialProjectId = null,
+  initialPrompt = '',
 }: NewChatCanvasProps) {
   const activeDevice =
     devices.find((device) => device.id === selectedDeviceId) ?? devices[0] ?? null
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(initialPrompt)
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
@@ -134,9 +138,11 @@ export function NewChatCanvas({
   const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
   const [files, setFiles] = useState<File[]>([])
-  const [providers, setProviders] = useState<DeviceProviders | null>(null)
+  const [listing, setListing] = useState<DeviceProviders | null>(null)
+  const providers = listingFor(listing, activeDevice?.id)
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState('')
+  const [defaultChanges, setDefaultChanges] = useState(0)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
   const [assistantDialogOpen, setAssistantDialogOpen] = useState(false)
@@ -197,7 +203,7 @@ export function NewChatCanvas({
   // Load models for the selected computer.
   useEffect(() => {
     if (!activeDevice) {
-      setProviders(null)
+      setListing(null)
       setModelsError('')
       setModelsLoading(false)
       prevDeviceIdRef.current = null
@@ -217,11 +223,11 @@ export function NewChatCanvas({
     if (activeDevice.kind !== 'open-terminal') setComputerUse(false)
     getDeviceProviders(activeDevice.id)
       .then((loaded) => {
-        if (!cancelled) setProviders(loaded)
+        if (!cancelled) setListing(loaded)
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setProviders(null)
+          setListing(null)
           setModelsError(errorMessage(err))
         }
       })
@@ -232,7 +238,19 @@ export function NewChatCanvas({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDevice?.id, providersRefreshKey])
+  }, [activeDevice?.id, providersRefreshKey, defaultChanges])
+
+  // Until the new list arrives no default is shown or sent, and the hub fills it in.
+  const reloadDefault = useCallback(() => {
+    setListing(null)
+    setDefaultChanges((n) => n + 1)
+  }, [])
+
+  // This screen stays open behind Settings, where the default model is changed.
+  useEffect(() => {
+    window.addEventListener('morehelm:default-model-changed', reloadDefault)
+    return () => window.removeEventListener('morehelm:default-model-changed', reloadDefault)
+  }, [reloadDefault])
 
   useEffect(() => {
     if (!initialModel) return
@@ -446,6 +464,9 @@ export function NewChatCanvas({
     textareaRef.current?.focus()
   }
 
+  const skippedDefault =
+    model || modelsLoading ? '' : skippedDefaultNote(providers?.chatDefault, activeDevice?.name ?? '')
+
   async function submitNewChat() {
     if (busy || !activeDevice) return
     const text = input.trim()
@@ -456,10 +477,12 @@ export function NewChatCanvas({
       const harness: HarnessId = activeDevice.capabilities.harnesses.includes('opencode')
         ? 'opencode'
         : activeDevice.capabilities.harnesses[0] ?? 'opencode'
+      // Send the default this screen shows, so the chat cannot start with another.
+      const chosenModel = model || (harness === 'opencode' && providers?.chatDefault?.model)
       await onStartChat({
         deviceId: activeDevice.id,
         harness,
-        ...(model ? { model } : {}),
+        ...(chosenModel ? { model: chosenModel } : {}),
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         ...(projectId ? { projectId } : {}),
         ...modeSettings,
@@ -474,6 +497,8 @@ export function NewChatCanvas({
       setFiles([])
     } catch (err) {
       setError(errorMessage(err))
+      // The default shown may be out of date, for example after a change of workspace rules.
+      if (!model) reloadDefault()
     } finally {
       setBusy(false)
     }
@@ -763,9 +788,12 @@ export function NewChatCanvas({
                 ) : null}
 
                 {error ? <Banner tone="danger">{error}</Banner> : null}
+                {skippedDefault ? (
+                  <p className="muted small composer-hint">{skippedDefault}</p>
+                ) : null}
                 {modelsError ? (
                   <p className="muted small composer-hint">
-                    Could not list models on {activeDevice.name}; using device default.
+                    Could not list models on {activeDevice.name}; using the default model.
                   </p>
                 ) : null}
                 {modelNote && !modelsLoading ? (
@@ -912,6 +940,7 @@ export function NewChatCanvas({
                       }}
                       model={{
                         providers,
+                        chatDefault: providers?.chatDefault,
                         loading: modelsLoading,
                         value: model || null,
                         disabled: busy || modelsLoading,

@@ -84,8 +84,11 @@ export function registerMemoryRoutes(app: FastifyInstance, db: Db): void {
         enabled = body.enabled
       }
 
+      // Unanswered suggestions (see isPendingMemory) must not use up the person's own room.
       const countRow = await db.get<{ n: number | string }>(
-        'SELECT COUNT(*) AS n FROM user_memories WHERE org_id = $1 AND user_id = $2',
+        `SELECT COUNT(*) AS n FROM user_memories
+          WHERE org_id = $1 AND user_id = $2
+            AND NOT (source = 'assistant' AND enabled = 0 AND created_at = updated_at)`,
         [session.org.id, session.user.id],
       )
       if (Number(countRow?.n ?? 0) >= MAX_MEMORIES_PER_USER) {

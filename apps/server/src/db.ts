@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '61'
+export const SCHEMA_VERSION = '63'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1313,6 +1313,8 @@ ALTER TABLE finished_runs ADD COLUMN IF NOT EXISTS assistant_message_id TEXT;
 -- why SCHEMA_VERSION does not move for this: only the startup ordering and
 -- the data reconciliation changed.
 
+-- Not what a new person gets: every write sets this column, and a person with
+-- no row has suggestions on (see getMemorySettings in memories.ts).
 ALTER TABLE user_memory_settings ALTER COLUMN auto_extract_enabled SET DEFAULT 0;
 
 -- BEGIN schema v41: auth cluster (#35/#37/#39) plus services (#73), integrated as one version.
@@ -2059,6 +2061,31 @@ ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_approval_mode_
 ALTER TABLE conversations ADD CONSTRAINT conversations_approval_mode_check
   CHECK (approval_mode IN ('ask', 'auto_edits', 'auto_sandbox', 'auto_all'));
 -- END schema v61.
+
+-- BEGIN schema v62: default models for new chats, per organization and per member.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS default_model TEXT;
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS default_model TEXT;
+-- END schema v62.
+
+-- BEGIN schema v63: private and shared projects (see docs/projects.md).
+-- owner_user_id NULL: made before v63, or the owner left the workspace;
+-- workspace owners and admins manage it then.
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+-- One row per person or group; both NULL means the whole workspace.
+CREATE TABLE IF NOT EXISTS project_shares (
+  id         TEXT PRIMARY KEY,
+  org_id     TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id    TEXT REFERENCES users(id) ON DELETE CASCADE,
+  group_id   TEXT REFERENCES scim_groups(id) ON DELETE CASCADE,
+  level      TEXT NOT NULL CHECK (level IN ('use', 'edit')),
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  CHECK (user_id IS NULL OR group_id IS NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_shares_target
+  ON project_shares (project_id, COALESCE(user_id, ''), COALESCE(group_id, ''));
+-- END schema v63.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */
@@ -2807,6 +2834,27 @@ async function applyMigration(tx: Db, kind: Backend['kind'] | undefined): Promis
     await tx.run(
       `INSERT INTO schema_migrations (version, applied_at)
        VALUES ('42', $1)
+       ON CONFLICT (version) DO NOTHING`,
+      [nowIso()],
+    )
+  }
+  // Projects made before v63 were open to the whole workspace. Once only:
+  // a later project with no owner and no shares is private on purpose.
+  const atV63 = await tx.get('SELECT 1 AS x FROM schema_migrations WHERE version = $1', ['63'])
+  if (!atV63) {
+    await tx.run(
+      `INSERT INTO project_shares (id, org_id, project_id, level, created_at)
+       SELECT gen_random_uuid()::text, p.org_id, p.id, 'use', $1
+         FROM projects p
+        WHERE p.owner_user_id IS NULL
+       ON CONFLICT DO NOTHING`,
+      [nowIso()],
+    )
+    // The insert at the end writes only the current version, so a hub that
+    // skips v63 would share private ownerless projects on its next boot.
+    await tx.run(
+      `INSERT INTO schema_migrations (version, applied_at)
+       VALUES ('63', $1)
        ON CONFLICT (version) DO NOTHING`,
       [nowIso()],
     )

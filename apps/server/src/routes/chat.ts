@@ -9,6 +9,7 @@
  * buffered events for that conversation.
  */
 import { createHash } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   ConversationApprovalMode,
@@ -39,6 +40,7 @@ import {
   timelineHasSteps,
   type ContextBlockInput,
   type KnowledgeEntry,
+  stripMemoryFences,
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
   type ReplyTimeline,
@@ -98,7 +100,9 @@ import {
 } from '../office-extract.js'
 import { retrieveProjectRagContext } from '../project-rag.js'
 import { loadProviderCredentialEnv } from '../providers.js'
-import { loadLocalProviderConfigContent } from '../local-providers.js'
+import { contextSizesInConfig, loadLocalProviderConfigContent } from '../local-providers.js'
+import { refreshDeliveredContextSizes } from '../device/local-providers.js'
+import { buildCurrentTimeBlock } from '../current-time.js'
 import {
   BadRequestError,
   ConflictError,
@@ -186,6 +190,7 @@ import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode, storedApprovalMode 
 import {
   SHARED_MODEL_PROXY_BASE_PATH,
   buildSharedModelOpencodeProviderEntry,
+  sharedModelContextSize,
   isUserAuthorizedForSharedModel,
   listUserGroupIds,
   loadOrgSharedModelBySlug,
@@ -380,6 +385,8 @@ interface Subscriber {
 
 /** How many finished-run event buffers to keep for late subscribers. */
 const RECENT_BUFFER_LIMIT = 50
+/** How often to look whether a run has started or its reply is saved. */
+const RUN_POLL_MS = 50
 /** Periodic session + visibility re-authorization cadence for open chat SSE streams. */
 const CHAT_SSE_REAUTH_INTERVAL_MS = 5_000
 /** Maximum concurrent chat SSE connections one user may hold on one conversation. */
@@ -512,6 +519,8 @@ export interface StartConversationRunInput {
   effort?: PromptEffort
   /** Optional per-turn response style override (`concise` | `normal` | `detailed`). */
   responseStyle?: PromptResponseStyle
+  /** Time zone for the current-time line; anything invalid means the hub's own. */
+  timeZone?: unknown
 }
 
 /** Identifiers returned when a conversation run starts. */
@@ -529,7 +538,7 @@ export interface ChatRoutesHandle {
    * renders (404/400/409/429) when the run cannot start, with nothing
    * left behind.
    */
-  startRun(input: StartConversationRunInput): Promise<void>
+  startRun(input: StartConversationRunInput): Promise<StartConversationRunResult>
   /** Immediately disconnect open SSE streams for one user on one conversation (unshare). */
   disconnectConversationUser(conversationId: string, userId: string): number
   /** Immediately disconnect all SSE streams and clear replay buffer for one conversation (delete). */
@@ -802,9 +811,11 @@ const MAX_BRANCH_CONTEXT_CHARS = 24_000
  * branch point without altering normal linear prompt assembly.
  */
 function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string | undefined {
-  const usable = ancestors.filter(
-    (row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1 && row.content.trim().length > 0,
-  )
+  const usable = ancestors
+    .filter((row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1)
+    // An unanswered or refused memory suggestion must not come back as history.
+    .map((row) => (row.role === 'assistant' ? { ...row, content: stripMemoryFences(row.content) } : row))
+    .filter((row) => row.content.trim().length > 0)
   if (usable.length === 0) return undefined
   const neutralise = (value: string) =>
     value.replace(/\[End of prior branch history\]/gi, '[End of prior branch history (escaped)]')
@@ -881,6 +892,8 @@ export function registerChatRoutes(
 ): ChatRoutesHandle {
   const registry = deps.runs ?? createRunRegistry()
   const runs = new Map<string, RunState>()
+  /** Runs that have ended but whose reply is still being saved. */
+  const savingRuns = new Map<string, RunState>()
   /** Active run counts for every org; finite quotas require this count to be zero. */
   const activeOrgRuns = deps.activeOrgRuns ?? new Map<string, number>()
   /** Active run counts for every `(orgId:userId)`; finite per-user quotas require this count to be zero. */
@@ -1069,6 +1082,7 @@ export function registerChatRoutes(
     state.revokeSharedModel?.()
     state.finished = true
     runs.delete(state.conversationId)
+    savingRuns.set(state.conversationId, state)
     state.pendingPermissions.clear()
     state.pendingDetails.clear()
     state.pendingMeta.clear()
@@ -1095,6 +1109,7 @@ export function registerChatRoutes(
           role: 'assistant',
           content: state.assistantText,
           parts,
+          suggestMemories: state.scheduledTaskName === null,
           parentMessageId: state.activeLeafMessageId,
         })
         // The run history points at the reply's text; steps alone are not one.
@@ -1162,6 +1177,7 @@ export function registerChatRoutes(
       state.releaseUserQuota()
       state.releaseQuota()
       rememberRecent(state.conversationId, state.events)
+      savingRuns.delete(state.conversationId)
       closeSubscribers(state.conversationId)
     }
 
@@ -1356,6 +1372,7 @@ export function registerChatRoutes(
             role: 'assistant',
             content: flushed.text,
             parts,
+            suggestMemories: state.scheduledTaskName === null,
             parentMessageId: state.activeLeafMessageId,
           })
           flushed.messageId = message.id
@@ -1855,17 +1872,23 @@ export function registerChatRoutes(
         }
       }
 
-      await startRunInternal({
+      const started = await startRunInternal({
         actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
         conversation,
         text,
         attachmentIds,
         ...(effort ? { effort } : {}),
         ...(responseStyle ? { responseStyle } : {}),
+        timeZone: body.timeZone,
         ip: clientIp(request),
         hubOrigin: resolveHubOrigin(),
       })
-      return reply.code(202).send({ ok: true, queued: false, conversationId: conversation.id })
+      return reply.code(202).send({
+        ok: true,
+        queued: false,
+        conversationId: conversation.id,
+        messageId: started.userMessageId,
+      })
     } catch (err) {
       return sendError(reply, err)
     }
@@ -1880,8 +1903,8 @@ export function registerChatRoutes(
    * run is in flight (completion is asynchronous, through the harness
    * events, exactly like an interactive prompt).
    */
-  async function startRun(input: StartConversationRunInput): Promise<void> {
-    await startRunInternal(input)
+  async function startRun(input: StartConversationRunInput): Promise<StartConversationRunResult> {
+    return startRunInternal(input)
   }
 
   async function startRunInternal(input: StartConversationRunInput): Promise<StartConversationRunResult> {
@@ -1956,6 +1979,8 @@ export function registerChatRoutes(
     let preparedRun: HarnessRun | null = null
     const preparedEvents: StreamEvent[] = []
     try {
+      // The new prompt follows the previous reply, so that has to be stored first.
+      while (savingRuns.has(conversation.id)) await sleep(RUN_POLL_MS)
       // The caller loaded this conversation before an await (the
       // device-health probe, the queue drain's bookkeeping), so it may
       // have been hard-deleted in the meantime — and with no foreign
@@ -2126,7 +2151,7 @@ export function registerChatRoutes(
       const basePromptText =
         text.length > 0 ? text : 'Please look at the attached file(s) and help with them.'
       const project = conversation.project_id
-        ? await findProjectRow(db, actor.orgId, conversation.project_id)
+        ? await findProjectRow(db, actor.orgId, conversation.project_id, actor.userId)
         : null
       const projectAttachments: PromptAttachment[] = []
       let projectRagBlock: string | null = null
@@ -2678,7 +2703,7 @@ export function registerChatRoutes(
               content: memoryBlock,
             }]
           : []),
-        ...(memorySettings.enabled && memorySettings.autoExtract && !input.scheduledTaskFire
+        ...(memorySettings.enabled && memorySettings.autoExtract && !input.scheduledTaskName
           ? [{
               id: 'memory-auto-extract-guidance',
               label: 'Automatic memory guidance',
@@ -2740,6 +2765,15 @@ export function registerChatRoutes(
                 'When you answer using web search results, cite your sources inline with standard Markdown links like [Source Title](https://example.com) next to the claims they support.',
             }]
           : []),
+        {
+          id: 'current-time',
+          label: 'Current date and time',
+          kind: 'guidance',
+          placement: 'preamble',
+          order: 60,
+          content: buildCurrentTimeBlock(input.timeZone),
+          required: true,
+        },
         ...(project?.instructions && !input.scheduledTaskFire
           ? [{
               id: 'project-instructions',
@@ -2874,7 +2908,12 @@ export function registerChatRoutes(
       }
       if (conversation.harness === 'opencode' && deps.acpSessionPool) {
         const mcpSignature = computeMcpSignature(runMcpServers)
-        const envSignature = computeEnvSignature(effectiveHarnessOptions.extraEnv)
+        // A warm agent read its config at start, so it must not be reused
+        // after a model was loaded again at another size.
+        const envSignature = computeEnvSignature({
+          ...effectiveHarnessOptions.extraEnv,
+          CONTEXT_SIZES: JSON.stringify(effectiveHarnessOptions.contextSizes ?? {}),
+        })
         const sharedModelSlug = parseSharedModelRef(effectiveModel)?.slug ?? null
         const effectivePoolCwd = harnessOptions.remote
           ? (conversation.cwd ?? null)
@@ -2887,6 +2926,7 @@ export function registerChatRoutes(
           browserBridge: browserBridgeEnabled,
           mcpSignature,
           sharedModelSlug,
+          projectId: project?.id ?? null,
           approvalMode: conversationApprovalMode,
           deviceSandboxMode,
           allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
@@ -3313,7 +3353,7 @@ export function registerChatRoutes(
             `the device isn't reachable right now (${health.error ?? 'unavailable'}), so nothing was changed — try regenerating again when it's back`,
           )
         }
-        await startRun({
+        const started = await startRun({
           actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
           conversation,
           text: plan.restoredText,
@@ -3322,6 +3362,7 @@ export function registerChatRoutes(
           hubOrigin: resolveHubOrigin(),
           parentMessageId: plan.parentMessageId,
           forceColdSession: true,
+          timeZone: asRecord(request.body).timeZone,
           withUserMessage: (tx) =>
             applyMessageTruncation(tx, session.org.id, conversation.id, plan),
         })
@@ -3337,6 +3378,7 @@ export function registerChatRoutes(
         return reply.code(202).send({
           ok: true,
           conversationId: conversation.id,
+          messageId: started.userMessageId,
           removedCount: plan.idsToDelete.length,
           restoredText: plan.restoredText,
           ...(plan.restoredAttachments.length > 0
@@ -3413,6 +3455,7 @@ export function registerChatRoutes(
           branchFromMessageId: target.id,
           ...(branchTranscriptContext ? { branchTranscriptContext } : {}),
           forceColdSession: true,
+          timeZone: body.timeZone,
         })
 
         await writeAudit(db, {
@@ -3466,6 +3509,18 @@ export function registerChatRoutes(
         conversationIdParam(request),
       )
       const conversationId = conversation.id
+      // `?active=1`: a page that was just opened, following a run only if there is one.
+      // A 204 also promises that everything is saved, so the page can read the history.
+      const onlyActive = (request.query as { active?: string }).active === '1'
+      if (onlyActive) {
+        while (registry.isStartReserved(conversationId) || savingRuns.has(conversationId)) {
+          await sleep(RUN_POLL_MS)
+          if (reply.raw.destroyed) return reply.code(204).send()
+          // Access can end during the wait: signed out, unshared or deleted.
+          await requireSession(db, request)
+          await requireVisibleConversationRow(db, session.org.id, session.user.id, conversationId)
+        }
+      }
       const existingSet = subscribers.get(conversationId)
       if (existingSet) {
         let userStreamCount = 0
@@ -3476,8 +3531,10 @@ export function registerChatRoutes(
           throw new HttpError(429, 'too many concurrent event streams for this conversation')
         }
       }
-      const active = runs.get(conversationId)
+      const active = runs.get(conversationId) ?? savingRuns.get(conversationId)
+      if (!active && onlyActive) return reply.code(204).send()
       const replay = active ? active.events.slice() : (recent.get(conversationId) ?? [])
+      const waiting = new Set(active?.pendingPermissions)
 
       reply.hijack()
       const raw = reply.raw
@@ -3622,7 +3679,10 @@ export function registerChatRoutes(
       raw.write(': connected\n\n')
       for (const event of replay) {
         if (closed || raw.writableEnded) break
-        raw.write(`data: ${JSON.stringify(forThisViewer(event))}\n\n`)
+        const visible = forThisViewer(event)
+        // An answered question must not be asked again.
+        if (active && event.type === 'permission.request' && !waiting.has(event.id)) continue
+        raw.write(`data: ${JSON.stringify(visible)}\n\n`)
       }
 
       let set = subscribers.get(conversationId)
@@ -3772,6 +3832,7 @@ export async function resolveHarnessOptions(
     const localProviderContent = await loadLocalProviderConfigContent(db, orgId, device.id)
     if (localProviderContent !== null) {
       extraEnv.OPENCODE_CONFIG_CONTENT = localProviderContent
+      return { extraEnv, contextSizes: contextSizesInConfig(localProviderContent) }
     }
     return { extraEnv }
   }
@@ -3827,6 +3888,17 @@ export async function resolveHarnessOptions(
     }
   }
   return {
+    // Owner runs only, like the MCP entries above: a guest's run does not
+    // write to somebody else's computer.
+    ...(isOwnerRun
+      ? {
+          contextSizes: await refreshDeliveredContextSizes(db, config, {
+            orgId,
+            deviceId: device.id,
+            model: conversation.model,
+          }),
+        }
+      : {}),
     remote: {
       config,
       owner: orgId,
@@ -4095,12 +4167,20 @@ export async function attachSharedModelForRun(
   })
   try {
     const proxyBaseUrl = `${hubOrigin}${SHARED_MODEL_PROXY_BASE_PATH}/${encodeURIComponent(sharedRow.slug)}/v1`
+    const contextSize = await sharedModelContextSize(sharedRow, ref.modelId)
     const providerEntry = buildSharedModelOpencodeProviderEntry(
       sharedRow,
       proxyBaseUrl,
       grant.token,
       ref.modelId,
+      contextSize,
     )
+    const contextSizes = {
+      ...input.harnessOptions.contextSizes,
+      ...(contextSize !== undefined && input.effectiveModel
+        ? { [input.effectiveModel]: contextSize }
+        : {}),
+    }
     if (!input.harnessOptions.remote && input.harness === 'opencode') {
       const existingEnv = { ...(input.harnessOptions.extraEnv ?? {}) }
       let mergedConfig: { providers?: Record<string, unknown>; [key: string]: unknown } = {}
@@ -4120,7 +4200,7 @@ export async function attachSharedModelForRun(
       }
       existingEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(mergedConfig)
       return {
-        harnessOptions: { ...input.harnessOptions, extraEnv: existingEnv },
+        harnessOptions: { ...input.harnessOptions, extraEnv: existingEnv, contextSizes },
         revoke: grant.revoke,
       }
     }
@@ -4129,11 +4209,11 @@ export async function attachSharedModelForRun(
         input.harnessOptions.remote.config,
         ref.providerId,
         providerEntry,
-        null,
+        { load: async () => null },
         { force: true },
       )
     }
-    return { harnessOptions: input.harnessOptions, revoke: grant.revoke }
+    return { harnessOptions: { ...input.harnessOptions, contextSizes }, revoke: grant.revoke }
   } catch (err) {
     grant.revoke()
     throw err

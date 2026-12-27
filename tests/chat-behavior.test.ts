@@ -7,7 +7,10 @@ import {
   composerSubmitAction,
   isNearBottom,
   shouldFollowOutput,
+  restoredDraft,
   savedReplyArrived,
+  withoutLastReply,
+  withUnsavedPrompt,
   withConversationParam,
 } from '../apps/web/src/chat-behavior.ts'
 
@@ -70,20 +73,61 @@ test('the line counts on a selected diff file use the button text color', () => 
 })
 
 test('a finished reply is replaced only once the hub has saved all of it', () => {
-  const known = new Set(['u0', 'a0'])
   const old = [
     { id: 'u0', role: 'user', content: 'hi' },
     { id: 'a0', role: 'assistant', content: 'an earlier and much longer reply' },
     { id: 'u1', role: 'user', content: 'go' },
   ]
   const localText = 'Before. After.'
-  assert.equal(savedReplyArrived({ loaded: old, known, localText }), false)
+  assert.equal(savedReplyArrived(old, localText), false)
   const first = { id: 'a1', role: 'assistant', content: 'Before. ' }
-  assert.equal(savedReplyArrived({ loaded: [...old, first], known, localText }), false)
+  assert.equal(savedReplyArrived([...old, first], localText), false)
   const second = { id: 'a2', role: 'assistant', content: 'After.' }
-  assert.equal(savedReplyArrived({ loaded: [...old, first, second], known, localText }), true)
+  assert.equal(savedReplyArrived([...old, first, second], localText), true)
   // A reply that only ran tools has no text to wait for, but its message must exist.
   const steps = { id: 'a3', role: 'assistant', content: '' }
-  assert.equal(savedReplyArrived({ loaded: old, known, localText: '' }), false)
-  assert.equal(savedReplyArrived({ loaded: [...old, steps], known, localText: '' }), true)
+  assert.equal(savedReplyArrived(old, ''), false)
+  assert.equal(savedReplyArrived([...old, steps], ''), true)
+})
+
+test('a finished reply is not shown twice when the next prompt has already started', () => {
+  const next = [
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'a1', role: 'assistant', content: 'Done.' },
+    { id: 'u2', role: 'user', content: 'go' },
+  ]
+  assert.equal(savedReplyArrived(next, 'Done.', 'u1'), true)
+  assert.equal(savedReplyArrived(next, 'Done.', 'u2'), false)
+})
+
+test('the saved part of a reply that is still running is left out', () => {
+  const before = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'hello' },
+    { role: 'user', content: 'go' },
+  ]
+  const saved = [
+    { role: 'assistant', content: 'Before. ' },
+    { role: 'system', content: 'The conversation was compacted.' },
+  ]
+  assert.deepEqual(withoutLastReply([...before, ...saved]), before)
+  assert.deepEqual(withoutLastReply(before), before)
+  assert.deepEqual(withoutLastReply([]), [])
+})
+
+test('a prompt the hub refused goes back in the message box', () => {
+  assert.equal(restoredDraft('go', ''), 'go')
+  assert.equal(restoredDraft('go', 'and then'), 'go\n\nand then')
+  assert.equal(restoredDraft('', 'and then'), 'and then')
+})
+
+test('history that loads after the first message was sent does not hide it', () => {
+  const sent = { id: 'local-user-1', role: 'user', content: 'hello' }
+  const older = { id: 'm1', role: 'user', content: 'hello' }
+  const answer = { id: 'm2', role: 'assistant', content: 'hi' }
+  assert.deepEqual(withUnsavedPrompt([], [sent]), [sent])
+  assert.deepEqual(withUnsavedPrompt([older, answer], [sent]), [older, answer, sent])
+  // The hub already saved it: show it once.
+  assert.deepEqual(withUnsavedPrompt([older], [sent]), [older])
+  assert.deepEqual(withUnsavedPrompt([older, answer], []), [older, answer])
 })

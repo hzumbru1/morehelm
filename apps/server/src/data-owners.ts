@@ -172,9 +172,12 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     offboarding: kept('The org remains when a member leaves it.'),
   }),
   org('projects', 'org_id', {
-    access: 'Every member of the org reads projects (shared containers, while conversations inside stay creator-private); org owners and admins create, edit, delete, and manage project attachments.',
-    retention: 'Until an org owner or admin deletes the project, which unlinks rather than deletes private work.',
-    offboarding: kept('Projects are org property and survive their creator leaving.'),
+    access: 'The owner, the people, groups or whole workspace it is shared with, and org owners and admins only when it has no owner; project-access.ts decides.',
+    retention: 'Until its owner deletes it (an org owner or admin when it has none), which unlinks rather than deletes chats.',
+    offboarding: cleaned('severed', 'owner_user_id becomes NULL, so org owners and admins manage the project; its shares, files and chats stay.'),
+    explainedColumns: {
+      owner_user_id: 'The person who manages the project. NULL for projects made before v63 and after the owner leaves.',
+    },
   }),
   org('provider_credentials', 'org_id', {
     access: 'Nobody reads a secret back; org admins manage the sealed rows and members see only which providers are configured.',
@@ -569,8 +572,19 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     retention: 'With the conversation they belong to.',
     offboarding: kept('Snapshots follow their conversation.'),
   }),
+  parent('project_shares', 'projects', 'project_id', 'org_id', {
+    access: 'Whoever manages the project sees and changes the list; project-access.ts reads it to decide access.',
+    retention: 'Until the share is removed, or its project, group or person is deleted.',
+    offboarding: cleaned('deleted', 'Shares with the departing member are deleted; shares of their own projects stay.'),
+    nullOwner: 'user_id and group_id are both NULL when the project is shared with the whole workspace.',
+    explainedColumns: {
+      user_id: 'The person this row gives access to; it does not make them an owner.',
+      group_id: 'The workspace group this row gives access to.',
+      created_by: 'Attribution of who shared it.',
+    },
+  }),
   parent('project_attachment_chunks', 'projects', 'project_id', 'org_id', {
-    access: 'Org members search and retrieve ranked excerpts through the parent project; owners and admins manage the underlying project attachments.',
+    access: 'People who can use the parent project search and retrieve ranked excerpts; people who can edit it manage the underlying files.',
     retention: 'With the parent project attachment; deleted automatically when the attachment or project is deleted.',
     offboarding: kept('Project attachment chunks belong to the org project and survive their uploader leaving.'),
   }),
@@ -642,7 +656,7 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     },
   }),
   org('project_knowledge_entries', 'org_id', {
-    access: 'Members of the org may view and manage triggered knowledge entries attached to org projects.',
+    access: 'People who can use the project view its entries; people who can edit it manage them.',
     retention: 'Until deleted or the parent project is deleted.',
     offboarding: kept('Project knowledge entries belong to the org project; created_by clears to NULL on user delete.'),
     explainedColumns: {
@@ -681,20 +695,20 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     },
   }),
   mixed('chat_attachments', { org: 'org_id', conversation: 'conversation_id', project: 'project_id' }, {
-    access: 'Conversation attachments follow conversation visibility; project attachments are readable by org members through the project.',
+    access: 'Conversation attachments follow conversation visibility; project attachments are readable by people who can use the project.',
     retention: 'With the conversation or project they hang from; conversation attachments cold-archive with the history.',
     offboarding: kept('Attachments follow their conversation or project.'),
     nullOwner: 'Exactly one of conversation_id and project_id carries the owner; the NULL half says which kind of attachment this is not.',
     cold: 'archived',
   }),
   mixed('saved_prompts', { org: 'org_id', user: 'user_id', project: 'project_id' }, {
-    access: 'A private prompt belongs to its user; a project prompt is readable by org members through the project.',
-    retention: 'Until the owner or a project member deletes it.',
+    access: 'A private prompt belongs to its user; a project prompt is readable by people who can use the project.',
+    retention: 'Until the owner, or someone who can edit the project, deletes it.',
     offboarding: cleaned('deleted', 'Private prompts are deleted with the membership; project prompts stay, because the project still uses them.'),
     nullOwner: 'A NULL user_id with a project_id is a project prompt, and a NULL project_id is a private one.',
   }),
   mixed('rich_artifacts', { org: 'org_id', user: 'created_by', conversation: 'conversation_id', project: 'project_id' }, {
-    access: 'The creator, people the source conversation is shared with, org members for standalone project artifacts or org_editable = 1 artifacts, and signed-in holders of an unexpired org share link.',
+    access: 'The creator, people the source conversation is shared with, people who can use the project for standalone project artifacts, org members for org_editable = 1 artifacts, and signed-in holders of an unexpired org share link.',
     retention: 'Until the creator deletes the artifact; deleting a conversation unlinks artifacts rather than deleting them.',
     offboarding: kept('Artifacts outlive a membership the way files an agent wrote outlive a chat; private ones stay unreachable.'),
     nullOwner: 'created_by is NULL for run artifacts with no person to name, conversation_id is NULL for standalone or unlinked artifacts, and project_id is NULL outside a project.',

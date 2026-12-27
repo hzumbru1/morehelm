@@ -11,7 +11,7 @@
  * forking onto their own device. Hard delete allows the creator OR an
  * org owner/admin; see the DELETE route.
  */
-import { trimChars } from '@morehelm/shared'
+import { stripMemoryFences, trimChars } from '@morehelm/shared'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   ChatAttachment,
@@ -32,6 +32,7 @@ import {
   requireSession,
   sendError,
 } from '../tenancy.js'
+import { assertProjectAccess, findProjectAccess } from '../project-access.js'
 import { loadDeviceForUse } from '../device-access.js'
 import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
@@ -50,6 +51,7 @@ import {
 import type { RunRegistry } from '../runs.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
 import { parseModelRef } from '../providers.js'
+import { withDefaultModel } from './default-models.js'
 import {
   currentMcpServerConsents,
   isMcpServerName,
@@ -78,7 +80,7 @@ import {
   thawConversation,
   waitForColdArchive,
 } from '../conversation-cold-archive.js'
-import { decodeMessageParts, encodeMessageParts, redactPartsForSharee } from '../message-parts.js'
+import { decodeMessageParts, encodeMessageParts, redactReplyForSharee } from '../message-parts.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
 import { parseConversationApprovalMode, storedApprovalMode } from '../sandbox-policy.js'
@@ -471,7 +473,10 @@ export function toBranchChatMessages(
     .map((row) => {
       const message = rowToMessage(row)
       const parts = decodeMessageParts(row.parts_json, row.content)
-      if (parts) message.parts = options.isCreator ? parts : redactPartsForSharee(parts)
+      if (parts) message.parts = parts
+      if (!options.isCreator && row.role === 'assistant') {
+        Object.assign(message, redactReplyForSharee(row.content, parts))
+      }
       const parentKey = tree.parentById.get(row.id) ?? null
       const siblings = (tree.childrenByParent.get(parentKey) ?? []).filter(
         (sibling) => options.isCreator || Number(sibling.hidden_from_context) !== 1,
@@ -766,6 +771,8 @@ export async function insertMessage(
     /** Ordered timeline of an assistant reply; stored capped (see message-parts.ts). */
     parts?: readonly MessagePart[]
     createdAt?: string
+    /** False for scheduled tasks and research, which run without the person: no memories are suggested. */
+    suggestMemories?: boolean
   },
 ): Promise<ChatMessage> {
   const message: ChatMessage = {
@@ -779,6 +786,17 @@ export async function insertMessage(
   if (input.parentMessageId) message.parentMessageId = input.parentMessageId
   if (input.attachments && input.attachments.length > 0) {
     message.attachments = input.attachments
+  }
+  // Before the reply, so a browser that sees the reply also finds its suggestions.
+  if (message.role === 'assistant' && input.suggestMemories !== false) {
+    try {
+      await materializeUserMemories(db, {
+        conversationId: message.conversationId,
+        content: message.content,
+      })
+    } catch (err) {
+      console.error('[memories] failed to materialize user memories for message', message.id, err)
+    }
   }
   await db.run(
     `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
@@ -808,14 +826,6 @@ export async function insertMessage(
       })
     } catch (err) {
       console.error('[artifacts] failed to materialize rich artifacts for message', message.id, err)
-    }
-    try {
-      await materializeUserMemories(db, {
-        conversationId: message.conversationId,
-        content: message.content,
-      })
-    } catch (err) {
-      console.error('[memories] failed to materialize user memories for message', message.id, err)
     }
   }
   return message
@@ -908,7 +918,7 @@ export async function createConversation(
 
   // Optional project to create the conversation in (see docs/projects.md).
   // An unknown or foreign project is a 404, like an unknown device.
-  const projectId = await parseConversationProjectId(db, actor.orgId, body.projectId)
+  const projectId = await parseConversationProjectId(db, actor.orgId, actor.userId, body.projectId)
 
   // A conversation on an `open-terminal` device must fail here — with a
   // clear reason — when the device cannot run the agent at all (no
@@ -1301,10 +1311,11 @@ export function registerConversationRoutes(
   app.post('/api/conversations', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
+      const actor = { orgId: session.org.id, userId: session.user.id }
       const conversation = await createConversation(
         db,
-        { orgId: session.org.id, userId: session.user.id },
-        asRecord(request.body),
+        actor,
+        await withDefaultModel(db, actor, asRecord(request.body)),
         clientIp(request),
       )
       return reply.send(conversation)
@@ -1471,20 +1482,25 @@ export function registerConversationRoutes(
           session.org.id,
         ]),
         row.project_id
-          ? db.get<{ name: string }>('SELECT name FROM projects WHERE id = $1 AND org_id = $2', [
-              row.project_id,
-              session.org.id,
-            ])
-          : Promise.resolve(undefined),
+          ? findProjectAccess(db, session.user.id, row.project_id).then((access) =>
+              access
+                ? db.get<{ name: string }>('SELECT name FROM projects WHERE id = $1 AND org_id = $2', [
+                    row.project_id,
+                    session.org.id,
+                  ])
+                : undefined,
+            )
+          : undefined,
         listMessageRows(db, row.id),
       ])
 
       const tree = resolveMessageTree(messages, row.active_leaf_message_id ?? null)
       const activeMessages = tree.activePath
         .filter((m) => m.rewound !== 1 && Number(m.hidden_from_context) !== 1)
+        .map(rowToMessage)
+        .map((m) => (m.role === 'assistant' ? { ...m, content: stripMemoryFences(m.content) } : m))
         // A reply that only ran tools has no text to export.
         .filter((m) => m.role !== 'assistant' || m.content.length > 0)
-        .map(rowToMessage)
       const markdown = formatConversationMarkdown(row, activeMessages, {
         deviceName: deviceRow?.name ?? null,
         projectName: projectRow?.name ?? null,
@@ -1643,7 +1659,7 @@ export function registerConversationRoutes(
       const projectId = hasProjectId
         ? body.projectId === null
           ? null
-          : await parseConversationProjectId(db, session.org.id, body.projectId)
+          : await parseConversationProjectId(db, session.org.id, session.user.id, body.projectId, row.project_id)
         : row.project_id
       let cwd = row.cwd
       if (hasCwd) {
@@ -2089,10 +2105,15 @@ export function registerConversationRoutes(
       const messages = await listMessageRowsWithParts(db, source.id)
       // The fork belongs to the caller, so a sharee's copy has to lose what
       // the shared view hides before it is written, not when it is read.
-      const forkedParts = (message: MessageRow): string | null => {
-        if (source.user_id === session.user.id) return message.parts_json ?? null
-        const parts = decodeMessageParts(message.parts_json, message.content)
-        return parts ? encodeMessageParts(redactPartsForSharee(parts), message.content) : null
+      const forkedReply = (message: MessageRow): { content: string; partsJson: string | null } => {
+        if (source.user_id === session.user.id || message.role !== 'assistant') {
+          return { content: message.content, partsJson: message.parts_json ?? null }
+        }
+        const { content, parts } = redactReplyForSharee(
+          message.content,
+          decodeMessageParts(message.parts_json, message.content),
+        )
+        return { content, partsJson: encodeMessageParts(parts, content) }
       }
       const sourceTree = resolveMessageTree(messages, source.active_leaf_message_id ?? null)
       await withTransaction(db, async (tx) => {
@@ -2100,6 +2121,7 @@ export function registerConversationRoutes(
         for (const message of sourceTree.activePath) {
           if (message.rewound === 1 || Number(message.hidden_from_context) === 1) continue
           const forkedMsgId = newId()
+          const forked = forkedReply(message)
           await tx.run(
             `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -2107,11 +2129,11 @@ export function registerConversationRoutes(
               forkedMsgId,
               fork.id,
               message.role,
-              message.content,
+              forked.content,
               message.tool_name,
               null,
               prevForkMsgId,
-              forkedParts(message),
+              forked.partsJson,
               message.created_at,
             ],
           )
@@ -2238,7 +2260,7 @@ export function registerConversationRoutes(
         )
         // Clear project_id and org share tokens alongside conversation_id:
         // a standalone project artifact (`conversation_id IS NULL AND
-        // project_id IS NOT NULL`) is org-visible, and an active share link
+        // project_id IS NOT NULL`) is visible to the project's people, and an active share link
         // should be revoked when its source conversation is deleted (#29).
         // The creator still sees the artifact privately via `created_by`.
         await tx.run(
@@ -2334,24 +2356,26 @@ export function parseConversationModel(value: unknown): string | null {
 /**
  * Validate an optional project from a request body. `undefined` (absent)
  * and `''` mean "no project" and return null; anything else must be a
- * string id of a project in this org (unknown/foreign is a 404, like an
- * unknown device). Implemented with a direct query instead of importing
- * routes/projects.ts: that module imports `rowToConversation` from here,
- * so an import would be circular.
+ * string id of a project in this org that the person can use (anything
+ * else is a 404, like an unknown device). `current` may always stay: a chat
+ * or task keeps its project after its owner loses access to it.
  */
 export async function parseConversationProjectId(
   db: Db,
   orgId: string,
+  userId: string,
   value: unknown,
+  current: string | null = null,
 ): Promise<string | null> {
   if (value === undefined) return null
   if (typeof value !== 'string' || value.trim() === '') return null
   const projectId = value.trim()
+  if (projectId === current) return projectId
   const row = await db.get(
     'SELECT id FROM projects WHERE id = $1 AND org_id = $2',
     [projectId, orgId],
   )
-  if (!row) throw new NotFoundError('project not found')
+  assertProjectAccess(row ? await findProjectAccess(db, userId, projectId) : null, 'use')
   return projectId
 }
 

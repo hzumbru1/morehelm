@@ -37,7 +37,7 @@ import type {
   VoiceCapabilities,
   WebSearchSettingsView,
 } from '@morehelm/shared'
-import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, modelFactsLine, modelSwitchWarning, slashCommandQuery } from '@morehelm/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, isPendingMemory, modelFactsLine, modelSwitchWarning, slashCommandQuery, stripMemoryFences } from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -81,6 +81,7 @@ import {
   sendEphemeralPrompt,
   sendPrompt,
   setMessageHidden,
+  subscribeActiveRun,
   subscribeEphemeralEvents,
   subscribeEvents,
   synthesizeSpeech,
@@ -94,7 +95,8 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
-import { chatShortcut, composerSubmitAction, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { placeMemorySuggestions } from '../memory-suggestions.js'
+import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt } from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
@@ -115,6 +117,7 @@ import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
+import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -141,6 +144,8 @@ import {
   Textarea,
   Tooltip,
   useResizablePane,
+  ListRow,
+  SectionCard,
 } from '../ui/index.js'
 
 export type WorkspaceRightTab =
@@ -372,6 +377,9 @@ function MessageAvatar({ role }: { role: string }) {
 /** After a run ends: how often, and how many times, to look for its saved reply. */
 const SAVED_REPLY_RETRY_MS = 700
 const SAVED_REPLY_ATTEMPTS = 8
+/** The wait before reconnecting grows by this much, up to the try that also tells the reader. */
+const RECONNECT_MS = 1000
+const RECONNECT_NOTICE_ATTEMPT = 6
 
 export function Chat({
   conversation,
@@ -422,8 +430,10 @@ export function Chat({
   const streamText = useMemo(() => timelineText(liveParts), [liveParts])
   /** A finished reply shown from local state until the hub's saved copy replaces it. */
   const pendingReplyRef = useRef<{ message: ChatMessage; attempts: number } | null>(null)
-  /** Message ids on screen when the current run was sent. */
-  const knownMessageIdsRef = useRef<ReadonlySet<string>>(new Set())
+  /** The hub's id of the prompt being answered; null until it is known. */
+  const promptIdRef = useRef<string | null>(null)
+  /** The prompt on its way to the hub. */
+  const sendingRef = useRef<Promise<unknown> | null>(null)
   const [permission, setPermission] = useState<PermissionState | null>(null)
   /** The hub's own desktop-approval card, while a run waits on it. */
   const [computerApproval, setComputerApproval] = useState<ComputerApprovalState | null>(null)
@@ -518,23 +528,42 @@ export function Chat({
   const [rememberError, setRememberError] = useState('')
   const [memoryNotice, setMemoryNotice] = useState('')
 
-  async function refreshPendingMemories() {
-    if (conversation.ephemeral || conversation.sharedWithMe) {
-      setPendingMemories([])
-      return
-    }
+  const ownsSavedChat = !conversation.ephemeral && !conversation.sharedWithMe
+  const { suggestions: memorySuggestions, lastSuggestingId } = useMemo(
+    () => placeMemorySuggestions(messages, pendingMemories),
+    [messages, pendingMemories],
+  )
+
+  async function refreshPendingMemories(isCurrent: () => boolean = () => true) {
     try {
       const res = await getMemories()
-      setPendingMemories(res.memories.filter((m) => m.source === 'assistant' && !m.enabled))
+      if (!isCurrent()) return
+      setPendingMemories(
+        res.enabled
+          ? res.memories.filter(
+              (m) => isPendingMemory(m) && m.sourceConversationId === conversation.id,
+            )
+          : [],
+      )
     } catch {
       /* best-effort inline suggestions */
     }
   }
 
+  // Runs again when the saved copy of a suggesting reply arrives, because the
+  // hub stores the suggestions together with it.
   useEffect(() => {
-    void refreshPendingMemories()
+    if (!ownsSavedChat || !lastSuggestingId) {
+      setPendingMemories([])
+      return
+    }
+    let current = true
+    void refreshPendingMemories(() => current)
+    return () => {
+      current = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversation.id, conversation.ephemeral, conversation.sharedWithMe])
+  }, [conversation.id, ownsSavedChat, lastSuggestingId])
 
   async function handleApprovePendingMemory(memory: UserMemory) {
     if (memoryActionBusyId) return
@@ -542,9 +571,10 @@ export function Chat({
     try {
       await updateMemory(memory.id, { enabled: true })
       setPendingMemories((prev) => prev.filter((item) => item.id !== memory.id))
-      setMemoryNotice('Saved to your cross-chat memory.')
+      setMemoryNotice('Saved to your memory.')
     } catch (err) {
       setError(errorMessage(err))
+      void refreshPendingMemories()
     } finally {
       setMemoryActionBusyId(null)
     }
@@ -558,6 +588,7 @@ export function Chat({
       setPendingMemories((prev) => prev.filter((item) => item.id !== memory.id))
     } catch (err) {
       setError(errorMessage(err))
+      void refreshPendingMemories()
     } finally {
       setMemoryActionBusyId(null)
     }
@@ -583,7 +614,7 @@ export function Chat({
     try {
       await createMemory({ content: trimmed, category: rememberCategory })
       setRememberDialogOpen(false)
-      setMemoryNotice('Saved to your cross-chat memory.')
+      setMemoryNotice('Saved to your memory.')
     } catch (err) {
       setRememberError(errorMessage(err))
     } finally {
@@ -963,12 +994,13 @@ export function Chat({
       if (msg && msg.role === 'assistant' && !msg.rewound && msg.content.trim().length > 0) {
         const trimmed = msg.content.trim()
         const prev = stableVoiceMessageRef.current
+        const content = stripMemoryFences(msg.content)
         if (prev && prev.turnSeq === turnSeqRef.current && prev.content === trimmed) {
-          return { id: prev.id, content: msg.content }
+          return { id: prev.id, content }
         }
         const resolved = { turnSeq: turnSeqRef.current, content: trimmed, id: msg.id }
         stableVoiceMessageRef.current = resolved
-        return { id: msg.id, content: msg.content }
+        return { id: msg.id, content }
       }
     }
     return null
@@ -1046,7 +1078,14 @@ export function Chat({
             extractArtifactsFromMessages(loaded).map((item) => item.id),
           )
           messagesHydratedForConvRef.current = conversation.id
-          setMessages(loaded)
+          setMessages((shown) =>
+            // A reply followed since then brings its saved part itself.
+            runningRef.current && !shown.some((message) => message.id.startsWith('local-user-'))
+              ? withoutLastReply(loaded)
+              : withUnsavedPrompt(loaded, shown),
+          )
+          // Opened or reloaded while the agent works: pick its reply up from the start.
+          if (!isEphemeral && !conversation.sharedWithMe && !runningRef.current) followActiveRun()
         }
       })
       .catch((err: unknown) => {
@@ -1603,7 +1642,7 @@ export function Chat({
     if (!syncFollowOutput(pane)) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
     lastScrollTopRef.current = pane.scrollTop
-  }, [messages, liveParts, permission, computerApproval, highlightMessageId])
+  }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories])
 
   // Search deep link: once the history containing the target message has
   // loaded, scroll it into view, flash it, and hand the scroll back.
@@ -1621,26 +1660,33 @@ export function Chat({
   async function reloadMessages() {
     try {
       const generation = streamGenerationRef.current
+      const turn = turnSeqRef.current
       const pending = pendingReplyRef.current
       const loaded = await listMessages(conversation.id)
       // The reader opened another chat, or sent the next prompt, meanwhile.
-      if (streamGenerationRef.current !== generation || pendingReplyRef.current !== pending) return
-      if (!pending) {
-        setMessages(loaded)
+      if (
+        streamGenerationRef.current !== generation ||
+        turnSeqRef.current !== turn ||
+        pendingReplyRef.current !== pending
+      ) {
         return
       }
-      const known = knownMessageIdsRef.current
-      if (savedReplyArrived({ loaded, known, localText: pending.message.content })) {
+      if (!pending) {
+        const shown = runningRef.current ? withoutLastReply(loaded) : loaded
+        if (runningRef.current) promptIdRef.current = shown.at(-1)?.id ?? null
+        setMessages(shown)
+        return
+      }
+      if (savedReplyArrived(loaded, pending.message.content, promptIdRef.current)) {
         pendingReplyRef.current = null
         setMessages(loaded)
+        // Another prompt, such as a queued one, has started since.
+        if (loaded.at(-1)?.role === 'user') followActiveRun()
         return
       }
       // The run ends in this tab before the hub has saved the reply (always
       // so after Stop). Keep showing the local copy and look again shortly.
-      setMessages([
-        ...loaded.filter((message) => message.role === 'user' || known.has(message.id)),
-        pending.message,
-      ])
+      setMessages([...withoutLastReply(loaded), pending.message])
       if (pending.attempts >= SAVED_REPLY_ATTEMPTS) return
       pending.attempts += 1
       window.setTimeout(() => {
@@ -1710,6 +1756,9 @@ export function Chat({
     runningRef.current = false
     setRunning(false)
     setBusyNotice(false)
+    // Nobody is waiting for an answer any more.
+    setPermission(null)
+    setComputerApproval(null)
     closeStreamRef.current?.()
     closeStreamRef.current = null
 
@@ -1749,7 +1798,6 @@ export function Chat({
     }
     void reloadCheckpoints()
     void reloadQueuedPrompts()
-    void refreshPendingMemories()
     setFilesRefreshKey((key) => key + 1)
     onRunFinished()
   }
@@ -1810,7 +1858,6 @@ export function Chat({
         }
         break
       case 'done':
-        setComputerApproval(null)
         finishRun()
         break
       case 'error':
@@ -1905,14 +1952,14 @@ export function Chat({
     setError('')
     setEditingBusy(true)
     try {
-      await branchConversationMessage(conversation.id, message.id, nextText, attachmentIds)
+      const started = await branchConversationMessage(conversation.id, message.id, nextText, attachmentIds)
       setEditingMessageId(null)
       setEditingText('')
       const idx = messages.findIndex((m) => m.id === message.id)
       if (idx >= 0) setMessages((current) => current.slice(0, idx))
       void reloadCheckpoints()
       await submitPromptText(nextText, message.attachments ?? [], {
-        alreadyStarted: true,
+        startedPromptId: started.messageId,
       })
     } catch (err) {
       setError(errorMessage(err))
@@ -1969,7 +2016,7 @@ export function Chat({
       if (userIdx >= 0) setMessages((current) => current.slice(0, userIdx))
       void reloadCheckpoints()
       await submitPromptText(result.restoredText, result.restoredAttachments ?? [], {
-        alreadyStarted: true,
+        startedPromptId: result.messageId,
       })
     } catch (err) {
       setError(errorMessage(err))
@@ -2141,16 +2188,19 @@ export function Chat({
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { alreadyStarted?: boolean; effort?: ComposerEffort } = {},
+    options: { startedPromptId?: string; effort?: ComposerEffort } = {},
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
 
+    // A follow that is still opening would show this run twice.
+    closeStreamRef.current?.()
+    closeStreamRef.current = null
     setFollowOutput(true)
     setError('')
     replyRef.current = EMPTY_REPLY_TIMELINE
     setLiveParts([])
     pendingReplyRef.current = null
-    knownMessageIdsRef.current = new Set(messages.map((message) => message.id))
+    promptIdRef.current = options.startedPromptId ?? null
     setPermission(null)
     setComputerApproval(null)
     setComputerApprovalNotice('')
@@ -2178,18 +2228,23 @@ export function Chat({
     setRunning(true)
     const sendGeneration = streamGenerationRef.current
     try {
-      if (options.alreadyStarted) {
+      if (options.startedPromptId) {
         // Regenerate already started the run on the server (#57); the
         // stream replays whatever it buffered in the meantime.
       } else if (conversation.ephemeral) {
-        await sendEphemeralPrompt(conversation.id, text)
+        const sending = sendEphemeralPrompt(conversation.id, text)
+        sendingRef.current = sending
+        await sending
       } else {
-        const result = await sendPrompt(
+        const sending = sendPrompt(
           conversation.id,
           text,
           attachments.map((attachment) => attachment.id),
           { effort: options.effort ?? effort, responseStyle },
         )
+        sendingRef.current = sending
+        const result = await sending
+        promptIdRef.current = result.messageId ?? null
         if (result.queued) {
           // The device is down and the prompt was queued server-side (not
           // an error): drop the optimistic message — the queued item
@@ -2203,19 +2258,33 @@ export function Chat({
           } else {
             void reloadQueuedPrompts()
           }
+          // Sending stopped this page from looking for a reply that was still being saved.
+          if (streamGenerationRef.current === sendGeneration) followActiveRun()
           return
         }
       }
     } catch (err) {
+      // The reader opened another chat meanwhile; its state is not ours to change.
+      if (streamGenerationRef.current !== sendGeneration) return
       setError(errorMessage(err))
       runningRef.current = false
       setRunning(false)
+      setMessages((current) => current.filter((message) => message.id !== optimisticId))
+      setInput((current) => restoredDraft(text, current))
+      setPendingAttachments((current) => [...attachments, ...current])
+      // Refused because a reply is already running: show that one.
+      if (!conversation.ephemeral) followActiveRun()
       return
+    } finally {
+      sendingRef.current = null
     }
 
-    closeStreamRef.current?.()
     const subscribe = conversation.ephemeral ? subscribeEphemeralEvents : subscribeEvents
     const closeStream = subscribe(conversation.id, handleEvent, (err) => {
+      if (!conversation.ephemeral && runningRef.current) {
+        reconnectRun(err)
+        return
+      }
       setError(errorMessage(err))
       finishRun()
     })
@@ -2230,16 +2299,84 @@ export function Chat({
     closeStreamRef.current = closeStream
   }
 
+  /** Show the run that is going on in this chat, if any, or find it again after a lost connection. */
+  function followActiveRun(attempt = 0) {
+    closeStreamRef.current?.()
+    let following = false
+    closeStreamRef.current = subscribeActiveRun(
+      conversation.id,
+      handleEvent,
+      (err) => reconnectRun(err, following ? 0 : attempt + 1),
+      (active) => {
+        if (attempt >= RECONNECT_NOTICE_ATTEMPT) setError('')
+        if (!active) {
+          // Nothing runs and everything is saved, maybe since the history was read.
+          if (runningRef.current) void settleLostRun()
+          else void reloadMessages()
+          return
+        }
+        following = true
+        // Everything since the start of the run comes again.
+        replyRef.current = EMPTY_REPLY_TIMELINE
+        setLiveParts([])
+        setPermission(null)
+        setComputerApproval(null)
+        promptIdRef.current = null
+        if (!runningRef.current) {
+          runningRef.current = true
+          turnSeqRef.current += 1
+          setRunning(true)
+        }
+        void reloadMessages()
+      },
+    )
+  }
+
+  /** The connection broke, not the run: a computer slept, a phone was locked, a network changed. */
+  function reconnectRun(err: Error, attempt = 0) {
+    if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+      setError(errorMessage(err))
+      finishRun()
+      return
+    }
+    if (attempt === RECONNECT_NOTICE_ATTEMPT) setError('The connection was lost. Trying again.')
+    const timer = window.setTimeout(
+      () => followActiveRun(attempt),
+      RECONNECT_MS * Math.min(attempt + 1, RECONNECT_NOTICE_ATTEMPT),
+    )
+    // Whatever ends or replaces the stream also calls off the reconnect.
+    closeStreamRef.current = () => window.clearTimeout(timer)
+  }
+
+  /** The run ended while the connection was down. Its reply is saved, unless the hub stopped. */
+  async function settleLostRun() {
+    finishRun()
+    const generation = streamGenerationRef.current
+    const loaded = await listMessages(conversation.id).catch(() => null)
+    if (streamGenerationRef.current !== generation || runningRef.current) return
+    if (loaded?.at(-1)?.role === 'user') setError('The connection was lost and no reply was saved.')
+  }
+
   async function handleStop() {
+    if (!runningRef.current) return
+    const turn = turnSeqRef.current
+    const generation = streamGenerationRef.current
+    // The hub can only stop a run it has accepted.
+    await sendingRef.current?.catch(() => {})
     if (!runningRef.current) return
     try {
       if (conversation.ephemeral) await cancelEphemeralRun(conversation.id)
       else await cancelRun(conversation.id)
     } catch (err) {
       // A 404 means the run already ended, which is what the user wanted anyway.
-      if (!(err instanceof ApiError && err.status === 404)) setError(errorMessage(err))
+      if (!(err instanceof ApiError && err.status === 404)) {
+        // It is still running, so keep following it.
+        setError(errorMessage(err))
+        return
+      }
     }
-    finishRun()
+    // The next prompt, or another chat, may already be running here.
+    if (turnSeqRef.current === turn && streamGenerationRef.current === generation) finishRun()
   }
 
   async function handlePermission(optionId: string, options?: { allowForChat?: boolean }) {
@@ -2335,7 +2472,9 @@ export function Chat({
   const modelNote = device ? modelListNote(device, providers) : null
 
   /** One stretch of an assistant reply's text, with its artifact cards. */
-  function renderReplyText(source: string, messageId: string, artifactOffset: number) {
+  function renderReplyText(reply: string, messageId: string, artifactOffset: number) {
+    const source = stripMemoryFences(reply)
+    if (!source.trim()) return null
     return (
       <div className="msg-content msg-markdown">
         <MarkdownView
@@ -3104,7 +3243,7 @@ export function Chat({
                   <div className="chat-msg-actions">
                     {message.content.trim() ? (
                       <CopyButton
-                        text={message.content}
+                        text={message.role === 'assistant' ? stripMemoryFences(message.content) : message.content}
                         label={message.role === 'user' ? 'message' : 'reply'}
                       />
                     ) : null}
@@ -3224,7 +3363,7 @@ export function Chat({
                   <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
                     {message.role === 'assistant' ? (
                       <MarkdownView
-                        source={message.content}
+                        source={stripMemoryFences(message.content)}
                         artifacts={artifacts}
                         activeArtifactId={
                           workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
@@ -3295,6 +3434,45 @@ export function Chat({
                   </div>
                 ) : null}
                 {message.role === 'assistant' ? renderSources(message.parts) : null}
+                {memorySuggestions.has(message.id) ? (
+                  <SectionCard
+                    title="Remember this?"
+                    ariaLabel="Remember this?"
+                    description="Used in your future chats only if you save it."
+                    layer="02"
+                    className="msg-remember"
+                  >
+                    {memorySuggestions.get(message.id)!.map((memory) => (
+                      <ListRow
+                        key={memory.id}
+                        trailing={
+                          <ButtonGroup>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              aria-label={`Save: ${memory.content}`}
+                              disabled={memoryActionBusyId !== null}
+                              onClick={() => void handleApprovePendingMemory(memory)}
+                            >
+                              Save
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`No, do not remember: ${memory.content}`}
+                              disabled={memoryActionBusyId !== null}
+                              onClick={() => void handleDismissPendingMemory(memory)}
+                            >
+                              No
+                            </Button>
+                          </ButtonGroup>
+                        }
+                      >
+                        {memory.content}
+                      </ListRow>
+                    ))}
+                  </SectionCard>
+                ) : null}
               </div>
             </article>
             {(checkpointsAfter.get(message.id) ?? []).map(renderCheckpoint)}
@@ -3737,37 +3915,6 @@ export function Chat({
             {memoryNotice}
           </Banner>
         ) : null}
-        {pendingMemories.length > 0 ? (
-          <Banner
-            tone="accent"
-            action={
-              <div className="settings-inline-row">
-                <button
-                  type="button"
-                  className="primary small"
-                  disabled={memoryActionBusyId === pendingMemories[0]!.id}
-                  onClick={() => void handleApprovePendingMemory(pendingMemories[0]!)}
-                >
-                  Approve
-                </button>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={memoryActionBusyId === pendingMemories[0]!.id}
-                  onClick={() => void handleDismissPendingMemory(pendingMemories[0]!)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            }
-          >
-            <strong>
-              Memory suggested
-              {pendingMemories.length > 1 ? ` (1 of ${pendingMemories.length})` : ''}:
-            </strong>{' '}
-            {pendingMemories[0]!.content}
-          </Banner>
-        ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
         {modelNote && !modelsLoading && !conversation.archivedAt ? (
           <Banner tone="warn">{modelNote.text}</Banner>
@@ -3974,6 +4121,15 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
+            {conversation.harness === 'opencode' ? (
+              <ContextCircle
+                conversationId={conversation.id}
+                meter={meter}
+                recordedAt={liveContext ? null : (lastContext?.recordedAt ?? null)}
+                running={running}
+                onOpenInspector={conversation.ephemeral ? undefined : () => setInspectorOpen(true)}
+              />
+            ) : null}
             <DictationButton
               compact
               disabled={Boolean(conversation.archivedAt) || running}
@@ -4385,9 +4541,9 @@ export function Chat({
           setRememberDialogOpen(open)
           if (!open) setRememberError('')
         }}
-        title="Save to cross-chat memory"
+        title="Save to memory"
         description="Remember a concise preference or fact across future conversations. Only you can view or edit your memories."
-        ariaLabel="Save to cross-chat memory"
+        ariaLabel="Save to memory"
         size="sm"
         footer={
           <>

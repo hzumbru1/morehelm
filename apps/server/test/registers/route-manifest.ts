@@ -164,6 +164,11 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/org/device-registration', 'Which roles in the caller\'s org may register devices, set by org admins.', ['org-admin']),
   session('PUT', '/api/org/device-registration', 'Which roles in the caller\'s org may register devices, set by org admins.', ['org-admin']),
 
+  // routes/default-models.ts
+  session('GET', '/api/default-model', 'The default models for new chats: the org\'s and the caller\'s own.'),
+  session('PUT', '/api/default-model', 'The caller\'s own default model, on their own membership row.'),
+  session('PUT', '/api/org/default-model', 'The org\'s default model, set by org admins.', ['org-admin']),
+
   // routes/system.ts
   session('GET', '/api/admin/system', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
   session('POST', '/api/admin/system/pull', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
@@ -190,28 +195,30 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/conversations/:id/messages', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
 
   // routes/projects.ts
-  session('GET', '/api/projects', 'Org projects, which are shared containers; private work inside them stays private.'),
-  session('POST', '/api/projects', 'Create an org project; org owners/admins only so members cannot inject shared project instructions.', ['org-admin']),
-  session('GET', '/api/projects/:id', 'Org projects, which are shared containers; private work inside them stays private.'),
-  session('PATCH', '/api/projects/:id', 'Update an org project; org owners/admins only so members cannot edit shared project instructions.', ['org-admin']),
-  session('DELETE', '/api/projects/:id', 'Delete an org project (unlinks conversations without deleting private work); org owners/admins only.', ['org-admin']),
-  session('GET', '/api/projects/:id/conversations', 'Conversations in an org project that the caller may personally see.'),
-  session('POST', '/api/projects/:id/attachments', 'Upload an attachment to an org project; org owners/admins only.', ['org-admin']),
-  session('GET', '/api/projects/:id/attachments', 'Attachments of an org project, readable by members through that project.'),
-  session('POST', '/api/projects/:id/search', 'Chunked RAG full-text and keyword search over indexed attachments of an org project, readable by members through that project.'),
-  session('GET', '/api/projects/:id/attachments/:attachmentId', 'Attachments of an org project, readable by members through that project.'),
-  session('DELETE', '/api/projects/:id/attachments/:attachmentId', 'Delete an attachment from an org project; org owners/admins only.', ['org-admin']),
+  session('GET', '/api/projects', 'Projects the caller owns or that are shared with them; workspace admins also see projects without an owner.'),
+  session('POST', '/api/projects', 'Create a project, private to the caller until they share it.'),
+  session('GET', '/api/projects/:id', 'A project the caller can use; no access is a 404.'),
+  session('PATCH', '/api/projects/:id', 'A project the caller can edit.'),
+  session('DELETE', '/api/projects/:id', 'The caller\'s own project (workspace owners/admins for one without an owner); chats in it are kept.'),
+  session('GET', '/api/projects/:id/sharing', 'Who a project is shared with, plus the workspace group names to pick from; only for whoever manages the project.'),
+  session('PUT', '/api/projects/:id/sharing', 'Replace who a project is shared with; only for whoever manages it, limited to members and groups of the workspace, audited.'),
+  session('GET', '/api/projects/:id/conversations', 'Conversations the caller may personally see, in a project they can use.'),
+  session('POST', '/api/projects/:id/attachments', 'Upload a file to a project the caller can edit.'),
+  session('GET', '/api/projects/:id/attachments', 'Files of a project the caller can use.'),
+  session('POST', '/api/projects/:id/search', 'Search the indexed files of a project the caller can use.'),
+  session('GET', '/api/projects/:id/attachments/:attachmentId', 'One file of a project the caller can use.'),
+  session('DELETE', '/api/projects/:id/attachments/:attachmentId', 'Delete a file from a project the caller can edit.'),
 
   // routes/prompts.ts
   session('GET', '/api/prompts', 'The caller\'s own private prompts.'),
   session('POST', '/api/prompts', 'The caller\'s own private prompts.'),
   session('PATCH', '/api/prompts/:id', 'The caller\'s own private prompts.'),
   session('DELETE', '/api/prompts/:id', 'The caller\'s own private prompts.'),
-  session('GET', '/api/projects/:id/prompts', 'Prompts shared through an org project.'),
-  session('POST', '/api/projects/:id/prompts', 'Prompts shared through an org project.'),
-  session('PATCH', '/api/projects/:id/prompts/:promptId', 'Prompts shared through an org project.'),
-  session('DELETE', '/api/projects/:id/prompts/:promptId', 'Prompts shared through an org project.'),
-  session('GET', '/api/conversations/:id/available-prompts', 'Prompts available in a conversation the caller may see: their private ones plus the project\'s.'),
+  session('GET', '/api/projects/:id/prompts', 'Prompts of a project the caller can use.'),
+  session('POST', '/api/projects/:id/prompts', 'Prompts of a project the caller can edit.'),
+  session('PATCH', '/api/projects/:id/prompts/:promptId', 'Prompts of a project the caller can edit.'),
+  session('DELETE', '/api/projects/:id/prompts/:promptId', 'Prompts of a project the caller can edit.'),
+  session('GET', '/api/conversations/:id/available-prompts', 'Prompts available in a conversation the caller may see: their private ones plus those of a project they can use.'),
 
   // routes/memories.ts
   session('GET', '/api/memories', 'The caller\'s own memories and memory settings in their org.'),
@@ -236,8 +243,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/voice/speak', 'Synthesizes speech for text supplied by the signed-in caller via the configured TTS backend; rate-limited and stores nothing.'),
 
   // routes/artifacts.ts
-  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
-  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone ones in projects they can use.'),
+  session('POST', '/api/artifacts', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone ones in projects they can use.'),
   session('POST', '/api/artifacts/import-3d', 'Import a validated .glb/.step/.stp/.stl/.3mf file into a new model3d artifact owned by the signed-in caller in their org.'),
   session('GET', '/api/artifacts/shared/:token', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
   session('GET', '/api/artifacts/shared/:token/versions/:version', 'An artifact published to the org behind an unexpired share link, for signed-in members only.'),
@@ -245,14 +252,14 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/artifacts/shared/:token/blobs/:blobId', 'Org-scoped binary blob referenced by an org-shared model3d artifact version manifest; verifies active share token, org_id, and manifest membership.'),
   session('POST', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
   session('DELETE', '/api/artifacts/:id/publish', 'The caller\'s own artifact, published to the org or withdrawn.'),
-  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts/:id', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone ones in projects they can use.'),
   session('PATCH', '/api/artifacts/:id', 'Rename an artifact the caller may edit (creator or org_editable teammate); toggling orgEditable is creator-only.'),
   session('DELETE', '/api/artifacts/:id', 'Delete the caller\'s own artifact (creator-only even when org_editable is enabled).'),
   session('POST', '/api/artifacts/:id/versions', 'Append a version to an artifact the caller may edit (creator or same-org teammate when org_editable = 1).'),
-  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts/:id/versions/:version', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone ones in projects they can use.'),
   session('GET', '/api/artifacts/:id/blobs/:blobId', 'Org-scoped binary blob referenced by a visible model3d artifact version manifest; verifies parent visibility, org_id, and manifest membership.'),
   session('POST', '/api/artifacts/:id/rebuild', 'Re-run a parametric build123d model3d artifact in the sandboxed CAD runner and append a new version (creator or org_editable teammate only).'),
-  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone project ones.'),
+  session('GET', '/api/artifacts/:id/export', 'Artifacts the caller may see — their own, org_editable ones, shared-conversation ones, and standalone ones in projects they can use.'),
 
   // routes/artifact-collab.ts
   socket('GET', '/api/artifacts/:id/collab', 'Real-time collaborative presence and editing room on a visible artifact, re-authorized periodically so logout, offboarding, deletion, or revoking org_editable closes or downgrades the socket.'),
@@ -264,7 +271,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/artifacts/:id/comments/:commentId/apply', 'Apply a stored @ai patch proposal as a new artifact version (creator or org_editable teammate only).'),
 
   // routes/search.ts
-  session('GET', '/api/search', 'Only what the caller may already see: their conversations, shared ones, and org projects.'),
+  session('GET', '/api/search', 'Only what the caller may already see: their conversations, shared ones, and projects they can use.'),
 
   // routes/chat.ts
   session('POST', '/api/conversations/:id/prompt', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
@@ -387,6 +394,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('PUT', '/api/org/plugins/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
   session('DELETE', '/api/org/plugins/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
 
+  // routes/org-import.ts
+  session('POST', '/api/org/import/preview', 'Reads a public GitHub link or a pasted skill for an admin, compared with the caller\'s org catalogue; saves nothing.', ['org-admin']),
+  session('POST', '/api/org/import', 'Saves the skills and plugin an admin just reviewed into the caller\'s org catalogue.', ['org-admin']),
+
   // routes/org-governance.ts
   session('GET', '/api/org/governance', 'The caller\'s org policy; members see the fields that govern them and admins change the rest.'),
   session('GET', '/api/org/governance/siem-delivery', 'SIEM delivery health for the caller\'s org, which describes its security plumbing.', ['org-admin']),
@@ -491,9 +502,9 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('DELETE', '/api/oauth-connectors/apps/:id/connections/:userId', 'Disconnect and delete a member\'s sealed OAuth tokens for an org app; owners/admins only, disconnect-only (never reads tokens).', ['org-admin']),
 
   // routes/pending-slices.ts
-  session('GET', '/api/projects/:projectId/knowledge', 'Triggered knowledge entries in an org project; org-scoped with project existence check.'),
-  session('POST', '/api/projects/:projectId/knowledge', 'Create a triggered knowledge entry in an org project; org owners/admins only, capped and audited.', ['org-admin']),
-  session('DELETE', '/api/projects/:projectId/knowledge/:entryId', 'Delete a triggered knowledge entry in an org project; org owners/admins only and audited.', ['org-admin']),
+  session('GET', '/api/projects/:projectId/knowledge', 'Knowledge entries of a project the caller can use.'),
+  session('POST', '/api/projects/:projectId/knowledge', 'Create a knowledge entry in a project the caller can edit; capped and audited.'),
+  session('DELETE', '/api/projects/:projectId/knowledge/:entryId', 'Delete a knowledge entry in a project the caller can edit; audited.'),
   session('PUT', '/api/conversations/:id/messages/:messageId/hidden', 'Toggle hidden_from_context on a message in the caller\'s own conversation; creator-only and audited.'),
   session('GET', '/api/memories/summaries', 'List the caller\'s own immutable rolling memory summary versions in their org.'),
   session('POST', '/api/memories/summaries', 'Append a new immutable rolling memory summary version for the caller; refuses edits when latest version is frozen.'),

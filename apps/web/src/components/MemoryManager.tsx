@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import {
   MAX_MEMORY_CONTENT_LENGTH,
   MEMORY_CATEGORIES,
+  isPendingMemory,
   type MemoryCategory,
   type MemoryListResponse,
   type UserMemory,
@@ -23,6 +24,14 @@ const CATEGORY_LABELS: Record<MemoryCategory, string> = {
   fact: 'Fact',
   preference: 'Preference',
   context: 'Context',
+}
+
+/** What the two switches add up to, in one plain sentence or two. */
+function memoryStatus(settings: MemoryListResponse): string {
+  if (!settings.enabled) return 'Memory is off. Nothing here is used in your chats, and nothing new is suggested.'
+  return settings.autoExtract
+    ? 'Memory is on. Saved entries are used in your chats, and MoreHelm suggests new ones. A suggestion is used only after you save it.'
+    : 'Memory is on. Saved entries are used in your chats. MoreHelm does not suggest new ones.'
 }
 
 /** Per-user cross-chat memory settings and editor (Account panel). */
@@ -98,7 +107,8 @@ export function MemoryManager() {
     setNotice('')
   }
 
-  async function handleSaveEdit(memoryId: string) {
+  async function handleSaveEdit(memory: UserMemory) {
+    const memoryId = memory.id
     if (busy) return
     const trimmed = editContent.trim()
     if (!trimmed) {
@@ -112,6 +122,8 @@ export function MemoryManager() {
       const updated = await updateMemory(memoryId, {
         content: trimmed,
         category: editCategory,
+        // Rewording a suggestion and pressing Save is saving it.
+        ...(isPendingMemory(memory) ? { enabled: true } : {}),
       })
       setData((prev) =>
         prev
@@ -166,7 +178,7 @@ export function MemoryManager() {
 
   async function handleApproveAllPending() {
     if (!data || busy) return
-    const pending = data.memories.filter((m) => m.source === 'assistant' && !m.enabled)
+    const pending = data.memories.filter(isPendingMemory)
     if (pending.length === 0) return
     setBusy(true)
     setError('')
@@ -181,7 +193,7 @@ export function MemoryManager() {
           ? { ...prev, memories: prev.memories.map((m) => byId.get(m.id) ?? m) }
           : prev,
       )
-      setNotice(`Approved ${updatedList.length} suggested ${updatedList.length === 1 ? 'memory' : 'memories'}.`)
+      setNotice(`Saved ${updatedList.length} ${updatedList.length === 1 ? 'suggestion' : 'suggestions'}.`)
     } catch (err: unknown) {
       setError(errorMessage(err))
     } finally {
@@ -211,40 +223,45 @@ export function MemoryManager() {
     }
   }
 
+  const pendingCount = data?.memories.filter(isPendingMemory).length ?? 0
+
   return (
     <SectionCard
-      title="Cross-chat memory"
-      ariaLabel="Cross-chat memory"
-      description="Keep concise facts or working preferences here so fresh chats start warm without repeating yourself."
+      title="Memory"
+      ariaLabel="Memory"
+      description="Facts and preferences MoreHelm remembers about you, so you do not have to repeat them. Only you can see them."
       actions={
-        <Hint text="Per-user facts and preferences injected into new conversations across every device. Never shared with other org members." />
+        <Hint text="Used in your chats on every computer. Temporary chats neither use nor add to it." />
       }
     >
       {data === null ? (
         <p className="muted small settings-zero-margin">Loading memories…</p>
       ) : (
         <>
+          <p className="small settings-zero-margin" role="status">
+            {memoryStatus(data)}
+          </p>
           <div className="settings-subbox">
             <Switch
               checked={data.enabled}
               disabled={busy}
               onCheckedChange={(checked) => void handleToggleSetting('enabled', checked)}
-              label="Inject remembered facts into new sessions"
+              label="Use memory in my chats"
             />
             <Switch
               checked={data.enabled && data.autoExtract}
               disabled={busy || !data.enabled}
               onCheckedChange={(checked) => void handleToggleSetting('autoExtract', checked)}
-              label="Automatically suggest memories from chats (you approve before use)"
+              label="Suggest things to remember"
               description={
                 data.enabled
-                  ? 'MoreHelm asks the assistant to emit durable preferences and facts at the end of chats. Suggested items appear in chat and here for 1-click approval.'
-                  : 'Turn on cross-chat memory above to allow automatic memory suggestions.'
+                  ? 'When you share something worth keeping, a "Remember this?" card appears under the reply. You can also answer it here.'
+                  : 'Turn on memory above to get suggestions.'
               }
             />
           </div>
 
-          {data.memories.some((m) => m.source === 'assistant' && !m.enabled) ? (
+          {pendingCount > 0 ? (
             <Banner
               tone="accent"
               action={
@@ -254,12 +271,11 @@ export function MemoryManager() {
                   disabled={busy}
                   onClick={() => void handleApproveAllPending()}
                 >
-                  Approve all pending (
-                  {data.memories.filter((m) => m.source === 'assistant' && !m.enabled).length})
+                  Save all ({pendingCount})
                 </button>
               }
             >
-              Suggested memories are waiting for your review before being injected into future chats.
+              Suggestions are waiting for your answer. They are not used until you save them.
             </Banner>
           ) : null}
 
@@ -321,6 +337,7 @@ export function MemoryManager() {
                     <div className="field settings-grow">
                       <input
                         type="text"
+                        aria-label="Edit memory"
                         value={editContent}
                         maxLength={MAX_MEMORY_CONTENT_LENGTH}
                         disabled={busy}
@@ -343,7 +360,7 @@ export function MemoryManager() {
                           type="button"
                           className="primary small"
                           disabled={busy || !editContent.trim()}
-                          onClick={() => void handleSaveEdit(memory.id)}
+                          onClick={() => void handleSaveEdit(memory)}
                         >
                           Save
                         </button>
@@ -363,10 +380,10 @@ export function MemoryManager() {
                         <div className="settings-item-title-row">
                           <Tag tone="neutral">{CATEGORY_LABELS[memory.category]}</Tag>
                           {memory.source === 'assistant' ? <Tag tone="accent">Learned</Tag> : null}
-                          {memory.source === 'assistant' && !memory.enabled ? (
-                            <Tag tone="warn">Pending approval</Tag>
+                          {isPendingMemory(memory) ? (
+                            <Tag tone="warn">Not saved yet</Tag>
                           ) : !memory.enabled ? (
-                            <Tag tone="neutral">Muted</Tag>
+                            <Tag tone="neutral">Off</Tag>
                           ) : null}
                         </div>
                         <span className={memory.enabled ? 'small' : 'small muted'}>
@@ -377,18 +394,12 @@ export function MemoryManager() {
                         <button
                           type="button"
                           className={
-                            memory.source === 'assistant' && !memory.enabled
-                              ? 'primary small'
-                              : 'ghost small'
+                            isPendingMemory(memory) ? 'primary small' : 'ghost small'
                           }
                           disabled={busy}
                           onClick={() => void handleToggleMemory(memory)}
                         >
-                          {memory.enabled
-                            ? 'Mute'
-                            : memory.source === 'assistant'
-                              ? 'Approve'
-                              : 'Enable'}
+                          {memory.enabled ? 'Turn off' : isPendingMemory(memory) ? 'Save' : 'Turn on'}
                         </button>
                         <button
                           type="button"

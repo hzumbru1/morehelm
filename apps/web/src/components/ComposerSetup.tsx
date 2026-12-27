@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ConversationApprovalMode, DeviceProviders, DeviceSandboxMode } from '@morehelm/shared'
+import type { ChatDefault, ConversationApprovalMode, DeviceProviders, DeviceSandboxMode } from '@morehelm/shared'
 import { modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
   autoNeedsConfirm,
@@ -9,6 +9,7 @@ import {
   type ComposerMode,
   type ComposerModeState,
 } from '../composer-mode.js'
+import { chatDefaultSource } from '../default-models.js'
 import { Button, ButtonGroup, Input, Popover } from '../ui/index.js'
 import { EFFORT_OPTIONS, Segmented, type ComposerEffort } from './ComposerControls.js'
 
@@ -29,6 +30,8 @@ export interface ComposerWhere {
 
 export interface ComposerModel {
   providers: DeviceProviders | null
+  /** New chats only: what sending without a choice uses. */
+  chatDefault?: ChatDefault
   loading: boolean
   /** Chosen model id, or null for the computer's default. */
   value: string | null
@@ -63,7 +66,7 @@ function shortFolder(path: string, parts = 1): string {
 }
 
 function modelName(model: ComposerModel): string {
-  const id = model.value ?? model.providers?.defaultModel
+  const id = model.value ?? model.chatDefault?.model ?? model.providers?.defaultModel
   if (!id) return model.loading ? 'Loading models…' : 'Default model'
   const known = model.providers?.providers.flatMap((p) => p.models).find((m) => m.id === id)
   // Agents often name models "Provider / Model"; the menu shows the provider.
@@ -279,7 +282,7 @@ function ModelSection({ model, close }: { model: ComposerModel; close: () => voi
   const groups = (model.providers?.providers ?? []).filter((provider) => provider.models.length > 0)
   const all = groups.flatMap((provider) => provider.models)
   const wanted = filter.trim().toLowerCase()
-  const defaultId = model.providers?.defaultModel ?? null
+  const defaultId = model.chatDefault?.model ?? model.providers?.defaultModel ?? null
   const defaultName = all.find((m) => m.id === defaultId)?.name ?? defaultId
   const choose = (id: string | null) => {
     close()
@@ -316,7 +319,7 @@ function ModelSection({ model, close }: { model: ComposerModel; close: () => voi
       <div className="composer-model-list">
         {wanted ? null : (
           <ul className="composer-popover-list">
-            {option(null, defaultName ? `Default (${defaultName})` : 'Default', model.loading ? 'Loading…' : '')}
+            {option(null, defaultName ? `Default (${defaultName})` : 'Default', model.loading ? 'Loading…' : chatDefaultSource(model.chatDefault))}
             {model.value !== null && !all.some((m) => m.id === model.value)
               ? option(model.value, model.value, 'No longer offered')
               : null}

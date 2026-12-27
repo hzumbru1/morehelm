@@ -293,8 +293,35 @@ export interface Project {
   instructions?: string
   conversationCount: number
   attachmentCount: number
+  /** What the person asking may do with the project. */
+  access: ProjectAccess
+  /** True when anyone besides the owner has access. */
+  shared: boolean
+  /** Absent when the project has no owner; workspace admins manage it then. */
+  ownerUserId?: string
   createdAt: string
   updatedAt: string
+}
+
+/** `use`: see it and chat with it. `edit`: also change it. `manage`: also share and delete it. */
+export type ProjectAccess = 'use' | 'edit' | 'manage'
+export type ProjectShareLevel = 'use' | 'edit'
+
+/** Who a project is shared with, as `GET /api/projects/:id/sharing` reports it. */
+export interface ProjectSharing {
+  /** Level for everyone in the workspace, or null. */
+  workspace: ProjectShareLevel | null
+  people: { userId: string; name: string; level: ProjectShareLevel }[]
+  groups: { groupId: string; name: string; level: ProjectShareLevel }[]
+  /** Workspace groups the project can be shared with. */
+  availableGroups: { id: string; name: string }[]
+}
+
+/** `PUT /api/projects/:id/sharing`: the complete new list. */
+export interface ProjectSharingInput {
+  workspace: ProjectShareLevel | null
+  people: { userId: string; level: ProjectShareLevel }[]
+  groups: { groupId: string; level: ProjectShareLevel }[]
 }
 
 /**
@@ -499,12 +526,38 @@ export interface ChatGptSubscriptionStatus {
   activeKind: ProviderAuthKind | null
 }
 
+/** The default models for new chats: the organization's and the signed-in person's own. */
+export interface DefaultModels {
+  org: string | null
+  user: string | null
+}
+
+/** `GET /api/default-model`: the defaults, and what can be chosen without asking a computer. */
+export interface DefaultModelSettings extends DefaultModels {
+  /** The workspace's allowed models; null when every model is allowed. */
+  allowedModels: string[] | null
+  /** Models shared with the signed-in person; they work on every computer. */
+  shared: DeviceProvider[]
+}
+
+/** What a new chat on one computer starts with when no model is picked. */
+export interface ChatDefault {
+  /** Null leaves the choice to the computer's agent (`DeviceProviders.defaultModel`, when known). */
+  model: string | null
+  /** `rules`: every default was skipped, so the first model the workspace allows is used. */
+  source: 'user' | 'org' | 'rules' | 'computer'
+  /** Defaults that were skipped, and why. */
+  missing: { model: string; source: 'user' | 'org'; reason: 'unavailable' | 'not-allowed' }[]
+}
+
 /** Providers/models discovered on one device (Settings → Providers). */
 export interface DeviceProviders {
   deviceId: string
   providers: DeviceProvider[]
   /** The device's default model (`<provider>/<model>`), when known. */
   defaultModel: string | null
+  /** What a new chat here starts with when no model is picked. */
+  chatDefault?: ChatDefault
   /** Human reason when discovery itself failed (no providers listed). */
   error?: string
   /**
@@ -861,6 +914,8 @@ export interface PromptResult {
   ok: boolean
   queued: boolean
   conversationId: string
+  /** The stored prompt, when a run started. */
+  messageId?: string
   queuedPrompt?: QueuedPrompt
 }
 
@@ -1357,7 +1412,7 @@ export interface UserMemory {
   updatedAt: string
 }
 
-/** Per-user toggles governing cross-chat memory injection and auto-learning. */
+/** Per-user toggles governing cross-chat memory injection and auto-learning. Both are on until the person changes them. */
 export interface MemorySettings {
   enabled: boolean
   autoExtract: boolean
@@ -1898,6 +1953,7 @@ export * from './context-blocks.js'
 export * from './activepieces.js'
 export * from './tool-search.js'
 export * from './mcp-import.js'
+export * from './skill-import.js'
 export * from './web-search.js'
 export * from './triggered-knowledge.js'
 export * from './conversation-revision.js'
@@ -1907,3 +1963,4 @@ export * from './chat-ergonomics.js'
 export * from './safe-url.js'
 export * from './artifact-collab.js'
 export * from './message-parts.js'
+export * from './memory-fences.js'

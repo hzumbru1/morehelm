@@ -470,6 +470,34 @@
   background: var(--accent);
 }
 
+.context-ring circle {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2.5;
+}
+
+.context-ring .context-ring-fill {
+  stroke: var(--accent);
+}
+
+.context-breakdown {
+  margin: 0;
+  font-size: 13px;
+}
+
+.context-breakdown > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.context-breakdown dd {
+  margin: 0;
+  color: var(--muted);
+}
+
 .context-compacting {
   color: var(--accent);
 }
@@ -937,6 +965,28 @@
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.msg-remember {
+  max-width: 78ch;
+  margin-top: var(--space-3);
+}
+
+.msg-remember .ui-card-body {
+  gap: 0;
+}
+
+.msg-remember .ui-list-row {
+  padding: var(--space-2) 0;
+}
+
+/* People approve what they read, so a long word must wrap, not be cut. */
+.msg-remember .ui-list-row-main {
+  overflow-wrap: anywhere;
+}
+
+.msg-remember .ui-list-row:last-child {
+  border-bottom: 0;
 }
 
 .msg-sources {
@@ -4563,6 +4613,10 @@ button.search-hit:hover {
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
+}
+
+.project-share-level {
+  width: 140px;
 }
 
 .project-dropzone {

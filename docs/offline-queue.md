@@ -34,7 +34,7 @@ when the device comes back.
    config have no verdict and keep their exact previous send behaviour.
 4. Healthy (or no verdict): the run starts immediately through the
    normal path — no queue hop. The response is the usual
-   `202 { ok: true, queued: false, conversationId }`.
+   `202 { ok: true, queued: false, conversationId, messageId }`.
 5. Unhealthy: the prompt is validated exactly as a normal send (text or
    attachments required; attachment ids must belong to the
    conversation, else 404), stored, and the response is

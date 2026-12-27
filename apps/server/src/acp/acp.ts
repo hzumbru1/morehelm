@@ -56,6 +56,7 @@ import type {
   StreamEvent,
   Usage,
 } from '@morehelm/shared'
+import { reportedContextSize } from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
 import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
@@ -110,6 +111,11 @@ export interface AcpHarnessOptions {
    * active model is unapproved or cannot be confirmed.
    */
   allowedModels?: readonly string[]
+  /**
+   * Context sizes the hub read from the model servers itself, by model value.
+   * They outrank what the agent reports, which can be a stand-in.
+   */
+  contextSizes?: Readonly<Record<string, number>>
   /**
    * Optional warm ACP session pool. When supplied together with
    * `sessionPoolKey`, `AcpHarness` checks out an idle warm session before
@@ -1638,6 +1644,17 @@ export class AcpHarness implements HarnessRun {
     this.diagnostics.model = model
   }
 
+  /** The model this run uses: the one applied, else the agent's own default. */
+  private activeModel(session: ActiveSession | null): string | null {
+    const option = (session?.newSessionResponse.configOptions ?? []).find(
+      (candidate) => candidate.category === 'model' || candidate.id === 'model',
+    )
+    return (
+      this.diagnostics.model ??
+      (option?.type === 'select' && typeof option.currentValue === 'string' ? option.currentValue : null)
+    )
+  }
+
   /**
    * Verify the active session model against `options.allowedModels` (NEW-4).
    * Fails closed if the allowlist is active and the session's model is absent
@@ -1646,15 +1663,7 @@ export class AcpHarness implements HarnessRun {
   private assertAllowedModel(session: ActiveSession): void {
     const allowedModels = this.options.allowedModels
     if (!allowedModels || allowedModels.length === 0) return
-    const configOptions = session.newSessionResponse.configOptions ?? []
-    const modelOption = configOptions.find(
-      (option) => option.category === 'model' || option.id === 'model',
-    )
-    const activeModel =
-      this.diagnostics.model ??
-      (modelOption && modelOption.type === 'select' && typeof modelOption.currentValue === 'string'
-        ? modelOption.currentValue
-        : null)
+    const activeModel = this.activeModel(session)
     if (!activeModel) {
       throw new Error(
         'agent did not report an active model to verify against workspace allowedModels policy',
@@ -2127,10 +2136,14 @@ export class AcpHarness implements HarnessRun {
    */
   private usageOf(update: UsageUpdate): KnownUsage {
     const meta = asRecord(update._meta)
-    const size =
+    const reported =
       typeof update.size === 'number' && Number.isFinite(update.size) && update.size > 0 && update.size <= 100_000_000
         ? Math.floor(update.size)
         : null
+    const model = this.activeModel(this.session)
+    const size =
+      (model !== null ? this.options.contextSizes?.[model] : undefined) ??
+      reportedContextSize(reported, model)
     this.diagnostics.contextWindowSize = size
     if (size !== null) this.contextSize = size
     return {

@@ -85,15 +85,15 @@ curl -sf -b /tmp/ovk.cookies -X POST -H 'Content-Type: application/json' \
 ```
 
 ### Knowledge, Hidden Messages, Rolling Memory Summaries & Saved Assistants
-> **Note:** Triggered project knowledge and latest rolling memory summaries **are wired into live chat prompt assembly** — always delete smoke entries/summaries after testing so test strings are not injected into future prompts. `POST`/`DELETE /api/projects/:projectId/knowledge` require org `owner` or `admin` role and enforce size/count caps (`title <= 120` chars, `content <= 4000` chars, max `50` entries/project).
+> **Note:** Triggered project knowledge and latest rolling memory summaries **are wired into live chat prompt assembly** — always delete smoke entries/summaries after testing so test strings are not injected into future prompts. `POST`/`DELETE /api/projects/:projectId/knowledge` require "Can edit" on the project and enforce size/count caps (`title <= 120` chars, `content <= 4000` chars, max `50` entries/project).
 ```sh
-# 9. Project triggered knowledge entries (owner/admin only for POST/DELETE;
+# 9. Project triggered knowledge entries (POST/DELETE need "Can edit" on the project;
 #    field is "keys", not "keywords"; caps: title <= 120, content <= 4000, max 50/project)
 curl -sf -b /tmp/ovk.cookies "$HUB/api/projects/<PROJECT_ID>/knowledge" | jq .
 curl -sf -b /tmp/ovk.cookies -X POST -H 'Content-Type: application/json' \
   -d '{"title":"Smoke note","content":"Test body","keys":["smoke"]}' \
   "$HUB/api/projects/<PROJECT_ID>/knowledge" | jq .
-# Clean up (owner/admin only):
+# Clean up:
 curl -sf -b /tmp/ovk.cookies -X DELETE "$HUB/api/projects/<PROJECT_ID>/knowledge/<ENTRY_ID>" | jq .
 
 # 10. Toggle message hidden from context (field is "hidden")
@@ -135,7 +135,7 @@ curl -sf -b /tmp/ovk.cookies -X POST -H 'Content-Type: application/json' \
 | `npm test` fails with wrong path | Wrong working directory | Run `npm test -w apps/server` from the repository root (or `cd apps/server && npx vitest run`; root tests use `node --test tests/*.test.ts`) |
 | `npm run test:ui:layout` flags contrast or overlap | WCAG AA (`4.5:1`/`3.0:1`) or layout regression | Re-run with `-- --screenshots /tmp/ui-shots`, inspect the failing view PNG, fix using `apps/web/src/ui/` primitives + semantic tokens (`docs/DESIGN.md`), rebuild `apps/web`, and re-run |
 | `401 Unauthorized` on API smoke check | Missing/expired session cookie or CSRF mismatch | Sign in again into `/tmp/ovk.cookies`; check `Origin` / `PUBLIC_URL` if behind a proxy |
-| `403 Forbidden` on `admin/system`, `web-search/settings`, `mcp/import/preview`, or `POST`/`DELETE` `/api/projects/:projectId/knowledge` | Caller is not an org `owner` or `admin` | Test with an owner/admin account (expected RBAC behavior) |
+| `403 Forbidden` on `admin/system`, `web-search/settings`, or `mcp/import/preview` | Caller is not an org `owner` or `admin` | Test with an owner/admin account (expected RBAC behavior) |
 | `GET /api/admin/system` shows `deploymentMode: "container"` and `dockerAvailable: false` | Running inside a container without Docker socket | **Expected** honest control-plane mode (`containerNotice` explains). Do not mount Docker socket blindly; use a native hub or connected device for host-local actions |
 | `plainHttpWarning` is non-null | Non-loopback plain HTTP without TLS / trusted proxy | Put hub behind HTTPS (e.g., Cloudflare Tunnel or reverse proxy) and set `PUBLIC_URL=https://...` + `TRUST_PROXY=1` |
 | `EACCES` on `/data` inside Docker / HexOS | Volume ownership mismatch | Fix host dir ownership (`chown -R 1000:1000 <data-dir>`) |

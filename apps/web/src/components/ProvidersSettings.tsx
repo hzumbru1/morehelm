@@ -36,6 +36,7 @@ import {
 } from '../computer-models.js'
 import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 import { AddModelsDialog, providerActionError, type AddModelsStep } from './AddModelsDialog.js'
+import { DefaultModelCard } from './DefaultModelCard.js'
 import { ConfirmButton } from './ConfirmButton.js'
 import { Hint } from './Hint.js'
 import { NEW_SHARED_MODEL, SharedModelsPanel, type SharedModelDraft } from './SharedModelsPanel.js'
@@ -236,6 +237,13 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
           ))
         )}
       </SectionCard>
+
+      <DefaultModelCard
+        scope="org"
+        refreshKey={refreshKey + changes}
+        listings={Object.values(computers).flatMap(({ listed }) => listed ?? [])}
+        loading={devices === null || devices.some(({ id }) => (computers[id] ?? UNKNOWN).loading)}
+      />
 
       <SharedModelsPanel
         refreshKey={refreshKey}

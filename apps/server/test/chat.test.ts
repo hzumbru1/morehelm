@@ -9,12 +9,14 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ChatMessage, Conversation, Device, StreamEvent } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
+import { TIME_LINE, hideTime } from './helpers/prompt.js'
 import { createTestDb } from './helpers/db.js'
 import { MOCK_PERMISSION_ID, MOCK_PERMISSION_OPTIONS, MOCK_USAGE } from '../src/acp/mock.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
 import { registerDeviceRoutes } from '../src/routes/devices.js'
 import { registerConversationRoutes } from '../src/routes/conversations.js'
 import { RICH_ARTIFACT_PROMPT_GUIDANCE, registerChatRoutes } from '../src/routes/chat.js'
+import { MEMORY_AUTO_EXTRACT_GUIDANCE } from '../src/memories.js'
 
 interface SessionUserBody {
   user: { id: string; email: string; name: string }
@@ -142,9 +144,10 @@ async function openEvents(
   baseUrl: string,
   user: TestUser,
   conversationId: string,
+  query = '',
 ): Promise<SseClient> {
   const controller = new AbortController()
-  const response = await fetch(`${baseUrl}/api/conversations/${conversationId}/events`, {
+  const response = await fetch(`${baseUrl}/api/conversations/${conversationId}/events${query}`, {
     headers: { cookie: user.cookie, accept: 'text/event-stream' },
     signal: controller.signal,
   })
@@ -232,6 +235,169 @@ describe('chat with the mock harness', () => {
   afterEach(async () => {
     await app.close()
     await db.close()
+  })
+
+  it('lets a page that opens mid-run follow it, and says when nothing is running', async () => {
+    const url = `${baseUrl}/api/conversations/${conversation.id}/events?active=1`
+    const open = () => fetch(url, { headers: { cookie: alice.cookie } })
+    expect((await open()).status).toBe(204)
+
+    expect(await postPrompt(app, alice, conversation.id, 'hello')).toBe(202)
+    const waiting = await openEvents(baseUrl, alice, conversation.id, '?active=1')
+    await waitFor(() => waiting.events.find((event) => event.type === 'permission.request'))
+    waiting.close()
+    await waiting.done.catch(() => {})
+
+    await finishActiveMockPrompt(app, alice, conversation.id)
+    expect((await open()).status).toBe(204)
+  })
+
+  /** Hold back one kind of write until the returned function is called. */
+  function holdWrite(matches: (sql: string, params: readonly unknown[]) => boolean): () => void {
+    const run = db.run.bind(db)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    db.run = async (sql, params = []) => {
+      if (matches(sql, params)) await held
+      return run(sql, params)
+    }
+    return () => {
+      db.run = run
+      release()
+    }
+  }
+  const isReplyInsert = (sql: string, params: readonly unknown[]) =>
+    sql.includes('INSERT INTO messages') && params.includes('assistant')
+
+  it('makes a page that opens while a run is starting wait for it', async () => {
+    const release = holdWrite((sql) => sql.includes('INSERT INTO checkpoints'))
+    const sent = postPrompt(app, alice, conversation.id, 'hello')
+    let history: ChatMessage[] = []
+    while (history.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      history = await getMessages(app, alice, conversation.id)
+    }
+
+    const following = openEvents(baseUrl, alice, conversation.id, '?active=1')
+    following.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    release()
+    expect(await sent).toBe(202)
+    const events = await following
+    await waitFor(() => events.events.find((event) => event.type === 'permission.request'))
+    events.close()
+    await events.done.catch(() => {})
+  })
+
+  it('says nothing is running only once the reply is saved', async () => {
+    expect(await postPrompt(app, alice, conversation.id, 'hello')).toBe(202)
+    const release = holdWrite(isReplyInsert)
+    expect(await postPermission(app, alice, conversation.id, MOCK_PERMISSION_ID, 'allow')).toBe(200)
+
+    let answered = false
+    const url = `${baseUrl}/api/conversations/${conversation.id}/events`
+    const following = fetch(`${url}?active=1`, { headers: { cookie: alice.cookie } }).then((res) => {
+      answered = true
+      return res.status
+    })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(answered).toBe(false)
+    // The page that sent the prompt still gets all of a run that ended this fast.
+    const sender = await openEvents(baseUrl, alice, conversation.id)
+    await waitFor(() => sender.events.find((event) => event.type === 'done'))
+
+    release()
+    expect(await following).toBe(204)
+    await sender.done
+    const roles = (await getMessages(app, alice, conversation.id)).map((message) => message.role)
+    expect(roles).toEqual(['user', 'assistant'])
+  })
+
+  it('keeps a stopped reply when the next prompt is sent before it is saved', async () => {
+    expect(await postPrompt(app, alice, conversation.id, 'first')).toBe(202)
+    const release = holdWrite(isReplyInsert)
+    const stopped = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/cancel`,
+      headers: { cookie: alice.cookie },
+    })
+    expect(stopped.statusCode).toBe(200)
+    const sent = postPrompt(app, alice, conversation.id, 'second')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    release()
+    expect(await sent).toBe(202)
+    const events = await openEvents(baseUrl, alice, conversation.id, '?active=1')
+    await waitFor(() => events.events.find((event) => event.type === 'permission.request'))
+    const history = await getMessages(app, alice, conversation.id)
+    expect(history.map((message) => message.role)).toEqual(['user', 'assistant', 'user'])
+    expect(await postPermission(app, alice, conversation.id, MOCK_PERMISSION_ID, 'allow')).toBe(200)
+    await waitFor(() => events.events.find((event) => event.type === 'done'))
+    await events.done
+  })
+
+  it('does not show a run to someone who lost access while waiting for it', async () => {
+    const bob = await registerUser(app, 'bob@example.com', 'Bob')
+    await db.run('UPDATE memberships SET org_id = $1 WHERE user_id = $2', [alice.orgId, bob.id])
+    const share = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/share`,
+      headers: { cookie: alice.cookie },
+      payload: { userId: bob.id },
+    })
+    expect(share.statusCode).toBe(200)
+    const release = holdWrite((sql) => sql.includes('INSERT INTO checkpoints'))
+    const sent = postPrompt(app, alice, conversation.id, 'hello')
+    while ((await getMessages(app, bob, conversation.id)).length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const controller = new AbortController()
+    const following = fetch(`${baseUrl}/api/conversations/${conversation.id}/events?active=1`, {
+      headers: { cookie: bob.cookie },
+      signal: controller.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const unshare = await app.inject({
+      method: 'DELETE',
+      url: `/api/conversations/${conversation.id}/share/${bob.id}`,
+      headers: { cookie: alice.cookie },
+    })
+    expect(unshare.statusCode).toBe(200)
+    release()
+    expect(await sent).toBe(202)
+    expect((await following).status).toBe(404)
+    controller.abort()
+  })
+
+  it('names the stored prompt when it accepts one', async () => {
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/prompt`,
+      headers: { cookie: alice.cookie },
+      payload: { text: 'hello' },
+    })
+    expect(accepted.statusCode).toBe(202)
+    const [prompt] = await getMessages(app, alice, conversation.id)
+    expect(accepted.json()).toMatchObject({ messageId: prompt?.id })
+    await finishActiveMockPrompt(app, alice, conversation.id)
+
+    const regenerate = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/messages/${prompt?.id}/regenerate`,
+        headers: { cookie: alice.cookie },
+      })
+    let again = await regenerate()
+    // The first run is still being recorded.
+    while (again.statusCode === 409) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      again = await regenerate()
+    }
+    expect(again.statusCode).toBe(202)
+    const [replaced] = await getMessages(app, alice, conversation.id)
+    expect(again.json()).toMatchObject({ messageId: replaced?.id })
+    await finishActiveMockPrompt(app, alice, conversation.id)
   })
 
   it('streams a mock run, approves the permission, and persists message + usage', async () => {
@@ -419,9 +585,11 @@ describe('chat with the mock harness', () => {
     expect(await postPrompt(app, alice, conversation.id, 'retry succeeds')).toBe(202)
     expect(await postPrompt(app, alice, conversation.id, 'still serialized')).toBe(409)
     await finishActiveMockPrompt(app, alice, conversation.id)
-    expect((await getMessages(app, alice, conversation.id)).map((message) => message.content)).toEqual([
+    expect(
+      (await getMessages(app, alice, conversation.id)).map((message) => hideTime(message.content)),
+    ).toEqual([
       'retry succeeds',
-      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\nretry succeeds". (mock harness)',
+      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nretry succeeds". (mock harness)',
     ])
   })
 

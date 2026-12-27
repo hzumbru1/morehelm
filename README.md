@@ -32,7 +32,7 @@ MoreHelm was called Overseeker until version 0.7.0. If you installed it then, se
 - **Work on any computer.** Pair macOS, Linux and Windows machines, and pick which one the agent uses for each chat.
 - **Use your own models.** Connect Ollama, LM Studio, Unsloth Studio, vLLM or any OpenAI-compatible server, and share one computer's models with the rest.
 - **See and steer the work.** Terminal, files, diffs, browser and live remote desktop sit next to the chat. You can approve or deny what the agent asks to do.
-- **Share it.** Give family or teammates their own accounts, with shared projects, artifacts, skills and MCP servers.
+- **Share it.** Give family or teammates their own accounts, with private or shared projects, artifacts, skills and MCP servers.
 - **Automate it.** Schedule tasks, run multi-source research, and connect other tools.
 
 For organizations, there is also OIDC single sign-on, SCIM, two-factor sign-in, usage quotas, retention and audit logs. See the [security guide](docs/guides/04-enterprise-security-sso-scim-2fa.md).

@@ -128,6 +128,8 @@ interface SettingsPanelProps {
   stagedMcpbFile?: File | null
   /** Called once the pre-staged `.mcpb` bundle is approved or dismissed. */
   onStagedMcpbConsumed?: () => void
+  /** Open a new chat that helps write a skill. */
+  onMakeSkill: () => void
   /** Signed desktop update detected in the background by the native shell. */
   availableUpdate?: { version: string; notes?: string } | null
   /** Notify App when a manual desktop update check finds a newer signed release. */
@@ -296,6 +298,7 @@ export function SettingsPanel({
   isInstanceAdmin,
   stagedMcpbFile = null,
   onStagedMcpbConsumed,
+  onMakeSkill,
   availableUpdate = null,
   onDesktopUpdateFound,
   onSessionChanged,
@@ -1419,6 +1422,7 @@ export function SettingsPanel({
             refreshKey={providersKey}
             stagedMcpbFile={stagedMcpbFile}
             onStagedMcpbConsumed={onStagedMcpbConsumed}
+            onMakeSkill={onMakeSkill}
           />
         ) : tab === 'instance' || (!canManageMembers && !desktopApp) ? (
           instanceContent

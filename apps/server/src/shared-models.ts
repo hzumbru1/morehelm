@@ -24,9 +24,12 @@ import type {
 } from '@morehelm/shared'
 import type { Db } from './db.js'
 import {
+  LOCAL_PROVIDER_CONFIG_PROBE_TIMEOUT_MS,
   isLocalProviderKind,
   localProviderDisplayName,
   parseLocalProviderModels,
+  probeLocalEndpoint,
+  withTimeout,
   type LocalProviderConfigEntry,
 } from './local-providers.js'
 import {
@@ -279,6 +282,27 @@ export async function listAuthorizedSharedModelProviders(
   return providers
 }
 
+/** The context size a shared model is loaded at right now; undefined when its server does not say. */
+export async function sharedModelContextSize(
+  row: OrgSharedModelRow,
+  modelId: string,
+): Promise<number | undefined> {
+  if (!isLocalProviderKind(row.kind)) return undefined
+  try {
+    const { servedContextLengths } = await withTimeout(
+      probeLocalEndpoint(row.kind, row.slug, row.base_url, {
+        apiKey: openSharedModelApiKey(row.org_id, row.slug, row.api_key_ciphertext) ?? undefined,
+        timeoutMs: LOCAL_PROVIDER_CONFIG_PROBE_TIMEOUT_MS,
+      }),
+      LOCAL_PROVIDER_CONFIG_PROBE_TIMEOUT_MS,
+      new Error('the shared model server did not answer in time'),
+    )
+    return servedContextLengths.get(`${row.slug}/${modelId}`)
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Build the OpenCode `providers.<shared-slug>` entry pointing at the hub's
  * OpenAI-compatible proxy with a run-scoped grant token (never the upstream key).
@@ -288,6 +312,8 @@ export function buildSharedModelOpencodeProviderEntry(
   proxyBaseUrl: string,
   grantToken: string,
   requestedModelId?: string,
+  /** Context size of `requestedModelId`, when its server stated one. */
+  contextSize?: number,
 ): LocalProviderConfigEntry {
   const stored = parseStoredSharedModels(row.models_json)
   const modelIds =
@@ -298,7 +324,8 @@ export function buildSharedModelOpencodeProviderEntry(
         : []
   const modelsMap: Record<string, Record<string, unknown>> = {}
   for (const id of modelIds) {
-    modelsMap[id] = {}
+    modelsMap[id] =
+      id === requestedModelId && contextSize !== undefined ? { limit: { context: contextSize } } : {}
   }
   return {
     name: `${row.name.trim() || row.slug} (Shared)`,
