@@ -116,14 +116,19 @@ test('computers are checked a few at a time, and never twice at once', async () 
   }
   for (const id of ['a', 'b', 'c', 'd']) check(id)
   assert.deepEqual(started, ['a', 'b'])
-  check('d', true) // someone is waiting for this one
-  check('a') // changed while its check runs: check again afterwards
-  await done('a')
+  check('d', true) // someone is waiting for this one: do not queue it behind slow computers
   assert.deepEqual(started, ['a', 'b', 'd'])
+  check('b') // everything is checked again: the answer on its way is still worth showing
+  check('a', true) // this one changed, so the answer on its way is old
+  await done('a')
   assert.deepEqual(outdated, ['a'])
+  assert.deepEqual(started, ['a', 'b', 'd', 'a'])
   await done('b')
   await done('d')
-  assert.deepEqual(started, ['a', 'b', 'd', 'c', 'a'])
+  assert.deepEqual(started, ['a', 'b', 'd', 'a', 'c'])
+  await done('a')
+  assert.deepEqual(started, ['a', 'b', 'd', 'a', 'c', 'b'])
+  assert.deepEqual(outdated, ['a'])
 })
 
 test('an unreachable computer keeps its saved servers and drops what it cannot run', () => {

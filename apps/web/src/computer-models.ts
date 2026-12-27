@@ -73,27 +73,36 @@ export function computerProblem(error: string): string {
  * connections per site, and a computer that does not answer holds one for
  * 30 seconds, so checking them all together would stall everything else.
  * A computer asked for again while its check runs is checked once more after.
+ * `first` is for one a person is waiting for: it starts now, over the limit, and
+ * makes the answer of a check that is already running outdated.
  */
 export function checkQueue(
   limit: number,
   check: (id: string, isOutdated: () => boolean) => Promise<void>,
 ): (id: string, first?: boolean) => void {
   let waiting: string[] = []
+  const outdated = new Set<string>()
   const running = new Set<string>()
+  const start = (id: string) => {
+    waiting = waiting.filter((row) => row !== id)
+    outdated.delete(id)
+    running.add(id)
+    void check(id, () => outdated.has(id)).finally(() => {
+      running.delete(id)
+      if (outdated.has(id)) start(id)
+      else next()
+    })
+  }
   const next = () => {
     while (running.size < limit) {
       const id = waiting.find((row) => !running.has(row))
       if (id === undefined) return
-      waiting = waiting.filter((row) => row !== id)
-      running.add(id)
-      void check(id, () => waiting.includes(id)).finally(() => {
-        running.delete(id)
-        next()
-      })
+      start(id)
     }
   }
   return (id, first = false) => {
-    if (first) waiting = [id, ...waiting.filter((row) => row !== id)]
+    if (first && running.has(id)) outdated.add(id)
+    else if (first) start(id)
     else if (!waiting.includes(id)) waiting.push(id)
     next()
   }
