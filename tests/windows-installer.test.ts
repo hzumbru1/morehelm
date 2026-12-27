@@ -162,18 +162,19 @@ foreach ($name in 'Test-TailnetAddress', 'Get-HubTailnetAddress', 'Add-TerminalF
     . ([scriptblock]::Create($fn.Extent.Text))
 }
 function Write-Detail([string]$Text) { }
-function Write-Warn([string]$Text) { Write-Output "warn $Text" }
+function Out-Line([string]$Text) { [Console]::Out.WriteLine($Text) }
+function Write-Warn([string]$Text) { Out-Line "warn $Text" }
 $script:admin = $true
 $script:rules = @()
 function Test-IsAdministrator { $script:admin }
 function Get-NetFirewallRule { param($DisplayName) $script:rules }
 function Get-NetFirewallPortFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
-function Remove-NetFirewallRule { param($DisplayName) Write-Output 'removed'; $script:rules = @() }
-function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) Write-Output "new $LocalPort $RemoteAddress" }
-function Start-Process { Write-Output 'asked'; throw 'declined' }
+function Remove-NetFirewallRule { param($DisplayName) Out-Line 'removed'; $script:rules = @() }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) Out-Line "new $LocalPort $RemoteAddress" }
+function Start-Process { Out-Line 'asked'; throw 'declined' }
 function Run($case, $bind, $hub, [switch]$prompt) {
-    Write-Output "case $case"
+    Out-Line "case $case"
     Add-TerminalFirewallRule -BindHost $bind -Port 18080 -HubUrl $hub -CanPrompt:$prompt
 }
 Run 'loopback' '127.0.0.1' ''
