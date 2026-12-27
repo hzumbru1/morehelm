@@ -14,7 +14,7 @@
  * only manage rows and hand Run now to the same fire function.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { HarnessId, ScheduledTask } from '@morehelm/shared'
+import type { HarnessId, ProjectAccess, ScheduledTask } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -26,6 +26,7 @@ import {
   sendError,
 } from '../tenancy.js'
 import { loadDeviceForUse } from '../device-access.js'
+import { loadProjectAccess } from '../project-access.js'
 import { cronValidationError, nextRunAfter } from '../schedule.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
 import type { RunRegistry } from '../runs.js'
@@ -73,10 +74,10 @@ const TASK_JOINS = `FROM scheduled_tasks t
   LEFT JOIN projects p ON p.id = t.project_id
   LEFT JOIN conversations c ON c.id = t.conversation_id`
 
-function mapJoinedTask(row: JoinedTaskRow): ScheduledTask {
+function mapJoinedTask(row: JoinedTaskRow, access: ReadonlyMap<string, ProjectAccess>): ScheduledTask {
   return rowToScheduledTask(row, {
     deviceName: row.device_name,
-    projectName: row.project_name,
+    projectName: row.project_id && access.has(row.project_id) ? row.project_name : null,
     conversationTitle: row.conversation_title,
   })
 }
@@ -96,7 +97,8 @@ export function registerScheduledTaskRoutes(
           ORDER BY t.enabled DESC, t.next_run_at ASC NULLS LAST, t.name ASC`,
         [session.org.id, session.user.id],
       )
-      return reply.send(rows.map(mapJoinedTask))
+      const access = await loadProjectAccess(db, session.user.id)
+      return reply.send(rows.map((row) => mapJoinedTask(row, access)))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -362,7 +364,7 @@ async function parseTaskInput(
   const projectId = has('projectId')
     ? body.projectId === null
       ? null
-      : await parseConversationProjectId(db, orgId, body.projectId)
+      : await parseConversationProjectId(db, orgId, userId, body.projectId, existing?.project_id)
     : (existing?.project_id ?? null)
 
   // Bound conversation: org-scoped and the owner's own (a task fires with
@@ -540,7 +542,7 @@ async function getJoinedTask(
     [taskId, orgId, userId],
   )
   if (!row) throw new NotFoundError('scheduled task not found')
-  return mapJoinedTask(row)
+  return mapJoinedTask(row, await loadProjectAccess(db, userId, row.project_id))
 }
 
 /** The caller's own task or a 404. */

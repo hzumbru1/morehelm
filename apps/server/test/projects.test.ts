@@ -498,7 +498,7 @@ describe('conversation project assignment', () => {
     expect((members.json() as Conversation[]).map((c) => c.id)).toEqual([conversation.id])
   })
 
-  it('counts only conversations visible to the viewer and restricts project mutations to owner/admin', async () => {
+  it('counts only conversations visible to the viewer and restricts project mutations to edit access', async () => {
     // Move Bob into Alice's org as a regular member.
     await db.run('DELETE FROM memberships WHERE user_id = $1', [bob.id])
     await db.run('INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)', [
@@ -506,6 +506,16 @@ describe('conversation project assignment', () => {
       bob.id,
       'member',
     ])
+    const share = async (level: string) => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/projects/${projectA.id}/sharing`,
+        headers: { cookie: alice.cookie },
+        payload: { workspace: null, people: [{ userId: bob.id, level }], groups: [] },
+      })
+      expect(res.statusCode).toBe(200)
+    }
+    await share('use')
 
     const privateConv = await createConversation(app, alice, device.id, {
       projectId: projectA.id,
@@ -525,7 +535,7 @@ describe('conversation project assignment', () => {
     })
     expect((aliceGet.json() as Project).conversationCount).toBe(1)
 
-    // Bob (regular member) can read projects, details, conversations, and attachments,
+    // Bob ("Can use") can read projects, details, conversations, and attachments,
     // with counts strictly limited to conversations visible to Bob.
     const bobList = await app.inject({
       method: 'GET',
@@ -559,9 +569,8 @@ describe('conversation project assignment', () => {
     })
     expect(bobAttList.statusCode).toBe(200)
 
-    // Regular member is refused (403) on all project & attachment mutations.
+    // "Can use" is refused (403) on all project & attachment mutations.
     for (const attempt of [
-      { method: 'POST', url: '/api/projects', payload: { name: 'Member project' } },
       { method: 'PATCH', url: `/api/projects/${projectA.id}`, payload: { name: projectA.name } },
       { method: 'DELETE', url: `/api/projects/${projectA.id}` },
       {
@@ -583,52 +592,48 @@ describe('conversation project assignment', () => {
       expect(res.statusCode, `member ${attempt.method} ${attempt.url}`).toBe(403)
     }
 
-    // Promote Bob to admin: mutations now succeed (200), while no-op PATCH still counts
+    // Raise Bob to "Can edit": mutations now succeed (200), while no-op PATCH still counts
     // only conversations visible to Bob (0 before share, 1 after share).
-    await db.run('UPDATE memberships SET role = $1 WHERE org_id = $2 AND user_id = $3', [
-      'admin',
-      alice.orgId,
-      bob.id,
-    ])
+    await share('edit')
 
-    const adminCreate = await app.inject({
+    const ownCreate = await app.inject({
       method: 'POST',
       url: '/api/projects',
       headers: { cookie: bob.cookie },
-      payload: { name: 'Admin project' },
+      payload: { name: 'My project' },
     })
-    expect(adminCreate.statusCode).toBe(200)
-    const adminCreatedId = (adminCreate.json() as Project).id
-    const adminDelete = await app.inject({
+    expect(ownCreate.statusCode).toBe(200)
+    const ownId = (ownCreate.json() as Project).id
+    const ownDelete = await app.inject({
       method: 'DELETE',
-      url: `/api/projects/${adminCreatedId}`,
+      url: `/api/projects/${ownId}`,
       headers: { cookie: bob.cookie },
     })
-    expect(adminDelete.statusCode).toBe(200)
+    expect(ownDelete.statusCode).toBe(200)
 
-    const adminNoopPatch = await app.inject({
+    const editorNoopPatch = await app.inject({
       method: 'PATCH',
       url: `/api/projects/${projectA.id}`,
       headers: { cookie: bob.cookie },
       payload: { name: projectA.name },
     })
-    expect(adminNoopPatch.statusCode).toBe(200)
-    expect((adminNoopPatch.json() as Project).conversationCount).toBe(0)
+    expect(editorNoopPatch.statusCode).toBe(200)
+    expect((editorNoopPatch.json() as Project).conversationCount).toBe(0)
 
-    const adminUpload = await app.inject({
+    const editorUpload = await app.inject({
       method: 'POST',
       url: `/api/projects/${projectA.id}/attachments`,
       headers: { cookie: bob.cookie },
       payload: textUpload('admin.txt', 'admin note'),
     })
-    expect(adminUpload.statusCode).toBe(200)
-    const adminAttId = (adminUpload.json() as { attachment: ChatAttachment }).attachment.id
-    const adminDelAtt = await app.inject({
+    expect(editorUpload.statusCode).toBe(200)
+    const editorAttId = (editorUpload.json() as { attachment: ChatAttachment }).attachment.id
+    const editorDelAtt = await app.inject({
       method: 'DELETE',
-      url: `/api/projects/${projectA.id}/attachments/${adminAttId}`,
+      url: `/api/projects/${projectA.id}/attachments/${editorAttId}`,
       headers: { cookie: bob.cookie },
     })
-    expect(adminDelAtt.statusCode).toBe(200)
+    expect(editorDelAtt.statusCode).toBe(200)
 
     // Once Alice shares the conversation with Bob, Bob's count includes it.
     await db.run(

@@ -82,6 +82,8 @@ import type {
   OrgSkill,
   Project,
   ProjectSearchResponse,
+  ProjectSharing,
+  ProjectSharingInput,
   PromptEffort,
   PromptResponseStyle,
   PromptResult,
@@ -1929,6 +1931,19 @@ export function updateProject(
 /** `DELETE /api/projects/:id` — unassigns its conversations, deletes its files. */
 export function deleteProject(id: string): Promise<void> {
   return request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/** `GET /api/projects/:id/sharing` — who has access; only for whoever manages the project. */
+export function getProjectSharing(id: string): Promise<ProjectSharing> {
+  return request<ProjectSharing>(`/api/projects/${encodeURIComponent(id)}/sharing`)
+}
+
+/** `PUT /api/projects/:id/sharing` — replace the whole list of who has access. */
+export function updateProjectSharing(id: string, input: ProjectSharingInput): Promise<ProjectSharing> {
+  return request<ProjectSharing>(`/api/projects/${encodeURIComponent(id)}/sharing`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
 }
 
 /** `GET /api/projects/:id/conversations` — the project's conversations. */

@@ -73,7 +73,7 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
 - **Keyboard:** When you are not typing, `Escape` stops the run, `Cmd/Ctrl+Enter` accepts the edit on screen and `Cmd/Ctrl+Backspace` rejects it. Press `?` for the full list.
 - **Edit & Regenerate Turns:** Use **Edit** on any user turn or **Regenerate** on any assistant reply to rewind and retry, or **Fork chat** to branch from any message.
 - **Memory:** On for everyone. When you share a lasting fact or preference, the reply may end with a **Remember this?** card. **Save** keeps it for your future chats; **No** deletes it, and that chat does not suggest the same text again. Nothing is used until you save it. Review, edit, delete or turn memory off in **Account → Memory**. Only you see your memory and its suggestions, also when you share the chat; temporary chats, scheduled tasks and research never suggest any.
-- **Projects:** Group related chats with shared instructions, files, and project prompts. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
+- **Projects:** Group related chats with their own instructions, files, and prompts. A new project is private to you. Choose **Share** on its page to let people, groups or the whole workspace use or edit it. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
 
 ---
 

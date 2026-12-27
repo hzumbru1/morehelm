@@ -38,6 +38,7 @@ async function createDowngradedDb(): Promise<Db> {
   await db.exec(`
     DROP TABLE IF EXISTS project_attachment_chunks;
     DROP TABLE project_knowledge_entries;
+    DROP TABLE project_shares;
     DROP TABLE projects;
     ALTER TABLE conversations DROP COLUMN project_id;
     ALTER TABLE chat_attachments DROP CONSTRAINT IF EXISTS chat_attachments_scope_check;
@@ -91,7 +92,7 @@ describe('schema v10 → v11 migration (projects)', () => {
       'SELECT version FROM schema_migrations ORDER BY version',
     )
     expect(versions.map((row) => row.version)).toContain(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBe('62')
+    expect(SCHEMA_VERSION).toBe('63')
 
     // The legacy row survived, byte-for-byte, still conversation-scoped.
     const legacy = await db.get<{

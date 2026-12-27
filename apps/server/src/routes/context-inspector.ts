@@ -24,6 +24,7 @@ import { loadContextInspectorState, parseSteeringNoteInput } from '../context-bl
 import { requireVisibleConversationRow } from './conversations.js'
 import { buildCurrentTimeBlock } from '../current-time.js'
 import { findProjectRow } from './projects.js'
+import { findProjectAccess } from '../project-access.js'
 import { MEMORY_AUTO_EXTRACT_GUIDANCE, buildMemoryPromptBlock, getMemorySettings } from '../memories.js'
 import { buildUserInstructionsPromptBlock } from '../user-instructions.js'
 import { buildOrgSkillsAndPluginsPromptBlock } from '../org-skills.js'
@@ -47,9 +48,11 @@ const UNCOUNTED_ATTACHMENTS_NOTE = 'attachment content tokens are not counted in
 function sanitizeBlocksForViewer(
   blocks: ContextBlockEntry[],
   isCreator: boolean,
+  hideProject: boolean,
 ): ContextBlockEntry[] {
   const out: ContextBlockEntry[] = []
   for (const block of blocks) {
+    if (hideProject && block.id.startsWith('project-')) continue
     if (!isCreator && (block.id === 'steering-note' || block.kind === 'steering')) {
       continue
     }
@@ -73,15 +76,16 @@ function sanitizeBlocksForViewer(
 function sanitizeSnapshotForViewer(
   snapshot: ContextSnapshot | null,
   isCreator: boolean,
+  hideProject: boolean,
 ): ContextSnapshot | null {
   if (!snapshot) return null
-  const blocks = sanitizeBlocksForViewer(snapshot.blocks, isCreator)
-  const dropped = sanitizeBlocksForViewer(snapshot.dropped, isCreator)
+  const blocks = sanitizeBlocksForViewer(snapshot.blocks, isCreator, hideProject)
+  const dropped = sanitizeBlocksForViewer(snapshot.dropped, isCreator, hideProject)
   return {
     ...snapshot,
     blocks,
     dropped,
-    totalEstimatedTokens: isCreator
+    totalEstimatedTokens: isCreator && !hideProject
       ? snapshot.totalEstimatedTokens
       : blocks.reduce(
           (sum, block) => (block.status === 'dropped' ? sum : sum + (block.estimatedTokens ?? 0)),
@@ -93,9 +97,14 @@ function sanitizeSnapshotForViewer(
 function sanitizeDiffForViewer(
   diff: ContextSnapshotDiff | null,
   isCreator: boolean,
+  hideProject: boolean,
 ): ContextSnapshotDiff | null {
-  if (!diff || isCreator) return diff
-  const items = diff.items.filter((item) => item.id !== 'steering-note')
+  if (!diff || (isCreator && !hideProject)) return diff
+  const items = diff.items.filter(
+    (item) =>
+      (isCreator || item.id !== 'steering-note') &&
+      !(hideProject && item.id.startsWith('project-')),
+  )
   return {
     ...diff,
     items,
@@ -117,10 +126,16 @@ export function registerContextInspectorRoutes(app: FastifyInstance, db: Db): vo
         )
         const state = await loadContextInspectorState(db, session.org.id, conversation.id)
         const isCreator = conversation.user_id === session.user.id
+        // A shared chat does not share its project: block labels name it. The
+        // blocks may come from an earlier project, so access now proves nothing.
+        const hideProject =
+          !isCreator ||
+          (conversation.project_id !== null &&
+            !(await findProjectAccess(db, session.user.id, conversation.project_id)))
         return reply.send({
-          latest: sanitizeSnapshotForViewer(state.latest, isCreator),
-          previous: sanitizeSnapshotForViewer(state.previous, isCreator),
-          diff: sanitizeDiffForViewer(state.diff, isCreator),
+          latest: sanitizeSnapshotForViewer(state.latest, isCreator, hideProject),
+          previous: sanitizeSnapshotForViewer(state.previous, isCreator, hideProject),
+          diff: sanitizeDiffForViewer(state.diff, isCreator, hideProject),
           steeringNote: isCreator ? (conversation.steering_note ?? null) : null,
           steeringNoteBudgetTokens: isCreator ? (conversation.steering_note_budget_tokens ?? null) : null,
         })
@@ -174,7 +189,7 @@ export function registerContextInspectorRoutes(app: FastifyInstance, db: Db): vo
             : null
 
         const project = conversation.project_id
-          ? await findProjectRow(db, session.org.id, conversation.project_id)
+          ? await findProjectRow(db, session.org.id, conversation.project_id, session.user.id)
           : undefined
         const [memorySettings, memoryBlock, userInstructionsBlock, orgSkillsBlock, orgPolicyBlock] =
           await Promise.all([

@@ -24,7 +24,8 @@ import {
   uploadProjectAttachment,
 } from '../api.js'
 import { SavedPromptManager } from './SavedPrompts.js'
-import { Banner, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import { ProjectSharingDialog } from './ProjectSharing.js'
+import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 
 /** The heading of a sidebar section, which opens and closes it. */
 export function SidebarSectionToggle({
@@ -61,7 +62,6 @@ interface ProjectsPanelProps {
   /** The open chat. Its project opens so the chat is in view. */
   selectedChat: Conversation | undefined
   activeProjectId: string | null
-  canManageProjects: boolean
   onOpenProject: (id: string) => void
   /** Re-fetch the project list (after create). */
   onProjectsChanged: () => void
@@ -73,7 +73,6 @@ export function ProjectsPanel({
   renderChat,
   selectedChat,
   activeProjectId,
-  canManageProjects,
   onOpenProject,
   onProjectsChanged,
 }: ProjectsPanelProps) {
@@ -131,25 +130,23 @@ export function ProjectsPanel({
           open={sectionOpen}
           onOpenChange={setSectionOpen}
         />
-        {canManageProjects ? (
-          <button
-            type="button"
-            className="sidebar-filter-btn"
-            aria-label="New project"
-            title="Create a project with shared files and custom instructions"
-            onClick={() => {
-              setSectionOpen(true)
-              setCreatingOpen((open) => !open)
-            }}
-          >
-            {creatingOpen ? 'Close' : '+ New'}
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="sidebar-filter-btn"
+          aria-label="New project"
+          title="Create a project with its own files and custom instructions"
+          onClick={() => {
+            setSectionOpen(true)
+            setCreatingOpen((open) => !open)
+          }}
+        >
+          {creatingOpen ? 'Close' : '+ New'}
+        </button>
       </div>
 
       {sectionOpen ? (
         <div className="sidebar-projects-body">
-          {creatingOpen && canManageProjects ? (
+          {creatingOpen ? (
             <form className="stack sidebar-project-form" onSubmit={handleCreate}>
               <div className="field">
                 <label htmlFor="project-new-name">New project</label>
@@ -179,7 +176,7 @@ export function ProjectsPanel({
           {projects.length === 0 ? (
             <EmptyState
               title="No projects yet"
-              description="Group chats with shared knowledge files and custom instructions."
+              description="Group chats with their own files and custom instructions. A new project is private until you share it."
               className="compact-empty"
             />
           ) : (
@@ -211,7 +208,7 @@ export function ProjectsPanel({
                         <span className="sidebar-conv-sub sidebar-project-sub">
                           {chats.length} {chats.length === 1 ? 'chat' : 'chats'} ·{' '}
                           {project.attachmentCount}{' '}
-                          {project.attachmentCount === 1 ? 'file' : 'files'}
+                          {project.attachmentCount === 1 ? 'file' : 'files'} · {project.shared ? 'Shared' : 'Private'}
                         </span>
                       </button>
                       <button
@@ -247,11 +244,15 @@ export function ProjectsPanel({
   )
 }
 
+function accessLabel(project: Project): string {
+  if (project.access !== 'manage') return 'Shared with you'
+  return project.shared ? 'Shared' : 'Private'
+}
+
 export interface ProjectWorkspaceProps {
   project: Project
   conversations: Conversation[]
   selectedConversationId: string | null
-  canManageProjects: boolean
   onSelectConversation: (id: string) => void
   onStartNewChatInProject: (projectId: string) => void
   onProjectsChanged: () => void
@@ -268,13 +269,15 @@ export function ProjectWorkspace({
   project,
   conversations,
   selectedConversationId,
-  canManageProjects,
   onSelectConversation,
   onStartNewChatInProject,
   onProjectsChanged,
   onConversationsChanged,
   onClose,
 }: ProjectWorkspaceProps) {
+  const canEdit = project.access !== 'use'
+  const canManage = project.access === 'manage'
+  const [sharingOpen, setSharingOpen] = useState(false)
   const [editName, setEditName] = useState(project.name)
   const [editDescription, setEditDescription] = useState(project.description ?? '')
   const [editInstructions, setEditInstructions] = useState(project.instructions ?? '')
@@ -338,7 +341,7 @@ export function ProjectWorkspace({
 
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!canManageProjects || editBusy) return
+    if (!canEdit || editBusy) return
     const name = editName.trim()
     if (!name) {
       setEditError('Name is required')
@@ -365,7 +368,7 @@ export function ProjectWorkspace({
   }
 
   async function uploadFiles(fileList: FileList | File[] | null) {
-    if (!canManageProjects || !fileList || fileList.length === 0 || attaching) return
+    if (!canEdit || !fileList || fileList.length === 0 || attaching) return
     setAttaching(true)
     setAttachError('')
     const failures: string[] = []
@@ -396,7 +399,7 @@ export function ProjectWorkspace({
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault()
     setDragOver(false)
-    if (!canManageProjects) return
+    if (!canEdit) return
     void uploadFiles(event.dataTransfer?.files ?? null)
   }
 
@@ -417,7 +420,7 @@ export function ProjectWorkspace({
   }
 
   async function handleDeleteAttachment(attachment: ChatAttachment) {
-    if (!canManageProjects) return
+    if (!canEdit) return
     setAttachError('')
     try {
       await deleteProjectAttachment(project.id, attachment.id)
@@ -430,7 +433,7 @@ export function ProjectWorkspace({
   }
 
   async function handleDeleteProject() {
-    if (!canManageProjects || deleteBusy) return
+    if (!canManage || deleteBusy) return
     setDeleteBusy(true)
     try {
       await deleteProject(project.id)
@@ -470,9 +473,12 @@ export function ProjectWorkspace({
     <section className="drawer project-workspace" aria-label={`Project: ${project.name}`}>
       <div className="drawer-header view-header">
         <div className="project-workspace-title">
-          <strong>{project.name}</strong>
+          <span className="settings-item-title-row">
+            <strong>{project.name}</strong>
+            <Tag tone="neutral">{accessLabel(project)}</Tag>
+          </span>
           <span className="muted small">
-            {project.description || 'Shared knowledge files, custom instructions, and project chats'}
+            {project.description || 'Knowledge files, custom instructions, and project chats'}
           </span>
         </div>
         <ButtonGroup>
@@ -483,11 +489,19 @@ export function ProjectWorkspace({
           >
             + New chat in project
           </button>
+          {canManage ? <Button onClick={() => setSharingOpen(true)}>Share</Button> : null}
           <button type="button" className="ghost" onClick={onClose}>
             Close
           </button>
         </ButtonGroup>
       </div>
+      {sharingOpen ? (
+        <ProjectSharingDialog
+          project={project}
+          onClose={() => setSharingOpen(false)}
+          onSaved={onProjectsChanged}
+        />
+      ) : null}
 
       <div className="project-workspace-body">
         <div className="project-workspace-grid">
@@ -496,7 +510,7 @@ export function ProjectWorkspace({
               title={`Project files (${attachments.length}/50)`}
               description="Files attached here are automatically indexed into searchable passages across all 50 files and cited inline during project conversations (DOCX, XLSX, PPTX, PDF, CSV, TSV, JSON, MD, TXT, and images up to 5 MB each)."
               actions={
-                canManageProjects ? (
+                canEdit ? (
                   <>
                     <input
                       ref={fileInputRef}
@@ -516,12 +530,12 @@ export function ProjectWorkspace({
                     </button>
                   </>
                 ) : (
-                  <Tag tone="neutral">Read-only (admin manages files)</Tag>
+                  <Tag tone="neutral">Read only</Tag>
                 )
               }
             >
               {attachError ? <Banner tone="danger">{attachError}</Banner> : null}
-              {canManageProjects ? (
+              {canEdit ? (
                 <div
                   className={`project-dropzone${dragOver ? ' drag-over' : ''}`}
                   onDragOver={(e) => {
@@ -587,7 +601,7 @@ export function ProjectWorkspace({
                           >
                             Download
                           </button>
-                          {canManageProjects ? (
+                          {canEdit ? (
                             <button
                               type="button"
                               className="ghost danger small"
@@ -688,7 +702,7 @@ export function ProjectWorkspace({
 
             <SectionCard
               title={`Conversations (${projectConversations.length})`}
-              description="Every chat in this project inherits its shared files, custom instructions, and project prompts."
+              description="Every chat in this project uses its files, custom instructions, and project prompts."
             >
               {projectConversations.length === 0 ? (
                 <EmptyState
@@ -728,7 +742,7 @@ export function ProjectWorkspace({
                   <input
                     id="project-ws-name"
                     value={editName}
-                    disabled={!canManageProjects}
+                    disabled={!canEdit}
                     onChange={(event) => setEditName(event.target.value)}
                   />
                 </div>
@@ -737,7 +751,7 @@ export function ProjectWorkspace({
                   <input
                     id="project-ws-description"
                     value={editDescription}
-                    disabled={!canManageProjects}
+                    disabled={!canEdit}
                     placeholder="What is this project about?"
                     onChange={(event) => setEditDescription(event.target.value)}
                   />
@@ -747,7 +761,7 @@ export function ProjectWorkspace({
                   <textarea
                     id="project-ws-instructions"
                     value={editInstructions}
-                    disabled={!canManageProjects}
+                    disabled={!canEdit}
                     rows={6}
                     placeholder="Guidance applied to every conversation in this project, e.g. “Cite sources from the attached specs and keep answers concise.”"
                     onChange={(event) => setEditInstructions(event.target.value)}
@@ -759,12 +773,12 @@ export function ProjectWorkspace({
                     Saved.
                   </Banner>
                 ) : null}
-                {canManageProjects ? (
+                {canEdit ? (
                   <ButtonGroup>
                     <button type="submit" className="primary" disabled={editBusy}>
                       {editBusy ? 'Saving…' : 'Save project'}
                     </button>
-                    {confirmDelete ? (
+                    {!canManage ? null : confirmDelete ? (
                       <>
                         <button
                           type="button"
@@ -801,6 +815,7 @@ export function ProjectWorkspace({
               <SavedPromptManager
                 title="Project prompts"
                 prompts={projectPrompts}
+                readOnly={!canEdit}
                 onCreate={async (input) => {
                   const created = await createProjectPrompt(project.id, {
                     name: input.name,

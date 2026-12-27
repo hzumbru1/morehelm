@@ -2151,7 +2151,7 @@ export function registerChatRoutes(
       const basePromptText =
         text.length > 0 ? text : 'Please look at the attached file(s) and help with them.'
       const project = conversation.project_id
-        ? await findProjectRow(db, actor.orgId, conversation.project_id)
+        ? await findProjectRow(db, actor.orgId, conversation.project_id, actor.userId)
         : null
       const projectAttachments: PromptAttachment[] = []
       let projectRagBlock: string | null = null
@@ -2926,6 +2926,7 @@ export function registerChatRoutes(
           browserBridge: browserBridgeEnabled,
           mcpSignature,
           sharedModelSlug,
+          projectId: project?.id ?? null,
           approvalMode: conversationApprovalMode,
           deviceSandboxMode,
           allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,

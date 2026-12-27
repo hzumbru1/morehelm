@@ -1615,7 +1615,6 @@ export function App() {
               devices={devices}
               projects={projects}
               activeProjectId={pane === 'project' ? selectedProjectId : null}
-              canManageProjects={canViewAudit}
               onOpenProject={handleOpenProject}
               onProjectsChanged={() => void refreshProjects()}
               selectedId={pane === null ? selectedConversationId : null}
@@ -2012,7 +2011,6 @@ export function App() {
                     project={activeProject}
                     conversations={conversations}
                     selectedConversationId={selectedConversationId}
-                    canManageProjects={canViewAudit}
                     onSelectConversation={handleSelectConversation}
                     onStartNewChatInProject={(projId) => handleOpenNewChat(undefined, false, projId)}
                     onProjectsChanged={() => void refreshProjects()}

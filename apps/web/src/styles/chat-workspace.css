@@ -4615,6 +4615,10 @@ button.search-hit:hover {
   min-width: 0;
 }
 
+.project-share-level {
+  width: 140px;
+}
+
 .project-dropzone {
   display: flex;
   flex-direction: column;

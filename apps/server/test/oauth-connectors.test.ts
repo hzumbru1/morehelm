@@ -299,12 +299,16 @@ describe('built-in OAuth 2.1 + PKCE connector store (schema v50)', () => {
     expect(remaining).toBeUndefined()
   })
 
-  it('#112: project knowledge writes require org owner/admin and enforce size caps', async () => {
+  it('#112: project knowledge writes require edit access and enforce size caps', async () => {
     const projectId = `proj_${newId()}`
     await db.run(
       `INSERT INTO projects (id, org_id, name, instructions, created_at, updated_at)
        VALUES ($1, $2, 'Test Proj', '', $3, $3)`,
       [projectId, orgId, nowIso()],
+    )
+    await db.run(
+      `INSERT INTO project_shares (id, org_id, project_id, level, created_at) VALUES ($1, $2, $3, 'use', $4)`,
+      [newId(), orgId, projectId, nowIso()],
     )
     const memberDenied = await injectJson(app, memberA, 'POST', `/api/projects/${projectId}/knowledge`, {
       title: 'Inject',

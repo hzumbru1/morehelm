@@ -39,10 +39,9 @@ hub backups automatically (the backup format is derived from
   never returned to anyone else by any endpoint, including the combined
   composer read.
 - **Project prompts follow the project rules** in `docs/projects.md`:
-  any org member may view a project, and projects have no owner/admin
-  edit gate (any org member may manage a project), so any org member may
-  list, create, update and delete a project's prompts. A project in
-  another org is indistinguishable from a missing one (404).
+  people who can use a project may list its prompts, and people who can
+  edit it may create, update and delete them. A project without access is
+  indistinguishable from a missing one (404).
 
 Audit: `saved_prompt.create` / `saved_prompt.update` /
 `saved_prompt.delete`, with the name and scope (and project id) in the

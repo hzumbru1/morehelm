@@ -41,6 +41,7 @@ import type {
 } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
+import { findProjectAccess } from './project-access.js'
 import { AUDIT_ACTIONS, writeAudit } from './audit.js'
 import { createNotification } from './notifications.js'
 import { nextRunAfter } from './schedule.js'
@@ -364,6 +365,10 @@ export async function fireScheduledTask(
     }
   } else {
     try {
+      // The project may be gone, or no longer shared with the task's owner.
+      const projectAccess = task.project_id
+        ? await findProjectAccess(db, task.user_id, task.project_id)
+        : null
       const created = await createConversation(
         db,
         { orgId: task.org_id, userId: task.user_id },
@@ -374,7 +379,7 @@ export async function fireScheduledTask(
           ...(task.model ? { model: task.model } : {}),
           ...(task.cwd ? { cwd: task.cwd } : {}),
           planMode: task.plan_mode === 1,
-          ...(task.project_id ? { projectId: task.project_id } : {}),
+          ...(projectAccess ? { projectId: task.project_id } : {}),
         },
         null,
       )

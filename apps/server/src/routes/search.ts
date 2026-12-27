@@ -33,6 +33,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { SearchHit, SearchResponse } from '@morehelm/shared'
 import type { Db } from '../db.js'
+import { loadProjectAccess } from '../project-access.js'
 import { requireSession, sendError } from '../tenancy.js'
 
 /** Shortest query that is actually searched (shorter input returns no hits). */
@@ -103,6 +104,7 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
         return reply.send({ query, hits: [], total: 0 } satisfies SearchResponse)
       }
 
+      const projectIds = [...(await loadProjectAccess(db, session.user.id)).keys()]
       const [messageRows, conversationRows, projectRows] = await Promise.all([
         db.all<MessageHitRow>(
           `SELECT m.id AS message_id, m.conversation_id, c.title AS conversation_title,
@@ -155,10 +157,11 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
              FROM projects p
              LEFT JOIN orgs o ON o.id = p.org_id
             WHERE p.org_id = ANY($1)
+              AND p.id = ANY($5)
               AND p.search_vector @@ websearch_to_tsquery('english', $2)
             ORDER BY rank DESC, p.updated_at DESC
             LIMIT $4`,
-          [orgIds, query, HEADLINE_OPTIONS, limit],
+          [orgIds, query, HEADLINE_OPTIONS, limit, projectIds],
         ),
       ])
 

@@ -128,6 +128,13 @@ describe('pending slices API (Slices 37, 38, 39, 46)', () => {
       })
       expect(projRes.statusCode).toBe(200)
       const projectId = (projRes.json() as { id: string }).id
+      const shared = await app.inject({
+        method: 'PUT',
+        url: `/api/projects/${projectId}/sharing`,
+        headers: { cookie: aliceCookie },
+        payload: { workspace: 'use', people: [], groups: [] },
+      })
+      expect(shared.statusCode).toBe(200)
 
       const createKnowledge = await app.inject({
         method: 'POST',

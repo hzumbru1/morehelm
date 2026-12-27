@@ -79,6 +79,8 @@ export interface MemberCleanupSummary {
   scimTokensRevoked: number
   /** Live Chrome extension pairing tokens for the removed member, now revoked. */
   browserExtensionTokensRevoked: number
+  /** Projects the member owned, now managed by workspace owners and admins. */
+  projectsReleased: number
   /** Devices the member owns in the org, now disconnected with no stored connection config (#56). */
   devicesDisconnected: number
   /** Sealed local-provider API keys on those devices, now deleted (#56). */
@@ -91,7 +93,7 @@ export interface MemberCleanupSummary {
 
 /**
  * Remove a member's org-scoped membership, credentials, memories, instructions,
- * private prompts, group memberships, shares, unclaimed pairing codes, and
+ * private prompts, group memberships, conversation and project shares, unclaimed pairing codes, and
  * disable/fail their org-scoped background tasks/queued prompts. Unused
  * invites and SCIM tokens they created are revoked (#55); devices they own
  * in the org are disconnected with their sealed Open Terminal and
@@ -127,6 +129,13 @@ export async function cleanupOrgMemberData(
   await tx.run('DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2', [orgId, userId])
   await tx.run(
     'DELETE FROM conversation_shares WHERE org_id = $1 AND shared_with_user_id = $2',
+    [orgId, userId],
+  )
+  await tx.run('DELETE FROM project_shares WHERE org_id = $1 AND user_id = $2', [orgId, userId])
+  // Their projects lose their owner instead of being deleted: chats and
+  // shares keep working, and workspace owners and admins manage them now.
+  const projectsReleased = await tx.run(
+    'UPDATE projects SET owner_user_id = NULL WHERE org_id = $1 AND owner_user_id = $2',
     [orgId, userId],
   )
   await tx.run(
@@ -473,6 +482,7 @@ export async function cleanupOrgMemberData(
     invitesRevoked,
     scimTokensRevoked,
     browserExtensionTokensRevoked,
+    projectsReleased,
     devicesDisconnected,
     localProviderKeysCleared,
     endedOwnedDeviceGrants,
