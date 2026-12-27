@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type {
   Device,
   DeviceLocalProvider,
@@ -26,6 +26,7 @@ import {
   removeDeliveredProviderCredential,
 } from '../api.js'
 import {
+  checkQueue,
   computerProblem,
   countModels,
   keyProviderName,
@@ -77,34 +78,49 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   const [hubTerminal, setHubTerminal] = useState<HubOpenTerminalStatus | null>(null)
   const [error, setError] = useState('')
   const [credentialsError, setCredentialsError] = useState('')
-  const [notice, setNotice] = useState('')
+  // One message at a time, shown on the computer it is about or at the top of
+  // the page, so an old one never contradicts what happened since.
+  const [notice, setNotice] = useState<{ text: string; deviceId?: string } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [changes, setChanges] = useState(0)
   const [adding, setAdding] = useState<AddModelsStep | null>(null)
   const [sharing, setSharing] = useState<SharedModelDraft | null>(null)
-  const latestLoad = useRef<Record<string, number>>({})
+  const leaving = useRef(new AbortController())
 
-  const loadComputer = useCallback(async (id: string) => {
-    const load = (latestLoad.current[id] ?? 0) + 1
-    latestLoad.current[id] = load
-    setComputers((all) => ({ ...all, [id]: { ...(all[id] ?? UNKNOWN), loading: true } }))
-    const [listed, servers] = await Promise.allSettled([
-      getDeviceProviders(id),
-      listDeviceLocalProviders(id),
-    ])
-    if (latestLoad.current[id] !== load) return
-    setComputers((all) => ({
-      ...all,
-      [id]: {
-        loading: false,
-        listed: listed.status === 'fulfilled' ? listed.value : null,
-        servers: servers.status === 'fulfilled' ? servers.value : [],
-        error:
-          listed.status === 'fulfilled' ? (listed.value.error ?? '') : errorMessage(listed.reason),
-        serversError: servers.status === 'fulfilled' ? '' : errorMessage(servers.reason),
-      },
-    }))
+  useEffect(() => {
+    leaving.current = new AbortController()
+    return () => leaving.current.abort()
   }, [])
+
+  const [checkComputer] = useState(() =>
+    checkQueue(3, async (id, isOutdated) => {
+      const { signal } = leaving.current
+      if (signal.aborted) return
+      const [listed, servers] = await Promise.allSettled([
+        getDeviceProviders(id, signal),
+        listDeviceLocalProviders(id),
+      ])
+      if (signal.aborted || isOutdated()) return
+      setComputers((all) => ({
+        ...all,
+        [id]: {
+          loading: false,
+          listed: listed.status === 'fulfilled' ? listed.value : null,
+          servers: servers.status === 'fulfilled' ? servers.value : [],
+          error:
+            listed.status === 'fulfilled'
+              ? (listed.value.error ?? '')
+              : errorMessage(listed.reason),
+          serversError: servers.status === 'fulfilled' ? '' : errorMessage(servers.reason),
+        },
+      }))
+    }),
+  )
+
+  const [loadComputer] = useState(() => (id: string, first?: boolean) => {
+    setComputers((all) => ({ ...all, [id]: { ...(all[id] ?? UNKNOWN), loading: true } }))
+    checkComputer(id, first)
+  })
 
   useEffect(() => {
     let cancelled = false
@@ -117,7 +133,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
           .sort((a, b) => Number(a.status === 'offline') - Number(b.status === 'offline'))
         setDevices(owned)
         setError('')
-        for (const device of owned) void loadComputer(device.id)
+        for (const device of owned) loadComputer(device.id)
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(errorMessage(err))
@@ -149,9 +165,9 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     if (busy) return
     setBusy(key)
     setError('')
-    setNotice('')
+    setNotice(null)
     try {
-      setNotice(await work())
+      setNotice({ text: await work() })
       reload()
     } catch (err: unknown) {
       setError(providerActionError(err))
@@ -160,12 +176,10 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     }
   }
 
-  const savedKeys = credentials.map((row) => row.provider)
-
   return (
     <>
       {error ? <Banner tone="danger">{error}</Banner> : null}
-      {notice ? <Banner tone="ok">{notice}</Banner> : null}
+      {notice && !notice.deviceId ? <Banner tone="ok">{notice.text}</Banner> : null}
 
       <SectionCard
         title="Models on your computers"
@@ -212,11 +226,10 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
               key={device.id}
               device={device}
               state={computers[device.id] ?? UNKNOWN}
-              savedKeys={savedKeys}
-              onReload={() => {
-                setNotice('')
-                void loadComputer(device.id)
-              }}
+              savedKeys={credentials}
+              notice={notice?.deviceId === device.id ? notice.text : ''}
+              onNotice={(text) => setNotice(text ? { text, deviceId: device.id } : null)}
+              onReload={() => loadComputer(device.id, true)}
               onOpen={setAdding}
               onShare={setSharing}
             />
@@ -229,17 +242,17 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
         draft={sharing}
         onDraftClose={() => setSharing(null)}
         onChanged={() => {
-          setNotice('')
+          setNotice(null)
           reload()
         }}
-        onSaved={setNotice}
+        onSaved={(text) => setNotice({ text })}
       />
 
       {credentialsError ? <Banner tone="danger">{credentialsError}</Banner> : null}
       {credentials.length > 0 ? (
         <SectionCard
           title="Saved API keys"
-          description="Stored encrypted and never shown again. Chats on this hub use them right away. Send a key to each other computer that should use it."
+          description="Stored encrypted and never shown again. Chats on this hub use them right away. Sending a key to another computer saves a copy in that computer's OpenCode settings, and every chat there can use it until you remove it."
         >
           <div className="settings-stack-sm">
             {credentials.map((row) => (
@@ -280,16 +293,20 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
           computers={computers}
           onStep={setAdding}
           onClose={() => setAdding(null)}
-          onReloadComputer={(id) => void loadComputer(id)}
+          onReloadComputer={(id) => {
+            setNotice(null)
+            loadComputer(id, true)
+          }}
           onShare={(draft) => {
             setAdding(null)
             setSharing(draft ?? NEW_SHARED_MODEL)
           }}
-          onSaved={(message) => {
+          onSaved={(text, deviceId) => {
             setAdding(null)
             setError('')
-            setNotice(message)
-            reload()
+            setNotice({ text, deviceId })
+            if (deviceId) loadComputer(deviceId, true)
+            else reload()
           }}
         />
       ) : null}
@@ -300,17 +317,28 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
 interface ComputerModelsProps {
   device: Device
   state: ComputerState
-  savedKeys: string[]
+  savedKeys: ProviderCredential[]
+  /** What the last action on this computer did, empty once anything else happens. */
+  notice: string
+  onNotice: (text: string) => void
   onReload: () => void
   onOpen: (step: AddModelsStep) => void
   onShare: (draft: SharedModelDraft) => void
 }
 
 /** One computer: where its models come from, or one sentence on what is wrong. */
-function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }: ComputerModelsProps) {
+function ComputerModels({
+  device,
+  state,
+  savedKeys,
+  notice,
+  onNotice,
+  onReload,
+  onOpen,
+  onShare,
+}: ComputerModelsProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   /**
    * The computer's copy changed since it was sent, so the hub refused (409).
    * The offer to overwrite it is always for exactly that refusal
@@ -327,7 +355,9 @@ function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }:
   const waiting = state.loading && !listed && !state.error
   const sources = modelSources(remote, listed, servers, savedKeys)
   const total = new Set(
-    sources.flatMap((source) => (source.problem ? [] : source.models.map((model) => model.id))),
+    sources.flatMap((source) =>
+      source.problem || source.savedOnly ? [] : source.models.map((model) => model.id),
+    ),
   ).size
 
   async function act(
@@ -340,10 +370,10 @@ function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }:
     if (busy) return
     setBusy(key)
     setError('')
-    setNotice('')
+    onNotice('')
     setRefused(null)
     try {
-      setNotice(await work(force))
+      onNotice(await work(force))
       onReload()
     } catch (err: unknown) {
       // A disconnected computer answers 409 too, and forcing would not help there.
@@ -371,7 +401,7 @@ function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }:
       async (force) => {
         if (source.key) await deliverProviderCredentialToDevice(device.id, source.id, force)
         else await deliverLocalProviderToDevice(device.id, source.id, force)
-        return `Sent ${label(source)} to ${device.name}. Chats on it can now use it.`
+        return `Sent ${label(source)} to ${device.name}.`
       },
       {
         message: `${device.name} already has its own copy of ${label(source)}. Sending yours replaces it.`,
@@ -481,7 +511,7 @@ function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }:
                 {canSend ? (
                   !sent ? (
                     <Tag tone="warn">Not on this computer yet</Tag>
-                  ) : server?.deliveredStale ? (
+                  ) : source.stale ? (
                     <Tag tone="warn">Changed since it was sent</Tag>
                   ) : null
                 ) : null}
@@ -490,6 +520,12 @@ function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }:
                 {source.from}
                 {server?.hasApiKey ? ' · API key saved' : ''}
               </span>
+              {source.key && !sent ? (
+                <span className="muted small">
+                  Sending saves a copy in this computer&apos;s OpenCode settings. Every chat on it can
+                  use the key until you remove it.
+                </span>
+              ) : null}
               {source.problem ? <span className="muted small">{source.problem}</span> : null}
               {source.models.length > 0 ? (
                 <details className="providers-models">
@@ -516,7 +552,7 @@ function ComputerModels({ device, state, savedKeys, onReload, onOpen, onShare }:
             </div>
             {server || source.key ? (
               <ButtonGroup>
-                {canSend && (!sent || server?.deliveredStale) ? (
+                {canSend && (!sent || source.stale) ? (
                   <Button size="sm" disabled={busy !== null} onClick={() => send(source)}>
                     {busy === `send:${source.id}`
                       ? 'Sending…'

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { DeviceLocalProvider, DeviceProviders } from '@morehelm/shared'
-import { computerProblem, modelSources } from '../apps/web/src/computer-models.ts'
+import { checkQueue, computerProblem, modelSources } from '../apps/web/src/computer-models.ts'
 
 const model = (id: string) => ({ id, name: id })
 const server = (extra: Partial<DeviceLocalProvider> = {}): DeviceLocalProvider => ({
@@ -32,7 +32,7 @@ const listed = (extra: Partial<DeviceProviders> = {}): DeviceProviders => ({
 })
 
 test("a remote computer's one agent row is split by where each model comes from", () => {
-  const sources = modelSources(true, listed(), [server({ delivered: true })], ['openai'])
+  const sources = modelSources(true, listed(), [server({ delivered: true })], [])
   assert.deepEqual(
     sources.map((s) => [s.id, s.name, s.from, s.models.length]),
     [
@@ -58,6 +58,72 @@ test('a saved key is offered to a remote computer only when it has none of its o
   assert.deepEqual(keys(true), ['anthropic', 'groq'])
   assert.deepEqual(keys(true, 'open-terminal is unreachable'), ['groq'])
   assert.deepEqual(keys(false), [])
+})
+
+test('a key replaced after it was sent is marked as changed on that computer', () => {
+  const sent = (updatedAt: string) =>
+    modelSources(
+      true,
+      listed({
+        credentials: [
+          {
+            provider: 'anthropic',
+            hubStored: true,
+            delivered: true,
+            deliveredAt: '2026-01-02T00:00:00.000Z',
+            deviceModels: 1,
+          },
+        ],
+      }),
+      [],
+      [{ provider: 'anthropic', updatedAt }],
+    ).find((s) => s.key)?.stale
+  assert.equal(sent('2026-01-01T00:00:00.000Z'), false)
+  assert.equal(sent('2026-01-03T00:00:00.000Z'), true)
+})
+
+test('a server that is not on the computer yet shows its saved models without counting them', () => {
+  const custom = server({ provider: 'llamacpp', kind: 'custom', models: ['alpha', 'lab/beta'] })
+  const [saved] = modelSources(true, listed(), [custom], [])
+  assert.deepEqual(saved?.models.map((m) => m.id), ['llamacpp/alpha', 'llamacpp/lab/beta'])
+  assert.equal(saved?.savedOnly, true)
+  const [reported] = modelSources(
+    true,
+    listed({
+      providers: [
+        { id: 'opencode', name: 'OpenCode', available: true, models: [model('llamacpp/alpha')] },
+      ],
+    }),
+    [{ ...custom, delivered: true }],
+    [],
+  )
+  assert.deepEqual(reported?.models.map((m) => m.id), ['llamacpp/alpha'])
+  assert.equal(reported?.savedOnly, false)
+})
+
+test('computers are checked a few at a time, and never twice at once', async () => {
+  const started: string[] = []
+  const finish = new Map<string, () => void>()
+  const outdated: string[] = []
+  const check = checkQueue(2, async (id, isOutdated) => {
+    started.push(id)
+    await new Promise<void>((resolve) => finish.set(id, resolve))
+    if (isOutdated()) outdated.push(id)
+  })
+  const done = async (id: string) => {
+    finish.get(id)!()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  for (const id of ['a', 'b', 'c', 'd']) check(id)
+  assert.deepEqual(started, ['a', 'b'])
+  check('d', true) // someone is waiting for this one
+  check('a') // changed while its check runs: check again afterwards
+  await done('a')
+  assert.deepEqual(started, ['a', 'b', 'd'])
+  assert.deepEqual(outdated, ['a'])
+  await done('b')
+  await done('d')
+  assert.deepEqual(started, ['a', 'b', 'd', 'c', 'a'])
 })
 
 test('an unreachable computer keeps its saved servers and drops what it cannot run', () => {
@@ -87,6 +153,9 @@ test('a computer problem is one plain sentence', () => {
     ['open-terminal is unreachable: connect ECONNREFUSED 127.0.0.1:9', /can’t reach this computer/],
     ['open-terminal rejected the device token (HTTP 401)', /refused the saved token/],
     ['device is disconnected; reconnect it first', /Reconnect it in Devices/],
+    ['OpenCode is not installed on the hub (opencode acp not found)', /Install it/],
+    ['model discovery timed out; is OpenCode responding on the hub?', /OpenCode did not answer in time/],
+    ['No models are available', /Use Add models/],
     ['something new', /couldn’t list the models/],
   ] as const) {
     assert.match(computerProblem(error), expected)

@@ -158,8 +158,7 @@ crash mid-run would leave the key on disk. Clearing the hub-stored key does
 *not* remove delivered copies — remove them per device first (the delivery
 rows survive so the Providers tab can still offer Remove). A remote device
 with no delivered key and no own key offers no models for that provider,
-exactly as before; `opencode auth login` on the device remains the fallback,
-with guided steps in the Providers tab.
+exactly as before; `opencode auth login` on the device remains the fallback.
 
 **Per-device credential status** in the Providers tab comes from discovery,
 not from reading secrets off the device: `GET
@@ -856,9 +855,12 @@ the equivalent `?auth_token=` query).
   the computer's own setup, a workspace share), or one sentence on what is
   wrong with the hub's exact reason under Details. A stored key the computer
   lacks shows there with **Send to computer** (deliver) and, once sent,
-  **Remove from computer**. Below are the workspace-shared servers and the
-  saved API keys, each only when there are any. **Delete key** clears a
-  stored key (two-step confirm).
+  **Remove from computer**, plus **Send again** when the stored key is newer
+  than the copy sent (`updatedAt` against `deliveredAt`). At most three
+  computers are checked at once, because a browser allows six connections per
+  site and one that does not answer holds its request for 30 seconds. Below
+  are the workspace-shared servers and the saved API keys, each only when
+  there are any. **Delete key** clears a stored key (two-step confirm).
 - **Add models** asks where the models come from, then shows only that form:
   a model server on a computer (with Scan), a server shared with the whole
   workspace, an API key (provider + key + optional env var), or a ChatGPT

@@ -65,7 +65,8 @@ interface AddModelsDialogProps {
   onReloadComputer: (deviceId: string) => void
   /** Open the workspace sharing form, empty or filled in from a server. */
   onShare: (draft?: SharedModelDraft) => void
-  onSaved: (message: string) => void
+  /** `deviceId` is set when only that computer changed. */
+  onSaved: (message: string, deviceId?: string) => void
 }
 
 /** Add models: first the choice, then only the form for that choice. */
@@ -195,9 +196,14 @@ function ServerForm({
   const saved = computers[deviceId]?.servers ?? []
   const provider = kind === 'custom' ? id.trim().toLowerCase() : kind
   const listsModels = kind === 'custom' || (kind === 'unsloth' && remote)
-  const next = remote
-    ? ' Choose Send to computer next to it so chats can use it.'
-    : ' Its models are ready to choose in a chat.'
+  const next = (row: DeviceLocalProvider) =>
+    !remote
+      ? ' Its models are ready to choose in a chat.'
+      : !row.delivered
+        ? ' Choose Send to computer next to it so chats can use it.'
+        : row.deliveredStale
+          ? ' Choose Send again next to it so chats use the change.'
+          : ''
 
   async function run(key: string, work: () => Promise<void>) {
     if (busy) return
@@ -227,14 +233,14 @@ function ServerForm({
 
   const addFound = (row: DiscoveredModelServer) =>
     void run(`${row.provider}:${row.baseUrl}`, async () => {
-      await setDeviceLocalProvider(
+      const added = await setDeviceLocalProvider(
         deviceId,
         row.provider,
         row.kind,
         row.baseUrl,
         row.kind === 'unsloth' && row.models.length > 0 ? row.models.map((m) => m.id) : undefined,
       )
-      setNotice(`Added ${row.label} to ${device?.name}.${next}`)
+      setNotice(`Added ${row.label} to ${device?.name}.${next(added)}`)
       onReloadComputer(deviceId)
     })
 
@@ -250,7 +256,7 @@ function ServerForm({
       return
     }
     void run('save', async () => {
-      await setDeviceLocalProvider(
+      const row = await setDeviceLocalProvider(
         deviceId,
         provider,
         kind,
@@ -264,7 +270,7 @@ function ServerForm({
         // A typed key replaces the saved one, the checkbox removes it, blank keeps it.
         apiKey.trim() || (clearApiKey ? null : undefined),
       )
-      onSaved(`Saved ${serverName({ kind, provider })} for ${device?.name}.${next}`)
+      onSaved(`Saved ${serverName(row)} for ${device?.name}.${next(row)}`, deviceId)
     })
   }
 
@@ -480,7 +486,7 @@ function ServerForm({
   )
 }
 
-function KeyForm({ devices, onStep, onSaved }: AddModelsDialogProps) {
+function KeyForm({ devices, computers, onStep, onSaved }: AddModelsDialogProps) {
   const [choice, setChoice] = useState('openai')
   const [otherId, setOtherId] = useState('')
   const [secret, setSecret] = useState('')
@@ -505,11 +511,16 @@ function KeyForm({ devices, onStep, onSaved }: AddModelsDialogProps) {
     setError('')
     try {
       const saved = await setProviderCredential(id, secret.trim(), variable || undefined)
+      const sentBefore = Object.values(computers).some((computer) =>
+        computer.listed?.credentials?.some((key) => key.provider === id && key.delivered),
+      )
       onSaved(
         `Saved the ${keyProviderName(saved.provider)} key.` +
-          (devices.some((device) => device.kind === 'open-terminal')
-            ? ' Choose Send to computer on each computer that should use it.'
-            : ''),
+          (sentBefore
+            ? ' Computers that have the old key keep using it until you choose Send again there.'
+            : devices.some((device) => device.kind === 'open-terminal')
+              ? ' Choose Send to computer on each computer that should use it.'
+              : ''),
       )
     } catch (err: unknown) {
       setError(providerActionError(err))
