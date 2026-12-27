@@ -95,7 +95,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
-import { chatShortcut, composerSubmitAction, withUnsavedPrompt, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt } from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
@@ -426,8 +426,6 @@ export function Chat({
   const streamText = useMemo(() => timelineText(liveParts), [liveParts])
   /** A finished reply shown from local state until the hub's saved copy replaces it. */
   const pendingReplyRef = useRef<{ message: ChatMessage; attempts: number } | null>(null)
-  /** Message ids on screen when the current run was sent. */
-  const knownMessageIdsRef = useRef<ReadonlySet<string>>(new Set())
   const [permission, setPermission] = useState<PermissionState | null>(null)
   /** The hub's own desktop-approval card, while a run waits on it. */
   const [computerApproval, setComputerApproval] = useState<ComputerApprovalState | null>(null)
@@ -1052,10 +1050,7 @@ export function Chat({
           messagesHydratedForConvRef.current = conversation.id
           setMessages((shown) => withUnsavedPrompt(loaded, shown))
           // Opened or reloaded while the agent works: pick its reply up from the start.
-          if (!isEphemeral && !conversation.sharedWithMe && !runningRef.current) {
-            knownMessageIdsRef.current = new Set(loaded.map((message) => message.id))
-            followActiveRun()
-          }
+          if (!isEphemeral && !conversation.sharedWithMe && !runningRef.current) followActiveRun()
         }
       })
       .catch((err: unknown) => {
@@ -1630,26 +1625,29 @@ export function Chat({
   async function reloadMessages() {
     try {
       const generation = streamGenerationRef.current
+      const turn = turnSeqRef.current
       const pending = pendingReplyRef.current
       const loaded = await listMessages(conversation.id)
       // The reader opened another chat, or sent the next prompt, meanwhile.
-      if (streamGenerationRef.current !== generation || pendingReplyRef.current !== pending) return
-      if (!pending) {
-        setMessages(loaded)
+      if (
+        streamGenerationRef.current !== generation ||
+        turnSeqRef.current !== turn ||
+        pendingReplyRef.current !== pending
+      ) {
         return
       }
-      const known = knownMessageIdsRef.current
-      if (savedReplyArrived({ loaded, known, localText: pending.message.content })) {
+      if (!pending) {
+        setMessages(runningRef.current ? withoutLastReply(loaded) : loaded)
+        return
+      }
+      if (savedReplyArrived(loaded, pending.message.content)) {
         pendingReplyRef.current = null
         setMessages(loaded)
         return
       }
       // The run ends in this tab before the hub has saved the reply (always
       // so after Stop). Keep showing the local copy and look again shortly.
-      setMessages([
-        ...loaded.filter((message) => message.role === 'user' || known.has(message.id)),
-        pending.message,
-      ])
+      setMessages([...withoutLastReply(loaded), pending.message])
       if (pending.attempts >= SAVED_REPLY_ATTEMPTS) return
       pending.attempts += 1
       window.setTimeout(() => {
@@ -1719,6 +1717,9 @@ export function Chat({
     runningRef.current = false
     setRunning(false)
     setBusyNotice(false)
+    // Nobody is waiting for an answer any more.
+    setPermission(null)
+    setComputerApproval(null)
     closeStreamRef.current?.()
     closeStreamRef.current = null
 
@@ -1819,7 +1820,6 @@ export function Chat({
         }
         break
       case 'done':
-        setComputerApproval(null)
         finishRun()
         break
       case 'error':
@@ -2154,12 +2154,14 @@ export function Chat({
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
 
+    // A follow that is still opening would show this run twice.
+    closeStreamRef.current?.()
+    closeStreamRef.current = null
     setFollowOutput(true)
     setError('')
     replyRef.current = EMPTY_REPLY_TIMELINE
     setLiveParts([])
     pendingReplyRef.current = null
-    knownMessageIdsRef.current = new Set(messages.map((message) => message.id))
     setPermission(null)
     setComputerApproval(null)
     setComputerApprovalNotice('')
@@ -2216,13 +2218,19 @@ export function Chat({
         }
       }
     } catch (err) {
+      // The reader opened another chat meanwhile; its state is not ours to change.
+      if (streamGenerationRef.current !== sendGeneration) return
       setError(errorMessage(err))
       runningRef.current = false
       setRunning(false)
+      setMessages((current) => current.filter((message) => message.id !== optimisticId))
+      setInput((current) => restoredDraft(text, current))
+      setPendingAttachments((current) => [...attachments, ...current])
+      // Refused because a reply is already running: show that one.
+      if (!conversation.ephemeral) followActiveRun()
       return
     }
 
-    closeStreamRef.current?.()
     const subscribe = conversation.ephemeral ? subscribeEphemeralEvents : subscribeEvents
     const closeStream = subscribe(conversation.id, handleEvent, (err) => {
       if (!conversation.ephemeral && runningRef.current) {
@@ -2259,7 +2267,9 @@ export function Chat({
       },
       (active) => {
         if (!active) {
+          // Nothing runs and everything is saved, maybe since the history was read.
           if (lost) void settleLostRun(lost)
+          else void reloadMessages()
           return
         }
         following = true
@@ -2268,10 +2278,12 @@ export function Chat({
         setLiveParts([])
         setPermission(null)
         setComputerApproval(null)
-        if (lost) return
-        runningRef.current = true
-        turnSeqRef.current += 1
-        setRunning(true)
+        if (!lost) {
+          runningRef.current = true
+          turnSeqRef.current += 1
+          setRunning(true)
+        }
+        void reloadMessages()
       },
     )
     closeStreamRef.current = closeStream
@@ -2284,18 +2296,15 @@ export function Chat({
       finishRun()
       return
     }
-    const generation = streamGenerationRef.current
-    window.setTimeout(() => {
-      if (streamGenerationRef.current === generation && runningRef.current) followActiveRun(err, attempt)
-    }, RECONNECT_MS * (attempt + 1))
+    const timer = window.setTimeout(() => followActiveRun(err, attempt), RECONNECT_MS * (attempt + 1))
+    // Whatever ends or replaces the stream also calls off the reconnect.
+    closeStreamRef.current = () => window.clearTimeout(timer)
   }
 
   /** The run ended while the connection was down. Its reply is saved, unless the hub stopped. */
   async function settleLostRun(err: Error) {
     finishRun()
     const generation = streamGenerationRef.current
-    // The hub saves the reply a moment after the run ends.
-    await new Promise((resolve) => setTimeout(resolve, 2 * SAVED_REPLY_RETRY_MS))
     const loaded = await listMessages(conversation.id).catch(() => null)
     if (streamGenerationRef.current !== generation || runningRef.current) return
     if (loaded?.at(-1)?.role === 'user') setError(errorMessage(err))
@@ -2303,6 +2312,8 @@ export function Chat({
 
   async function handleStop() {
     if (!runningRef.current) return
+    const turn = turnSeqRef.current
+    const generation = streamGenerationRef.current
     try {
       if (conversation.ephemeral) await cancelEphemeralRun(conversation.id)
       else await cancelRun(conversation.id)
@@ -2310,7 +2321,8 @@ export function Chat({
       // A 404 means the run already ended, which is what the user wanted anyway.
       if (!(err instanceof ApiError && err.status === 404)) setError(errorMessage(err))
     }
-    finishRun()
+    // The next prompt, or another chat, may already be running here.
+    if (turnSeqRef.current === turn && streamGenerationRef.current === generation) finishRun()
   }
 
   async function handlePermission(optionId: string, options?: { allowForChat?: boolean }) {

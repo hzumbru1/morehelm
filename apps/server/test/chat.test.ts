@@ -250,6 +250,91 @@ describe('chat with the mock harness', () => {
     expect((await open()).status).toBe(204)
   })
 
+  /** Hold back one kind of write until the returned function is called. */
+  function holdWrite(matches: (sql: string, params: readonly unknown[]) => boolean): () => void {
+    const run = db.run.bind(db)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    db.run = async (sql, params = []) => {
+      if (matches(sql, params)) await held
+      return run(sql, params)
+    }
+    return () => {
+      db.run = run
+      release()
+    }
+  }
+  const isReplyInsert = (sql: string, params: readonly unknown[]) =>
+    sql.includes('INSERT INTO messages') && params.includes('assistant')
+
+  it('makes a page that opens while a run is starting wait for it', async () => {
+    const release = holdWrite((sql) => sql.includes('INSERT INTO checkpoints'))
+    const sent = postPrompt(app, alice, conversation.id, 'hello')
+    let history: ChatMessage[] = []
+    while (history.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      history = await getMessages(app, alice, conversation.id)
+    }
+
+    const following = openEvents(baseUrl, alice, conversation.id, '?active=1')
+    following.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    release()
+    expect(await sent).toBe(202)
+    const events = await following
+    await waitFor(() => events.events.find((event) => event.type === 'permission.request'))
+    events.close()
+    await events.done.catch(() => {})
+  })
+
+  it('says nothing is running only once the reply is saved', async () => {
+    expect(await postPrompt(app, alice, conversation.id, 'hello')).toBe(202)
+    const release = holdWrite(isReplyInsert)
+    expect(await postPermission(app, alice, conversation.id, MOCK_PERMISSION_ID, 'allow')).toBe(200)
+
+    let answered = false
+    const url = `${baseUrl}/api/conversations/${conversation.id}/events`
+    const following = fetch(`${url}?active=1`, { headers: { cookie: alice.cookie } }).then((res) => {
+      answered = true
+      return res.status
+    })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(answered).toBe(false)
+    // The page that sent the prompt still gets all of a run that ended this fast.
+    const sender = await openEvents(baseUrl, alice, conversation.id)
+    await waitFor(() => sender.events.find((event) => event.type === 'done'))
+
+    release()
+    expect(await following).toBe(204)
+    await sender.done
+    const roles = (await getMessages(app, alice, conversation.id)).map((message) => message.role)
+    expect(roles).toEqual(['user', 'assistant'])
+  })
+
+  it('keeps a stopped reply when the next prompt is sent before it is saved', async () => {
+    expect(await postPrompt(app, alice, conversation.id, 'first')).toBe(202)
+    const release = holdWrite(isReplyInsert)
+    const stopped = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/cancel`,
+      headers: { cookie: alice.cookie },
+    })
+    expect(stopped.statusCode).toBe(200)
+    const sent = postPrompt(app, alice, conversation.id, 'second')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    release()
+    expect(await sent).toBe(202)
+    const events = await openEvents(baseUrl, alice, conversation.id, '?active=1')
+    await waitFor(() => events.events.find((event) => event.type === 'permission.request'))
+    const history = await getMessages(app, alice, conversation.id)
+    expect(history.map((message) => message.role)).toEqual(['user', 'assistant', 'user'])
+    expect(await postPermission(app, alice, conversation.id, MOCK_PERMISSION_ID, 'allow')).toBe(200)
+    await waitFor(() => events.events.find((event) => event.type === 'done'))
+    await events.done
+  })
+
 
   it('streams a mock run, approves the permission, and persists message + usage', async () => {
     const events = await openEvents(baseUrl, alice, conversation.id)

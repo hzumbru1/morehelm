@@ -21,6 +21,22 @@ the live one, so the two agree.
 - An approval card is not a part. It is shown at the end of the live reply,
   which is the point the run is waiting at.
 
+## Following a reply
+
+A page that opens while a reply is running follows it from the start. It asks
+`GET /api/conversations/:id/events?active=1`:
+
+- If a prompt is just starting, or a finished reply is still being saved, the
+  hub waits with its answer.
+- A `200` stream brings the whole running reply again. The page leaves out any
+  part of it that a compaction has already saved.
+- A `204` means nothing is running and everything is saved.
+
+Either way the page then reads the history again, so nothing that changed since
+it opened is missed. A page that loses its connection asks the same question
+until it is back. If a prompt is refused because a reply is already running,
+the text goes back into the message box and the page follows that reply.
+
 ## How it is shown
 
 `apps/web/src/chat-activity.ts` sums up the steps between two stretches of text

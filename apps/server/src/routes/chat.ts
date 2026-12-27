@@ -9,6 +9,7 @@
  * buffered events for that conversation.
  */
 import { createHash } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   ConversationApprovalMode,
@@ -380,6 +381,8 @@ interface Subscriber {
 
 /** How many finished-run event buffers to keep for late subscribers. */
 const RECENT_BUFFER_LIMIT = 50
+/** How often to look whether a run has started or its reply is saved. */
+const RUN_POLL_MS = 50
 /** Periodic session + visibility re-authorization cadence for open chat SSE streams. */
 const CHAT_SSE_REAUTH_INTERVAL_MS = 5_000
 /** Maximum concurrent chat SSE connections one user may hold on one conversation. */
@@ -881,6 +884,8 @@ export function registerChatRoutes(
 ): ChatRoutesHandle {
   const registry = deps.runs ?? createRunRegistry()
   const runs = new Map<string, RunState>()
+  /** Runs that have ended but whose reply is still being saved. */
+  const savingRuns = new Map<string, RunState>()
   /** Active run counts for every org; finite quotas require this count to be zero. */
   const activeOrgRuns = deps.activeOrgRuns ?? new Map<string, number>()
   /** Active run counts for every `(orgId:userId)`; finite per-user quotas require this count to be zero. */
@@ -1069,6 +1074,7 @@ export function registerChatRoutes(
     state.revokeSharedModel?.()
     state.finished = true
     runs.delete(state.conversationId)
+    savingRuns.set(state.conversationId, state)
     state.pendingPermissions.clear()
     state.pendingDetails.clear()
     state.pendingMeta.clear()
@@ -1162,6 +1168,7 @@ export function registerChatRoutes(
       state.releaseUserQuota()
       state.releaseQuota()
       rememberRecent(state.conversationId, state.events)
+      savingRuns.delete(state.conversationId)
       closeSubscribers(state.conversationId)
     }
 
@@ -1956,6 +1963,8 @@ export function registerChatRoutes(
     let preparedRun: HarnessRun | null = null
     const preparedEvents: StreamEvent[] = []
     try {
+      // The new prompt follows the previous reply, so that has to be stored first.
+      while (savingRuns.has(conversation.id)) await sleep(RUN_POLL_MS)
       // The caller loaded this conversation before an await (the
       // device-health probe, the queue drain's bookkeeping), so it may
       // have been hard-deleted in the meantime — and with no foreign
@@ -3466,6 +3475,15 @@ export function registerChatRoutes(
         conversationIdParam(request),
       )
       const conversationId = conversation.id
+      // `?active=1`: a page that was just opened, following a run only if there is one.
+      // A 204 also promises that everything is saved, so the page can read the history.
+      const onlyActive = (request.query as { active?: string }).active === '1'
+      if (onlyActive) {
+        while (registry.isStartReserved(conversationId) || savingRuns.has(conversationId)) {
+          await sleep(RUN_POLL_MS)
+        }
+        if (reply.raw.destroyed) return reply.code(204).send()
+      }
       const existingSet = subscribers.get(conversationId)
       if (existingSet) {
         let userStreamCount = 0
@@ -3476,11 +3494,8 @@ export function registerChatRoutes(
           throw new HttpError(429, 'too many concurrent event streams for this conversation')
         }
       }
-      const active = runs.get(conversationId)
-      // `?active=1`: a page that was just opened, following a run only if there is one.
-      if (!active && (request.query as { active?: string }).active === '1') {
-        return reply.code(204).send()
-      }
+      const active = runs.get(conversationId) ?? savingRuns.get(conversationId)
+      if (!active && onlyActive) return reply.code(204).send()
       const replay = active ? active.events.slice() : (recent.get(conversationId) ?? [])
       const waiting = new Set(active?.pendingPermissions)
 
