@@ -263,6 +263,56 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# Tailscale gives every device an address in 100.64.0.0/10.
+function Test-TailnetAddress([string]$Address) {
+    return $Address -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$'
+}
+
+function Get-HubTailnetAddress([string]$HubUrl) {
+    try {
+        foreach ($address in [Net.Dns]::GetHostAddresses(([Uri]$HubUrl).Host)) {
+            if (Test-TailnetAddress $address.ToString()) { return $address.ToString() }
+        }
+    } catch { }
+    return $null
+}
+
+# Windows Firewall blocks the hub from a device's Open Terminal until a rule
+# allows it. Creating one needs administrator rights, which the rest of the
+# install does not, so Windows asks for this step alone.
+function Add-TerminalFirewallRule([string]$BindHost, [int]$Port, [string]$HubUrl, [switch]$CanPrompt) {
+    if (-not (Test-TailnetAddress $BindHost)) { return }
+    $name = 'MoreHelm Open Terminal'
+    $hubAddress = Get-HubTailnetAddress $HubUrl
+    $remote = if ($hubAddress) { $hubAddress } else { '100.64.0.0/10' }
+    try {
+        foreach ($rule in @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
+            if ("$(($rule | Get-NetFirewallPortFilter).LocalPort)" -ne "$Port") { continue }
+            # Without the hub's address, an existing rule is kept rather than widened.
+            if (-not $hubAddress -or @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -contains $hubAddress) { return }
+        }
+    } catch { }
+    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow"
+    $replace = "Remove-NetFirewallRule -DisplayName '$name' -ErrorAction SilentlyContinue; $create"
+    try {
+        if (Test-IsAdministrator) {
+            if (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $name }
+            New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow | Out-Null
+        } elseif ($CanPrompt) {
+            Write-Detail 'Windows will ask for permission to let your MoreHelm hub reach this computer.'
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference = 'Stop'; $replace"))
+            $elevated = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $encoded
+            if ($elevated.ExitCode -ne 0) { throw "exit code $($elevated.ExitCode)" }
+        } else {
+            Write-Warn "Your hub cannot reach this computer until the firewall allows it. In PowerShell as administrator, run: $create"
+            return
+        }
+        Write-Detail "firewall: $remote can reach port $Port"
+    } catch {
+        Write-Warn "Could not add the firewall rule ($($_.Exception.Message)). In PowerShell as administrator, run: $create"
+    }
+}
+
 function Get-CommandPath([string]$Name) {
     $command = Get-Command $Name -ErrorAction SilentlyContinue
     if ($command -and $command.Source) { return $command.Source }
@@ -2205,6 +2255,9 @@ function Invoke-Install {
             throw "Open Terminal did not start listening on $($terminalProbeHost):$TerminalPort. Check the log above and the task in Task Scheduler, then re-run the installer."
         }
         Write-Detail 'Open Terminal is listening'
+        if (-not $isHub) {
+            Add-TerminalFirewallRule -BindHost $terminalBindHost -Port $TerminalPort -HubUrl $Hub -CanPrompt:((-not $NonInteractive) -and [Environment]::UserInteractive)
+        }
     }
 
     # ------------------------------------------------------------------

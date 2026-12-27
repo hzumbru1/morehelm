@@ -137,3 +137,81 @@ if ((Find-OpenCodeExe $Root) -ne $exe) { throw 'the second run would install aga
     assert.match(res.stdout, /installed: .*2\.\d+\.\d+/)
   },
 )
+
+test('install.ps1 lets the hub through Windows Firewall to a device terminal', () => {
+  const source = readFileSync(INSTALL_PS1, 'utf8')
+  assert.match(source, /New-NetFirewallRule/)
+  assert.match(source, /\n\s*Add-TerminalFirewallRule -BindHost \$terminalBindHost/)
+})
+
+test(
+  'Windows: the firewall rule admits only the tailnet, and an existing rule is never widened',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-firewall-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const script = join(dir, 'check.ps1')
+    // Runs the installer's own functions with the firewall cmdlets replaced, so nothing changes.
+    writeFileSync(
+      script,
+      `param([string]$Installer)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+foreach ($name in 'Test-TailnetAddress', 'Get-HubTailnetAddress', 'Add-TerminalFirewallRule') {
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Write-Detail([string]$Text) { }
+function Write-Warn([string]$Text) { Write-Output "warn $Text" }
+$script:admin = $true
+$script:rules = @()
+function Test-IsAdministrator { $script:admin }
+function Get-NetFirewallRule { param($DisplayName) $script:rules }
+function Get-NetFirewallPortFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
+function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
+function Remove-NetFirewallRule { param($DisplayName) Write-Output 'removed'; $script:rules = @() }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) Write-Output "new $LocalPort $RemoteAddress" }
+function Start-Process { Write-Output 'asked'; throw 'declined' }
+function Run($case, $bind, $hub, [switch]$prompt) {
+    Write-Output "case $case"
+    Add-TerminalFirewallRule -BindHost $bind -Port 18080 -HubUrl $hub -CanPrompt:$prompt
+}
+Run 'loopback' '127.0.0.1' ''
+Run 'lan' '192.168.1.5' ''
+Run 'hub' '100.64.0.2' 'http://100.64.0.9:8787'
+Run 'unknown-hub' '100.64.0.2' ''
+$script:rules = @([pscustomobject]@{ LocalPort = '18080'; RemoteAddress = '100.64.0.9' })
+Run 'same' '100.64.0.2' 'http://100.64.0.9:8787'
+Run 'keep-narrow' '100.64.0.2' ''
+Run 'moved' '100.64.0.2' 'http://100.64.0.10:8787'
+$script:admin = $false
+Run 'no-admin' '100.64.0.2' 'http://100.64.0.9:8787'
+Run 'declined' '100.64.0.2' 'http://100.64.0.9:8787' -prompt
+`,
+    )
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, INSTALL_PS1], {
+      encoding: 'utf8',
+      timeout: 60_000,
+      env,
+    })
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+    const cases = Object.fromEntries(
+      res.stdout.split(/^case /m).slice(1).map((block) => {
+        const [name, ...lines] = block.trim().split(/\r?\n/)
+        return [name, lines.join('\n')]
+      }),
+    )
+    assert.equal(cases.loopback, '')
+    assert.equal(cases.lan, '')
+    assert.equal(cases.hub, 'new 18080 100.64.0.9')
+    assert.equal(cases['unknown-hub'], 'new 18080 100.64.0.0/10')
+    assert.equal(cases.same, '')
+    assert.equal(cases['keep-narrow'], '')
+    assert.equal(cases.moved, 'removed\nnew 18080 100.64.0.10')
+    assert.match(cases['no-admin'] ?? '', /^warn .*New-NetFirewallRule .*-RemoteAddress 100\.64\.0\.9 /)
+    assert.match(cases.declined ?? '', /^asked\nwarn /)
+  },
+)

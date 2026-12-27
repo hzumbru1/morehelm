@@ -159,11 +159,17 @@ Get-Content $env:USERPROFILE\.morehelm\open-terminal.key
 ```
 
 Find the device URL in the installer output, or use
-`http://<tailscale-ip>:18080`. Allow the port through Windows Firewall
-(admin PowerShell, Private profile):
+`http://<tailscale-ip>:18080`.
+
+Windows Firewall blocks the hub until a rule allows it. In node mode on
+Tailscale, the installer adds that rule and Windows asks for permission for
+that one step. It admits only the hub's Tailscale address (the whole tailnet
+range if it cannot tell which that is). If you said no, installed without a
+prompt, or bind to another network, add it in an admin PowerShell, with your
+hub's address:
 
 ```powershell
-New-NetFirewallRule -DisplayName "MoreHelm Open Terminal" -Direction Inbound -Protocol TCP -LocalPort 18080 -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "MoreHelm Open Terminal" -Direction Inbound -Protocol TCP -LocalPort 18080 -RemoteAddress <hub-address> -Action Allow
 ```
 
 ## Register the machine in the hub (manual)
