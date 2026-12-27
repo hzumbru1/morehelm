@@ -440,6 +440,8 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
 
   function isVisible(el) {
     if (!el || el.nodeType !== 1) return false
+    // Content of a closed <details> keeps its box but is not drawn.
+    if (!el.checkVisibility()) return false
     let cur = el
     while (cur && cur.nodeType === 1) {
       const st = getComputedStyle(cur)
@@ -1674,6 +1676,9 @@ async function main() {
     await page.clickText('.devices-body button', 'Add device')
     await page.sleep(200)
     await auditView(page, '05d-device-pair-wizard-desktop', results)
+    await page.eval(`document.querySelectorAll('.devices-body .disclosure').forEach((d) => { d.open = true })`)
+    await page.eval(`document.querySelector('.pair-wizard').scrollIntoView()`)
+    await auditView(page, '05d1-device-details-and-advanced-desktop', results)
     const hasManualBtn = await page.eval(`[...document.querySelectorAll('.devices-body button')].some(b => (b.textContent || '').includes('Add manually'))`)
     if (hasManualBtn) {
       await page.clickText('.devices-body button', 'Add manually')

@@ -439,7 +439,7 @@ revoked automatically when the run finishes or cancels) exposing two tools:
 1. Pair the Windows or macOS workstation running SolidWorks or Autodesk CAD as
    a MoreHelm device. Because desktop CAD COM/IPC automation talks directly
    to the local CAD application, configure that workstation's sandbox mode as
-   `none` (**No Sandbox**) — see
+   `none` (**Whole computer** in Devices) — see
    [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](AGENT-SETUP-SECURITY-TROUBLESHOOT.md).
 2. Configure your SolidWorks MCP or Autodesk Fusion / Inventor / AutoCAD MCP
    server in MoreHelm so your AI agent can drive native CAD modeling and

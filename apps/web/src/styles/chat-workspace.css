@@ -50,27 +50,20 @@
   margin: var(--space-1) 0;
 }
 
-.device-status {
-  text-transform: capitalize;
-}
-
-.device-agent-note {
-  display: block;
-  margin-top: 6px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-
-.device-url {
-  display: block;
-  margin-top: 2px;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 12px;
+.disclosure > summary {
+  width: fit-content;
+  padding: 4px 0;
+  cursor: pointer;
   color: var(--muted);
+  font-size: 13px;
+}
+
+.disclosure > summary:hover {
+  color: var(--text);
+}
+
+.disclosure[open] > summary {
+  margin-bottom: var(--space-2);
 }
 
 .device-form {
@@ -79,6 +72,7 @@
 
 .device-edit-form {
   margin-top: 0;
+  margin-bottom: var(--space-3);
 }
 
 .device-inline-actions {
@@ -3559,9 +3553,6 @@
 .pair-string-box {
   border-top: 1px solid var(--border);
   padding-top: var(--space-3);
-  display: grid;
-  gap: var(--space-2);
-  justify-items: start;
 }
 
 .pair-mode-switch {
@@ -5497,8 +5488,7 @@ button.search-hit:hover {
   margin-top: var(--space-2);
 }
 
-.panel > .list + button,
-.panel > .list + .primary {
+.panel > .list + .ui-btn-group {
   margin-top: var(--space-3);
 }
 
@@ -5512,6 +5502,29 @@ button.search-hit:hover {
 .device-card-main > .list-item {
   width: 100%;
   min-width: 0;
+}
+
+.device-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--btn-gap);
+  padding: 0 14px 0 17px;
+  font-size: 13px;
+}
+
+.device-details {
+  padding: 0 14px 0 17px;
+  font-size: 13px;
+}
+
+.device-details .step-line-fields > div {
+  grid-template-columns: minmax(90px, 120px) minmax(0, 1fr);
+}
+
+.device-details dt {
+  color: var(--muted);
 }
 
 .device-card-actions {
