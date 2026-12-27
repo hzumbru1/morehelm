@@ -125,10 +125,12 @@ export function registerContextInspectorRoutes(app: FastifyInstance, db: Db): vo
         )
         const state = await loadContextInspectorState(db, session.org.id, conversation.id)
         const isCreator = conversation.user_id === session.user.id
-        // A shared chat does not share its project: block labels name it.
-        const hideProject = conversation.project_id
-          ? !(await findProjectAccess(db, session.user.id, conversation.project_id))
-          : !isCreator
+        // A shared chat does not share its project: block labels name it. The
+        // blocks may come from an earlier project, so access now proves nothing.
+        const hideProject =
+          !isCreator ||
+          (conversation.project_id !== null &&
+            !(await findProjectAccess(db, session.user.id, conversation.project_id)))
         return reply.send({
           latest: sanitizeSnapshotForViewer(state.latest, isCreator, hideProject),
           previous: sanitizeSnapshotForViewer(state.previous, isCreator, hideProject),

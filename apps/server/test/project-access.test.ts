@@ -19,7 +19,7 @@ import { buildApp } from '../src/app.js'
 import { MOCK_PERMISSION_ID } from '../src/acp/mock.js'
 import { computeAcpConfigFingerprint } from '../src/acp/session-pool.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
-import { migrate, nowIso, type Db } from '../src/db.js'
+import { SCHEMA_VERSION, migrate, nowIso, withTransaction, type Db } from '../src/db.js'
 import { cleanupOrgMemberData } from '../src/member-cleanup.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { fireScheduledTask, type ScheduledTaskRow } from '../src/scheduled-tasks.js'
@@ -420,6 +420,12 @@ describe('project data outside the project routes', () => {
     const { id: deviceId } = await device(who.other)
     const fork = await ok<Conversation>(who.other, 'POST', `/api/conversations/${conversation.id}/fork`, { deviceId })
     expect(fork.projectId).toBeUndefined()
+
+    // Moving the chat to a project the other person can open must not name the old one.
+    const open = await ok<Project>(who.owner, 'POST', '/api/projects', { name: 'Open' })
+    await share(open.id, { workspace: 'use' })
+    await ok(who.owner, 'PATCH', `/api/conversations/${conversation.id}`, { projectId: open.id })
+    expect((await call(who.other, 'GET', `/api/conversations/${conversation.id}/context/inspector`)).body).not.toContain('Reef')
   })
 
   it('a chat keeps working after access ends, without the project files, instructions or prompts', async () => {
@@ -506,6 +512,23 @@ describe('projects without an owner', () => {
     expect(await status(who.other, 'GET', `/api/projects/${id}`)).toBe(404)
     expect((await ok<Project>(who.user, 'GET', `/api/projects/${id}`)).access).toBe('edit')
     expect(await status(who.admin, 'DELETE', `/api/projects/${id}`)).toBe(200)
+  })
+
+  it('a hub that upgrades straight to a later version does not share them again', async () => {
+    const id = await oldProject()
+    await db.run("DELETE FROM schema_migrations WHERE version = '63'")
+    /** Boots a hub whose own version is 64, so only that marker is written at the end. */
+    const migrateAt64 = () =>
+      withTransaction(db, async (tx) => {
+        const run = tx.run.bind(tx)
+        tx.run = (sql, params) => run(sql, params?.[0] === SCHEMA_VERSION ? ['64', ...params.slice(1)] : params)
+        await migrate(tx)
+      })
+    await migrateAt64()
+    expect(await status(who.other, 'GET', `/api/projects/${id}`)).toBe(200)
+    await share(id, {}, who.admin)
+    await migrateAt64()
+    expect(await status(who.other, 'GET', `/api/projects/${id}`)).toBe(404)
   })
 
   it('when an owner leaves, admins manage their projects and the shares stay', async () => {

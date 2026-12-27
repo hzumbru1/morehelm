@@ -2845,6 +2845,14 @@ async function applyMigration(tx: Db, kind: Backend['kind'] | undefined): Promis
        ON CONFLICT DO NOTHING`,
       [nowIso()],
     )
+    // The insert at the end writes only the current version, so a hub that
+    // skips v63 would share private ownerless projects on its next boot.
+    await tx.run(
+      `INSERT INTO schema_migrations (version, applied_at)
+       VALUES ('63', $1)
+       ON CONFLICT (version) DO NOTHING`,
+      [nowIso()],
+    )
   }
   // Reconcile duplicate active device grants and pending access requests
   // before creating their partial unique indexes so pre-v49 databases boot cleanly.

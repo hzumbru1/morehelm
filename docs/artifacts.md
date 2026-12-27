@@ -272,9 +272,11 @@ Two paths, one store:
 - `GET /api/artifacts/:id/export?format=&version=` — download one
   version (below).
 
-Tenancy follows conversations and projects: org-scoped, any org
-member may view and edit, a foreign org's artifact is a 404. An artifact made directly in a
-project is visible to the people who can use that project. Audit:
+Tenancy follows conversations and projects. The creator sees an artifact,
+and so do the people its chat is shared with. An artifact made directly in a
+project is visible to the people who can use that project. Everyone in the
+workspace can see and edit one whose creator allowed workspace editing. For
+anyone else, and in another org, it is a 404. Audit:
 `artifact.create` / `artifact.update` / `artifact.delete` (kind,
 title and version numbers only — never content).
 
