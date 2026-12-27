@@ -95,6 +95,8 @@ export interface NewChatCanvasProps {
   initialEphemeral?: boolean
   /** Pre-select a project when opened from a Project workspace's "New chat in project" button. */
   initialProjectId?: string | null
+  /** Text already in the box, for the person to change or send. */
+  initialPrompt?: string
 }
 
 /** Every new chat starts here, whatever the last one used. */
@@ -121,10 +123,11 @@ export function NewChatCanvas({
   onPendingScreenshotConsumed,
   initialEphemeral = false,
   initialProjectId = null,
+  initialPrompt = '',
 }: NewChatCanvasProps) {
   const activeDevice =
     devices.find((device) => device.id === selectedDeviceId) ?? devices[0] ?? null
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(initialPrompt)
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')

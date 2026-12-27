@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
+import { parseSkillMarkdown } from '@morehelm/shared'
 import type { OrgPlugin, OrgSkill } from '@morehelm/shared'
 import {
   deleteOrgPlugin,
@@ -20,41 +21,39 @@ function parseCsvList(raw: string): string[] {
     .filter(Boolean)
 }
 
-function parseSkillMarkdownFile(fileName: string, raw: string): {
-  slug: string
-  name: string
-  description: string
-  content: string
-} {
-  let fmName = ''
-  let fmDesc = ''
-  const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)
-  if (fm && fm[1]) {
-    const nameMatch = fm[1].match(/^name:\s*(.+)$/m)
-    const descMatch = fm[1].match(/^description:\s*(.+)$/m)
-    if (nameMatch?.[1]) fmName = nameMatch[1].trim().replace(/^["']|["']$/g, '')
-    if (descMatch?.[1]) fmDesc = descMatch[1].trim().replace(/^["']|["']$/g, '')
-  }
-  const headingMatch = raw.match(/^#\s+(.+)$/m)
-  const baseName = fileName.replace(/\.(md|markdown|txt)$/i, '')
-  const derivedName = fmName || headingMatch?.[1]?.trim() || baseName
-  const slugSource = fmName || (baseName.toLowerCase() === 'skill' ? derivedName : baseName)
-  const slug =
-    slugSource
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64) || 'org-skill'
-  return {
-    slug,
-    name: derivedName.slice(0, 120),
-    description: fmDesc.slice(0, 500),
-    content: raw,
-  }
+const linkExtra = (link: string, key: string) =>
+  new URLSearchParams(new URL(link).hash.slice(1)).get(key)
+
+const isFromLink = (sourceRepo: string | undefined): sourceRepo is string =>
+  sourceRepo?.startsWith('https://github.com/') === true && sourceRepo.includes('#commit=')
+
+/** Where something added from a link came from, opened at the exact commit that was reviewed. */
+function ImportSource({ link }: { link: string }) {
+  const url = new URL(link)
+  const repo = url.pathname.split('/').slice(1, 3).join('/')
+  const commit = linkExtra(link, 'commit') ?? ''
+  return (
+    <span className="muted small">
+      From{' '}
+      <a href={`https://github.com/${repo}/tree/${commit}`} target="_blank" rel="noreferrer noopener">
+        {repo}
+      </a>
+    </span>
+  )
 }
 
 /** The workspace's skills: instructions an agent can follow. Everyone sees them; owners and admins change them. */
-export function OrgSkills({ canManage }: { canManage: boolean }) {
+export function OrgSkills({
+  canManage,
+  onCheckLink,
+  onMakeSkill,
+}: {
+  canManage: boolean
+  /** Look at a link again, to update what came from it. */
+  onCheckLink: (link: string) => void
+  /** Open a new chat that helps write a skill. */
+  onMakeSkill: () => void
+}) {
   const skillFileInputRef = useRef<HTMLInputElement | null>(null)
   const [skills, setSkills] = useState<OrgSkill[]>([])
   const [error, setError] = useState('')
@@ -142,11 +141,11 @@ export function OrgSkills({ canManage }: { canManage: boolean }) {
     setNotice('')
     try {
       const parsed = await Promise.all(
-        files.map(async (file) => parseSkillMarkdownFile(file.name, await file.text())),
+        files.map(async (file) => parseSkillMarkdown(file.name, await file.text())),
       )
       const res = await importOrgSkillBundle({ skills: parsed })
       setNotice(
-        `Added ${res.imported} skill${res.imported === 1 ? '' : 's'}.`,
+        `Added ${res.count} skill${res.count === 1 ? '' : 's'}.`,
       )
       await reload()
     } catch (err) {
@@ -164,7 +163,12 @@ export function OrgSkills({ canManage }: { canManage: boolean }) {
       <SectionCard
         title="Skills"
         description="Instructions your agents can follow, such as how you review code or write a report. Type @ in a chat to use one."
-        actions={canManage ? (
+        actions={
+          <>
+            <Button size="sm" onClick={onMakeSkill}>
+              Make one with AI
+            </Button>
+            {canManage ? (
           <>
             <input
               ref={skillFileInputRef}
@@ -187,12 +191,14 @@ export function OrgSkills({ canManage }: { canManage: boolean }) {
               New skill
             </Button>
           </>
-        ) : null}
+            ) : null}
+          </>
+        }
       >
         {skills.length === 0 ? (
           <EmptyState
             title="No skills yet"
-            description={canManage ? 'Write one, or add SKILL.md files you already have.' : 'An owner or admin adds them, and then they show up here.'}
+            description={canManage ? 'Paste a link above, write one, or add SKILL.md files you already have.' : 'An owner or admin adds them, and then they show up here.'}
           />
         ) : (
           <DataTable ariaLabel="Skills">
@@ -214,6 +220,7 @@ export function OrgSkills({ canManage }: { canManage: boolean }) {
                       {skill.description ? (
                         <span className="muted small">{skill.description}</span>
                       ) : null}
+                      {isFromLink(skill.sourceRepo) ? <ImportSource link={skill.sourceRepo} /> : null}
                     </div>
                   </td>
                   <td>
@@ -237,6 +244,17 @@ export function OrgSkills({ canManage }: { canManage: boolean }) {
                   {canManage ? (
                     <td className="member-actions">
                     <ButtonGroup align="end">
+                      {isFromLink(skill.sourceRepo) ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`Check ${skill.name} for an update`}
+                          onClick={() => onCheckLink(skill.sourceRepo!)}
+                        >
+                          Check for update
+                        </Button>
+                      ) : null}
                       <button
                         type="button"
                         className="ghost small"
@@ -329,7 +347,15 @@ export function OrgSkills({ canManage }: { canManage: boolean }) {
 }
 
 /** Plugins: MCP servers, skills and rules switched on together. */
-export function OrgPlugins({ canManage }: { canManage: boolean }) {
+export function OrgPlugins({
+  canManage,
+  onCheckLink,
+}: {
+  canManage: boolean
+  onCheckLink: (link: string) => void
+}) {
+  // A plugin's own row has no place for its link, so it is read from the skills that came with it.
+  const [links, setLinks] = useState<Record<string, string>>({})
   const [plugins, setPlugins] = useState<OrgPlugin[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -345,7 +371,21 @@ export function OrgPlugins({ canManage }: { canManage: boolean }) {
 
   async function reload() {
     try {
-      setPlugins(await listOrgPlugins())
+      const [loaded, skills] = await Promise.all([listOrgPlugins(), listOrgSkills()])
+      setPlugins(loaded)
+      setLinks(
+        Object.fromEntries(
+          loaded.flatMap((plugin) => {
+            const link = skills.find(
+              (skill) =>
+                plugin.skillSlugs.includes(skill.slug) &&
+                isFromLink(skill.sourceRepo) &&
+                linkExtra(skill.sourceRepo, 'slug') === plugin.slug,
+            )?.sourceRepo
+            return link ? [[plugin.slug, link]] : []
+          }),
+        ),
+      )
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -433,7 +473,7 @@ export function OrgPlugins({ canManage }: { canManage: boolean }) {
         {plugins.length === 0 ? (
           <EmptyState
             title="No plugins yet"
-            description={canManage ? 'Group the servers and skills people use together.' : 'An owner or admin adds them, and then they show up here.'}
+            description={canManage ? 'Paste a link above, or group the servers and skills people use together.' : 'An owner or admin adds them, and then they show up here.'}
           />
         ) : (
           <DataTable ariaLabel="Plugins">
@@ -458,6 +498,7 @@ export function OrgPlugins({ canManage }: { canManage: boolean }) {
                       {plugin.description ? (
                         <span className="muted small">{plugin.description}</span>
                       ) : null}
+                      {links[plugin.slug] ? <ImportSource link={links[plugin.slug]!} /> : null}
                     </div>
                   </td>
                   <td>
@@ -491,6 +532,17 @@ export function OrgPlugins({ canManage }: { canManage: boolean }) {
                   {canManage ? (
                     <td className="member-actions">
                     <ButtonGroup align="end">
+                      {isFromLink(links[plugin.slug]) ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`Check ${plugin.name} for an update`}
+                          onClick={() => onCheckLink(links[plugin.slug]!)}
+                        >
+                          Check for update
+                        </Button>
+                      ) : null}
                       <button
                         type="button"
                         className="ghost small"

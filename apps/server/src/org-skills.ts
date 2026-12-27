@@ -89,6 +89,46 @@ export function rowToOrgSkill(row: OrgSkillRow): OrgSkill {
   return skill
 }
 
+/** Save one skill from an import. An existing one keeps its on/off switch and gets the next version. */
+export async function upsertOrgSkill(
+  tx: Db,
+  orgId: string,
+  userId: string,
+  item: { slug: string; name: string; description: string; content: string; sourceRepo: string | null },
+  now: string,
+): Promise<void> {
+  const existing = await tx.get<{ version: number; created_by: string | null; created_at: string }>(
+    'SELECT version, created_by, created_at FROM org_skills WHERE org_id = $1 AND slug = $2',
+    [orgId, item.slug],
+  )
+  await tx.run(
+    `INSERT INTO org_skills
+       (org_id, slug, name, description, content, content_sha256, source_repo, enabled, version, created_by, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11)
+     ON CONFLICT (org_id, slug) DO UPDATE
+       SET name = EXCLUDED.name,
+           description = EXCLUDED.description,
+           content = EXCLUDED.content,
+           content_sha256 = EXCLUDED.content_sha256,
+           source_repo = EXCLUDED.source_repo,
+           version = EXCLUDED.version,
+           updated_at = EXCLUDED.updated_at`,
+    [
+      orgId,
+      item.slug,
+      item.name,
+      item.description,
+      item.content,
+      sha256Text(item.content),
+      item.sourceRepo,
+      existing ? existing.version + 1 : 1,
+      existing?.created_by ?? userId,
+      existing?.created_at ?? now,
+      now,
+    ],
+  )
+}
+
 function parseJsonStringArray(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw) as unknown

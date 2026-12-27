@@ -12,6 +12,7 @@ import {
   computeArtifactVersions,
 } from './InlineArtifactCard.js'
 import { CodeBlock } from './CodeBlock.js'
+import { SkillCard } from './SkillCard.js'
 import { OfflineChartView, OfflineMermaidView } from './OfflineDiagrams.js'
 
 export interface MarkdownViewProps {
@@ -555,6 +556,11 @@ function renderParsedBlocks(
         }
         if (block.lang === 'mermaid') {
           nodes.push(<OfflineMermaidView key={idx} source={block.raw} />)
+          break
+        }
+
+        if (block.lang === 'skill' && block.closed) {
+          nodes.push(<SkillCard key={idx} content={block.raw} />)
           break
         }
 

@@ -138,12 +138,14 @@ const GUIDES: readonly GuideEntry[] = [
     summary: 'Skills are instructions your agents can follow. Plugins switch several tools and skills on together.',
     whereInUi: 'Settings → Apps & tools → Skills · Plugins',
     steps: [
-      'Owners and admins: open Settings → Apps & tools → Skills and choose New skill, or add SKILL.md files you already have. CI can add them through POST /api/org/skills/import-bundle.',
+      'Owners and admins: open Settings → Apps & tools → Skills or Plugins and paste a public GitHub link under Add from a link. You see everything in it before you choose Add.',
+      'You can also choose New skill, or add SKILL.md files you already have. CI can add them through POST /api/org/skills/import-bundle.',
+      'Anyone can choose Make one with AI to write a skill in a chat. An owner or admin then chooses Review and add.',
       'Type @ and the short name of a skill in a chat to use it.',
       'Under Plugins, group the MCP servers, skills and rules people use together.',
       'To put skills on a computer, sync it under Apps & tools → MCP servers → On your computers.',
     ],
-    keywords: ['skill', 'skill.md', 'plugin', 'bundle', 'git', 'ci', 'import', 'sync', 'drift'],
+    keywords: ['skill', 'skill.md', 'plugin', 'bundle', 'git', 'github', 'link', 'marketplace', 'ci', 'import', 'sync', 'drift'],
     docFile: 'docs/guides/03-mcps-skills-and-plugins.md',
   },
   {
