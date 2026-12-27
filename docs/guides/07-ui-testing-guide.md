@@ -40,7 +40,7 @@ Use this printable, scannable checklist to test MoreHelm in your browser today. 
 | # | What to do | What should happen | Pass | Fail | Notes |
 | --- | --- | --- | :---: | :---: | --- |
 | 3.1 | Click **Devices** in the left sidebar and pair/connect a computer running **Ollama** or **Unsloth Studio** (if available). | Device appears online in the **Devices** view and is selectable in the chat composer's **Computer** picker. | [ ] | [ ] | |
-| 3.2 | Go to **Settings → Providers & models → Local providers** and click **Scan this device** (or **Add local provider**). | Discovers reachable local model servers (e.g., Unsloth Studio on `:8888`, Ollama on `:11434`) or cleanly reports none found; **Probe** lists available models. | [ ] | [ ] | |
+| 3.2 | Go to **Settings → Providers & models**, click **Add models → A model server on a computer**, then **Scan for model servers** (or enter its address and click **Save**). | Discovers reachable local model servers (e.g., Unsloth Studio on `:8888`, Ollama on `:11434`) or cleanly reports none found. A server you add shows under its computer, where **Send to computer** (remote computers) or **Find models** (the hub's own computer) makes its models available. | [ ] | [ ] | |
 | 3.3 | Select a discovered local model from the bottom bar of the chat composer and send a test chat prompt. | Response streams back from your local model server without crashing or hanging. | [ ] | [ ] | |
 
 ---

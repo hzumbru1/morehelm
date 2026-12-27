@@ -158,8 +158,7 @@ crash mid-run would leave the key on disk. Clearing the hub-stored key does
 *not* remove delivered copies — remove them per device first (the delivery
 rows survive so the Providers tab can still offer Remove). A remote device
 with no delivered key and no own key offers no models for that provider,
-exactly as before; `opencode auth login` on the device remains the fallback,
-with guided steps in the Providers tab.
+exactly as before; `opencode auth login` on the device remains the fallback.
 
 **Per-device credential status** in the Providers tab comes from discovery,
 not from reading secrets off the device: `GET
@@ -194,8 +193,8 @@ providers; owners/admins only, the same gate as delivery itself):
   will never match again.
 - Both are audit-logged with the usual deliver/undeliver actions, with
   `forced: true` in the event metadata. In Settings → Providers, a 409
-  from any of the six operations offers exactly this retry ("Force
-  delivery" / "Force removal") next to the refusal message — force is
+  from any of the six operations offers exactly this retry ("Send
+  anyway" / "Remove anyway") next to the refusal message — force is
   always a deliberate click on a specific incident, never a default.
 - **Force never relaxes the shape guards.** A config that is not valid
   JSON, or whose relevant entries are not objects, still refuses (422)
@@ -279,11 +278,11 @@ cannot touch the credential: it reads and writes only the device's
 credential store, which no hub code path reads or writes (pinned by
 test: a delivery's file requests are the config path only).
 
-**Guided connect** (Settings → Providers, per device) explains the
+**Guided connect** (Settings → Providers & models → Add models) explains the
 device-local sign-in, gives the variant for the device — `opencode auth
 login` → OpenAI → "Sign in with ChatGPT" in a browser, or the headless
 ChatGPT sign-in the same command offers when the device has none — and
-offers a Re-check that re-runs discovery so the user sees the models
+offers a Check again that re-runs discovery so the user sees the models
 appear. The hub does not run the sign-in: it is the device user's own
 account and browser session.
 
@@ -850,28 +849,37 @@ the equivalent `?auth_token=` query).
   Panel's **Overview** tab beside the run context meter (see `docs/usage.md`),
   and a switch the last run certainly wouldn't have fit asks first without ever
   blocking.
-- **Settings → Providers & models** (owners/admins) — device selector + the device's
-  providers/models (default badge, unavailable note, discovery error), and
-  for a remote device a per-provider credential status (delivered / device
-  has its own key / no key) with Deliver and Remove actions plus the
-  `opencode auth login` fallback steps. Below that, the credential form:
-  provider id + optional env var + API key (password input), and a table of
-  stored keys with Clear (two-step confirm).
-- **Settings → Providers & models, ChatGPT subscription** — a per-device section
-  under the model list: the detected sign-in state for a local device
-  (connected and active / connected but not the active login / not
-  connected / could not check), the sign-in steps for the device (browser
-  or headless variant), and a Re-check that re-runs discovery. A
+- **Settings → Providers & models** (owners/admins) opens with **Models on
+  your computers**: for each of the person's own computers, the models
+  grouped by where they come from (a model server, a key sent from MoreHelm,
+  the computer's own setup, a workspace share), or one sentence on what is
+  wrong with the hub's exact reason under Details. A stored key the computer
+  lacks shows there with **Send to computer** (deliver) and, once sent,
+  **Remove from computer**, plus **Send again** when the stored key is newer
+  than the copy sent (`updatedAt` against `deliveredAt`). At most three
+  computers are checked at once, because a browser allows six connections per
+  site and one that does not answer holds its request for 30 seconds. Below
+  are the workspace-shared servers and the saved API keys, each only when
+  there are any. **Delete key** clears a stored key (two-step confirm).
+- **Add models** asks where the models come from, then shows only that form:
+  a model server on a computer (with Scan), a server shared with the whole
+  workspace, an API key (provider + key + optional env var), or a ChatGPT
+  sign-in.
+- **Add models → A ChatGPT sign-in** — per computer: the detected sign-in
+  state for a local device (connected and active / connected but not the
+  active login / not connected / could not check), the sign-in steps for the
+  device (browser or headless variant), and a Check again that re-runs
+  discovery. A
   subscription-active OpenAI provider is named "OpenAI (ChatGPT
   subscription)" in the model selects as well; a dormant sign-in is
-  called out on the provider row and in the section, never merged into
-  the active API-key login's identity.
-- **Settings → Providers & models, local providers** — the device's configured local
-  endpoints (kind, base URL, model count, delivered / delivered-stale /
-  not-delivered badges for remote devices, per-provider endpoint errors)
-  with Edit, Discover (local devices), Deliver / Remove from device
-  (remote devices) and Delete actions, plus an add/edit form (kind, provider
-  id for custom, base URL, model list for custom). The model select in the
+  called out under the computer, never merged into the active API-key
+  login's identity.
+- **Model servers** (local providers) are listed under their computer (base
+  URL, models, sent / changed since it was sent / not sent for remote
+  devices, endpoint errors) with Edit, Share, Find models (discover, local
+  devices), Send to computer / Send again / Remove from computer (remote
+  devices) and Delete, which a sent server offers once it is removed from
+  the computer. The model select in the
   composer also surfaces an unavailable provider's error directly beneath it.
 
 ## Unsloth Studio

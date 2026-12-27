@@ -89,7 +89,8 @@ left alone and not used.
 
 A new device offers OpenCode's free models at once. To use models that run on
 another computer, such as Ollama on a desktop, share them once under
-**Settings → Providers & models → Workspace shared models**. The hub must reach
+**Settings → Providers & models → Add models → A model for the whole workspace**.
+The hub must reach
 that model server and have a `PUBLIC_URL` the new device can reach; the device
 itself never needs to reach the model server.
 

@@ -541,30 +541,53 @@
   font-family: var(--font-mono);
 }
 
-/* Providers tab: one provider block and its model list. */
-.providers-provider {
+/* Providers & models: one line per place a computer's models come from. */
+.providers-source {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--subcard-pad-y) var(--subcard-pad-x);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--layer-01);
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
   min-width: 0;
 }
 
 .providers-models {
-  margin: 4px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.providers-models summary {
+  cursor: pointer;
+}
+
+.providers-models ul {
+  margin: 6px 0 0;
   padding-left: 1.1rem;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
 }
 
-.providers-models .badge,
 .providers-models .ui-tag {
   margin-left: 6px;
+}
+
+.providers-choice-note {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: normal;
+}
+
+.providers-steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* Saved-prompt management lists (Account + project view). */
@@ -1186,7 +1209,6 @@
 }
 
 .instance-form .instance-section:first-child,
-.providers-provider .instance-section:first-child,
 .settings-section > .instance-section:first-child {
   margin-top: 0;
   padding-top: 0;
