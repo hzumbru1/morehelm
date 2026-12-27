@@ -890,9 +890,7 @@ export function NewChatCanvas({
                         name: activeDevice.name,
                         status:
                           providers?.deviceId === activeDevice.id && !modelsLoading
-                            ? providers.error
-                              ? 'offline'
-                              : 'online'
+                            ? (modelNote?.dot ?? 'online')
                             : activeDevice.status,
                         sandbox: deviceSandbox,
                         computers: devices.map((device) => ({

@@ -83,11 +83,13 @@ test('an empty model list says why, and what to do', () => {
     assert.deepEqual(modelListNote(laptop, { providers }), {
       text: 'Laptop needs attention. It is online, but the agent is not installed. Run the setup command on it again.',
       fix: 'device',
+      dot: 'unknown',
     })
   }
   assert.deepEqual(modelListNote(laptop, { providers: [], error: 'connection timed out.' }), {
     text: 'Laptop is offline. Turn it on and check that it is connected to the network.',
     fix: 'device',
+    dot: 'offline',
   })
   // A reason we have no words for is shown as it is, because Devices may not have it.
   for (const listed of [
@@ -97,6 +99,7 @@ test('an empty model list says why, and what to do', () => {
     assert.deepEqual(modelListNote({ name: 'Hub', kind: 'local' }, listed), {
       text: 'Hub needs attention. It is online, but its agent is not working: agent exited with code 1: bad config',
       fix: 'device',
+      dot: 'unknown',
     })
   }
   assert.match(
@@ -107,6 +110,7 @@ test('an empty model list says why, and what to do', () => {
   assert.deepEqual(modelListNote(laptop, { providers: [provider({})] }), {
     text: 'Laptop has no models yet. Sign in to a provider on it. Admins can also share models from another computer in Settings.',
     fix: 'models',
+    dot: 'unknown',
   })
 })
 

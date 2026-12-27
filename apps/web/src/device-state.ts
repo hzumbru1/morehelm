@@ -82,7 +82,7 @@ export function modelListNote(
     }[]
     error?: string
   } | null,
-): { text: string; fix: 'device' | 'models' } | null {
+): { text: string; fix: 'device' | 'models'; dot: DeviceState['dot'] } | null {
   if (!listed) return null
   const agent = listed.providers.find((provider) => provider.id === 'opencode')
   const reason = listed.error ?? (agent?.available === false ? (agent.error ?? 'OpenCode is not available') : null)
@@ -98,12 +98,14 @@ export function modelListNote(
     return {
       text: `${device.name} ${state.dot === 'offline' ? 'is offline' : 'needs attention'}. ${next}`,
       fix: state.action === 'models' ? 'models' : 'device',
+      dot: state.dot,
     }
   }
   if (listed.providers.some((provider) => provider.models.length > 0)) return null
   return {
     text: `${device.name} has no models yet. Sign in to a provider on it. Admins can also share models from another computer in Settings.`,
     fix: 'models',
+    dot: 'unknown',
   }
 }
 
