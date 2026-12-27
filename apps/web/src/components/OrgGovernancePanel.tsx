@@ -244,13 +244,13 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
             checked={requireSandboxedDevices}
             onCheckedChange={setRequireSandboxedDevices}
             label="Require sandboxed devices"
-            description="Block chat runs on No Sandbox devices; members must configure a workspace or read-only sandbox."
+            description="Block chats on computers marked Whole computer in Devices. Members must limit agents to one folder first."
           />
           <Switch
             checked={allowAutoApproveUnsandboxed}
             onCheckedChange={setAllowAutoApproveUnsandboxed}
             label="Allow auto-approve on unsandboxed devices"
-            description="When disabled, Auto (all) conversations fall back to asking for approval on No Sandbox devices."
+            description="When disabled, Auto (all) conversations ask for approval on computers marked Whole computer in Devices."
           />
         </fieldset>
 

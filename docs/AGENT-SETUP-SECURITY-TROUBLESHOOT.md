@@ -131,9 +131,9 @@ Every paired device declares an explicit sandbox policy (`mode`, `backend`, `net
 
 | Mode (`sandbox.mode`) | Isolation Behavior | Intended Use Case |
 | --- | --- | --- |
-| `none` (**No Sandbox**) | Direct host execution (no container/OS sandbox wrapper). | Workstations that require local desktop COM/IPC access (for example, SolidWorks or Autodesk Fusion/Inventor/AutoCAD MCP servers) or full-host administration. |
-| `workspace` (**Workspace sandbox**) | Restricts file writes strictly to one configured `workspaceRoot` directory. | Default safe mode for coding, research, and general automation nodes. |
-| `read-only` (**Read-only sandbox**) | Mounts/scopes `workspaceRoot` read-only with no workspace writes, denies mutating tools (at both permission approval and the ACP `tool_call` refusal backstop) and mutating MCPs (`morehelm-cad`, org MCPs, connectors, web-search, desktop/chrome mutating actions) even under `auto_all`, and blocks `POST /api/devices/:id/git/commit` and `/git/pr` with HTTP `403`. | Auditing, code review, log inspection, and read-only production access. |
+| `none` (**No Sandbox**, shown as **Whole computer** in Devices) | Direct host execution (no container/OS sandbox wrapper). | Workstations that require local desktop COM/IPC access (for example, SolidWorks or Autodesk Fusion/Inventor/AutoCAD MCP servers) or full-host administration. |
+| `workspace` (**Workspace sandbox**, **One folder** in Devices) | Restricts file writes strictly to one configured `workspaceRoot` directory. | Default safe mode for coding, research, and general automation nodes. |
+| `read-only` (**Read-only sandbox**, **One folder, read only** in Devices) | Mounts/scopes `workspaceRoot` read-only with no workspace writes, denies mutating tools (at both permission approval and the ACP `tool_call` refusal backstop) and mutating MCPs (`morehelm-cad`, org MCPs, connectors, web-search, desktop/chrome mutating actions) even under `auto_all`, and blocks `POST /api/devices/:id/git/commit` and `/git/pr` with HTTP `403`. | Auditing, code review, log inspection, and read-only production access. |
 
 **Local hub devices (`kind: 'local'`):** Built-in local hub terminal devices (`kind: 'local'`) are **always unsandboxed (`sandbox.mode = 'none'`)**. The hub rejects `sandbox.mode !== 'none'` on `POST`/`PATCH /api/devices` for `kind: 'local'` (HTTP `400`) and forces `none` at runtime; use a paired Open Terminal workstation for `workspace` or `read-only` sandboxing.
 

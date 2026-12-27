@@ -20,11 +20,14 @@ import {
   getDeviceHealth,
   getHubOpenTerminalStatus,
   getPairingStatus,
+  isRunnableDevice,
   mintPairingCode,
   reconnectDevice,
   updateDevice,
 } from '../api.js'
 import type { CreateDeviceInput, UpdateDeviceInput } from '../api.js'
+import { deviceState, onlyThisComputer } from '../device-state.js'
+import { CopyButton } from './CopyButton.js'
 import { Hint } from './Hint.js'
 import { DeviceSharing } from './DeviceSharing.js'
 import {
@@ -36,6 +39,7 @@ import {
   FieldGrid,
   Input,
   Select,
+  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -61,6 +65,10 @@ interface DevicesProps {
   onChanged?: () => void
   /** Re-open the first-run computer & local model setup wizard. */
   onOpenFirstRunWizard?: () => void
+  /** Start a new chat on a computer. */
+  onNewChat?: (deviceId: string) => void
+  /** Open Settings where models are added and shared. Only for people who can open that tab. */
+  onOpenModels?: () => void
 }
 
 const DEVICE_KINDS: DeviceKind[] = ['open-terminal', 'local']
@@ -68,51 +76,21 @@ const DEVICE_KINDS: DeviceKind[] = ['open-terminal', 'local']
 /** Base URLs must be absolute http(s), exactly like `POST /api/devices`. */
 const BASE_URL_PATTERN = /^https?:\/\/\S+$/i
 
-const SANDBOX_MODE_DESCRIPTIONS: Record<DeviceSandboxMode, string> = {
-  none: 'Direct host access; required for local SolidWorks / Autodesk COM.',
-  workspace: 'Isolated to one workspace folder (Container or OS sandbox).',
-  'read-only': 'Inspect workspace files without write or network access.',
-}
+const WHOLE_COMPUTER = 'Agents can read and change anything your account can on this computer.'
+const FOLDER_MISSING =
+  'Enter the full path of the folder agents can use, or choose the whole computer in Advanced.'
+const ALLOWLIST_UNSUPPORTED =
+  'Allowing only some sites does not work yet. Choose another internet access option in Advanced.'
 
-function sandboxBadgeInfo(sandbox?: DeviceSandboxPolicy): {
-  label: string
-  tone: 'ok' | 'warn'
-  title: string
-} {
-  const mode = sandbox?.mode ?? 'none'
-  if (mode === 'workspace') {
-    const details = [
-      `backend: ${sandbox?.backend ?? 'auto'}`,
-      `network: ${sandbox?.network ?? 'none'}`,
-      sandbox?.workspaceRoot ? `root: ${sandbox.workspaceRoot}` : null,
-    ]
-      .filter(Boolean)
-      .join(', ')
-    return {
-      label: 'Sandboxed: Workspace',
-      tone: 'ok',
-      title: `${SANDBOX_MODE_DESCRIPTIONS.workspace} (${details})`,
-    }
-  }
-  if (mode === 'read-only') {
-    const details = [
-      `backend: ${sandbox?.backend ?? 'auto'}`,
-      `network: ${sandbox?.network ?? 'none'}`,
-      sandbox?.workspaceRoot ? `root: ${sandbox.workspaceRoot}` : null,
-    ]
-      .filter(Boolean)
-      .join(', ')
-    return {
-      label: 'Sandboxed: Read-only',
-      tone: 'ok',
-      title: `${SANDBOX_MODE_DESCRIPTIONS['read-only']} (${details})`,
-    }
-  }
-  return {
-    label: 'No Sandbox',
-    tone: 'warn',
-    title: SANDBOX_MODE_DESCRIPTIONS.none,
-  }
+/** The access rules of a computer, spelled out for its Details. */
+function accessDetails(sandbox?: DeviceSandboxPolicy): string {
+  if (!sandbox || sandbox.mode === 'none') return 'The whole computer (no sandbox)'
+  return [
+    sandbox.workspaceRoot ?? 'One folder',
+    `sandbox: ${sandbox.mode}`,
+    `backend: ${sandbox.backend}`,
+    `network: ${sandbox.network}`,
+  ].join(', ')
 }
 
 function buildSandboxPolicy(
@@ -153,6 +131,86 @@ function detectLikelyMac(): boolean {
   return /mac/i.test(navigator.platform || navigator.userAgent || '')
 }
 
+/** The main question about access, or a warning when there is no limit to ask about. */
+function AgentFolderField({
+  id,
+  mode,
+  value,
+  required,
+  onChange,
+}: {
+  id: string
+  mode: DeviceSandboxMode
+  value: string
+  required?: boolean
+  onChange: (next: string) => void
+}) {
+  if (mode === 'none') {
+    return (
+      <Banner tone="warn">
+        <strong>Whole computer.</strong> {WHOLE_COMPUTER} To limit them to one folder, open Advanced.
+      </Banner>
+    )
+  }
+  return (
+    <Field
+      label="Which folder can agents use?"
+      htmlFor={id}
+      hint={
+        mode === 'read-only'
+          ? 'Agents can read files here, but cannot change them.'
+          : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
+      }
+    >
+      <Input
+        id={id}
+        placeholder="Full path, such as /srv/projects or C:\Projects"
+        value={value}
+        required={required}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </Field>
+  )
+}
+
+function InternetAccessField({
+  id,
+  value,
+  windows = false,
+  onChange,
+}: {
+  id: string
+  value: DeviceSandboxNetwork
+  windows?: boolean
+  onChange: (next: DeviceSandboxNetwork) => void
+}) {
+  return (
+    <Field
+      label="Internet access"
+      htmlFor={id}
+      hint="Blocking the internet only works on a Mac. Allow it on Windows and Linux."
+    >
+      <Select
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value as DeviceSandboxNetwork)}
+      >
+        <option value="full">Agents can use the internet</option>
+        <option value="none" disabled={windows}>
+          Agents cannot use the internet (Mac only)
+        </option>
+        {value === 'allowlist' ? (
+          <option value="allowlist" disabled>
+            Only some sites (does not work yet)
+          </option>
+        ) : null}
+      </Select>
+    </Field>
+  )
+}
+
 function DeviceSandboxFields({
   idPrefix,
   isLocalDevice = false,
@@ -178,94 +236,60 @@ function DeviceSandboxFields({
 }) {
   if (isLocalDevice) {
     return (
-      <div className="device-sandbox-section">
-        <Field
-          label="Sandbox level"
-          htmlFor={`${idPrefix}-sandbox-mode`}
-          hint="Direct local hub devices cannot be sandboxed. Use an open-terminal device for Workspace or Read-only sandboxing."
-        >
-          <Select id={`${idPrefix}-sandbox-mode`} value="none" disabled>
-            <option value="none">No Sandbox (Full host — required for local kind)</option>
-          </Select>
-        </Field>
-      </div>
+      <Banner tone="warn">
+        <strong>Whole computer.</strong> {WHOLE_COMPUTER} This kind of device cannot be limited to one
+        folder.
+      </Banner>
     )
   }
 
   return (
     <div className="device-sandbox-section">
-      <Field
-        label="Sandbox level"
-        htmlFor={`${idPrefix}-sandbox-mode`}
-        hint={SANDBOX_MODE_DESCRIPTIONS[mode]}
-      >
-        <Select
-          id={`${idPrefix}-sandbox-mode`}
-          value={mode}
-          onChange={(event) => onModeChange(event.target.value as DeviceSandboxMode)}
-        >
-          <option value="none">No Sandbox (Full host)</option>
-          <option value="workspace">Workspace sandbox</option>
-          <option value="read-only">Read-only sandbox</option>
-        </Select>
-      </Field>
-
-      {mode !== 'none' ? (
-        <>
-          <FieldGrid minColWidth={180}>
-            <Field label="Sandbox backend" htmlFor={`${idPrefix}-sandbox-backend`}>
-              <Select
-                id={`${idPrefix}-sandbox-backend`}
-                value={backend}
-                onChange={(event) =>
-                  onBackendChange(event.target.value as DeviceSandboxBackend)
-                }
-              >
-                <option value="auto">Auto (Container, else OS-native)</option>
-                <option value="container">Container (Docker / Podman)</option>
-                <option value="os-native">OS-native (Seatbelt / bwrap)</option>
-              </Select>
-            </Field>
-            <Field
-              label="Sandbox network"
-              htmlFor={`${idPrefix}-sandbox-network`}
-              hint="None (loopback-only) is macOS Seatbelt only; Full outbound keeps filesystem isolation and works with Container and Linux bwrap."
+      <AgentFolderField
+        id={`${idPrefix}-sandbox-root`}
+        mode={mode}
+        value={workspaceRoot}
+        required
+        onChange={onWorkspaceRootChange}
+      />
+      <details className="disclosure">
+        <summary>Advanced</summary>
+        <FieldGrid minColWidth={180}>
+          <Field label="What agents can use" htmlFor={`${idPrefix}-sandbox-mode`}>
+            <Select
+              id={`${idPrefix}-sandbox-mode`}
+              value={mode}
+              onChange={(event) => onModeChange(event.target.value as DeviceSandboxMode)}
             >
-              <Select
+              <option value="none">The whole computer</option>
+              <option value="workspace">One folder</option>
+              <option value="read-only">One folder, read only</option>
+            </Select>
+          </Field>
+          {mode !== 'none' ? (
+            <>
+              <InternetAccessField
                 id={`${idPrefix}-sandbox-network`}
                 value={network}
-                onChange={(event) =>
-                  onNetworkChange(event.target.value as DeviceSandboxNetwork)
-                }
-              >
-                <option value="full">Full outbound (filesystem-isolated)</option>
-                <option value="none">None (macOS Seatbelt loopback-only)</option>
-                {network === 'allowlist' ? (
-                  <option value="allowlist" disabled>
-                    Allowlist (not enforced — pick Full or None)
-                  </option>
-                ) : null}
-              </Select>
-            </Field>
-          </FieldGrid>
-
-          <Field
-            label="Workspace root (required)"
-            htmlFor={`${idPrefix}-sandbox-root`}
-            hint="Absolute workspace folder on the device (e.g. /srv/workspace or C:\Projects\workspace). Filesystem roots and bare home directories are rejected."
-          >
-            <Input
-              id={`${idPrefix}-sandbox-root`}
-              placeholder="/path/to/workspace"
-              value={workspaceRoot}
-              required
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => onWorkspaceRootChange(event.target.value)}
-            />
-          </Field>
-        </>
-      ) : null}
+                onChange={onNetworkChange}
+              />
+              <Field label="How the limit is enforced" htmlFor={`${idPrefix}-sandbox-backend`}>
+                <Select
+                  id={`${idPrefix}-sandbox-backend`}
+                  value={backend}
+                  onChange={(event) =>
+                    onBackendChange(event.target.value as DeviceSandboxBackend)
+                  }
+                >
+                  <option value="auto">Choose for me</option>
+                  <option value="container">Container (Docker or Podman)</option>
+                  <option value="os-native">Built into the system (Mac and Linux)</option>
+                </Select>
+              </Field>
+            </>
+          ) : null}
+        </FieldGrid>
+      </details>
     </div>
   )
 }
@@ -280,6 +304,8 @@ export function Devices({
   currentUserId,
   onChanged,
   onOpenFirstRunWizard,
+  onNewChat,
+  onOpenModels,
 }: DevicesProps) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState<DeviceKind>('open-terminal')
@@ -370,18 +396,14 @@ export function Devices({
 
   // Agent health for open-terminal devices (whether OpenCode can run a turn
   // there). Probed once per device list; the server caches the probe for a
-  // minute, so re-renders stay cheap. A failed probe leaves the badge off —
+  // minute, so re-renders stay cheap. A failed probe leaves the saved status;
   // the conversation form and the server still fail fast with the reason.
   const [health, setHealth] = useState<Record<string, DeviceAgentHealth>>({})
-  const shownStatus = (device: Device) => {
-    const reachable = health[device.id]?.reachable
-    return reachable === undefined ? device.status : reachable ? 'online' : 'offline'
-  }
   useEffect(() => {
     const remote = devices.filter(
       (device) =>
         device.kind === 'open-terminal' &&
-        (!device.ownerUserId || device.ownerUserId === currentUserId),
+        (device.accessLevel || !device.ownerUserId || device.ownerUserId === currentUserId),
     )
     if (remote.length === 0) return
     let cancelled = false
@@ -393,7 +415,7 @@ export function Devices({
             setHealth((current) => ({ ...current, [device.id]: result }))
           }
         } catch {
-          /* badge stays hidden; creation still fails fast server-side */
+          /* the saved status stays; creation still fails fast server-side */
         }
       }),
     )
@@ -425,11 +447,11 @@ export function Devices({
 
     const effectiveSandboxMode: DeviceSandboxMode = isRemote ? sandboxMode : 'none'
     if (effectiveSandboxMode !== 'none' && !sandboxWorkspaceRoot.trim()) {
-      setError('Enter an absolute workspace root directory for sandboxed mode, or select No Sandbox.')
+      setError(FOLDER_MISSING)
       return
     }
     if (effectiveSandboxMode !== 'none' && sandboxNetwork === 'allowlist') {
-      setError("Network allowlist mode is not yet enforced; choose 'Full outbound' or 'None'.")
+      setError(ALLOWLIST_UNSUPPORTED)
       return
     }
 
@@ -534,9 +556,7 @@ export function Devices({
 
     const effectiveEditMode: DeviceSandboxMode = device.kind === 'local' ? 'none' : editSandboxMode
     if (effectiveEditMode !== 'none' && !editSandboxWorkspaceRoot.trim()) {
-      setEditError(
-        'Enter an absolute workspace root directory for sandboxed mode, or select No Sandbox.',
-      )
+      setEditError(FOLDER_MISSING)
       return
     }
     const nextSandbox = buildSandboxPolicy(
@@ -547,7 +567,7 @@ export function Devices({
     )
     if (!sandboxPoliciesMatch(device.sandbox, nextSandbox)) {
       if (effectiveEditMode !== 'none' && editSandboxNetwork === 'allowlist') {
-        setEditError("Network allowlist mode is not yet enforced; choose 'Full outbound' or 'None'.")
+        setEditError(ALLOWLIST_UNSUPPORTED)
         return
       }
       input.sandbox = nextSandbox
@@ -681,7 +701,7 @@ export function Devices({
       {devices.length === 0 ? (
         <EmptyState
           title="No devices yet"
-          description="Register the hub’s Open Terminal or a remote computer to get started."
+          description="Agents work on the computers you add here."
           className="compact-empty"
         />
       ) : (
@@ -821,6 +841,10 @@ export function Devices({
                 </li>
               )
             }
+            const state = deviceState(device, health[device.id])
+            const runnable = isRunnableDevice(device, currentUserId)
+            const showNext =
+              state.next && (state.action === 'chat' ? runnable : mine || sharedWithMe)
             return (
               <li key={device.id} className="device-card">
                 <div className="device-card-main">
@@ -831,34 +855,12 @@ export function Devices({
                 >
                   <span className="title">{device.name}</span>
                   <span className="meta">
-                    <span className={`dot ${shownStatus(device)}`} />
-                    <span
-                      className="device-status"
-                      title="Health reported by the device: online, offline, or unknown when it cannot be reached"
-                    >
-                      {shownStatus(device)}
-                    </span>
-                    <span
-                      className="badge"
-                      title="Device kind: open-terminal runs the Open Terminal agent; local is the hub's own direct integration"
-                    >
-                      {device.kind}
-                    </span>
-                    {(() => {
-                      const sb = sandboxBadgeInfo(device.sandbox)
-                      return (
-                        <Tag tone={sb.tone} title={sb.title}>
-                          {sb.label}
-                        </Tag>
-                      )
-                    })()}
-                    {device.disconnectedAt ? (
-                      <span
-                        className="badge badge-warn"
-                        title="Disconnected: the hub refuses all traffic to this device until its owner reconnects it"
-                      >
-                        disconnected
-                      </span>
+                    <span className={`dot ${state.dot}`} aria-hidden="true" />
+                    <span>{state.label}</span>
+                    {(device.sandbox?.mode ?? 'none') === 'none' ? (
+                      <Tag tone="warn" title="Agents can read and change anything on this computer, not only one folder">
+                        Whole computer
+                      </Tag>
                     ) : null}
                     {sharedWithMe ? (
                       <span
@@ -883,54 +885,27 @@ export function Devices({
                         another member’s device
                       </span>
                     ) : null}
-                    {device.kind === 'open-terminal' || device.hasToken !== undefined ? (
-                      <span
-                        className={`badge ${device.hasToken ? 'badge-ok' : 'badge-warn'}`}
-                        title={device.hasToken ? 'A device token is stored for this device' : 'No device token stored'}
-                      >
-                        {device.hasToken ? 'token set' : 'no token'}
-                      </span>
-                    ) : null}
-                    {device.capabilities.terminal ? (
-                      <span className="badge" title="The device reports terminal access">
-                        terminal
-                      </span>
-                    ) : null}
-                    {device.capabilities.files ? (
-                      <span className="badge" title="The device reports file access">
-                        files
-                      </span>
-                    ) : null}
-                    {device.kind === 'open-terminal' && health[device.id] ? (
-                      <span
-                        className={`badge ${health[device.id]!.agentAvailable ? 'badge-ok' : 'badge-warn'}`}
-                        title={
-                          health[device.id]!.agentAvailable
-                            ? 'OpenCode can run a turn on this device'
-                            : (health[device.id]!.error ?? 'OpenCode is not available on this device')
-                        }
-                      >
-                        {health[device.id]!.agentAvailable ? 'agent ready' : 'agent unavailable'}
-                      </span>
-                    ) : null}
-                    {device.capabilities.harnesses.length > 0 ? (
-                      <span className="badge" title="Agent harnesses this device can run">
-                        {device.capabilities.harnesses.join(', ')}
-                      </span>
-                    ) : null}
                   </span>
-                  {device.config?.baseUrl ? (
-                    <span className="device-url" title={device.config.baseUrl}>
-                      {device.config.baseUrl}
-                    </span>
-                  ) : null}
-                  {health[device.id]?.agentAvailable === false ? (
-                    <span className="device-agent-note">
-                      The agent cannot run here:{' '}
-                      {health[device.id]!.error ?? 'OpenCode is not available on this device'}
-                    </span>
-                  ) : null}
                 </button>
+
+                {showNext ? (
+                  <div className="device-next">
+                    <span>{state.next}</span>
+                    {state.action === 'chat' && onNewChat ? (
+                      <Button size="sm" onClick={() => onNewChat(device.id)}>
+                        New chat
+                      </Button>
+                    ) : state.action === 'token' && mine ? (
+                      <Button size="sm" onClick={() => startEdit(device)}>
+                        Add new token
+                      </Button>
+                    ) : state.action === 'models' && onOpenModels ? (
+                      <Button size="sm" onClick={onOpenModels}>
+                        Open Settings
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {mine || canRequestAccess || (canManage && !sharedWithMe) ? (
                   <div className="device-card-actions">
@@ -1036,6 +1011,53 @@ export function Devices({
                     )}
                   </div>
                 ) : null}
+                <details className="disclosure device-details">
+                  <summary>Details</summary>
+                  <dl className="step-line-fields">
+                    {device.config?.baseUrl ? (
+                      <div>
+                        <dt>Address</dt>
+                        <dd>{device.config.baseUrl}</dd>
+                      </div>
+                    ) : null}
+                    <div>
+                      <dt>Kind</dt>
+                      <dd>{device.kind}</dd>
+                    </div>
+                    {device.hasToken !== undefined ? (
+                      <div>
+                        <dt>Token</dt>
+                        <dd>{device.hasToken ? 'Saved' : 'Missing'}</dd>
+                      </div>
+                    ) : null}
+                    <div>
+                      <dt>Agents can use</dt>
+                      <dd>{accessDetails(device.sandbox)}</dd>
+                    </div>
+                    <div>
+                      <dt>Features</dt>
+                      <dd>
+                        {[
+                          device.capabilities.terminal && 'terminal',
+                          device.capabilities.files && 'files',
+                          ...device.capabilities.harnesses,
+                        ]
+                          .filter(Boolean)
+                          .join(', ') || 'None reported'}
+                      </dd>
+                    </div>
+                    {health[device.id] ? (
+                      <div>
+                        <dt>Last check</dt>
+                        <dd>
+                          {health[device.id]!.agentAvailable
+                            ? 'The agent can run'
+                            : (health[device.id]!.error ?? 'The agent is not available')}
+                        </dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                </details>
                 </div>
                 {requestNotice?.deviceId === device.id ? (
                   <Banner
@@ -1343,7 +1365,6 @@ function PairNodeWizard({
   const [sandboxNetwork, setSandboxNetwork] = useState<'none' | 'full'>(() =>
     detectLikelyMac() ? 'none' : 'full',
   )
-  const [copied, setCopied] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [pairString, setPairString] = useState('')
   const [pairStringError, setPairStringError] = useState('')
@@ -1387,9 +1408,7 @@ function PairNodeWizard({
   async function handleMint() {
     if (minting) return
     if (sandboxChoice === 'workspace' && !sandboxWorkspaceRoot.trim()) {
-      setError(
-        'Enter an absolute workspace folder path for Workspace sandbox, or select No Sandbox (full machine / desktop CAD).',
-      )
+      setError(FOLDER_MISSING)
       return
     }
     setMinting(true)
@@ -1397,7 +1416,6 @@ function PairNodeWizard({
     try {
       const minted = await mintPairingCode()
       setPairing(minted)
-      setCopied(false)
       setPhase('waiting')
     } catch (err) {
       setError(errorMessage(err))
@@ -1409,7 +1427,6 @@ function PairNodeWizard({
   function reset(next: PairPhase = 'idle') {
     setPairing(null)
     setError('')
-    setCopied(false)
     setPhase(next)
   }
 
@@ -1427,7 +1444,7 @@ function PairNodeWizard({
       try {
         parsed = JSON.parse(atob(raw.slice('morehelm-pair:'.length)))
       } catch {
-        throw new Error('The pairing string could not be decoded — copy the whole line from the installer output.')
+        throw new Error('MoreHelm could not read that pairing string. Copy the whole line the installer shows.')
       }
       const record = parsed as {
         name?: unknown
@@ -1501,104 +1518,67 @@ function PairNodeWizard({
   const secondsLeft = pairing ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000)) : 0
   const countdown = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`
 
-  const sandboxPicker = (
-    <div className="device-sandbox-section">
-      <div
-        className="first-run-sandbox-options"
-        role="radiogroup"
-        aria-label="Node execution sandbox"
-      >
-        <button
-          type="button"
-          role="radio"
-          aria-checked={sandboxChoice === 'workspace'}
-          className={
-            sandboxChoice === 'workspace'
-              ? 'first-run-sandbox-choice active'
-              : 'first-run-sandbox-choice'
-          }
-          onClick={() => {
-            setSandboxChoice('workspace')
-            setError('')
-            setCopied(false)
-          }}
-        >
-          <span className="first-run-sandbox-title">
-            <strong>Workspace sandbox</strong>
-            <Tag tone="ok">Recommended</Tag>
-          </span>
-          <span className="muted small first-run-sandbox-desc">
-            Isolated to one workspace folder (Container or OS sandbox).
-          </span>
-        </button>
+  // Decided once, so the field does not jump while its address is being typed.
+  const [hubUrlUpFront] = useState(() => onlyThisComputer(hubUrl))
+  const hubUrlField = (
+    <Field
+      label="Hub URL"
+      htmlFor="pair-hub-url"
+      hint={
+        onlyThisComputer(hubUrl)
+          ? 'This address only opens on the computer MoreHelm runs on. To add another computer, enter the address it can use, such as http://100.64.0.1:8787.'
+          : 'The address the new computer uses to open MoreHelm.'
+      }
+    >
+      <Input
+        id="pair-hub-url"
+        value={hubUrl}
+        inputMode="url"
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => setHubUrl(event.target.value)}
+      />
+    </Field>
+  )
 
-        <button
-          type="button"
-          role="radio"
-          aria-checked={sandboxChoice === 'none'}
-          className={
-            sandboxChoice === 'none'
-              ? 'first-run-sandbox-choice active'
-              : 'first-run-sandbox-choice'
-          }
-          onClick={() => {
-            setSandboxChoice('none')
-            setError('')
-            setCopied(false)
-          }}
-        >
-          <span className="first-run-sandbox-title">
-            <strong>No Sandbox (full machine / desktop CAD)</strong>
-            <Tag tone="warn">Full host</Tag>
-          </span>
-          <span className="muted small first-run-sandbox-desc">
-            Direct host access; required for local SolidWorks / Autodesk COM.
-          </span>
-        </button>
-      </div>
-
-      {sandboxChoice === 'workspace' ? (
-        <FieldGrid minColWidth={180}>
-          <Field
-            label="Workspace folder"
-            htmlFor="pair-sandbox-root"
-            hint="Absolute folder on the node (e.g. /srv/workspace or C:\Projects\workspace)."
-          >
-            <Input
-              id="pair-sandbox-root"
-              placeholder="/path/to/workspace"
-              value={sandboxWorkspaceRoot}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setSandboxWorkspaceRoot(event.target.value)
-                setError('')
-                setCopied(false)
-              }}
-            />
-          </Field>
-          <Field
-            label="Sandbox network"
-            htmlFor="pair-sandbox-network"
-            hint="Loopback-only is macOS Seatbelt only; Full outbound works on Container, Linux bwrap, and Windows."
-          >
-            <Select
+  const accessFields = (
+    <>
+      <AgentFolderField
+        id="pair-sandbox-root"
+        mode={sandboxChoice}
+        value={sandboxWorkspaceRoot}
+        onChange={(next) => {
+          setSandboxWorkspaceRoot(next)
+          setError('')
+        }}
+      />
+      {phase !== 'waiting' && hubUrlUpFront ? hubUrlField : null}
+      <details className="disclosure">
+        <summary>Advanced</summary>
+        <div className="stack">
+          <Switch
+            label="Give agents the whole computer"
+            description="They can then read and change anything your account can. Desktop apps such as SolidWorks and Autodesk need this."
+            checked={sandboxChoice === 'none'}
+            onCheckedChange={(whole) => {
+              setSandboxChoice(whole ? 'none' : 'workspace')
+              setError('')
+            }}
+          />
+          {sandboxChoice === 'workspace' ? (
+            <InternetAccessField
               id="pair-sandbox-network"
               value={osTab === 'windows' ? 'full' : sandboxNetwork}
-              onChange={(event) => {
-                setSandboxNetwork(event.target.value as 'none' | 'full')
-                setCopied(false)
+              windows={osTab === 'windows'}
+              onChange={(next) => {
+                setSandboxNetwork(next as 'none' | 'full')
               }}
-            >
-              <option value="full">Full outbound (Container / Linux / Windows / macOS)</option>
-              <option value="none" disabled={osTab === 'windows'}>
-                None — loopback-only (macOS Seatbelt only)
-              </option>
-            </Select>
-          </Field>
-        </FieldGrid>
-      ) : null}
-    </div>
+            />
+          ) : null}
+          {phase !== 'waiting' && !hubUrlUpFront ? hubUrlField : null}
+        </div>
+      </details>
+    </>
   )
 
   return (
@@ -1606,22 +1586,22 @@ function PairNodeWizard({
       {phase === 'connected' ? (
         <>
           <p className="pair-success">
-            Connected — {pairedName} is now in your device list.
+            Connected. {pairedName} is now in your device list.
           </p>
           <div className="device-inline-actions">
             <button type="button" className="primary" onClick={onClose}>
               Done
             </button>
             <button type="button" className="ghost" onClick={() => reset()}>
-              Pair another node
+              Add another computer
             </button>
           </div>
         </>
       ) : phase === 'waiting' && pairing ? (
         <>
           <p className="muted small">
-            Run this on the new computer — it installs Open Terminal and registers the machine
-            here. The code works once and expires in {countdown}.
+            Run this command on the new computer to add it here. It works once and expires in{' '}
+            {countdown}.
           </p>
           <Tabs
             value={osTab}
@@ -1631,38 +1611,31 @@ function PairNodeWizard({
               if (nextOs === 'windows' && sandboxNetwork === 'none') {
                 setSandboxNetwork('full')
               }
-              setCopied(false)
             }}
             className="pair-os-tabs"
           >
-            <TabsList aria-label="Node operating system">
+            <TabsList aria-label="The new computer runs">
               <TabsTrigger value="unix">macOS / Linux</TabsTrigger>
               <TabsTrigger value="windows">Windows</TabsTrigger>
             </TabsList>
           </Tabs>
-          {sandboxPicker}
+          {accessFields}
           {missingSandboxRoot ? (
             <Banner tone="warn" role="alert">
-              Enter an absolute workspace folder above (or switch to No Sandbox) to generate the
-              sandboxed pairing command.
+              {FOLDER_MISSING}
             </Banner>
           ) : (
             <code className="pair-command">{command}</code>
           )}
+          {osTab === 'unix' && sandboxChoice === 'workspace' && sandboxNetwork === 'none' ? (
+            <p className="muted small">
+              Agents cannot use the internet with this command, which only works on a Mac. For Linux,
+              allow internet access in Advanced.
+            </p>
+          ) : null}
           <div className="device-inline-actions">
-            <button
-              type="button"
-              className="ghost small"
-              disabled={!command}
-              onClick={() => {
-                if (!command) return
-                void navigator.clipboard?.writeText(command)
-                setCopied(true)
-              }}
-            >
-              {copied ? 'Copied' : 'Copy command'}
-            </button>
-            <span className="muted small">Waiting for the node to check in…</span>
+            {command ? <CopyButton key={command} text={command} label="command" /> : null}
+            <span className="muted small">Waiting for the new computer…</span>
           </div>
           <div className="pair-code-row">
             <span className="muted small">Pairing code</span>
@@ -1677,23 +1650,9 @@ function PairNodeWizard({
       ) : (
         <>
           {phase === 'expired' ? (
-            <div className="error">That code expired unused — mint a fresh one.</div>
+            <div className="error">That code expired before it was used. Create a new one.</div>
           ) : null}
-          <div className="field">
-            <label htmlFor="pair-hub-url">
-              Hub URL{' '}
-              <Hint text="The address the new computer uses to reach this hub — prefilled with the address in your browser. If the node reaches the hub at a different address (its tailnet name or IP, or its tunnel hostname), use that instead." />
-            </label>
-            <input
-              id="pair-hub-url"
-              value={hubUrl}
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => setHubUrl(event.target.value)}
-            />
-          </div>
-          {sandboxPicker}
+          {accessFields}
           {error ? <Banner tone="danger">{error}</Banner> : null}
           <div className="device-inline-actions">
             <button
@@ -1711,13 +1670,14 @@ function PairNodeWizard({
         </>
       )}
 
-      <div className="pair-string-box">
-        <div className="field">
-          <label htmlFor="pair-string-input">
-            Have a pairing string?{' '}
-            <Hint text="An install that ran without a pairing code prints a pairing string (morehelm-pair:…) in its summary. Paste it here and the device registers with the name, URL and token it carries." />
-          </label>
-          <input
+      <details className="disclosure pair-string-box">
+        <summary>Have a pairing string?</summary>
+        <Field
+          label="Pairing string"
+          htmlFor="pair-string-input"
+          hint="The installer shows this when it ran without a pairing code. It starts with morehelm-pair: and adds the computer for you."
+        >
+          <Input
             id="pair-string-input"
             value={pairString}
             placeholder="morehelm-pair:…"
@@ -1725,7 +1685,7 @@ function PairNodeWizard({
             spellCheck={false}
             onChange={(event) => setPairString(event.target.value)}
           />
-        </div>
+        </Field>
         {pairStringError ? <div className="error">{pairStringError}</div> : null}
         <button
           type="button"
@@ -1735,7 +1695,7 @@ function PairNodeWizard({
         >
           {pairStringBusy ? 'Adding…' : 'Add from pairing string'}
         </button>
-      </div>
+      </details>
 
       <button type="button" className="ghost small pair-mode-switch" onClick={onManual}>
         Add manually instead

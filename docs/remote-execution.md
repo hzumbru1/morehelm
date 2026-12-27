@@ -181,10 +181,10 @@ rather than down.
   `{deviceId, agentAvailable, error?}` (200 with `agentAvailable: false`
   when the agent is down, so the panel can badge it instead of showing a
   failed request; 404 for a missing/foreign device, 400 for an
-  unconfigured or local device). The Devices panel shows an "agent ready" /
-  "agent unavailable" badge per open-terminal device, and the
-  new-conversation form warns when the selected device's OpenCode entry
-  reports unavailable.
+  unconfigured or local device). The Devices panel turns this into one state per
+  computer (Ready, Offline or Needs attention) with what to do next, and
+  keeps the raw error under Details. The new-conversation form uses the same
+  wording (`apps/web/src/device-state.ts`).
 - **Bounded**: one probe is capped at 15 s (the device caches discovery for
   30 s, but a cold probe spawns the agent CLI and can take seconds), and
   results are cached in memory for 60 s per (device, org, provider) with
