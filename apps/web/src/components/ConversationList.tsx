@@ -28,7 +28,6 @@ export interface ConversationListProps {
   projects: Project[]
   /** The project whose page is open, or null. */
   activeProjectId: string | null
-  canManageProjects: boolean
   onOpenProject: (id: string) => void
   onProjectsChanged: () => void
   selectedId: string | null
@@ -57,7 +56,6 @@ export function ConversationList({
   devices,
   projects,
   activeProjectId,
-  canManageProjects,
   onOpenProject,
   onProjectsChanged,
   selectedId,
@@ -358,7 +356,6 @@ export function ConversationList({
             selected && !(starredOpen && getPinnedAt(selected) !== null) ? selected : undefined
           }
           activeProjectId={activeProjectId}
-          canManageProjects={canManageProjects}
           onOpenProject={onOpenProject}
           onProjectsChanged={onProjectsChanged}
         />

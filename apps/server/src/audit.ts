@@ -101,6 +101,7 @@ export const AUDIT_ACTIONS = {
   projectCreate: 'project.create',
   projectUpdate: 'project.update',
   projectDelete: 'project.delete',
+  projectShare: 'project.share',
   providerCredentialSet: 'provider.credential.set',
   providerCredentialDelete: 'provider.credential.delete',
   providerCredentialDeliver: 'provider.credential.deliver',

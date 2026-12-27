@@ -72,7 +72,7 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
 - **Activity Lines & Copy:** Each reply sums up what the agent did in short lines such as "Read 2 files". Click one for the details. **Copy** sits on every message and code block; point at a message (they are always visible on a touch screen) for **Edit** or **Regenerate**, and open **⋯** for **Fork chat**, **Remember** and **Hide**.
 - **Keyboard:** When you are not typing, `Escape` stops the run, `Cmd/Ctrl+Enter` accepts the edit on screen and `Cmd/Ctrl+Backspace` rejects it. Press `?` for the full list.
 - **Edit & Regenerate Turns:** Use **Edit** on any user turn or **Regenerate** on any assistant reply to rewind and retry, or **Fork chat** to branch from any message.
-- **Projects:** Group related chats with shared instructions, files, and project prompts. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
+- **Projects:** Group related chats with their own instructions, files, and prompts. A new project is private to you. Choose **Share** on its page to let people, groups or the whole workspace use or edit it. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
 
 ---
 

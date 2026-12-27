@@ -779,6 +779,13 @@ describe('per-user isolation (v25)', () => {
     })
     expect(projectRes.statusCode).toBe(200)
     const project = projectRes.json() as Project
+    const shared = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${project.id}/sharing`,
+      headers: { cookie: alice.cookie },
+      payload: { workspace: 'use', people: [], groups: [] },
+    })
+    expect(shared.statusCode).toBe(200)
 
     const alicePrivateRes = await app.inject({
       method: 'POST',
@@ -874,8 +881,15 @@ describe('per-user isolation (v25)', () => {
     })
     expect(projectRes.statusCode).toBe(200)
     const project = projectRes.json() as Project
+    const shared = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${project.id}/sharing`,
+      headers: { cookie: alice.cookie },
+      payload: { workspace: 'use', people: [], groups: [] },
+    })
+    expect(shared.statusCode).toBe(200)
 
-    // Control: a standalone project artifact created directly on the project MUST stay org-visible.
+    // Control: a standalone project artifact created directly on the project MUST stay visible to the project's people.
     const standaloneRes = await app.inject({
       method: 'POST',
       url: '/api/artifacts',

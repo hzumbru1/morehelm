@@ -1,7 +1,8 @@
 # Projects
 
 Projects group conversations with custom instructions and shared files, synced
-via the hub and org-scoped.
+via the hub. A project is private to the person who creates it until they
+share it.
 
 ## What a project is
 
@@ -13,16 +14,64 @@ A project groups conversations and carries:
 - **files** — project-level attachments, shared as context with every
   conversation in the project.
 
-Any org member may create, edit and delete projects (the same members may
-prompt in them); there is no owner/admin gate. Deleting a project unassigns
+Any workspace member may create a project. Deleting a project unassigns
 its conversations — they are kept and become ungrouped — and deletes its
 project attachments. It never deletes conversations.
 
+## Who can open a project
+
+The owner is the person who created the project. They choose **Share** on the
+project page to give access to people, workspace groups, or everyone in the
+workspace:
+
+| | Can use | Can edit | Owner |
+|---|---|---|---|
+| See the project, its instructions, files, prompts and knowledge | yes | yes | yes |
+| Start chats in it, or move own chats into it | yes | yes | yes |
+| Change its name, instructions, files, prompts and knowledge | | yes | yes |
+| Share it, change who has access, delete it | | | yes |
+
+- If several shares apply to one person, the highest level counts. Leaving a
+  group ends the access that came from the group.
+- Workspace admins do **not** see other people's private projects. The audit
+  log, which admins can read, does record project names and who a project was
+  shared with, never instructions or file contents.
+- Someone without access gets the same 404 as for a project that does not
+  exist. Someone whose level is too low gets a 403.
+- Chats stay private to the person who started them. Sharing a chat does not
+  give access to its project. What the agent already wrote in the chat stays
+  readable there.
+- If access is taken away, the person keeps their chats, but the next run no
+  longer gets the project's instructions, files, prompts or knowledge.
+  Scheduled tasks keep running, in a chat outside the project.
+
+**Projects without an owner** are managed by workspace owners and admins, who
+can then do everything the owner could. There are two kinds:
+
+- *Made before schema 63.* The hub did not record who made them. On upgrade
+  they are shared with the whole workspace at "Can use", because only owners
+  and admins could change them before. One thing is stricter: members could
+  also change the project's prompts, and now need "Can edit" for that. An
+  admin can set "Everyone in the workspace" to "Can edit".
+- *Their owner left the workspace.* The project loses its owner instead of
+  being deleted, so shared projects keep working and private ones do not
+  become unreachable. This does mean that admins can open the private projects
+  of someone who left. Coming back to the workspace does not return ownership.
+
+Every route and background path decides through
+`apps/server/src/project-access.ts`. `test/project-access.test.ts` checks each
+project route for each kind of person.
+
 ## Data model
 
-Schema version 11 (`apps/server/src/db.ts`):
+`apps/server/src/db.ts`:
 
-- `projects(id, org_id, name, description, instructions, created_at, updated_at)`.
+- `projects(id, org_id, owner_user_id, name, description, instructions, created_at, updated_at)`.
+  `owner_user_id` is NULL for a project without an owner (schema 63).
+- `project_shares(id, org_id, project_id, user_id, group_id, level, created_by, created_at)`
+  (schema 63): one row per person or group; both NULL means the whole
+  workspace. `level` is `use` or `edit`. Both are part of backups. Restoring a
+  backup from before schema 63 shares its projects as the upgrade does.
 - `conversations.project_id` (nullable; NULL = ungrouped, behaves exactly as
   before).
 - `chat_attachments.project_id` (nullable) and `conversation_id` became
@@ -35,8 +84,9 @@ Schema version 11 (`apps/server/src/db.ts`):
 
 `apps/server/src/routes/projects.ts`:
 
-- `GET /api/projects` → `Project[]`, with `conversationCount` /
-  `attachmentCount`; `POST /api/projects {name, description?, instructions?}`
+- `GET /api/projects` → `Project[]` the caller can open, with
+  `conversationCount` / `attachmentCount`, `access` (`use`, `edit` or
+  `manage`), `shared` and `ownerUserId`; `POST /api/projects {name, description?, instructions?}`
   (name ≤ 200 chars, description ≤ 2,000, instructions ≤ 20,000);
 - `GET /api/projects/:id`, `PATCH /api/projects/:id` (any of
   `name`/`description`/`instructions`; `null` or `''` clears a
@@ -46,15 +96,21 @@ Schema version 11 (`apps/server/src/db.ts`):
   `GET …/attachments/:attachmentId`, `DELETE …/attachments/:attachmentId` —
   the same upload rules and shapes as conversation attachments, scoped to
   the project instead. Project attachments are never referenced by a
-  message, so deleting one needs no transcript guard.
+  message, so deleting one needs no transcript guard;
+- `GET /api/projects/:id/sharing` → `{workspace, people, groups,
+  availableGroups}`; `PUT /api/projects/:id/sharing {workspace, people,
+  groups}` replaces the whole list. `workspace` is `use`, `edit` or `null`;
+  `people` is `[{userId, level}]`; `groups` is `[{groupId, level}]`. All three
+  are required.
 
 Unknown/foreign projects are 404, like unknown/foreign conversations.
 Audit: `project.create` / `project.update` / `project.delete` (names and
-counts only — never instructions or file contents). Conversation assignment
+counts only — never instructions or file contents) and `project.share` (the
+new list of levels, user ids and group ids). Conversation assignment
 is audited as `conversation.update` with the `projectId`.
 
 Conversations: `POST /api/conversations` accepts an optional `projectId`
-(unknown/foreign = 404); `PATCH /api/conversations/:id` accepts
+(unknown, foreign or not shared with the caller = 404); `PATCH /api/conversations/:id` accepts
 `projectId` (an id to assign/move, `null` to remove) alongside
 `model`/`cwd`/`planMode`.
 
@@ -63,9 +119,9 @@ Conversations: `POST /api/conversations` accepts an optional `projectId`
 In `POST /api/conversations/:id/prompt` (`routes/chat.ts`), before quota
 or the user message is stored:
 
-1. The conversation's project (if any) is loaded org-scoped. A missing row
-   degrades to "no project" rather than failing the turn (delete unassigns
-   first, so this should not happen through the API).
+1. The conversation's project (if any) is loaded with the access of the
+   person running the turn. A missing project, or one they can no longer
+   use, means "no project" rather than a failed turn.
 2. The project's instructions are prepended to the prompt as a delimited
    block (`[Project instructions for "<name>" …] … [End of project
    instructions]`), ahead of the user's text. The stored user message keeps
@@ -85,10 +141,13 @@ with no project behave exactly as before.
 ## Web UI
 
 - **Projects** section in the sidebar (`components/Projects.tsx`): create a
-  project, click a project to show its chats, and **Open** its page.
+  project, click a project to show its chats, and **Open** its page. Each
+  project says whether it is private or shared.
 - **Project page** (same file): edit and delete the project, edit custom
   instructions, attach/list/download/delete project files, and view its
-  chats. Delete is two-step, like devices.
+  chats. Delete is two-step, like devices. **Share** opens the sharing dialog
+  (`components/ProjectSharing.tsx`). Controls a person may not use are hidden
+  or read-only.
 - **Chats** section (`components/ConversationList.tsx`): chats in no project,
   or in a project this person's list does not have. Starred and archived
   chats show a project badge.
@@ -108,5 +167,5 @@ with no project behave exactly as before.
   included in a run — the project panel is the record.
 - Model selection and working directory remain per-conversation rather than
   per-project.
-- Projects are org-scoped and do not support templates, external share links,
-  or cross-org sharing.
+- Projects do not support templates, external share links, sharing outside the
+  workspace, or passing ownership to someone else.

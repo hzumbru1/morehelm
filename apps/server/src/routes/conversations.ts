@@ -32,6 +32,7 @@ import {
   requireSession,
   sendError,
 } from '../tenancy.js'
+import { assertProjectAccess, findProjectAccess } from '../project-access.js'
 import { loadDeviceForUse } from '../device-access.js'
 import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
@@ -908,7 +909,7 @@ export async function createConversation(
 
   // Optional project to create the conversation in (see docs/projects.md).
   // An unknown or foreign project is a 404, like an unknown device.
-  const projectId = await parseConversationProjectId(db, actor.orgId, body.projectId)
+  const projectId = await parseConversationProjectId(db, actor.orgId, actor.userId, body.projectId)
 
   // A conversation on an `open-terminal` device must fail here — with a
   // clear reason — when the device cannot run the agent at all (no
@@ -1471,11 +1472,15 @@ export function registerConversationRoutes(
           session.org.id,
         ]),
         row.project_id
-          ? db.get<{ name: string }>('SELECT name FROM projects WHERE id = $1 AND org_id = $2', [
-              row.project_id,
-              session.org.id,
-            ])
-          : Promise.resolve(undefined),
+          ? findProjectAccess(db, session.user.id, row.project_id).then((access) =>
+              access
+                ? db.get<{ name: string }>('SELECT name FROM projects WHERE id = $1 AND org_id = $2', [
+                    row.project_id,
+                    session.org.id,
+                  ])
+                : undefined,
+            )
+          : undefined,
         listMessageRows(db, row.id),
       ])
 
@@ -1643,7 +1648,7 @@ export function registerConversationRoutes(
       const projectId = hasProjectId
         ? body.projectId === null
           ? null
-          : await parseConversationProjectId(db, session.org.id, body.projectId)
+          : await parseConversationProjectId(db, session.org.id, session.user.id, body.projectId, row.project_id)
         : row.project_id
       let cwd = row.cwd
       if (hasCwd) {
@@ -2238,7 +2243,7 @@ export function registerConversationRoutes(
         )
         // Clear project_id and org share tokens alongside conversation_id:
         // a standalone project artifact (`conversation_id IS NULL AND
-        // project_id IS NOT NULL`) is org-visible, and an active share link
+        // project_id IS NOT NULL`) is visible to the project's people, and an active share link
         // should be revoked when its source conversation is deleted (#29).
         // The creator still sees the artifact privately via `created_by`.
         await tx.run(
@@ -2334,24 +2339,26 @@ export function parseConversationModel(value: unknown): string | null {
 /**
  * Validate an optional project from a request body. `undefined` (absent)
  * and `''` mean "no project" and return null; anything else must be a
- * string id of a project in this org (unknown/foreign is a 404, like an
- * unknown device). Implemented with a direct query instead of importing
- * routes/projects.ts: that module imports `rowToConversation` from here,
- * so an import would be circular.
+ * string id of a project in this org that the person can use (anything
+ * else is a 404, like an unknown device). `current` may always stay: a chat
+ * or task keeps its project after its owner loses access to it.
  */
 export async function parseConversationProjectId(
   db: Db,
   orgId: string,
+  userId: string,
   value: unknown,
+  current: string | null = null,
 ): Promise<string | null> {
   if (value === undefined) return null
   if (typeof value !== 'string' || value.trim() === '') return null
   const projectId = value.trim()
+  if (projectId === current) return projectId
   const row = await db.get(
     'SELECT id FROM projects WHERE id = $1 AND org_id = $2',
     [projectId, orgId],
   )
-  if (!row) throw new NotFoundError('project not found')
+  assertProjectAccess(row ? await findProjectAccess(db, userId, projectId) : null, 'use')
   return projectId
 }
 

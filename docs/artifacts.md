@@ -273,7 +273,8 @@ Two paths, one store:
   version (below).
 
 Tenancy follows conversations and projects: org-scoped, any org
-member may view and edit, a foreign org's artifact is a 404. Audit:
+member may view and edit, a foreign org's artifact is a 404. An artifact made directly in a
+project is visible to the people who can use that project. Audit:
 `artifact.create` / `artifact.update` / `artifact.delete` (kind,
 title and version numbers only — never content).
 

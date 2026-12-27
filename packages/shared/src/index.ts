@@ -293,8 +293,35 @@ export interface Project {
   instructions?: string
   conversationCount: number
   attachmentCount: number
+  /** What the person asking may do with the project. */
+  access: ProjectAccess
+  /** True when anyone besides the owner has access. */
+  shared: boolean
+  /** Absent when the project has no owner; workspace admins manage it then. */
+  ownerUserId?: string
   createdAt: string
   updatedAt: string
+}
+
+/** `use`: see it and chat with it. `edit`: also change it. `manage`: also share and delete it. */
+export type ProjectAccess = 'use' | 'edit' | 'manage'
+export type ProjectShareLevel = 'use' | 'edit'
+
+/** Who a project is shared with, as `GET /api/projects/:id/sharing` reports it. */
+export interface ProjectSharing {
+  /** Level for everyone in the workspace, or null. */
+  workspace: ProjectShareLevel | null
+  people: { userId: string; name: string; level: ProjectShareLevel }[]
+  groups: { groupId: string; name: string; level: ProjectShareLevel }[]
+  /** Workspace groups the project can be shared with. */
+  availableGroups: { id: string; name: string }[]
+}
+
+/** `PUT /api/projects/:id/sharing`: the complete new list. */
+export interface ProjectSharingInput {
+  workspace: ProjectShareLevel | null
+  people: { userId: string; level: ProjectShareLevel }[]
+  groups: { groupId: string; level: ProjectShareLevel }[]
 }
 
 /**

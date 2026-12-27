@@ -299,10 +299,17 @@ describe('user prompts', () => {
 })
 
 describe('project prompts', () => {
-  it('any org member can list and manage; another org gets 404', async () => {
+  it('people the project is shared with can list and manage; another org gets 404', async () => {
     const alice = await registerUser('alice@example.com', 'Alice')
     const project = await createProject(alice)
     const created = await createProjectPrompt(alice, project.id, {})
+    const shared = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${project.id}/sharing`,
+      headers: { cookie: alice.cookie },
+      payload: { workspace: 'edit', people: [], groups: [] },
+    })
+    expect(shared.statusCode).toBe(200)
 
     let bob = await registerUser('bob@example.com', 'Bob')
     bob = await joinOrg(bob, alice.orgId, 'member', 'bob@example.com')
@@ -316,7 +323,7 @@ describe('project prompts', () => {
     expect((list.json() as SavedPrompt[]).map((p) => p.id)).toEqual([created.id])
     expect((list.json() as SavedPrompt[])[0]).toMatchObject({ scope: 'project', projectId: project.id })
 
-    // A member may create/edit too — projects.ts has no owner/admin gate.
+    // Edit access is enough to create and change prompts.
     const bobPrompt = await createProjectPrompt(bob, project.id, { name: 'retro', body: 'Run the retro.' })
     const patch = await app.inject({
       method: 'PATCH',
@@ -413,8 +420,15 @@ describe('available prompts for a conversation', () => {
     })
     expect(bobRes.statusCode).toBe(404)
 
-    // Once Alice shares the conversation with Bob, he sees the project
-    // prompt but NOT Alice's user prompt (prompts stay per-user).
+    // Once Alice shares the conversation and the project with Bob, he sees the
+    // project prompt but NOT Alice's user prompt (prompts stay per-user).
+    const shared = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${project.id}/sharing`,
+      headers: { cookie: alice.cookie },
+      payload: { workspace: 'use', people: [], groups: [] },
+    })
+    expect(shared.statusCode).toBe(200)
     const shareRes = await app.inject({
       method: 'POST',
       url: `/api/conversations/${grouped.id}/share`,

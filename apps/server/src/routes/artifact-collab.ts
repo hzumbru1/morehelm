@@ -66,6 +66,7 @@ import {
 } from '../rich-artifacts.js'
 import {
   canSeeArtifactConversation,
+  hidePrivateProject,
   isArtifactEditable,
   requireVisibleArtifactRow,
 } from './artifacts.js'
@@ -1383,7 +1384,10 @@ export function registerArtifactCollabRoutes(
               conversationTitle: undefined,
               sourceMessageId: undefined,
             }
-        return reply.send({ artifact: artifactPayload, comment: updatedComment })
+        return reply.send({
+          artifact: await hidePrivateProject(db, session.user.id, artifactPayload),
+          comment: updatedComment,
+        })
       } catch (err) {
         return sendError(reply, err)
       }

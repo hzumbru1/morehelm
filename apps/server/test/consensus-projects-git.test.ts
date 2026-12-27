@@ -115,10 +115,10 @@ describe('F-U3: project mutation RBAC and context-inspector fence escaping', () 
     else process.env[INSTANCE_SECRET_KEY_ENV] = prevKey
   })
 
-  it('blocks regular member mutations with 403 while allowing member reads and owner/admin CRUD', async () => {
+  it('blocks mutations with 403 for "Can use" while allowing reads, and allows changes for "Can edit"', async () => {
     const { owner, admin, member } = await setupOrgUsers(app)
 
-    // Owner creates project & attachment
+    // Owner creates and shares a project & attachment
     const createdRes = await app.inject({
       method: 'POST',
       url: '/api/projects',
@@ -127,6 +127,13 @@ describe('F-U3: project mutation RBAC and context-inspector fence escaping', () 
     })
     expect(createdRes.statusCode).toBe(200)
     const project = createdRes.json() as { id: string }
+    const shared = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${project.id}/sharing`,
+      headers: { cookie: owner.cookie },
+      payload: { workspace: 'use', people: [{ userId: admin.id, level: 'edit' }], groups: [] },
+    })
+    expect(shared.statusCode).toBe(200)
 
     const attRes = await app.inject({
       method: 'POST',
@@ -143,7 +150,6 @@ describe('F-U3: project mutation RBAC and context-inspector fence escaping', () 
 
     // Member is blocked (403) from all project & attachment write operations
     for (const attempt of [
-      { method: 'POST', url: '/api/projects', payload: { name: 'Rogue' } },
       {
         method: 'PATCH',
         url: `/api/projects/${project.id}`,
@@ -185,7 +191,7 @@ describe('F-U3: project mutation RBAC and context-inspector fence escaping', () 
       expect(res.statusCode, `member GET ${url}`).toBe(200)
     }
 
-    // Admin can create, patch, upload/delete attachments, and delete projects
+    // With edit access: patch and upload/delete attachments; anyone manages their own project
     const adminPatch = await app.inject({
       method: 'PATCH',
       url: `/api/projects/${project.id}`,

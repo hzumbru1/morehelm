@@ -186,6 +186,7 @@ describe('data-owners register', () => {
         ? {
             ...e,
             explainedColumns: {
+              ...e.explainedColumns,
               webhook_secret_ciphertext: 'AEAD-sealed project webhook secret decrypted only on dispatch.',
               approver_user_id: 'Audit attribution of who approved the project; projects remain org-owned.',
             },

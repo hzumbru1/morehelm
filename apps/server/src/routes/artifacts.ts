@@ -38,6 +38,7 @@ import {
   type Model3dParameter,
   type Model3dSourceEngine,
   type RichArtifactKind,
+  type RichArtifactSummary,
   type RichArtifactVersionContent,
 } from '@morehelm/shared'
 import { buildSheetXlsxBuffer } from '@morehelm/shared/xlsx-export'
@@ -75,6 +76,7 @@ import {
   requireCreatorConversationRow,
 } from './conversations.js'
 import { requireProjectRow } from './projects.js'
+import { findProjectAccess, loadProjectAccess } from '../project-access.js'
 import { getOrgGovernancePolicy } from '../org-governance.js'
 import { FixedWindowRateLimiter, RATE_LIMITED_ERROR } from '../rate-limit.js'
 import type { ArtifactCollabHub } from '../artifact-collab.js'
@@ -264,8 +266,8 @@ const EXPORT_SANDBOX_CSP = "sandbox; default-src 'none'; frame-ancestors 'none'"
 
 /**
  * Whether the user may SEE this artifact directly by ID: its creator always;
- * a conversation's sharees for conversation artifacts; the whole org for
- * standalone user-created project artifacts.
+ * a conversation's sharees for conversation artifacts; everyone who can use
+ * the project for standalone user-created project artifacts.
  *
  * Org-shared links (#14/#29) require presenting the share token on
  * `/api/artifacts/shared/:token*` rather than granting ID-only access.
@@ -283,7 +285,11 @@ export async function isArtifactVisible(
       null
     )
   }
-  return row.project_id !== null && row.origin === 'user'
+  return (
+    row.project_id !== null &&
+    row.origin === 'user' &&
+    (await findProjectAccess(db, session.user.id, row.project_id)) !== null
+  )
 }
 
 /** Whether the caller may edit content/title of this artifact (creator, or same-org teammate when org_editable = 1). */
@@ -305,6 +311,16 @@ export async function canSeeArtifactConversation(
     (await findVisibleConversationRow(db, session.org.id, session.user.id, row.conversation_id, { thaw: false })) !==
     null
   )
+}
+
+/** Leave out the project of an artifact when the person cannot open that project. */
+export async function hidePrivateProject<T extends RichArtifactSummary>(
+  db: Db,
+  userId: string,
+  artifact: T,
+): Promise<T> {
+  if (!artifact.projectId || (await findProjectAccess(db, userId, artifact.projectId))) return artifact
+  return { ...artifact, projectId: undefined, projectName: undefined }
 }
 
 /** Resolve an active, non-expired org-shared artifact by token (signed-in org members only). */
@@ -562,8 +578,11 @@ export function registerArtifactRoutes(
       // Per-user visibility (mirrors isArtifactVisible): the creator's
       // artifacts, workspace co-editable artifacts (`org_editable = 1`),
       // artifacts of conversations shared with the caller, and standalone
-      // user-created project artifacts (never run artifacts detached from a
+      // user-created artifacts of projects they can use (never run artifacts detached from a
       // deleted private conversation).
+      const projectAccess = await loadProjectAccess(db, session.user.id)
+      params.push([...projectAccess.keys()])
+      const projectsParam = `$${params.length}`
       params.push(session.user.id)
       clauses.push(
         `(a.created_by = $${params.length}
@@ -571,7 +590,7 @@ export function registerArtifactRoutes(
           OR EXISTS (SELECT 1 FROM conversation_shares s
                       WHERE s.conversation_id = a.conversation_id
                         AND s.shared_with_user_id = $${params.length})
-          OR (a.conversation_id IS NULL AND a.project_id IS NOT NULL AND a.origin = 'user'))`,
+          OR (a.conversation_id IS NULL AND a.project_id = ANY(${projectsParam}) AND a.origin = 'user'))`,
       )
       const rows = await db.all<RichArtifactRow>(
         `SELECT ${RICH_ARTIFACT_SELECT} ${RICH_ARTIFACT_FROM}
@@ -582,6 +601,7 @@ export function registerArtifactRoutes(
       const summaries = []
       for (const row of rows) {
         const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+        if (row.project_id && !projectAccess.has(row.project_id)) row.project_id = row.project_name = null
         summaries.push(
           rowToRichArtifactSummary(row, {
             viewerUserId: session.user.id,
@@ -621,7 +641,7 @@ export function registerArtifactRoutes(
         projectId = conversation.project_id ?? null
       }
       if (typeof body.projectId === 'string' && body.projectId) {
-        const project = await requireProjectRow(db, session.org.id, body.projectId)
+        const project = await requireProjectRow(db, session.org.id, body.projectId, session.user.id)
         if (conversationId && projectId && project.id !== projectId) {
           throw new BadRequestError("projectId does not match the conversation's project")
         }
@@ -648,7 +668,7 @@ export function registerArtifactRoutes(
         metadata: { kind, title },
         ip: clientIp(request),
       })
-      return reply.send(created)
+      return reply.send(await hidePrivateProject(db, session.user.id, created))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -711,7 +731,7 @@ export function registerArtifactRoutes(
           projectId = conversation.project_id ?? null
         }
         if (typeof body.projectId === 'string' && body.projectId) {
-          const project = await requireProjectRow(db, session.org.id, body.projectId)
+          const project = await requireProjectRow(db, session.org.id, body.projectId, session.user.id)
           if (conversationId && projectId && project.id !== projectId) {
             throw new BadRequestError("projectId does not match the conversation's project")
           }
@@ -770,7 +790,7 @@ export function registerArtifactRoutes(
           metadata: { kind: 'model3d', title, imported: true, engine, format },
           ip: clientIp(request),
         })
-        return reply.send(created)
+        return reply.send(await hidePrivateProject(db, session.user.id, created))
       } catch (err) {
         return sendError(reply, err)
       }
@@ -803,7 +823,7 @@ export function registerArtifactRoutes(
         metadata: { kind: row.kind, title: row.title, via: 'shared_link' },
         ip: clientIp(request),
       })
-      return reply.send(detail)
+      return reply.send(await hidePrivateProject(db, session.user.id, detail))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -1046,7 +1066,7 @@ export function registerArtifactRoutes(
         redactConversation: !canSeeConvo,
       })
       if (!detail) throw new NotFoundError('Artifact not found')
-      return reply.send(detail)
+      return reply.send(await hidePrivateProject(db, session.user.id, detail))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -1125,10 +1145,14 @@ export function registerArtifactRoutes(
       }
       const canSeeConvo = await canSeeArtifactConversation(db, session, updated)
       return reply.send(
-        rowToRichArtifactSummary(updated, {
-          viewerUserId: session.user.id,
-          redactConversation: !canSeeConvo,
-        }),
+        await hidePrivateProject(
+          db,
+          session.user.id,
+          rowToRichArtifactSummary(updated, {
+            viewerUserId: session.user.id,
+            redactConversation: !canSeeConvo,
+          }),
+        ),
       )
     } catch (err) {
       return sendError(reply, err)
@@ -1282,7 +1306,7 @@ export function registerArtifactRoutes(
         metadata: { kind: row.kind, title: row.title, version: updated.currentVersion },
         ip: clientIp(request),
       })
-      return reply.send(payload)
+      return reply.send(await hidePrivateProject(db, session.user.id, payload))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -1509,7 +1533,7 @@ export function registerArtifactRoutes(
         metadata: { kind: 'model3d', title: row.title, version: updated.currentVersion, rebuild: true },
         ip: clientIp(request),
       })
-      return reply.send(payload)
+      return reply.send(await hidePrivateProject(db, session.user.id, payload))
     } catch (err) {
       return sendError(reply, err)
     }

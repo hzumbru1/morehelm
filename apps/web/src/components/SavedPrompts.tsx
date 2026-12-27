@@ -15,6 +15,8 @@ interface SavedPromptManagerProps {
   prompts: SavedPrompt[]
   /** Label for the section, e.g. "My prompts" / "Project prompts". */
   title: string
+  /** Show the prompts without the forms and buttons that change them. */
+  readOnly?: boolean
   onCreate: (input: SavedPromptInput) => Promise<void>
   onUpdate: (id: string, input: SavedPromptInput) => Promise<void>
   onDelete: (id: string) => Promise<void>
@@ -25,7 +27,7 @@ interface SavedPromptManagerProps {
  * prompts in the project view). The parent owns the list and the API calls;
  * this component owns the forms and surfaces server validation errors verbatim.
  */
-export function SavedPromptManager({ prompts, title, onCreate, onUpdate, onDelete }: SavedPromptManagerProps) {
+export function SavedPromptManager({ prompts, title, readOnly = false, onCreate, onUpdate, onDelete }: SavedPromptManagerProps) {
   const [createName, setCreateName] = useState('')
   const [createBody, setCreateBody] = useState('')
   const [createDescription, setCreateDescription] = useState('')
@@ -104,7 +106,11 @@ export function SavedPromptManager({ prompts, title, onCreate, onUpdate, onDelet
       {prompts.length === 0 ? (
         <EmptyState
           title="No saved prompts yet"
-          description="Add a prompt below and type /name in the chat composer to reuse it."
+          description={
+            readOnly
+              ? 'People who can edit this project can add prompts here.'
+              : 'Add a prompt below and type /name in the chat composer to reuse it.'
+          }
         />
       ) : (
         <ul className="saved-prompt-list">
@@ -113,42 +119,44 @@ export function SavedPromptManager({ prompts, title, onCreate, onUpdate, onDelet
               <span className="slash-name">/{prompt.name}</span>
               {prompt.description ? <span className="muted small">{prompt.description}</span> : null}
               <span className="spacer" />
-              <ButtonGroup>
-                <button type="button" className="ghost small" disabled={busy} onClick={() => startEdit(prompt)}>
-                  Edit
-                </button>
-                {confirmingDeleteId === prompt.id ? (
-                  <button
-                    type="button"
-                    className="danger small"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(async () => {
-                        await onDelete(prompt.id)
-                        setConfirmingDeleteId(null)
-                        if (editingId === prompt.id) setEditingId(null)
-                      })
-                    }
-                  >
-                    Confirm delete
+              {readOnly ? null : (
+                <ButtonGroup>
+                  <button type="button" className="ghost small" disabled={busy} onClick={() => startEdit(prompt)}>
+                    Edit
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="ghost danger small"
-                    disabled={busy}
-                    onClick={() => setConfirmingDeleteId(prompt.id)}
-                  >
-                    Delete
-                  </button>
-                )}
-              </ButtonGroup>
+                  {confirmingDeleteId === prompt.id ? (
+                    <button
+                      type="button"
+                      className="danger small"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await onDelete(prompt.id)
+                          setConfirmingDeleteId(null)
+                          if (editingId === prompt.id) setEditingId(null)
+                        })
+                      }
+                    >
+                      Confirm delete
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ghost danger small"
+                      disabled={busy}
+                      onClick={() => setConfirmingDeleteId(prompt.id)}
+                    >
+                      Delete
+                    </button>
+                  )}
+                </ButtonGroup>
+              )}
             </li>
           ))}
         </ul>
       )}
 
-      {editingId ? (
+      {readOnly ? null : editingId ? (
         <form className="member-form" onSubmit={handleSaveEdit} aria-label="Edit saved prompt">
           <div className="field">
             <label htmlFor={`prompt-edit-name-${editingId}`}>Name (slash command)</label>

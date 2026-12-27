@@ -15,14 +15,12 @@
  *  - User prompts are private to their owner (org + user scoped): another
  *    user — even an org admin in the same org — gets a 404 for them,
  *    exactly like scheduled tasks and notifications.
- *  - Project prompts follow the project rules in routes/projects.ts: any
- *    org member may view a project, and any org member may manage its
- *    projects (there is no owner/admin gate), so any org member may list
- *    and CRUD a project's prompts. A project in another org is a 404.
+ *  - Project prompts follow project-access.ts: anyone who can use the
+ *    project may list them, and changing them needs `edit`.
  *  - The combined available-prompts read is keyed on the conversation
  *    (org-scoped lookup, 404 when foreign): it returns the caller's own
- *    user prompts plus, when the conversation belongs to a project, that
- *    project's prompts. It never returns another user's prompts.
+ *    user prompts plus, when the conversation belongs to a project the
+ *    caller can use, that project's prompts. It never returns another user's prompts.
  *
  * Names are slash-command triggers: 1–64 chars matching
  * `[A-Za-z0-9][A-Za-z0-9_-]*`, unique case-insensitively per owner (user
@@ -47,7 +45,7 @@ import {
   requireSession,
   sendError,
 } from '../tenancy.js'
-import { projectIdParam, requireProjectRow } from './projects.js'
+import { findProjectRow, projectIdParam, requireProjectRow } from './projects.js'
 import { requireVisibleConversationRow } from './conversations.js'
 
 interface SavedPromptRow {
@@ -186,7 +184,7 @@ export function registerPromptRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/projects/:id/prompts', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
-      const project = await requireProjectRow(db, session.org.id, projectIdParam(request))
+      const project = await requireProjectRow(db, session.org.id, projectIdParam(request), session.user.id)
       const rows = await db.all<SavedPromptRow>(
         `SELECT ${PROMPT_SELECT} FROM saved_prompts
           WHERE org_id = $1 AND project_id = $2
@@ -202,7 +200,7 @@ export function registerPromptRoutes(app: FastifyInstance, db: Db): void {
   app.post('/api/projects/:id/prompts', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
-      const project = await requireProjectRow(db, session.org.id, projectIdParam(request))
+      const project = await requireProjectRow(db, session.org.id, projectIdParam(request), session.user.id, 'edit')
       const body = asRecord(request.body)
       const name = parsePromptName(body.name)
       const text = parsePromptBody(body.body)
@@ -242,7 +240,7 @@ export function registerPromptRoutes(app: FastifyInstance, db: Db): void {
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const session = await requireSession(db, request)
-        const project = await requireProjectRow(db, session.org.id, projectIdParam(request))
+        const project = await requireProjectRow(db, session.org.id, projectIdParam(request), session.user.id, 'edit')
         const row = await requireProjectPromptRow(db, project.id, promptParam(request))
         const updated = await applyPromptPatch(db, row, asRecord(request.body))
         if (updated !== row) {
@@ -268,7 +266,7 @@ export function registerPromptRoutes(app: FastifyInstance, db: Db): void {
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
         const session = await requireSession(db, request)
-        const project = await requireProjectRow(db, session.org.id, projectIdParam(request))
+        const project = await requireProjectRow(db, session.org.id, projectIdParam(request), session.user.id, 'edit')
         const row = await requireProjectPromptRow(db, project.id, promptParam(request))
         await db.run('DELETE FROM saved_prompts WHERE id = $1 AND project_id = $2', [row.id, project.id])
         await writeAudit(db, {
@@ -298,12 +296,15 @@ export function registerPromptRoutes(app: FastifyInstance, db: Db): void {
         session.user.id,
         conversationIdParam(request),
       )
+      const project = conversation.project_id
+        ? await findProjectRow(db, session.org.id, conversation.project_id, session.user.id)
+        : null
       const rows = await db.all<SavedPromptRow>(
         `SELECT ${PROMPT_SELECT} FROM saved_prompts
           WHERE org_id = $1
             AND ((user_id = $2 AND project_id IS NULL) OR ($3::text IS NOT NULL AND project_id = $3))
           ORDER BY (project_id IS NOT NULL) ASC, name ASC, ctid ASC`,
-        [session.org.id, session.user.id, conversation.project_id ?? null],
+        [session.org.id, session.user.id, project?.id ?? null],
       )
       return reply.send({ prompts: rows.map(rowToSavedPrompt) })
     } catch (err) {
