@@ -170,7 +170,7 @@ export function McpbDropzone({
       <div
         className={dropzoneClasses}
         role="region"
-        aria-label="Upload .mcpb bundle or manifest.json"
+        aria-label="Or choose a .mcpb or .json file"
         aria-busy={busy || undefined}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
@@ -208,14 +208,13 @@ export function McpbDropzone({
                   ? 'Drop bundle to inspect'
                   : busy
                     ? 'Inspecting bundle…'
-                    : 'Upload .mcpb bundle or manifest.json'}
+                    : 'Or choose a .mcpb or .json file'}
               </span>
               <Tag tone="neutral">.mcpb / .json</Tag>
               <Tag tone="neutral">Up to {formatSizeLimit(maxBytes)}</Tag>
             </div>
             <span id={hintId} className="muted small">
-              Drag and drop a file here or choose one from disk. Bundles are validated before
-              approval and never executed on upload.
+              Drop it here or pick it. You can check it before anything is added.
             </span>
           </div>
         </div>

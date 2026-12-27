@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Real headless-Chrome E2E smoke test for MoreHelm's enterprise & productivity UI
- * (Legal gate, Settings -> Skills & plugins / Governance / SCIM 2.0, Account -> TOTP 2FA /
+ * (Legal gate, Settings -> Apps & tools / Governance / SCIM 2.0, Account -> TOTP 2FA /
  * Instructions / Memory / MCP Credentials, Research rail, Temporary chat).
  *
  * Boots a real MoreHelm server (`apps/server/src/index.ts`) serving `apps/web/dist`
@@ -305,12 +305,15 @@ async function main() {
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[role="menu"]')`, 'help and legal menu closed')
 
-    // 7. Open Settings -> Skills & plugins, Workspace -> Governance, Workspace -> SCIM 2.0
+    // 7. Open Settings -> Apps & tools, Workspace -> Governance, Workspace -> SCIM 2.0
     await page.clickText('button', 'Settings')
     await page.waitFor(`!!document.querySelector('section[aria-label="Settings"]')`, 'Settings drawer')
-    await page.clickText('[role="tab"]', 'Skills & plugins')
-    await page.waitFor(`document.body.textContent.includes('Org Skills') || document.body.textContent.includes('SKILL.md')`, 'Skills & plugins panel')
-    check('Settings -> Skills & plugins renders live', true)
+    await page.clickText('[role="tab"]', 'Apps & tools')
+    await page.clickText('[role="tab"]', 'MCP servers')
+    await page.waitFor(`document.body.textContent.includes('Add MCP servers')`, 'MCP servers tab')
+    await page.clickText('[role="tab"]', 'Skills')
+    await page.waitFor(`document.body.textContent.includes('New skill')`, 'Skills tab')
+    check('Settings -> Apps & tools renders live', true)
 
     await page.clickText('[role="tab"]', 'Workspace')
     await page.clickText('[role="tab"]', 'Governance')
@@ -332,18 +335,12 @@ async function main() {
     await page.waitFor(`document.body.textContent.includes('New bearer token')`, 'SCIM token created banner')
     check('Creating a SCIM bearer token works live in Chrome UI', true)
 
-    // 8. Open Account -> verify TOTP 2FA, Custom instructions, Cross-chat memory, MCP credentials
+    // 8. Open Account -> verify TOTP 2FA, Custom instructions, Cross-chat memory
     await page.eval(`document.querySelector('button[aria-label="Account"]')?.click()`)
     await page.waitFor(`document.body.textContent.includes('Two-factor authentication (TOTP)')`, 'Account TOTP section')
     check('Account -> TOTP 2FA section renders live', true)
     check('Account -> Custom instructions renders live', await page.eval(`document.body.textContent.includes('Custom instructions')`))
     check('Account -> Cross-chat memory renders live', await page.eval(`document.body.textContent.includes('Cross-chat memory')`))
-    check(
-      'Account -> MCP credentials & sync renders live',
-      await page.eval(
-        `document.body.textContent.includes('Org MCP Servers & Personal Credentials')`,
-      ),
-    )
 
     await page.waitFor(
       `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('Set up two-factor authentication'))`,

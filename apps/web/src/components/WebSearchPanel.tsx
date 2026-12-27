@@ -6,7 +6,7 @@ import {
   runWebSearch,
   saveWebSearchSettings,
 } from '../api.js'
-import { Banner, EmptyState } from '../ui/index.js'
+import { Banner, EmptyState, SectionCard } from '../ui/index.js'
 
 export interface WebSearchPanelProps {
   canManageOrg: boolean
@@ -78,18 +78,10 @@ export function WebSearchPanel({ canManageOrg }: WebSearchPanelProps) {
   }
 
   return (
-    <div className="web-search-panel">
-      <div>
-        <strong>Built-in web search</strong>
-        <p className="muted small web-search-desc">
-          Disabled by default. Supports self-hosted <strong>SearXNG</strong> (no key needed),{' '}
-          <strong>Brave Search</strong>, or <strong>Tavily</strong>. API keys are sealed at rest
-          and raw queries are never written to the audit log. Search queries leave the hub to the
-          configured provider. A durable per-user daily quota is enforced
-          (<code>MOREHELM_WEB_SEARCH_DAILY_QUOTA</code>, default 100 searches/day).
-        </p>
-      </div>
-
+    <SectionCard
+      title="Web search"
+      description="Lets agents search the web. Searches go to the service you choose. Off until an owner or admin picks one."
+    >
       {error ? (
         <Banner tone="danger" role="alert">
           {error}
@@ -201,6 +193,6 @@ export function WebSearchPanel({ canManageOrg }: WebSearchPanelProps) {
           ) : null}
         </div>
       ) : null}
-    </div>
+    </SectionCard>
   )
 }

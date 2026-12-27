@@ -11,7 +11,6 @@ export interface CommandPaletteProps {
   onClose: () => void
   conversations: Conversation[]
   devices: Device[]
-  canViewSettings: boolean
   canViewAudit: boolean
   canViewInstance?: boolean
   workspacesEnabled?: boolean
@@ -56,7 +55,6 @@ export function CommandPalette({
   onClose,
   conversations,
   devices,
-  canViewSettings,
   canViewAudit,
   canViewInstance = false,
   workspacesEnabled = false,
@@ -255,65 +253,26 @@ export function CommandPalette({
       },
     )
 
-    if (canViewSettings) {
-      if (canViewAudit) {
-        items.push(
-          {
-            id: 'settings:members',
-            group: 'Actions',
-            label: 'Settings → People',
-            keywords: 'settings members users invites roles',
-            run: () => {
-              onOpenSettings('members')
-              onClose()
-            },
-          },
-          {
-            id: 'settings:workspace',
-            group: 'Actions',
-            label: 'Settings → Workspace',
-            keywords: 'settings workspace sso scim audit quota governance',
-            run: () => {
-              onOpenSettings('workspace')
-              onClose()
-            },
-          },
-        )
-      }
+    const settingsItem = (tab: SettingsTab, label: string, keywords: string): PaletteItem => ({
+      id: `settings:${tab}`,
+      group: 'Actions',
+      label: `Settings → ${label}`,
+      keywords: `settings ${keywords}`,
+      run: () => {
+        onOpenSettings(tab)
+        onClose()
+      },
+    })
+    items.push(settingsItem('tools', 'Apps & tools', 'apps mcp servers skills plugins extensions connectors'))
+    if (canViewAudit) {
       items.push(
-        {
-          id: 'settings:providers',
-          group: 'Actions',
-          label: 'Settings → Providers & models',
-          keywords: 'settings providers models ollama lmstudio unsloth mcp keys',
-          run: () => {
-            onOpenSettings('providers')
-            onClose()
-          },
-        },
-        {
-          id: 'settings:skills',
-          group: 'Actions',
-          label: 'Settings → Skills & plugins',
-          keywords: 'settings skills plugins bundles',
-          run: () => {
-            onOpenSettings('skills')
-            onClose()
-          },
-        },
+        settingsItem('members', 'People', 'members users invites roles'),
+        settingsItem('workspace', 'Workspace', 'workspace sso scim audit quota governance'),
+        settingsItem('providers', 'Providers & models', 'providers models ollama lmstudio unsloth keys'),
       )
-      if (canViewInstance) {
-        items.push({
-          id: 'settings:instance',
-          group: 'Actions',
-          label: 'Settings → Instance',
-          keywords: 'settings instance runtime docker system backup',
-          run: () => {
-            onOpenSettings('instance')
-            onClose()
-          },
-        })
-      }
+    }
+    if (canViewInstance) {
+      items.push(settingsItem('instance', 'Instance', 'instance runtime docker system backup'))
     }
 
     for (const conv of conversations) {
@@ -352,8 +311,7 @@ export function CommandPalette({
         hint: skill.name,
         keywords: `${skill.slug} ${skill.name} ${skill.description ?? ''}`,
         run: () => {
-          if (canViewSettings) onOpenSettings('skills')
-          else void navigator.clipboard?.writeText(`@${skill.slug}`)
+          onOpenSettings('tools')
           onClose()
         },
       })
@@ -367,7 +325,7 @@ export function CommandPalette({
         hint: server.type,
         keywords: `${server.name} ${server.type} mcp`,
         run: () => {
-          if (canViewSettings) onOpenSettings('providers')
+          onOpenSettings('tools')
           onClose()
         },
       })
@@ -377,7 +335,6 @@ export function CommandPalette({
   }, [
     canViewAudit,
     canViewInstance,
-    canViewSettings,
     conversations,
     devices,
     mcpServers,

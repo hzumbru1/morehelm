@@ -1,14 +1,6 @@
 /**
- * Curated opt-in starter catalog of common MCP servers, native first-party
- * OAuth 2.1 + PKCE hub connectors, and self-hosted connector hubs.
- *
- * Admin-only, opt-in only: nothing in this catalog is ever auto-enabled.
- * - `device-local` entries stage into the workspace MCP allowlist and run
- *   locally on each member's own device (using per-user credentials under
- *   Account -> MCP credentials or the 1-click Extensions Gallery).
- * - `hub-connector` entries point to MoreHelm's built-in Hub-Terminated MCP
- *   Proxy sections (OAuth 2.1 + PKCE Connectors and self-hosted Activepieces)
- *   so raw OAuth/API tokens never leave the hub.
+ * What an admin can add with one click: ready-made MCP servers, and the apps
+ * people sign in to with OAuth. Nothing here is on until somebody adds it.
  */
 import type { McpUserConfigField } from './mcp-import.js'
 
@@ -144,103 +136,19 @@ export function findOAuthConnectorPreset(
 export interface StarterCatalogItem {
   id: string
   name: string
-  category:
-    | 'Productivity & Office'
-    | 'Developer & Files'
-    | 'Web & Browser'
-    | 'CAD & Engineering'
-    | 'Reasoning & Memory'
-  execution: 'device-local' | 'hub-connector'
   description: string
-  /** Target section anchor for `hub-connector` items. */
-  setupSection?: 'oauth-connectors' | 'activepieces'
-  /** Optional first-party OAuth preset provider for `hub-connector` items. */
-  oauthPresetProvider?: NativeOAuthConnectorProvider
-  /** Default org MCP allowlist definition for `device-local` items. */
-  mcp?: {
+  mcp: {
     slug: string
-    credentialHint?: string
     userConfig?: McpUserConfigField[]
   } & ({ type: 'local'; command: string; args: string[] } | { type: 'remote'; url: string })
 }
 
+/** Ready-made MCP servers. Apps people sign in to are {@link OAUTH_CONNECTOR_PRESETS}. */
 export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   {
-    id: 'microsoft-365-entra',
-    name: 'Microsoft 365 (Outlook, Calendar, OneDrive)',
-    category: 'Productivity & Office',
-    execution: 'hub-connector',
-    setupSection: 'oauth-connectors',
-    oauthPresetProvider: 'microsoft',
-    description:
-      'Connect each employee under their own Microsoft Entra ID account via OAuth 2.1 + PKCE. Exposes Outlook mail, Calendar, and OneDrive through the hub MCP proxy without tokens ever leaving the hub.',
-  },
-  {
-    id: 'google-workspace-oauth',
-    name: 'Google Workspace (Gmail, Drive, Calendar)',
-    category: 'Productivity & Office',
-    execution: 'hub-connector',
-    setupSection: 'oauth-connectors',
-    oauthPresetProvider: 'google',
-    description:
-      'Connect each employee under their own Google account via OAuth 2.1 + PKCE. Exposes Gmail, Google Drive, and Google Calendar tools natively through the hub MCP proxy with approval-gated writes.',
-  },
-  {
-    id: 'github-oauth',
-    name: 'GitHub (Hub OAuth Connector)',
-    category: 'Developer & Files',
-    execution: 'hub-connector',
-    setupSection: 'oauth-connectors',
-    oauthPresetProvider: 'github',
-    description:
-      'Connect per-user GitHub accounts via OAuth 2.1 + PKCE for repositories, issues, and pull requests without tokens ever leaving the hub.',
-  },
-  {
-    id: 'slack-oauth',
-    name: 'Slack (Channels, Search & Messages)',
-    category: 'Productivity & Office',
-    execution: 'hub-connector',
-    setupSection: 'oauth-connectors',
-    oauthPresetProvider: 'slack',
-    description:
-      'Read channels and search Slack messages through the hub MCP proxy; posting messages always requires explicit in-chat approval.',
-  },
-  {
-    id: 'notion-oauth',
-    name: 'Notion (Search & Pages)',
-    category: 'Productivity & Office',
-    execution: 'hub-connector',
-    setupSection: 'oauth-connectors',
-    oauthPresetProvider: 'notion',
-    description:
-      'Search workspace pages, inspect content, and create new Notion pages with per-user OAuth tokens sealed on the hub.',
-  },
-  {
-    id: 'linear-oauth',
-    name: 'Linear (Issues & Comments)',
-    category: 'Developer & Files',
-    execution: 'hub-connector',
-    setupSection: 'oauth-connectors',
-    oauthPresetProvider: 'linear',
-    description:
-      'Browse Linear issues and create or comment on issues via GraphQL with hub-enforced write approvals.',
-  },
-  {
-    id: 'activepieces-hub',
-    name: 'Activepieces (700+ Apps: Office, Slack, Jira, Google Workspace)',
-    category: 'Productivity & Office',
-    execution: 'hub-connector',
-    setupSection: 'activepieces',
-    description:
-      'Self-hosted MIT connector hub exposing 700+ business apps (Outlook, Teams, SharePoint, Excel, Word, Slack, Notion, Linear) via the hub MCP proxy with per-user connections and write-action approvals.',
-  },
-  {
     id: 'filesystem',
-    name: 'Filesystem (Local)',
-    category: 'Developer & Files',
-    execution: 'device-local',
-    description:
-      'Read, search, and manage local files inside the working directory on each member\'s own device.',
+    name: 'Files',
+    description: 'Read, search and change files in the folder the chat is using.',
     mcp: {
       slug: 'filesystem',
       type: 'local',
@@ -250,22 +158,18 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'github',
-    name: 'GitHub (Personal Token)',
-    category: 'Developer & Files',
-    execution: 'device-local',
-    description:
-      'Search repositories, read issues and pull requests, and create branches through GitHub\'s own hosted server, using each member\'s own token.',
+    name: 'GitHub',
+    description: 'Work with repositories, issues and pull requests, using your own GitHub token.',
     mcp: {
       slug: 'github',
       type: 'remote',
       url: 'https://api.githubcopilot.com/mcp/',
-      credentialHint: 'Each user adds their GitHub token in Account → Extensions or MCP credentials.',
       userConfig: [
         {
           key: 'GITHUB_PERSONAL_ACCESS_TOKEN',
           targetKey: 'Authorization',
-          label: 'GitHub Personal Access Token',
-          description: 'Fine-grained or classic personal access token for your GitHub account.',
+          label: 'GitHub token',
+          description: 'Make one at github.com/settings/tokens and paste it here.',
           sensitive: true,
           required: true,
         },
@@ -274,11 +178,8 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'fetch',
-    name: 'Fetch (Web to Markdown)',
-    category: 'Web & Browser',
-    execution: 'device-local',
-    description:
-      'Fetch web pages and convert HTML to clean Markdown directly from the member\'s device via uvx.',
+    name: 'Web pages',
+    description: 'Open a web page and read its text.',
     mcp: {
       slug: 'fetch',
       type: 'local',
@@ -288,11 +189,8 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'playwright',
-    name: 'Playwright Browser',
-    category: 'Web & Browser',
-    execution: 'device-local',
-    description:
-      'Drive a local Playwright browser from the member\'s device for testing, scraping, and form workflows.',
+    name: 'Browser (Playwright)',
+    description: 'Click, type and test in a real browser on your computer.',
     mcp: {
       slug: 'playwright',
       type: 'local',
@@ -302,18 +200,13 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'solidworks-cad-bridge',
-    name: 'SolidWorks / CAD Bridge (Device-Local MCP)',
-    category: 'CAD & Engineering',
-    execution: 'device-local',
-    description:
-      'Bridge local SolidWorks or parametric CAD installations on an engineering workstation to inspect assemblies, export STEP/STL/3MF geometry, and update driven dimensions via a device-local MCP server.',
+    name: 'SolidWorks and CAD',
+    description: 'Inspect SolidWorks assemblies, change dimensions and export STEP, STL or 3MF files.',
     mcp: {
       slug: 'solidworks-cad-bridge',
       type: 'local',
       command: 'uvx',
       args: ['solidworks-mcp-server'],
-      credentialHint:
-        'Optionally set SOLIDWORKS_INSTALL_DIR and CAD_EXPORT_DIR per engineering workstation in Account → Extensions.',
       userConfig: [
         {
           key: 'SOLIDWORKS_INSTALL_DIR',
@@ -338,11 +231,8 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'memory',
-    name: 'Knowledge Graph Memory',
-    category: 'Reasoning & Memory',
-    execution: 'device-local',
-    description:
-      'Local entity-and-relation graph memory MCP server stored on the member\'s device.',
+    name: 'Memory',
+    description: 'Remember people, projects and facts between chats, in a file on your computer.',
     mcp: {
       slug: 'memory',
       type: 'local',
@@ -352,11 +242,8 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'sequential-thinking',
-    name: 'Sequential Thinking',
-    category: 'Reasoning & Memory',
-    execution: 'device-local',
-    description:
-      'Structured step-by-step reasoning and hypothesis revision tool running locally on each device.',
+    name: 'Step-by-step thinking',
+    description: 'Work through hard problems one step at a time.',
     mcp: {
       slug: 'sequential-thinking',
       type: 'local',

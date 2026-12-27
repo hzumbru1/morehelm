@@ -60,7 +60,6 @@ import type {
   OrgGroup,
   OrgSharedModel,
   SharedModelVisibility,
-  McpDelivery,
   McpDeviceSyncSummary,
   McpDeviceScope,
   McpExtensionEnableResult,
@@ -970,37 +969,6 @@ export function getDeviceMcpStatus(
     `/api/devices/${encodeURIComponent(deviceId)}/mcp`,
   )
 }
-
-/**
- * `POST /api/devices/:deviceId/mcp/:name/deliver` — deliver a definition to a
- * remote device's OpenCode config (owner/admin only). Secrets are never returned.
- */
-export function deliverMcpServerToDevice(
-  deviceId: string,
-  name: string,
-  force = false,
-): Promise<McpDelivery> {
-  return request<McpDelivery>(
-    `/api/devices/${encodeURIComponent(deviceId)}/mcp/${encodeURIComponent(name)}/deliver${force ? '?force=true' : ''}`,
-    { method: 'POST' },
-  )
-}
-
-/**
- * `DELETE /api/devices/:deviceId/mcp/:name/deliver` — remove a previously
- * delivered server from a remote device (owner/admin only).
- */
-export function removeDeliveredMcpServer(
-  deviceId: string,
-  name: string,
-  force = false,
-): Promise<{ ok: boolean; deviceId: string; name: string; removed: boolean }> {
-  return request<{ ok: boolean; deviceId: string; name: string; removed: boolean }>(
-    `/api/devices/${encodeURIComponent(deviceId)}/mcp/${encodeURIComponent(name)}/deliver${force ? '?force=true' : ''}`,
-    { method: 'DELETE' },
-  )
-}
-
 
 /* --------------------------------------------------------------- files ---- */
 
