@@ -5697,6 +5697,17 @@ button.search-hit:hover {
   min-width: 0;
 }
 
+.first-run-advanced summary {
+  padding: var(--space-1) 0;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.first-run-advanced[open] summary {
+  margin-bottom: var(--space-2);
+}
+
 .first-run-tags {
   display: flex;
   align-items: center;
@@ -5716,6 +5727,11 @@ button.search-hit:hover {
   border-radius: var(--radius);
   background: var(--layer-01);
   min-width: 0;
+}
+
+.first-run-server-row .ui-btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .first-run-summary-list {

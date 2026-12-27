@@ -21,6 +21,8 @@ import {
   setDeviceLocalProvider,
   updateDevice,
 } from '../api.js'
+import { copyText } from '../clipboard.js'
+import { plainConnectError } from '../connect-error.js'
 import {
   Banner,
   Button,
@@ -31,11 +33,15 @@ import {
   Input,
   SectionCard,
   Select,
+  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
   Tag,
 } from '../ui/index.js'
+
+const FOLDER_NEEDED =
+  'Type the full path of the folder agents can use. To give them the whole computer, open Advanced.'
 
 const FIRST_RUN_DISMISSED_PREFIX = 'morehelm:first-run-wizard-dismissed:'
 
@@ -136,7 +142,7 @@ function formatTauriBridgeError(err: unknown): { message: string; outdatedShell:
     return {
       outdatedShell: true,
       message:
-        'This desktop app version predates automatic local setup. Install MoreHelm Desktop v0.3.1+ from GitHub Releases (or use Check for Updates), or use the 1-command pairing option below.',
+        'This MoreHelm app is too old to do this by itself. Choose Check for Updates in the app, or run the command below.',
     }
   }
   return { outdatedShell: false, message: raw }
@@ -146,7 +152,7 @@ function invokeTauri<T>(cmd: string, args: Record<string, unknown> = {}): Promis
   const w = window as unknown as TauriWindow
   const fn = w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke
   if (!fn) {
-    return Promise.reject(new Error('Desktop bridge is unavailable in this window.'))
+    return Promise.reject(new Error('The MoreHelm app did not answer. Close it, open it again, and try once more.'))
   }
   return fn<T>(cmd, args)
 }
@@ -407,8 +413,6 @@ export function FirstRunWizard({
           const status = await getPairingStatus(pairing.pairingId)
           if (cancelled) return
           if (status.status === 'claimed') {
-            setPairing(null)
-            await onDevicesChanged()
             const latest = await listDevices().catch(() => [] as Device[])
             if (cancelled) return
             const claimed =
@@ -416,7 +420,10 @@ export function FirstRunWizard({
               latest.find((d) => isRunnableDevice(d, currentUserId)) ??
               null
             if (claimed) setPairedDevice(claimed)
+            setPairing(null)
             setStep(2)
+            // Last: it re-renders the app, which restarts this effect and cancels this run.
+            await onDevicesChanged()
           } else if (status.status === 'expired') {
             setPairing(null)
             setPairExpired(true)
@@ -486,9 +493,7 @@ export function FirstRunWizard({
     if (autoPairBusy) return
     const trimmedRoot = sandboxWorkspaceRoot.trim()
     if (sandboxChoice === 'workspace' && !trimmedRoot) {
-      setAutoPairError(
-        'Enter an absolute workspace folder path for Workspace sandbox, or select No Sandbox (full machine / desktop CAD).',
-      )
+      setAutoPairError(FOLDER_NEEDED)
       return
     }
     const sandboxPolicy: DeviceSandboxPolicy =
@@ -515,14 +520,11 @@ export function FirstRunWizard({
       if (!result.installed) {
         setAutoPairNeedsInstall(true)
         setShowManualPairInTauri(true)
-        setAutoPairError(
-          result.error ||
-            'Open Terminal is not installed on this computer yet. Run the 1-command installer below to install and connect it.',
-        )
+        setAutoPairError(result.error || 'Open Terminal is not installed on this computer yet.')
         return
       }
       if (!result.ok || !result.token) {
-        setAutoPairError(result.error || 'Could not start the local agent on this computer.')
+        setAutoPairError(result.error || 'This computer did not connect. Try again.')
         return
       }
 
@@ -584,9 +586,7 @@ export function FirstRunWizard({
   async function handleMintPairingCode() {
     if (pairBusy) return
     if (sandboxChoice === 'workspace' && !sandboxWorkspaceRoot.trim()) {
-      setPairError(
-        'Enter an absolute workspace folder path for Workspace sandbox, or select No Sandbox (full machine / desktop CAD).',
-      )
+      setPairError(FOLDER_NEEDED)
       return
     }
     setPairBusy(true)
@@ -691,9 +691,7 @@ export function FirstRunWizard({
         })
         setSelectedModelId((current) => current || sharedOptions[0]!.id)
       }
-      setModelNotice(
-        `Shared ${server.label} across ${orgName} (provider shared-${slug}).`,
-      )
+      setModelNotice(`Everyone in ${orgName} can now use ${server.label}.`)
     } catch (err: unknown) {
       setScanError(errorMessage(err))
     } finally {
@@ -735,6 +733,27 @@ export function FirstRunWizard({
     : 0
   const countdown = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`
 
+  const wholeComputer = sandboxChoice === 'none'
+  // The Windows command always allows the internet. In the desktop app the choice is also for this computer.
+  const shownNetwork = !inTauri && pairOsTab === 'windows' ? 'full' : sandboxNetwork
+  const autoPairMessage = plainConnectError(autoPairError)
+
+  function handleAccessChanged() {
+    setAutoPairError('')
+    setPairError('')
+    setPairCopied(false)
+  }
+
+  async function handleCopyPairCommand() {
+    setPairError('')
+    try {
+      await copyText(pairCommand)
+      setPairCopied(true)
+    } catch {
+      setPairError('Your browser blocked the copy. Select the command and copy it yourself.')
+    }
+  }
+
   const showPairingFlow = !inTauri || showManualPairInTauri || autoPairNeedsInstall
 
   const footer =
@@ -745,7 +764,7 @@ export function FirstRunWizard({
         </Button>
         {activeDevice ? (
           <Button variant="secondary" onClick={() => setStep(2)}>
-            Next: Discover models
+            Next: Find models
           </Button>
         ) : null}
       </ButtonGroup>
@@ -760,7 +779,7 @@ export function FirstRunWizard({
             disabled={scanningModels}
             onClick={() => void runModelDiscovery()}
           >
-            {scanningModels ? 'Scanning…' : 'Scan again'}
+            {scanningModels ? 'Looking…' : 'Look again'}
           </Button>
           <Button variant="primary" onClick={() => setStep(3)}>
             Continue
@@ -785,7 +804,7 @@ export function FirstRunWizard({
         if (!nextOpen) handleDismiss()
       }}
       title="Set up this computer"
-      description={`Connect a computer and discover local models for ${orgName}.`}
+      description="Three short steps, then you can chat with an agent."
       ariaLabel="First-run setup wizard"
       size="md"
       footer={footer}
@@ -804,7 +823,7 @@ export function FirstRunWizard({
             <span className="first-run-step-num" aria-hidden="true">
               {step > 1 ? '✓' : '1'}
             </span>
-            <span>Connect computer</span>
+            <span>Connect this computer</span>
           </li>
           <li
             className={
@@ -818,7 +837,7 @@ export function FirstRunWizard({
             <span className="first-run-step-num" aria-hidden="true">
               {step > 2 ? '✓' : '2'}
             </span>
-            <span>Discover models</span>
+            <span>Find models</span>
           </li>
           <li className={step === 3 ? 'first-run-step active' : 'first-run-step'}>
             <span className="first-run-step-num" aria-hidden="true">
@@ -830,189 +849,11 @@ export function FirstRunWizard({
 
         {step === 1 ? (
           <div className="first-run-section">
-            <SectionCard
-              layer="02"
-              title="Execution sandbox"
-              description="Choose how tightly the local agent is isolated on this computer. You can change this later under Devices."
-            >
-              <div
-                className="first-run-sandbox-options"
-                role="radiogroup"
-                aria-label="Execution sandbox level"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={sandboxChoice === 'workspace'}
-                  className={
-                    sandboxChoice === 'workspace'
-                      ? 'first-run-sandbox-choice active'
-                      : 'first-run-sandbox-choice'
-                  }
-                  onClick={() => {
-                    setSandboxChoice('workspace')
-                    setAutoPairError('')
-                    setPairError('')
-                    setPairCopied(false)
-                  }}
-                >
-                  <span className="first-run-sandbox-title">
-                    <strong>Workspace sandbox</strong>
-                    <Tag tone="ok">Recommended</Tag>
-                  </span>
-                  <span className="muted small first-run-sandbox-desc">
-                    Isolated to one workspace folder (Container or OS sandbox).
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={sandboxChoice === 'none'}
-                  className={
-                    sandboxChoice === 'none'
-                      ? 'first-run-sandbox-choice active'
-                      : 'first-run-sandbox-choice'
-                  }
-                  onClick={() => {
-                    setSandboxChoice('none')
-                    setAutoPairError('')
-                    setPairError('')
-                    setPairCopied(false)
-                  }}
-                >
-                  <span className="first-run-sandbox-title">
-                    <strong>No Sandbox (full machine / desktop CAD)</strong>
-                    <Tag tone="warn">Full host</Tag>
-                  </span>
-                  <span className="muted small first-run-sandbox-desc">
-                    Direct host access; required for local SolidWorks / Autodesk COM.
-                  </span>
-                </button>
-              </div>
-
-              {sandboxChoice === 'workspace' ? (
-                <>
-                  <Field
-                    label="Workspace folder"
-                    htmlFor="first-run-sandbox-root"
-                    hint="Absolute folder the agent may access (e.g. /srv/workspace or C:\Projects\workspace)."
-                  >
-                    <Input
-                      id="first-run-sandbox-root"
-                      placeholder="/path/to/workspace"
-                      value={sandboxWorkspaceRoot}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(event) => {
-                        setSandboxWorkspaceRoot(event.target.value)
-                        setAutoPairError('')
-                        setPairError('')
-                        setPairCopied(false)
-                      }}
-                    />
-                  </Field>
-                  <Field
-                    label="Sandbox network"
-                    htmlFor="first-run-sandbox-network"
-                    hint="Loopback-only uses macOS Seatbelt to block internet/LAN access. Full outbound keeps filesystem isolation and works with Container (Docker/Podman), Linux bwrap, and Windows."
-                  >
-                    <Select
-                      id="first-run-sandbox-network"
-                      value={!inTauri && pairOsTab === 'windows' ? 'full' : sandboxNetwork}
-                      onChange={(event) => {
-                        sandboxNetworkTouchedRef.current = true
-                        setSandboxNetwork(event.target.value as 'none' | 'full')
-                        setAutoPairError('')
-                        setPairError('')
-                        setPairCopied(false)
-                      }}
-                    >
-                      <option value="full">
-                        Full outbound (Container / Linux / Windows / macOS)
-                      </option>
-                      <option value="none" disabled={!inTauri && pairOsTab === 'windows'}>
-                        None — loopback-only (macOS Seatbelt only)
-                      </option>
-                    </Select>
-                  </Field>
-                </>
-              ) : null}
-            </SectionCard>
-
-            {inTauri ? (
-              <SectionCard
-                layer="02"
-                title="Connect this computer automatically"
-                description="Starts Open Terminal silently in the background using a bearer token stored in your OS keychain — no terminal windows or config files."
-              >
-                {agentStatusLoading ? (
-                  <p className="muted small settings-zero-margin">Checking local agent tools…</p>
-                ) : agentStatus ? (
-                  <div className="first-run-tags">
-                    <Tag tone={agentStatus.openTerminal.installed ? 'ok' : 'warn'}>
-                      Open Terminal: {agentStatus.openTerminal.installed ? 'installed' : 'missing'}
-                    </Tag>
-                    <Tag tone={agentStatus.healthy ? 'ok' : 'neutral'}>
-                      {agentStatus.healthy ? 'running' : 'stopped'}
-                    </Tag>
-                    <Tag tone={agentStatus.opencode.installed ? 'ok' : 'neutral'}>
-                      OpenCode: {agentStatus.opencode.installed ? 'ready' : 'not found'}
-                    </Tag>
-                    <Tag tone={agentStatus.uv.installed ? 'ok' : 'neutral'}>
-                      uv: {agentStatus.uv.installed ? 'ready' : 'not found'}
-                    </Tag>
-                    {agentStatus.sandboxCapabilities ? (
-                      <Tag
-                        tone={
-                          agentStatus.sandboxCapabilities.docker ||
-                          agentStatus.sandboxCapabilities.podman ||
-                          agentStatus.sandboxCapabilities.seatbelt ||
-                          agentStatus.sandboxCapabilities.bwrap
-                            ? 'ok'
-                            : 'warn'
-                        }
-                      >
-                        Sandbox:{' '}
-                        {agentStatus.sandboxCapabilities.docker
-                          ? 'Docker'
-                          : agentStatus.sandboxCapabilities.podman
-                            ? 'Podman'
-                            : agentStatus.sandboxCapabilities.seatbelt
-                              ? 'macOS Seatbelt'
-                              : agentStatus.sandboxCapabilities.bwrap
-                                ? 'Linux bwrap'
-                                : 'none detected'}
-                      </Tag>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {autoPairError ? (
-                  <Banner tone={autoPairNeedsInstall ? 'warn' : 'danger'} role="alert">
-                    {autoPairError}
-                  </Banner>
-                ) : null}
-
-                <ButtonGroup>
-                  <Button
-                    variant="primary"
-                    disabled={autoPairBusy}
-                    onClick={() => void handleAutoConnectTauri()}
-                  >
-                    {autoPairBusy ? 'Connecting…' : 'Connect this computer automatically'}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    disabled={autoPairBusy}
-                    onClick={() => setShowManualPairInTauri((shown) => !shown)}
-                  >
-                    {showManualPairInTauri
-                      ? 'Hide 1-command installer'
-                      : 'Pair a different computer'}
-                  </Button>
-                </ButtonGroup>
-              </SectionCard>
+            {activeDevice ? (
+              <Banner tone="ok">
+                <strong>{activeDevice.name}</strong> is set up. Go to the next step, or connect
+                another computer below.
+              </Banner>
             ) : null}
 
             {!inTauri && hubTerminal?.configured && !hubTerminal.connected ? (
@@ -1025,92 +866,93 @@ export function FirstRunWizard({
                     disabled={hubConnectBusy}
                     onClick={() => void handleConnectHubTerminal()}
                   >
-                    {hubConnectBusy ? 'Connecting…' : 'Connect this hub'}
+                    {hubConnectBusy ? 'Connecting…' : 'Connect'}
                   </Button>
                 }
               >
-                This hub&apos;s Open Terminal ({hubTerminal.name} · <code>{hubTerminal.baseUrl}</code>
-                ) is running and ready to pair in one click.
+                <strong>{hubTerminal.name}</strong>, the computer MoreHelm runs on, is ready to
+                connect. The folder below does not apply to it. Agents get the access chosen when
+                MoreHelm was installed.
               </Banner>
             ) : null}
 
-            {showPairingFlow ? (
-              <SectionCard
-                layer="02"
-                title={inTauri ? 'Install & pair with one command' : 'Connect this computer with one command'}
-                description="Generate a single-use pairing code, run the command on the machine you want to connect, and this wizard advances automatically."
+            <SectionCard
+              layer="02"
+              title="Connect this computer"
+              description={
+                inTauri
+                  ? 'Pick a folder and MoreHelm does the rest.'
+                  : 'Pick a folder, then run one command.'
+              }
+            >
+              <Field
+                label="Which folder can agents use?"
+                htmlFor="first-run-sandbox-root"
+                hint={
+                  wholeComputer
+                    ? 'Agents can read and change anything your account can.'
+                    : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
+                }
               >
-                {pairExpired ? (
-                  <Banner tone="warn">That pairing code expired unused — generate a fresh one.</Banner>
-                ) : null}
-                {pairError ? (
-                  <Banner tone="danger" role="alert">
-                    {pairError}
-                  </Banner>
-                ) : null}
+                <Input
+                  id="first-run-sandbox-root"
+                  placeholder={wholeComputer ? 'The whole computer' : '/srv/projects or C:\\Projects'}
+                  value={wholeComputer ? '' : sandboxWorkspaceRoot}
+                  disabled={wholeComputer}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => {
+                    setSandboxWorkspaceRoot(event.target.value)
+                    handleAccessChanged()
+                  }}
+                />
+              </Field>
+              {!wholeComputer && shownNetwork === 'none' ? (
+                <p className="muted small settings-zero-margin">
+                  Agents cannot use the internet or online models. You can allow it under Advanced.
+                  For Linux, you must allow it.
+                </p>
+              ) : null}
 
-                {pairing ? (
-                  <div className="settings-stack-sm">
-                    <div className="first-run-tags">
-                      <Tag tone="accent">Waiting for computer…</Tag>
-                      <Tag tone="neutral">Expires in {countdown}</Tag>
-                      <Tag tone="neutral">Code: {pairing.code}</Tag>
-                    </div>
-                    <Tabs
-                      value={pairOsTab}
-                      onValueChange={(value) => {
-                        const nextOs = value as 'unix' | 'windows'
-                        setPairOsTab(nextOs)
-                        if (nextOs === 'windows' && sandboxNetwork === 'none') {
-                          setSandboxNetwork('full')
-                        }
-                        setPairCopied(false)
-                      }}
-                    >
-                      <TabsList aria-label="Operating system">
-                        <TabsTrigger value="unix">macOS / Linux</TabsTrigger>
-                        <TabsTrigger value="windows">Windows</TabsTrigger>
-                      </TabsList>
-                    </Tabs>
-                    {missingSandboxRootForPair ? (
-                      <Banner tone="warn" role="alert">
-                        Enter an absolute workspace folder above (or switch to No Sandbox) to
-                        generate the sandboxed pairing command.
-                      </Banner>
-                    ) : (
-                      <code className="settings-code-block">{pairCommand}</code>
-                    )}
-                    <ButtonGroup>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={!pairCommand}
-                        onClick={() => {
-                          if (!pairCommand) return
-                          void navigator.clipboard?.writeText(pairCommand)
-                          setPairCopied(true)
-                        }}
-                      >
-                        {pairCopied ? 'Copied command' : 'Copy command'}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setPairing(null)
-                          setPairCopied(false)
-                        }}
-                      >
-                        Cancel code
-                      </Button>
-                    </ButtonGroup>
-                  </div>
-                ) : (
-                  <div className="settings-stack-sm">
+              <details className="first-run-advanced">
+                <summary>Advanced</summary>
+                <div className="first-run-section">
+                  <Switch
+                    label="Let agents use the whole computer"
+                    description="Agents can then read and change anything your account can. Some desktop apps, such as SolidWorks and Autodesk, need this."
+                    checked={wholeComputer}
+                    onCheckedChange={(checked) => {
+                      setSandboxChoice(checked ? 'none' : 'workspace')
+                      handleAccessChanged()
+                    }}
+                  />
+                  {wholeComputer ? null : (
                     <Field
-                      label="Hub URL"
+                      label="Can agents use the internet?"
+                      htmlFor="first-run-sandbox-network"
+                      hint="Choose Yes for Linux and Windows. Choosing No also blocks other computers on your network."
+                    >
+                      <Select
+                        id="first-run-sandbox-network"
+                        value={shownNetwork}
+                        onChange={(event) => {
+                          sandboxNetworkTouchedRef.current = true
+                          setSandboxNetwork(event.target.value as 'none' | 'full')
+                          handleAccessChanged()
+                        }}
+                      >
+                        <option value="full">Yes</option>
+                        <option value="none" disabled={!inTauri && pairOsTab === 'windows'}>
+                          No (Mac only)
+                        </option>
+                      </Select>
+                    </Field>
+                  )}
+                  {showPairingFlow && !pairing ? (
+                    <Field
+                      label="MoreHelm address"
                       htmlFor="first-run-hub-url"
-                      hint="The address your computer uses to reach this hub."
+                      hint="The computer you connect uses this address to reach MoreHelm."
                     >
                       <Input
                         id="first-run-hub-url"
@@ -1121,32 +963,176 @@ export function FirstRunWizard({
                         onChange={(event) => setPairHubUrl(event.target.value)}
                       />
                     </Field>
+                  ) : null}
+                  {agentStatusLoading ? (
+                    <p className="muted small settings-zero-margin">Checking this computer…</p>
+                  ) : agentStatus ? (
+                    <div className="first-run-tags">
+                      <Tag tone={agentStatus.openTerminal.installed ? 'ok' : 'warn'}>
+                        Open Terminal: {agentStatus.openTerminal.installed ? 'installed' : 'missing'}
+                      </Tag>
+                      <Tag tone={agentStatus.healthy ? 'ok' : 'neutral'}>
+                        {agentStatus.healthy ? 'running' : 'stopped'}
+                      </Tag>
+                      <Tag tone={agentStatus.opencode.installed ? 'ok' : 'neutral'}>
+                        OpenCode: {agentStatus.opencode.installed ? 'ready' : 'not found'}
+                      </Tag>
+                      <Tag tone={agentStatus.uv.installed ? 'ok' : 'neutral'}>
+                        uv: {agentStatus.uv.installed ? 'ready' : 'not found'}
+                      </Tag>
+                      {agentStatus.sandboxCapabilities ? (
+                        <Tag
+                          tone={
+                            agentStatus.sandboxCapabilities.docker ||
+                            agentStatus.sandboxCapabilities.podman ||
+                            agentStatus.sandboxCapabilities.seatbelt ||
+                            agentStatus.sandboxCapabilities.bwrap
+                              ? 'ok'
+                              : 'warn'
+                          }
+                        >
+                          Sandbox:{' '}
+                          {agentStatus.sandboxCapabilities.docker
+                            ? 'Docker'
+                            : agentStatus.sandboxCapabilities.podman
+                              ? 'Podman'
+                              : agentStatus.sandboxCapabilities.seatbelt
+                                ? 'macOS Seatbelt'
+                                : agentStatus.sandboxCapabilities.bwrap
+                                  ? 'Linux bwrap'
+                                  : 'none detected'}
+                        </Tag>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {autoPairMessage !== autoPairError ? (
+                    <p className="muted small settings-zero-margin settings-break-all">
+                      What went wrong: {autoPairError}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
+
+              {inTauri ? (
+                <>
+                  {autoPairError ? (
+                    <Banner tone={autoPairNeedsInstall ? 'warn' : 'danger'} role="alert">
+                      {autoPairMessage}
+                    </Banner>
+                  ) : null}
+                  <ButtonGroup>
+                    <Button
+                      variant="primary"
+                      disabled={autoPairBusy}
+                      onClick={() => void handleAutoConnectTauri()}
+                    >
+                      {autoPairBusy ? 'Connecting…' : 'Connect this computer'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      disabled={autoPairBusy}
+                      onClick={() => setShowManualPairInTauri((shown) => !shown)}
+                    >
+                      {showManualPairInTauri ? 'Hide the command' : 'Connect a different computer'}
+                    </Button>
+                  </ButtonGroup>
+                </>
+              ) : null}
+
+              {showPairingFlow ? (
+                <>
+                  {inTauri ? (
+                    <p className="muted small settings-zero-margin">
+                      Get a command and run it on the computer you want to connect.
+                    </p>
+                  ) : null}
+                  {pairExpired ? (
+                    <Banner tone="warn">That command ran out of time. Get a new one.</Banner>
+                  ) : null}
+                  {pairError ? (
+                    <Banner tone="danger" role="alert">
+                      {pairError}
+                    </Banner>
+                  ) : null}
+
+                  {pairing ? (
+                    <div className="settings-stack-sm">
+                      <Tabs
+                        value={pairOsTab}
+                        onValueChange={(value) => {
+                          setPairOsTab(value as 'unix' | 'windows')
+                          setPairCopied(false)
+                        }}
+                      >
+                        <TabsList aria-label="Operating system">
+                          <TabsTrigger value="unix">Mac or Linux</TabsTrigger>
+                          <TabsTrigger value="windows">Windows</TabsTrigger>
+                        </TabsList>
+                      </Tabs>
+                      {missingSandboxRootForPair ? (
+                        <Banner tone="warn" role="alert">
+                          {FOLDER_NEEDED}
+                        </Banner>
+                      ) : (
+                        <>
+                          <p className="muted small settings-zero-margin">
+                            Open the {pairOsTab === 'unix' ? 'Terminal' : 'PowerShell'} app on the
+                            computer you want to connect. Paste this command and press Enter. The
+                            next step opens by itself.
+                            {pairOsTab === 'windows' && !wholeComputer && sandboxNetwork === 'none'
+                              ? ' On Windows, agents can always use the internet.'
+                              : ''}
+                          </p>
+                          <code className="settings-code-block">{pairCommand}</code>
+                        </>
+                      )}
+                      <ButtonGroup>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!pairCommand}
+                          onClick={() => void handleCopyPairCommand()}
+                        >
+                          {pairCopied ? 'Copied' : 'Copy command'}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setPairing(null)
+                            setPairCopied(false)
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      </ButtonGroup>
+                      <div className="first-run-tags">
+                        <Tag tone="accent">Waiting for the computer…</Tag>
+                        <Tag tone="neutral">Time left {countdown}</Tag>
+                        <Tag tone="neutral">Code: {pairing.code}</Tag>
+                      </div>
+                    </div>
+                  ) : (
                     <ButtonGroup>
                       <Button
                         variant="primary"
                         disabled={pairBusy || !cleanHub}
                         onClick={() => void handleMintPairingCode()}
                       >
-                        {pairBusy ? 'Generating…' : 'Generate pairing command'}
+                        {pairBusy ? 'Getting it…' : 'Get the command'}
                       </Button>
                     </ButtonGroup>
-                  </div>
-                )}
-              </SectionCard>
-            ) : null}
-
-            {activeDevice ? (
-              <Banner tone="ok">
-                Ready to continue with <strong>{activeDevice.name}</strong>.
-              </Banner>
-            ) : null}
+                  )}
+                </>
+              ) : null}
+            </SectionCard>
           </div>
         ) : step === 2 ? (
           <div className="first-run-section">
             <SectionCard
               layer="02"
-              title="Discovered local model servers"
-              description="Scans Unsloth Studio (:8888), Ollama (:11434), LM Studio (:1234), and vLLM (:8000) so you can attach them to this device or share them across your workspace."
+              title="Models on your computers"
+              description="MoreHelm looks for models in Ollama, LM Studio, Unsloth Studio and vLLM. Add the ones you want to use."
             >
               {scanError ? (
                 <Banner tone="danger" role="alert">
@@ -1161,12 +1147,12 @@ export function FirstRunWizard({
 
               {scanningModels ? (
                 <p className="muted small settings-zero-margin">
-                  Scanning for local model servers…
+                  Looking for models…
                 </p>
               ) : discoveredServers.length === 0 ? (
                 <EmptyState
-                  title="No local model servers found"
-                  description="Start Unsloth Studio, Ollama, LM Studio, or vLLM and click Scan again, or continue now to use cloud API providers configured in Settings."
+                  title="No models found"
+                  description="Open Ollama, LM Studio, Unsloth Studio or vLLM, then choose Look again. Or continue, and use the online models set up in Settings."
                 />
               ) : (
                 <div className="settings-stack-sm">
@@ -1184,14 +1170,14 @@ export function FirstRunWizard({
                               {server.modelCount} model{server.modelCount === 1 ? '' : 's'}
                             </Tag>
                             <Tag tone="neutral">{server.sourceLabel}</Tag>
-                            {added ? <Tag tone="ok">Added to device</Tag> : null}
+                            {added ? <Tag tone="ok">Added</Tag> : null}
                             {shared ? <Tag tone="accent">Shared</Tag> : null}
                           </div>
                           <div className="muted small settings-break-all">
                             <code>{server.baseUrl}</code>
                             {previewModels.length > 0
                               ? ` · ${previewModels.join(', ')}${extraCount > 0 ? ` (+${extraCount} more)` : ''}`
-                              : ' · Ready (no loaded models reported yet)'}
+                              : ' · No models loaded yet'}
                           </div>
                         </div>
                         <ButtonGroup>
@@ -1206,7 +1192,7 @@ export function FirstRunWizard({
                                 ? 'Adding…'
                                 : added
                                   ? 'Added'
-                                  : 'Add to this device'}
+                                  : `Add to ${activeDevice.name}`}
                             </Button>
                           ) : null}
                           {canManageOrg ? (
@@ -1220,7 +1206,7 @@ export function FirstRunWizard({
                                 ? 'Sharing…'
                                 : shared
                                   ? 'Shared'
-                                  : 'Share across workspace'}
+                                  : 'Share with everyone'}
                             </Button>
                           ) : null}
                         </ButtonGroup>
@@ -1235,8 +1221,12 @@ export function FirstRunWizard({
           <div className="first-run-section">
             <SectionCard
               layer="02"
-              title="You’re ready to start chatting"
-              description="MoreHelm will open New Chat with your computer and model preselected."
+              title="You are ready"
+              description={
+                configuredModels.length > 0
+                  ? 'Your first chat opens with this computer and model already picked.'
+                  : 'Your first chat opens with this computer already picked.'
+              }
             >
               <div className="first-run-summary-list">
                 <div className="first-run-summary-row">
@@ -1252,17 +1242,17 @@ export function FirstRunWizard({
                 </div>
 
                 <div className="first-run-summary-row">
-                  <span className="muted small">Models configured</span>
+                  <span className="muted small">Models</span>
                   <Tag tone={configuredModels.length > 0 ? 'ok' : 'neutral'}>
                     {configuredModels.length > 0
-                      ? `${configuredModels.length} ready`
-                      : 'Device default'}
+                      ? `${configuredModels.length} added`
+                      : 'Chosen by this computer'}
                   </Tag>
                 </div>
               </div>
 
               {configuredModels.length > 0 ? (
-                <Field label="Preselected model for New Chat" htmlFor="first-run-model-select">
+                <Field label="Model for your first chat" htmlFor="first-run-model-select">
                   <Select
                     id="first-run-model-select"
                     value={selectedModelId}
