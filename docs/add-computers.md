@@ -6,7 +6,7 @@ There are two different kinds of “add a PC”:
    No agent install. Open the hub URL, sign in, optionally add to Home Screen.
 2. **Remote machine** — a PC whose terminal/files/browser/desktop the hub can
    control. The easy path is **pairing**: an owner/admin opens **Devices →
-   Add device → Pair a new node** on the hub, and the wizard shows a one-line
+   Add device → Create pairing code** on the hub, and the wizard shows a one-line
    command to run on the PC. It installs **Open Terminal** in `node` mode and
    registers the machine with the hub automatically — no form, no token
    copying. The manual path (install from a repo clone, then type the URL +
@@ -40,7 +40,7 @@ and a clone of the repository on every platform.
 
 ## Pair a machine (recommended)
 
-On the hub, an owner/admin opens **Devices → Add device → Pair a new node**:
+On the hub, an owner/admin opens **Devices → Add device**:
 
 1. Answer **Which folder can agents use?** with a full path on the new
    machine. **Advanced** holds the other choices: giving agents the whole

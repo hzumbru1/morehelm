@@ -55,7 +55,7 @@ docker run -d --name morehelm --init --restart unless-stopped \
 
 Open <http://127.0.0.1:8787> and create the first account. It becomes the owner, and sign-ups close after that.
 
-**Next, connect a computer.** Agents run on paired computers, not inside the container. Go to **Devices → Add device → Pair a new node** and run the command it shows on that computer.
+**Next, connect a computer.** Agents run on paired computers, not inside the container. Go to **Devices → Add device → Create pairing code** and run the command it shows on that computer.
 
 This quick start is only reachable from the machine it runs on. To pair other computers, first give the hub an address they can reach, such as one from [Tailscale or a Cloudflare Tunnel](docs/docker.md#remote-access-tailscale-or-cloudflare-tunnel), and set `PUBLIC_URL` to it. To pair the same computer that runs the container, read [these notes](docs/docker.md#first-run) first.
 

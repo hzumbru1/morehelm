@@ -104,7 +104,7 @@ the `pgdata` volume (accounts, orgs, audit history) is untouched.
 3. Optional: set `MOREHELM_SETUP_TOKEN` in `.env` before the first boot to
    require that token for the first registration (it is not needed for login
    afterwards, and is ignored once a user exists).
-4. Add computers through **Devices → Add device → Pair a new node**. The
+4. Add computers through **Devices → Add device → Create pairing code**. The
    image ships `scripts/install/`, so the hub serves `/install.sh`,
    `/install.ps1` and the launchd/systemd templates under `/install/`, and
    the wizard's one-liner works from a Docker hub exactly as it does from a
