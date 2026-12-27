@@ -50,7 +50,7 @@ import {
   Tag,
   Tooltip,
 } from '../ui/index.js'
-import { modelListNote } from '../chat-behavior.js'
+import { modelListNote } from '../device-state.js'
 
 export interface StartChatPayload {
   deviceId: string
@@ -318,7 +318,7 @@ export function NewChatCanvas({
   }, [orgSkills, orgPlugins, orgMcps, atQuery, slashOpen])
   const atOpen = atMatches.length > 0 && !busy
 
-  const modelNote = activeDevice ? modelListNote(activeDevice.name, providers) : null
+  const modelNote = activeDevice ? modelListNote(activeDevice, providers) : null
 
 
   const selectedProject = projects.find((project) => project.id === projectId) ?? null
@@ -890,9 +890,7 @@ export function NewChatCanvas({
                         name: activeDevice.name,
                         status:
                           providers?.deviceId === activeDevice.id && !modelsLoading
-                            ? providers.error
-                              ? 'offline'
-                              : 'online'
+                            ? (modelNote?.dot ?? 'online')
                             : activeDevice.status,
                         sandbox: deviceSandbox,
                         computers: devices.map((device) => ({

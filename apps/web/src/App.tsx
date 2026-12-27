@@ -1920,6 +1920,15 @@ export function App() {
                   currentUserId={session.user.id}
                   onChanged={() => void refreshDevices()}
                   onOpenFirstRunWizard={() => setFirstRunWizardOpen(true)}
+                  onNewChat={(deviceId) => handleOpenNewChat(deviceId)}
+                  onOpenModels={
+                    canViewAudit
+                      ? () => {
+                          setSettingsInitialTab('providers')
+                          setPane('settings')
+                        }
+                      : undefined
+                  }
                 />
               </div>
             </section>

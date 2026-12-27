@@ -14,9 +14,12 @@ export async function copyText(text: string): Promise<void> {
   textarea.style.position = 'fixed'
   textarea.style.top = '-1000px'
   textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
+  // An open dialog takes focus back from anything outside it, so copy from inside it.
+  const previous = document.activeElement as HTMLElement | null
+  ;(previous?.closest('[role="dialog"]') ?? document.body).appendChild(textarea)
   textarea.select()
   const copied = typeof document.execCommand === 'function' && document.execCommand('copy')
-  document.body.removeChild(textarea)
+  textarea.remove()
+  previous?.focus()
   if (!copied) throw new Error('clipboard unavailable')
 }

@@ -42,10 +42,14 @@ and a clone of the repository on every platform.
 
 On the hub, an owner/admin opens **Devices → Add device → Pair a new node**:
 
-1. Check the **Hub URL** — the address the new machine will use to reach
-   this hub (prefilled with the address in the browser; use the hub's
-   tailnet name/IP or its tunnel hostname if the node reaches it
-   differently).
+1. Answer **Which folder can agents use?** with a full path on the new
+   machine. **Advanced** holds the other choices: giving agents the whole
+   computer, internet access, and the **Hub URL**, the address the new
+   machine uses to reach this hub. It is prefilled with the address in the
+   browser; use the hub's tailnet name/IP or its tunnel hostname if the node
+   reaches it differently. When the browser is on a `127.0.0.1` or
+   `localhost` address, the Hub URL shows without opening Advanced, because
+   other machines cannot use it.
 2. Click **Create pairing code**. The wizard shows a one-time code (valid
    10 minutes, single use) and a ready-to-paste command per OS.
 3. Run the command on the new machine. macOS/Linux:
@@ -78,18 +82,19 @@ On the hub, an owner/admin opens **Devices → Add device → Pair a new node**:
 
 If the claim cannot reach the hub (wrong URL, code expired), the install
 still succeeds and prints a **pairing string** (`morehelm-pair:…`):
-paste it into the wizard's "Have a pairing string?" box to register with
+open "Have a pairing string?" in the wizard and paste it to register with
 the name, URL and token it carries.
 
 The installer also sets up **OpenCode 2**, which runs the agent, and Node.js if
 the machine has none. If that step fails, the device still pairs and its
-terminal and files work, but Devices shows "agent unavailable" with the reason;
-re-run the same command to try again. An older OpenCode 1.x on the machine is
-left alone and not used.
+terminal and files work, but Devices shows "Needs attention" and what to do (the
+exact error is under **Details**); re-run the same command to try again. An older
+OpenCode 1.x on the machine is left alone and not used.
 
 A new device offers OpenCode's free models at once. To use models that run on
 another computer, such as Ollama on a desktop, share them once under
-**Settings → Providers & models → Workspace shared models**. The hub must reach
+**Settings → Providers & models → Add models → A model for the whole workspace**.
+The hub must reach
 that model server and have a `PUBLIC_URL` the new device can reach; the device
 itself never needs to reach the model server.
 

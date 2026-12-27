@@ -856,7 +856,7 @@ async function checkDevices() {
     return li ? { text: li.textContent, hasEdit: [...li.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Edit'), hasDelete: [...li.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Delete') } : null
   })()`)
   check('owner sees Edit/Delete actions on the row', Boolean(localRow?.hasEdit && localRow?.hasDelete))
-  check('local row reports its kind/status', Boolean(localRow?.text.includes('local') && localRow?.text.includes('online')))
+  check('local row reports its kind/status', Boolean(localRow?.text.includes('local') && localRow?.text.includes('Ready')))
 
   // --- rename it ----------------------------------------------------------
   await page.clickRowAction(DEVICE_LOCAL, 'Edit')
@@ -888,7 +888,7 @@ async function checkDevices() {
     const li = [...document.querySelectorAll('.sidebar li')].find((el) => (el.querySelector('.title')?.textContent || '').trim() === ${JSON.stringify(DEVICE_REMOTE)})
     return li ? li.textContent : ''
   })()`)
-  check('open-terminal row shows the base URL and "token set"', remoteRow.includes('token set') && remoteRow.includes(REMOTE_BASE_URL))
+  check('open-terminal row details show the base URL and a saved token', remoteRow.includes('TokenSaved') && remoteRow.includes(REMOTE_BASE_URL))
   const bodyAfterAdd = await page.bodyText()
   check(
     'the token value is never rendered back into the DOM',

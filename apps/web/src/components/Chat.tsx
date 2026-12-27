@@ -94,7 +94,8 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
-import { chatShortcut, composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { chatShortcut, composerSubmitAction, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { CopyButton } from './CopyButton.js'
@@ -2331,7 +2332,7 @@ export function Chat({
     return () => window.removeEventListener('keydown', handleChatKey)
   }, [])
 
-  const modelNote = device ? modelListNote(device.name, providers) : null
+  const modelNote = device ? modelListNote(device, providers) : null
 
   /** One stretch of an assistant reply's text, with its artifact cards. */
   function renderReplyText(source: string, messageId: string, artifactOffset: number) {
@@ -3773,8 +3774,8 @@ export function Chat({
         ) : null}
         {device && deviceSandbox === 'none' && orgGovernance?.requireSandboxedDevices ? (
           <Banner tone="warn">
-            Your workspace only allows computers with a sandbox, so this chat cannot run until{' '}
-            {device.name} has one.
+            Your workspace does not allow chats on computers marked Whole computer. This chat cannot
+            run until agents on {device.name} are limited to one folder in Devices.
           </Banner>
         ) : null}
         {busyNotice ? (

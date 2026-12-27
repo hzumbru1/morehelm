@@ -714,8 +714,13 @@ export function getDeviceSharingDisclosure(deviceId: string): Promise<DeviceShar
 /* --------------------------------------------------------- providers ---- */
 
 /** `GET /api/devices/:deviceId/providers` — providers/models on one device. */
-export function getDeviceProviders(deviceId: string): Promise<DeviceProviders> {
-  return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers`)
+export function getDeviceProviders(
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<DeviceProviders> {
+  return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers`, {
+    signal,
+  })
 }
 
 /** `GET /api/devices/:deviceId/health` — agent health for one device. */

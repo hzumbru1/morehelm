@@ -541,30 +541,53 @@
   font-family: var(--font-mono);
 }
 
-/* Providers tab: one provider block and its model list. */
-.providers-provider {
+/* Providers & models: one line per place a computer's models come from. */
+.providers-source {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--subcard-pad-y) var(--subcard-pad-x);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--layer-01);
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
   min-width: 0;
 }
 
 .providers-models {
-  margin: 4px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.providers-models summary {
+  cursor: pointer;
+}
+
+.providers-models ul {
+  margin: 6px 0 0;
   padding-left: 1.1rem;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
 }
 
-.providers-models .badge,
 .providers-models .ui-tag {
   margin-left: 6px;
+}
+
+.providers-choice-note {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: normal;
+}
+
+.providers-steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* Saved-prompt management lists (Account + project view). */
@@ -879,10 +902,7 @@
 }
 
 .settings-tabs-list {
-  border-bottom: 0;
-  flex-wrap: wrap;
-  overflow-x: visible;
-  gap: 2px 4px;
+  box-shadow: none;
 }
 
 .settings-subtabs {
@@ -890,10 +910,17 @@
   width: 100%;
 }
 
-.settings-subtabs-list {
-  flex-wrap: wrap;
-  overflow-x: visible;
-  gap: 4px;
+/* With a mouse a sideways row is hard to scroll, so wider screens wrap the tabs instead. */
+@media (min-width: 761px) {
+  .settings-tabs-list,
+  .settings-subtabs-list {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+
+.settings-refresh-icon {
+  display: none;
 }
 
 .settings-body {
@@ -1150,7 +1177,6 @@
 }
 
 .instance-form .instance-section:first-child,
-.providers-provider .instance-section:first-child,
 .settings-section > .instance-section:first-child {
   margin-top: 0;
   padding-top: 0;
@@ -2051,20 +2077,6 @@
     flex: 1 1 100%;
     max-width: 100%;
   }
-
-  .settings-drawer .drawer-header.view-header .tabs {
-    order: 10;
-    flex: 1 1 100%;
-    max-width: 100%;
-    overflow-x: visible;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .settings-drawer .drawer-header.view-header .tabs .tab {
-    flex: none;
-    white-space: nowrap;
-  }
 }
 
 @media (max-width: 1024px) {
@@ -2082,6 +2094,32 @@
   .settings-drawer .drawer-header.view-header,
   .help-drawer .drawer-header.view-header {
     padding: 12px 14px;
+  }
+
+  /* Title and buttons on one row, then the tabs sitting on the header's bottom line. */
+  .settings-drawer .drawer-header.view-header {
+    padding-top: 4px;
+    padding-bottom: 0;
+    row-gap: 0;
+  }
+
+  .settings-drawer .drawer-header.view-header strong {
+    display: flex;
+    align-items: center;
+  }
+
+  /* Only a short note about the open tab, so it makes way for the buttons. */
+  .settings-drawer .drawer-header > .muted,
+  .settings-refresh-text {
+    display: none;
+  }
+
+  .settings-refresh-icon {
+    display: block;
+  }
+
+  .settings-refresh {
+    min-width: 44px;
   }
 
   .settings-body,

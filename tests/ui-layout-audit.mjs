@@ -451,6 +451,8 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
 
   function isVisible(el) {
     if (!el || el.nodeType !== 1) return false
+    // Content of a closed <details> keeps its box but is not drawn.
+    if (!el.checkVisibility()) return false
     let cur = el
     while (cur && cur.nodeType === 1) {
       const st = getComputedStyle(cur)
@@ -745,6 +747,26 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
         kind: 'collapsed-list-row',
         detail: describeEl(row) + ' height=' + Math.round(r.height) + 'px (expected >=16px)',
       })
+      break
+    }
+  }
+
+  // 4c. Mission Control runs stay compact rows: one line of controls on desktop, at most a few wrapped lines on a phone
+  const maxRunRow = vw >= 1024 ? 90 : 170
+  for (const row of document.querySelectorAll('.activity-row')) {
+    if (!isVisible(row)) continue
+    const r = row.getBoundingClientRect()
+    if (r.height > maxRunRow) {
+      issues.push({
+        kind: 'bloated-list-row',
+        detail: describeEl(row) + ' height=' + Math.round(r.height) + 'px (expected <=' + maxRunRow + 'px)',
+      })
+      break
+    }
+    const tag = row.children[1].getBoundingClientRect()
+    const open = row.querySelector('button').getBoundingClientRect()
+    if (open.top >= tag.bottom) {
+      issues.push({ kind: 'split-run-controls', detail: describeEl(row) + ' Open wraps below the run status' })
       break
     }
   }
@@ -1685,7 +1707,7 @@ async function main() {
     await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard desktop')
     await page.sleep(200)
     await auditView(page, '05d0b-first-run-wizard-step1-desktop', results)
-    await page.clickText('[aria-label="First-run setup wizard"] button', 'Next: Discover models')
+    await page.clickText('[aria-label="First-run setup wizard"] button', 'Next: Find models')
     await page.sleep(350)
     await auditView(page, '05d0c-first-run-wizard-step2-desktop', results)
     await page.clickText('[aria-label="First-run setup wizard"] button', 'Continue')
@@ -1696,6 +1718,9 @@ async function main() {
     await page.clickText('.devices-body button', 'Add device')
     await page.sleep(200)
     await auditView(page, '05d-device-pair-wizard-desktop', results)
+    await page.eval(`document.querySelectorAll('.devices-body .disclosure').forEach((d) => { d.open = true })`)
+    await page.eval(`document.querySelector('.pair-wizard').scrollIntoView()`)
+    await auditView(page, '05d1-device-details-and-advanced-desktop', results)
     const hasManualBtn = await page.eval(`[...document.querySelectorAll('.devices-body button')].some(b => (b.textContent || '').includes('Add manually'))`)
     if (hasManualBtn) {
       await page.clickText('.devices-body button', 'Add manually')
@@ -1779,6 +1804,7 @@ async function main() {
       ['11-research-desktop', 'Research'],
     ]) {
       await page.openNavPane(label)
+      if (label === 'Mission Control') await page.waitFor(`!!document.querySelector('.activity-row')`, 'finished runs')
       await auditView(page, slug, results)
     }
 
@@ -1858,6 +1884,13 @@ async function main() {
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = b.scrollHeight; })()`)
     await auditView(page, '16b-settings-providers-bottom-desktop', results)
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
+    await page.clickText('.settings-body button', 'Add models')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'add models dialog')
+    await auditView(page, '16b2-providers-add-models-desktop', results)
+    await page.clickText('[role="dialog"] button', 'A model server on a computer')
+    await auditView(page, '16b3-providers-model-server-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'add models dialog closed')
 
     // Apps & tools: each tab, plus adding and turning on an MCP server
     await page.clickText('[role="tab"]', 'Apps & tools')
@@ -1966,6 +1999,23 @@ async function main() {
     await page.openNavPane('Artifacts')
     await auditView(page, '32d-artifacts-820', results)
 
+    // The seeded hub has no live runs, so show one that waits on approval.
+    await page.eval(`(() => {
+      const realFetch = window.__realFetch = window.fetch
+      const run = {
+        conversationId: 'waiting', conversationTitle: 'Fix the login page', deviceId: 'd', deviceName: 'Studio', orgId: 'o',
+        orgName: 'Example workspace', harness: 'opencode', userId: 'u', userName: 'Alice', status: 'waiting_approval',
+        startedAt: new Date(Date.now() - 41 * 60_000).toISOString(), elapsedMs: 41 * 60_000, pendingApprovals: 12,
+      }
+      window.fetch = (input, init) => String(input.url ?? input).includes('/api/activity')
+        ? Promise.resolve(Response.json({ live: [run], recent: [] }))
+        : realFetch(input, init)
+    })()`)
+    await page.openNavPane('Mission Control')
+    await page.waitFor(`!!document.querySelector('.activity-row.waiting')`, 'run waiting on approval')
+    await auditView(page, '32e-mission-control-820', results)
+    await page.eval(`window.fetch = window.__realFetch`)
+
     // --- Mobile 390x844 ---
     console.log('\n=== Mobile 390x844 ===')
     await page.setViewport(390, 844, true)
@@ -2001,7 +2051,22 @@ async function main() {
 
     await page.openNavPane('Settings')
     await auditView(page, '35-settings-mobile', results)
+    await page.clickText('[role="tab"]', 'Instance')
+    await page.waitFor(`(() => {
+      const row = document.querySelector('.settings-tabs-list').getBoundingClientRect()
+      const tab = document.querySelector('.settings-tabs-list [data-state="active"]').getBoundingClientRect()
+      const header = document.querySelector('.settings-drawer .drawer-header').getBoundingClientRect()
+      return tab.left >= row.left - 1 && tab.right <= row.right + 1 && tab.height >= 44 && header.height <= 100 &&
+        !!document.querySelector('.settings-tabs-root [data-more-start]')
+    })()`, 'last Settings tab scrolled into view in a compact phone header')
     await page.clickText('[role="tab"]', 'Providers & models')
+    await page.waitFor(`document.querySelector('.settings-body')?.textContent.includes('1 model:')`, 'models on mobile')
+    await auditView(page, '35a-settings-providers-mobile', results)
+    await page.clickText('.settings-body button', 'Add models')
+    await page.clickText('[role="dialog"] button', 'A model for the whole workspace')
+    await auditView(page, '35a2-providers-share-mobile', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'share dialog closed')
     await page.clickText('[role="tab"]', 'Apps & tools')
     await auditView(page, '35b-tools-apps-mobile', results)
     await page.clickText('[role="tab"]', 'MCP servers')
@@ -2016,9 +2081,14 @@ async function main() {
     await page.clickText('.devices-body button', 'Set up this computer')
     await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard mobile')
     await page.sleep(200)
+    await page.clickText('.first-run-advanced summary', 'Advanced')
     await auditView(page, '37a-first-run-wizard-mobile', results)
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed mobile')
+
+    await page.openNavPane('Mission Control')
+    await page.waitFor(`!!document.querySelector('.activity-row')`, 'finished runs on mobile')
+    await auditView(page, '37a2-mission-control-mobile', results)
 
     await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)
@@ -2124,6 +2194,7 @@ async function main() {
     await page.clickText('.devices-body button', 'Set up this computer')
     await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard light')
     await page.sleep(200)
+    await page.clickText('.first-run-advanced summary', 'Advanced')
     await auditView(page, '39f2-first-run-wizard-light', results)
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed light')

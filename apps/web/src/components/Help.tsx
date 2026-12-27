@@ -606,7 +606,7 @@ export function HelpPanel({
               <strong>Providers.</strong> Cloud provider API keys and local OpenAI-compatible model
               servers (<strong>Unsloth Studio</strong>, Ollama, LM Studio, vLLM) live under{' '}
               <strong>Settings → Providers &amp; models</strong>, with sealed storage under{' '}
-              <code>INSTANCE_SECRET_KEY</code>, live Probe/Scan discovery, and optional delivery to
+              <code>INSTANCE_SECRET_KEY</code>, a scan that finds model servers, and optional delivery to
               paired Open Terminal devices. External OpenChamber apps continue to manage their
               own provider configuration independently.
             </p>
