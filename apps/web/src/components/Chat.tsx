@@ -3774,8 +3774,8 @@ export function Chat({
         ) : null}
         {device && deviceSandbox === 'none' && orgGovernance?.requireSandboxedDevices ? (
           <Banner tone="warn">
-            Your workspace only allows computers with a sandbox, so this chat cannot run until{' '}
-            {device.name} has one.
+            Your workspace does not allow chats on computers marked Whole computer. This chat cannot
+            run until agents on {device.name} are limited to one folder in Devices.
           </Banner>
         ) : null}
         {busyNotice ? (

@@ -24,9 +24,15 @@ test('a computer that answers but cannot run the agent says what it needs', () =
     // The hub reports a refused token as unreachable, though the computer answered.
     ['open-terminal rejected the device token (HTTP 401)', false, /new token/, 'token'],
     ['agent "opencode" is not installed on this device', true, /not installed/, undefined],
-    ['No models are available', true, /no AI models/, 'models'],
+    ['No models are available', true, /no AI models.*Admins can also share/, 'models'],
     ['this device does not support agent discovery (older Open Terminal?)', true, /too old/, undefined],
-    ['spawn EACCES', true, /could not start/, undefined],
+    ['spawn EACCES', true, /not working.*Details/, undefined],
+    // Neither are these: an error answer is still an answer.
+    ['open-terminal agent discovery failed (HTTP 500)', false, /not working/, undefined],
+    ['open-terminal agent discovery failed: bad request', false, /not working/, undefined],
+    ['open-terminal answered with a redirect (HTTP 302), which the hub does not follow', false, /not working/, undefined],
+    ['open-terminal response exceeded 2097152 byte limit', false, /not working/, undefined],
+    ['open-terminal returned a non-JSON response', false, /not working/, undefined],
   ]
   for (const [error, reachable, next, action] of cases) {
     const state = failed(error, reachable)
@@ -52,6 +58,17 @@ test('a disconnected computer says so, whatever the last check found', () => {
   assert.equal(state.action, undefined)
 })
 
+test('what only the owner can do is not asked of people a computer is shared with', () => {
+  const shared = { ...device, accessLevel: 'full' } as const
+  const disconnected = { disconnectedAt: '2026-01-01T00:00:00Z' }
+  assert.equal(deviceState({ ...device, ...disconnected }).next, 'Reconnect it to use it again.')
+  assert.match(deviceState({ ...shared, ...disconnected }).next, /until its owner reconnects it/)
+  for (const error of ['open-terminal rejected the device token (HTTP 401)', 'agent "opencode" is not installed on this device']) {
+    assert.doesNotMatch(failed(error).next, /owner/)
+    assert.match(deviceState(shared, { agentAvailable: false, error }).next, /Ask its owner/)
+  }
+})
+
 test('an empty model list says why, and what to do', () => {
   const provider = (over: object) => ({ id: 'opencode', available: true, models: [], ...over })
   const model = [{ id: 'm' }]
@@ -72,9 +89,23 @@ test('an empty model list says why, and what to do', () => {
     text: 'Laptop is offline. Turn it on and check that it is connected to the network.',
     fix: 'device',
   })
+  // A reason we have no words for is shown as it is, because Devices may not have it.
+  for (const listed of [
+    { providers: [provider({ available: false, error: 'agent exited with code 1: bad config' })] },
+    { providers: [], error: 'agent exited with code 1: bad config' },
+  ]) {
+    assert.deepEqual(modelListNote({ name: 'Hub', kind: 'local' }, listed), {
+      text: 'Hub needs attention. It is online, but its agent is not working: agent exited with code 1: bad config',
+      fix: 'device',
+    })
+  }
+  assert.match(
+    modelListNote(laptop, { providers: [], error: 'open-terminal agent discovery failed (HTTP 500)' })!.text,
+    /needs attention.*HTTP 500/,
+  )
   // The agent works but has nothing to run.
   assert.deepEqual(modelListNote(laptop, { providers: [provider({})] }), {
-    text: 'Laptop has no models yet. Sign in to a provider on it, or share models from another computer in Settings.',
+    text: 'Laptop has no models yet. Sign in to a provider on it. Admins can also share models from another computer in Settings.',
     fix: 'models',
   })
 })

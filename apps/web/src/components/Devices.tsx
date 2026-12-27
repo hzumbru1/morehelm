@@ -27,6 +27,7 @@ import {
 } from '../api.js'
 import type { CreateDeviceInput, UpdateDeviceInput } from '../api.js'
 import { deviceState, onlyThisComputer } from '../device-state.js'
+import { CopyButton } from './CopyButton.js'
 import { Hint } from './Hint.js'
 import { DeviceSharing } from './DeviceSharing.js'
 import {
@@ -66,7 +67,7 @@ interface DevicesProps {
   onOpenFirstRunWizard?: () => void
   /** Start a new chat on a computer. */
   onNewChat?: (deviceId: string) => void
-  /** Open Settings where models are added and shared. */
+  /** Open Settings where models are added and shared. Only for people who can open that tab. */
   onOpenModels?: () => void
 }
 
@@ -158,7 +159,7 @@ function AgentFolderField({
       hint={
         mode === 'read-only'
           ? 'Agents can read files here, but cannot change them.'
-          : 'Agents can read and change files here, and nothing else on this computer.'
+          : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
       }
     >
       <Input
@@ -402,7 +403,7 @@ export function Devices({
     const remote = devices.filter(
       (device) =>
         device.kind === 'open-terminal' &&
-        (!device.ownerUserId || device.ownerUserId === currentUserId),
+        (device.accessLevel || !device.ownerUserId || device.ownerUserId === currentUserId),
     )
     if (remote.length === 0) return
     let cancelled = false
@@ -1364,7 +1365,6 @@ function PairNodeWizard({
   const [sandboxNetwork, setSandboxNetwork] = useState<'none' | 'full'>(() =>
     detectLikelyMac() ? 'none' : 'full',
   )
-  const [copied, setCopied] = useState(false)
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [pairString, setPairString] = useState('')
   const [pairStringError, setPairStringError] = useState('')
@@ -1416,7 +1416,6 @@ function PairNodeWizard({
     try {
       const minted = await mintPairingCode()
       setPairing(minted)
-      setCopied(false)
       setPhase('waiting')
     } catch (err) {
       setError(errorMessage(err))
@@ -1428,7 +1427,6 @@ function PairNodeWizard({
   function reset(next: PairPhase = 'idle') {
     setPairing(null)
     setError('')
-    setCopied(false)
     setPhase(next)
   }
 
@@ -1552,7 +1550,6 @@ function PairNodeWizard({
         onChange={(next) => {
           setSandboxWorkspaceRoot(next)
           setError('')
-          setCopied(false)
         }}
       />
       {phase !== 'waiting' && hubUrlUpFront ? hubUrlField : null}
@@ -1566,7 +1563,6 @@ function PairNodeWizard({
             onCheckedChange={(whole) => {
               setSandboxChoice(whole ? 'none' : 'workspace')
               setError('')
-              setCopied(false)
             }}
           />
           {sandboxChoice === 'workspace' ? (
@@ -1576,7 +1572,6 @@ function PairNodeWizard({
               windows={osTab === 'windows'}
               onChange={(next) => {
                 setSandboxNetwork(next as 'none' | 'full')
-                setCopied(false)
               }}
             />
           ) : null}
@@ -1616,7 +1611,6 @@ function PairNodeWizard({
               if (nextOs === 'windows' && sandboxNetwork === 'none') {
                 setSandboxNetwork('full')
               }
-              setCopied(false)
             }}
             className="pair-os-tabs"
           >
@@ -1640,18 +1634,7 @@ function PairNodeWizard({
             </p>
           ) : null}
           <div className="device-inline-actions">
-            <button
-              type="button"
-              className="ghost small"
-              disabled={!command}
-              onClick={() => {
-                if (!command) return
-                void navigator.clipboard?.writeText(command)
-                setCopied(true)
-              }}
-            >
-              {copied ? 'Copied' : 'Copy command'}
-            </button>
+            {command ? <CopyButton key={command} text={command} label="command" /> : null}
             <span className="muted small">Waiting for the new computer…</span>
           </div>
           <div className="pair-code-row">

@@ -10,18 +10,26 @@ export interface DeviceState {
   action?: 'chat' | 'token' | 'models'
 }
 
-const RERUN = 'Run the setup command on it again.'
+const NOT_WORKING = 'It is online, but its agent is not working'
+
+/** The hub counts every failed check but a 404 as unreachable. These errors prove the computer answered. */
+const ANSWERED = /\(HTTP \d+\)|exceeded \d+ byte limit|^open-terminal (agent discovery failed|returned )/i
 
 /** What the hub's raw error text means, in plain words. Null when it is not one we know. */
-function agentProblem(error: string): Pick<DeviceState, 'next' | 'action'> | null {
+function agentProblem(error: string, mine: boolean): Pick<DeviceState, 'next' | 'action'> | null {
+  const rerun = mine ? 'Run the setup command on it again.' : 'Ask its owner to run the setup command on it again.'
   if (/rejected the device token/i.test(error)) {
-    return { next: 'It is online, but its token was refused. Edit it in Devices and paste the new token.', action: 'token' }
+    const fix = mine ? 'Edit it in Devices and paste the new token.' : 'Ask its owner to add the new token.'
+    return { next: `It is online, but its token was refused. ${fix}`, action: 'token' }
   }
-  if (/not installed/i.test(error)) return { next: `It is online, but the agent is not installed. ${RERUN}` }
+  if (/not installed/i.test(error)) return { next: `It is online, but the agent is not installed. ${rerun}` }
   if (/no models are available/i.test(error)) {
-    return { next: 'It is online, but it has no AI models yet. Sign in to a provider on it, or share models in Settings.', action: 'models' }
+    return {
+      next: 'It is online, but it has no AI models yet. Sign in to a provider on it. Admins can also share models in Settings.',
+      action: 'models',
+    }
   }
-  if (/does not support agent discovery/i.test(error)) return { next: `It is online, but its software is too old. ${RERUN}` }
+  if (/does not support agent discovery/i.test(error)) return { next: `It is online, but its software is too old. ${rerun}` }
   return null
 }
 
@@ -31,22 +39,27 @@ function agentProblem(error: string): Pick<DeviceState, 'next' | 'action'> | nul
  * the hub last saved is all there is.
  */
 export function deviceState(
-  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt'>,
+  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>,
   health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,
 ): DeviceState {
+  const mine = !device.accessLevel
   if (device.disconnectedAt) {
-    return { dot: 'offline', label: 'Disconnected', next: 'MoreHelm does not use it until its owner reconnects it.' }
+    return {
+      dot: 'offline',
+      label: 'Disconnected',
+      next: mine ? 'Reconnect it to use it again.' : 'MoreHelm does not use it until its owner reconnects it.',
+    }
   }
   const ready: DeviceState = { dot: 'online', label: 'Ready', next: 'You can start a chat on it.', action: 'chat' }
   if (health?.agentAvailable) return ready
-  // The hub counts a refused token as unreachable, so the reason comes first.
-  const problem = health && agentProblem(health.error ?? '')
+  const error = health?.error ?? ''
+  const problem = agentProblem(error, mine)
   if (problem) return { dot: 'unknown', label: 'Needs attention', ...problem }
-  if (health ? !(health.reachable ?? device.status !== 'offline') : device.status === 'offline') {
+  if (health ? !ANSWERED.test(error) && !(health.reachable ?? device.status !== 'offline') : device.status === 'offline') {
     return { dot: 'offline', label: 'Offline', next: 'Turn it on and check that it is connected to the network.' }
   }
   if (health) {
-    return { dot: 'unknown', label: 'Needs attention', next: 'It is online, but the agent could not start. Details in Devices shows why.' }
+    return { dot: 'unknown', label: 'Needs attention', next: `${NOT_WORKING}. Open Details to see why.` }
   }
   if (device.kind === 'local') return ready
   return device.status === 'online'
@@ -59,7 +72,7 @@ export function deviceState(
  * is nothing to explain: still loading, or its agent has models.
  */
 export function modelListNote(
-  device: Pick<Device, 'name' | 'kind'>,
+  device: Pick<Device, 'name' | 'kind' | 'accessLevel'>,
   listed: {
     providers: readonly {
       id: string
@@ -74,17 +87,22 @@ export function modelListNote(
   const agent = listed.providers.find((provider) => provider.id === 'opencode')
   const reason = listed.error ?? (agent?.available === false ? (agent.error ?? 'OpenCode is not available') : null)
   if (reason) {
-    // A paired computer that fails the listing itself did not answer; the hub's own always does.
+    // A paired computer that fails the listing may not have answered; the hub's own always does.
     const reachable = !listed.error || device.kind === 'local'
-    const state = deviceState({ kind: device.kind, status: 'unknown' }, { agentAvailable: false, reachable, error: reason })
+    const state = deviceState(
+      { kind: device.kind, accessLevel: device.accessLevel, status: 'unknown' },
+      { agentAvailable: false, reachable, error: reason },
+    )
+    // There is no Details here, so a reason we have no words for is shown as it is.
+    const next = state.next.startsWith(NOT_WORKING) ? `${NOT_WORKING}: ${reason}` : state.next
     return {
-      text: state.dot === 'offline' ? `${device.name} is offline. ${state.next}` : `${device.name} needs attention. ${state.next}`,
+      text: `${device.name} ${state.dot === 'offline' ? 'is offline' : 'needs attention'}. ${next}`,
       fix: state.action === 'models' ? 'models' : 'device',
     }
   }
   if (listed.providers.some((provider) => provider.models.length > 0)) return null
   return {
-    text: `${device.name} has no models yet. Sign in to a provider on it, or share models from another computer in Settings.`,
+    text: `${device.name} has no models yet. Sign in to a provider on it. Admins can also share models from another computer in Settings.`,
     fix: 'models',
   }
 }

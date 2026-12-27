@@ -1924,10 +1924,14 @@ export function App() {
                   onChanged={() => void refreshDevices()}
                   onOpenFirstRunWizard={() => setFirstRunWizardOpen(true)}
                   onNewChat={(deviceId) => handleOpenNewChat(deviceId)}
-                  onOpenModels={() => {
-                    setSettingsInitialTab('providers')
-                    setPane('settings')
-                  }}
+                  onOpenModels={
+                    canViewAudit
+                      ? () => {
+                          setSettingsInitialTab('providers')
+                          setPane('settings')
+                        }
+                      : undefined
+                  }
                 />
               </div>
             </section>
