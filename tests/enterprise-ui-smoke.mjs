@@ -281,6 +281,23 @@ async function main() {
     const pairCode = await page.eval(
       `/--pair-code (\\S+)/.exec(document.querySelector('.first-run-wizard .settings-code-block').textContent)[1]`,
     )
+    // On a plain http address there is no navigator.clipboard, and the dialog holds the focus.
+    const copyPoint = await page.eval(`(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+      document.addEventListener('copy', (e) => { window.__copied = e.target.value }, { once: true })
+      const btn = [...document.querySelectorAll('.first-run-wizard button')].find((b) => b.textContent === 'Copy command')
+      btn.scrollIntoView({ block: 'center' })
+      const r = btn.getBoundingClientRect()
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    })()`)
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', { type, ...copyPoint, button: 'left', clickCount: 1 })
+    }
+    const copiedCommand = await page.waitFor(
+      `window.__copied === document.querySelector('.first-run-wizard .settings-code-block').textContent && document.activeElement.textContent === 'Copied'`,
+      'pairing command copied without navigator.clipboard',
+    )
+    check('Copy command copies the command on a plain http address and keeps focus on the button', copiedCommand)
     const claimRes = await fetch(`${baseUrl}/api/pair/claim`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

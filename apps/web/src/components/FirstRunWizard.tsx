@@ -41,7 +41,7 @@ import {
 } from '../ui/index.js'
 
 const FOLDER_NEEDED =
-  'Type the folder agents can use. To give them the whole computer, open Advanced.'
+  'Type the full path of the folder agents can use. To give them the whole computer, open Advanced.'
 
 const FIRST_RUN_DISMISSED_PREFIX = 'morehelm:first-run-wizard-dismissed:'
 
@@ -734,6 +734,8 @@ export function FirstRunWizard({
   const countdown = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`
 
   const wholeComputer = sandboxChoice === 'none'
+  // The Windows command always allows the internet. In the desktop app the choice is also for this computer.
+  const shownNetwork = !inTauri && pairOsTab === 'windows' ? 'full' : sandboxNetwork
   const autoPairMessage = plainConnectError(autoPairError)
 
   function handleAccessChanged() {
@@ -869,7 +871,8 @@ export function FirstRunWizard({
                 }
               >
                 <strong>{hubTerminal.name}</strong>, the computer MoreHelm runs on, is ready to
-                connect.
+                connect. The folder below does not apply to it. Agents get the access chosen when
+                MoreHelm was installed.
               </Banner>
             ) : null}
 
@@ -878,8 +881,8 @@ export function FirstRunWizard({
               title="Connect this computer"
               description={
                 inTauri
-                  ? 'Pick a folder and MoreHelm does the rest. You can change it later in Devices.'
-                  : 'Pick a folder, then run one command. You can change the folder later in Devices.'
+                  ? 'Pick a folder and MoreHelm does the rest.'
+                  : 'Pick a folder, then run one command.'
               }
             >
               <Field
@@ -888,12 +891,12 @@ export function FirstRunWizard({
                 hint={
                   wholeComputer
                     ? 'Agents can read and change anything your account can.'
-                    : 'Agents can read and change files here, and nothing else on this computer.'
+                    : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
                 }
               >
                 <Input
                   id="first-run-sandbox-root"
-                  placeholder={wholeComputer ? 'The whole computer' : '/path/to/folder'}
+                  placeholder={wholeComputer ? 'The whole computer' : '/srv/projects or C:\\Projects'}
                   value={wholeComputer ? '' : sandboxWorkspaceRoot}
                   disabled={wholeComputer}
                   autoComplete="off"
@@ -904,6 +907,12 @@ export function FirstRunWizard({
                   }}
                 />
               </Field>
+              {!wholeComputer && shownNetwork === 'none' ? (
+                <p className="muted small settings-zero-margin">
+                  Agents cannot use the internet or online models. You can allow it under Advanced.
+                  For Linux, you must allow it.
+                </p>
+              ) : null}
 
               <details className="first-run-advanced">
                 <summary>Advanced</summary>
@@ -925,7 +934,7 @@ export function FirstRunWizard({
                     >
                       <Select
                         id="first-run-sandbox-network"
-                        value={!inTauri && pairOsTab === 'windows' ? 'full' : sandboxNetwork}
+                        value={shownNetwork}
                         onChange={(event) => {
                           sandboxNetworkTouchedRef.current = true
                           setSandboxNetwork(event.target.value as 'none' | 'full')
@@ -1051,11 +1060,7 @@ export function FirstRunWizard({
                       <Tabs
                         value={pairOsTab}
                         onValueChange={(value) => {
-                          const nextOs = value as 'unix' | 'windows'
-                          setPairOsTab(nextOs)
-                          if (nextOs === 'windows' && sandboxNetwork === 'none') {
-                            setSandboxNetwork('full')
-                          }
+                          setPairOsTab(value as 'unix' | 'windows')
                           setPairCopied(false)
                         }}
                       >
@@ -1074,8 +1079,8 @@ export function FirstRunWizard({
                             Open the {pairOsTab === 'unix' ? 'Terminal' : 'PowerShell'} app on the
                             computer you want to connect. Paste this command and press Enter. The
                             next step opens by itself.
-                            {pairOsTab === 'unix' && !wholeComputer && sandboxNetwork === 'none'
-                              ? ' For Linux, first allow the internet under Advanced.'
+                            {pairOsTab === 'windows' && !wholeComputer && sandboxNetwork === 'none'
+                              ? ' On Windows, agents can always use the internet.'
                               : ''}
                           </p>
                           <code className="settings-code-block">{pairCommand}</code>
@@ -1187,7 +1192,7 @@ export function FirstRunWizard({
                                 ? 'Adding…'
                                 : added
                                   ? 'Added'
-                                  : 'Add to this computer'}
+                                  : `Add to ${activeDevice.name}`}
                             </Button>
                           ) : null}
                           {canManageOrg ? (
@@ -1217,7 +1222,11 @@ export function FirstRunWizard({
             <SectionCard
               layer="02"
               title="You are ready"
-              description="Your first chat opens with this computer and model already picked."
+              description={
+                configuredModels.length > 0
+                  ? 'Your first chat opens with this computer and model already picked.'
+                  : 'Your first chat opens with this computer already picked.'
+              }
             >
               <div className="first-run-summary-list">
                 <div className="first-run-summary-row">

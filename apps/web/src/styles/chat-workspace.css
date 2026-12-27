@@ -5705,6 +5705,11 @@ button.search-hit:hover {
   min-width: 0;
 }
 
+.first-run-server-row .ui-btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .first-run-summary-list {
   display: flex;
   flex-direction: column;
