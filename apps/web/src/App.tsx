@@ -48,6 +48,7 @@ import {
 } from './desktop-bridge.js'
 import { withConversationParam } from './chat-behavior.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
+import { BrandMark } from './components/BrandMark'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
 import { ProjectsPanel, ProjectWorkspace } from './components/Projects.js'
@@ -1457,13 +1458,7 @@ export function App() {
               }}
             >
               <span className="sidebar-brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="18" height="18">
-                  <path
-                    fill="currentColor"
-                    d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"
-                  />
-                  <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
-                </svg>
+                <BrandMark size={18} />
               </span>
               <span className="sidebar-brand-name">MoreHelm</span>
             </button>

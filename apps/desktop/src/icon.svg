@@ -1,13 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="MoreHelm">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#a855f7"/>
-      <stop offset="1" stop-color="#2dd4bf"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="112" fill="url(#g)"/>
-  <g transform="translate(116.5 116.5) scale(11.625)">
-    <path fill="#ffffff" d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"/>
+  <rect width="512" height="512" rx="112" fill="#401c80"/>
+  <g fill="#efe3ff">
+    <path fill="none" stroke="#efe3ff" stroke-width="20" d="M256 118L256 394M375.5 187L136.5 325M375.5 325L136.5 187"/>
+    <circle cx="256" cy="256" r="138" fill="none" stroke="#efe3ff" stroke-width="20"/>
+    <circle cx="256" cy="118" r="38"/>
+    <circle cx="375.5" cy="187" r="38"/>
+    <circle cx="375.5" cy="325" r="38"/>
+    <circle cx="256" cy="394" r="38"/>
+    <circle cx="136.5" cy="325" r="38"/>
+    <circle cx="136.5" cy="187" r="38"/>
+    <circle cx="256" cy="256" r="54"/>
   </g>
-  <circle cx="256" cy="274.6" r="36" fill="#2dd4bf"/>
 </svg>

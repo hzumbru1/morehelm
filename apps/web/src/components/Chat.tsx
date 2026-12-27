@@ -95,6 +95,7 @@ import {
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
 import { chatShortcut, composerSubmitAction, modelListNote, savedReplyArrived, shouldFollowOutput } from '../chat-behavior.js'
+import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
@@ -344,19 +345,13 @@ interface PermissionState {
 }
 
 
-/** Avatar tile for a message row: the eye for the assistant, a label tile
+/** Avatar tile for a message row: the MoreHelm mark for the assistant, a label tile
  *  for everyone else. System messages render without one (centred notice). */
 function MessageAvatar({ role }: { role: string }) {
   if (role === 'assistant') {
     return (
       <span className="msg-avatar assistant" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18">
-          <path
-            fill="currentColor"
-            d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"
-          />
-          <circle cx="12" cy="13.6" r="3.1" fill="var(--accent-container)" />
-        </svg>
+        <BrandMark size={18} />
       </span>
     )
   }

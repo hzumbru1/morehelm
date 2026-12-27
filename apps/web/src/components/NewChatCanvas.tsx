@@ -38,6 +38,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
+import { BrandMark } from './BrandMark'
 import { ComposerControls, type ComposerEffort } from './ComposerControls.js'
 import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
@@ -640,13 +641,7 @@ export function NewChatCanvas({
         <div className="new-chat-inner">
           <div className="new-chat-hero">
             <span className="new-chat-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="26" height="26">
-                <path
-                  fill="currentColor"
-                  d="M12 4.8c4.9 0 9.1 2.9 11 7.2-1.9 4.3-6.1 7.2-11 7.2S2.9 16.3 1 12c1.9-4.3 6.1-7.2 11-7.2z"
-                />
-                <circle cx="12" cy="12" r="3.2" fill="var(--accent)" />
-              </svg>
+              <BrandMark size={26} />
             </span>
             <Tag tone="warn">Early Alpha</Tag>
             {devices.length === 0 ? (
