@@ -3655,6 +3655,17 @@
   white-space: nowrap;
 }
 
+@media (max-width: 900px) {
+  /* Title on its own line; status, time and Open share the next one. */
+  .activity-main {
+    flex-basis: 100%;
+  }
+
+  .activity-row > button {
+    margin-left: auto;
+  }
+}
+
 /* --------------------------------------------------------- search ---- */
 
 .search-drawer {
@@ -5868,12 +5879,6 @@ button.search-hit:hover {
   display: flex;
   flex-direction: column;
   gap: 0;
-}
-
-.recent {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
 }
 
 .device-registration {
