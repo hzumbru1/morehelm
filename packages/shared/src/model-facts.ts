@@ -217,6 +217,8 @@ export interface ContextMeterReading {
   used: number | null
   /** The window it is measured against; null when nobody stated one. */
   size: number | null
+  /** The window the agent itself worked with, which decides when it compacts. */
+  agentSize: number | null
   /** True when the recorded run used a different model than the one now chosen. */
   stale: boolean
   /** Which run this is about, and with which model when that differs. */
@@ -270,6 +272,7 @@ export function contextMeterReading(input: {
       percent: null,
       used: null,
       size: null,
+      agentSize: null,
       stale: false,
       source: '',
     }
@@ -292,6 +295,7 @@ export function contextMeterReading(input: {
     percent,
     used: last.used,
     size: denominator || null,
+    agentSize: last.size || null,
     stale,
     source: subject + source,
   }

@@ -152,8 +152,9 @@ Clicking it lists what the last prompt was made of, from the Context Inspector's
 snapshot. Those parts are estimates (characters divided by four); "Everything
 else" is the reported total minus them, and is left out when the total belongs
 to another run. It also says when OpenCode compacts by itself: with default
-settings at 85% of the window, or 16,000 tokens before the end if that comes
-first (read from OpenCode 2.4.5).
+settings at 85% of the window it was told, or 16,000 tokens before the end if
+that comes first (read from OpenCode 2.4.5). When it was not told a size, the
+circle says that instead of naming a level.
 
 **The time.** Every prompt (chat, temporary chat, scheduled task, research)
 carries one line with the current date, weekday, time and time zone. It uses

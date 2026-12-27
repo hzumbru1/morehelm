@@ -330,6 +330,11 @@ describe('the meter and the switch warning', () => {
       contextMeterReading({ last: { ...last, size: null }, served: 131072, currentModel: 'a/m' })
         .percent,
     ).toBe(31)
+    // A size only the hub knows does not decide when the agent compacts.
+    expect(
+      contextMeterReading({ last: { ...last, size: null }, served: 131072, currentModel: 'a/m' }),
+    ).toMatchObject({ size: 131072, agentSize: null })
+    expect(withWindow.agentSize).toBe(last.size)
     // No denominator: a numerator, never an invented percentage.
     const bare = contextMeterReading({ last: { ...last, size: null }, currentModel: 'a/m' })
     expect(bare.percent).toBeNull()

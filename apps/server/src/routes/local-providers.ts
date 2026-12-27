@@ -298,13 +298,25 @@ export function registerLocalProviderRoutes(
           openLocalProviderApiKey(row) ?? undefined,
         )
         const force = forceRequested(request)
+        const now = nowIso()
         let delivered: { configPath: string; status: 'merged' | 'already-present'; overrode?: boolean }
         try {
           delivered = await deliverLocalProviderToDevice(
             config,
             row.provider,
             entry,
-            row.delivered_sha256,
+            {
+              load: async () =>
+                (await loadRow(db, session.org.id, device.id, provider))?.delivered_sha256 ?? null,
+              save: async () => {
+                await db.run(
+                  `UPDATE device_local_providers
+                      SET delivered_at = $1, delivered_sha256 = $2, updated_at = $3
+                    WHERE org_id = $4 AND device_id = $5 AND provider = $6`,
+                  [now, localProviderHash(entry), now, session.org.id, device.id, provider],
+                )
+              },
+            },
             { force },
           )
         } catch (err) {
@@ -322,13 +334,6 @@ export function registerLocalProviderRoutes(
             `device already has its own endpoint for ${provider}; remove it on the device before delivering the hub endpoint, or force delivery to overwrite it`,
           )
         }
-        const now = nowIso()
-        await db.run(
-          `UPDATE device_local_providers
-              SET delivered_at = $1, delivered_sha256 = $2, updated_at = $3
-            WHERE org_id = $4 AND device_id = $5 AND provider = $6`,
-          [now, localProviderHash(entry), now, session.org.id, device.id, provider],
-        )
         await options.acpSessionPool?.disposeForDevice(session.org.id, device.id)
         await writeAudit(db, {
           orgId: session.org.id,
@@ -380,7 +385,10 @@ export function registerLocalProviderRoutes(
           removal = await removeDeliveredLocalProviderFromDevice(
             config,
             row.provider,
-            row.delivered_sha256,
+            {
+              load: async () =>
+                (await loadRow(db, session.org.id, device.id, provider))?.delivered_sha256 ?? null,
+            },
             { force },
           )
         } catch (err) {

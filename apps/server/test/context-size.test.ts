@@ -15,6 +15,11 @@ import { MockHarness } from '../src/acp/mock.js'
 import { buildApp } from '../src/app.js'
 import { buildCurrentTimeBlock } from '../src/current-time.js'
 import type { Db } from '../src/db.js'
+import {
+  deliveryFingerprint,
+  deliveredSettingsFingerprint,
+  matchesDeliveryFingerprint,
+} from '../src/device/delivery-fingerprint.js'
 import { refreshDeliveredContextSizes } from '../src/device/local-providers.js'
 import { createHarness } from '../src/harness.js'
 import { createTestDb } from './helpers/db.js'
@@ -147,6 +152,22 @@ describe('the current time in every prompt', () => {
   })
 })
 
+describe('a fingerprint stored before the hub had a key', () => {
+  it('still matches once there is one', () => {
+    vi.stubEnv('INSTANCE_SECRET_KEY', '')
+    const stored = `${deliveryFingerprint('settings')}+${deliveryFingerprint('entry')}`
+    vi.stubEnv('INSTANCE_SECRET_KEY', 'ab'.repeat(32))
+    try {
+      expect(stored).not.toContain('hmac:')
+      expect(deliveredSettingsFingerprint(stored)).toBe(deliveryFingerprint('settings'))
+      expect(matchesDeliveryFingerprint('entry', stored)).toBe(true)
+      expect(matchesDeliveryFingerprint('settings', stored)).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('context size in a delivered model entry', () => {
   const TOKEN = 'device-token'
   const CONFIG = '/home/alice/.config/opencode/opencode.json'
@@ -156,6 +177,8 @@ describe('context size in a delivered model entry', () => {
   let commands: string[]
   let loadedSize: number | null
   let modelServerUp: boolean
+  let duringCheck: () => Promise<void> | void
+  let writeAnswer: number
   let db: Db
   let app: FastifyInstance
   let deviceId: string
@@ -180,6 +203,8 @@ describe('context size in a delivered model entry', () => {
     commands = []
     loadedSize = 549_120
     modelServerUp = true
+    duringCheck = () => {}
+    writeAnswer = 200
     const modelUrl = await listen(
       createServer((req, res) => {
         if (!modelServerUp || req.headers.authorization !== 'Bearer sk-test') {
@@ -219,14 +244,17 @@ describe('context size in a delivered model entry', () => {
           }
           if (url.pathname === '/files/write') {
             files.set(body.path, body.content)
-            return send(200, { path: body.path })
+            return send(writeAnswer, { path: body.path })
           }
           if (url.pathname === '/execute') {
             commands.push(body.command)
             const child = spawn('sh', ['-c', body.command], { env: { ...process.env, ...body.env } })
             const output: { type: string; data: string }[] = []
             child.stdout.on('data', (data: Buffer) => output.push({ type: 'output', data: String(data) }))
-            child.on('close', (code) => send(200, { status: 'done', exit_code: code, output }))
+            child.on('close', async (code) => {
+              await duringCheck()
+              send(200, { status: 'done', exit_code: code, output })
+            })
             return
           }
           send(404, {})
@@ -300,6 +328,57 @@ describe('context size in a delivered model entry', () => {
     loadedSize = 32_768
     expect(await refresh()).toEqual({})
     expect(entry().models['example/sample-35b-gguf']).toEqual({ limit: { context: 100_000 } })
+  })
+
+  it('keeps an edit the owner saves while the model server is being asked', async () => {
+    duringCheck = () => {
+      files.set(CONFIG, JSON.stringify({ ...JSON.parse(files.get(CONFIG)!), theme: 'alice' }))
+    }
+    expect(await refresh()).toEqual({})
+    expect(JSON.parse(files.get(CONFIG)!).theme).toBe('alice')
+  })
+
+  it('still knows its own entry when the computer saved it but the answer got lost', async () => {
+    writeAnswer = 500
+    expect(await refresh()).toEqual({})
+    writeAnswer = 200
+    loadedSize = 32_768
+    expect(await refresh()).toEqual({ [MODEL]: 32_768 })
+    expect(entry().models['example/sample-35b-gguf']).toEqual({ limit: { context: 32_768 } })
+  })
+
+  it('claims no size it could not write, and tries again', async () => {
+    const before = files.get(CONFIG)!
+    writeAnswer = 500
+    expect(await refresh()).toEqual({})
+    files.set(CONFIG, before)
+    writeAnswer = 200
+    expect(await refresh()).toEqual({ [MODEL]: 549_120 })
+  })
+
+  it('can be sent again and removed while a run updates the size', async () => {
+    const url = `/api/devices/${deviceId}/local-providers/unsloth/deliver`
+    let sending: ReturnType<typeof call> | undefined
+    duringCheck = async () => {
+      sending = call('POST', url)
+      void sending.then(() => {})
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    await refresh()
+    expect((await sending!).statusCode).toBe(200)
+    duringCheck = () => {}
+    expect(await refresh()).toEqual({ [MODEL]: 549_120 })
+
+    loadedSize = 32_768
+    let removing: Promise<{ statusCode: number }> | undefined
+    duringCheck = async () => {
+      const request = app.inject({ method: 'DELETE', url, headers: { cookie } })
+      void request.then(() => {})
+      removing = request
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    await refresh()
+    expect((await removing!).statusCode).toBe(200)
   })
 
   it('changes nothing when the model server does not answer or another provider runs', async () => {

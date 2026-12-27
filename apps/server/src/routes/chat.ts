@@ -4194,7 +4194,7 @@ export async function attachSharedModelForRun(
         input.harnessOptions.remote.config,
         ref.providerId,
         providerEntry,
-        null,
+        { load: async () => null },
         { force: true },
       )
     }

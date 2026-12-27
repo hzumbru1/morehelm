@@ -274,6 +274,16 @@ async function readDeviceConfig(
 }
 
 /**
+ * The stored fingerprint of a delivery. It is read and written while the
+ * device's config is locked, because a run that starts meanwhile updates both
+ * the entry and its fingerprint ({@link refreshDeliveredContextSizes}).
+ */
+export interface DeliveryRecord {
+  load: () => Promise<string | null>
+  save?: () => Promise<void>
+}
+
+/**
  * Deliver one local-provider entry to a device's OpenCode config.
  *
  * Returns `already-present` when the device already holds its own entry for
@@ -285,17 +295,18 @@ export async function deliverLocalProviderToDevice(
   config: OpenTerminalConfig,
   provider: string,
   entry: LocalProviderConfigEntry,
-  deliveredHash: string | null,
+  delivery: DeliveryRecord,
   options?: { force?: boolean },
 ): Promise<{ configPath: string; status: MergeStatus; overrode?: boolean }> {
   return withDeviceConfigLock(config, async () => {
     const configPath = await resolveOpencodeConfigPath(config)
     const existing = await readDeviceConfig(config, configPath)
-    const merged = mergeLocalProvider(existing, provider, entry, deliveredHash, options)
+    const merged = mergeLocalProvider(existing, provider, entry, await delivery.load(), options)
     if (merged.status === 'already-present' || merged.json === null) {
       return { configPath, status: 'already-present' }
     }
     await writeOpenTerminalFile(config, configPath, merged.json)
+    await delivery.save?.()
     return { configPath, status: 'merged', ...(merged.overrode ? { overrode: true } : {}) }
   })
 }
@@ -311,13 +322,14 @@ export async function deliverLocalProviderToDevice(
 export async function removeDeliveredLocalProviderFromDevice(
   config: OpenTerminalConfig,
   provider: string,
-  deliveredHash: string,
+  delivery: DeliveryRecord,
   options?: { force?: boolean },
 ): Promise<{ status: RemoveStatus; overrode?: boolean }> {
   return withDeviceConfigLock(config, async () => {
     const configPath = await resolveOpencodeConfigPath(config)
     const existing = await readDeviceConfig(config, configPath)
-    if (existing === null) return { status: 'absent' }
+    const deliveredHash = await delivery.load()
+    if (existing === null || deliveredHash === null) return { status: 'absent' }
     const removed = removeLocalProvider(existing, provider, deliveredHash, options)
     if (removed.status !== 'removed' || removed.json === null) return { status: removed.status }
     await writeOpenTerminalFile(config, configPath, removed.json)
@@ -347,7 +359,8 @@ export async function refreshDeliveredContextSizes(
   const rows = await db.all<{ provider: string; kind: 'unsloth' | 'custom' }>(
     `SELECT provider, kind FROM device_local_providers
       WHERE org_id = $1 AND device_id = $2 AND delivered_sha256 IS NOT NULL
-        AND kind IN ('unsloth', 'custom')`,
+        AND kind IN ('unsloth', 'custom')
+      ORDER BY provider`,
     [input.orgId, input.deviceId],
   )
   const sizes: Record<string, number> = {}
@@ -361,7 +374,8 @@ export async function refreshDeliveredContextSizes(
           [input.orgId, input.deviceId, provider],
         )
         const configPath = await resolveOpencodeConfigPath(config)
-        const file = parseOpencodeConfig(await readDeviceConfig(config, configPath))
+        const fileText = await readDeviceConfig(config, configPath)
+        const file = parseOpencodeConfig(fileText)
         const entry = isRecord(file.providers) ? file.providers[provider] : undefined
         if (
           !row?.delivered_sha256 ||
@@ -384,26 +398,40 @@ export async function refreshDeliveredContextSizes(
           provider,
         )
         const models: Record<string, unknown> = {}
+        const found: Record<string, number> = {}
         for (const id of Object.keys(entry.models)) {
           const context = servedContextLengths.get(`${provider}/${id}`)
           models[id] = context === undefined ? {} : { limit: { context } }
-          if (context !== undefined) sizes[`${provider}/${id}`] = context
+          if (context !== undefined) found[`${provider}/${id}`] = context
         }
         const next = { ...entry, models }
+        const entryText = canonicalLocalProviderJson(entry)
         const nextText = canonicalLocalProviderJson(next)
-        if (nextText === canonicalLocalProviderJson(entry)) return
+        if (nextText === entryText) {
+          Object.assign(sizes, found)
+          return
+        }
+        // Asking the model server takes seconds; do not write over an edit
+        // somebody saved meanwhile. The next run tries again.
+        if ((await readDeviceConfig(config, configPath)) !== fileText) return
         file.providers[provider] = next
-        await writeOpenTerminalFile(config, configPath, `${JSON.stringify(file, null, 2)}\n`)
+        // Stored first, so an entry is never on the device without its fingerprint.
         await db.run(
           `UPDATE device_local_providers SET delivered_sha256 = $1
             WHERE org_id = $2 AND device_id = $3 AND provider = $4`,
           [
-            `${deliveredSettingsFingerprint(row.delivered_sha256)}+${deliveryFingerprint(nextText)}`,
+            [
+              deliveredSettingsFingerprint(row.delivered_sha256),
+              deliveryFingerprint(entryText),
+              deliveryFingerprint(nextText),
+            ].join('+'),
             input.orgId,
             input.deviceId,
             provider,
           ],
         )
+        await writeOpenTerminalFile(config, configPath, `${JSON.stringify(file, null, 2)}\n`)
+        Object.assign(sizes, found)
       })
     } catch (err) {
       console.warn(`[local-providers] could not check the context size for ${provider}:`, err instanceof Error ? err.message : err)

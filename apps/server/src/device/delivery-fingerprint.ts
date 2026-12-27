@@ -16,6 +16,7 @@ const PLAIN_HASH = /^[0-9a-f]{64}$/
 
 /** Key a plain hash. Unchanged when it is already keyed or the hub has no key. */
 function keyed(stored: string): string {
+  if (stored.includes('+')) return stored.split('+').map(keyed).join('+')
   const key = PLAIN_HASH.test(stored) ? resolveInstanceSecretKey() : null
   if (!key) return stored
   return PREFIX + createHmac('sha256', key).update(`delivery-fingerprint:v1:${stored}`).digest('hex')
@@ -29,17 +30,20 @@ export function deliveryFingerprint(text: string): string {
 /** Whether `text` is what was delivered; also reads values older versions stored. */
 export function matchesDeliveryFingerprint(text: string, stored: string | null): boolean {
   if (stored === null) return false
-  return deliveryFingerprint(text) === keyed(stored.slice(stored.indexOf('+') + 1))
+  const [settings, ...onDevice] = keyed(stored).split('+')
+  return (onDevice.length > 0 ? onDevice : [settings]).includes(deliveryFingerprint(text))
 }
 
 /**
  * A model entry on a computer can differ from the one built from the hub's
  * settings, because the hub later fills in the context sizes. Such a row
- * stores both, as `<entry from the settings>+<entry on the computer>`: this
- * returns the first, {@link matchesDeliveryFingerprint} reads the second.
+ * stores `<entry from the settings>+<entry before the last write>+<entry
+ * after it>`: this returns the first, {@link matchesDeliveryFingerprint}
+ * accepts either of the others, since a write whose answer got lost may or
+ * may not have happened.
  */
 export function deliveredSettingsFingerprint(stored: string): string {
-  return stored.split('+')[0] ?? stored
+  return keyed(stored).split('+')[0] ?? stored
 }
 
 /** Key the plain hashes older versions stored. Runs with every migration; keyed rows are left alone. */

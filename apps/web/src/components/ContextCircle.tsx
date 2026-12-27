@@ -86,11 +86,11 @@ export function ContextCircle(props: ContextCircleProps) {
   )
 }
 
-function compactionNote({ used, size }: ContextMeterReading): string {
-  if (used !== null && size === null) {
-    return 'OpenCode shortens a long chat by itself, but it does not know this model\'s size either, so it may do that too early or too late.'
+function compactionNote({ used, agentSize }: ContextMeterReading): string {
+  if (used !== null && agentSize === null) {
+    return 'OpenCode shortens a long chat by itself, but it was not told this model\'s size, so it may do that too early or too late.'
   }
-  const when = size === null ? 'when the context is nearly full' : `at about ${formatContextLength(autoCompactionTokens(size))}`
+  const when = agentSize === null ? 'when the context is nearly full' : `at about ${formatContextLength(autoCompactionTokens(agentSize))}`
   return `OpenCode shortens a long chat by itself ${when}, unless this computer is set up differently.`
 }
 
@@ -109,7 +109,8 @@ function Breakdown({ conversationId, meter, recordedAt, running }: ContextCircle
     return () => {
       cancelled = true
     }
-  }, [conversationId, running])
+    // The first reading of a run means its prompt has been recorded.
+  }, [conversationId, running, recordedAt])
 
   if (error) return <p className="muted small composer-popover-note">The breakdown could not be loaded: {error}</p>
   if (!snapshot) return null

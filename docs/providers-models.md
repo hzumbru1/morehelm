@@ -788,7 +788,7 @@ reports `deliveredStale` until it is re-delivered. The hub never probes a
 remote device's loopback — a remote endpoint the device does not offer is
 reported as "not delivered to it yet", and a delivered one the device
 still does not offer as "delivered but the device offers no models — is
-the server running on the device?". 
+the server running on the device?".
 
 **Context size on a remote device.** OpenCode 2.4.5 gives a model without
 `limit.context` a size of 200,000, reports that to the hub and compacts by it
@@ -803,9 +803,12 @@ and key passed as environment variables), writes the loaded size as
 - Only Unsloth and custom endpoints the hub delivered are checked, and only
   the one the run uses. A chat without a chosen model checks all of them.
 - Only an entry that is exactly what the hub wrote is changed. If the
-  computer's owner edited it, even just the size, it stays as it is.
-- `delivered_sha256` then holds two fingerprints, `<settings>+<entry on the
-  device>`, so the delivery is not shown as out of date.
+  computer's owner edited it, even just the size, it stays as it is. If the
+  file changes while the model server is being asked, nothing is written until
+  the next run.
+- `delivered_sha256` then holds three fingerprints, `<settings>+<entry before
+  the last write>+<entry after it>`. The delivery is not shown as out of date,
+  and the hub still knows its entry when the answer to a write got lost.
 - A failed check never fails the run and changes nothing.
 - Runs by somebody the device is shared with do not write to it.
 - It needs a POSIX shell and `curl` on the device, so on Windows the size
