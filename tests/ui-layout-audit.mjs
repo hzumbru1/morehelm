@@ -728,6 +728,20 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
     }
   }
 
+  // 4c. Mission Control runs stay compact rows: one line of controls on desktop, at most a few wrapped lines on a phone
+  const maxRunRow = vw >= 1024 ? 90 : 170
+  for (const row of document.querySelectorAll('.activity-row')) {
+    if (!isVisible(row)) continue
+    const r = row.getBoundingClientRect()
+    if (r.height > maxRunRow) {
+      issues.push({
+        kind: 'bloated-list-row',
+        detail: describeEl(row) + ' height=' + Math.round(r.height) + 'px (expected <=' + maxRunRow + 'px)',
+      })
+      break
+    }
+  }
+
   // 5. Dense single-row headers wrapping into > 2 rows or overflowing their header box
   for (const hdr of document.querySelectorAll('.view-header, .drawer-header, .chat-header')) {
     if (!isVisible(hdr)) continue
@@ -1763,6 +1777,7 @@ async function main() {
       ['11-research-desktop', 'Research'],
     ]) {
       await page.openNavPane(label)
+      if (label === 'Mission Control') await page.waitFor(`!!document.querySelector('.activity-row')`, 'finished runs')
       await auditView(page, slug, results)
     }
 
@@ -1996,6 +2011,10 @@ async function main() {
     await auditView(page, '37a-first-run-wizard-mobile', results)
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed mobile')
+
+    await page.openNavPane('Mission Control')
+    await page.waitFor(`!!document.querySelector('.activity-row')`, 'finished runs on mobile')
+    await auditView(page, '37a2-mission-control-mobile', results)
 
     await page.openNavPane('Artifacts')
     await auditView(page, '37b-artifacts-mobile', results)

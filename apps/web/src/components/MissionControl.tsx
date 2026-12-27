@@ -191,7 +191,7 @@ function RecentRunRow({
   onOpenConversation: (conversationId: string) => void
 }) {
   return (
-    <li className="activity-row recent">
+    <li className="activity-row">
       <div className="activity-main">
         <span className="activity-title">{run.conversationTitle}</span>
         <span className="muted small">
