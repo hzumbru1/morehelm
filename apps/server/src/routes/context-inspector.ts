@@ -23,7 +23,7 @@ import { BadRequestError, NotFoundError, requireSession, sendError } from '../te
 import { loadContextInspectorState, parseSteeringNoteInput } from '../context-blocks.js'
 import { requireVisibleConversationRow } from './conversations.js'
 import { findProjectRow } from './projects.js'
-import { buildMemoryPromptBlock } from '../memories.js'
+import { MEMORY_AUTO_EXTRACT_GUIDANCE, buildMemoryPromptBlock, getMemorySettings } from '../memories.js'
 import { buildUserInstructionsPromptBlock } from '../user-instructions.js'
 import { buildOrgSkillsAndPluginsPromptBlock } from '../org-skills.js'
 import { buildMandatoryOrgInstructionsBlock } from '../org-governance.js'
@@ -175,8 +175,9 @@ export function registerContextInspectorRoutes(app: FastifyInstance, db: Db): vo
         const project = conversation.project_id
           ? await findProjectRow(db, session.org.id, conversation.project_id)
           : undefined
-        const [memoryBlock, userInstructionsBlock, orgSkillsBlock, orgPolicyBlock] =
+        const [memorySettings, memoryBlock, userInstructionsBlock, orgSkillsBlock, orgPolicyBlock] =
           await Promise.all([
+            getMemorySettings(db, session.org.id, session.user.id),
             buildMemoryPromptBlock(db, session.org.id, session.user.id),
             buildUserInstructionsPromptBlock(db, session.org.id, session.user.id),
             buildOrgSkillsAndPluginsPromptBlock(db, session.org.id, session.user.id),
@@ -232,6 +233,16 @@ export function registerContextInspectorRoutes(app: FastifyInstance, db: Db): vo
                 placement: 'preamble' as const,
                 order: 40,
                 content: memoryBlock,
+              }]
+            : []),
+          ...(memorySettings.enabled && memorySettings.autoExtract
+            ? [{
+                id: 'memory-auto-extract-guidance',
+                label: 'Automatic memory guidance',
+                kind: 'guidance' as const,
+                placement: 'preamble' as const,
+                order: 45,
+                content: MEMORY_AUTO_EXTRACT_GUIDANCE,
               }]
             : []),
           ...(conversation.computer_use === 1

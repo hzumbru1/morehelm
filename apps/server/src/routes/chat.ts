@@ -40,6 +40,7 @@ import {
   timelineHasSteps,
   type ContextBlockInput,
   type KnowledgeEntry,
+  stripMemoryFences,
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
   type ReplyTimeline,
@@ -805,9 +806,11 @@ const MAX_BRANCH_CONTEXT_CHARS = 24_000
  * branch point without altering normal linear prompt assembly.
  */
 function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string | undefined {
-  const usable = ancestors.filter(
-    (row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1 && row.content.trim().length > 0,
-  )
+  const usable = ancestors
+    .filter((row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1)
+    // An unanswered or refused memory suggestion must not come back as history.
+    .map((row) => (row.role === 'assistant' ? { ...row, content: stripMemoryFences(row.content) } : row))
+    .filter((row) => row.content.trim().length > 0)
   if (usable.length === 0) return undefined
   const neutralise = (value: string) =>
     value.replace(/\[End of prior branch history\]/gi, '[End of prior branch history (escaped)]')

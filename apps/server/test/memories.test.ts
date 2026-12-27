@@ -13,6 +13,7 @@
  */
 import type { FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MAX_MEMORIES_PER_USER } from '@morehelm/shared'
 import type { ChatMessage, Conversation, Device, MemoryListResponse, UserMemory } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { buildApp } from '../src/app.js'
@@ -501,12 +502,13 @@ describe('cross-chat memory (#2)', () => {
       ).memories
 
     const chat = await newChat()
-    await app.inject({
+    const share = await app.inject({
       method: 'POST',
-      url: `/api/conversations/${chat.id}/shares`,
+      url: `/api/conversations/${chat.id}/share`,
       headers: { cookie: alice.cookie },
       payload: { userId: bob.id },
     })
+    expect(share.statusCode).toBe(200)
     await suggest(chat.id)
     const [first] = await memoriesOf(alice)
     expect(first).toMatchObject({ content: 'Likes short answers', enabled: false })
@@ -526,5 +528,105 @@ describe('cross-chat memory (#2)', () => {
     expect(await memoriesOf(alice)).toEqual([])
     await suggest((await newChat()).id)
     expect(await memoriesOf(alice)).toHaveLength(1)
+  })
+
+  it('keeps a suggestion from people the chat is shared with, from exports and from branch history', async () => {
+    const call = async (user: TestUser, method: 'GET' | 'POST', url: string, payload?: object) => {
+      const res = await app.inject({
+        method,
+        url,
+        headers: { cookie: user.cookie },
+        ...(payload ? { payload } : {}),
+      })
+      expect(res.statusCode, `${url}: ${res.body}`).toBeLessThan(300)
+      return res
+    }
+    const addDevice = async (user: TestUser) =>
+      (await call(user, 'POST', '/api/devices', { name: 'dev', kind: 'local' })).json() as Device
+    const chat = (
+      await call(alice, 'POST', '/api/conversations', {
+        deviceId: (await addDevice(alice)).id,
+        harness: 'mock',
+        title: 'Chat',
+      })
+    ).json() as Conversation
+    await call(alice, 'POST', `/api/conversations/${chat.id}/share`, { userId: bob.id })
+    const text = 'Visible answer.\n\n```memory\n- [fact] Collects zeppelins\n```'
+    const reply = await insertMessage(db, {
+      conversationId: chat.id,
+      role: 'assistant',
+      content: text,
+      parts: [
+        { type: 'tool', id: 't1', name: 'read', args: {}, ok: true },
+        { type: 'text', text },
+      ],
+    })
+
+    const shared = (await call(bob, 'GET', `/api/conversations/${chat.id}/messages`)).body
+    expect(shared).toContain('Visible answer.')
+    expect(shared).toContain('"name":"read"')
+    expect(shared).not.toContain('zeppelins')
+
+    const fork = (
+      await call(bob, 'POST', `/api/conversations/${chat.id}/fork`, { deviceId: (await addDevice(bob)).id })
+    ).json() as Conversation
+    const forked = (await call(bob, 'GET', `/api/conversations/${fork.id}/messages`)).body
+    expect(forked).toContain('"name":"read"')
+    expect(forked).toContain('Visible answer.')
+    expect(forked).not.toContain('zeppelins')
+
+    for (const user of [alice, bob]) {
+      const exported = (await call(user, 'GET', `/api/conversations/${chat.id}/export`)).body
+      expect(exported).toContain('Visible answer.')
+      expect(exported).not.toContain('zeppelins')
+      expect((await call(user, 'GET', '/api/search?q=zeppelins')).json().hits).toEqual([])
+      const hits = (await call(user, 'GET', '/api/search?q=visible%20answer')).json().hits
+      expect(hits.length).toBeGreaterThan(0)
+      expect(JSON.stringify(hits)).not.toContain('zeppelins')
+    }
+
+    // Editing the next prompt sends the earlier replies along as text.
+    const prompt = await insertMessage(db, {
+      conversationId: chat.id,
+      role: 'user',
+      content: 'And then?',
+      parentMessageId: reply.id,
+    })
+    await db.run('UPDATE conversations SET active_leaf_message_id = $1 WHERE id = $2', [prompt.id, chat.id])
+    await call(alice, 'POST', `/api/conversations/${chat.id}/messages/${prompt.id}/branch`, { text: 'Go on' })
+    let echoed: string | undefined
+    for (const deadline = Date.now() + 10_000; !echoed && Date.now() < deadline; ) {
+      await app.inject({
+        method: 'POST',
+        url: `/api/conversations/${chat.id}/permissions/${MOCK_PERMISSION_ID}`,
+        headers: { cookie: alice.cookie },
+        payload: { optionId: 'allow' },
+      })
+      const messages = (
+        await call(alice, 'GET', `/api/conversations/${chat.id}/messages`)
+      ).json() as ChatMessage[]
+      echoed = messages.find((m) => m.role === 'assistant' && m.content.includes('Go on'))?.content
+      await new Promise((r) => setTimeout(r, 30))
+    }
+    expect(echoed).toContain('Visible answer.')
+    expect(echoed).not.toContain('zeppelins')
+  })
+
+  it('unanswered suggestions do not use up the room for a person\'s own entries', async () => {
+    const now = new Date().toISOString()
+    for (let i = 0; i < MAX_MEMORIES_PER_USER; i += 1) {
+      await db.run(
+        `INSERT INTO user_memories (id, org_id, user_id, content, category, source, enabled, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'fact', 'assistant', 0, $5, $5)`,
+        [`m${i}`, alice.orgId, alice.id, `Suggestion ${i}`, now],
+      )
+    }
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/memories',
+      headers: { cookie: alice.cookie },
+      payload: { content: 'My own entry' },
+    })
+    expect(res.statusCode).toBe(200)
   })
 })

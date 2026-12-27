@@ -20,39 +20,59 @@ export function isPendingMemory(memory: UserMemory): boolean {
 }
 
 /**
- * Split a reply into its text and the lines of its closed top-level memory
- * fences. A fence quoted inside another fence stays text. One that is still
- * open (the reply is being written, or was cut off) is in neither.
+ * Reads a reply in chunks and returns each chunk without the reply's top-level
+ * memory fences. A fence quoted inside another fence stays text. Text that may
+ * still turn out to be the start of a memory fence is held until its line ends.
+ * `onFence` gets the lines of every closed memory fence.
  */
-function splitMemoryFences(content: string): { text: string; memoryLines: string[] } {
-  const text: string[] = []
-  const memoryLines: string[] = []
+export function createMemoryFenceFilter(
+  onFence: (lines: string[]) => void = () => {},
+): (chunk: string) => string {
   let open: MarkdownFence | null = null
   let body: string[] | null = null
-  for (const line of content.split(/\r?\n/)) {
-    if (open) {
-      const closes = isMarkdownFenceClose(line, open.char, open.length)
-      if (!body) text.push(line)
-      else if (closes) memoryLines.push(...body)
-      else body.push(line)
-      if (closes) {
-        open = null
-        body = null
+  let line = ''
+  /** How much of `line` was already returned. */
+  let sent = 0
+  return (chunk) => {
+    let text = ''
+    for (const piece of chunk.split(/(?<=\n)/)) {
+      line += piece
+      const complete = line.endsWith('\n')
+      if (!complete) {
+        if (open ? body : /^\s{0,3}(?:`{0,2}|`{3,}[^`]*)$/.test(line)) continue
+        text += line.slice(sent)
+        sent = line.length
+        continue
       }
-      continue
+      const bare = line.replace(/\r?\n$/, '')
+      const inMemory = body !== null
+      if (open) {
+        if (isMarkdownFenceClose(bare, open.char, open.length)) {
+          if (body) onFence(body)
+          open = null
+          body = null
+        } else body?.push(bare)
+      } else {
+        open = matchMarkdownFence(bare)
+        if (open?.char === '`' && open.info.toLowerCase() === 'memory') body = []
+      }
+      if (!inMemory && !body) text += line.slice(sent)
+      line = ''
+      sent = 0
     }
-    open = matchMarkdownFence(line)
-    body = open?.char === '`' && open.info.toLowerCase() === 'memory' ? [] : null
-    if (!body) text.push(line)
+    return text
   }
-  return { text: text.join('\n'), memoryLines }
 }
 
 /** A reply as people should read it: without its memory fences. */
 export function stripMemoryFences(content: string): string {
   if (!/memory/i.test(content)) return content
-  return splitMemoryFences(content).text.trimEnd()
+  // The added line end lets the filter judge the last line.
+  return createMemoryFenceFilter()(`${content}\n`).trimEnd()
 }
+
+/** Characters nobody can see, except the ones emoji, Persian and Indic text need. */
+const INVISIBLE_RE = /(?![\u200C\u200D\uFE0F])[\p{DI}\p{Cf}]/gu
 
 /**
  * The entries a reply suggests, without repeats. Each non-empty line may start
@@ -61,8 +81,11 @@ export function stripMemoryFences(content: string): string {
 export function extractMemoryEntries(content: string): ExtractedMemory[] {
   const results: ExtractedMemory[] = []
   const seen = new Set<string>()
-  for (const rawLine of splitMemoryFences(content).memoryLines) {
-    let line = rawLine.trim().replace(/^[-*•]\s+/, '').trim()
+  const lines: string[] = []
+  createMemoryFenceFilter((body) => lines.push(...body))(`${content}\n`)
+  for (const rawLine of lines) {
+    // People approve what they see, so nothing may hide in an entry.
+    let line = rawLine.replace(INVISIBLE_RE, '').trim().replace(/^[-*•]\s+/, '').trim()
     let category: MemoryCategory = 'fact'
     const tagMatch = /^\[(fact|preference|context)\]/i.exec(line)
     if (tagMatch) {

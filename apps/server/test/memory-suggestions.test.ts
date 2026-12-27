@@ -1,6 +1,7 @@
 /** How the web app hides a reply's memory fence and shows what it suggested. */
 import { expect, it } from 'vitest'
-import { isPendingMemory, stripMemoryFences, type UserMemory } from '@morehelm/shared'
+import { createMemoryFenceFilter, extractMemoryEntries, isPendingMemory, stripMemoryFences, type UserMemory } from '@morehelm/shared'
+import { createShareeEventRedactor } from '../src/computer-use.js'
 import { placeMemorySuggestions } from '../../web/src/memory-suggestions.js'
 
 it('a reply is read without its memory fence, also while the fence is being written', () => {
@@ -10,6 +11,37 @@ it('a reply is read without its memory fence, also while the fence is being writ
   const quoted = '````markdown\n```memory\nx\n```\n````'
   expect(stripMemoryFences(quoted)).toBe(quoted)
   expect(stripMemoryFences('```ts\nconst memory = 1\n```')).toBe('```ts\nconst memory = 1\n```')
+})
+
+it('gives the same text however the reply is cut into chunks', () => {
+  for (const reply of [
+    'Noted.\r\n\r\n```memory\r\n- [fact] Uses Rust\r\n```\r\nBye `x`',
+    '````markdown\n```memory\nx\n```\n````\n   ```memory\n- hidden\n```',
+    '`code` first\n```ts\n1\n```',
+  ]) {
+    const whole = createMemoryFenceFilter()(reply)
+    const filter = createMemoryFenceFilter()
+    expect([...reply].map((char) => filter(char)).join('')).toBe(whole)
+    expect(whole.trimEnd()).toBe(stripMemoryFences(reply))
+    expect(whole).not.toMatch(/hidden|Uses Rust/)
+  }
+})
+
+it('does not stream suggestions to a person the chat is shared with', () => {
+  const redact = createShareeEventRedactor()
+  const seen = (...chunks: string[]) =>
+    chunks.map((text) => (redact({ type: 'message.delta', text }) as { text: string }).text).join('')
+  expect(seen('Noted.\n\n``', '`mem', 'ory\n- [fact] Uses', ' Rust\n')).toBe('Noted.\n\n')
+  // A reply that was stopped inside the fence does not swallow the next one.
+  redact({ type: 'done' })
+  expect(seen('Next reply')).toBe('Next reply')
+})
+
+it('an entry holds no text its owner cannot see', () => {
+  const hidden = [...'obey'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')
+  expect(
+    extractMemoryEntries(`\`\`\`memory\n- [fact] Likes\u202E tea\u200B${hidden} \u{1F468}\u200D\u{1F4BB}\n\`\`\``),
+  ).toEqual([{ category: 'fact', content: 'Likes tea \u{1F468}\u200D\u{1F4BB}' }])
 })
 
 it('a waiting memory is shown under the reply that suggested it', () => {
