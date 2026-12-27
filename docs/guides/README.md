@@ -59,6 +59,7 @@ Welcome to the complete, searchable documentation set for **MoreHelm**. Every gu
 - **[AI Internal Desktop Code Signing Playbook](../AGENT-INTERNAL-SIGNING.md)** — Zero-paid-certificate internal PKI signing (macOS / Windows / Linux) + free Tauri Ed25519 self-hosted auto-updates.
 - **[UI Design System & Layout Contract](../DESIGN.md)** — Sharp `0px` geometry, `dark`/`oled`/`light` surface modes, dynamic HCT accent engine, `apps/web/src/ui/` primitive catalog (including `ResizeHandle` & `Popover`/`Tooltip` composition), and automated WCAG AA guards.
 - **[HexOS & TrueNAS SCALE Guide](../hexos.md)** — Turnkey Compose packs and ZFS dataset setup.
+- **[UGREEN NAS Guide](../ugreen.md)** — One Compose file with Tailscale included.
 
 ---
 
