@@ -1154,38 +1154,6 @@
   color: var(--on-accent-container);
 }
 
-.list-item.has-chevron {
-  position: relative;
-  padding-right: 1.95rem;
-}
-
-.list-item.has-chevron .meta {
-  padding-right: 0.25rem;
-}
-
-.sidebar .list-item .badge {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: middle;
-}
-
-.row-chevron {
-  position: absolute;
-  right: 0.55rem;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--muted);
-  font-size: 1.05rem;
-  line-height: 1;
-  transition: transform 0.15s ease;
-}
-
-.row-chevron.open {
-  transform: translateY(-50%) rotate(90deg);
-}
-
 .instance-section {
   display: flex;
   align-items: center;

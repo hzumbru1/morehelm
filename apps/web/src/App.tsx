@@ -51,7 +51,7 @@ import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
-import { ProjectsPanel, ProjectWorkspace } from './components/Projects.js'
+import { ProjectWorkspace } from './components/Projects.js'
 import { ConversationList } from './components/ConversationList.js'
 import { Chat } from './components/Chat.js'
 import type { InitialChatDraft } from './components/Chat.js'
@@ -198,7 +198,7 @@ export function App() {
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [usageKey, setUsageKey] = useState(0)
   // A failed single-sign-on hand-off (`GET /api/workspaces/:id/open`) redirects
-  // back to the app with `?open_error=<code>`; open the Workspaces panel so the
+  // back to the app with `?open_error=<code>`; open the Linked apps panel so the
   // code is explained instead of silently dropped.
   const [openErrorCode, setOpenErrorCode] = useState<string | null>(() => readWorkspaceOpenError())
   // `?c=<conversationId>` deep link (Web Push click-through, desktop OS
@@ -272,7 +272,7 @@ export function App() {
   useEffect(() => subscribeThemeChange(setThemeState), [])
 
   // Drop `?open_error=` from the address bar so a reload does not repeat the
-  // banner, and forget the code once the Workspaces panel is closed.
+  // banner, and forget the code once the Linked apps panel is closed.
   useEffect(() => {
     clearWorkspaceOpenErrorParam()
     clearConversationParam()
@@ -1591,7 +1591,7 @@ export function App() {
                     onClick={() => togglePane('workspaces')}
                   >
                     <NavIcon paths={ICON.workspaces} />
-                    <span>Workspaces</span>
+                    <span>Linked apps</span>
                   </button>
                 ) : null}
                 {termsAccepted ? (
@@ -1614,6 +1614,10 @@ export function App() {
               conversations={conversations}
               devices={devices}
               projects={projects}
+              activeProjectId={pane === 'project' ? selectedProjectId : null}
+              canManageProjects={canViewAudit}
+              onOpenProject={handleOpenProject}
+              onProjectsChanged={() => void refreshProjects()}
               selectedId={pane === null ? selectedConversationId : null}
               onSelect={handleSelectConversation}
               archivedView={archivedView}
@@ -1625,13 +1629,6 @@ export function App() {
               onDelete={handleDeleteConversation}
               currentUserId={session.user.id}
               canDeleteAny={canViewAudit}
-            />
-            <ProjectsPanel
-              projects={projects}
-              activeProjectId={pane === 'project' ? selectedProjectId : null}
-              canManageProjects={canViewAudit}
-              onOpenProject={handleOpenProject}
-              onProjectsChanged={() => void refreshProjects()}
             />
           </div>
 

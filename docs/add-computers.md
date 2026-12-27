@@ -253,11 +253,11 @@ but only when Open Terminal is listening on an interface the container can
 reach, and your browser can't resolve the name at all, so the Browser pane
 stays broken for that device. The token is the same one above either way.
 
-## Workspaces vs devices
+## Linked apps vs devices
 
 - **Devices** = remote control (terminal/files/browser/desktop) of a machine.
-- **Workspaces** = the OpenChamber chat/agent UI. Provision one from
-  **Workspaces → Provision OpenChamber**; you do not install OpenChamber on each
+- **Linked apps** = the OpenChamber chat/agent UI. Provision one from
+  **Linked apps → Provision OpenChamber**; you do not install OpenChamber on each
   PC. Clients just open the workspace URL, with one-click SSO for managed
   instances.
 - OpenChamber can also add **Remote machines / SSH** itself if you prefer its
@@ -274,7 +274,7 @@ fast-forwards the checkout first. Either way the installer rebuilds the
 launcher, restarts the Open Terminal service or task, and keeps the token
 and data, so the hub doesn't need telling anything.
 On macOS/Linux the hub's managed OpenChamber update is
-**Settings → Instance → Update OpenChamber image and recreate managed workspaces**.
+**Settings → Instance → Update OpenChamber image and recreate managed apps**.
 
 ## Who can open Settings
 
@@ -297,4 +297,4 @@ device Edit/Delete still requires the workspace owner/admin role.
   seat sees **Members** only: the Instance tab is hidden and the API answers
   `403` for them.
 - A plain **member** sees neither Settings nor Audit; they can still add
-  devices, open Help and use their chats, terminals and workspaces.
+  devices, open Help and use their chats, terminals and linked apps.

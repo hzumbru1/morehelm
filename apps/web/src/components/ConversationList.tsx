@@ -8,7 +8,9 @@ import {
   unshareConversation,
 } from '../api.js'
 import type { Member } from '../api.js'
+import { getPinnedAt, groupSidebarChats } from '../sidebar-chats.js'
 import { formatRelativeTime } from './MissionControl.js'
+import { ProjectsPanel, SidebarSectionToggle } from './Projects.js'
 import {
   Banner,
   Button,
@@ -23,8 +25,12 @@ import {
 export interface ConversationListProps {
   conversations: Conversation[]
   devices: Device[]
-  /** Projects for the per-row badge. */
   projects: Project[]
+  /** The project whose page is open, or null. */
+  activeProjectId: string | null
+  canManageProjects: boolean
+  onOpenProject: (id: string) => void
+  onProjectsChanged: () => void
   selectedId: string | null
   onSelect: (id: string) => void
   /** True when the list shows archived conversations instead of active ones. */
@@ -46,13 +52,14 @@ export interface ConversationListProps {
   canDeleteAny: boolean
 }
 
-type PinnableConversation = Conversation & { pinnedAt?: string | null }
-type ConversationGroupKey = 'starred' | 'projects' | 'recents'
-
 export function ConversationList({
   conversations,
   devices,
   projects,
+  activeProjectId,
+  canManageProjects,
+  onOpenProject,
+  onProjectsChanged,
   selectedId,
   onSelect,
   archivedView,
@@ -74,11 +81,8 @@ export function ConversationList({
   const [members, setMembers] = useState<Member[] | null>(null)
   const [shareOverrides, setShareOverrides] = useState<Record<string, string[]>>({})
   const [shareBusy, setShareBusy] = useState(false)
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<ConversationGroupKey, boolean>>({
-    starred: false,
-    projects: false,
-    recents: false,
-  })
+  const [starredOpen, setStarredOpen] = useState(true)
+  const [chatsOpen, setChatsOpen] = useState(true)
 
   useEffect(() => {
     if (shareTarget === null || members !== null) return
@@ -157,10 +161,6 @@ export function ConversationList({
     }
   }
 
-  function toggleGroup(key: ConversationGroupKey) {
-    setCollapsedGroups((current) => ({ ...current, [key]: !current[key] }))
-  }
-
   function triggerExport(conversationId: string) {
     const anchor = document.createElement('a')
     anchor.href = conversationExportUrl(conversationId)
@@ -170,11 +170,11 @@ export function ConversationList({
     document.body.removeChild(anchor)
   }
 
-  function renderConversationRow(conversation: Conversation) {
+  function renderConversationRow(conversation: Conversation, showProject = true) {
     const mayDelete = canDeleteAny || conversation.userId === currentUserId
     const isCreator = conversation.userId === currentUserId
     const isPinned = getPinnedAt(conversation) !== null
-    const proj = projectName(projects, conversation.projectId)
+    const proj = showProject ? projectName(projects, conversation.projectId) : null
     const dev = deviceName(devices, conversation.deviceId)
     const sharedCount = (
       shareOverrides[conversation.id] ??
@@ -319,80 +319,84 @@ export function ConversationList({
     )
   }
 
-  const starredConversations = archivedView
-    ? []
-    : sortStarredConversations(conversations.filter((c) => getPinnedAt(c) !== null))
-  const projectConversations = archivedView
-    ? []
-    : conversations.filter((c) => getPinnedAt(c) === null && Boolean(c.projectId))
-  const recentConversations = archivedView
-    ? conversations
-    : conversations.filter((c) => getPinnedAt(c) === null && !c.projectId)
-
-  const showGroupedSections =
-    !archivedView && (starredConversations.length > 0 || projectConversations.length > 0)
-
-  const allGroups: { key: ConversationGroupKey; label: string; items: Conversation[] }[] = [
-    { key: 'starred', label: 'Starred', items: starredConversations },
-    { key: 'projects', label: 'Projects', items: projectConversations },
-    { key: 'recents', label: 'Recents', items: recentConversations },
-  ]
-  const groups = allGroups.filter((group) => group.items.length > 0)
+  const groups = groupSidebarChats(conversations, projects)
+  const listed = archivedView ? conversations : groups.chats
+  const selected = conversations.find((c) => c.id === selectedId)
 
   return (
-    <section className="sidebar-section" aria-label="Conversations">
-      <div className="sidebar-section-head">
-        <span className="sidebar-section-title">
-          {archivedView ? 'Archived' : 'Conversations'}
-        </span>
-        <button
-          type="button"
-          className={archivedView ? 'sidebar-filter-btn active' : 'sidebar-filter-btn'}
-          aria-pressed={archivedView}
-          title={archivedView ? 'Show active conversations' : 'Show archived conversations'}
-          onClick={() => onShowArchivedChange(!archivedView)}
-        >
-          {archivedView ? 'Active' : 'Archived'}
-        </button>
-      </div>
-
+    <>
       {actionError && !shareTarget && !confirmDelete && !renameTarget ? (
         <Banner tone="danger">{actionError}</Banner>
       ) : null}
 
-      {conversations.length === 0 ? (
-        <EmptyState
-          title={archivedView ? 'No archived chats' : 'No conversations yet'}
-          className="compact-empty"
+      {!archivedView && groups.starred.length > 0 ? (
+        <section className="sidebar-section" aria-label="Starred">
+          <div className="sidebar-section-head">
+            <SidebarSectionToggle
+              title="Starred"
+              count={groups.starred.length}
+              open={starredOpen}
+              onOpenChange={setStarredOpen}
+            />
+          </div>
+          {starredOpen ? (
+            <ul className="sidebar-conv-list">
+              {groups.starred.map((c) => renderConversationRow(c))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Hidden, not removed, so open projects stay open after a look at the archive. */}
+      <div hidden={archivedView}>
+        <ProjectsPanel
+          projects={projects}
+          chatsByProject={groups.byProject}
+          renderChat={(c) => renderConversationRow(c, false)}
+          // A starred chat is already in view while Starred is open.
+          selectedChat={
+            selected && !(starredOpen && getPinnedAt(selected) !== null) ? selected : undefined
+          }
+          activeProjectId={activeProjectId}
+          canManageProjects={canManageProjects}
+          onOpenProject={onOpenProject}
+          onProjectsChanged={onProjectsChanged}
         />
-      ) : showGroupedSections ? (
-        <div className="sidebar-conv-groups">
-          {groups.map((group) => {
-            const expanded = !collapsedGroups[group.key]
-            return (
-              <div key={group.key} className="sidebar-conv-group">
-                <button
-                  type="button"
-                  className="sidebar-conv-group-toggle"
-                  aria-expanded={expanded}
-                  onClick={() => toggleGroup(group.key)}
-                >
-                  <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-                  <span className="sidebar-conv-group-title">{group.label}</span>
-                  <span className="sidebar-conv-group-count">{group.items.length}</span>
-                </button>
-                {expanded ? (
-                  <ul className="sidebar-conv-list" aria-label={`${group.label} conversations`}>
-                    {group.items.map(renderConversationRow)}
-                  </ul>
-                ) : null}
-              </div>
-            )
-          })}
+      </div>
+
+      <section className="sidebar-section" aria-label={archivedView ? 'Archived chats' : 'Chats'}>
+        <div className="sidebar-section-head">
+          {archivedView ? (
+            <span className="sidebar-section-title">Archived chats</span>
+          ) : (
+            <SidebarSectionToggle
+              title="Chats"
+              count={groups.chats.length}
+              open={chatsOpen}
+              onOpenChange={setChatsOpen}
+            />
+          )}
+          <button
+            type="button"
+            className="sidebar-filter-btn"
+            title={archivedView ? 'Go back to your chats and projects' : 'Show archived chats'}
+            onClick={() => onShowArchivedChange(!archivedView)}
+          >
+            {archivedView ? 'Back to chats' : 'Archived'}
+          </button>
         </div>
-      ) : (
-        <ul className="sidebar-conv-list">{conversations.map(renderConversationRow)}</ul>
-      )}
+
+        {!archivedView && !chatsOpen ? null : listed.length > 0 ? (
+          <ul className="sidebar-conv-list">{listed.map((c) => renderConversationRow(c))}</ul>
+        ) : conversations.length === 0 ? (
+          <EmptyState
+            title={archivedView ? 'No archived chats' : 'No chats yet'}
+            className="compact-empty"
+          />
+        ) : (
+          <p className="muted small sidebar-empty-note">Chats that are not in a project show here.</p>
+        )}
+      </section>
 
       <Dialog
         open={renameTarget !== null}
@@ -528,30 +532,8 @@ export function ConversationList({
           this conversation is disabled.
         </p>
       </Dialog>
-    </section>
+    </>
   )
-}
-
-function getPinnedAt(conversation: Conversation): string | null {
-  const raw = (conversation as PinnableConversation).pinnedAt
-  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null
-}
-
-function timestampScore(iso: string | null | undefined): number {
-  if (!iso) return 0
-  const parsed = Date.parse(iso)
-  return Number.isNaN(parsed) ? 0 : parsed
-}
-
-function sortStarredConversations(items: Conversation[]): Conversation[] {
-  return [...items].sort((a, b) => {
-    const aPin = getPinnedAt(a)
-    const bPin = getPinnedAt(b)
-    const pinDiff = timestampScore(bPin) - timestampScore(aPin)
-    if (pinDiff !== 0) return pinDiff
-    if (aPin && bPin && aPin !== bPin) return bPin.localeCompare(aPin)
-    return timestampScore(b.updatedAt || b.createdAt) - timestampScore(a.updatedAt || a.createdAt)
-  })
 }
 
 function deviceName(devices: Device[], deviceId: string): string {

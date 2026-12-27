@@ -215,7 +215,7 @@ this. Managed OpenChamber / Open Terminal provisioning, image pulls and updates
 (`POST /api/admin/system/pull` and `POST /api/admin/system/update`, both `503`
 with a containerised control-plane message), hub-local OpenCode chat, and
 hub-local git require a native hub or a connected device. Devices, remote
-chats, and workspaces you add by URL work normally.
+chats, and linked apps you add by URL work normally.
 
 ## Remote access (Tailscale or Cloudflare Tunnel)
 

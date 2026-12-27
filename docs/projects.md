@@ -84,12 +84,14 @@ with no project behave exactly as before.
 
 ## Web UI
 
-- **Projects** section in the sidebar (`components/Projects.tsx`):
-  create/edit/delete projects, edit custom instructions, attach/list/
-  download/delete project files, and view the project's conversations
-  (click to open one). Delete is two-step, like devices.
-- **Conversations** (`components/ConversationList.tsx`): a project badge on
-  each grouped conversation, and a project picker on the create form.
+- **Projects** section in the sidebar (`components/Projects.tsx`): create a
+  project, click a project to show its chats, and **Open** its page.
+- **Project page** (same file): edit and delete the project, edit custom
+  instructions, attach/list/download/delete project files, and view its
+  chats. Delete is two-step, like devices.
+- **Chats** section (`components/ConversationList.tsx`): chats in no project,
+  or in a project this person's list does not have. Starred and archived
+  chats show a project badge.
 - **Chat header** (`components/Chat.tsx`): a Project picker that assigns,
   moves or removes the conversation (applies from the next run, like the
   model picker).

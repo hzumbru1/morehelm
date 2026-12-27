@@ -24,8 +24,8 @@ MoreHelm's workspace combines a calm, Chat-First layout with sharp `0px` structu
 ### Single Collapsible Left Sidebar & Hover Tooltips
 All navigation lives in one clean, collapsible sidebar (`256px` default, slide-over drawer on mobile `<= 760px`):
 - **Top utility strip:** MoreHelm mark (back to chat), **Search** (`⌘K`), **Notifications bell**, and **Collapse sidebar** button — each with an instant hover/focus tooltip.
-- **Primary nav:** **+ New conversation** (+ compact **Temp** button for temporary chats), **Devices** (dedicated view with registered count), **Artifacts**, **Automations**, and a collapsible **More** group (**Research**, **Mission Control**, **Workspaces**, **Usage & quotas**).
-- **Conversations & Projects:** Clean two-line recent chat rows (title + timestamp on line 1; device + optional project/shared tag on line 2) with an **Archived** filter, Radix `⋯` row actions (Share dialog, Export `.md`, Archive/Restore, Delete), and a collapsible **Projects** group below.
+- **Primary nav:** **+ New conversation** (+ compact **Temp** button for temporary chats), **Devices** (dedicated view with registered count), **Artifacts**, **Automations**, and a collapsible **More** group (**Research**, **Mission Control**, **Linked apps**, **Usage & quotas**).
+- **Projects & Chats:** Each project opens to show its chats, and **Open** beside it goes to the project page. **Chats** lists the chats that are in no project, and **Starred** appears on top once you star a chat. Each chat row shows its title, time and device, plus a `⋯` menu (Star, Rename, Share, Export `.md`, Archive/Restore, Delete). **Archived** beside **Chats** shows archived chats, and **Back to chats** returns.
 - **Footer:** **Settings**, **Appearance** popover, **Help & legal (?)** menu (**Setup & help**, **License & terms**, **Keyboard shortcuts**), **Account** profile row, and **Log out**.
 
 ### Draggable Persistent Resize Handles
@@ -72,7 +72,7 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
 - **Activity Lines & Copy:** Each reply sums up what the agent did in short lines such as "Read 2 files". Click one for the details. **Copy** sits on every message and code block; point at a message (they are always visible on a touch screen) for **Edit** or **Regenerate**, and open **⋯** for **Fork chat**, **Remember** and **Hide**.
 - **Keyboard:** When you are not typing, `Escape` stops the run, `Cmd/Ctrl+Enter` accepts the edit on screen and `Cmd/Ctrl+Backspace` rejects it. Press `?` for the full list.
 - **Edit & Regenerate Turns:** Use **Edit** on any user turn or **Regenerate** on any assistant reply to rewind and retry, or **Fork chat** to branch from any message.
-- **Projects:** Expand **Projects** in the sidebar to group related conversations with shared instructions, files, and project prompts.
+- **Projects:** Group related chats with shared instructions, files, and project prompts. Click a project in the sidebar to see its chats, or **Open** beside it for the project page.
 
 ---
 

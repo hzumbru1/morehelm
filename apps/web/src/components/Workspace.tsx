@@ -306,7 +306,7 @@ export function WorkspacePanel({
     const trimmedName = name.trim()
     const trimmedUrl = url.trim()
     if (!trimmedName) {
-      setFormError('Give the workspace a name.')
+      setFormError('Give the app a name.')
       return
     }
     if (!isHttpUrl(trimmedUrl)) {
@@ -341,7 +341,7 @@ export function WorkspacePanel({
 
     const trimmedName = otProvisionName.trim()
     if (!trimmedName) {
-      setOtProvisionError('Give the workspace a name.')
+      setOtProvisionError('Give the app a name.')
       return
     }
     if (trimmedName.length > MAX_WORKSPACE_NAME_LENGTH) {
@@ -399,7 +399,7 @@ export function WorkspacePanel({
 
     const trimmedName = provisionName.trim()
     if (!trimmedName) {
-      setProvisionError('Give the workspace a name.')
+      setProvisionError('Give the app a name.')
       return
     }
     if (trimmedName.length > MAX_WORKSPACE_NAME_LENGTH) {
@@ -438,7 +438,7 @@ export function WorkspacePanel({
 
     const trimmedName = sharedName.trim()
     if (!trimmedName) {
-      setSharedError('Give the shared workspace a name.')
+      setSharedError('Give the shared app a name.')
       return
     }
     if (trimmedName.length > MAX_WORKSPACE_NAME_LENGTH) {
@@ -462,7 +462,7 @@ export function WorkspacePanel({
       if (created) {
         setWorkspaces((current) => mergeWorkspace(current, created))
       }
-      setNotice(`Provisioned shared workspace “${trimmedName}”.`)
+      setNotice(`Provisioned shared app “${trimmedName}”.`)
       reload()
     } catch (err: unknown) {
       setSharedError(workspaceActionErrorMessage(err, 'provision'))
@@ -509,7 +509,7 @@ export function WorkspacePanel({
     const trimmedName = editName.trim()
     const trimmedUrl = editUrl.trim()
     if (!trimmedName) {
-      setEditError('Give the workspace a name.')
+      setEditError('Give the app a name.')
       return
     }
     if (!isHttpUrl(trimmedUrl)) {
@@ -688,7 +688,7 @@ export function WorkspacePanel({
         <form
           className="workspace-form"
           onSubmit={handleProvision}
-          aria-label="Provision an OpenChamber workspace"
+          aria-label="Provision an OpenChamber app"
         >
           <div className="field">
             <label htmlFor="workspace-provision-name">Name</label>
@@ -763,13 +763,13 @@ export function WorkspacePanel({
     canProvision && !unavailable ? (
       <div className="workspace-panel-section">
         <h3 className="workspace-section-title">
-          Shared workspace{' '}
-          <Hint text="One OpenChamber for the whole org: every member sees it and opens it with one-click sign-in. A second shared workspace is refused while one exists — deprovision it first." />
+          Shared app{' '}
+          <Hint text="One OpenChamber for the whole org: every member sees it and opens it with one-click sign-in. A second shared OpenChamber is refused while one exists — deprovision it first." />
         </h3>
         <form
           className="workspace-form"
           onSubmit={handleProvisionShared}
-          aria-label="Provision the shared OpenChamber workspace"
+          aria-label="Provision the shared OpenChamber app"
         >
           <div className="field">
             <label htmlFor="workspace-shared-name">Name</label>
@@ -799,7 +799,7 @@ export function WorkspacePanel({
               className="primary"
               disabled={sharedBusy || !sharedName.trim()}
             >
-              {sharedBusy ? 'Provisioning…' : 'Provision shared workspace'}
+              {sharedBusy ? 'Provisioning…' : 'Provision shared app'}
             </button>
             <span className="muted small">
               One per org — every member sees it and opens it with one-click sign-in.
@@ -819,7 +819,7 @@ export function WorkspacePanel({
         <form
           className="workspace-form"
           onSubmit={handleProvisionOpenTerminal}
-          aria-label="Provision an Open Terminal workspace"
+          aria-label="Provision an Open Terminal app"
         >
           <div className="field">
             <label htmlFor="workspace-ot-provision-name">Name</label>
@@ -897,7 +897,7 @@ export function WorkspacePanel({
           Add an existing link{' '}
           <Hint text="Registers an app that already runs elsewhere — an OpenChamber URL or an Open Terminal host. MoreHelm does not proxy it: it opens in a new tab with that app's own login and has no lifecycle controls." />
         </h3>
-        <form className="workspace-form" onSubmit={handleAdd} aria-label="Add a workspace">
+        <form className="workspace-form" onSubmit={handleAdd} aria-label="Add an app">
           <div className="field">
             <label htmlFor="workspace-name">Name</label>
             <input
@@ -1017,7 +1017,7 @@ export function WorkspacePanel({
 
           <div className="workspace-form-actions">
             <button type="submit" className="primary" disabled={busy || !name.trim()}>
-              {busy ? 'Adding…' : 'Add workspace'}
+              {busy ? 'Adding…' : 'Add app'}
             </button>
             <span className="muted small">
               A link only — MoreHelm does not proxy it or share your session.
@@ -1028,15 +1028,15 @@ export function WorkspacePanel({
     ) : null
 
   return (
-    <section className="drawer workspace-drawer" aria-label="Workspaces">
+    <section className="drawer workspace-drawer" aria-label="Linked apps">
       <div className="drawer-header view-header">
         <strong>
-          Workspaces{' '}
+          Linked apps{' '}
           <Hint text="Links to apps beside MoreHelm. Managed = an OpenChamber or Open Terminal MoreHelm provisions for you (OpenChamber opens with single sign-on); external = a URL you already run, opening in a new tab with its own login; remote desktop = a device's live desktop pane, or a plain link." />
         </strong>
         <span className="muted small">
           {workspaces && workspaces.length > 0
-            ? `${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'}`
+            ? `${workspaces.length} app${workspaces.length === 1 ? '' : 's'}`
             : 'apps beside MoreHelm'}
         </span>
         <span className="spacer" />
@@ -1045,7 +1045,7 @@ export function WorkspacePanel({
           className="ghost"
           onClick={reload}
           disabled={loading}
-          title="Reload the workspace list"
+          title="Reload the list of apps"
         >
           {loading && workspaces ? 'Refreshing…' : 'Refresh'}
         </button>
@@ -1131,8 +1131,8 @@ export function WorkspacePanel({
                   <strong>Shown once — copy it now.</strong> MoreHelm keeps this password
                   encrypted on the server, only so Open can sign you in to this instance with
                   single sign-on. It cannot be recovered from the UI: save a copy in a password
-                  manager or hand it to the user. If it is lost, deprovision the workspace and
-                  provision it again. Never put it in a workspace URL; it is never written to the
+                  manager or hand it to the user. If it is lost, deprovision the app and
+                  provision it again. Never put it in an app URL; it is never written to the
                   audit log.
                 </p>
                 {copyState === 'failed' ? (
@@ -1147,7 +1147,7 @@ export function WorkspacePanel({
             ) : (
               <p className="workspace-password-warning">
                 The server did not return a password. Check the server log, then deprovision this
-                workspace and provision it again.
+                app and provision it again.
               </p>
             )}
           </div>
@@ -1187,7 +1187,7 @@ export function WorkspacePanel({
                   the Open Terminal container (device “{oneTimeToken.deviceName}”). Save a copy
                   in a password manager if you need direct API access; the hub keeps its own
                   sealed copy and the UI cannot show it again. If it is lost, deprovision the
-                  workspace and provision it again. Never put it in a workspace URL; it is
+                  app and provision it again. Never put it in an app URL; it is
                   never written to the audit log.
                 </p>
                 {tokenCopyState === 'failed' ? (
@@ -1202,7 +1202,7 @@ export function WorkspacePanel({
             ) : (
               <p className="workspace-password-warning">
                 The server did not return an API key. Check the server log, then deprovision
-                this workspace and provision it again.
+                this app and provision it again.
               </p>
             )}
           </div>
@@ -1250,18 +1250,18 @@ export function WorkspacePanel({
         ) : null}
 
         {!error && workspaces === null ? (
-          <p className="empty-hint">{loading ? 'Loading workspaces…' : 'No workspaces.'}</p>
+          <p className="empty-hint">{loading ? 'Loading apps…' : 'No linked apps.'}</p>
         ) : null}
 
         {!error && workspaces !== null && workspaces.length === 0 ? (
           <EmptyState
-            title="No workspaces yet"
+            title="No linked apps yet"
             description={
               canProvision
                 ? 'Provision an OpenChamber or Open Terminal above, or add the URL of an existing app.'
                 : canManage
                   ? 'Add the OpenChamber URL (or an Open Terminal host) above so everyone can open it in a new tab.'
-                  : 'No workspaces have been shared yet. A workspace owner or admin can add one.'
+                  : 'No apps have been shared yet. A workspace owner or admin can add one.'
             }
           />
         ) : null}
@@ -1325,7 +1325,7 @@ export function WorkspacePanel({
                         className="badge"
                         title="The org's single shared OpenChamber — every member sees and opens it"
                       >
-                        Shared workspace
+                        Shared app
                       </span>
                     ) : null}
 
@@ -1446,7 +1446,7 @@ export function WorkspacePanel({
                           type="button"
                           className="ghost small"
                           onClick={() => startEdit(workspace)}
-                          title="Edit this workspace link"
+                          title="Edit this app link"
                         >
                           Edit
                         </button>
@@ -1483,7 +1483,7 @@ export function WorkspacePanel({
                             setActionError('')
                             setNotice('')
                           }}
-                          title="Delete this workspace link"
+                          title="Delete this app link"
                         >
                           Delete
                         </button>
@@ -1598,7 +1598,7 @@ export function WorkspacePanel({
                           />
                         </div>
                         <p className="muted small workspace-edit-meta">
-                          Kind and scope are fixed when a workspace is added.
+                          Kind and scope are fixed when an app is added.
                         </p>
                         {editError ? <div className="error">{editError}</div> : null}
                         <div className="workspace-form-actions">
@@ -1686,11 +1686,11 @@ function isWorkspaceUnavailable(err: unknown): boolean {
 
 function workspaceErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 401) return 'Your session expired. Sign in again to see workspaces.'
-    if (isWorkspaceUnavailable(err)) return 'Workspaces are not available on this server yet.'
+    if (err.status === 401) return 'Your session expired. Sign in again to see linked apps.'
+    if (isWorkspaceUnavailable(err)) return 'Linked apps are not available on this server yet.'
     if (err.status === 0) return err.message
   }
-  return `Could not load workspaces: ${errorMessage(err)}`
+  return `Could not load linked apps: ${errorMessage(err)}`
 }
 
 type WorkspaceActionVerb =
@@ -1719,32 +1719,32 @@ const ACTION_VERBS: Record<WorkspaceActionVerb, string> = {
 
 function workspaceActionErrorMessage(err: unknown, verb: WorkspaceActionVerb): string {
   if (err instanceof ApiError) {
-    if (err.status === 401) return 'Your session expired. Sign in again to manage workspaces.'
+    if (err.status === 401) return 'Your session expired. Sign in again to manage linked apps.'
     if (err.status === 429) {
-      return 'Too many workspace open attempts in a short window. Wait a moment, then try again.'
+      return 'Too many attempts to open an app in a short window. Wait a moment, then try again.'
     }
     if (err.status === 403) {
       if (verb === 'open') {
         return 'MoreHelm refused to start the sign-in hand-off. Reload the page, then try Open again.'
       }
       return verb === 'deprovision'
-        ? 'Only workspace owners and admins can deprovision a workspace.'
-        : 'Only workspace owners and admins — or the owner of a personal entry — can change workspaces.'
+        ? 'Only workspace owners and admins can deprovision an app.'
+        : 'Only workspace owners and admins — or the owner of a personal entry — can change linked apps.'
     }
     if (err.status === 404) {
       return verb === 'provision'
-        ? 'Workspace provisioning is not available on this server yet.'
-        : 'That workspace no longer exists. Refresh the list.'
+        ? 'Creating apps is not available on this server yet.'
+        : 'That app no longer exists. Refresh the list.'
     }
     if (err.status === 400) return err.message
     if (err.status === 409) return err.message
     if (err.status === 405 || err.status === 501) {
-      return 'Workspace provisioning is not available on this server yet.'
+      return 'Creating apps is not available on this server yet.'
     }
     // The server explains Docker (502) and Tailscale (503) failures in the body.
     if (err.status === 502 || err.status === 503) return err.message
   }
-  return `Could not ${ACTION_VERBS[verb]} the workspace: ${errorMessage(err)}`
+  return `Could not ${ACTION_VERBS[verb]} the app: ${errorMessage(err)}`
 }
 
 /**
@@ -1761,22 +1761,22 @@ function workspaceOpenErrorMessage(rawCode: string): string {
   const code = rawCode.toLowerCase()
   switch (code) {
     case 'workspace_unauthorized':
-      return 'Your session expired. Sign in again, then open the workspace.'
+      return 'Your session expired. Sign in again, then open the app.'
     case 'workspace_handoff_invalid':
       return 'That sign-in was not authorized — its one-time link may have expired or already been used. Use the Open button to start a fresh sign-in.'
     case 'workspace_rate_limited':
-      return 'Too many workspace open attempts in a short window. Wait a moment, then try Open again.'
+      return 'Too many attempts to open an app in a short window. Wait a moment, then try Open again.'
     case 'workspace_not_found':
-      return 'That workspace no longer exists or is not shared with you. Refresh the list.'
+      return 'That app no longer exists or is not shared with you. Refresh the list.'
     case 'workspace_not_managed':
       return 'This is an external link, not a MoreHelm-managed OpenChamber. Open it directly instead.'
     case 'workspace_sso_unavailable':
-      return 'Single sign-on is not available for this workspace: MoreHelm has no usable stored password for it (it may have been added by URL, or the server key changed). Open it and sign in with its own password.'
+      return 'Single sign-on is not available for this app: MoreHelm has no usable stored password for it (it may have been added by URL, or the server key changed). Open it and sign in with its own password.'
     case 'workspace_login_failed':
       return 'MoreHelm could not sign you in to that OpenChamber — the instance may be stopped or still starting. Start it, then try Open again; if it keeps failing, open it and sign in with its password.'
     case 'workspace_open_failed':
     default:
-      return 'MoreHelm could not open that workspace. Try again; if it keeps failing, open the instance directly and sign in with its password.'
+      return 'MoreHelm could not open that app. Try again; if it keeps failing, open the instance directly and sign in with its password.'
   }
 }
 

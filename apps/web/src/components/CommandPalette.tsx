@@ -159,8 +159,8 @@ export function CommandPalette({
             {
               id: 'action:workspaces',
               group: 'Actions' as const,
-              label: 'Open Workspaces',
-              keywords: 'workspaces openchamber open terminal',
+              label: 'Open Linked apps',
+              keywords: 'linked apps workspaces openchamber open terminal',
               run: () => {
                 onOpenPane('workspaces')
                 onClose()

@@ -347,7 +347,7 @@ class CdpPage {
   }
   async openNavPane(label) {
     await this.ensureSidebarVisible()
-    const inMore = ['Research', 'Mission Control', 'Workspaces', 'Usage & quotas'].includes(label)
+    const inMore = ['Research', 'Mission Control', 'Linked apps', 'Usage & quotas'].includes(label)
     if (inMore) {
       const visible = await this.eval(`[...document.querySelectorAll('.sidebar button')].some(b => {
         const s = getComputedStyle(b); const r = b.getBoundingClientRect()
@@ -366,6 +366,17 @@ class CdpPage {
       await this.clickText('.sidebar button', label)
     }
     await this.sleep(220)
+  }
+  /** Show a project's chats in the sidebar; does nothing when they already show. */
+  async showProjectChats(name) {
+    await this.ensureSidebarVisible()
+    const open = `[...document.querySelectorAll('section[aria-label="Projects"] button[aria-expanded="false"]')]
+      .filter((b) => b.classList.contains('sidebar-section-toggle') || b.textContent.includes(${JSON.stringify(name)}))
+      .forEach((b) => b.click())`
+    await this.eval(open)
+    await this.sleep(120)
+    await this.eval(open)
+    await this.sleep(120)
   }
   async openAppearancePopover() {
     await this.ensureSidebarVisible()
@@ -551,6 +562,16 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
       issues.push({
         kind: 'doc-scroll-leak',
         detail: 'window.scrollY=' + Math.round(window.scrollY) + ' while .app shell is mounted',
+      })
+    }
+  }
+
+  // 1c. A full sidebar must scroll, not squash its sections, even to 0px, which isVisible would skip
+  for (const el of document.querySelectorAll('.sidebar-section')) {
+    if (el.scrollHeight > el.clientHeight + 1) {
+      issues.push({
+        kind: 'sidebar-section-clipped',
+        detail: el.getAttribute('aria-label') + ' shows ' + el.clientHeight + ' of ' + el.scrollHeight + 'px',
       })
     }
   }
@@ -1528,7 +1549,8 @@ async function main() {
     await page.sleep(150)
 
     // Open the first seeded conversation so Chat topbar, stream, and floating composer render live
-    await page.waitFor(`document.body.textContent.includes('Quarterly Security')`, 'seeded conversation visible')
+    await page.waitFor(`document.body.textContent.includes('Q4 Security & Infrastructure Rollout')`, 'seeded project visible')
+    await page.showProjectChats('Q4 Security & Infrastructure Rollout')
     await page.clickText('.sidebar button', 'Quarterly Security')
     await page.sleep(250)
     await auditView(page, '04-chat-desktop', results)
@@ -1719,16 +1741,13 @@ async function main() {
     await page.clickText('.device-sharing-panel button', 'Close')
     await page.sleep(150)
 
-    // Return to Chat, expand sidebar Projects section, and test Conversation Share Dialog
+    // Return to Chat with the project's chats showing, and test Conversation Share Dialog
     await page.clickText('.sidebar button', 'Quarterly Security')
     await page.sleep(200)
-    await page.clickText('.sidebar .sidebar-section-toggle', 'Projects')
-    await page.sleep(180)
-    await page.clickText('.sidebar button', 'Q4 Security & Infrastructure Rollout')
-    await page.sleep(250)
+    await page.showProjectChats('Q4 Security & Infrastructure Rollout')
     await auditView(page, '05h-project-expanded-desktop', results)
     // Open Project Workspace, verify indexed chunk badges and live Project RAG search citations
-    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.clickExactAriaOrTitle('Open project Q4 Security & Infrastructure Rollout')
     await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace search input')
     await page.eval(`(() => {
       const inp = document.querySelector('.project-search-input')
@@ -1743,9 +1762,6 @@ async function main() {
     await auditView(page, '05h2-project-workspace-desktop', results)
     await page.clickText('.project-workspace button', 'Close')
     await page.sleep(200)
-    await page.clickText('.sidebar .sidebar-section-toggle', 'Projects')
-    await page.sleep(150)
-
     await page.realClickAriaOrSelector('.sidebar-conv-more', true)
     await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'conversation row menu')
     await page.clickText('[role="menuitem"]', 'Share')
@@ -1782,7 +1798,7 @@ async function main() {
 
     // Secondary & primary navigation panes
     for (const [slug, label] of [
-      ['08-workspaces-desktop', 'Workspaces'],
+      ['08-workspaces-desktop', 'Linked apps'],
       ['09-mission-control-desktop', 'Mission Control'],
       ['10-scheduled-desktop', 'Automations'],
       ['11-research-desktop', 'Research'],
@@ -1945,6 +1961,13 @@ async function main() {
     await page.openNavPane('Chat')
     await auditView(page, '25-chat-laptop', results)
 
+    // Short window with every project open: the sidebar must scroll
+    await page.setViewport(1280, 560, false)
+    await page.showProjectChats('Q4 Security & Infrastructure Rollout')
+    await page.showProjectChats('Customer Onboarding & Support Playbooks')
+    await auditView(page, '25b-sidebar-full-short', results)
+    await page.setViewport(1280, 720, false)
+
     await page.openNavPane('Settings')
     await auditView(page, '26-settings-people-laptop', results)
     await page.clickText('[role="tab"]', 'Providers & models')
@@ -2079,13 +2102,8 @@ async function main() {
     // Open Project Workspace on Mobile 390x844
     await page.clickExactAriaOrTitle('Open workspace menu')
     await page.sleep(240)
-    await page.eval(`(() => {
-      const sec = document.querySelector('section[aria-label="Projects"]')
-      const toggle = sec?.querySelector('.sidebar-section-toggle')
-      if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
-    })()`)
-    await page.sleep(200)
-    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.showProjectChats('Q4 Security & Infrastructure Rollout')
+    await page.clickExactAriaOrTitle('Open project Q4 Security & Infrastructure Rollout')
     await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace mobile')
     await page.sleep(220)
     await auditView(page, '37b2-project-workspace-mobile', results)
@@ -2182,13 +2200,8 @@ async function main() {
     await page.waitFor(`!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard closed light')
 
     // Light Theme Project Workspace with indexed chunk badges + live RAG citations
-    await page.eval(`(() => {
-      const sec = document.querySelector('section[aria-label="Projects"]')
-      const toggle = sec?.querySelector('.sidebar-section-toggle')
-      if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
-    })()`)
-    await page.sleep(200)
-    await page.clickText('section[aria-label="Projects"] button', 'Q4 Security & Infrastructure Rollout')
+    await page.showProjectChats('Q4 Security & Infrastructure Rollout')
+    await page.clickExactAriaOrTitle('Open project Q4 Security & Infrastructure Rollout')
     await page.waitFor(`!!document.querySelector('.project-search-input')`, 'project workspace light')
     await page.eval(`(() => {
       const inp = document.querySelector('.project-search-input')

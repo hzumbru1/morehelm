@@ -96,8 +96,8 @@ Visibility reuses the existing rules with no new mechanism: an org-shared
 row (`owner_user_id` NULL) is visible to every org member, and opens
 through the existing one-click sign-in hand-off (`GET
 /api/workspaces/:id/open`, now with the readiness wait above). The
-Workspaces panel has a **Shared workspace** form (name only) next to
-Provision OpenChamber, and shared rows carry a "Shared workspace" badge.
+Linked apps page has a **Shared app** form (name only) next to
+Provision OpenChamber, and shared rows carry a "Shared app" badge.
 Deprovisioning the shared row frees the slot — a new shared provision
 then succeeds.
 

@@ -321,7 +321,7 @@ export class WorkspaceHandoffTokenError extends HttpError {
   constructor() {
     super(
       403,
-      'a valid hand-off token is required to open this workspace; use the Open button in the Workspaces panel',
+      'a valid hand-off token is required to open this workspace; use the Open button on the Linked apps page',
     )
     this.name = 'WorkspaceHandoffTokenError'
   }

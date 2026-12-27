@@ -13,7 +13,7 @@ export type HelpPane = 'workspaces' | 'audit' | 'settings'
 
 export interface HelpPanelProps {
   onClose: () => void
-  /** Switch the shell to another pane ("Open Workspaces", "Open Settings"). */
+  /** Switch the shell to another pane ("Open Linked apps", "Open Settings"). */
   onOpenPane?: (pane: HelpPane) => void
   /** Open the dedicated Devices view (and reveal the add/pair workflow). */
   onShowDevices?: () => void
@@ -32,7 +32,7 @@ const HELP_SECTIONS = [
   { id: 'help-checklist', label: 'Setup checklist' },
   { id: 'help-where', label: 'What lives where' },
   { id: 'help-remote', label: 'Remote computers' },
-  { id: 'help-workspaces', label: 'Workspaces & SSO' },
+  { id: 'help-workspaces', label: 'Linked apps & SSO' },
   { id: 'help-trouble', label: 'Troubleshooting' },
 ] as const
 
@@ -232,12 +232,12 @@ export function HelpPanel({
                   checked={checked.workspace === true}
                   onChange={() => toggleStep('workspace')}
                 />
-                <span className="help-check-title">Create or link a workspace</span>
+                <span className="help-check-title">Create or link an app</span>
               </label>
               <p className="help-step-body">
-                <strong>Workspaces</strong> are the OpenChamber links that sit beside MoreHelm.
+                <strong>Linked apps</strong> are the OpenChamber links that sit beside MoreHelm.
                 Provision a MoreHelm-managed OpenChamber (the password is shown once), or add an
-                existing app by URL. This is separate from Devices: a workspace is not a machine
+                existing app by URL. This is separate from Devices: a linked app is not a machine
                 you remote-control.
               </p>
               {onOpenPane ? (
@@ -245,10 +245,10 @@ export function HelpPanel({
                   <button
                     type="button"
                     className="ghost small"
-                    title="Open the Workspaces pane"
+                    title="Open the Linked apps page"
                     onClick={() => onOpenPane('workspaces')}
                   >
-                    Open Workspaces
+                    Open Linked apps
                   </button>
                 </div>
               ) : null}
@@ -310,8 +310,8 @@ export function HelpPanel({
                 Owners and admins can store sealed cloud API keys or connect local OpenAI-compatible
                 model servers (<strong>Unsloth Studio</strong>, Ollama, LM Studio, vLLM) under{' '}
                 <strong>Settings → Providers &amp; models</strong>, then choose models right inside
-                the chat composer&apos;s bottom bar. External OpenChamber workspaces still manage
-                their own providers separately.
+                the chat composer&apos;s bottom bar. External OpenChamber apps still manage their
+                own providers separately.
               </p>
             </li>
 
@@ -343,7 +343,7 @@ export function HelpPanel({
           </h3>
           <p className="help-section-intro">
             Most confusion comes from mixing up <strong>Devices</strong> (remote control of a
-            machine) and <strong>Workspaces</strong> (links to the chat/agent apps beside
+            machine) and <strong>Linked apps</strong> (links to the chat/agent apps beside
             MoreHelm). They are not the same thing and neither is managed by the other.
           </p>
           <div className="help-table-wrap">
@@ -390,13 +390,13 @@ export function HelpPanel({
                   <td data-label="Where to find it">Left sidebar → <strong>Devices</strong></td>
                 </tr>
                 <tr>
-                  <th scope="row">Workspaces</th>
+                  <th scope="row">Linked apps</th>
                   <td data-label="What lives there">
                     Links to the apps beside MoreHelm: managed OpenChamber instances and external
                     URLs. They keep their own login and are not proxied by MoreHelm.
                   </td>
                   <td data-label="Where to find it">
-                    Left sidebar → <strong>More → Workspaces</strong>
+                    Left sidebar → <strong>More → Linked apps</strong>
                   </td>
                 </tr>
                 <tr>
@@ -582,12 +582,12 @@ export function HelpPanel({
         {/* --------------------------------------------------- workspaces ---- */}
         <section className="help-section" id="help-workspaces" aria-labelledby="help-workspaces-title">
           <h3 className="help-section-title" id="help-workspaces-title">
-            Workspaces, SSO and model providers
+            Linked apps, SSO and model providers
           </h3>
           <div className="help-notes">
             <p>
-              <strong>Managed vs external workspace.</strong>{' '}
-              <Hint text="Owners and admins create it from Workspaces → Provision OpenChamber on the hub's own Docker. MoreHelm seals the UI password so Open signs in with single sign-on; the password is shown only once.">
+              <strong>Managed vs external app.</strong>{' '}
+              <Hint text="Owners and admins create it from Linked apps → Provision OpenChamber on the hub's own Docker. MoreHelm seals the UI password so Open signs in with single sign-on; the password is shown only once.">
                 Provisioned OpenChamber
               </Hint>{' '}
               opens with one click and no password prompt, and gets Start / Stop / Restart /
@@ -598,7 +598,7 @@ export function HelpPanel({
               <strong>SSO.</strong> Owners and admins open Settings; its Instance tab is offered only
               to the deployment's instance admin. Configure the OIDC issuer, client ID and client
               secret there. Failed hand-offs are not silent: the login page explains{' '}
-              <code>?sso_error=&lt;code&gt;</code> codes and the Workspaces pane explains{' '}
+              <code>?sso_error=&lt;code&gt;</code> codes and the Linked apps page explains{' '}
               <code>?open_error=&lt;code&gt;</code> after a failed single sign-on into a managed
               instance.
             </p>
@@ -607,7 +607,7 @@ export function HelpPanel({
               servers (<strong>Unsloth Studio</strong>, Ollama, LM Studio, vLLM) live under{' '}
               <strong>Settings → Providers &amp; models</strong>, with sealed storage under{' '}
               <code>INSTANCE_SECRET_KEY</code>, a scan that finds model servers, and optional delivery to
-              paired Open Terminal devices. External OpenChamber workspaces continue to manage their
+              paired Open Terminal devices. External OpenChamber apps continue to manage their
               own provider configuration independently.
             </p>
             <p>
@@ -662,10 +662,10 @@ export function HelpPanel({
               </li>
             </ul>
 
-            <h4 className="help-subtitle">A workspace will not open</h4>
+            <h4 className="help-subtitle">A linked app will not open</h4>
             <ul className="help-bullets">
               <li>
-                A red banner in the Workspaces pane explains the <code>?open_error=</code> code when
+                A red banner on the Linked apps page explains the <code>?open_error=</code> code when
                 the single sign-on hand-off fails — read it there first.
               </li>
               <li>
@@ -694,7 +694,7 @@ export function HelpPanel({
               </li>
               <li>
                 Managed OpenChamber: Settings → Instance →{' '}
-                <strong>Update OpenChamber image and recreate managed workspaces</strong> (instance
+                <strong>Update OpenChamber image and recreate managed apps</strong> (instance
                 admin).
               </li>
               <li>
