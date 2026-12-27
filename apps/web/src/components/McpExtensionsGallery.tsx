@@ -631,8 +631,9 @@ export function McpExtensionsGallery({
       setNotice('')
       try {
         await saveMcpServer(slug, {
-          type: 'local',
-          command: [item.mcp.command, ...item.mcp.args],
+          ...(item.mcp.type === 'remote'
+            ? { type: 'remote' as const, url: item.mcp.url }
+            : { type: 'local' as const, command: [item.mcp.command, ...item.mcp.args] }),
           enabled: true,
           displayName: item.name,
           description: item.description,

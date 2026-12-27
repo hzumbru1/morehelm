@@ -12,6 +12,12 @@ export interface McpStarterCatalogGridProps {
 
 const ALL_CATEGORIES = '__all__'
 
+/** What a starter runs, or the address it connects to. */
+function getStarterTarget({ mcp }: StarterCatalogItem): string {
+  if (!mcp) return ''
+  return mcp.type === 'remote' ? mcp.url : [mcp.command, ...mcp.args].join(' ')
+}
+
 function getStarterSlug(item: StarterCatalogItem): string {
   return item.mcp?.slug ?? item.id
 }
@@ -97,8 +103,7 @@ export function McpStarterCatalogGrid({
         item.execution,
         item.oauthPresetProvider ?? '',
         item.mcp?.slug ?? '',
-        item.mcp?.command ?? '',
-        ...(item.mcp?.args ?? []),
+        getStarterTarget(item),
         userConfigText,
       ]
         .join(' ')
@@ -232,9 +237,7 @@ export function McpStarterCatalogGrid({
             const isBusy = busySlug === slug || busySlug === item.id
             const authBadge = getAuthBadge(item)
             const userConfig = item.mcp?.userConfig ?? []
-            const commandText = item.mcp
-              ? [item.mcp.command, ...item.mcp.args].join(' ')
-              : ''
+            const commandText = getStarterTarget(item)
 
             return (
               <article
@@ -257,7 +260,9 @@ export function McpStarterCatalogGrid({
                     <Tag tone="neutral">
                       {item.execution === 'hub-connector'
                         ? 'Hub proxy'
-                        : 'Device-local'}
+                        : item.mcp?.type === 'remote'
+                          ? 'Hosted'
+                          : 'Device-local'}
                     </Tag>
                     <Tag tone={authBadge.tone}>{authBadge.label}</Tag>
                   </div>

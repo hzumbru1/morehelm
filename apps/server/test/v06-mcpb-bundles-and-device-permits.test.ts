@@ -39,6 +39,7 @@ import {
   buildChatOrgMcpServers,
   hubLocalMcpUnavailableReason,
   mcpServerTargetHash,
+  parseMcpUserConfigFields,
   resolveEffectiveMcpDefinitionsDetailed,
 } from '../src/mcp.js'
 import { reconcileDeviceMcpServers, retryStaleDeviceMcpServers } from '../src/routes/mcp.js'
@@ -616,6 +617,18 @@ describe('Curated STARTER_MCP_CATALOG coverage', () => {
       'SOLIDWORKS_INSTALL_DIR',
       'CAD_EXPORT_DIR',
     ])
+  })
+
+  it('uses GitHub\'s own hosted server, with the member\'s token sent as its Authorization header', () => {
+    const github = STARTER_MCP_CATALOG.find((c) => c.id === 'github')?.mcp
+    expect(github).toMatchObject({ type: 'remote', url: 'https://api.githubcopilot.com/mcp/' })
+    expect(github?.userConfig?.[0]).toMatchObject({ targetKey: 'Authorization', sensitive: true, required: true })
+  })
+
+  it('declares only personal fields the server accepts', () => {
+    for (const { id, mcp } of STARTER_MCP_CATALOG) {
+      if (mcp?.userConfig) expect(parseMcpUserConfigFields(mcp.userConfig, mcp.type), id).toMatchObject({ ok: true })
+    }
   })
 })
 

@@ -293,14 +293,18 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
   function handleStageStarterItem(item: StarterCatalogItem) {
     if (!item.mcp) return
     const slug = item.mcp.slug
-    const warnings: ParsedMcpImportEntry['warnings'] = [
-      {
-        code: 'local-execution',
-        message:
-          item.mcp.credentialHint ??
-          'Runs locally on each member device when enabled.',
-      },
-    ]
+    const fieldKeys = item.mcp.userConfig?.map((u) => u.targetKey ?? u.key) ?? []
+    const warnings: ParsedMcpImportEntry['warnings'] =
+      item.mcp.type === 'local'
+        ? [
+            {
+              code: 'local-execution',
+              message:
+                item.mcp.credentialHint ??
+                'Runs locally on each member device when enabled.',
+            },
+          ]
+        : []
     const stagedItem: StagedImportEntry = {
       key: `starter:${slug}`,
       slug,
@@ -312,11 +316,15 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
         : {}),
       entry: {
         name: slug,
-        type: 'local',
-        command: item.mcp.command,
-        args: item.mcp.args,
-        envKeys: item.mcp.userConfig?.map((u) => u.targetKey ?? u.key) ?? [],
-        headerKeys: [],
+        ...(item.mcp.type === 'remote'
+          ? { type: 'remote' as const, url: item.mcp.url, envKeys: [], headerKeys: fieldKeys }
+          : {
+              type: 'local' as const,
+              command: item.mcp.command,
+              args: item.mcp.args,
+              envKeys: fieldKeys,
+              headerKeys: [],
+            }),
         warnings,
         ...(item.mcp.userConfig ? { userConfig: item.mcp.userConfig } : {}),
       },
@@ -375,7 +383,11 @@ export function McpImportPanel({ onImported }: McpImportPanelProps) {
                     <strong>{item.name}</strong>
                     <Tag tone="neutral">{item.category}</Tag>
                     <Tag tone={item.execution === 'hub-connector' ? 'accent' : 'neutral'}>
-                      {item.execution === 'hub-connector' ? 'Hub proxy' : 'Runs on user device'}
+                      {item.execution === 'hub-connector'
+                        ? 'Hub proxy'
+                        : item.mcp?.type === 'remote'
+                          ? 'Hosted'
+                          : 'Runs on user device'}
                     </Tag>
                   </div>
                   <div className="muted small">{item.description}</div>

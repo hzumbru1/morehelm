@@ -1,0 +1,56 @@
+# MoreHelm for UGREEN NAS (UGOS Pro). Full guide: docs/ugreen.md
+#
+# Replace the three <...> values before you deploy. Tailscale gives MoreHelm its
+# https address and reaches your paired computers; no port is opened on the NAS.
+name: morehelm
+
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: morehelm
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: "<TAILSCALE_AUTH_KEY>"
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_SERVE_CONFIG: /tmp/serve.json
+    # Serve https on the tailnet and pass it to MoreHelm. $$ is a plain $ in Compose.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cat > /tmp/serve.json <<'JSON'
+        {"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8787"}}}}}
+        JSON
+        exec /usr/local/bin/containerboot
+    volumes:
+      - tailscale:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+
+  app:
+    image: ghcr.io/hzumbru1/morehelm:0.8.1
+    # Shares Tailscale's network, so 127.0.0.1 below is private to these two.
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      HOST: 127.0.0.1
+      PORT: "8787"
+      DATABASE_URL: "pglite:///var/lib/morehelm/db"
+      PUBLIC_URL: "https://morehelm.<YOUR_TAILNET>.ts.net"
+      TRUST_PROXY: loopback
+      # From `openssl rand -hex 32`. Keep a copy: backups cannot be restored without it.
+      INSTANCE_SECRET_KEY: "<64_HEX_CHAR_SECRET>"
+    volumes:
+      - data:/var/lib/morehelm
+
+volumes:
+  data:
+  tailscale:

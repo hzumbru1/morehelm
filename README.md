@@ -65,6 +65,7 @@ This quick start is only reachable from the machine it runs on. To pair other co
 | --- | --- | --- |
 | Docker Compose with PostgreSQL | A long-running server or a team | [docs/docker.md](docs/docker.md) |
 | HexOS or TrueNAS SCALE | A home server or NAS | [docs/hexos.md](docs/hexos.md) |
+| UGREEN NAS (not tested on one yet) | A home server or NAS | [docs/ugreen.md](docs/ugreen.md) |
 | Installer without Docker or `sudo` | macOS, Linux or Windows | [scripts/install](scripts/install/README.md) |
 | Desktop app | Connecting to a hub you already run | [Releases](https://github.com/hzumbru1/morehelm/releases/latest) |
 

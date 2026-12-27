@@ -159,12 +159,9 @@ export interface StarterCatalogItem {
   /** Default org MCP allowlist definition for `device-local` items. */
   mcp?: {
     slug: string
-    type: 'local'
-    command: string
-    args: string[]
     credentialHint?: string
     userConfig?: McpUserConfigField[]
-  }
+  } & ({ type: 'local'; command: string; args: string[] } | { type: 'remote'; url: string })
 }
 
 export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
@@ -253,21 +250,20 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
   },
   {
     id: 'github',
-    name: 'GitHub (Device-Local MCP)',
+    name: 'GitHub (Personal Token)',
     category: 'Developer & Files',
     execution: 'device-local',
     description:
-      'Search repositories, read issues and pull requests, and create branches locally on each member\'s device using their own token.',
+      'Search repositories, read issues and pull requests, and create branches through GitHub\'s own hosted server, using each member\'s own token.',
     mcp: {
       slug: 'github',
-      type: 'local',
-      command: 'npx',
-      args: ['-y', '@modelcontextprotocol/server-github'],
-      credentialHint: 'Each user sets GITHUB_PERSONAL_ACCESS_TOKEN in Account → Extensions or MCP credentials.',
+      type: 'remote',
+      url: 'https://api.githubcopilot.com/mcp/',
+      credentialHint: 'Each user adds their GitHub token in Account → Extensions or MCP credentials.',
       userConfig: [
         {
           key: 'GITHUB_PERSONAL_ACCESS_TOKEN',
-          targetKey: 'GITHUB_PERSONAL_ACCESS_TOKEN',
+          targetKey: 'Authorization',
           label: 'GitHub Personal Access Token',
           description: 'Fine-grained or classic personal access token for your GitHub account.',
           sensitive: true,
