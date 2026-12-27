@@ -2016,6 +2016,14 @@ async function main() {
 
     await page.openNavPane('Settings')
     await auditView(page, '35-settings-mobile', results)
+    await page.clickText('[role="tab"]', 'Instance')
+    await page.waitFor(`(() => {
+      const row = document.querySelector('.settings-tabs-list').getBoundingClientRect()
+      const tab = document.querySelector('.settings-tabs-list [data-state="active"]').getBoundingClientRect()
+      const header = document.querySelector('.settings-drawer .drawer-header').getBoundingClientRect()
+      return tab.left >= row.left - 1 && tab.right <= row.right + 1 && tab.height >= 44 && header.height <= 100 &&
+        !!document.querySelector('.settings-tabs-root [data-more-start]')
+    })()`, 'last Settings tab scrolled into view in a compact phone header')
     await page.clickText('[role="tab"]', 'Providers & models')
     await page.clickText('[role="tab"]', 'Apps & tools')
     await auditView(page, '35b-tools-apps-mobile', results)

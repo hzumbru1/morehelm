@@ -879,10 +879,7 @@
 }
 
 .settings-tabs-list {
-  border-bottom: 0;
-  flex-wrap: wrap;
-  overflow-x: visible;
-  gap: 2px 4px;
+  box-shadow: none;
 }
 
 .settings-subtabs {
@@ -890,10 +887,17 @@
   width: 100%;
 }
 
-.settings-subtabs-list {
-  flex-wrap: wrap;
-  overflow-x: visible;
-  gap: 4px;
+/* With a mouse a sideways row is hard to scroll, so wider screens wrap the tabs instead. */
+@media (min-width: 761px) {
+  .settings-tabs-list,
+  .settings-subtabs-list {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+
+.settings-refresh-icon {
+  display: none;
 }
 
 .settings-body {
@@ -2083,20 +2087,6 @@
     flex: 1 1 100%;
     max-width: 100%;
   }
-
-  .settings-drawer .drawer-header.view-header .tabs {
-    order: 10;
-    flex: 1 1 100%;
-    max-width: 100%;
-    overflow-x: visible;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .settings-drawer .drawer-header.view-header .tabs .tab {
-    flex: none;
-    white-space: nowrap;
-  }
 }
 
 @media (max-width: 1024px) {
@@ -2114,6 +2104,32 @@
   .settings-drawer .drawer-header.view-header,
   .help-drawer .drawer-header.view-header {
     padding: 12px 14px;
+  }
+
+  /* Title and buttons on one row, then the tabs sitting on the header's bottom line. */
+  .settings-drawer .drawer-header.view-header {
+    padding-top: 4px;
+    padding-bottom: 0;
+    row-gap: 0;
+  }
+
+  .settings-drawer .drawer-header.view-header strong {
+    display: flex;
+    align-items: center;
+  }
+
+  /* Only a short note about the open tab, so it makes way for the buttons. */
+  .settings-drawer .drawer-header > .muted,
+  .settings-refresh-text {
+    display: none;
+  }
+
+  .settings-refresh-icon {
+    display: block;
+  }
+
+  .settings-refresh {
+    min-width: 44px;
   }
 
   .settings-body,
