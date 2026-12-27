@@ -510,6 +510,9 @@ function TaskForm({
     }
   }, [effectiveDeviceId, boundConversationId])
 
+  // Saved with the task, so changing a default later leaves its model alone.
+  const newTaskDefault = initial ? null : providers?.chatDefault?.model
+
   let compiledCron = ''
   let cronError = ''
   try {
@@ -537,7 +540,7 @@ function TaskForm({
         ...(boundConversationId
           ? {}
           : {
-              model: model || null,
+              model: model || newTaskDefault || null,
               cwd: cwd.trim() || null,
               projectId: projectId || null,
               planMode,
@@ -686,7 +689,7 @@ function TaskForm({
             <label>
               Model
               <select value={model} onChange={(e) => setModel(e.target.value)} disabled={modelsLoading}>
-                <option value="">{modelsLoading ? 'Loading models…' : 'Device default'}</option>
+                <option value="">{modelsLoading ? 'Loading models…' : newTaskDefault ? `Default (${newTaskDefault})` : 'Device default'}</option>
                 {(providers?.providers ?? []).map((provider) => (
                   <optgroup key={provider.id} label={provider.name}>
                     {provider.models.map((candidate) => (

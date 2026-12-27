@@ -275,15 +275,16 @@ export function QuickEntry() {
     if (load.status === 'ready') textareaRef.current?.focus()
   }, [load.status])
 
+  const defaultModel = providers?.chatDefault?.model ?? providers?.defaultModel
   const chosenModel = useMemo(() => {
-    const target = model || providers?.defaultModel
+    const target = model || defaultModel
     if (!target) return null
     return (
       (providers?.providers ?? [])
         .flatMap((provider) => provider.models)
         .find((candidate) => candidate.id === target) ?? null
     )
-  }, [model, providers])
+  }, [model, defaultModel, providers])
 
   async function handleCaptureScreen() {
     if (submitting || contextBusy || load.status !== 'ready') return
@@ -556,7 +557,7 @@ export function QuickEntry() {
             title={
               chosenModel
                 ? modelFactsLine(chosenModel) || `Model: ${chosenModel.name}`
-                : 'Choose model (defaults to device default)'
+                : 'Choose model'
             }
             value={model}
             disabled={!ready || !selectedDevice || modelsLoading || submitting}
@@ -570,7 +571,7 @@ export function QuickEntry() {
             <option value="">
               {modelsLoading
                 ? 'Loading models…'
-                : `Default${providers?.defaultModel ? ` (${shortModelLabel(providers.defaultModel)})` : ''}`}
+                : `Default${defaultModel ? ` (${shortModelLabel(defaultModel)})` : ''}`}
             </option>
             {(providers?.providers ?? []).map((provider) => (
               <optgroup key={provider.id} label={provider.name}>

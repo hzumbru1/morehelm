@@ -47,6 +47,7 @@ export const AUDIT_ACTIONS = {
   instanceAdminTransfer: 'instance_admin.transfer',
   orgOidcUpdate: 'org.oidc_update',
   orgDeviceRegistrationUpdate: 'org.device_registration_update',
+  orgDefaultModelUpdate: 'org.default_model_update',
   deviceCreate: 'device.create',
   deviceUpdate: 'device.update',
   deviceDelete: 'device.delete',

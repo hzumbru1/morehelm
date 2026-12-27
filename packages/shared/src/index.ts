@@ -499,12 +499,29 @@ export interface ChatGptSubscriptionStatus {
   activeKind: ProviderAuthKind | null
 }
 
+/** The default models for new chats: the organization's and the signed-in person's own. */
+export interface DefaultModels {
+  org: string | null
+  user: string | null
+}
+
+/** What a new chat on one computer starts with when no model is picked. */
+export interface ChatDefault {
+  /** Null leaves the choice to the computer's agent (`DeviceProviders.defaultModel`, when known). */
+  model: string | null
+  source: 'user' | 'org' | 'computer'
+  /** Defaults that were skipped because this computer does not offer them. */
+  missing: { model: string; source: 'user' | 'org' }[]
+}
+
 /** Providers/models discovered on one device (Settings → Providers). */
 export interface DeviceProviders {
   deviceId: string
   providers: DeviceProvider[]
   /** The device's default model (`<provider>/<model>`), when known. */
   defaultModel: string | null
+  /** What a new chat here starts with when no model is picked. */
+  chatDefault?: ChatDefault
   /** Human reason when discovery itself failed (no providers listed). */
   error?: string
   /**

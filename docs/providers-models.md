@@ -77,6 +77,27 @@ Without any provider credential, OpenCode offers **no models at all**
 (`session/new` fails: "No models are available") — configuring at least one
 provider credential or local endpoint is required for model availability.
 
+## Default models
+
+A new chat that names no model uses the first of these that the computer
+offers and the workspace rules allow:
+
+1. the person's own default (Account, "Default model")
+2. the workspace default (Settings → Providers & models, owners and admins)
+3. whatever the computer's agent is set to
+
+A workspace with an allowed-models list keeps its rule that a chat without a
+model gets the first allowed one, unless a default is allowed too.
+
+- `GET /api/default-model` returns `{org, user}`; `PUT /api/default-model` and
+  `PUT /api/org/default-model` take `{model}`, or `{model: null}` to clear.
+- The provider listing carries `chatDefault: {model, source, missing}`, so the
+  composer can name the default and say when one was skipped.
+- The server fills in the model when a chat, temporary chat or research run is
+  created. The chat keeps it: changing a default never changes existing chats.
+  A new scheduled task saves the default it was created with; existing tasks
+  are left alone.
+
 ## Provider credentials
 
 `provider_credentials` (org_id, provider, env_var, secret_ciphertext) holds

@@ -38,6 +38,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
+import { skippedDefaultNote } from '../default-models.js'
 import { BrandMark } from './BrandMark'
 import { ComposerControls, type ComposerEffort } from './ComposerControls.js'
 import { ComposerSetup } from './ComposerSetup.js'
@@ -137,6 +138,7 @@ export function NewChatCanvas({
   const [providers, setProviders] = useState<DeviceProviders | null>(null)
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState('')
+  const [defaultChanges, setDefaultChanges] = useState(0)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
   const [assistantDialogOpen, setAssistantDialogOpen] = useState(false)
@@ -232,7 +234,14 @@ export function NewChatCanvas({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDevice?.id, providersRefreshKey])
+  }, [activeDevice?.id, providersRefreshKey, defaultChanges])
+
+  // This screen stays open behind Settings, where the default model is changed.
+  useEffect(() => {
+    const changed = () => setDefaultChanges((n) => n + 1)
+    window.addEventListener('morehelm:default-model-changed', changed)
+    return () => window.removeEventListener('morehelm:default-model-changed', changed)
+  }, [])
 
   useEffect(() => {
     if (!initialModel) return
@@ -445,6 +454,9 @@ export function NewChatCanvas({
     setAtIndex(0)
     textareaRef.current?.focus()
   }
+
+  const skippedDefault =
+    model || modelsLoading ? '' : skippedDefaultNote(providers?.chatDefault, activeDevice?.name ?? '')
 
   async function submitNewChat() {
     if (busy || !activeDevice) return
@@ -763,6 +775,9 @@ export function NewChatCanvas({
                 ) : null}
 
                 {error ? <Banner tone="danger">{error}</Banner> : null}
+                {skippedDefault ? (
+                  <p className="muted small composer-hint">{skippedDefault}</p>
+                ) : null}
                 {modelsError ? (
                   <p className="muted small composer-hint">
                     Could not list models on {activeDevice.name}; using device default.
@@ -912,6 +927,7 @@ export function NewChatCanvas({
                       }}
                       model={{
                         providers,
+                        chatDefault: providers?.chatDefault,
                         loading: modelsLoading,
                         value: model || null,
                         disabled: busy || modelsLoading,

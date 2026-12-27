@@ -50,6 +50,7 @@ import {
   Switch,
   Tag,
 } from '../ui/index.js'
+import { MyDefaultModel } from './DefaultModelCard.js'
 import { Hint } from './Hint.js'
 import { InstructionsManager } from './InstructionsManager.js'
 import { MemoryManager } from './MemoryManager.js'
@@ -168,6 +169,8 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
             }}
           />
         </SectionCard>
+
+        <MyDefaultModel />
 
         <BrowserExtensionSettings />
 

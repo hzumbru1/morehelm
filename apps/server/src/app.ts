@@ -67,6 +67,7 @@ import { registerSettingsRoutes } from './routes/settings.js'
 import { registerInstanceAdminRoutes } from './routes/instance-admins.js'
 import { registerBackupRoutes } from './routes/backup.js'
 import { registerOrgOidcRoutes } from './routes/org-oidc.js'
+import { registerDefaultModelRoutes } from './routes/default-models.js'
 import { registerOrgDeviceRegistrationRoutes } from './routes/org-device-registration.js'
 import { registerSystemRoutes, type SystemRouteOptions } from './routes/system.js'
 import { registerUpdateFeedRoutes } from './routes/updates.js'
@@ -462,6 +463,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerOrgOidcRoutes(instance, db)
     // Per-org device-registration policy (owners/admins of the org).
     registerOrgDeviceRegistrationRoutes(instance, db)
+    registerDefaultModelRoutes(instance, db)
     // Instance-admin system status (version, host docker/tailscale availability,
     // effective provisioning image) and the on-demand `docker pull`.
     registerSystemRoutes(instance, db, options.system)

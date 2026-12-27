@@ -713,7 +713,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
   })
 
   it('migrates schema v59 idempotently and preserves device permits & binary bundles across backup/restore', async () => {
-    expect(SCHEMA_VERSION).toBe('61')
+    expect(SCHEMA_VERSION).toBe('62')
     await migrate(db)
 
     // Create device-scoped server + upload binary .mcpb bundle
@@ -734,7 +734,7 @@ describe('v0.6.0 Admin Per-Device Permits, .mcpb Bundle Storage & Safe Device Un
 
     // Export -> validate -> restore into fresh DB
     const archive = await exportBackup(db)
-    expect(archive.manifest.schemaVersion).toBe('61')
+    expect(archive.manifest.schemaVersion).toBe('62')
 
     const restoredDb = await createDb(':memory:')
     try {

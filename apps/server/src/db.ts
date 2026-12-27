@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '61'
+export const SCHEMA_VERSION = '62'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2059,6 +2059,11 @@ ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_approval_mode_
 ALTER TABLE conversations ADD CONSTRAINT conversations_approval_mode_check
   CHECK (approval_mode IN ('ask', 'auto_edits', 'auto_sandbox', 'auto_all'));
 -- END schema v61.
+
+-- BEGIN schema v62: default models for new chats, per organization and per member.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS default_model TEXT;
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS default_model TEXT;
+-- END schema v62.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

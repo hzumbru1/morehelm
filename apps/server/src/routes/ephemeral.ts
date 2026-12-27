@@ -67,6 +67,7 @@ import {
   parseConversationPlanMode,
   type ConversationRow,
 } from './conversations.js'
+import { withDefaultModel } from './default-models.js'
 import type { DnsLookupFn } from '../ssrf.js'
 import {
   assertLocalRunCwd,
@@ -526,7 +527,11 @@ export function registerEphemeralRoutes(
         else pendingCreationsByUser.set(userKey, left)
       }
 
-      const body = asRecord(request.body)
+      const body = await withDefaultModel(
+        db,
+        { orgId: session.org.id, userId: session.user.id },
+        asRecord(request.body),
+      )
 
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
       if (!deviceId) throw new BadRequestError('deviceId is required')

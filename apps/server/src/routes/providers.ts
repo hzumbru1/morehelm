@@ -55,11 +55,13 @@ import type {
   DeviceCredentialDelivery,
   DeviceProvider,
   DeviceProviderCredentialStatus,
+  DeviceProviders,
   Role,
 } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
+import { chooseChatDefault } from '../default-models.js'
 import {
   assertDeviceConnected,
   assertLocalDeviceAllowed,
@@ -247,6 +249,175 @@ async function recordDeviceStatus(
   ])
 }
 
+/** What one computer offers: its agent's models, its saved servers and the shared ones. */
+export async function discoverDeviceProviders(
+  db: Db,
+  actor: { orgId: string; userId: string },
+  device: Awaited<ReturnType<typeof loadDeviceForUse>>,
+): Promise<DeviceProviders> {
+  if (device.kind === 'local') {
+    // The probe runs with the org's stored credentials so the list
+    // reflects what the hub can actually run.
+    const extraEnv = await loadProviderCredentialEnv(db, actor.orgId)
+    // Detection of the hub host's own OpenCode sign-ins (a ChatGPT
+    // subscription) runs alongside the probe. It is best-effort and
+    // never fails discovery: `null` means the auth listing could not
+    // be read at all, and the response then carries no `chatgpt`
+    // field — "could not check", never a fabricated "not connected".
+    const authPromise = detectLocalOpencodeAuth()
+    try {
+      const discovered = await discoverLocalModels({ extraEnv })
+      const integrations = await authPromise
+      // Annotate before the local-provider merge, so a configured
+      // endpoint that reuses the `openai` id replaces the agent's row
+      // (and its auth state) instead of inheriting the label.
+      const annotated = integrations
+        ? applyDeviceAuth(discovered.providers, integrations)
+        : discovered.providers
+      const localMerged = await withLocalProviders(
+        db,
+        actor.orgId,
+        device.id,
+        annotated,
+        true,
+      )
+      const providers = await withSharedModelProviders(
+        db,
+        actor.orgId,
+        actor.userId,
+        localMerged,
+      )
+      const modelIds = providers.flatMap((provider) =>
+        provider.models.map((model) => model.id),
+      )
+      return await withCredentialStatuses(
+        db,
+        actor.orgId,
+        {
+          ...discovered,
+          deviceId: device.id,
+          providers,
+          ...(integrations
+            ? { chatgpt: chatGptStatusForProviders(chatGptSubscriptionStatus(integrations), providers) }
+            : {}),
+        },
+        modelIds,
+      )
+    } catch (err) {
+      const integrations = await authPromise
+      const localMerged = await withLocalProviders(db, actor.orgId, device.id, [], true)
+      const providers = await withSharedModelProviders(
+        db,
+        actor.orgId,
+        actor.userId,
+        localMerged,
+      )
+      const modelIds = providers.flatMap((provider) =>
+        provider.models.map((model) => model.id),
+      )
+      return await withCredentialStatuses(
+        db,
+        actor.orgId,
+        {
+          deviceId: device.id,
+          providers,
+          defaultModel: null,
+          error: err instanceof Error ? err.message : 'model discovery failed',
+          ...(integrations
+            ? { chatgpt: chatGptStatusForProviders(chatGptSubscriptionStatus(integrations), providers) }
+            : {}),
+        },
+        modelIds,
+      )
+    }
+  }
+
+  if (device.kind === 'open-terminal') {
+    const config = parseOpenTerminalConfig(device.config_json)
+    if (!config) throw new HttpError(400, 'device has no baseUrl configured')
+    try {
+      const agents = await listOpenTerminalAgents(config, {
+        provider: 'opencode',
+        owner: actor.orgId,
+      })
+      await recordDeviceStatus(db, device, true)
+      const localMerged = await withLocalProviders(
+        db,
+        actor.orgId,
+        device.id,
+        agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          available: agent.available,
+          ...(agent.error ? { error: agent.error } : {}),
+          models: agent.models,
+        })),
+        false,
+      )
+      const providers = await withSharedModelProviders(
+        db,
+        actor.orgId,
+        actor.userId,
+        localMerged,
+      )
+      const modelIds = providers.flatMap((provider) =>
+        provider.models.map((model) => model.id),
+      )
+      return await withCredentialStatuses(
+        db,
+        actor.orgId,
+        {
+          deviceId: device.id,
+          providers,
+          // Open Terminal's discovery does not report the current model.
+          defaultModel: null,
+        },
+        modelIds,
+      )
+    } catch (err) {
+      // Discovery failure is data, not a transport failure: the UI
+      // fires this request when a conversation form mounts, so a 5xx
+      // would pollute the browser console every time a device is down.
+      // The error text still says what happened; an older Open
+      // Terminal without the agents endpoint gets its own message.
+      const error =
+        err instanceof OpenTerminalRequestError && err.kind === 'not_found'
+          ? 'this device does not support agent discovery'
+          : err instanceof Error
+            ? err.message
+            : 'model discovery failed'
+      await recordDeviceStatus(
+        db,
+        device,
+        err instanceof OpenTerminalRequestError && err.kind === 'not_found',
+      )
+      const localMerged = await withLocalProviders(db, actor.orgId, device.id, [], false)
+      const providers = await withSharedModelProviders(
+        db,
+        actor.orgId,
+        actor.userId,
+        localMerged,
+      )
+      const modelIds = providers.flatMap((provider) =>
+        provider.models.map((model) => model.id),
+      )
+      return await withCredentialStatuses(
+        db,
+        actor.orgId,
+        {
+          deviceId: device.id,
+          providers,
+          defaultModel: null,
+          error,
+        },
+        modelIds,
+      )
+    }
+  }
+
+  throw new BadRequestError('device kind does not support providers')
+}
+
 export function registerProviderRoutes(
   app: FastifyInstance,
   db: Db,
@@ -261,175 +432,15 @@ export function registerProviderRoutes(
       // disconnected device refuses (409).
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceId, 'read')
 
-      if (device.kind === 'local') {
-        // The probe runs with the org's stored credentials so the list
-        // reflects what the hub can actually run.
-        const extraEnv = await loadProviderCredentialEnv(db, session.org.id)
-        // Detection of the hub host's own OpenCode sign-ins (a ChatGPT
-        // subscription) runs alongside the probe. It is best-effort and
-        // never fails discovery: `null` means the auth listing could not
-        // be read at all, and the response then carries no `chatgpt`
-        // field — "could not check", never a fabricated "not connected".
-        const authPromise = detectLocalOpencodeAuth()
-        try {
-          const discovered = await discoverLocalModels({ extraEnv })
-          const integrations = await authPromise
-          // Annotate before the local-provider merge, so a configured
-          // endpoint that reuses the `openai` id replaces the agent's row
-          // (and its auth state) instead of inheriting the label.
-          const annotated = integrations
-            ? applyDeviceAuth(discovered.providers, integrations)
-            : discovered.providers
-          const localMerged = await withLocalProviders(
-            db,
-            session.org.id,
-            device.id,
-            annotated,
-            true,
-          )
-          const providers = await withSharedModelProviders(
-            db,
-            session.org.id,
-            session.user.id,
-            localMerged,
-          )
-          const modelIds = providers.flatMap((provider) =>
-            provider.models.map((model) => model.id),
-          )
-          return reply.send(
-            await withCredentialStatuses(
-              db,
-              session.org.id,
-              {
-                ...discovered,
-                deviceId: device.id,
-                providers,
-                ...(integrations
-                  ? { chatgpt: chatGptStatusForProviders(chatGptSubscriptionStatus(integrations), providers) }
-                  : {}),
-              },
-              modelIds,
-            ),
-          )
-        } catch (err) {
-          const integrations = await authPromise
-          const localMerged = await withLocalProviders(db, session.org.id, device.id, [], true)
-          const providers = await withSharedModelProviders(
-            db,
-            session.org.id,
-            session.user.id,
-            localMerged,
-          )
-          const modelIds = providers.flatMap((provider) =>
-            provider.models.map((model) => model.id),
-          )
-          return reply.send(
-            await withCredentialStatuses(
-              db,
-              session.org.id,
-              {
-                deviceId: device.id,
-                providers,
-                defaultModel: null,
-                error: err instanceof Error ? err.message : 'model discovery failed',
-                ...(integrations
-                  ? { chatgpt: chatGptStatusForProviders(chatGptSubscriptionStatus(integrations), providers) }
-                  : {}),
-              },
-              modelIds,
-            ),
-          )
-        }
-      }
-
-      if (device.kind === 'open-terminal') {
-        const config = parseOpenTerminalConfig(device.config_json)
-        if (!config) throw new HttpError(400, 'device has no baseUrl configured')
-        try {
-          const agents = await listOpenTerminalAgents(config, {
-            provider: 'opencode',
-            owner: session.org.id,
-          })
-          await recordDeviceStatus(db, device, true)
-          const localMerged = await withLocalProviders(
-            db,
-            session.org.id,
-            device.id,
-            agents.map((agent) => ({
-              id: agent.id,
-              name: agent.name,
-              available: agent.available,
-              ...(agent.error ? { error: agent.error } : {}),
-              models: agent.models,
-            })),
-            false,
-          )
-          const providers = await withSharedModelProviders(
-            db,
-            session.org.id,
-            session.user.id,
-            localMerged,
-          )
-          const modelIds = providers.flatMap((provider) =>
-            provider.models.map((model) => model.id),
-          )
-          return reply.send(
-            await withCredentialStatuses(
-              db,
-              session.org.id,
-              {
-                deviceId: device.id,
-                providers,
-                // Open Terminal's discovery does not report the current model.
-                defaultModel: null,
-              },
-              modelIds,
-            ),
-          )
-        } catch (err) {
-          // Discovery failure is data, not a transport failure: the UI
-          // fires this request when a conversation form mounts, so a 5xx
-          // would pollute the browser console every time a device is down.
-          // The error text still says what happened; an older Open
-          // Terminal without the agents endpoint gets its own message.
-          const error =
-            err instanceof OpenTerminalRequestError && err.kind === 'not_found'
-              ? 'this device does not support agent discovery'
-              : err instanceof Error
-                ? err.message
-                : 'model discovery failed'
-          await recordDeviceStatus(
-            db,
-            device,
-            err instanceof OpenTerminalRequestError && err.kind === 'not_found',
-          )
-          const localMerged = await withLocalProviders(db, session.org.id, device.id, [], false)
-          const providers = await withSharedModelProviders(
-            db,
-            session.org.id,
-            session.user.id,
-            localMerged,
-          )
-          const modelIds = providers.flatMap((provider) =>
-            provider.models.map((model) => model.id),
-          )
-          return reply.send(
-            await withCredentialStatuses(
-              db,
-              session.org.id,
-              {
-                deviceId: device.id,
-                providers,
-                defaultModel: null,
-                error,
-              },
-              modelIds,
-            ),
-          )
-        }
-      }
-
-      throw new BadRequestError('device kind does not support providers')
+      const listed = await discoverDeviceProviders(
+        db,
+        { orgId: session.org.id, userId: session.user.id },
+        device,
+      )
+      const chatDefault = await chooseChatDefault(db, session.org.id, session.user.id, listed.providers)
+      // A computer that could not be asked is not one without the model.
+      if (listed.error) chatDefault.missing = []
+      return reply.send({ ...listed, chatDefault })
     } catch (err) {
       return sendProviderError(reply, err, 'agent discovery')
     }

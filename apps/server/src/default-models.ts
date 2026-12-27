@@ -1,0 +1,51 @@
+/**
+ * The model a new chat starts with when nobody picked one: the person's own
+ * default, then the organization's, then whatever the computer's agent is set
+ * to. A default is a wish, not a rule: it is skipped where the computer does
+ * not offer it or the workspace rules do not allow it.
+ * See docs/providers-models.md ("Default models").
+ */
+import type { ChatDefault, DefaultModels, DeviceProvider } from '@morehelm/shared'
+import type { Db } from './db.js'
+import { getOrgGovernancePolicy } from './org-governance.js'
+
+export async function getDefaultModels(
+  db: Db,
+  orgId: string,
+  userId: string,
+): Promise<DefaultModels> {
+  const row = await db.get<{ org_model: string | null; user_model: string | null }>(
+    `SELECT o.default_model AS org_model, m.default_model AS user_model
+       FROM orgs o
+       LEFT JOIN memberships m ON m.org_id = o.id AND m.user_id = $2
+      WHERE o.id = $1`,
+    [orgId, userId],
+  )
+  return { org: row?.org_model ?? null, user: row?.user_model ?? null }
+}
+
+/**
+ * What a chat on a computer offering `providers` starts with. `model` is null
+ * when the choice is left to the computer; `missing` names the defaults it
+ * does not offer.
+ */
+export async function chooseChatDefault(
+  db: Db,
+  orgId: string,
+  userId: string,
+  providers: DeviceProvider[],
+): Promise<ChatDefault> {
+  const defaults = await getDefaultModels(db, orgId, userId)
+  const missing: ChatDefault['missing'] = []
+  if (!defaults.user && !defaults.org) return { model: null, source: 'computer', missing }
+  const { allowedModels } = await getOrgGovernancePolicy(db, orgId)
+  const offered = new Set(providers.flatMap((provider) => provider.models.map((model) => model.id)))
+  for (const source of ['user', 'org'] as const) {
+    const model = defaults[source]
+    if (!model) continue
+    if (allowedModels?.length && !allowedModels.includes(model)) continue
+    if (offered.has(model)) return { model, source, missing }
+    missing.push({ model, source })
+  }
+  return { model: null, source: 'computer', missing }
+}
