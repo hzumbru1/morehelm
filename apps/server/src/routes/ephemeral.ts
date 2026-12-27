@@ -28,6 +28,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { ChatMessage, Conversation, HarnessId, StreamEvent } from '@morehelm/shared'
 import type { Db } from '../db.js'
+import { buildCurrentTimeBlock } from '../current-time.js'
 import { newId, nowIso } from '../db.js'
 import {
   BadRequestError,
@@ -762,10 +763,15 @@ export function registerEphemeralRoutes(
           buildOrgSkillsAndPluginsPromptBlock(db, session.org.id, session.user.id),
           buildUserInstructionsPromptBlock(db, session.org.id, session.user.id),
         ])
-        const preambles = [orgPolicyBlock, orgSkillsBlock, instructionsBlock].filter(
-          (p): p is string => Boolean(p),
-        )
-        const promptText = preambles.length > 0 ? `${preambles.join('\n\n')}\n\n${text}` : text
+        const promptText = [
+          orgPolicyBlock,
+          orgSkillsBlock,
+          instructionsBlock,
+          buildCurrentTimeBlock(body.timeZone),
+          text,
+        ]
+          .filter(Boolean)
+          .join('\n\n')
 
         // Reserve both per-user and org quotas atomically against shared maps (#20, NEW-21).
         releaseUserQuota = await reserveUserQuotaRun(

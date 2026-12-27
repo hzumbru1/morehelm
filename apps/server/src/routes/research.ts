@@ -182,6 +182,7 @@ export function registerResearchRoutes(
           scheduledTaskName: `Research (${depth}): ${truncateToUtf16Length(topic, 60)}`,
           ip: clientIp(request),
           runId,
+          timeZone: body.timeZone,
         })
       } catch (err) {
         stopHeartbeat()

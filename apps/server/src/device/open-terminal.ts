@@ -11,6 +11,8 @@
  *     half exists only for remote credential delivery (see
  *     `src/device/credentials.ts`) and is never exposed as a general file
  *     editor.
+ *   - Commands: `POST /execute` runs one fixed `curl`, which asks a model
+ *     server on the device which context size it has loaded.
  *   - Agents: `GET /agents?provider=…` lists the device's agents with the
  *     models each one offers (discovered by Open Terminal over ACP, see
  *     `listOpenTerminalAgents`); `POST /agents/{provider}/sessions` spawns
@@ -555,6 +557,49 @@ export async function writeOpenTerminalFile(
   // Cancel the body without reading or parsing it (see the doc comment).
   await discardBody(response)
   return { path }
+}
+
+/** How long a model server on the device gets to answer {@link fetchJsonOnDevice}. */
+const DEVICE_FETCH_SECONDS = 3
+
+/**
+ * GET a JSON document from a server only the device can reach, such as a
+ * model server on its loopback address, by running `curl` there
+ * (`POST /execute`). The address and key travel as environment variables,
+ * so neither is part of the command, the process list or the device's log.
+ *
+ * shortcut: needs a POSIX shell and curl, so a Windows device answers with
+ * an error; add a PowerShell form when one has to be read.
+ */
+export async function fetchJsonOnDevice(
+  config: OpenTerminalConfig,
+  url: string,
+  apiKey?: string,
+): Promise<unknown> {
+  const curl = `curl -gfs -m ${DEVICE_FETCH_SECONDS} "$MOREHELM_URL"`
+  const response = await request(config, `/execute?wait=${DEVICE_FETCH_SECONDS + 1}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      command: apiKey
+        ? `printf 'Authorization: Bearer %s' "$MOREHELM_KEY" | ${curl} -H @-`
+        : curl,
+      env: { MOREHELM_URL: url, ...(apiKey ? { MOREHELM_KEY: apiKey } : {}) },
+    }),
+  })
+  await ensureOk(response, 'model server check', config.token)
+  const result = await readJson(response)
+  if (!isRecord(result) || result.exit_code !== 0 || !Array.isArray(result.output)) {
+    throw new OpenTerminalRequestError('upstream', 'the model server on the device did not answer')
+  }
+  const text = result.output
+    .map((entry) => (isRecord(entry) && typeof entry.data === 'string' ? entry.data : ''))
+    .join('')
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new OpenTerminalRequestError('upstream', 'the model server on the device did not answer with JSON')
+  }
 }
 
 /**

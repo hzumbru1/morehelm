@@ -761,7 +761,7 @@ describe('context windows', () => {
     expect(probed.models).toEqual([
       // The 8,192 in `max_context_length` is a per-request cap the
       // 549,120 allocation already disproves, so no ceiling survives
-      // beside the served window — "536k loaded · 8k max" would be
+      // beside the served window — "549k loaded · 8k max" would be
       // nonsense, and a budget against 8k would be worse.
       { id: 'unsloth-studio/example/sample-35b-gguf', name: 'unsloth-studio / example/sample-35b-gguf', context: { served: 549120, native: 1048576 }, loaded: true, quantization: 'Sample-35B-Q4_K_M' },
       { id: 'unsloth-studio/ollama/qwen3:4b', name: 'unsloth-studio / qwen3:4b (4.0B Q4_K_M)', loaded: false },

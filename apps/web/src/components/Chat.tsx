@@ -116,6 +116,7 @@ import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
+import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -4057,6 +4058,15 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
+            {conversation.harness === 'opencode' ? (
+              <ContextCircle
+                conversationId={conversation.id}
+                meter={meter}
+                recordedAt={liveContext ? null : (lastContext?.recordedAt ?? null)}
+                running={running}
+                onOpenInspector={conversation.ephemeral ? undefined : () => setInspectorOpen(true)}
+              />
+            ) : null}
             <DictationButton
               compact
               disabled={Boolean(conversation.archivedAt) || running}

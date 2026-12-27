@@ -50,11 +50,14 @@
  * use the delivered endpoint exactly as they would use one the device user
  * configured by hand.
  */
+import type { Db } from '../db.js'
 import {
   canonicalLocalProviderJson,
+  readOpenAiModels,
   type LocalProviderConfigEntry,
 } from '../local-providers.js'
 import {
+  fetchJsonOnDevice,
   readOpenTerminalFile,
   writeOpenTerminalFile,
   OpenTerminalRequestError,
@@ -62,7 +65,11 @@ import {
 } from './open-terminal.js'
 import { withDeviceConfigLock } from './delivery-lock.js'
 import { resolveOpencodeConfigPath } from './credentials.js'
-import { deliveryFingerprint, matchesDeliveryFingerprint } from './delivery-fingerprint.js'
+import {
+  deliveredSettingsFingerprint,
+  deliveryFingerprint,
+  matchesDeliveryFingerprint,
+} from './delivery-fingerprint.js'
 
 /**
  * The device's OpenCode config cannot be merged safely (not valid JSON, or
@@ -316,4 +323,91 @@ export async function removeDeliveredLocalProviderFromDevice(
     await writeOpenTerminalFile(config, configPath, removed.json)
     return { status: 'removed', ...(removed.overrode ? { overrode: true } : {}) }
   })
+}
+
+/**
+ * Bring the context sizes in the delivered model entries up to date, and
+ * return them by model value (`<provider>/<model>`).
+ *
+ * OpenCode takes a model's size from its config entry and assumes 200,000
+ * when there is none, and it compacts by that number. Only the device can
+ * reach its own model server, and the size changes whenever the model is
+ * loaded again, so this asks through the device right before each run.
+ * `model` limits the work to the provider the run uses; null means the
+ * agent's default, which can be any of them.
+ *
+ * Only an entry that is exactly what the hub wrote is touched. Nothing here
+ * may fail a run: a size that cannot be read is left out of the result.
+ */
+export async function refreshDeliveredContextSizes(
+  db: Db,
+  config: OpenTerminalConfig,
+  input: { orgId: string; deviceId: string; model: string | null },
+): Promise<Record<string, number>> {
+  const rows = await db.all<{ provider: string; kind: 'unsloth' | 'custom' }>(
+    `SELECT provider, kind FROM device_local_providers
+      WHERE org_id = $1 AND device_id = $2 AND delivered_sha256 IS NOT NULL
+        AND kind IN ('unsloth', 'custom')`,
+    [input.orgId, input.deviceId],
+  )
+  const sizes: Record<string, number> = {}
+  for (const { provider, kind } of rows) {
+    if (input.model !== null && !input.model.startsWith(`${provider}/`)) continue
+    try {
+      await withDeviceConfigLock(config, async () => {
+        const row = await db.get<{ delivered_sha256: string | null }>(
+          `SELECT delivered_sha256 FROM device_local_providers
+            WHERE org_id = $1 AND device_id = $2 AND provider = $3`,
+          [input.orgId, input.deviceId, provider],
+        )
+        const configPath = await resolveOpencodeConfigPath(config)
+        const file = parseOpencodeConfig(await readDeviceConfig(config, configPath))
+        const entry = isRecord(file.providers) ? file.providers[provider] : undefined
+        if (
+          !row?.delivered_sha256 ||
+          !isRecord(file.providers) ||
+          !isRecord(entry) ||
+          !isRecord(entry.settings) ||
+          !isRecord(entry.models) ||
+          !matchesDeliveryFingerprint(canonicalLocalProviderJson(entry), row.delivered_sha256)
+        ) {
+          return
+        }
+        const { baseURL, apiKey } = entry.settings
+        const { servedContextLengths } = readOpenAiModels(
+          await fetchJsonOnDevice(
+            config,
+            `${String(baseURL)}/models`,
+            typeof apiKey === 'string' ? apiKey : undefined,
+          ),
+          kind,
+          provider,
+        )
+        const models: Record<string, unknown> = {}
+        for (const id of Object.keys(entry.models)) {
+          const context = servedContextLengths.get(`${provider}/${id}`)
+          models[id] = context === undefined ? {} : { limit: { context } }
+          if (context !== undefined) sizes[`${provider}/${id}`] = context
+        }
+        const next = { ...entry, models }
+        const nextText = canonicalLocalProviderJson(next)
+        if (nextText === canonicalLocalProviderJson(entry)) return
+        file.providers[provider] = next
+        await writeOpenTerminalFile(config, configPath, `${JSON.stringify(file, null, 2)}\n`)
+        await db.run(
+          `UPDATE device_local_providers SET delivered_sha256 = $1
+            WHERE org_id = $2 AND device_id = $3 AND provider = $4`,
+          [
+            `${deliveredSettingsFingerprint(row.delivered_sha256)}+${deliveryFingerprint(nextText)}`,
+            input.orgId,
+            input.deviceId,
+            provider,
+          ],
+        )
+      })
+    } catch (err) {
+      console.warn(`[local-providers] could not check the context size for ${provider}:`, err instanceof Error ? err.message : err)
+    }
+  }
+  return sizes
 }

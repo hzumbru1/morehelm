@@ -28,7 +28,18 @@ export function deliveryFingerprint(text: string): string {
 
 /** Whether `text` is what was delivered; also reads values older versions stored. */
 export function matchesDeliveryFingerprint(text: string, stored: string | null): boolean {
-  return stored !== null && deliveryFingerprint(text) === keyed(stored)
+  if (stored === null) return false
+  return deliveryFingerprint(text) === keyed(stored.slice(stored.indexOf('+') + 1))
+}
+
+/**
+ * A model entry on a computer can differ from the one built from the hub's
+ * settings, because the hub later fills in the context sizes. Such a row
+ * stores both, as `<entry from the settings>+<entry on the computer>`: this
+ * returns the first, {@link matchesDeliveryFingerprint} reads the second.
+ */
+export function deliveredSettingsFingerprint(stored: string): string {
+  return stored.split('+')[0] ?? stored
 }
 
 /** Key the plain hashes older versions stored. Runs with every migration; keyed rows are left alone. */

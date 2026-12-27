@@ -89,6 +89,7 @@ One honest exception, so nobody has to discover it in the database: token usage 
 
 ### Slim Top Bar (`⋯`) & Collapsible Right Workspace Panel
 Active conversations use a single 44px top header showing your `Computer / Conversation Title` breadcrumb on the left and two quiet controls on the right:
+- **Context circle:** The small ring next to the microphone shows how full the model's context is. Click it to see the total, what uses it, and when OpenCode shortens the chat by itself.
 - **`⋯` Conversation menu:** Open **Inspect context**, pick a **Working folder**, assign a **Project**, configure **MCP servers** or **Org skills**, or click **Export (.md)** to download a clean Markdown transcript (including tool outputs and code blocks).
 - **Workspace Panel toggle (top-right icon):** Closed by default so reading and chatting stay distraction-free. One click opens a resizable right-side panel (expandable to full width via `⇤` and full-screen on tablets/phones `<= 1024px`) with tabs for:
   - **Overview:** Live run context meter + **Inspect context**, working folder input + **Browse…**, project picker, MCPs/Org skills shortcuts, and quick Artifact list.

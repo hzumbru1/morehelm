@@ -305,9 +305,9 @@ describe('the meter and the switch warning', () => {
       reasoning: { effortLevels: ['low', 'high'] },
       quantization: 'Q4_K_M',
     })
-    expect(modelOptionSuffix(loaded)).toBe(' · 536k loaded')
+    expect(modelOptionSuffix(loaded)).toBe(' · 549k loaded')
     expect(modelFactsLine(loaded)).toBe(
-      '536k context loaded · 1M native · vision · reasoning (low/high) · Q4_K_M',
+      '549k context loaded · 1M native · vision · reasoning (low/high) · Q4_K_M',
     )
     expect(modelOptionSuffix(model({ context: { ceiling: 262144 }, loaded: false }))).toBe(
       ' · 256k max · not loaded',
@@ -333,7 +333,7 @@ describe('the meter and the switch warning', () => {
     // No denominator: a numerator, never an invented percentage.
     const bare = contextMeterReading({ last: { ...last, size: null }, currentModel: 'a/m' })
     expect(bare.percent).toBeNull()
-    expect(bare.text).toContain('Last reported run used 40k context')
+    expect(bare.text).toContain("Last reported run used 40k context (the model's full size is unknown)")
     expect(bare.text).toContain('2026-12-18 00:00 UTC')
     // A different model now chosen gets named, not quietly adopted.
     const stale = contextMeterReading({ last, currentModel: 'b/other' })
@@ -522,25 +522,28 @@ describe('the conversation context endpoint and the transcript note', () => {
       model: null,
       recordedAt: null,
     })
-    const insert = (used: number, size: number | null, at: string) =>
+    const insert = (used: number, size: number | null, at: string, model = 'anthropic/m') =>
       db.run(
         `INSERT INTO usage_events (id, org_id, conversation_id, user_id, model, input_tokens,
            context_used, context_size, created_at)
          VALUES ($1,$2,$3,$4,$5,10,$6,$7,$8)`,
-        [newId(), alice.orgId, conversation.id, alice.id, 'local/m', used, size, at],
+        [newId(), alice.orgId, conversation.id, alice.id, model, used, size, at],
       )
     await insert(180000, 200000, '2026-12-18T00:00:00.000Z')
     await insert(40000, 200000, '2026-12-18T01:00:00.000Z')
     expect((await get(alice, url)).json()).toEqual({
       used: 40000,
       size: 200000,
-      model: 'local/m',
+      model: 'anthropic/m',
       recordedAt: '2026-12-18T01:00:00.000Z',
     })
+    // For a local model the same number is only OpenCode's stand-in.
+    await insert(18000, 200000, '2026-12-18T01:30:00.000Z', 'unsloth/m')
+    expect((await get(alice, url)).json()).toMatchObject({ used: 18000, size: null })
     // The aggregate doesn't sum levels into a meaningless total.
     const aggregate = (await get(alice, `/api/usage?conversationId=${conversation.id}`)).json()
     expect(aggregate.contextUsed).toBe(0)
-    expect(aggregate.inputTokens).toBe(20)
+    expect(aggregate.inputTokens).toBe(30)
     // A later run that reported no context wins, honestly: the older
     // reading doesn't get served as the current one.
     await insert(0, null, '2026-12-18T02:00:00.000Z')
