@@ -24,6 +24,7 @@ let computer: http.Server
 let offline = false
 let hanging = false
 let asked = 0
+let agentBroken = false
 let savedKey: string | undefined
 
 async function call(method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, cookie = '', payload?: object) {
@@ -73,6 +74,7 @@ beforeEach(async () => {
   offline = false
   hanging = false
   asked = 0
+  agentBroken = false
   computer = http.createServer((req, res) => {
     if (req.url?.startsWith('/agents')) {
       asked += 1
@@ -86,11 +88,14 @@ beforeEach(async () => {
           {
             id: 'opencode',
             name: 'OpenCode',
-            available: true,
-            models: [
-              { id: CLAUDE, name: 'Claude Test' },
-              { id: GPT, name: 'GPT Test' },
-            ],
+            available: !agentBroken,
+            ...(agentBroken ? { error: 'timed out' } : {}),
+            models: agentBroken
+              ? []
+              : [
+                  { id: CLAUDE, name: 'Claude Test' },
+                  { id: GPT, name: 'GPT Test' },
+                ],
           },
         ],
       }),
@@ -287,6 +292,30 @@ describe('default models', () => {
     await call('PUT', '/api/default-model', alice, { model: CLAUDE })
     const edited = await call('PATCH', `/api/scheduled-tasks/${created.body.id}`, alice, { name: 'Later' })
     expect(edited.body.model).toBe(GPT)
+  })
+
+  it('keeps the default for a task when the agent on the computer has a problem', async () => {
+    await call('PUT', '/api/org/default-model', owner, { model: CLAUDE })
+    await call('PUT', '/api/default-model', alice, { model: GPT })
+    agentBroken = true
+    expect(await chatDefault(alice, alicePc)).toEqual({ model: GPT, source: 'user', missing: [] })
+    const task = { name: 'Daily', prompt: 'Hi', deviceId: alicePc, cron: '0 9 * * *', timezone: 'UTC' }
+    expect((await call('POST', '/api/scheduled-tasks', alice, task)).body.model).toBe(GPT)
+  })
+
+  it('shows the first allowed model when nobody set a default, as that is what a chat gets', async () => {
+    await call('PUT', '/api/org/governance', owner, { allowedModels: [GPT] })
+    expect(await chatDefault(alice, alicePc)).toEqual({ model: GPT, source: 'rules', missing: [] })
+    expect((await newChat(alice, alicePc)).body.model).toBe(GPT)
+  })
+
+  it('does not fix the first allowed model in a task, so it follows the rules', async () => {
+    await call('PUT', '/api/default-model', alice, { model: GPT })
+    await call('PUT', '/api/org/governance', owner, { allowedModels: [CLAUDE] })
+    const task = { name: 'Daily', prompt: 'Hi', deviceId: alicePc, cron: '0 9 * * *', timezone: 'UTC' }
+    const created = await call('POST', '/api/scheduled-tasks', alice, task)
+    expect(created.status).toBe(200)
+    expect(created.body.model ?? null).toBeNull()
   })
 
   it('lets only owners and admins set the organization default, and checks the value', async () => {

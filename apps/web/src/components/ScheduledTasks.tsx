@@ -513,7 +513,7 @@ function TaskForm({
   }, [effectiveDeviceId, boundConversationId])
 
   // Before the list arrives nothing is sent, and the hub fills in the default.
-  const newTaskDefault = initial ? null : providers?.chatDefault?.model
+  const newTaskDefault = initial ? undefined : providers?.chatDefault
 
   let compiledCron = ''
   let cronError = ''
@@ -542,7 +542,8 @@ function TaskForm({
         ...(boundConversationId
           ? {}
           : {
-              model: model || newTaskDefault || null,
+              // The first allowed model is not saved, so the task follows a change of rules.
+              model: model || (newTaskDefault?.source !== 'rules' && newTaskDefault?.model) || null,
               cwd: cwd.trim() || null,
               projectId: projectId || null,
               planMode,
@@ -691,7 +692,15 @@ function TaskForm({
             <label>
               Model
               <select value={model} onChange={(e) => setModel(e.target.value)} disabled={modelsLoading}>
-                <option value="">{modelsLoading ? 'Loading models…' : newTaskDefault ? `Default (${newTaskDefault})` : 'Device default'}</option>
+                <option value="">
+                  {modelsLoading
+                    ? 'Loading models…'
+                    : newTaskDefault?.model
+                      ? `Default (${newTaskDefault.model})`
+                      : initial || newTaskDefault
+                        ? 'Device default'
+                        : 'Default'}
+                </option>
                 {(providers?.providers ?? []).map((provider) => (
                   <optgroup key={provider.id} label={provider.name}>
                     {provider.models.map((candidate) => (

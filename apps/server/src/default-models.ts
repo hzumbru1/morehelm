@@ -28,9 +28,9 @@ export async function getDefaultModels(
 /**
  * What a chat on the computer that gave this listing starts with. `model` is
  * null when the choice is left to the computer; `missing` names the defaults
- * that were skipped. A listing with an `error` says nothing about the
- * computer's own models, so a default is kept rather than swapped for another;
- * the run checks it.
+ * that were skipped. When the computer or its agent did not answer, nothing is
+ * known about its own models, so a default is kept rather than swapped for
+ * another; the run checks it.
  */
 export async function chooseChatDefault(
   db: Db,
@@ -40,8 +40,10 @@ export async function chooseChatDefault(
 ): Promise<ChatDefault> {
   const defaults = await getDefaultModels(db, orgId, userId)
   const missing: ChatDefault['missing'] = []
-  if (!defaults.user && !defaults.org) return { model: null, source: 'computer', missing }
   const { allowedModels } = await getOrgGovernancePolicy(db, orgId)
+  const unknown =
+    Boolean(listed.error) ||
+    listed.providers.some((provider) => provider.id === 'opencode' && !provider.available)
   const offered = new Set(
     listed.providers
       .filter((provider) => provider.available)
@@ -52,7 +54,7 @@ export async function chooseChatDefault(
     if (!model) continue
     if (allowedModels?.length && !allowedModels.includes(model)) {
       missing.push({ model, source, reason: 'not-allowed' })
-    } else if (offered.has(model) || (listed.error && !parseSharedModelRef(model))) {
+    } else if (offered.has(model) || (unknown && !parseSharedModelRef(model))) {
       return { model, source, missing }
     } else {
       missing.push({ model, source, reason: 'unavailable' })

@@ -94,7 +94,7 @@ const ASK_COMPUTER_MS = 3_000
 
 /**
  * The default model for a new chat on this computer, or null when none
- * applies. Never waits long and never fails: anything wrong with the computer
+ * applies; creation then uses the first allowed model, if there are rules. Never waits long and never fails: anything wrong with the computer
  * is reported by the creation that follows.
  */
 export async function defaultModelFor(
@@ -104,16 +104,16 @@ export async function defaultModelFor(
 ): Promise<string | null> {
   const defaults = await getDefaultModels(db, actor.orgId, actor.userId)
   if (!defaults.user && !defaults.org) return null
-  const choose = (listed: Pick<DeviceProviders, 'providers' | 'error'>) =>
-    chooseChatDefault(db, actor.orgId, actor.userId, listed)
+  const choose = async (listed: Pick<DeviceProviders, 'providers' | 'error'>) => {
+    const { model, source } = await chooseChatDefault(db, actor.orgId, actor.userId, listed)
+    return source === 'rules' ? null : model
+  }
   const unasked = await choose({
     providers: await listAuthorizedSharedModelProviders(db, actor.orgId, actor.userId),
     error: 'not asked',
   })
   // Only a computer's own model needs the computer's answer.
-  if (!unasked.model || unasked.source === 'rules' || parseSharedModelRef(unasked.model)) {
-    return unasked.model
-  }
+  if (!unasked || parseSharedModelRef(unasked)) return unasked
   let timer: NodeJS.Timeout | undefined
   try {
     const listed = await Promise.race([
@@ -124,9 +124,9 @@ export async function defaultModelFor(
         timer = setTimeout(resolve, ASK_COMPUTER_MS, null)
       }),
     ])
-    return listed ? (await choose(listed)).model : unasked.model
+    return listed ? await choose(listed) : unasked
   } catch {
-    return unasked.model
+    return unasked
   } finally {
     clearTimeout(timer)
   }

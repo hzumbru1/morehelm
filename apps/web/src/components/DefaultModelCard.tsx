@@ -58,12 +58,13 @@ export function DefaultModelCard({ scope, listings, loading, refreshKey }: Defau
     }
   }
 
+  const noDefault = defaults?.allowedModels
+    ? `No default: the first allowed model (${nameOf(defaults.allowedModels[0]!)})`
+    : 'No default: each computer decides'
   const none =
-    scope === 'org'
-      ? 'No default: each computer decides'
-      : defaults?.org
-        ? `Workspace default (${nameOf(defaults.org)}${allowed(defaults.org) ? '' : ', not allowed now'})`
-        : 'No default: each computer decides'
+    scope === 'user' && defaults?.org
+      ? `Workspace default (${nameOf(defaults.org)}${allowed(defaults.org) ? '' : ', not allowed now'})`
+      : noDefault
 
   return (
     <SectionCard
@@ -119,7 +120,7 @@ export function DefaultModelCard({ scope, listings, loading, refreshKey }: Defau
         </Banner>
       ) : null}
       {error ? <Banner tone="danger">{error}</Banner> : null}
-      {saved ? <Banner tone="ok">Saved. New chats use it from now on.</Banner> : null}
+      {saved ? <Banner tone="ok">Saved. This applies to new chats from now on.</Banner> : null}
     </SectionCard>
   )
 }

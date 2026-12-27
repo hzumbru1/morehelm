@@ -93,7 +93,7 @@ Settings and the composer say that the saved default is skipped and what is
 used instead.
 
 A default whose model server is known to be down is skipped like a missing one.
-When the computer itself cannot be asked, the first allowed default is kept: not
+When the computer or its agent does not answer, the first allowed default is kept: not
 knowing is no reason to start with another model, and the run checks it anyway.
 
 - `GET /api/default-model` returns `{org, user, allowedModels, shared}`. `shared`
@@ -108,7 +108,8 @@ knowing is no reason to start with another model, and the run checks it anyway.
   shared default needs no answer from the computer; for any other it waits at
   most 3 seconds.
 - The chat or task keeps its model: changing a default never changes existing
-  ones. A task that runs in an existing chat uses that chat's model.
+  ones. When only the first allowed model is left, a task saves no model and
+  follows the rules at each run. A task that runs in an existing chat uses that chat's model.
 
 ## Provider credentials
 
