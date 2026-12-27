@@ -871,7 +871,7 @@ export function SettingsPanel({
           ))}
         </select>
         <span className="muted small">
-          <Hint text="Owner and admin manage members, audit and workspace links; member only sees their chats, devices and shared workspaces. Give the least privilege the person needs.">
+          <Hint text="Owner and admin manage members, audit and linked apps; member only sees their chats, devices and linked apps. Give the least privilege the person needs.">
             invited role
           </Hint>
         </span>
@@ -905,10 +905,10 @@ export function SettingsPanel({
           you set here. Give it to them directly; it is never shown again.
         </p>
         <p>
-          <Hint text="Owners and admins manage members, audit and workspace links (and the instance admin also gets the Instance tab). Members only see their chats and devices.">
+          <Hint text="Owners and admins manage members, audit and linked apps (and the instance admin also gets the Instance tab). Members only see their chats and devices.">
             Owners and admins
           </Hint>{' '}
-          manage members, audit and workspace links. Members only see their chats and devices.
+          manage members, audit and linked apps. Members only see their chats and devices.
         </p>
       </div>
 
@@ -3930,7 +3930,7 @@ interface InstanceRuntimeProps {
  * error, so the settings form keeps working.
  *
  * The **primary** action is "Update OpenChamber image and recreate managed
- * workspaces": a two-step confirmation that names the image and warns that
+ * apps": a two-step confirmation that names the image and warns that
  * every managed container is recreated (brief downtime; data volumes kept),
  * then `POST /api/admin/system/update { image }`. The reply reports the
  * workspaces that were `updated` and those that `failed`; both lists are shown
@@ -4055,8 +4055,8 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
       const result = await pullOpenChamberImage(image)
       setPullNotice(
         result.image
-          ? `Pulled ${result.image}. The host now has the latest image; running workspaces are unchanged.`
-          : 'Pulled the latest OpenChamber image. The host image is up to date; running workspaces are unchanged.',
+          ? `Pulled ${result.image}. The host now has the latest image; running apps are unchanged.`
+          : 'Pulled the latest OpenChamber image. The host image is up to date; running apps are unchanged.',
       )
     } catch (err: unknown) {
       setPullError(pullErrorMessage(err))
@@ -4212,14 +4212,14 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
           <div className="instance-update" role="group" aria-label="Update OpenChamber image">
             {updating ? (
               <p className="instance-update-running" role="status" aria-live="polite">
-                Pulling <code>{image}</code> and recreating managed workspaces. This can take a
-                minute: each workspace is briefly offline while its container restarts.
+                Pulling <code>{image}</code> and recreating managed apps. This can take a
+                minute: each app is briefly offline while its container restarts.
               </p>
             ) : updateState === 'confirming' ? (
               <>
                 <p className="instance-update-warning" role="alert">
                   Update to <code>{image}</code> and{' '}
-                  <strong>recreate every managed OpenChamber workspace</strong> on it? Each
+                  <strong>recreate every managed OpenChamber app</strong> on it? Each
                   container is stopped and recreated on the new image (data volumes are kept), so
                   members using one see brief downtime while it restarts.
                 </p>
@@ -4251,7 +4251,7 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
                   title={
                     noImage
                       ? 'No effective OpenChamber image to update'
-                      : `Pull ${image} and recreate every managed workspace on it`
+                      : `Pull ${image} and recreate every managed app on it`
                   }
                   onClick={() => {
                     setUpdateState('confirming')
@@ -4262,12 +4262,12 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
                     setPullNotice('')
                   }}
                 >
-                  Update OpenChamber image and recreate managed workspaces
+                  Update OpenChamber image and recreate managed apps
                 </button>
                 <span className="muted small">
-                  Pulls the image and restarts managed workspaces on it; they are briefly offline.
+                  Pulls the image and restarts managed apps on it; they are briefly offline.
                 </span>{' '}
-                <Hint text="Update = pull the image and recreate every managed workspace on it (brief downtime; data volumes are kept). “Pull image only” stages the image without touching running containers." />
+                <Hint text="Update = pull the image and recreate every managed app on it (brief downtime; data volumes are kept). “Pull image only” stages the image without touching running containers." />
               </>
             )}
 
@@ -4413,8 +4413,8 @@ export function InstanceRuntime({ settings, refreshKey }: InstanceRuntimeProps) 
             <span className="muted small">
               {pulling
                 ? 'Pulling the image on the server host; this can take a minute.'
-                : 'Pulls the image only: running workspaces keep running unchanged.'}{' '}
-              <Hint text="Pull image only stages the image on this host. “Update OpenChamber image and recreate managed workspaces” (above) pulls the same image and then recreates every managed workspace on it — use that when running instances should move to the new image." />
+                : 'Pulls the image only: running apps keep running unchanged.'}{' '}
+              <Hint text="Pull image only stages the image on this host. “Update OpenChamber image and recreate managed apps” (above) pulls the same image and then recreates every managed app on it — use that when running instances should move to the new image." />
             </span>
           </div>
 
@@ -4921,7 +4921,7 @@ function pullErrorMessage(err: unknown): string {
  */
 function updateErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 401) return 'Your session expired. Sign in again to update the workspace image.'
+    if (err.status === 401) return 'Your session expired. Sign in again to update the OpenChamber image.'
     if (err.status === 403) {
       return 'Only the instance administrator can update the OpenChamber image.'
     }
@@ -4940,25 +4940,25 @@ function describeUpdateResult(result: SystemUpdateResult): string {
   const updated = result.updated.length
   const failed = result.failed.length
   if (updated === 0 && failed === 0) {
-    return `Pulled ${image}. No managed OpenChamber workspaces needed recreating.`
+    return `Pulled ${image}. No managed OpenChamber apps needed recreating.`
   }
   if (failed === 0) {
     return `Updated ${workspaceCount(updated)} to ${image}.`
   }
   if (updated === 0) {
-    return `Pulled ${image}, but no managed workspace could be recreated; the failed ones keep running their previous image.`
+    return `Pulled ${image}, but no managed app could be recreated; the failed ones keep running their previous image.`
   }
   return `Updated ${workspaceCount(updated)} to ${image}; ${workspaceCount(failed)} failed and keep running their previous image.`
 }
 
-/** `1 managed workspace` / `3 managed workspaces`. */
+/** `1 managed app` / `3 managed apps`. */
 function workspaceCount(count: number): string {
-  return `${count} managed workspace${count === 1 ? '' : 's'}`
+  return `${count} managed app${count === 1 ? '' : 's'}`
 }
 
 /** Display name of a workspace in the update lists (never any other field). */
 function updateWorkspaceLabel(workspace: SystemUpdateWorkspace): string {
-  return workspace.name || workspace.id || 'workspace'
+  return workspace.name || workspace.id || 'app'
 }
 
 /** Effective audit-retention wording: `0` keeps the whole log. */

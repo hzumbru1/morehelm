@@ -564,6 +564,16 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
     }
   }
 
+  // 1c. A full sidebar must scroll, not squash its sections, even to 0px, which isVisible would skip
+  for (const el of document.querySelectorAll('.sidebar-section')) {
+    if (el.scrollHeight > el.clientHeight + 1) {
+      issues.push({
+        kind: 'sidebar-section-clipped',
+        detail: el.getAttribute('aria-label') + ' shows ' + el.clientHeight + ' of ' + el.scrollHeight + 'px',
+      })
+    }
+  }
+
   // 2. Visible interactive elements: check overlaps, viewport clipping, and occlusion
   const activeDialog = [...document.querySelectorAll('[role="dialog"], .modal, .palette-backdrop, .shortcuts-backdrop')]
     .filter(isVisible)
@@ -1917,6 +1927,13 @@ async function main() {
     await page.setViewport(1280, 720, false)
     await page.openNavPane('Chat')
     await auditView(page, '25-chat-laptop', results)
+
+    // Short window with every project open: the sidebar must scroll
+    await page.setViewport(1280, 560, false)
+    await page.showProjectChats('Q4 Security & Infrastructure Rollout')
+    await page.showProjectChats('Customer Onboarding & Support Playbooks')
+    await auditView(page, '25b-sidebar-full-short', results)
+    await page.setViewport(1280, 720, false)
 
     await page.openNavPane('Settings')
     await auditView(page, '26-settings-people-laptop', results)

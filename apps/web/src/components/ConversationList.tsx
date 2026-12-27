@@ -353,8 +353,10 @@ export function ConversationList({
           projects={projects}
           chatsByProject={groups.byProject}
           renderChat={(c) => renderConversationRow(c, false)}
-          // A starred chat is already in view under Starred.
-          selectedChat={selected && getPinnedAt(selected) === null ? selected : undefined}
+          // A starred chat is already in view while Starred is open.
+          selectedChat={
+            selected && !(starredOpen && getPinnedAt(selected) !== null) ? selected : undefined
+          }
           activeProjectId={activeProjectId}
           canManageProjects={canManageProjects}
           onOpenProject={onOpenProject}

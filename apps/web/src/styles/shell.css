@@ -519,7 +519,9 @@ a {
   outline-offset: -2px;
 }
 
+/* Full height, so a full sidebar scrolls instead of cutting chats off. */
 .sidebar-section {
+  flex: none;
   width: 100%;
   display: flex;
   flex-direction: column;

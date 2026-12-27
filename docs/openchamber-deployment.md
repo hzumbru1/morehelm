@@ -67,14 +67,14 @@ host running MoreHelm must have Docker and a working `tailscale serve`
 (macOS: the app-bundle CLI is auto-detected). Portal provisioning is
 OpenChamber-only: Open Terminal instances are still added by URL.
 
-## Hybrid flow: MoreHelm → workspace links → per-user OpenChamber → Open Terminal panes
+## Hybrid flow: MoreHelm → linked apps → per-user OpenChamber → Open Terminal panes
 
 The deployed composition, in order:
 
 1. **MoreHelm owns auth and orgs** — users register (or sign in with OIDC SSO)
    against MoreHelm; it owns org membership/roles, the audit log and monthly
    token quotas. OpenChamber is never the identity system.
-2. **Workspace links** — an owner/admin registers the reachable URL of each
+2. **Linked apps** — an owner/admin registers the reachable URL of each
    per-user OpenChamber instance on MoreHelm's **Linked apps** page
    (top bar) or with `POST /api/workspaces`:
 
@@ -112,10 +112,10 @@ The deployed composition, in order:
    not proxy OpenChamber or share its `wb_session` cookie; each container is
    isolated with its own config/data/SSH/workspace volumes.
 4. **Open Terminal panes for remote desktop** — the integrated remote control is
-   MoreHelm's device panes, not a workspace link: register the Open Terminal
+   MoreHelm's device panes, not a linked app: register the Open Terminal
    host as an `open-terminal` device (see [`docs/add-computers.md`](add-computers.md)), then use
    **Terminal**, **Files**, **Browser** and **Desktop** (live JPEG stream with a
-   screenshot fallback) for that machine. Add one `open-terminal` workspace link
+   screenshot fallback) for that machine. Add one `open-terminal` linked app
    only for convenience if members should open the Open Terminal web UI
    directly.
 
@@ -259,16 +259,16 @@ For an **MoreHelm-managed** instance the portal does the whole update:
   **Settings → Instance** (or passes one explicitly), pulls it with
   **Effective runtime → Pull** (`POST /api/admin/system/pull`), then confirms the
   separate primary action **Update OpenChamber image and recreate managed
-  workspaces** (`POST /api/admin/system/update {image}`). Every selected
+  apps** (`POST /api/admin/system/update {image}`). Every selected
   MoreHelm-provisioned `openchamber` row is recreated with the **same container
   name, loopback port mapping, four named data volumes and UI password** — only
   the image changes — and the `tailscale serve` rule is left in place, so the
-  workspace URL and the one-click sign-in keep working. The reply lists the
-  `updated` workspaces and any `failed` ones (a docker exit code, or a row with
+  app URL and the one-click sign-in keep working. The reply lists the
+  `updated` apps and any `failed` ones (a docker exit code, or a row with
   no usable sealed credential); a partial failure still answers `200`. External
   add-by-URL links and Open Terminal rows are never touched. The update is
   audited as `system.update` (image, counts, failed names only) and the panel
-  warns that each workspace is briefly offline. A recreated container boots
+  warns that each app is briefly offline. A recreated container boots
   asynchronously, so an **Open** in the first seconds can briefly answer `502` —
   retry. Nothing here is automatic or scheduled; the pull button only stages the
   image.

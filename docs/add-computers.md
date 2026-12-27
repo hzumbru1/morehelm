@@ -269,7 +269,7 @@ fast-forwards the checkout first. Either way the installer rebuilds the
 launcher, restarts the Open Terminal service or task, and keeps the token
 and data, so the hub doesn't need telling anything.
 On macOS/Linux the hub's managed OpenChamber update is
-**Settings → Instance → Update OpenChamber image and recreate managed workspaces**.
+**Settings → Instance → Update OpenChamber image and recreate managed apps**.
 
 ## Who can open Settings
 

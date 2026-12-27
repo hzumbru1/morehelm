@@ -694,7 +694,7 @@ export function HelpPanel({
               </li>
               <li>
                 Managed OpenChamber: Settings → Instance →{' '}
-                <strong>Update OpenChamber image and recreate managed workspaces</strong> (instance
+                <strong>Update OpenChamber image and recreate managed apps</strong> (instance
                 admin).
               </li>
               <li>
