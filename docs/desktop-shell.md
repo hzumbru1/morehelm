@@ -121,9 +121,8 @@ convention for a menu-bar app); Quit lives in the tray menu. The menu is:
 - **Quit MoreHelm**.
 
 The tray icon is a 44px template image (`src-tauri/icons/tray-icon@2x.png`,
-derived from the PWA icon) rendered monochrome so it follows light/dark
-menu-bar appearance. A purpose-drawn monochrome mark is listed under
-*Known limitations*.
+the mark without its tile) rendered monochrome so it follows light/dark
+menu-bar appearance.
 
 ## Quick entry
 
@@ -370,8 +369,8 @@ Packaging is wired, not yet run on those OSes:
 
 - `tauri.conf.json` now lists all bundle targets —
   `["app", "dmg", "nsis", "msi", "appimage", "deb"]` — and the Windows
-  bundler's `icons/icon.ico` exists (generated from `icon.png` with
-  `tauri icon`; the Android/iOS extras it also emitted were removed). The
+  bundler's `icons/icon.ico` exists (generated with
+  `scripts/generate-icons.mjs`). The
   bundler only emits the targets for the OS it runs on, so one
   `tauri build` per runner covers each platform.
 - The keychain code already abstracts the store (`keyring` → Credential
@@ -431,8 +430,6 @@ session):
 - Windows and Linux desktop bundles require native OS runners with
   `TAURI_SIGNING_PRIVATE_KEY` configured in CI secrets to produce signed
   updater artifacts.
-- The tray icon currently uses a monochrome scaled copy of the app icon
-  rather than a purpose-drawn vector mark.
 - Update checks are manual (*Check for Updates…*); there is no background
   scheduled update poll.
 - Automated UI/E2E harnesses for `setup.js`, tray interactions, and full
