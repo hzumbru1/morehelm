@@ -34,7 +34,8 @@ A page that opens while a reply is running follows it from the start. It asks
 
 Either way the page then reads the history again, so nothing that changed since
 it opened is missed. A page that loses its connection asks the same question
-until it is back. If a prompt is refused because a reply is already running,
+until it is back, and says so if that takes more than about 20 seconds. If a
+prompt is refused because a reply is already running,
 the text goes back into the message box and the page follows that reply.
 
 ## How it is shown

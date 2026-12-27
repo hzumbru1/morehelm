@@ -90,6 +90,16 @@ test('a finished reply is replaced only once the hub has saved all of it', () =>
   assert.equal(savedReplyArrived([...old, steps], ''), true)
 })
 
+test('a finished reply is not shown twice when the next prompt has already started', () => {
+  const next = [
+    { id: 'u1', role: 'user', content: 'go' },
+    { id: 'a1', role: 'assistant', content: 'Done.' },
+    { id: 'u2', role: 'user', content: 'go' },
+  ]
+  assert.equal(savedReplyArrived(next, 'Done.', 'u1'), true)
+  assert.equal(savedReplyArrived(next, 'Done.', 'u2'), false)
+})
+
 test('the saved part of a reply that is still running is left out', () => {
   const before = [
     { role: 'user', content: 'hi' },

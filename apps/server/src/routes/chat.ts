@@ -1862,7 +1862,7 @@ export function registerChatRoutes(
         }
       }
 
-      await startRunInternal({
+      const started = await startRunInternal({
         actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
         conversation,
         text,
@@ -1872,7 +1872,12 @@ export function registerChatRoutes(
         ip: clientIp(request),
         hubOrigin: resolveHubOrigin(),
       })
-      return reply.code(202).send({ ok: true, queued: false, conversationId: conversation.id })
+      return reply.code(202).send({
+        ok: true,
+        queued: false,
+        conversationId: conversation.id,
+        messageId: started.userMessageId,
+      })
     } catch (err) {
       return sendError(reply, err)
     }
@@ -3322,7 +3327,7 @@ export function registerChatRoutes(
             `the device isn't reachable right now (${health.error ?? 'unavailable'}), so nothing was changed — try regenerating again when it's back`,
           )
         }
-        await startRun({
+        const started = await startRunInternal({
           actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
           conversation,
           text: plan.restoredText,
@@ -3346,6 +3351,7 @@ export function registerChatRoutes(
         return reply.code(202).send({
           ok: true,
           conversationId: conversation.id,
+          messageId: started.userMessageId,
           removedCount: plan.idsToDelete.length,
           restoredText: plan.restoredText,
           ...(plan.restoredAttachments.length > 0
@@ -3481,8 +3487,11 @@ export function registerChatRoutes(
       if (onlyActive) {
         while (registry.isStartReserved(conversationId) || savingRuns.has(conversationId)) {
           await sleep(RUN_POLL_MS)
+          if (reply.raw.destroyed) return reply.code(204).send()
+          // Access can end during the wait: signed out, unshared or deleted.
+          await requireSession(db, request)
+          await requireVisibleConversationRow(db, session.org.id, session.user.id, conversationId)
         }
-        if (reply.raw.destroyed) return reply.code(204).send()
       }
       const existingSet = subscribers.get(conversationId)
       if (existingSet) {

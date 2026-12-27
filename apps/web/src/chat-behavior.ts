@@ -81,14 +81,18 @@ export function withoutLastReply<T extends { role: string }>(loaded: readonly T[
 /**
  * Whether a freshly loaded transcript already holds the reply this tab watched
  * finish. A reply split by a compaction arrives as several messages after the
- * prompt, so their text is added up.
+ * prompt, so their text is added up. The hub saves a reply before it stores the
+ * next prompt, so a later prompt than `promptId` also means the reply is there.
  */
 export function savedReplyArrived(
-  loaded: readonly { role: string; content: string }[],
+  loaded: readonly { id: string; role: string; content: string }[],
   localText: string,
+  promptId: string | null = null,
 ): boolean {
+  const asked = withoutLastReply(loaded)
+  if (promptId !== null && asked.at(-1)?.id !== promptId) return true
   const saved = loaded
-    .slice(withoutLastReply(loaded).length)
+    .slice(asked.length)
     .filter((message) => message.role === 'assistant')
   const savedLength = saved.reduce((sum, message) => sum + message.content.length, 0)
   return saved.length > 0 && savedLength >= localText.length

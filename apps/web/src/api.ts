@@ -5929,6 +5929,7 @@ export function regenerateConversationMessage(
 ): Promise<{
   ok: boolean
   conversationId: string
+  messageId: string
   removedCount: number
   restoredText: string
   restoredAttachments?: ChatAttachment[]

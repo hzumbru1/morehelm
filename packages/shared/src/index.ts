@@ -861,6 +861,8 @@ export interface PromptResult {
   ok: boolean
   queued: boolean
   conversationId: string
+  /** The stored prompt, when a run started. */
+  messageId?: string
   queuedPrompt?: QueuedPrompt
 }
 

@@ -335,6 +335,68 @@ describe('chat with the mock harness', () => {
     await events.done
   })
 
+  it('does not show a run to someone who lost access while waiting for it', async () => {
+    const bob = await registerUser(app, 'bob@example.com', 'Bob')
+    await db.run('UPDATE memberships SET org_id = $1 WHERE user_id = $2', [alice.orgId, bob.id])
+    const share = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/share`,
+      headers: { cookie: alice.cookie },
+      payload: { userId: bob.id },
+    })
+    expect(share.statusCode).toBe(200)
+    const release = holdWrite((sql) => sql.includes('INSERT INTO checkpoints'))
+    const sent = postPrompt(app, alice, conversation.id, 'hello')
+    while ((await getMessages(app, bob, conversation.id)).length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const controller = new AbortController()
+    const following = fetch(`${baseUrl}/api/conversations/${conversation.id}/events?active=1`, {
+      headers: { cookie: bob.cookie },
+      signal: controller.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const unshare = await app.inject({
+      method: 'DELETE',
+      url: `/api/conversations/${conversation.id}/share/${bob.id}`,
+      headers: { cookie: alice.cookie },
+    })
+    expect(unshare.statusCode).toBe(200)
+    release()
+    expect(await sent).toBe(202)
+    expect((await following).status).toBe(404)
+    controller.abort()
+  })
+
+  it('names the stored prompt when it accepts one', async () => {
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversation.id}/prompt`,
+      headers: { cookie: alice.cookie },
+      payload: { text: 'hello' },
+    })
+    expect(accepted.statusCode).toBe(202)
+    const [prompt] = await getMessages(app, alice, conversation.id)
+    expect(accepted.json()).toMatchObject({ messageId: prompt?.id })
+    await finishActiveMockPrompt(app, alice, conversation.id)
+
+    const regenerate = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/messages/${prompt?.id}/regenerate`,
+        headers: { cookie: alice.cookie },
+      })
+    let again = await regenerate()
+    // The first run is still being recorded.
+    while (again.statusCode === 409) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      again = await regenerate()
+    }
+    expect(again.statusCode).toBe(202)
+    const [replaced] = await getMessages(app, alice, conversation.id)
+    expect(again.json()).toMatchObject({ messageId: replaced?.id })
+    await finishActiveMockPrompt(app, alice, conversation.id)
+  })
 
   it('streams a mock run, approves the permission, and persists message + usage', async () => {
     const events = await openEvents(baseUrl, alice, conversation.id)
