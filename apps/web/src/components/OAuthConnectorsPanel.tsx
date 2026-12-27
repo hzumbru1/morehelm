@@ -4,11 +4,10 @@ import {
   OAUTH_CONNECTOR_PRESETS,
   findOAuthConnectorPreset,
   isNativeOAuthConnectorProvider,
-  type NativeOAuthConnectorProvider,
   type OAuthConnectorPreset,
   type OAuthConnectorProvider,
 } from '@morehelm/shared'
-import { Banner, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 
 function readCsrfCookie(): string {
   const match = /(?:^|;\s*)morehelm_csrf=([^;]+)/.exec(document.cookie)
@@ -75,6 +74,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
   const [scopes, setScopes] = useState(DEFAULT_PRESET.recommendedScopes.join(' '))
   const [mcpUrl, setMcpUrl] = useState('')
   const [saving, setSaving] = useState(false)
+  const [adding, setAdding] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -111,16 +111,6 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
     [tenantId],
   )
 
-  useEffect(() => {
-    const onSelectPreset = (event: Event) => {
-      const detail = (event as CustomEvent<NativeOAuthConnectorProvider>).detail
-      const preset = findOAuthConnectorPreset(detail)
-      if (preset) applyPreset(preset)
-    }
-    window.addEventListener('morehelm:select-oauth-preset', onSelectPreset)
-    return () => window.removeEventListener('morehelm:select-oauth-preset', onSelectPreset)
-  }, [applyPreset])
-
   const applyEntraTenant = () => {
     const t = tenantId.trim() || 'common'
     setProvider('microsoft')
@@ -155,7 +145,8 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
         }),
       })
       setClientSecret('')
-      setNotice('OAuth connector app saved.')
+      setAdding(false)
+      setNotice('Added. Choose Connect to sign in with your own account.')
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save OAuth connector app')
@@ -186,7 +177,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       await apiFetch(`/api/oauth-connectors/apps/${encodeURIComponent(appId)}/connection`, {
         method: 'DELETE',
       })
-      setNotice('Disconnected and deleted your stored OAuth tokens.')
+      setNotice('Disconnected.')
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disconnect')
@@ -202,7 +193,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       await apiFetch(`/api/oauth-connectors/apps/${encodeURIComponent(appId)}`, {
         method: 'DELETE',
       })
-      setNotice('OAuth connector app removed.')
+      setNotice('Removed.')
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove app')
@@ -214,25 +205,15 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
   const activePreset = findOAuthConnectorPreset(provider)
 
   return (
-    <div id="oauth-connectors-section">
       <SectionCard
-        title="OAuth Connectors (Org-Managed, Per-User Tokens)"
-        ariaLabel="OAuth Connectors"
-        description="Admins register an OAuth 2.1 + PKCE app once for Microsoft 365, Google Workspace, GitHub, Slack, Notion, Linear, or any standard provider. Each member connects under their own account; tokens stay sealed on the hub under INSTANCE_SECRET_KEY, invalidate automatically if app endpoints or scopes change, and delete immediately on disconnect or offboarding."
-      >
-        <p className="muted small settings-zero-margin">
-          <strong>Hub-terminated MCP proxy:</strong> Tokens stay sealed on the hub and never reach
-          device processes. Opt in per conversation from the chat Tools menu (or mention{' '}
-          <code>@slug</code> in chat). Native providers (Microsoft 365, Google Workspace, GitHub,
-          Slack, Notion, Linear) expose built-in read &amp; approval-gated write tools with no
-          external MCP URL required.
-        </p>
-        {data?.callbackUrl ? (
-          <p className="muted small settings-zero-margin settings-break-all">
-            Redirect URI (register this in your OAuth app): <code>{data.callbackUrl}</code>
-          </p>
+        title="Apps"
+        description="Connect your own accounts, such as Google or GitHub. Then choose the app in a chat from the + menu, or type @ and its name."
+        actions={canManageOrg ? (
+          <Button variant={data?.apps.length ? 'secondary' : 'primary'} size="sm" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+            {adding ? 'Close' : 'Add an app'}
+          </Button>
         ) : null}
-
+      >
         {error ? <Banner tone="danger">{error}</Banner> : null}
         {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
@@ -246,8 +227,6 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                   <div className="settings-item-main">
                     <div className="settings-item-title-row">
                       <strong>{app.name}</strong>
-                      <Tag tone="neutral">{preset?.shortLabel ?? app.provider}</Tag>
-                      {isNative ? <Tag tone="accent">Built-in hub tools</Tag> : null}
                       <Tag tone={app.connection.connected ? 'ok' : 'neutral'}>
                         {app.connection.connected ? 'Connected' : 'Not connected'}
                       </Tag>
@@ -255,25 +234,11 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                     {isNative && preset ? (
                       <div className="muted small">{preset.builtInToolsSummary}</div>
                     ) : null}
-                    {app.scopes.length > 0 ? (
-                      <div className="muted small settings-break-all">
-                        Scopes: {app.scopes.join(', ')}
-                      </div>
-                    ) : null}
-                    <div className="muted small settings-break-all">
-                      Auth: <code>{app.authorizationUrl}</code> · Token: <code>{app.tokenUrl}</code>
-                      {app.mcpUrl ? (
-                        <>
-                          {' '}
-                          · MCP: <code>{app.mcpUrl}</code>
-                        </>
-                      ) : null}
-                    </div>
                   </div>
                   <ButtonGroup>
                     <button
                       type="button"
-                      className="secondary small"
+                      className={app.connection.connected ? 'ghost small' : 'primary small'}
                       disabled={busyId === app.id}
                       onClick={() => void handleConnect(app.id)}
                     >
@@ -306,20 +271,28 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
           </ul>
         ) : data ? (
           <EmptyState
-            title="No OAuth connector apps configured yet"
-            description="Pick a 1-click provider preset below to register an OAuth 2.1 + PKCE app so members can connect their own accounts."
+            title="No apps yet"
+            description={canManageOrg ? 'Add one, and everyone can connect their own account to it.' : 'An owner or admin adds them, and then you can connect your account here.'}
           />
         ) : null}
 
-        {canManageOrg ? (
+        {canManageOrg && adding ? (
           <form className="member-form" onSubmit={(e) => void handleCreate(e)}>
             <div className="field field-wide">
-              <strong>Add OAuth Connector App</strong>
+              <strong>Add an app</strong>
+              <span className="muted small">
+                Each app needs to be registered once on its own website, so it knows this hub.
+              </span>
+              {data?.callbackUrl ? (
+                <span className="muted small settings-break-all">
+                  When it asks for a redirect or callback address, use <code>{data.callbackUrl}</code>
+                </span>
+              ) : null}
             </div>
 
             <div className="field field-wide">
               <div className="settings-stack-sm">
-                <span className="muted small">1-click provider presets (pre-fills URLs &amp; recommended scopes):</span>
+                <span className="muted small">Choose the app:</span>
                 <ButtonGroup>
                   {OAUTH_CONNECTOR_PRESETS.map((preset) => (
                     <button
@@ -428,7 +401,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                 autoComplete="new-password"
                 value={clientSecret}
                 onChange={(e) => setClientSecret(e.target.value)}
-                placeholder="Sealed under INSTANCE_SECRET_KEY"
+                placeholder="Stored encrypted"
               />
             </div>
             <div className="field">
@@ -451,12 +424,11 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
             </div>
             <div className="member-form-actions">
               <button type="submit" className="primary" disabled={saving}>
-                {saving ? 'Saving…' : 'Save OAuth app'}
+                {saving ? 'Saving…' : 'Add app'}
               </button>
             </div>
           </form>
         ) : null}
       </SectionCard>
-    </div>
   )
 }

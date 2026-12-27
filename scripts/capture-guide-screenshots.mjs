@@ -418,17 +418,19 @@ try {
   )
   await shot('09-settings-people')
 
-  // Settings -> Skills & plugins (Radix ui/Tabs)
-  await clickText('section[aria-label="Settings"] [role="tab"]', 'Skills & plugins')
-  await waitFor(`!!document.querySelector('input[placeholder*="release-check"]')`, 'skills panel')
-  await setInput('input[placeholder*="release-check"]', 'security-review')
-  await setInput('input[placeholder="Display name"]', 'Security Review')
+  // Settings -> Apps & tools -> Skills (Radix ui/Tabs)
+  await clickText('section[aria-label="Settings"] [role="tab"]', 'Apps & tools')
+  await clickText('section[aria-label="Settings"] [role="tab"]', 'Skills')
+  await clickText('section[aria-label="Settings"] button', 'New skill')
+  await waitFor(`!!document.querySelector('input[aria-label="Skill slug"]')`, 'skill form')
+  await setInput('input[aria-label="Skill slug"]', 'security-review')
+  await setInput('input[aria-label="Skill display name"]', 'Security Review')
   await setInput(
     'section[aria-label="Settings"] textarea',
     '# Security Review\nCheck RBAC, org scoping, and secret hygiene before approving any PR.',
   )
-  await clickText('section[aria-label="Settings"] button[type="submit"]', 'Save org skill')
-  await waitFor(`document.body.textContent.includes('Saved org skill')`, 'skill saved')
+  await clickText('section[aria-label="Settings"] button[type="submit"]', 'Save skill')
+  await waitFor(`document.body.textContent.includes('Saved Security Review')`, 'skill saved')
   await shot('10-settings-skills-plugins')
 
   // Settings -> Workspace -> Governance (Radix nested ui/Tabs)

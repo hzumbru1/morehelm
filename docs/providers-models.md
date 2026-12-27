@@ -370,8 +370,8 @@ channel as credential delivery:
 - Deleting a definition, disabling it, or changing its target takes the
   delivered entry off every device the hub can reach, right then. A device
   that's off, disconnected, or holding a hand-edited entry keeps its delivery
-  row, marked stale with the reason, so the Providers tab can still offer
-  Remove (`definitionDeleted` in the status) and the retry described below can
+  row, marked stale with the reason, so Apps & tools can still offer to
+  sync it away (`definitionDeleted` in the status) and the retry described below can
   still find it. The hub won't deliver a disabled server at all: writing
   `"disabled": true` used to be the documented way to turn one off on a
   device, and it left the plaintext secrets sitting in that device's config.
@@ -389,7 +389,7 @@ stored environment/headers map from the UI is not offered: edit replaces
 the map when new values are entered and keeps the stored ones when the
 field is left blank; delete the definition and recreate it to clear them.
 
-**Per-device MCP status** in the Providers tab comes from the hub rows, not
+**Per-device MCP status** in Settings → Apps & tools comes from the hub rows, not
 from reading the device config: `GET /api/devices/:deviceId/mcp` carries
 one row per hub definition (plus surviving deliveries of deleted
 definitions) with `enabled`, `selected`, `delivered`, `deliveredEnabled`,

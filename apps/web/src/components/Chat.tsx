@@ -2647,7 +2647,7 @@ export function Chat({
         id: `mcp:${srv.name}`,
         name: srv.displayName ?? srv.name,
         description: mcpRemoteDevice
-          ? 'Managed on device (Settings → Skills & plugins)'
+          ? 'Managed on device (Settings → Apps & tools)'
           : `${srv.type}${target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''}`,
         enabled: (enabledMcps ?? []).includes(srv.name),
         disabled: mcpRemoteDevice || conversation.harness !== 'opencode',
@@ -4655,7 +4655,7 @@ export function Chat({
           ) : mcpRemoteDevice && visibleMcps.length > 0 ? (
             <Banner tone="accent" role="status">
               Device MCP servers run directly on {device?.name ?? 'your device'} (configured in
-              Settings → Skills &amp; plugins). Hub connectors below stay proxied through the hub.
+              Settings → Apps &amp; tools). Hub connectors below stay proxied through the hub.
             </Banner>
           ) : null}
           {visibleMcps.length + deletedMcps.length > 0 ? (

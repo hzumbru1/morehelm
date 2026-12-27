@@ -434,15 +434,8 @@ export function App() {
   const showWorkspacesNav = Boolean(
     session?.workspacesEnabled || openErrorCode !== null || pane === 'workspaces',
   )
-  // Settings is open to workspace owners/admins *and* the deployment's
-  // instance admin (a server seat independent of the org role). Only
-  // owners/admins get the Members tab; an instance-admin-only account lands on
-  // the Instance tab and never calls /api/members.
-  // The panel's Instance tab is gated separately: it is only offered once
-  // GET /api/admin/settings succeeds for the deployment's instance admin (the
-  // first account that registered), so org admins without that seat never see it.
-  const canViewSettings =
-    canViewAudit || session?.instanceAdmin === true || desktopApp || pendingMcpbFile !== null
+  // Settings is open to every member: Apps & tools is for everyone, and the
+  // panel hides the tabs this account can't use.
 
   // Load org data once signed in AND legal terms are accepted (#5).
   const termsAccepted = legalAcceptance?.accepted === true
@@ -554,8 +547,7 @@ export function App() {
   // Close the pane if permissions or device capabilities change.
   useEffect(() => {
     if (pane === 'desktop' && !desktopAvailable) setPane(null)
-    if (pane === 'settings' && !canViewSettings) setPane(null)
-  }, [pane, desktopAvailable, canViewSettings])
+  }, [pane, desktopAvailable])
 
   // On phones the sidebar is an off-canvas drawer; Escape closes it.
   useEffect(() => {
@@ -1229,15 +1221,26 @@ export function App() {
     }
   }, [authState.status, pendingConversationId, selectedConversationId])
 
-  // Route an OS `.mcpb` desktop file handoff to Settings -> Skills & plugins
+  // Route an OS `.mcpb` desktop file handoff to Settings -> Apps & tools
   // once signed in and legal terms are accepted. Non-admins still see only the
   // read-only admin-required notice inside McpExtensionsGallery.
   useEffect(() => {
     if (!session || !termsAccepted || !pendingMcpbFile) return
-    setSettingsInitialTab('skills')
+    setSettingsInitialTab('tools')
     setPane('settings')
     setNavOpen(false)
   }, [session?.user.id, termsAccepted, pendingMcpbFile])
+
+  // Signing in to an app (Google, GitHub, …) comes back here: show it connected.
+  useEffect(() => {
+    if (!session || !termsAccepted) return
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('oauth_connected')) return
+    url.searchParams.delete('oauth_connected')
+    window.history.replaceState(window.history.state, '', url)
+    setSettingsInitialTab('tools')
+    setPane('settings')
+  }, [session?.user.id, termsAccepted])
 
   // Focus Chat whenever a native OS folder drop arrives from the desktop shell.
   useEffect(() => {
@@ -1278,20 +1281,12 @@ export function App() {
         break
       }
       case 'extensions': {
-        if (canViewSettings) {
-          setSettingsInitialTab('skills')
-          setPane('settings')
-        } else {
-          setPane('account')
-        }
+        setSettingsInitialTab('tools')
+        setPane('settings')
         break
       }
       case 'settings': {
         if (parsed.section === 'account') {
-          setPane('account')
-          break
-        }
-        if (!canViewSettings) {
           setPane('account')
           break
         }
@@ -1304,8 +1299,8 @@ export function App() {
           setSettingsInitialTab('members')
         } else if ((section === 'providers' || section === 'models') && canViewAudit) {
           setSettingsInitialTab('providers')
-        } else if (section === 'skills' || section === 'plugins' || section === 'extensions') {
-          setSettingsInitialTab('skills')
+        } else if (section === 'skills' || section === 'plugins' || section === 'extensions' || section === 'tools') {
+          setSettingsInitialTab('tools')
         } else if (section === 'workspace' && canViewAudit) {
           setSettingsInitialTab('workspace')
         } else if (
@@ -1344,7 +1339,6 @@ export function App() {
     conversations,
     projects,
     canViewAudit,
-    canViewSettings,
     desktopApp,
   ])
 
@@ -1643,18 +1637,16 @@ export function App() {
 
           <div className="sidebar-footer">
             <div className="sidebar-footer-tools">
-              {canViewSettings ? (
-                <button
-                  type="button"
-                  className={pane === 'settings' ? 'sidebar-footer-btn active' : 'sidebar-footer-btn'}
-                  aria-label="Settings"
-                  aria-pressed={pane === 'settings'}
-                  onClick={() => togglePane('settings')}
-                >
-                  <SettingsIcon />
-                  <span>Settings</span>
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className={pane === 'settings' ? 'sidebar-footer-btn active' : 'sidebar-footer-btn'}
+                aria-label="Settings"
+                aria-pressed={pane === 'settings'}
+                onClick={() => togglePane('settings')}
+              >
+                <SettingsIcon />
+                <span>Settings</span>
+              </button>
 
               <Popover
                 trigger={
@@ -2058,7 +2050,7 @@ export function App() {
             />
           ) : null}
 
-          {pane === 'settings' && canViewSettings ? (
+          {pane === 'settings' ? (
             <SettingsPanel
               initialTab={settingsInitialTab}
               initialWorkspaceTab={settingsInitialWorkspaceTab}
@@ -2146,7 +2138,6 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         conversations={conversations}
         devices={runnableDevices}
-        canViewSettings={canViewSettings}
         canViewAudit={canViewAudit}
         canViewInstance={session.instanceAdmin === true}
         workspacesEnabled={showWorkspacesNav}

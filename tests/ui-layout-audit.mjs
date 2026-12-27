@@ -1241,7 +1241,7 @@ async function main() {
       }),
     })
     // Seed an approved .mcpb extension with user_config metadata, a zero-config MCP extension,
-    // and a native Google Workspace OAuth app so OAuth presets + Extensions Gallery + Enable modal are audited live.
+    // and a native Google Workspace OAuth app so the Apps & tools page is audited with real entries.
     await fetch(`${baseUrl}/api/mcp/servers/acme-crm`, {
       method: 'PUT',
       headers: apiHeaders,
@@ -1839,28 +1839,46 @@ async function main() {
 
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '16-settings-providers-desktop', results)
-    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
-    await page.sleep(200)
-    await auditView(page, '16c-oauth-presets-desktop', results)
-    await page.eval(`document.querySelector('[aria-label="Workspace Extensions Gallery"]')?.scrollIntoView({ block: 'start' })`)
-    await page.sleep(200)
-    await auditView(page, '16d-mcp-extensions-gallery-desktop', results)
-    await page.eval(`(() => {
-      const card = document.querySelector('[aria-label="Workspace Extensions Gallery"]');
-      const btn = card ? Array.from(card.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Enable' && !b.disabled) : null;
-      if (btn) btn.click();
-    })()`)
-    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'MCP extension enable modal')
-    await page.sleep(150)
-    await auditView(page, '16e-mcp-extension-enable-modal-desktop', results)
-    await page.pressEscape()
-    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'MCP extension enable modal closed')
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = b.scrollHeight; })()`)
     await auditView(page, '16b-settings-providers-bottom-desktop', results)
     await page.eval(`(() => { const b = document.querySelector('.settings-body'); if (b) b.scrollTop = 0; })()`)
 
-    await page.clickText('[role="tab"]', 'Skills & plugins')
-    await auditView(page, '17-settings-skills-desktop', results)
+    // Apps & tools: each tab, plus adding and turning on an MCP server
+    await page.clickText('[role="tab"]', 'Apps & tools')
+    await auditView(page, '16c-tools-apps-desktop', results)
+    await page.clickText('.settings-body button', 'Add an app')
+    await auditView(page, '16c2-tools-add-app-desktop', results)
+    await page.clickText('[role="tab"]', 'MCP servers')
+    await page.waitFor(`document.querySelector('.settings-body')?.textContent.includes('Acme CRM')`, 'MCP server list')
+    await auditView(page, '16d-tools-mcp-desktop', results)
+    await page.clickText('.settings-body button', 'Turn on')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'turn on dialog')
+    await page.sleep(150)
+    await auditView(page, '16e-tools-mcp-turn-on-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'turn on dialog closed')
+    await page.clickText('.settings-body button', 'Your key')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'key dialog')
+    await page.sleep(150)
+    await auditView(page, '16f-tools-mcp-key-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'key dialog closed')
+    await page.clickText('.settings-body button', 'Add MCP servers')
+    await page.sleep(150)
+    await auditView(page, '16g-tools-mcp-add-desktop', results)
+    await page.clickText('.settings-body button', 'Enter a command or address')
+    await page.waitFor(`!!document.querySelector('[role="dialog"]')`, 'add server dialog')
+    await page.sleep(150)
+    await auditView(page, '16h-tools-mcp-form-desktop', results)
+    await page.pressEscape()
+    await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'add server dialog closed')
+    await page.clickText('[role="tab"]', 'Skills')
+    await auditView(page, '17-tools-skills-desktop', results)
+    await page.clickText('.settings-body button', 'New skill')
+    await auditView(page, '17a-tools-new-skill-desktop', results)
+    await page.clickText('[role="tab"]', 'Plugins')
+    await page.clickText('.settings-body button', 'New plugin')
+    await auditView(page, '17b-tools-plugins-desktop', results)
 
     await page.clickText('[role="tab"]', 'Workspace')
     await auditView(page, '18-settings-workspace-quota-desktop', results)
@@ -1961,9 +1979,11 @@ async function main() {
     await page.openNavPane('Settings')
     await auditView(page, '35-settings-mobile', results)
     await page.clickText('[role="tab"]', 'Providers & models')
-    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
-    await page.sleep(200)
-    await auditView(page, '35b-settings-oauth-mobile', results)
+    await page.clickText('[role="tab"]', 'Apps & tools')
+    await auditView(page, '35b-tools-apps-mobile', results)
+    await page.clickText('[role="tab"]', 'MCP servers')
+    await page.waitFor(`document.querySelector('.settings-body')?.textContent.includes('Acme CRM')`, 'MCP server list on mobile')
+    await auditView(page, '35c-tools-mcp-mobile', results)
 
     await page.openNavPane('Account')
     await auditView(page, '36-account-mobile', results)
@@ -2054,13 +2074,14 @@ async function main() {
     await page.pressEscape()
     await page.waitFor(`!document.querySelector('[aria-label="Keyboard shortcuts"]')`, 'Keyboard shortcuts closed in light theme')
 
-    // Light Theme Settings (Providers, OAuth presets & Extensions Gallery, Governance, SCIM)
+    // Light Theme Settings (Providers, Apps & tools, Governance, SCIM)
     await page.openNavPane('Settings')
     await page.clickText('[role="tab"]', 'Providers & models')
     await auditView(page, '39-settings-providers-light', results)
-    await page.eval(`document.querySelector('#oauth-connectors-section')?.scrollIntoView({ block: 'start' })`)
-    await page.sleep(200)
-    await auditView(page, '39a-oauth-extensions-light', results)
+    await page.clickText('[role="tab"]', 'Apps & tools')
+    await page.clickText('[role="tab"]', 'MCP servers')
+    await page.waitFor(`document.querySelector('.settings-body')?.textContent.includes('Acme CRM')`, 'MCP server list in light theme')
+    await auditView(page, '39a-tools-mcp-light', results)
     await page.clickText('[role="tab"]', 'Workspace')
     await page.clickText('[role="tab"]', 'Governance')
     await auditView(page, '39b-settings-governance-light', results)

@@ -187,21 +187,7 @@
   color: var(--warn);
 }
 
-.mcp-starter-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border);
-  min-width: 0;
-}
 
-.mcp-starter-heading {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--text);
-}
 
 /* ----------------------------------------------------- .mcpb dropzone ---- */
 
@@ -470,64 +456,12 @@
 
 /* ---------------------------------------- MCP starter connector catalog -- */
 
-.mcp-catalog-toolbar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-}
 
-.mcp-catalog-search-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  min-width: 0;
-}
 
-.mcp-catalog-search {
-  flex: 1 1 240px;
-  min-width: 0;
-}
 
-.mcp-catalog-categories {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--btn-gap);
-  min-width: 0;
-}
 
-.mcp-catalog-filter-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.25;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--layer-02);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
 
-.mcp-catalog-filter-btn:hover:not(:disabled) {
-  background: var(--layer-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
 
-.mcp-catalog-filter-btn-active,
-.mcp-catalog-filter-btn-active:hover:not(:disabled) {
-  background: var(--accent-container);
-  border-color: var(--accent);
-  color: var(--on-accent-container);
-  font-weight: 600;
-}
 
 .mcp-catalog-grid {
   display: grid;
@@ -550,9 +484,6 @@
   min-width: 0;
 }
 
-.mcp-catalog-card-approved {
-  border-left: 3px solid var(--ok);
-}
 
 .mcp-catalog-card-body {
   display: flex;

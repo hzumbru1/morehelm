@@ -147,14 +147,15 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
     }
   }
 
+  if (!canManageOrg && !orgConfig?.enabled) return null
+
   const readTools = (conn?.tools ?? []).filter((t) => t.access === 'read')
   const writeTools = (conn?.tools ?? []).filter((t) => t.access === 'write')
 
   return (
-    <div id="activepieces-section">
     <SectionCard
-      title="Activepieces (Self-Hosted Connector Hub)"
-      description="Self-hosted MIT connector hub exposing 700+ apps (including Microsoft Outlook, Teams, SharePoint, OneDrive, Excel 365, and Word Documents) via MCP. Start it with docker compose --profile activepieces up -d."
+      title="Activepieces"
+      description="700+ more apps, through an Activepieces server you run yourself."
       actions={
         conn?.configured ? (
           <Tag tone="ok">Connected</Tag>
@@ -164,12 +165,9 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
       }
     >
       <p className="muted small settings-zero-margin">
-        <strong>Hub-terminated MCP proxy active:</strong> Enable Activepieces per conversation from
-        the chat Tools menu (or mention <code>@activepieces</code>). Your bearer token stays sealed
-        on the hub; write/action tools always prompt for in-chat approval and are blocked in Plan
-        mode. Activepieces still uses its own separate platform accounts (no SSO/SCIM sync), and
-        removing a member deletes their connection here without deleting their external Activepieces
-        account.
+        Choose it in a chat from the + menu, or type <code>@activepieces</code>. It asks before it
+        changes anything. Activepieces has its own accounts, so removing somebody here does not
+        remove them there.
       </p>
 
       {error ? <Banner tone="danger">{error}</Banner> : null}
@@ -212,9 +210,9 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
           ) : null}
 
           <div className="settings-subbox">
-            <strong className="small">Your personal Activepieces MCP connection</strong>
+            <strong className="small">Your connection</strong>
             <span className="muted small">
-              Owner-only inside MoreHelm: workspace admins cannot read, probe, or use your token.
+              Only you can use it. Admins can't see your token.
             </span>
             <input
               type="url"
@@ -280,6 +278,5 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
         </>
       )}
     </SectionCard>
-    </div>
   )
 }

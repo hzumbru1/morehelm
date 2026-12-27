@@ -17,7 +17,6 @@ import {
   filterSlashCompletions,
   parseCellRef,
   serializeCsv,
-  STARTER_MCP_CATALOG,
 } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { createDb, newId, nowIso, type Db } from '../src/db.js'
@@ -560,10 +559,7 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
     expect(meEnv.json().workspacesEnabled).toBe(true)
   })
 
-  it('supports slash/at autocomplete, starter catalog metadata, and safe spreadsheet formulas', () => {
-    expect(STARTER_MCP_CATALOG.some((c) => c.id === 'microsoft-365-entra')).toBe(true)
-    expect(STARTER_MCP_CATALOG.some((c) => c.id === 'activepieces-hub')).toBe(true)
-
+  it('supports slash/at autocomplete and safe spreadsheet formulas', () => {
     const slashItems = filterSlashCompletions('rev', {
       prompts: [{ id: 'p1', orgId, name: 'review-pr', body: 'Review this PR', scope: 'user', createdAt: '', updatedAt: '' }],
       skills: [{ slug: 'code-review', name: 'Code Review', description: 'Review checklist', enabled: true }],

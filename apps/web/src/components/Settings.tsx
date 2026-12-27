@@ -3,13 +3,10 @@ import type { ChangeEvent, FormEvent } from 'react'
 import type {
   Device,
   DeviceLocalProvider,
-  DeviceMcpStatus,
   DeviceProviders,
   DiscoveredModelServer,
   HubOpenTerminalStatus,
   LocalProviderKind,
-  McpServer,
-  NativeOAuthConnectorProvider,
   ProviderCredential,
   Role,
 } from '@morehelm/shared'
@@ -27,14 +24,11 @@ import {
   createMember,
   createOrgInvite,
   deleteDeviceLocalProvider,
-  deleteMcpServer,
   deleteProviderCredential,
   deliverLocalProviderToDevice,
-  deliverMcpServerToDevice,
   deliverProviderCredentialToDevice,
   errorMessage,
   getAdminSystemInfo,
-  getDeviceMcpStatus,
   discoverDeviceLocalProvider,
   scanDeviceLocalProviders,
   getDeviceProviders,
@@ -54,10 +48,8 @@ import {
   listMembers,
   listOrgInvites,
   listDeviceLocalProviders,
-  listMcpServers,
   listProviderCredentials,
   removeDeliveredLocalProvider,
-  removeDeliveredMcpServer,
   removeDeliveredProviderCredential,
   checkForUpgrades,
   hubIsHealthy,
@@ -69,7 +61,6 @@ import {
   revokeInstanceAdmin,
   restoreBackup,
   revokeOrgInvite,
-  saveMcpServer,
   sendTestEmail,
   setDeviceLocalProvider,
   setProviderCredential,
@@ -121,13 +112,8 @@ import {
 import { Hint } from './Hint.js'
 import { AuditPanel } from './Audit.js'
 import { OrgGovernancePanel } from './OrgGovernancePanel.js'
-import { OrgSkillsPlugins } from './OrgSkillsPlugins.js'
-import { ActivepiecesPanel } from './ActivepiecesPanel.js'
-import { OAuthConnectorsPanel } from './OAuthConnectorsPanel.js'
 import { SharedModelsPanel, type SharedModelDraft } from './SharedModelsPanel.js'
-import { McpImportPanel } from './McpImportPanel.js'
-import { McpExtensionsGallery } from './McpExtensionsGallery.js'
-import { WebSearchPanel } from './WebSearchPanel.js'
+import { AppsTools } from './AppsTools.js'
 import { ScimProvisioningPanel } from './ScimProvisioningPanel.js'
 import { ReauthFields } from './ReauthFields.js'
 import {
@@ -181,7 +167,7 @@ interface SettingsPanelProps {
 }
 
 /** Top-level sections of the Settings drawer, grouped by purpose. */
-export type SettingsTab = 'members' | 'providers' | 'skills' | 'workspace' | 'instance' | 'desktop'
+export type SettingsTab = 'members' | 'providers' | 'tools' | 'workspace' | 'instance' | 'desktop'
 
 /** Sub-sections of the Workspace group (quota, governance, SSO defaults, SCIM, audit log). */
 export type WorkspaceTab = 'quota' | 'governance' | 'sso' | 'scim' | 'audit'
@@ -363,7 +349,7 @@ export function SettingsPanel({
       ? 'instance'
       : desktopApp
         ? 'desktop'
-        : 'skills'
+        : 'tools'
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? defaultTab)
   useEffect(() => {
     if (initialTab !== undefined) setTab(initialTab)
@@ -497,46 +483,6 @@ export function SettingsPanel({
   // model catalog and the stored credentials are all refetched together.
   const [providersKey, setProvidersKey] = useState(0)
 
-  // Allows starter hub-connector actions inside Skills & plugins to switch to
-  // Providers & models, select an OAuth preset, and scroll straight to it.
-  const pendingConnectorNavRef = useRef<{
-    section: 'oauth-connectors' | 'activepieces'
-    oauthPresetProvider?: NativeOAuthConnectorProvider
-  } | null>(null)
-
-  const focusConnectorSection = (
-    section: 'oauth-connectors' | 'activepieces',
-    oauthPresetProvider?: NativeOAuthConnectorProvider,
-  ) => {
-    if (section === 'oauth-connectors' && oauthPresetProvider) {
-      window.dispatchEvent(
-        new CustomEvent('morehelm:select-oauth-preset', { detail: oauthPresetProvider }),
-      )
-    }
-    const id = section === 'activepieces' ? 'activepieces-section' : 'oauth-connectors-section'
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
-
-  const handleNavigateToConnector = (
-    section: 'oauth-connectors' | 'activepieces',
-    oauthPresetProvider?: NativeOAuthConnectorProvider,
-  ) => {
-    if (tab === 'providers') {
-      focusConnectorSection(section, oauthPresetProvider)
-      return
-    }
-    pendingConnectorNavRef.current = { section, oauthPresetProvider }
-    setTab('providers')
-  }
-
-  useEffect(() => {
-    if (tab !== 'providers') return
-    const pending = pendingConnectorNavRef.current
-    if (!pending) return
-    pendingConnectorNavRef.current = null
-    focusConnectorSection(pending.section, pending.oauthPresetProvider)
-  }, [tab])
-
   // Quota and SSO tabs: bumped by the header Refresh so their sections refetch.
   const [quotaKey, setQuotaKey] = useState(0)
   const [governanceKey, setGovernanceKey] = useState(0)
@@ -554,7 +500,7 @@ export function SettingsPanel({
       setTab((current) => {
         if (current !== 'instance') return current
         if (canManageMembers) return 'members'
-        return desktopApp ? 'desktop' : 'skills'
+        return desktopApp ? 'desktop' : 'tools'
       })
       return
     }
@@ -597,7 +543,7 @@ export function SettingsPanel({
       setTab((current) => {
         if (current === 'members' || current === 'providers' || current === 'workspace') {
           if (isInstanceAdmin !== false) return 'instance'
-          return desktopApp ? 'desktop' : 'skills'
+          return desktopApp ? 'desktop' : 'tools'
         }
         return current
       })
@@ -648,13 +594,12 @@ export function SettingsPanel({
   // flight (or after a 403) it is hidden, so no admin control flashes for a
   // plain org admin.
   const canSeeInstanceTab = instanceAccess === 'admin' || instanceAccess === 'unavailable'
-  const canSeeSkillsTab = canManageMembers || desktopApp || Boolean(stagedMcpbFile)
   const refreshing =
     tab === 'instance'
       ? instanceLoading
       : tab === 'desktop'
         ? desktopPrefsLoading
-        : tab === 'providers' || tab === 'workspace' || tab === 'skills'
+        : tab === 'providers' || tab === 'workspace' || tab === 'tools'
           ? false
           : loading
 
@@ -662,7 +607,7 @@ export function SettingsPanel({
     if (refreshing) return
     if (tab === 'instance') reloadInstance()
     else if (tab === 'desktop') setDesktopPrefsKey((key) => key + 1)
-    else if (tab === 'providers' || tab === 'skills') setProvidersKey((key) => key + 1)
+    else if (tab === 'providers' || tab === 'tools') setProvidersKey((key) => key + 1)
     else if (tab === 'workspace') {
       if (workspaceTab === 'quota') setQuotaKey((key) => key + 1)
       else if (workspaceTab === 'governance') setGovernanceKey((key) => key + 1)
@@ -1351,10 +1296,8 @@ export function SettingsPanel({
           : 'server-wide configuration'
         : tab === 'providers'
           ? 'providers & models'
-          : tab === 'skills'
-            ? canManageMembers
-              ? 'org skills, extensions & plugin bundles'
-              : 'workspace extensions'
+          : tab === 'tools'
+            ? 'what your agents can use'
             : tab === 'workspace'
               ? workspaceTab === 'quota'
                 ? 'monthly token limit'
@@ -1374,7 +1317,7 @@ export function SettingsPanel({
       <div className="drawer-header view-header">
         <strong>
           Settings{' '}
-          <Hint text="People: who belongs to this workspace and their roles (owners and admins only). Providers & models: each device's models, local endpoints, MCP servers and the stored provider API keys (owners and admins only). Workspace: this workspace's monthly token quota, SSO defaults and audit log. Instance: this server's SSO, audit retention, updates and provisioning images — offered only to the instance admin." />
+          <Hint text="People: who belongs to this workspace and their roles (owners and admins only). Providers & models: each computer's models, local model servers and the stored provider API keys (owners and admins only). Apps & tools: apps, MCP servers, skills and plugins your agents can use. Workspace: this workspace's monthly token quota, SSO defaults and audit log. Instance: this server's SSO, audit retention, updates and provisioning images — offered only to the instance admin." />
         </strong>
         <span className="muted small">{headerDetail}</span>
         <Tabs
@@ -1395,21 +1338,19 @@ export function SettingsPanel({
             {canManageMembers ? (
               <TabsTrigger
                 value="providers"
-                title="Providers and models per device, local endpoints, MCP servers and stored provider API keys"
+                title="Models on each computer, local model servers and stored provider API keys"
                 onClick={() => setTab('providers')}
               >
                 Providers &amp; models
               </TabsTrigger>
             ) : null}
-            {canSeeSkillsTab ? (
-              <TabsTrigger
-                value="skills"
-                title="Workspace extensions, .mcpb bundles, and org-managed SKILL.md skills"
-                onClick={() => setTab('skills')}
-              >
-                Skills &amp; plugins
-              </TabsTrigger>
-            ) : null}
+            <TabsTrigger
+              value="tools"
+              title="Apps, MCP servers, skills and plugins your agents can use"
+              onClick={() => setTab('tools')}
+            >
+              Apps &amp; tools
+            </TabsTrigger>
             {canManageMembers ? (
               <TabsTrigger
                 value="workspace"
@@ -1454,8 +1395,8 @@ export function SettingsPanel({
                     ? 'Reload the instance settings'
                     : tab === 'providers'
                       ? 'Reload the providers, models and stored keys'
-                      : tab === 'skills'
-                        ? 'Reload extensions, org skills and plugin bundles'
+                      : tab === 'tools'
+                        ? 'Reload apps and tools'
                         : tab === 'workspace'
                           ? workspaceTab === 'quota'
                             ? 'Reload the quota'
@@ -1493,39 +1434,18 @@ export function SettingsPanel({
             onInstallUpdate={() => installDesktopUpdate()}
             availableUpdate={availableUpdate}
           />
-        ) : tab === 'skills' && canSeeSkillsTab ? (
-          <>
-            <McpExtensionsGallery
-              currentUserId={currentUserId}
-              refreshKey={providersKey}
-              canManageAllowlist={canManageMembers}
-              stagedMcpbFile={stagedMcpbFile}
-              onStagedMcpbConsumed={onStagedMcpbConsumed}
-              onNavigateToConnector={handleNavigateToConnector}
-              onEnabled={() => setProvidersKey((k) => k + 1)}
-            />
-            {canManageMembers ? <OrgSkillsPlugins /> : null}
-          </>
+        ) : tab === 'tools' ? (
+          <AppsTools
+            currentUserId={currentUserId}
+            canManage={canManageMembers}
+            refreshKey={providersKey}
+            stagedMcpbFile={stagedMcpbFile}
+            onStagedMcpbConsumed={onStagedMcpbConsumed}
+          />
         ) : tab === 'instance' || (!canManageMembers && !desktopApp) ? (
           instanceContent
         ) : tab === 'providers' && canManageMembers ? (
-          <>
-            <ProvidersSettings refreshKey={providersKey} currentUserId={currentUserId} />
-            <ActivepiecesPanel canManageOrg={Boolean(canManageMembers)} />
-            <OAuthConnectorsPanel canManageOrg={Boolean(canManageMembers)} />
-            <McpExtensionsGallery
-              currentUserId={currentUserId}
-              refreshKey={providersKey}
-              canManageAllowlist={canManageMembers}
-              onNavigateToConnector={handleNavigateToConnector}
-              defaultStarterCatalogOpen={false}
-              onEnabled={() => setProvidersKey((k) => k + 1)}
-            />
-            <WebSearchPanel canManageOrg={Boolean(canManageMembers)} />
-            {canManageMembers ? (
-              <McpImportPanel onImported={() => setProvidersKey((k) => k + 1)} />
-            ) : null}
-          </>
+          <ProvidersSettings refreshKey={providersKey} currentUserId={currentUserId} />
         ) : tab === 'workspace' && canManageMembers ? (
           <>
             <Tabs
@@ -1637,10 +1557,7 @@ interface ProvidersSettingsProps {
  * the models and the keys, the device's local providers (Ollama / LM Studio
  * / vLLM / custom OpenAI-compatible endpoints): a per-device endpoint whose
  * models join the picker, delivered to a remote device's OpenCode config or
- * handed to local runs through the agent environment. Below that, MCP
- * servers: hub-managed connector definitions (local command or
- * remote URL, sealed where they carry secrets) that can be delivered into a
- * remote device's OpenCode config so its agent can use their tools.
+ * handed to local runs through the agent environment.
  */
 export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettingsProps) {
   const [devices, setDevices] = useState<Device[] | null>(null)
@@ -1674,23 +1591,6 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     retry: () => void
   } | null>(null)
   const [providersRefresh, setProvidersRefresh] = useState(0)
-  const [mcpServers, setMcpServers] = useState<McpServer[] | null>(null)
-  const [mcpServersError, setMcpServersError] = useState('')
-  const [mcpStatus, setMcpStatus] = useState<DeviceMcpStatus[] | null>(null)
-  const [mcpStatusError, setMcpStatusError] = useState('')
-  const [mcpName, setMcpName] = useState('')
-  const [mcpType, setMcpType] = useState<'local' | 'remote'>('local')
-  const [mcpCommand, setMcpCommand] = useState('')
-  const [mcpUrl, setMcpUrl] = useState('')
-  const [mcpEnvText, setMcpEnvText] = useState('')
-  const [mcpHeadersText, setMcpHeadersText] = useState('')
-  const [mcpEnabled, setMcpEnabled] = useState(true)
-  const [editingMcp, setEditingMcp] = useState<string | null>(null)
-  const [mcpSaving, setMcpSaving] = useState(false)
-  const [mcpFormError, setMcpFormError] = useState('')
-  const [mcpBusy, setMcpBusy] = useState<string | null>(null)
-  const [confirmingMcpRemove, setConfirmingMcpRemove] = useState<string | null>(null)
-  const [confirmingMcpDelete, setConfirmingMcpDelete] = useState<string | null>(null)
   const [localProviders, setLocalProviders] = useState<DeviceLocalProvider[] | null>(null)
   const [localProvidersError, setLocalProvidersError] = useState('')
   const [lpKind, setLpKind] = useState<LocalProviderKind>('ollama')
@@ -1821,48 +1721,6 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
       cancelled = true
     }
   }, [refreshKey])
-
-  useEffect(() => {
-    let cancelled = false
-    setMcpServersError('')
-    listMcpServers()
-      .then((rows) => {
-        if (!cancelled) setMcpServers(rows)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setMcpServers(null)
-          setMcpServersError(errorMessage(err))
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [refreshKey])
-
-  useEffect(() => {
-    const kind = devices?.find((device) => device.id === deviceId)?.kind
-    if (!deviceId || kind !== 'open-terminal') {
-      setMcpStatus(null)
-      setMcpStatusError('')
-      return
-    }
-    let cancelled = false
-    setMcpStatusError('')
-    getDeviceMcpStatus(deviceId)
-      .then((listed) => {
-        if (!cancelled) setMcpStatus(listed.servers)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setMcpStatus(null)
-          setMcpStatusError(errorMessage(err))
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [deviceId, providersRefresh])
 
   useEffect(() => {
     if (!deviceId) {
@@ -2264,185 +2122,6 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     }
   }
 
-  function resetMcpForm() {
-    setEditingMcp(null)
-    setMcpName('')
-    setMcpType('local')
-    setMcpCommand('')
-    setMcpUrl('')
-    setMcpEnvText('')
-    setMcpHeadersText('')
-    setMcpEnabled(true)
-    setMcpFormError('')
-  }
-
-  function handleMcpEdit(row: McpServer) {
-    setEditingMcp(row.name)
-    setMcpName(row.name)
-    setMcpType(row.type)
-    setMcpCommand((row.command ?? []).map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(' '))
-    setMcpUrl(row.url ?? '')
-    setMcpEnvText('')
-    setMcpHeadersText('')
-    setMcpEnabled(row.enabled)
-    setMcpFormError('')
-    setActionError('')
-    setNotice('')
-  }
-
-  async function handleMcpSave(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (mcpSaving) return
-    const name = (editingMcp ?? mcpName).trim().toLowerCase()
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
-      setMcpFormError('Enter a server name (lowercase letters, digits, dashes), e.g. filesystem.')
-      return
-    }
-    const input: {
-      type: 'local' | 'remote'
-      command?: string[] | null
-      url?: string | null
-      environment?: Record<string, string> | null
-      headers?: Record<string, string> | null
-      enabled?: boolean
-    } = { type: mcpType, enabled: mcpEnabled }
-    if (mcpType === 'local') {
-      const words = splitCommandLine(mcpCommand)
-      if (words === null || words.length === 0) {
-        setMcpFormError(
-          'Enter the command that starts the server, e.g. npx -y @modelcontextprotocol/server-filesystem /tmp.',
-        )
-        return
-      }
-      input.command = words
-      if (mcpEnvText.trim() !== '') {
-        const parsed = parseKeyValueLines(mcpEnvText)
-        if (parsed === null) {
-          setMcpFormError('Environment variables are one KEY=value per line.')
-          return
-        }
-        input.environment = parsed
-      }
-    } else {
-      const url = mcpUrl.trim()
-      if (!/^https?:\/\//.test(url)) {
-        setMcpFormError('Enter the server URL, e.g. https://example.com/mcp.')
-        return
-      }
-      input.url = url
-      if (mcpHeadersText.trim() !== '') {
-        const parsed = parseHeaderLines(mcpHeadersText)
-        if (parsed === null) {
-          setMcpFormError('Headers are one Name: value per line.')
-          return
-        }
-        input.headers = parsed
-      }
-    }
-    setMcpSaving(true)
-    setMcpFormError('')
-    setNotice('')
-    setActionError('')
-    try {
-      const saved = await saveMcpServer(name, input)
-      const wasEditing = editingMcp !== null
-      resetMcpForm()
-      setMcpServers((current) => {
-        const next = (current ?? []).filter((row) => row.name !== saved.name)
-        return [...next, saved].sort((a, b) => a.name.localeCompare(b.name))
-      })
-      setNotice(
-        wasEditing
-          ? `Updated MCP server ${saved.name}. Deliver it again to push the change to a device.`
-          : `Saved MCP server ${saved.name}. Deliver it to a device below to make its agent use it.`,
-      )
-      setProvidersRefresh((key) => key + 1)
-    } catch (err: unknown) {
-      setMcpFormError(mcpActionErrorMessage(err))
-    } finally {
-      setMcpSaving(false)
-    }
-  }
-
-  async function handleMcpDelete(name: string) {
-    if (mcpBusy) return
-    setMcpBusy(`delete:${name}`)
-    setActionError('')
-    setNotice('')
-    try {
-      await deleteMcpServer(name)
-      setConfirmingMcpDelete(null)
-      setMcpServers((current) => (current ?? []).filter((row) => row.name !== name))
-      setNotice(
-        `Deleted the ${name} definition. It stays delivered to any device until removed there.`,
-      )
-      setProvidersRefresh((key) => key + 1)
-    } catch (err: unknown) {
-      setActionError(mcpActionErrorMessage(err))
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  async function handleMcpDeliver(name: string, force = false) {
-    if (mcpBusy || !deviceId) return
-    setMcpBusy(`deliver:${name}`)
-    setActionError('')
-    setNotice('')
-    setForcePrompt(null)
-    try {
-      const delivered = await deliverMcpServerToDevice(deviceId, name, force)
-      setNotice(
-        force
-          ? `Forced: MCP server ${delivered.name} replaced the copy on ${selectedDevice?.name ?? 'the device'}. Its agent can now use it until it is removed.`
-          : `Delivered MCP server ${delivered.name} to ${selectedDevice?.name ?? 'the device'}. Its agent can now use it until it is removed.`,
-      )
-      setProvidersRefresh((key) => key + 1)
-    } catch (err: unknown) {
-      if (!force && err instanceof ApiError && err.status === 409) {
-        setForcePrompt({
-          message: err.message,
-          label: 'Force delivery',
-          retry: () => void handleMcpDeliver(name, true),
-        })
-      } else {
-        setActionError(mcpActionErrorMessage(err))
-      }
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  async function handleMcpRemoveDelivery(name: string, force = false) {
-    if (mcpBusy || !deviceId) return
-    setMcpBusy(`remove:${name}`)
-    setActionError('')
-    setNotice('')
-    setForcePrompt(null)
-    try {
-      const removed = await removeDeliveredMcpServer(deviceId, name, force)
-      setConfirmingMcpRemove(null)
-      setNotice(
-        removed.removed
-          ? `Removed MCP server ${name} from ${selectedDevice?.name ?? 'the device'}.`
-          : `The device no longer held MCP server ${name}; the delivery record was cleared.`,
-      )
-      setProvidersRefresh((key) => key + 1)
-    } catch (err: unknown) {
-      if (!force && err instanceof ApiError && err.status === 409) {
-        setForcePrompt({
-          message: err.message,
-          label: 'Force removal',
-          retry: () => void handleMcpRemoveDelivery(name, true),
-        })
-      } else {
-        setActionError(mcpActionErrorMessage(err))
-      }
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
   const selectedDevice = devices?.find((device) => device.id === deviceId) ?? null
 
   return (
@@ -2772,101 +2451,6 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
                 </ButtonGroup>
               </div>
             ))}
-
-        </>
-      ) : null}
-
-      {selectedDevice?.kind === 'open-terminal' && !providersLoading && providers ? (
-        <>
-          <div className="instance-section">
-            <SectionTile icon={TILE.layers} />
-            <span>
-              MCP servers{' '}
-              <Hint text="A delivered server is written into this device's own OpenCode config (mcp.servers), so remote runs on it can use its tools. The server stays on the device until it is removed here. The hub never overwrites a server the device's own user configured with the same name. Disabling a server, deleting it, or changing its command or URL takes it off every device the hub can reach right away; a device that's off is marked stale with the reason and retried when it reconnects and before its next run. A server whose definition was deleted can still be removed from the device here." />
-            </span>
-          </div>
-
-          {mcpStatusError ? <Banner tone="danger">{mcpStatusError}</Banner> : null}
-
-          {mcpStatus !== null && mcpStatus.length === 0 ? (
-            <EmptyState
-              title="No MCP servers defined yet"
-              description="Add an MCP server definition below to deliver it to this device."
-            />
-          ) : null}
-
-          {(mcpStatus ?? []).map((row) => (
-            <div key={row.name} className="settings-item-row">
-              <div className="settings-item-title-row">
-                <code>{row.name}</code>
-                <Tag tone="neutral">{row.type}</Tag>
-                {row.enabled ? null : <Tag tone="warn">disabled</Tag>}
-                {row.delivered ? (
-                  row.deliveredEnabled ? (
-                    <Tag tone="ok">delivered to this device</Tag>
-                  ) : (
-                    <Tag tone="warn">delivered (disabled)</Tag>
-                  )
-                ) : (
-                  <Tag tone="warn">not delivered</Tag>
-                )}
-                {row.definitionDeleted ? <Tag tone="neutral">definition deleted</Tag> : null}
-                {row.selected ? <Tag tone="accent">selected for this device</Tag> : null}
-                {row.credentialsStale ? (
-                  <Tag tone="warn" title={row.credentialsStaleReason}>
-                    stale credentials — {row.credentialsStaleReason ?? 'sync this device'}
-                  </Tag>
-                ) : null}
-              </div>
-              <ButtonGroup>
-                {row.delivered ? (
-                  confirmingMcpRemove === row.name ? (
-                    <>
-                      <span className="member-confirm">Remove?</span>
-                      <button
-                        type="button"
-                        className="danger small"
-                        disabled={mcpBusy !== null}
-                        onClick={() => void handleMcpRemoveDelivery(row.name)}
-                      >
-                        {mcpBusy === `remove:${row.name}` ? 'Removing…' : 'Confirm'}
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={mcpBusy !== null}
-                        onClick={() => setConfirmingMcpRemove(null)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="ghost danger small"
-                      disabled={mcpBusy !== null}
-                      onClick={() => {
-                        setConfirmingMcpRemove(row.name)
-                        setActionError('')
-                        setNotice('')
-                      }}
-                    >
-                      Remove from device
-                    </button>
-                  )
-                ) : (
-                  <button
-                    type="button"
-                    className="ghost small"
-                    disabled={mcpBusy !== null || row.definitionDeleted || !row.enabled}
-                    onClick={() => void handleMcpDeliver(row.name)}
-                  >
-                    {mcpBusy === `deliver:${row.name}` ? 'Delivering…' : 'Deliver to device'}
-                  </button>
-                )}
-              </ButtonGroup>
-            </div>
-          ))}
 
         </>
       ) : null}
@@ -3453,262 +3037,6 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
           <span className="muted small">Owners and admins only.</span>
         </div>
       </form>
-
-      <div className="instance-section">
-        <SectionTile icon={TILE.layers} />
-        <span>
-          MCP servers{' '}
-          <Hint text="MCP servers add tools to the agent. A local server runs a command on the device; a remote server is reached over HTTP. Environment variables and headers are sealed on the hub and never shown again — deliver the server to a device from the MCP servers section above to make its agent use it." />
-        </span>
-      </div>
-
-      <p className="instance-hint muted small">
-        A definition is org-wide: deliver it to each remote device that should run it. Secrets
-        in it (environment variables, headers) are sealed with{' '}
-        <code>INSTANCE_SECRET_KEY</code> and never shown again — not here, not in the audit log.
-      </p>
-
-      {mcpServersError ? <Banner tone="danger">{mcpServersError}</Banner> : null}
-
-      {mcpServers !== null && mcpServers.length === 0 ? (
-        <EmptyState
-          title="No MCP servers defined yet"
-          description="Register a local or remote MCP server below to make its tools available to workspace devices."
-        />
-      ) : null}
-
-      {mcpServers !== null && mcpServers.length > 0 ? (
-        <DataTable ariaLabel="MCP server definitions">
-          <thead>
-            <tr>
-              <th scope="col">Server</th>
-              <th scope="col">Type</th>
-              <th scope="col">Command / URL</th>
-              <th scope="col">Enabled</th>
-              <th scope="col">Secrets stored</th>
-              <th scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {mcpServers.map((row) => (
-              <tr key={row.name}>
-                <td>{row.name}</td>
-                <td>
-                  <Tag tone="neutral">{row.type}</Tag>
-                </td>
-                <td>
-                  <code>
-                    {row.type === 'local' ? (row.command ?? []).join(' ') : (row.url ?? '')}
-                  </code>
-                </td>
-                <td>
-                  <Tag tone={row.enabled ? 'ok' : 'warn'}>{row.enabled ? 'yes' : 'no'}</Tag>
-                </td>
-                <td>
-                  {row.hasEnvironment ? 'environment' : ''}
-                  {row.hasEnvironment && row.hasHeaders ? ', ' : ''}
-                  {row.hasHeaders ? 'headers' : ''}
-                  {!row.hasEnvironment && !row.hasHeaders ? '—' : ''}
-                </td>
-                <td className="member-actions">
-                  <ButtonGroup align="end" className="member-actions-group">
-                    <button
-                      type="button"
-                      className="ghost small"
-                      disabled={mcpBusy !== null}
-                      onClick={() => handleMcpEdit(row)}
-                    >
-                      Edit
-                    </button>
-                    {confirmingMcpDelete === row.name ? (
-                      <>
-                        <span className="member-confirm">Delete?</span>
-                        <button
-                          type="button"
-                          className="danger small"
-                          disabled={mcpBusy !== null}
-                          onClick={() => void handleMcpDelete(row.name)}
-                        >
-                          {mcpBusy === `delete:${row.name}` ? 'Deleting…' : 'Confirm'}
-                        </button>
-                        <button
-                          type="button"
-                          className="ghost small"
-                          disabled={mcpBusy !== null}
-                          onClick={() => setConfirmingMcpDelete(null)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ghost danger small"
-                        disabled={mcpBusy !== null}
-                        onClick={() => {
-                          setConfirmingMcpDelete(row.name)
-                          setActionError('')
-                          setNotice('')
-                        }}
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </ButtonGroup>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </DataTable>
-      ) : null}
-
-      <form className="member-form" onSubmit={handleMcpSave} aria-label="Save an MCP server">
-        <div className="field">
-          <label htmlFor="mcp-name">Server name</label>
-          <input
-            id="mcp-name"
-            placeholder="filesystem"
-            value={editingMcp ?? mcpName}
-            disabled={editingMcp !== null}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => {
-              setMcpName(event.target.value)
-              setMcpFormError('')
-            }}
-          />
-          <span className="muted small">
-            <Hint text="The name OpenCode uses for the server (mcp.servers.<name>). Lowercase letters, digits, dashes. The name cannot be changed once saved — delete and recreate it instead." />
-          </span>
-        </div>
-
-        <div className="field">
-          <label htmlFor="mcp-type">Type</label>
-          <select
-            id="mcp-type"
-            value={mcpType}
-            disabled={editingMcp !== null}
-            onChange={(event) => {
-              setMcpType(event.target.value === 'remote' ? 'remote' : 'local')
-              setMcpFormError('')
-            }}
-          >
-            <option value="local">Local (command)</option>
-            <option value="remote">Remote (URL)</option>
-          </select>
-        </div>
-
-        {mcpType === 'local' ? (
-          <div className="field">
-            <label htmlFor="mcp-command">Command</label>
-            <input
-              id="mcp-command"
-              placeholder="npx -y @modelcontextprotocol/server-filesystem /tmp"
-              value={mcpCommand}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setMcpCommand(event.target.value)
-                setMcpFormError('')
-              }}
-            />
-            <span className="muted small">
-              <Hint text="The command the device runs to start the server, split on whitespace (double quotes group words). It runs on the device with the agent's environment." />
-            </span>
-          </div>
-        ) : (
-          <div className="field">
-            <label htmlFor="mcp-url">Server URL</label>
-            <input
-              id="mcp-url"
-              placeholder="https://example.com/mcp"
-              value={mcpUrl}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setMcpUrl(event.target.value)
-                setMcpFormError('')
-              }}
-            />
-            <span className="muted small">
-              <Hint text="The remote MCP server's HTTP URL. A server that needs OAuth login cannot be delivered from the hub — run opencode mcp auth on the device instead." />
-            </span>
-          </div>
-        )}
-
-        {mcpType === 'local' ? (
-          <div className="field">
-            <label htmlFor="mcp-env">Environment variables (optional)</label>
-            <textarea
-              id="mcp-env"
-              placeholder={'API_TOKEN=…'}
-              value={mcpEnvText}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setMcpEnvText(event.target.value)
-                setMcpFormError('')
-              }}
-            />
-            <span className="muted small">
-              One <code>KEY=value</code> per line. Sealed on the hub and never shown again.
-              {editingMcp
-                ? ' Leave blank to keep the stored values; entering values replaces them.'
-                : ''}
-            </span>
-          </div>
-        ) : (
-          <div className="field">
-            <label htmlFor="mcp-headers">Headers (optional)</label>
-            <textarea
-              id="mcp-headers"
-              placeholder={'Authorization: Bearer …'}
-              value={mcpHeadersText}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                setMcpHeadersText(event.target.value)
-                setMcpFormError('')
-              }}
-            />
-            <span className="muted small">
-              One <code>Name: value</code> per line. Sealed on the hub and never shown again.
-              {editingMcp
-                ? ' Leave blank to keep the stored values; entering values replaces them.'
-                : ''}
-            </span>
-          </div>
-        )}
-
-        <div className="field field-wide">
-          <Switch
-            id="mcp-enabled"
-            checked={mcpEnabled}
-            onCheckedChange={setMcpEnabled}
-            label="Enabled"
-            description="A disabled server stays configured but is not started by the agent. Deliver it again after changing this to update the device."
-          />
-        </div>
-
-        {mcpFormError ? <Banner tone="danger">{mcpFormError}</Banner> : null}
-
-        <div className="member-form-actions">
-          <button
-            type="submit"
-            className="primary"
-            disabled={mcpSaving || !(editingMcp ?? mcpName).trim()}
-          >
-            {mcpSaving ? 'Saving…' : editingMcp ? 'Save changes' : 'Save MCP server'}
-          </button>
-          {editingMcp ? (
-            <button type="button" className="ghost small" onClick={resetMcpForm}>
-              Cancel edit
-            </button>
-          ) : null}
-          <span className="muted small">Owners and admins only.</span>
-        </div>
-      </form>
-
     </>
   )
 }
@@ -3759,97 +3087,6 @@ function localProviderActionErrorMessage(err: unknown): string {
     }
   }
   return `Could not save the local provider: ${errorMessage(err)}`
-}
-
-/** Human message for a failed MCP save/delete/deliver/remove. */
-function mcpActionErrorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return 'Your session expired. Sign in again to manage MCP servers.'
-    if (err.status === 403) {
-      return err.message && !/^forbidden$/i.test(err.message.trim())
-        ? err.message
-        : 'MCP servers can only be managed by workspace owners and admins.'
-    }
-    if (
-      err.status === 400 ||
-      err.status === 404 ||
-      err.status === 409 ||
-      err.status === 422 ||
-      err.status === 502 ||
-      err.status === 503 ||
-      err.status === 0
-    ) {
-      return err.message
-    }
-  }
-  return `Could not save the MCP server: ${errorMessage(err)}`
-}
-
-/**
- * Split a command line on whitespace, honouring double quotes and backslash
- * escapes. Null on unbalanced quotes.
- */
-function splitCommandLine(value: string): string[] | null {
-  const words: string[] = []
-  let current = ''
-  let quoted = false
-  let hasCurrent = false
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i] as string
-    if (quoted) {
-      if (ch === '"') quoted = false
-      else if (ch === '\\' && i + 1 < value.length) {
-        current += value[i + 1] as string
-        i++
-      } else current += ch
-      hasCurrent = true
-    } else if (ch === '"') {
-      quoted = true
-      hasCurrent = true
-    } else if (ch === '\\' && i + 1 < value.length) {
-      current += value[i + 1] as string
-      i++
-      hasCurrent = true
-    } else if (ch === ' ' || ch === '\t') {
-      if (hasCurrent) {
-        words.push(current)
-        current = ''
-        hasCurrent = false
-      }
-    } else {
-      current += ch
-      hasCurrent = true
-    }
-  }
-  if (quoted) return null
-  if (hasCurrent) words.push(current)
-  return words
-}
-
-/** Parse `KEY=value` lines into a record; null on a malformed line. */
-function parseKeyValueLines(value: string): Record<string, string> | null {
-  const out: Record<string, string> = {}
-  for (const raw of value.split('\n')) {
-    const line = raw.trim()
-    if (line === '') continue
-    const eq = line.indexOf('=')
-    if (eq <= 0) return null
-    out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim()
-  }
-  return out
-}
-
-/** Parse `Name: value` lines into a record; null on a malformed line. */
-function parseHeaderLines(value: string): Record<string, string> | null {
-  const out: Record<string, string> = {}
-  for (const raw of value.split('\n')) {
-    const line = raw.trim()
-    if (line === '') continue
-    const colon = line.indexOf(':')
-    if (colon <= 0) return null
-    out[line.slice(0, colon).trim()] = line.slice(colon + 1).trim()
-  }
-  return out
 }
 
 

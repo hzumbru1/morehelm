@@ -11,7 +11,7 @@ import {
   saveOrgPlugin,
   saveOrgSkill,
 } from '../api.js'
-import { Banner, ButtonGroup, DataTable, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import { Banner, Button, ButtonGroup, DataTable, EmptyState, SectionCard, Switch, Tag } from '../ui/index.js'
 
 function parseCsvList(raw: string): string[] {
   return raw
@@ -53,37 +53,22 @@ function parseSkillMarkdownFile(fileName: string, raw: string): {
   }
 }
 
-/**
- * Org-managed Skills (`SKILL.md`) & Plugin Bundles admin surface.
- */
-export function OrgSkillsPlugins() {
+/** The workspace's skills: instructions an agent can follow. Everyone sees them; owners and admins change them. */
+export function OrgSkills({ canManage }: { canManage: boolean }) {
   const skillFileInputRef = useRef<HTMLInputElement | null>(null)
   const [skills, setSkills] = useState<OrgSkill[]>([])
-  const [plugins, setPlugins] = useState<OrgPlugin[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
-
-  // Skill form
+  const [adding, setAdding] = useState(false)
   const [skillSlug, setSkillSlug] = useState('')
   const [skillName, setSkillName] = useState('')
   const [skillDesc, setSkillDesc] = useState('')
   const [skillContent, setSkillContent] = useState('')
 
-  // Plugin form
-  const [pluginSlug, setPluginSlug] = useState('')
-  const [pluginName, setPluginName] = useState('')
-  const [pluginDesc, setPluginDesc] = useState('')
-  const [pluginVersion, setPluginVersion] = useState('1.0.0')
-  const [pluginMcps, setPluginMcps] = useState('')
-  const [pluginSkills, setPluginSkills] = useState('')
-  const [pluginRules, setPluginRules] = useState('')
-
   async function reload() {
     try {
-      const [s, p] = await Promise.all([listOrgSkills(), listOrgPlugins()])
-      setSkills(s)
-      setPlugins(p)
+      setSkills(await listOrgSkills())
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -105,11 +90,12 @@ export function OrgSkillsPlugins() {
         description: skillDesc.trim(),
         content: skillContent,
       })
-      setNotice(`Saved org skill "${saved.slug}" (v${saved.version}).`)
+      setNotice(`Saved ${saved.name}. Type @${saved.slug} in a chat to use it.`)
       setSkillSlug('')
       setSkillName('')
       setSkillDesc('')
       setSkillContent('')
+      setAdding(false)
       await reload()
     } catch (err) {
       setError(errorMessage(err))
@@ -138,7 +124,7 @@ export function OrgSkillsPlugins() {
     setError('')
     try {
       await deleteOrgSkill(slug)
-      setNotice(`Deleted org skill "${slug}".`)
+      setNotice(`Deleted ${slug}.`)
       await reload()
     } catch (err) {
       setError(errorMessage(err))
@@ -160,7 +146,7 @@ export function OrgSkillsPlugins() {
       )
       const res = await importOrgSkillBundle({ skills: parsed })
       setNotice(
-        `Imported ${res.imported} org skill${res.imported === 1 ? '' : 's'} into the workspace allowlist.`,
+        `Added ${res.imported} skill${res.imported === 1 ? '' : 's'}.`,
       )
       await reload()
     } catch (err) {
@@ -169,6 +155,205 @@ export function OrgSkillsPlugins() {
       setBusy(false)
     }
   }
+
+  return (
+    <>
+      {error ? <Banner tone="danger">{error}</Banner> : null}
+      {notice ? <Banner tone="ok">{notice}</Banner> : null}
+
+      <SectionCard
+        title="Skills"
+        description="Instructions your agents can follow, such as how you review code or write a report. Type @ in a chat to use one."
+        actions={canManage ? (
+          <>
+            <input
+              ref={skillFileInputRef}
+              type="file"
+              multiple
+              accept=".md,.markdown,.txt"
+              aria-label="Upload SKILL.md files"
+              hidden
+              onChange={(e) => void handleUploadSkills(e)}
+            />
+            <button
+              type="button"
+              className="secondary small"
+              disabled={busy}
+              onClick={() => skillFileInputRef.current?.click()}
+            >
+              Add from files
+            </button>
+            <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
+              New skill
+            </Button>
+          </>
+        ) : null}
+      >
+        {skills.length === 0 ? (
+          <EmptyState
+            title="No skills yet"
+            description={canManage ? 'Write one, or add SKILL.md files you already have.' : 'An owner or admin adds them, and then they show up here.'}
+          />
+        ) : (
+          <DataTable ariaLabel="Skills">
+            <thead>
+              <tr>
+                <th scope="col">Skill</th>
+                <th scope="col">Use it with</th>
+                <th scope="col">Version</th>
+                <th scope="col">On</th>
+                {canManage ? <th scope="col">Actions</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {skills.map((skill) => (
+                <tr key={skill.slug}>
+                  <td>
+                    <div className="settings-item-main">
+                      <strong>{skill.name}</strong>
+                      {skill.description ? (
+                        <span className="muted small">{skill.description}</span>
+                      ) : null}
+                    </div>
+                  </td>
+                  <td>
+                    <Tag tone="neutral">@{skill.slug}</Tag>
+                  </td>
+                  <td>
+                    <Tag tone="neutral">v{skill.version}</Tag>
+                  </td>
+                  <td>
+                    {canManage ? (
+                      <Switch
+                        checked={skill.enabled}
+                        ariaLabel={`${skill.name} is on`}
+                        disabled={busy}
+                        onCheckedChange={() => void handleToggleSkill(skill)}
+                      />
+                    ) : (
+                      <Tag tone={skill.enabled ? 'ok' : 'neutral'}>{skill.enabled ? 'On' : 'Off'}</Tag>
+                    )}
+                  </td>
+                  {canManage ? (
+                    <td className="member-actions">
+                    <ButtonGroup align="end">
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={busy}
+                        onClick={() => {
+                          setSkillSlug(skill.slug)
+                          setSkillName(skill.name)
+                          setSkillDesc(skill.description)
+                          setSkillContent(skill.content)
+                          setAdding(true)
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost small danger"
+                        disabled={busy}
+                        onClick={() => void handleDeleteSkill(skill.slug)}
+                      >
+                        Delete
+                      </button>
+                    </ButtonGroup>
+                    </td>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </DataTable>
+        )}
+
+        {canManage && adding ? (
+        <form className="settings-stack-sm" onSubmit={(e) => void handleSaveSkill(e)}>
+          <div className="settings-inline-row">
+            <input
+              className="settings-grow-sm"
+              placeholder="Short name, e.g. release-check"
+              aria-label="Skill slug"
+              value={skillSlug}
+              onChange={(e) => setSkillSlug(e.target.value)}
+              required
+            />
+            <input
+              className="settings-grow-sm"
+              placeholder="Title"
+              aria-label="Skill display name"
+              value={skillName}
+              onChange={(e) => setSkillName(e.target.value)}
+              required
+            />
+            <input
+              className="settings-grow"
+              placeholder="Short description"
+              aria-label="Skill short description"
+              value={skillDesc}
+              onChange={(e) => setSkillDesc(e.target.value)}
+            />
+          </div>
+          <textarea
+            rows={5}
+            placeholder="What the agent should do, step by step"
+            aria-label="Skill instructions markdown"
+            value={skillContent}
+            onChange={(e) => setSkillContent(e.target.value)}
+            required
+          />
+          <ButtonGroup>
+            <button type="submit" className="primary small" disabled={busy}>
+              {busy ? 'Saving…' : 'Save skill'}
+            </button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSkillSlug('')
+                setSkillName('')
+                setSkillDesc('')
+                setSkillContent('')
+                setAdding(false)
+              }}
+            >
+              Cancel
+            </Button>
+          </ButtonGroup>
+        </form>
+        ) : null}
+      </SectionCard>
+    </>
+  )
+}
+
+/** Plugins: MCP servers, skills and rules switched on together. */
+export function OrgPlugins({ canManage }: { canManage: boolean }) {
+  const [plugins, setPlugins] = useState<OrgPlugin[]>([])
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [pluginSlug, setPluginSlug] = useState('')
+  const [pluginName, setPluginName] = useState('')
+  const [pluginDesc, setPluginDesc] = useState('')
+  const [pluginVersion, setPluginVersion] = useState('1.0.0')
+  const [pluginMcps, setPluginMcps] = useState('')
+  const [pluginSkills, setPluginSkills] = useState('')
+  const [pluginRules, setPluginRules] = useState('')
+
+  async function reload() {
+    try {
+      setPlugins(await listOrgPlugins())
+    } catch (err) {
+      setError(errorMessage(err))
+    }
+  }
+
+  useEffect(() => {
+    void reload()
+  }, [])
 
   async function handleSavePlugin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -185,7 +370,7 @@ export function OrgSkillsPlugins() {
         skillSlugs: parseCsvList(pluginSkills),
         rulesMarkdown: pluginRules,
       })
-      setNotice(`Saved org plugin "${saved.slug}" (v${saved.version}).`)
+      setNotice(`Saved ${saved.name}.`)
       setPluginSlug('')
       setPluginName('')
       setPluginDesc('')
@@ -193,6 +378,7 @@ export function OrgSkillsPlugins() {
       setPluginMcps('')
       setPluginSkills('')
       setPluginRules('')
+      setAdding(false)
       await reload()
     } catch (err) {
       setError(errorMessage(err))
@@ -221,7 +407,7 @@ export function OrgSkillsPlugins() {
     setError('')
     try {
       await deleteOrgPlugin(slug)
-      setNotice(`Deleted org plugin "${slug}".`)
+      setNotice(`Deleted ${slug}.`)
       await reload()
     } catch (err) {
       setError(errorMessage(err))
@@ -231,174 +417,33 @@ export function OrgSkillsPlugins() {
   }
 
   return (
-    <div className="settings-stack">
+    <>
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
       <SectionCard
-        title="Org Skills (SKILL.md) — admins only"
-        description="Versioned instruction packs approved by workspace owners/admins, injected into workspace runs, and synced to members' devices under ~/.config/opencode/skills/<slug>/SKILL.md."
-        actions={
-          <>
-            <input
-              ref={skillFileInputRef}
-              type="file"
-              multiple
-              accept=".md,.markdown,.txt"
-              aria-label="Upload SKILL.md files"
-              hidden
-              onChange={(e) => void handleUploadSkills(e)}
-            />
-            <button
-              type="button"
-              className="secondary small"
-              disabled={busy}
-              onClick={() => skillFileInputRef.current?.click()}
-            >
-              Upload .md / SKILL.md files
-            </button>
-          </>
-        }
-      >
-        {skills.length === 0 ? (
-          <EmptyState
-            title="No org skills yet"
-            description="Create a reusable SKILL.md instruction pack below to share across workspace runs."
-          />
-        ) : (
-          <DataTable ariaLabel="Org skills">
-            <thead>
-              <tr>
-                <th scope="col">Skill</th>
-                <th scope="col">Slug</th>
-                <th scope="col">Version</th>
-                <th scope="col">Status</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {skills.map((skill) => (
-                <tr key={skill.slug}>
-                  <td>
-                    <div className="settings-item-main">
-                      <strong>{skill.name}</strong>
-                      {skill.description ? (
-                        <span className="muted small">{skill.description}</span>
-                      ) : null}
-                    </div>
-                  </td>
-                  <td>
-                    <Tag tone="neutral">/{skill.slug}</Tag>
-                  </td>
-                  <td>
-                    <Tag tone="neutral">v{skill.version}</Tag>
-                  </td>
-                  <td>
-                    {skill.enabled ? (
-                      <Tag tone="ok">Enabled</Tag>
-                    ) : (
-                      <Tag tone="warn">Disabled</Tag>
-                    )}
-                  </td>
-                  <td className="member-actions">
-                    <ButtonGroup align="end">
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={busy}
-                        onClick={() => {
-                          setSkillSlug(skill.slug)
-                          setSkillName(skill.name)
-                          setSkillDesc(skill.description)
-                          setSkillContent(skill.content)
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={busy}
-                        onClick={() => void handleToggleSkill(skill)}
-                      >
-                        {skill.enabled ? 'Disable' : 'Enable'}
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost small danger"
-                        disabled={busy}
-                        onClick={() => void handleDeleteSkill(skill.slug)}
-                      >
-                        Delete
-                      </button>
-                    </ButtonGroup>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </DataTable>
-        )}
-
-        <form className="settings-stack-sm" onSubmit={(e) => void handleSaveSkill(e)}>
-          <div className="settings-inline-row">
-            <input
-              className="settings-grow-sm"
-              placeholder="slug (e.g. release-check)"
-              aria-label="Skill slug"
-              value={skillSlug}
-              onChange={(e) => setSkillSlug(e.target.value)}
-              required
-            />
-            <input
-              className="settings-grow-sm"
-              placeholder="Display name"
-              aria-label="Skill display name"
-              value={skillName}
-              onChange={(e) => setSkillName(e.target.value)}
-              required
-            />
-            <input
-              className="settings-grow"
-              placeholder="Short description"
-              aria-label="Skill short description"
-              value={skillDesc}
-              onChange={(e) => setSkillDesc(e.target.value)}
-            />
-          </div>
-          <textarea
-            rows={5}
-            placeholder="# Skill instructions (SKILL.md markdown)…"
-            aria-label="Skill instructions markdown"
-            value={skillContent}
-            onChange={(e) => setSkillContent(e.target.value)}
-            required
-          />
-          <ButtonGroup>
-            <button type="submit" className="primary small" disabled={busy}>
-              {busy ? 'Saving…' : 'Save org skill'}
-            </button>
-          </ButtonGroup>
-        </form>
-      </SectionCard>
-
-      <SectionCard
-        title="Org Plugin Bundles"
-        description="Bundle org MCP servers, skills, and mandatory org rules into one versioned plugin pack."
+        title="Plugins"
+        description="MCP servers, skills and rules that are switched on together."
+        actions={canManage ? (
+          <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
+            New plugin
+          </Button>
+        ) : null}
       >
         {plugins.length === 0 ? (
           <EmptyState
-            title="No org plugins yet"
-            description="Combine MCP servers, skills, and policy markdown into a versioned bundle below."
+            title="No plugins yet"
+            description={canManage ? 'Group the servers and skills people use together.' : 'An owner or admin adds them, and then they show up here.'}
           />
         ) : (
-          <DataTable ariaLabel="Org plugin bundles">
+          <DataTable ariaLabel="Plugins">
             <thead>
               <tr>
                 <th scope="col">Plugin</th>
                 <th scope="col">Version</th>
                 <th scope="col">Includes</th>
-                <th scope="col">Status</th>
-                <th scope="col">Actions</th>
+                <th scope="col">On</th>
+                {canManage ? <th scope="col">Actions</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -432,13 +477,19 @@ export function OrgSkillsPlugins() {
                     </div>
                   </td>
                   <td>
-                    {plugin.enabled ? (
-                      <Tag tone="ok">Enabled</Tag>
+                    {canManage ? (
+                      <Switch
+                        checked={plugin.enabled}
+                        ariaLabel={`${plugin.name} is on`}
+                        disabled={busy}
+                        onCheckedChange={() => void handleTogglePlugin(plugin)}
+                      />
                     ) : (
-                      <Tag tone="warn">Disabled</Tag>
+                      <Tag tone={plugin.enabled ? 'ok' : 'neutral'}>{plugin.enabled ? 'On' : 'Off'}</Tag>
                     )}
                   </td>
-                  <td className="member-actions">
+                  {canManage ? (
+                    <td className="member-actions">
                     <ButtonGroup align="end">
                       <button
                         type="button"
@@ -452,17 +503,10 @@ export function OrgSkillsPlugins() {
                           setPluginMcps(plugin.mcpServers.join(', '))
                           setPluginSkills(plugin.skillSlugs.join(', '))
                           setPluginRules(plugin.rulesMarkdown)
+                          setAdding(true)
                         }}
                       >
                         Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={busy}
-                        onClick={() => void handleTogglePlugin(plugin)}
-                      >
-                        {plugin.enabled ? 'Disable' : 'Enable'}
                       </button>
                       <button
                         type="button"
@@ -473,18 +517,20 @@ export function OrgSkillsPlugins() {
                         Delete
                       </button>
                     </ButtonGroup>
-                  </td>
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
           </DataTable>
         )}
 
+        {canManage && adding ? (
         <form className="settings-stack-sm" onSubmit={(e) => void handleSavePlugin(e)}>
           <div className="settings-inline-row">
             <input
               className="settings-grow-sm"
-              placeholder="slug (e.g. release-eng)"
+              placeholder="Short name, e.g. release-eng"
               aria-label="Plugin slug"
               value={pluginSlug}
               onChange={(e) => setPluginSlug(e.target.value)}
@@ -492,7 +538,7 @@ export function OrgSkillsPlugins() {
             />
             <input
               className="settings-grow"
-              placeholder="Display name"
+              placeholder="Title"
               aria-label="Plugin display name"
               value={pluginName}
               onChange={(e) => setPluginName(e.target.value)}
@@ -509,14 +555,14 @@ export function OrgSkillsPlugins() {
           <div className="settings-inline-row">
             <input
               className="settings-grow"
-              placeholder="MCP server names (comma-separated)"
+              placeholder="MCP servers, by name, with commas"
               aria-label="MCP server names"
               value={pluginMcps}
               onChange={(e) => setPluginMcps(e.target.value)}
             />
             <input
               className="settings-grow"
-              placeholder="Skill slugs (comma-separated)"
+              placeholder="Skills, by short name, with commas"
               aria-label="Skill slugs"
               value={pluginSkills}
               onChange={(e) => setPluginSkills(e.target.value)}
@@ -530,18 +576,35 @@ export function OrgSkillsPlugins() {
           />
           <textarea
             rows={4}
-            placeholder="Plugin rules / policy markdown injected into runs…"
+            placeholder="Rules every chat with this plugin should follow (optional)"
             aria-label="Plugin rules markdown"
             value={pluginRules}
             onChange={(e) => setPluginRules(e.target.value)}
           />
           <ButtonGroup>
             <button type="submit" className="primary small" disabled={busy}>
-              {busy ? 'Saving…' : 'Save org plugin'}
+              {busy ? 'Saving…' : 'Save plugin'}
             </button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setPluginSlug('')
+                setPluginName('')
+                setPluginDesc('')
+                setPluginVersion('1.0.0')
+                setPluginMcps('')
+                setPluginSkills('')
+                setPluginRules('')
+                setAdding(false)
+              }}
+            >
+              Cancel
+            </Button>
           </ButtonGroup>
         </form>
+        ) : null}
       </SectionCard>
-    </div>
+    </>
   )
 }

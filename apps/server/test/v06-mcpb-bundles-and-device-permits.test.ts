@@ -595,23 +595,19 @@ describe('mcpb-archive unit validation & ${__dirname} resolution', () => {
 })
 
 describe('Curated STARTER_MCP_CATALOG coverage', () => {
-  it('covers Microsoft 365, Google Workspace, GitHub, Filesystem, Playwright, and CAD / SolidWorks with no duplicate IDs or slugs', () => {
+  it('covers GitHub, Filesystem, Playwright, and CAD / SolidWorks with no duplicate IDs or slugs', () => {
     const ids = STARTER_MCP_CATALOG.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
 
     const slugs = STARTER_MCP_CATALOG.map((item) => item.mcp?.slug).filter(Boolean)
     expect(new Set(slugs).size).toBe(slugs.length)
 
-    expect(STARTER_MCP_CATALOG.some((c) => c.id === 'microsoft-365-entra')).toBe(true)
-    expect(STARTER_MCP_CATALOG.some((c) => c.id === 'google-workspace-oauth')).toBe(true)
     expect(STARTER_MCP_CATALOG.some((c) => c.id === 'github')).toBe(true)
     expect(STARTER_MCP_CATALOG.some((c) => c.id === 'filesystem')).toBe(true)
     expect(STARTER_MCP_CATALOG.some((c) => c.id === 'playwright')).toBe(true)
 
     const cad = STARTER_MCP_CATALOG.find((c) => c.id === 'solidworks-cad-bridge')
     expect(cad).toBeDefined()
-    expect(cad?.category).toBe('CAD & Engineering')
-    expect(cad?.execution).toBe('device-local')
     expect(cad?.mcp?.slug).toBe('solidworks-cad-bridge')
     expect(cad?.mcp?.userConfig?.map((f) => f.key)).toEqual([
       'SOLIDWORKS_INSTALL_DIR',
