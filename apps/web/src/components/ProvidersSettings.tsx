@@ -240,6 +240,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
 
       <DefaultModelCard
         scope="org"
+        refreshKey={refreshKey + changes}
         listings={Object.values(computers).flatMap(({ listed }) => listed ?? [])}
         loading={devices === null || devices.some(({ id }) => (computers[id] ?? UNKNOWN).loading)}
       />

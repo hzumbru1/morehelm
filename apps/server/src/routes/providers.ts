@@ -437,9 +437,7 @@ export function registerProviderRoutes(
         { orgId: session.org.id, userId: session.user.id },
         device,
       )
-      const chatDefault = await chooseChatDefault(db, session.org.id, session.user.id, listed.providers)
-      // A computer that could not be asked is not one without the model.
-      if (listed.error) chatDefault.missing = []
+      const chatDefault = await chooseChatDefault(db, session.org.id, session.user.id, listed)
       return reply.send({ ...listed, chatDefault })
     } catch (err) {
       return sendProviderError(reply, err, 'agent discovery')

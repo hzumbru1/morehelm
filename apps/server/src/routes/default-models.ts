@@ -1,18 +1,19 @@
 /**
  * Default models for new chats (docs/providers-models.md, "Default models").
  *
- *   GET /api/default-model      the organization's default and the caller's own
+ *   GET /api/default-model      the organization's default, the caller's own, and what can be chosen
  *   PUT /api/default-model      the caller's own; `{ model: null }` clears it
  *   PUT /api/org/default-model  the organization's, for owners and admins
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { DefaultModelSettings, DeviceProviders } from '@morehelm/shared'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import type { Db } from '../db.js'
 import { chooseChatDefault, getDefaultModels } from '../default-models.js'
 import { loadDeviceForUse } from '../device-access.js'
-import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
-import { parseOpenTerminalConfig } from '../device/open-terminal.js'
+import { getOrgGovernancePolicy } from '../org-governance.js'
 import { parseModelRef } from '../providers.js'
+import { listAuthorizedSharedModelProviders, parseSharedModelRef } from '../shared-models.js'
 import { BadRequestError, ForbiddenError, requireSession, sendError } from '../tenancy.js'
 import { discoverDeviceProviders } from './providers.js'
 
@@ -20,7 +21,7 @@ export function registerDefaultModelRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/default-model', async (request, reply) => {
     try {
       const session = await requireSession(db, request)
-      return reply.send(await getDefaultModels(db, session.org.id, session.user.id))
+      return reply.send(await settingsFor(db, session.org.id, session.user.id))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -30,11 +31,11 @@ export function registerDefaultModelRoutes(app: FastifyInstance, db: Db): void {
     try {
       const session = await requireSession(db, request)
       await db.run('UPDATE memberships SET default_model = $1 WHERE org_id = $2 AND user_id = $3', [
-        readModel(request),
+        await readModel(db, session.org.id, request),
         session.org.id,
         session.user.id,
       ])
-      return reply.send(await getDefaultModels(db, session.org.id, session.user.id))
+      return reply.send(await settingsFor(db, session.org.id, session.user.id))
     } catch (err) {
       return sendError(reply, err)
     }
@@ -46,7 +47,7 @@ export function registerDefaultModelRoutes(app: FastifyInstance, db: Db): void {
       if (session.role !== 'owner' && session.role !== 'admin') {
         throw new ForbiddenError('the organization default model can only be set by owners and admins')
       }
-      const model = readModel(request)
+      const model = await readModel(db, session.org.id, request)
       await db.run('UPDATE orgs SET default_model = $1 WHERE id = $2', [model, session.org.id])
       await writeAudit(db, {
         orgId: session.org.id,
@@ -57,26 +58,81 @@ export function registerDefaultModelRoutes(app: FastifyInstance, db: Db): void {
         metadata: { model },
         ip: clientIp(request),
       })
-      return reply.send(await getDefaultModels(db, session.org.id, session.user.id))
+      return reply.send(await settingsFor(db, session.org.id, session.user.id))
     } catch (err) {
       return sendError(reply, err)
     }
   })
 }
 
-function readModel(request: FastifyRequest): string | null {
-  const model = (request.body as { model?: unknown } | null)?.model
-  if (model === null) return null
-  const parsed = parseModelRef(model)
+async function readModel(db: Db, orgId: string, request: FastifyRequest): Promise<string | null> {
+  const value = (request.body as { model?: unknown } | null)?.model
+  if (value === null) return null
+  const parsed = parseModelRef(value)
   if (!parsed) throw new BadRequestError('model must be a "<provider>/<model>" reference or null')
-  return `${parsed.provider}/${parsed.model}`
+  const model = `${parsed.provider}/${parsed.model}`
+  const { allowedModels } = await getOrgGovernancePolicy(db, orgId)
+  if (allowedModels?.length && !allowedModels.includes(model)) {
+    throw new ForbiddenError(
+      `${model} is not on this workspace’s list of allowed models, so new chats could not use it. Choose another model, or ask an owner or admin to allow it.`,
+    )
+  }
+  return model
 }
 
+async function settingsFor(db: Db, orgId: string, userId: string): Promise<DefaultModelSettings> {
+  const [defaults, { allowedModels }, shared] = await Promise.all([
+    getDefaultModels(db, orgId, userId),
+    getOrgGovernancePolicy(db, orgId),
+    listAuthorizedSharedModelProviders(db, orgId, userId),
+  ])
+  return { ...defaults, allowedModels: allowedModels?.length ? allowedModels : null, shared }
+}
+
+/** How long a new chat waits to hear whether the computer offers its default. */
+const ASK_COMPUTER_MS = 3_000
+
 /**
- * The body of a new chat with its default model filled in, when it names none
- * and a default applies on that computer. Never fails: anything wrong with the
- * computer or the body is reported by the creation that follows.
+ * The default model for a new chat on this computer, or null when none
+ * applies. Never waits long and never fails: anything wrong with the computer
+ * is reported by the creation that follows.
  */
+export async function defaultModelFor(
+  db: Db,
+  actor: { orgId: string; userId: string },
+  deviceId: string,
+): Promise<string | null> {
+  const defaults = await getDefaultModels(db, actor.orgId, actor.userId)
+  if (!defaults.user && !defaults.org) return null
+  const choose = (listed: Pick<DeviceProviders, 'providers' | 'error'>) =>
+    chooseChatDefault(db, actor.orgId, actor.userId, listed)
+  const unasked = await choose({
+    providers: await listAuthorizedSharedModelProviders(db, actor.orgId, actor.userId),
+    error: 'not asked',
+  })
+  // Only a computer's own model needs the computer's answer.
+  if (!unasked.model || unasked.source === 'rules' || parseSharedModelRef(unasked.model)) {
+    return unasked.model
+  }
+  let timer: NodeJS.Timeout | undefined
+  try {
+    const listed = await Promise.race([
+      loadDeviceForUse(db, actor.orgId, actor.userId, deviceId, 'full').then((device) =>
+        discoverDeviceProviders(db, actor, device),
+      ),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(resolve, ASK_COMPUTER_MS, null)
+      }),
+    ])
+    return listed ? (await choose(listed)).model : unasked.model
+  } catch {
+    return unasked.model
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The body of a new chat with its default model filled in, when it names none. */
 export async function withDefaultModel(
   db: Db,
   actor: { orgId: string; userId: string },
@@ -84,19 +140,6 @@ export async function withDefaultModel(
 ): Promise<Record<string, unknown>> {
   if (typeof body.model === 'string' ? body.model.trim() : body.model !== undefined) return body
   if (body.harness !== 'opencode' || typeof body.deviceId !== 'string') return body
-  try {
-    const defaults = await getDefaultModels(db, actor.orgId, actor.userId)
-    if (!defaults.user && !defaults.org) return body
-    const device = await loadDeviceForUse(db, actor.orgId, actor.userId, body.deviceId.trim(), 'full')
-    const config = device.kind === 'open-terminal' ? parseOpenTerminalConfig(device.config_json) : null
-    // Cached, and asked again by the creation: a computer that is off costs one wait, not two.
-    if (config && !(await checkOpenTerminalAgentHealth(config, { owner: actor.orgId })).available) {
-      return body
-    }
-    const { providers } = await discoverDeviceProviders(db, actor, device)
-    const { model } = await chooseChatDefault(db, actor.orgId, actor.userId, providers)
-    return model ? { ...body, model } : body
-  } catch {
-    return body
-  }
+  const model = await defaultModelFor(db, actor, body.deviceId.trim())
+  return model ? { ...body, model } : body
 }

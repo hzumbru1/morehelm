@@ -5,9 +5,10 @@
  * not offer it or the workspace rules do not allow it.
  * See docs/providers-models.md ("Default models").
  */
-import type { ChatDefault, DefaultModels, DeviceProvider } from '@morehelm/shared'
+import type { ChatDefault, DefaultModels, DeviceProviders } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { getOrgGovernancePolicy } from './org-governance.js'
+import { parseSharedModelRef } from './shared-models.js'
 
 export async function getDefaultModels(
   db: Db,
@@ -25,27 +26,39 @@ export async function getDefaultModels(
 }
 
 /**
- * What a chat on a computer offering `providers` starts with. `model` is null
- * when the choice is left to the computer; `missing` names the defaults it
- * does not offer.
+ * What a chat on the computer that gave this listing starts with. `model` is
+ * null when the choice is left to the computer; `missing` names the defaults
+ * that were skipped. A listing with an `error` says nothing about the
+ * computer's own models, so a default is kept rather than swapped for another;
+ * the run checks it.
  */
 export async function chooseChatDefault(
   db: Db,
   orgId: string,
   userId: string,
-  providers: DeviceProvider[],
+  listed: Pick<DeviceProviders, 'providers' | 'error'>,
 ): Promise<ChatDefault> {
   const defaults = await getDefaultModels(db, orgId, userId)
   const missing: ChatDefault['missing'] = []
   if (!defaults.user && !defaults.org) return { model: null, source: 'computer', missing }
   const { allowedModels } = await getOrgGovernancePolicy(db, orgId)
-  const offered = new Set(providers.flatMap((provider) => provider.models.map((model) => model.id)))
+  const offered = new Set(
+    listed.providers
+      .filter((provider) => provider.available)
+      .flatMap((provider) => provider.models.map((model) => model.id)),
+  )
   for (const source of ['user', 'org'] as const) {
     const model = defaults[source]
     if (!model) continue
-    if (allowedModels?.length && !allowedModels.includes(model)) continue
-    if (offered.has(model)) return { model, source, missing }
-    missing.push({ model, source })
+    if (allowedModels?.length && !allowedModels.includes(model)) {
+      missing.push({ model, source, reason: 'not-allowed' })
+    } else if (offered.has(model) || (listed.error && !parseSharedModelRef(model))) {
+      return { model, source, missing }
+    } else {
+      missing.push({ model, source, reason: 'unavailable' })
+    }
   }
+  // Creation does the same for a chat that names no model.
+  if (allowedModels?.length) return { model: allowedModels[0]!, source: 'rules', missing }
   return { model: null, source: 'computer', missing }
 }

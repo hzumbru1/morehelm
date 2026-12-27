@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { DefaultModels, DeviceProviders } from '@morehelm/shared'
+import type { DefaultModelSettings, DeviceProviders } from '@morehelm/shared'
 import { errorMessage, getDefaultModels, getDeviceProviders, listDevices, setDefaultModel } from '../api.js'
 import { checkQueue } from '../computer-models.js'
 import { modelChoices } from '../default-models.js'
@@ -11,11 +11,13 @@ interface DefaultModelCardProps {
   listings: readonly DeviceProviders[]
   /** Some computers have not answered yet. */
   loading: boolean
+  /** Bumped when the shared models may have changed. */
+  refreshKey?: number
 }
 
 /** Which model new chats start with, for the workspace or for one person. */
-export function DefaultModelCard({ scope, listings, loading }: DefaultModelCardProps) {
-  const [defaults, setDefaults] = useState<DefaultModels | null>(null)
+export function DefaultModelCard({ scope, listings, loading, refreshKey }: DefaultModelCardProps) {
+  const [defaults, setDefaults] = useState<DefaultModelSettings | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
@@ -32,12 +34,14 @@ export function DefaultModelCard({ scope, listings, loading }: DefaultModelCardP
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [refreshKey])
 
-  const choices = useMemo(() => modelChoices(listings), [listings])
+  const allowed = (id: string) => !defaults?.allowedModels || defaults.allowedModels.includes(id)
+  const all = useMemo(() => modelChoices(listings, defaults?.shared ?? []), [listings, defaults?.shared])
+  const choices = all.filter((choice) => allowed(choice.id))
   const providers = [...new Set(choices.map((choice) => choice.provider))]
   const value = defaults?.[scope] ?? ''
-  const nameOf = (id: string) => choices.find((choice) => choice.id === id)?.name ?? id
+  const nameOf = (id: string) => all.find((choice) => choice.id === id)?.name ?? id
 
   async function save(model: string | null) {
     setSaving(true)
@@ -58,7 +62,7 @@ export function DefaultModelCard({ scope, listings, loading }: DefaultModelCardP
     scope === 'org'
       ? 'No default: each computer decides'
       : defaults?.org
-        ? `Workspace default (${nameOf(defaults.org)})`
+        ? `Workspace default (${nameOf(defaults.org)}${allowed(defaults.org) ? '' : ', not allowed now'})`
         : 'No default: each computer decides'
 
   return (
@@ -87,7 +91,13 @@ export function DefaultModelCard({ scope, listings, loading }: DefaultModelCardP
         >
           <option value="">{none}</option>
           {value && !choices.some((choice) => choice.id === value) ? (
-            <option value={value}>{loading ? value : `${value} (not on your computers now)`}</option>
+            <option value={value}>
+              {!allowed(value)
+                ? `${nameOf(value)} (not allowed now)`
+                : loading
+                  ? value
+                  : `${value} (not on your computers now)`}
+            </option>
           ) : null}
           {providers.map((provider) => (
             <optgroup key={provider} label={provider}>
@@ -102,6 +112,12 @@ export function DefaultModelCard({ scope, listings, loading }: DefaultModelCardP
           ))}
         </select>
       </Field>
+      {value && !allowed(value) ? (
+        <Banner tone="warn">
+          The workspace rules no longer allow {nameOf(value)}, so new chats skip it. Choose another model
+          {scope === 'org' ? ', or allow it again under Governance.' : ', or ask an owner or admin to allow it again.'}
+        </Banner>
+      ) : null}
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {saved ? <Banner tone="ok">Saved. New chats use it from now on.</Banner> : null}
     </SectionCard>
