@@ -1357,7 +1357,7 @@ export interface UserMemory {
   updatedAt: string
 }
 
-/** Per-user toggles governing cross-chat memory injection and auto-learning. */
+/** Per-user toggles governing cross-chat memory injection and auto-learning. Both are on until the person changes them. */
 export interface MemorySettings {
   enabled: boolean
   autoExtract: boolean
@@ -1907,3 +1907,4 @@ export * from './chat-ergonomics.js'
 export * from './safe-url.js'
 export * from './artifact-collab.js'
 export * from './message-parts.js'
+export * from './memory-fences.js'

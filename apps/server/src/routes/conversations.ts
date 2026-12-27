@@ -766,6 +766,8 @@ export async function insertMessage(
     /** Ordered timeline of an assistant reply; stored capped (see message-parts.ts). */
     parts?: readonly MessagePart[]
     createdAt?: string
+    /** False for scheduled tasks and research, which run without the person: no memories are suggested. */
+    suggestMemories?: boolean
   },
 ): Promise<ChatMessage> {
   const message: ChatMessage = {
@@ -779,6 +781,17 @@ export async function insertMessage(
   if (input.parentMessageId) message.parentMessageId = input.parentMessageId
   if (input.attachments && input.attachments.length > 0) {
     message.attachments = input.attachments
+  }
+  // Before the reply, so a browser that sees the reply also finds its suggestions.
+  if (message.role === 'assistant' && input.suggestMemories !== false) {
+    try {
+      await materializeUserMemories(db, {
+        conversationId: message.conversationId,
+        content: message.content,
+      })
+    } catch (err) {
+      console.error('[memories] failed to materialize user memories for message', message.id, err)
+    }
   }
   await db.run(
     `INSERT INTO messages (id, conversation_id, role, content, tool_name, attachments_json, parent_message_id, parts_json, created_at)
@@ -808,14 +821,6 @@ export async function insertMessage(
       })
     } catch (err) {
       console.error('[artifacts] failed to materialize rich artifacts for message', message.id, err)
-    }
-    try {
-      await materializeUserMemories(db, {
-        conversationId: message.conversationId,
-        content: message.content,
-      })
-    } catch (err) {
-      console.error('[memories] failed to materialize user memories for message', message.id, err)
     }
   }
   return message

@@ -1101,6 +1101,7 @@ export function registerChatRoutes(
           role: 'assistant',
           content: state.assistantText,
           parts,
+          suggestMemories: state.scheduledTaskName === null,
           parentMessageId: state.activeLeafMessageId,
         })
         // The run history points at the reply's text; steps alone are not one.
@@ -1363,6 +1364,7 @@ export function registerChatRoutes(
             role: 'assistant',
             content: flushed.text,
             parts,
+            suggestMemories: state.scheduledTaskName === null,
             parentMessageId: state.activeLeafMessageId,
           })
           flushed.messageId = message.id
@@ -2687,7 +2689,7 @@ export function registerChatRoutes(
               content: memoryBlock,
             }]
           : []),
-        ...(memorySettings.enabled && memorySettings.autoExtract && !input.scheduledTaskFire
+        ...(memorySettings.enabled && memorySettings.autoExtract && !input.scheduledTaskName
           ? [{
               id: 'memory-auto-extract-guidance',
               label: 'Automatic memory guidance',

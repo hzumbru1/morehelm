@@ -19,7 +19,7 @@ const STYLE_LABELS: Record<ResponseStyle, string> = {
 
 /**
  * Per-user custom instructions & response style presets.
- * Lives alongside Cross-chat memory in Account while staying a separate store.
+ * Lives alongside Memory in Account while staying a separate store.
  */
 export function InstructionsManager() {
   const [loaded, setLoaded] = useState(false)
@@ -72,7 +72,7 @@ export function InstructionsManager() {
       ariaLabel="Custom instructions and response styles"
       description="Describe how you want the assistant to work with you and optionally choose a default response style preset."
       actions={
-        <Hint text="Explicit working rules applied to every new conversation across all your devices. Stored separately from cross-chat memory." />
+        <Hint text="Explicit working rules applied to every new conversation across all your devices. Stored separately from memory." />
       }
     >
       {!loaded ? (

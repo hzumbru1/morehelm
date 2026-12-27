@@ -1313,6 +1313,8 @@ ALTER TABLE finished_runs ADD COLUMN IF NOT EXISTS assistant_message_id TEXT;
 -- why SCHEMA_VERSION does not move for this: only the startup ordering and
 -- the data reconciliation changed.
 
+-- Not what a new person gets: every write sets this column, and a person with
+-- no row has suggestions on (see getMemorySettings in memories.ts).
 ALTER TABLE user_memory_settings ALTER COLUMN auto_extract_enabled SET DEFAULT 0;
 
 -- BEGIN schema v41: auth cluster (#35/#37/#39) plus services (#73), integrated as one version.

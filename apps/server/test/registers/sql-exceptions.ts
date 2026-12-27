@@ -334,6 +334,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'memories.ts', functionName: 'getMemorySettings', table: 'user_memory_settings', fingerprint: 'f61d1aa273', category: 'derived-row', reason: 'Reads memory settings for the caller-verified user or the run conversation owner inside materializeUserMemories.' },
   { file: 'memories.ts', functionName: 'materializeUserMemories', table: 'conversations', fingerprint: 'f8557084cc', category: 'maintenance', reason: 'Run completion materializing memories for the conversation the run already belonged to.' },
   { file: 'memories.ts', functionName: 'materializeUserMemories', table: 'user_memories', fingerprint: '2242fb0c71', category: 'maintenance', reason: 'Run completion deduplicates extracted memories for the conversation owner loaded in materializeUserMemories.' },
+  { file: 'memories.ts', functionName: 'materializeUserMemories', table: 'messages', fingerprint: '0f2ae0f1f5', category: 'maintenance', reason: 'Run completion reads earlier replies of the conversation the run already belonged to, so a refused suggestion is not made again.' },
 
   // routes/pending-slices.ts
   { file: 'routes/pending-slices.ts', functionName: 'GET /api/assistants', table: 'assistants', fingerprint: '2b07397432', category: 'post-check', reason: 'Mixed-owner query returns only assistants owned by session.user.id or marked is_org_shared = 1 in session.org.id.', mustContain: 'owner_user_id = $2 OR is_org_shared = 1' },

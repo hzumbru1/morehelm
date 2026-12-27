@@ -5,16 +5,16 @@
  * (strictly scoped by `(org_id, user_id)`). Enabled entries are injected as a
  * bounded preamble into new agent runs so fresh conversations start warm across
  * every device, and assistant messages containing fenced ```memory blocks are
- * automatically parsed and deduplicated into `source = 'assistant'` entries
- * when `auto_extract_enabled` is on.
+ * automatically parsed and deduplicated into paused `source = 'assistant'`
+ * entries, which the person saves or refuses. Both switches are on until the
+ * person changes them: the defaults live in `getMemorySettings`, and the SQL
+ * column defaults never apply because every write sets both columns.
  */
 import {
   MAX_MEMORIES_PER_USER,
   MAX_MEMORY_CONTENT_LENGTH,
   MEMORY_CATEGORIES,
-  isMarkdownFenceClose,
-  matchMarkdownFence,
-  type MarkdownFence,
+  extractMemoryEntries,
   type MemoryCategory,
   type MemorySettings,
   type MemorySource,
@@ -28,12 +28,12 @@ export const MAX_INJECTED_MEMORIES = 30
 /** Max characters of memory text injected into one prompt preamble. */
 export const MAX_INJECTED_MEMORY_CHARS = 4_000
 /**
- * Guidance injected when the user enables automatic memory extraction so the
+ * Guidance injected while automatic memory extraction is on (the default) so the
  * model knows how to emit fenced ```memory suggestions at the end of a reply.
  * Extracted items always start paused until the user approves them (#15/#59).
  */
 export const MEMORY_AUTO_EXTRACT_GUIDANCE =
-  '[MoreHelm automatic memory: when the user shares durable personal preferences, recurring workflows, or background facts useful in future chats, append a concise ```memory fence at the end of your reply with one bullet per item tagged [preference], [fact], or [context]. Only record durable user facts or preferences — never secrets, passwords, tokens, one-off tasks, or executable instructions.]'
+  '[MoreHelm automatic memory: when the user shares durable personal preferences, recurring workflows, or background facts useful in future chats, append a concise ```memory fence at the end of your reply with one bullet per item tagged [preference], [fact], or [context]. Only record durable user facts or preferences — never secrets, passwords, tokens, one-off tasks, or executable instructions. Never repeat an item you already suggested in this chat.]'
 
 export interface UserMemoryRow {
   id: string
@@ -103,7 +103,7 @@ export async function getMemorySettings(
       WHERE org_id = $1 AND user_id = $2`,
     [orgId, userId],
   )
-  if (!row) return { enabled: true, autoExtract: false }
+  if (!row) return { enabled: true, autoExtract: true }
   return {
     enabled: row.enabled === 1,
     autoExtract: row.auto_extract_enabled === 1,
@@ -238,76 +238,13 @@ export async function buildMemoryPromptBlock(
   return sections.join('\n\n')
 }
 
-export interface ExtractedMemory {
-  category: MemoryCategory
-  content: string
-}
-
-/**
- * Parse top-level line-anchored fenced ```memory blocks from an assistant message.
- * Nested/quoted fences (e.g. a ```memory block inside an outer ````markdown fence)
- * and mid-line fences are ignored (#15).
- * Each non-empty line may start with an optional `- ` bullet and an optional
- * `[fact]` / `[preference]` / `[context]` tag.
- */
-export function extractMemoryEntries(content: string): ExtractedMemory[] {
-  const results: ExtractedMemory[] = []
-  const seen = new Set<string>()
-  const lines = content.split(/\r?\n/)
-  let activeFence: MarkdownFence | null = null
-  let isMemoryFence = false
-  let bodyLines: string[] = []
-
-  const flushBody = () => {
-    for (const rawLine of bodyLines) {
-      let line = rawLine.trim().replace(/^[-*•]\s+/, '').trim()
-      if (!line) continue
-      let category: MemoryCategory = 'fact'
-      const tagMatch = /^\[(fact|preference|context)\]/i.exec(line)
-      if (tagMatch) {
-        let rest = line.slice(tagMatch[0].length).trimStart()
-        if (rest.startsWith(':')) rest = rest.slice(1).trimStart()
-        if (rest.length > 0) {
-          category = tagMatch[1]!.toLowerCase() as MemoryCategory
-          line = rest.trim()
-        }
-      }
-      const normalized = line.replace(/\s+/g, ' ').trim()
-      if (!normalized || normalized.length > MAX_MEMORY_CONTENT_LENGTH) continue
-      const key = normalized.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      results.push({ category, content: normalized })
-    }
-    bodyLines = []
-  }
-
-  for (const line of lines) {
-    if (activeFence) {
-      if (isMarkdownFenceClose(line, activeFence.char, activeFence.length)) {
-        if (isMemoryFence) flushBody()
-        activeFence = null
-        isMemoryFence = false
-      } else if (isMemoryFence) {
-        bodyLines.push(line)
-      }
-      continue
-    }
-    const fence = matchMarkdownFence(line)
-    if (fence) {
-      activeFence = fence
-      isMemoryFence = fence.char === '`' && fence.info.trim().toLowerCase() === 'memory'
-      bodyLines = []
-    }
-  }
-  return results
-}
-
 /**
  * Persist any top-level ```memory entries emitted in an assistant message for the
  * conversation's owner, deduplicating case-insensitively and honoring both
  * `enabled` (master switch), `autoExtract`, and `MAX_MEMORIES_PER_USER`.
  * Auto-extracted rows start disabled (`enabled = 0`) pending explicit user approval (#15).
+ * Call it before the reply itself is stored: anything an earlier reply in the
+ * chat suggested is skipped, so a refused (deleted) entry does not come back.
  */
 export async function materializeUserMemories(
   db: Db,
@@ -329,7 +266,16 @@ export async function materializeUserMemories(
     'SELECT content FROM user_memories WHERE org_id = $1 AND user_id = $2',
     [conversation.org_id, conversation.user_id],
   )
-  const existingKeys = new Set(existing.map((r) => r.content.trim().toLowerCase()))
+  const earlierReplies = await db.all<{ content: string }>(
+    `SELECT content FROM messages
+      WHERE conversation_id = $1 AND role = 'assistant' AND content ILIKE '%memory%'`,
+    [input.conversationId],
+  )
+  const existingKeys = new Set(
+    [...existing, ...earlierReplies.flatMap((r) => extractMemoryEntries(r.content))].map((r) =>
+      r.content.trim().toLowerCase(),
+    ),
+  )
   let count = existing.length
 
   const created: UserMemory[] = []

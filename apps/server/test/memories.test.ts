@@ -20,6 +20,7 @@ import { createTestDb } from './helpers/db.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { ALLOW_MOCK_HARNESS_ENV } from '../src/harness.js'
+import { buildMemoryPromptBlock } from '../src/memories.js'
 import { insertMessage } from '../src/routes/conversations.js'
 import { MOCK_PERMISSION_ID } from '../src/acp/mock.js'
 
@@ -148,7 +149,7 @@ describe('cross-chat memory (#2)', () => {
       headers: { cookie: alice.cookie },
     })
     expect(initial.statusCode).toBe(200)
-    expect(initial.json()).toEqual({ enabled: true, autoExtract: false, memories: [] })
+    expect(initial.json()).toEqual({ enabled: true, autoExtract: true, memories: [] })
 
     // Validation rejects empty content and invalid category.
     const badEmpty = await app.inject({
@@ -308,7 +309,7 @@ describe('cross-chat memory (#2)', () => {
     expect(reply2.content).not.toContain('ALWAYS_USE_VITEST_TOKEN_123')
   })
 
-  it('defaults autoExtract off, honors master enabled=false, requires approval for learned entries, and ignores nested fences (#15)', async () => {
+  it('suggests by default, keeps a saved autoExtract=false, honors master enabled=false, requires approval for learned entries, and ignores nested fences (#15)', async () => {
     const devRes = await app.inject({
       method: 'POST',
       url: '/api/devices',
@@ -324,18 +325,44 @@ describe('cross-chat memory (#2)', () => {
     })
     const conv = convRes.json() as Conversation
 
-    // Default autoExtract is false: nothing should be auto-learned before opt-in.
+    // On for someone who never chose: suggested, but paused and kept from the agent.
     await insertMessage(db, {
       conversationId: conv.id,
       role: 'assistant',
-      content: '```memory\n[fact] Should not be learned while autoExtract defaults off\n```',
+      content: '```memory\n[fact] Suggested by default\n```',
     })
-    const listBeforeOptIn = await app.inject({
+    const byDefault = await app.inject({
       method: 'GET',
       url: '/api/memories',
       headers: { cookie: alice.cookie },
     })
-    expect((listBeforeOptIn.json() as MemoryListResponse).memories).toHaveLength(0)
+    expect((byDefault.json() as MemoryListResponse).memories).toMatchObject([
+      { content: 'Suggested by default', source: 'assistant', enabled: false },
+    ])
+    expect(await buildMemoryPromptBlock(db, alice.orgId, alice.id)).toBeNull()
+    await app.inject({ method: 'DELETE', url: '/api/memories', headers: { cookie: alice.cookie } })
+
+    // Someone who turned it off keeps it off, whatever else they change later.
+    for (const payload of [{ autoExtract: false }, { enabled: true }]) {
+      const saved = await app.inject({
+        method: 'PUT',
+        url: '/api/memories/settings',
+        headers: { cookie: alice.cookie },
+        payload,
+      })
+      expect(saved.json()).toEqual({ enabled: true, autoExtract: false })
+    }
+    await insertMessage(db, {
+      conversationId: conv.id,
+      role: 'assistant',
+      content: '```memory\n[fact] Should not be learned while autoExtract is off\n```',
+    })
+    const listWhileOff = await app.inject({
+      method: 'GET',
+      url: '/api/memories',
+      headers: { cookie: alice.cookie },
+    })
+    expect((listWhileOff.json() as MemoryListResponse).memories).toHaveLength(0)
 
     // Enable autoExtract, but turn master `enabled` OFF -> must NOT extract (#15).
     await app.inject({
@@ -439,5 +466,65 @@ describe('cross-chat memory (#2)', () => {
       headers: { cookie: alice.cookie },
     })
     expect((list3.json() as MemoryListResponse).memories).toHaveLength(2)
+  })
+
+  it('does not suggest a refused entry again in that chat, and only the owner sees suggestions', async () => {
+    const device = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/devices',
+        headers: { cookie: alice.cookie },
+        payload: { name: 'alice-dev', kind: 'local' },
+      })
+    ).json() as Device
+    const newChat = async () =>
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/conversations',
+          headers: { cookie: alice.cookie },
+          payload: { deviceId: device.id, harness: 'mock', title: 'Chat' },
+        })
+      ).json() as Conversation
+    const suggest = (conversationId: string, suggestMemories?: boolean) =>
+      insertMessage(db, {
+        conversationId,
+        role: 'assistant',
+        content: 'Noted.\n\n```memory\n- [preference] Likes short answers\n```',
+        ...(suggestMemories === undefined ? {} : { suggestMemories }),
+      })
+    const memoriesOf = async (user: TestUser) =>
+      (
+        (
+          await app.inject({ method: 'GET', url: '/api/memories', headers: { cookie: user.cookie } })
+        ).json() as MemoryListResponse
+      ).memories
+
+    const chat = await newChat()
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${chat.id}/shares`,
+      headers: { cookie: alice.cookie },
+      payload: { userId: bob.id },
+    })
+    await suggest(chat.id)
+    const [first] = await memoriesOf(alice)
+    expect(first).toMatchObject({ content: 'Likes short answers', enabled: false })
+    expect(await memoriesOf(bob)).toEqual([])
+
+    await app.inject({
+      method: 'DELETE',
+      url: `/api/memories/${first!.id}`,
+      headers: { cookie: alice.cookie },
+    })
+    await suggest(chat.id)
+    expect(await memoriesOf(alice)).toEqual([])
+
+    // Another chat may still bring it up, unless nobody is watching that run.
+    const other = await newChat()
+    await suggest(other.id, false)
+    expect(await memoriesOf(alice)).toEqual([])
+    await suggest((await newChat()).id)
+    expect(await memoriesOf(alice)).toHaveLength(1)
   })
 })

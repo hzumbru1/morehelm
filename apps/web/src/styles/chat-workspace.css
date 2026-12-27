@@ -939,6 +939,23 @@
   overflow-wrap: anywhere;
 }
 
+.msg-remember {
+  max-width: 78ch;
+  margin-top: var(--space-3);
+}
+
+.msg-remember .ui-card-body {
+  gap: 0;
+}
+
+.msg-remember .ui-list-row {
+  padding: var(--space-2) 0;
+}
+
+.msg-remember .ui-list-row:last-child {
+  border-bottom: 0;
+}
+
 .msg-sources {
   display: flex;
   flex-wrap: wrap;
