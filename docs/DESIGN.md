@@ -183,6 +183,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
   - Collapsible Right Workspace Panel: closed by default; `400px` resizable split pane on desktop (with 1-click full-width maximize and full-bleed sheet on `<=1024px`) housing `Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, and `Artifacts`.
   - Pane content padding: `22px 28px` desktop (`16px` tablet `<=1024px`, `14px` mobile `<=760px`).
   - Header bar padding: `14px 24px` desktop (`12px 14px` mobile).
+  - Settings header at `<=760px`: title, Refresh icon and Close on one row, then one row of tabs. Wider screens wrap the tabs.
   - Section gap: `22px`; Card padding: `20px 22px`; Nested subcard padding: `16px 20px`.
   - Action buttons: `9px 16px` (`6px 12px` compact), **minimum `8px` gap** (`--btn-gap`) between adjacent buttons with `flex-wrap: wrap`.
 
@@ -227,7 +228,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 | `Input`, `Textarea`, `Select` | `ui/Input.tsx` | Native controls | Flush bottom-bordered inputs, chevron clearance on `<select>`, `16px` mobile sizing |
 | `Switch` | `ui/Switch.tsx` | `@radix-ui/react-switch` | Accessible `role="switch"`, pill track, optional label & description row |
 | `Dialog` | `ui/Dialog.tsx` | `@radix-ui/react-dialog` | Portal at `--z-modal`, `role="dialog" aria-modal="true"`, `3px` top accent bar, `Escape` + scrim handling, `dismissible?`, focus trap, bounded to `calc(100vw - 2rem)` / `85vh` |
-| `Tabs`, `TabsList`, `TabsTrigger`, `TabsContent` | `ui/Tabs.tsx` | `@radix-ui/react-tabs` | `role="tablist"` / `role="tab"`, `2px` bottom accent indicator, horizontal scroll safety |
+| `Tabs`, `TabsList`, `TabsTrigger`, `TabsContent` | `ui/Tabs.tsx` | `@radix-ui/react-tabs` | `role="tablist"` / `role="tab"`, `2px` bottom accent indicator, one row that scrolls sideways with an arrow on each side that has more tabs and the active tab scrolled into view, `44px` high on phones |
 | `Popover` | `ui/Popover.tsx` | `@radix-ui/react-popover` | Portal at `--z-popover`, `collisionPadding={12}`, auto-flips inside desktop and `375px` mobile viewports; optional `tooltip` / `tooltipSide` composition that auto-disables while open |
 | `DropdownMenu`, `DropdownMenuItem`, `DropdownMenuLabel`, `DropdownMenuSeparator` | `ui/DropdownMenu.tsx` | `@radix-ui/react-dropdown-menu` | Portal at `--z-popover`, `collisionPadding={12}`, keyboard navigation & typeahead |
 | `TooltipProvider`, `Tooltip` | `ui/Tooltip.tsx` | `@radix-ui/react-tooltip` | Portal at `--z-popover`, `collisionPadding={12}`, accessible hover/focus hints for icon-only sidebar and topbar controls |

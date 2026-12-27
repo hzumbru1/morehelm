@@ -1312,6 +1312,9 @@ export function SettingsPanel({
                 ? `${members.length} member${members.length === 1 ? '' : 's'}`
                 : 'workspace members'
 
+  const refreshLabel =
+    refreshing && (tab === 'instance' ? instanceSettings : members) ? 'Refreshing…' : 'Refresh'
+
   return (
     <section className="drawer settings-drawer" aria-label="Settings">
       <div className="drawer-header view-header">
@@ -1385,7 +1388,8 @@ export function SettingsPanel({
           {!(tab === 'workspace' && workspaceTab === 'audit') ? (
             <button
               type="button"
-              className="ghost"
+              className="ghost settings-refresh"
+              aria-label={refreshLabel}
               onClick={handleRefresh}
               disabled={refreshing}
               title={
@@ -1410,9 +1414,22 @@ export function SettingsPanel({
                           : 'Reload the member list'
               }
             >
-              {refreshing && (tab === 'instance' ? instanceSettings : members)
-                ? 'Refreshing…'
-                : 'Refresh'}
+              <span className="settings-refresh-text">{refreshLabel}</span>
+              <svg
+                className="settings-refresh-icon"
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M20 11a8 8 0 1 0-2.3 6.7" />
+                <path d="M20 4v7h-7" />
+              </svg>
             </button>
           ) : null}
           <button type="button" className="ghost" onClick={onClose}>
