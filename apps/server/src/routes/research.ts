@@ -36,7 +36,7 @@ import type { StartConversationRunInput } from './chat.js'
 import { createConversation, findConversationRow } from './conversations.js'
 
 export interface ResearchRouteDeps {
-  startRun: (input: StartConversationRunInput) => Promise<void>
+  startRun: (input: StartConversationRunInput) => Promise<unknown>
   runs: RunRegistry
 }
 

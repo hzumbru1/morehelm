@@ -334,7 +334,7 @@ async function recordExpiryVisibility(db: Db, row: QueuedPromptRow): Promise<voi
 
 /** The run machinery a drain needs (the chat routes' handle + registry). */
 export interface OfflineQueueDeps {
-  startRun(input: StartConversationRunInput): Promise<void>
+  startRun(input: StartConversationRunInput): Promise<unknown>
   runs: RunRegistry
   /** Health check override (tests); defaults to the agent-health probe. */
   checkHealth?: ConversationHealthCheck

@@ -54,7 +54,7 @@ import {
 /** Dependencies the scheduled-task routes share with the chat routes. */
 export interface ScheduledTaskRouteDeps {
   /** The chat routes' run starter (fires go through the prompt path). */
-  startRun(input: StartConversationRunInput): Promise<void>
+  startRun(input: StartConversationRunInput): Promise<unknown>
   /** The hub's live run registry (overlap guard + history reconciliation). */
   runs: RunRegistry
 }
