@@ -228,20 +228,7 @@ type InstanceFieldErrors = Partial<Record<InstanceFieldKey, string>>
  */
 
 /** Stroke glyphs for the Settings section tiles (24x24, monochrome). */
-export const TILE = {
-  key: [
-    'm21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4',
-  ],
-  server: [
-    'M3 4a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
-    'M3 15a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
-    'M7 7h.01',
-    'M7 18h.01',
-  ],
-  lock: [
-    'M5 11a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z',
-    'M8 10V7a4 4 0 0 1 8 0v3',
-  ],
+const TILE = {
   layers: ['M12 3 3 8l9 5 9-5z', 'M3 13l9 5 9-5'],
   id: [
     'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
@@ -279,7 +266,7 @@ export const TILE = {
 }
 
 /** Uniform accent-tinted monochrome icon tile for Settings section headings. */
-export function SectionTile({ icon }: { icon: string[] }) {
+function SectionTile({ icon }: { icon: string[] }) {
   return (
     <span className="section-tile" aria-hidden="true">
       <svg
@@ -3444,7 +3431,7 @@ function memberLabel(member: Member): string {
 }
 
 /** `—` for a missing time; ISO date/time for parseable values; raw string otherwise. */
-export function formatCreatedAt(value: string): string {
+function formatCreatedAt(value: string): string {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value

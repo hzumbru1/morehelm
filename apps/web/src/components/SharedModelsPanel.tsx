@@ -11,6 +11,7 @@ import {
   deleteOrgGroup,
   deleteSharedModel,
   discoverSharedModel,
+  errorMessage,
   listMembers,
   listOrgGroups,
   listSharedModels,
@@ -18,29 +19,44 @@ import {
   setOrgGroupMembers,
   type Member,
 } from '../api.js'
-import { Banner, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import { SERVER_KINDS, countModels } from '../computer-models.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  Dialog,
+  Field,
+  Input,
+  SectionCard,
+  Select,
+  Tag,
+  Textarea,
+} from '../ui/index.js'
+import { ConfirmButton } from './ConfirmButton.js'
 
+/** What the sharing form starts with. */
 export interface SharedModelDraft {
-  slug: string
   name: string
   kind: LocalProviderKind
   baseUrl: string
   models: string[]
 }
 
-interface SharedModelsPanelProps {
-  refreshKey?: number
-  prefill?: SharedModelDraft | null
-  onPrefillConsumed?: () => void
-  onChanged?: () => void
+export const NEW_SHARED_MODEL: SharedModelDraft = {
+  name: '',
+  kind: 'unsloth',
+  baseUrl: SERVER_KINDS.unsloth.address,
+  models: [],
 }
 
-const DEFAULT_BASE_URLS: Readonly<Record<LocalProviderKind, string>> = {
-  ollama: 'http://127.0.0.1:11434',
-  lmstudio: 'http://127.0.0.1:1234',
-  vllm: 'http://127.0.0.1:8000',
-  unsloth: 'http://127.0.0.1:8888',
-  custom: '',
+interface SharedModelsPanelProps {
+  refreshKey: number
+  /** Set to open the form for a new shared server. */
+  draft: SharedModelDraft | null
+  onDraftClose: () => void
+  onChanged: () => void
+  /** Said at the top of the page, since the form closes when it saves. */
+  onSaved: (message: string) => void
 }
 
 function slugifyName(raw: string): string {
@@ -49,48 +65,28 @@ function slugifyName(raw: string): string {
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
+    .replace(/-+$/, '')
 }
 
+/** Model servers everyone allowed can use from any computer, and who that is. */
 export function SharedModelsPanel({
-  refreshKey = 0,
-  prefill,
-  onPrefillConsumed,
+  refreshKey,
+  draft,
+  onDraftClose,
   onChanged,
+  onSaved,
 }: SharedModelsPanelProps) {
   const [models, setModels] = useState<OrgSharedModel[]>([])
   const [canManage, setCanManage] = useState(false)
   const [groups, setGroups] = useState<OrgGroup[]>([])
   const [members, setMembers] = useState<Member[]>([])
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busyKey, setBusyKey] = useState<string | null>(null)
-  const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null)
-
-  // Shared endpoint form state
-  const [slug, setSlug] = useState('')
-  const [name, setName] = useState('')
-  const [kind, setKind] = useState<LocalProviderKind>('unsloth')
-  const [baseUrl, setBaseUrl] = useState(DEFAULT_BASE_URLS.unsloth)
-  const [modelsText, setModelsText] = useState('')
-  const [apiKey, setApiKey] = useState('')
-  const [clearApiKey, setClearApiKey] = useState(false)
-  const [visibility, setVisibility] = useState<SharedModelVisibility>('all')
-  const [allowedGroupIds, setAllowedGroupIds] = useState<string[]>([])
-  const [enabled, setEnabled] = useState(true)
-  const [editingSlug, setEditingSlug] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-
-  // Inline workspace groups manager state
+  const [editing, setEditing] = useState<OrgSharedModel | null>(null)
   const [showGroups, setShowGroups] = useState(false)
-  const [newGroupName, setNewGroupName] = useState('')
-  const [newGroupMembers, setNewGroupMembers] = useState<string[]>([])
-  const [groupSaving, setGroupSaving] = useState(false)
-  const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
-  const [editingGroupMembers, setEditingGroupMembers] = useState<string[]>([])
 
   const load = useCallback(async () => {
-    setLoading(true)
     try {
       const res = await listSharedModels()
       setModels(res.models)
@@ -103,90 +99,219 @@ export function SharedModelsPanel({
         setGroups(grpRes.groups)
         setMembers(memberRows)
       }
-      setError('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load shared models')
-    } finally {
-      setLoading(false)
+      setError(errorMessage(err))
     }
   }, [])
 
   useEffect(() => {
+    setError('')
     void load()
   }, [load, refreshKey])
 
-  useEffect(() => {
-    if (!prefill) return
-    setEditingSlug(null)
-    setSlug(slugifyName(prefill.slug || prefill.name || prefill.kind))
-    setName(prefill.name)
-    setKind(prefill.kind)
-    setBaseUrl(prefill.baseUrl)
-    setModelsText(prefill.models.join('\n'))
-    setApiKey('')
-    setClearApiKey(false)
-    setVisibility('all')
-    setAllowedGroupIds([])
-    setEnabled(true)
-    setNotice(
-      `Loaded "${prefill.name}" into the workspace-shared model form — choose All members or specific groups and save.`,
-    )
+  async function act(key: string, work: () => Promise<string>) {
+    if (busyKey) return
+    setBusyKey(key)
     setError('')
-    onPrefillConsumed?.()
-  }, [prefill, onPrefillConsumed])
-
-  function resetForm() {
-    setEditingSlug(null)
-    setSlug('')
-    setName('')
-    setKind('unsloth')
-    setBaseUrl(DEFAULT_BASE_URLS.unsloth)
-    setModelsText('')
-    setApiKey('')
-    setClearApiKey(false)
-    setVisibility('all')
-    setAllowedGroupIds([])
-    setEnabled(true)
-  }
-
-  function startEdit(row: OrgSharedModel) {
-    setEditingSlug(row.slug)
-    setSlug(row.slug)
-    setName(row.name)
-    setKind(row.kind)
-    setBaseUrl(row.baseUrl)
-    setModelsText(row.models.join('\n'))
-    setApiKey('')
-    setClearApiKey(false)
-    setVisibility(row.visibility)
-    setAllowedGroupIds(row.allowedGroupIds)
-    setEnabled(row.enabled)
     setNotice('')
-    setError('')
+    try {
+      setNotice(await work())
+      await load()
+      onChanged()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusyKey(null)
+    }
   }
 
-  function toggleAllowedGroup(groupId: string) {
-    setAllowedGroupIds((curr) =>
-      curr.includes(groupId) ? curr.filter((id) => id !== groupId) : [...curr, groupId],
-    )
+  const groupNameById = new Map(groups.map((g) => [g.id, g.displayName]))
+
+  function closeForm() {
+    setEditing(null)
+    onDraftClose()
   }
+
+  return (
+    <>
+      {models.length > 0 || groups.length > 0 || error || notice ? (
+        <SectionCard
+          title="Shared with the workspace"
+          description="Model servers people can use from any of their computers. MoreHelm passes each request on, so the server's key never leaves this hub."
+          actions={
+            canManage ? (
+              <Button variant="ghost" onClick={() => setShowGroups(true)}>
+                Groups ({groups.length})
+              </Button>
+            ) : undefined
+          }
+        >
+          {error ? <Banner tone="danger">{error}</Banner> : null}
+          {notice ? <Banner tone="ok">{notice}</Banner> : null}
+          {models.length === 0 && !error ? (
+            <p className="muted small settings-zero-margin">Nothing is shared yet.</p>
+          ) : null}
+          <div className="settings-stack-sm">
+            {models.map((row) => (
+              <div key={row.slug} className="settings-item-row">
+                <div className="settings-item-main">
+                  <div className="settings-item-title-row">
+                    <strong>{row.name}</strong>
+                    {row.enabled ? null : <Tag tone="warn">Off</Tag>}
+                    <Tag>
+                      {row.visibility === 'all'
+                        ? 'Everyone'
+                        : row.allowedGroupIds.map((gid) => groupNameById.get(gid) ?? gid).join(', ') ||
+                          'Some groups'}
+                    </Tag>
+                  </div>
+                  <span className="muted small settings-break-all">
+                    {row.kind === 'custom' ? 'Model server' : SERVER_KINDS[row.kind].name}
+                    {row.baseUrl ? ` at ${row.baseUrl}` : ''}
+                    {row.hasApiKey ? ' · API key saved' : ''}
+                  </span>
+                  <span className="muted small settings-break-all">
+                    {row.models.length > 0
+                      ? `${countModels(row.models.length)}: ${row.models.slice(0, 3).join(', ')}${row.models.length > 3 ? ` and ${row.models.length - 3} more` : ''}`
+                      : canManage
+                        ? 'No models yet. Choose Find models.'
+                        : 'No models yet.'}
+                  </span>
+                </div>
+                {canManage ? (
+                  <ButtonGroup>
+                    <Button
+                      variant={row.models.length > 0 ? 'ghost' : 'secondary'}
+                      size="sm"
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void act(`find:${row.slug}`, async () => {
+                          const res = await discoverSharedModel(row.slug, true)
+                          if (res.error) throw new Error(res.error)
+                          return res.models.length > 0
+                            ? `Found and saved ${countModels(res.models.length)} from ${row.name}.`
+                            : `${row.name} answered but lists no models yet.`
+                        })
+                      }
+                    >
+                      {busyKey === `find:${row.slug}` ? 'Looking…' : 'Find models'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busyKey !== null}
+                      onClick={() => setEditing(row)}
+                    >
+                      Edit
+                    </Button>
+                    <ConfirmButton
+                      label="Stop sharing"
+                      busyLabel="Stopping…"
+                      busy={busyKey === `delete:${row.slug}`}
+                      disabled={busyKey !== null}
+                      onConfirm={() =>
+                        void act(`delete:${row.slug}`, async () => {
+                          await deleteSharedModel(row.slug)
+                          return `${row.name} is no longer shared.`
+                        })
+                      }
+                    />
+                  </ButtonGroup>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+      ) : null}
+
+      {draft || editing ? (
+        <SharedModelDialog
+          editing={editing}
+          draft={editing ?? draft!}
+          takenSlugs={models.map((row) => row.slug)}
+          groups={groups}
+          onManageGroups={() => setShowGroups(true)}
+          onClose={closeForm}
+          onSaved={(message) => {
+            closeForm()
+            setNotice('')
+            void load()
+            onChanged()
+            onSaved(message)
+          }}
+        />
+      ) : null}
+
+      {showGroups ? (
+        <GroupsDialog
+          groups={groups}
+          members={members}
+          onClose={() => setShowGroups(false)}
+          onChanged={async () => {
+            await load()
+            onChanged()
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+interface SharedModelDialogProps {
+  /** The shared server to change, or null to add one from `draft`. */
+  editing: OrgSharedModel | null
+  draft: SharedModelDraft
+  takenSlugs: string[]
+  groups: OrgGroup[]
+  onManageGroups: () => void
+  onClose: () => void
+  onSaved: (message: string) => void
+}
+
+function SharedModelDialog({
+  editing,
+  draft,
+  takenSlugs,
+  groups,
+  onManageGroups,
+  onClose,
+  onSaved,
+}: SharedModelDialogProps) {
+  const [slug, setSlug] = useState(editing?.slug ?? '')
+  const [name, setName] = useState(draft.name)
+  const [kind, setKind] = useState(draft.kind)
+  const [baseUrl, setBaseUrl] = useState(draft.baseUrl)
+  const [modelsText, setModelsText] = useState(draft.models.join('\n'))
+  const [apiKey, setApiKey] = useState('')
+  const [clearApiKey, setClearApiKey] = useState(false)
+  const [visibility, setVisibility] = useState<SharedModelVisibility>(editing?.visibility ?? 'all')
+  const [allowedGroupIds, setAllowedGroupIds] = useState(editing?.allowedGroupIds ?? [])
+  const [enabled, setEnabled] = useState(editing?.enabled ?? true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   async function handleSave(e: FormEvent) {
     e.preventDefault()
     if (saving) return
-    const cleanSlug = (editingSlug ?? slugifyName(slug || name)).trim()
+    const cleanSlug = editing?.slug ?? slugifyName(slug || name)
     if (!cleanSlug) {
-      setError('Enter a short lowercase slug (for example: unsloth-hub or eng-vllm).')
+      setError('Enter a name with letters or numbers.')
+      return
+    }
+    // Saving under a taken id would silently replace that server.
+    if (!editing && takenSlugs.includes(cleanSlug)) {
+      setError(`"${cleanSlug}" is already shared. Choose another name, or edit the shared one.`)
       return
     }
     const cleanName = name.trim() || cleanSlug
     const cleanBaseUrl = baseUrl.trim()
     if (!cleanBaseUrl) {
-      setError('Enter the model server base URL reachable from this hub.')
+      setError('Enter the address of the model server.')
       return
     }
-    if (visibility === 'groups' && allowedGroupIds.length === 0) {
-      setError('Select at least one workspace group when visibility is restricted to groups.')
+    const allowed = allowedGroupIds.filter((id) => groups.some((group) => group.id === id))
+    if (visibility === 'groups' && allowed.length === 0) {
+      setError('Choose at least one group, or let everyone use it.')
       return
     }
     const parsedModels = modelsText
@@ -196,7 +321,6 @@ export function SharedModelsPanel({
 
     setSaving(true)
     setError('')
-    setNotice('')
     try {
       await saveSharedModel(cleanSlug, {
         name: cleanName,
@@ -205,585 +329,373 @@ export function SharedModelsPanel({
         models: parsedModels,
         ...(clearApiKey ? { apiKey: null } : apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         visibility,
-        allowedGroupIds: visibility === 'groups' ? allowedGroupIds : [],
+        allowedGroupIds: visibility === 'groups' ? allowed : [],
         enabled,
       })
-      setNotice(
-        `Saved shared model "${cleanName}" (provider shared-${cleanSlug}). Authorized members can select it from any paired device.`,
+      onSaved(
+        parsedModels.length > 0
+          ? `Saved ${cleanName}. ${enabled ? 'People can choose its models on any computer.' : 'It is off, so nobody can choose it yet.'}`
+          : `Saved ${cleanName}. Choose Find models next to it to list what it offers.`,
       )
-      resetForm()
-      await load()
-      onChanged?.()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save shared model')
-    } finally {
+      setError(errorMessage(err))
       setSaving(false)
     }
   }
 
-  async function handleDiscover(targetSlug: string) {
-    setBusyKey(`discover:${targetSlug}`)
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      title={editing ? `Change ${editing.name}` : 'Share a model server'}
+      description="People can use its models from any of their computers. Only this hub needs to reach the server."
+    >
+      <form
+        className="settings-stack"
+        onSubmit={(e) => void handleSave(e)}
+        aria-label="Shared model server"
+      >
+        <Field label="Name" htmlFor="shared-model-name" hint="What people see in the model list.">
+          <Input
+            id="shared-model-name"
+            placeholder="Office Ollama"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <Field label="Type of server" htmlFor="shared-model-kind">
+          <Select
+            id="shared-model-kind"
+            value={kind}
+            onChange={(e) => {
+              const next = e.target.value as LocalProviderKind
+              // Follow the type only while the address is still a usual one.
+              if (!editing && (!baseUrl.trim() || baseUrl === SERVER_KINDS[kind].address)) {
+                setBaseUrl(SERVER_KINDS[next].address)
+              }
+              setKind(next)
+            }}
+          >
+            {Object.entries(SERVER_KINDS).map(([value, option]) => (
+              <option key={value} value={value}>
+                {option.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field
+          label="Address"
+          htmlFor="shared-model-baseurl"
+          hint="The address as this hub sees it. For a server on the hub itself, start with http://127.0.0.1."
+        >
+          <Input
+            id="shared-model-baseurl"
+            placeholder="http://127.0.0.1:8888"
+            value={baseUrl}
+            spellCheck={false}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="API key (optional)"
+          htmlFor="shared-model-apikey"
+          hint={
+            editing?.hasApiKey
+              ? 'A key is saved. Leave empty to keep it.'
+              : 'Only if the server asks for one. Stored encrypted on this hub and never sent to a computer.'
+          }
+        >
+          <Input
+            id="shared-model-apikey"
+            type="password"
+            autoComplete="new-password"
+            value={apiKey}
+            disabled={clearApiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+          />
+        </Field>
+        {editing?.hasApiKey ? (
+          <label className="instance-toggle">
+            <input
+              type="checkbox"
+              checked={clearApiKey}
+              onChange={(e) => {
+                setClearApiKey(e.target.checked)
+                if (e.target.checked) setApiKey('')
+              }}
+            />
+            <span>Remove the saved API key</span>
+          </label>
+        ) : null}
+        <Field label="Who can use it" htmlFor="shared-model-visibility">
+          <Select
+            id="shared-model-visibility"
+            value={visibility}
+            onChange={(e) => setVisibility(e.target.value as SharedModelVisibility)}
+          >
+            <option value="all">Everyone in the workspace</option>
+            <option value="groups">Only some groups</option>
+          </Select>
+        </Field>
+        {visibility === 'groups' ? (
+          <div className="settings-inline-row" role="group" aria-label="Groups that can use it">
+            {groups.map((group) => (
+              <CheckOption
+                key={group.id}
+                label={group.displayName}
+                value={group.id}
+                selected={allowedGroupIds}
+                onChange={setAllowedGroupIds}
+              />
+            ))}
+            <Button variant={groups.length > 0 ? 'ghost' : 'secondary'} size="sm" onClick={onManageGroups}>
+              {groups.length > 0 ? 'Manage groups' : 'Create a group'}
+            </Button>
+          </div>
+        ) : null}
+        <Field
+          label="Models, one per line (optional)"
+          htmlFor="shared-model-models"
+          hint="Leave empty, save, then choose Find models to fill this in."
+        >
+          <Textarea
+            id="shared-model-models"
+            rows={3}
+            value={modelsText}
+            spellCheck={false}
+            onChange={(e) => setModelsText(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Short name (optional)"
+          htmlFor="shared-model-slug"
+          hint={`Model names start with shared-${editing?.slug || slugifyName(slug || name) || 'name'}. It can't be changed later.`}
+        >
+          <Input
+            id="shared-model-slug"
+            placeholder={slugifyName(name)}
+            value={slug}
+            disabled={editing !== null}
+            onChange={(e) => setSlug(e.target.value)}
+            onBlur={() => setSlug(slugifyName(slug))}
+          />
+        </Field>
+        <label className="instance-toggle">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          <span>On. People can choose these models in a chat.</span>
+        </label>
+        {error ? <Banner tone="danger">{error}</Banner> : null}
+        <ButtonGroup>
+          <Button type="submit" variant="primary" disabled={saving}>
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+        </ButtonGroup>
+      </form>
+    </Dialog>
+  )
+}
+
+/** One checkbox of a list whose checked values are kept as an array of ids. */
+function CheckOption({
+  label,
+  value,
+  selected,
+  onChange,
+}: {
+  label: string
+  value: string
+  selected: string[]
+  onChange: (next: string[]) => void
+}) {
+  const checked = selected.includes(value)
+  return (
+    <label className="instance-toggle">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={() =>
+          onChange(checked ? selected.filter((id) => id !== value) : [...selected, value])
+        }
+      />
+      <span>{label}</span>
+    </label>
+  )
+}
+
+interface GroupsDialogProps {
+  groups: OrgGroup[]
+  members: Member[]
+  onClose: () => void
+  onChanged: () => Promise<void>
+}
+
+/** Workspace groups, used to choose who can use a shared server. */
+function GroupsDialog({ groups, members, onClose, onChanged }: GroupsDialogProps) {
+  const [newName, setNewName] = useState('')
+  const [newMembers, setNewMembers] = useState<string[]>([])
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingMembers, setEditingMembers] = useState<string[]>([])
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  async function act(key: string, work: () => Promise<string>) {
+    if (busyKey) return
+    setBusyKey(key)
     setError('')
     setNotice('')
     try {
-      const res = await discoverSharedModel(targetSlug, true)
-      if (res.error) {
-        setError(res.error)
-      } else {
-        setNotice(
-          res.models.length > 0
-            ? `Discovered and saved ${res.models.length} model${res.models.length === 1 ? '' : 's'} on shared-${targetSlug}.`
-            : `Connected to shared-${targetSlug}, but it reported no loaded models yet.`,
-        )
-        await load()
-        onChanged?.()
-      }
+      setNotice(await work())
+      await onChanged()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Discovery failed')
+      setError(errorMessage(err))
     } finally {
       setBusyKey(null)
     }
   }
-
-  async function handleDelete(targetSlug: string) {
-    setBusyKey(`delete:${targetSlug}`)
-    setError('')
-    setNotice('')
-    try {
-      await deleteSharedModel(targetSlug)
-      setConfirmDeleteSlug(null)
-      if (editingSlug === targetSlug) resetForm()
-      setNotice(`Removed shared model endpoint shared-${targetSlug}.`)
-      await load()
-      onChanged?.()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not remove shared model')
-    } finally {
-      setBusyKey(null)
-    }
-  }
-
-  async function handleCreateGroup(e: FormEvent) {
-    e.preventDefault()
-    if (groupSaving) return
-    const displayName = newGroupName.trim()
-    if (!displayName) {
-      setError('Enter a name for the new workspace group.')
-      return
-    }
-    setGroupSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      const res = await createOrgGroup({ displayName, memberUserIds: newGroupMembers })
-      setNewGroupName('')
-      setNewGroupMembers([])
-      setNotice(`Created workspace group "${res.group.displayName}".`)
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create workspace group')
-    } finally {
-      setGroupSaving(false)
-    }
-  }
-
-  async function handleSaveGroupMembers(groupId: string) {
-    setBusyKey(`group:${groupId}`)
-    setError('')
-    setNotice('')
-    try {
-      const res = await setOrgGroupMembers(groupId, editingGroupMembers)
-      setEditingGroupId(null)
-      setNotice(`Updated members of "${res.group.displayName}".`)
-      await load()
-      onChanged?.()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update group membership')
-    } finally {
-      setBusyKey(null)
-    }
-  }
-
-  async function handleDeleteGroup(groupId: string, label: string) {
-    setBusyKey(`del-group:${groupId}`)
-    setError('')
-    setNotice('')
-    try {
-      await deleteOrgGroup(groupId)
-      if (editingGroupId === groupId) setEditingGroupId(null)
-      setNotice(`Deleted workspace group "${label}".`)
-      await load()
-      onChanged?.()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete group')
-    } finally {
-      setBusyKey(null)
-    }
-  }
-
-  const groupNameById = new Map(groups.map((g) => [g.id, g.displayName]))
 
   return (
-    <SectionCard
-      title="Workspace shared models"
-      description="Share hub-reachable model servers (Unsloth Studio, Ollama, LM Studio, vLLM, or OpenAI-compatible APIs) across every device in the workspace. Traffic is proxied through the hub using short-lived run grants so upstream API keys never leave the hub."
-      actions={
-        canManage ? (
-          <button
-            type="button"
-            className="ghost small"
-            onClick={() => setShowGroups((open) => !open)}
-          >
-            {showGroups ? 'Hide workspace groups' : `Manage groups (${groups.length})`}
-          </button>
-        ) : undefined
-      }
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      title="Groups"
+      description="Use a group to share models with some people instead of everyone."
     >
       <div className="settings-stack">
         {error ? <Banner tone="danger">{error}</Banner> : null}
         {notice ? <Banner tone="ok">{notice}</Banner> : null}
-
-        {loading ? (
-          <p className="muted small settings-zero-margin">Loading shared models…</p>
-        ) : models.length === 0 ? (
-          <EmptyState
-            title="No workspace-shared models yet"
-            description={
-              canManage
-                ? 'Share a hub-hosted Unsloth Studio, Ollama, LM Studio, vLLM, or API endpoint below so every paired device (such as a laptop or desktop) can run its models.'
-                : 'No shared models have been published to your account yet.'
-            }
-          />
-        ) : (
-          <div className="settings-stack-sm">
-            {models.map((row) => (
-              <div key={row.slug} className="settings-item-row">
-                <div className="settings-item-main">
-                  <div className="settings-item-title-row">
-                    <strong>{row.name}</strong>
-                    <code className="small">shared-{row.slug}</code>
-                    <Tag tone="neutral">{row.kind}</Tag>
-                    {row.enabled ? (
-                      <Tag tone="ok">enabled</Tag>
-                    ) : (
-                      <Tag tone="warn">disabled</Tag>
-                    )}
-                    {row.visibility === 'all' ? (
-                      <Tag tone="accent">all members</Tag>
-                    ) : (
-                      <Tag tone="accent">
-                        groups ({row.allowedGroupIds.length})
-                      </Tag>
-                    )}
-                    {row.hasApiKey ? <Tag tone="ok">API key sealed</Tag> : null}
-                  </div>
-                  <div className="muted small">
-                    {canManage && row.baseUrl ? (
-                      <>
-                        <code>{row.baseUrl}</code> ·{' '}
-                      </>
-                    ) : null}
-                    {row.models.length > 0
-                      ? `${row.models.length} model${row.models.length === 1 ? '' : 's'}: ${row.models.slice(0, 4).join(', ')}${row.models.length > 4 ? ` (+${row.models.length - 4} more)` : ''}`
-                      : 'No models listed yet — click Discover'}
-                    {canManage && row.visibility === 'groups' && row.allowedGroupIds.length > 0 ? (
-                      <>
-                        {' · '}Groups:{' '}
-                        {row.allowedGroupIds
-                          .map((gid) => groupNameById.get(gid) ?? gid)
-                          .join(', ')}
-                      </>
-                    ) : null}
-                  </div>
+        {groups.map((group) => {
+          const synced = group.externalId !== null || group.mappedRole !== null
+          const isEditing = editingId === group.id
+          return (
+            <div key={group.id} className="settings-subbox">
+              <div className="settings-inline-row-between">
+                <div className="settings-item-title-row">
+                  <strong>{group.displayName}</strong>
+                  <span className="muted small">
+                    {group.memberUserIds.length === 1
+                      ? '1 person'
+                      : `${group.memberUserIds.length} people`}
+                  </span>
+                  {synced ? <Tag>Managed by your sign-in provider</Tag> : null}
                 </div>
-                {canManage ? (
+                {synced ? null : (
                   <ButtonGroup>
-                    <button
-                      type="button"
-                      className="ghost small"
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-expanded={isEditing}
                       disabled={busyKey !== null}
-                      onClick={() => void handleDiscover(row.slug)}
+                      onClick={() => {
+                        setEditingId(isEditing ? null : group.id)
+                        setEditingMembers(group.memberUserIds)
+                      }}
                     >
-                      {busyKey === `discover:${row.slug}` ? 'Discovering…' : 'Discover'}
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost small"
+                      People
+                    </Button>
+                    <ConfirmButton
+                      label="Delete"
+                      busyLabel="Deleting…"
+                      busy={busyKey === `delete:${group.id}`}
                       disabled={busyKey !== null}
-                      onClick={() => startEdit(row)}
-                    >
-                      Edit
-                    </button>
-                    {confirmDeleteSlug === row.slug ? (
-                      <>
-                        <span className="member-confirm">Remove?</span>
-                        <button
-                          type="button"
-                          className="danger small"
-                          disabled={busyKey !== null}
-                          onClick={() => void handleDelete(row.slug)}
-                        >
-                          {busyKey === `delete:${row.slug}` ? 'Removing…' : 'Confirm'}
-                        </button>
-                        <button
-                          type="button"
-                          className="ghost small"
-                          disabled={busyKey !== null}
-                          onClick={() => setConfirmDeleteSlug(null)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ghost danger small"
-                        disabled={busyKey !== null}
-                        onClick={() => setConfirmDeleteSlug(row.slug)}
-                      >
-                        Remove
-                      </button>
-                    )}
+                      onConfirm={() =>
+                        void act(`delete:${group.id}`, async () => {
+                          await deleteOrgGroup(group.id)
+                          return `Deleted ${group.displayName}.`
+                        })
+                      }
+                    />
                   </ButtonGroup>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {canManage && showGroups ? (
-          <div className="settings-subbox settings-stack">
-            <div className="settings-inline-row-between">
-              <strong>Workspace groups (shared model access)</strong>
-              <span className="muted small">
-                Manual groups work alongside SCIM-synced groups from Entra ID / Okta.
-              </span>
-            </div>
-
-            {groups.length === 0 ? (
-              <p className="muted small settings-zero-margin">
-                No workspace groups yet. Create one below to restrict shared models to specific teams.
-              </p>
-            ) : (
-              <div className="settings-stack-sm">
-                {groups.map((group) => {
-                  const isScim = group.externalId !== null || group.mappedRole !== null
-                  const isEditing = editingGroupId === group.id
-                  return (
-                    <div key={group.id} className="settings-subbox settings-stack-sm">
-                      <div className="settings-item-row">
-                        <div className="settings-item-main">
-                          <div className="settings-item-title-row">
-                            <strong>{group.displayName}</strong>
-                            {isScim ? <Tag tone="neutral">SCIM-managed</Tag> : <Tag tone="accent">manual</Tag>}
-                            <span className="muted small">
-                              {group.memberUserIds.length} member
-                              {group.memberUserIds.length === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                        </div>
-                        {!isScim ? (
-                          <ButtonGroup>
-                            <button
-                              type="button"
-                              className="ghost small"
-                              disabled={busyKey !== null}
-                              onClick={() => {
-                                if (isEditing) {
-                                  setEditingGroupId(null)
-                                } else {
-                                  setEditingGroupId(group.id)
-                                  setEditingGroupMembers(group.memberUserIds)
-                                }
-                              }}
-                            >
-                              {isEditing ? 'Close' : 'Members'}
-                            </button>
-                            <button
-                              type="button"
-                              className="ghost danger small"
-                              disabled={busyKey !== null}
-                              onClick={() => void handleDeleteGroup(group.id, group.displayName)}
-                            >
-                              Delete
-                            </button>
-                          </ButtonGroup>
-                        ) : null}
-                      </div>
-
-                      {isEditing ? (
-                        <div className="settings-stack-sm">
-                          <div className="settings-inline-row">
-                            {members.map((member) => {
-                              const checked = editingGroupMembers.includes(member.userId)
-                              return (
-                                <label key={member.userId} className="instance-toggle">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() =>
-                                      setEditingGroupMembers((curr) =>
-                                        curr.includes(member.userId)
-                                          ? curr.filter((id) => id !== member.userId)
-                                          : [...curr, member.userId],
-                                      )
-                                    }
-                                  />
-                                  <span>
-                                    {member.name} ({member.email})
-                                  </span>
-                                </label>
-                              )
-                            })}
-                          </div>
-                          <ButtonGroup>
-                            <button
-                              type="button"
-                              className="primary small"
-                              disabled={busyKey !== null}
-                              onClick={() => void handleSaveGroupMembers(group.id)}
-                            >
-                              {busyKey === `group:${group.id}` ? 'Saving…' : 'Save members'}
-                            </button>
-                            <button
-                              type="button"
-                              className="ghost small"
-                              onClick={() => setEditingGroupId(null)}
-                            >
-                              Cancel
-                            </button>
-                          </ButtonGroup>
-                        </div>
-                      ) : null}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-
-            <form className="member-form" onSubmit={handleCreateGroup}>
-              <div className="field">
-                <label htmlFor="org-group-name">New group name</label>
-                <input
-                  id="org-group-name"
-                  placeholder="Engineering"
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                />
-              </div>
-              {members.length > 0 ? (
-                <div className="field field-wide">
-                  <label>Initial members</label>
-                  <div className="settings-inline-row">
-                    {members.map((member) => {
-                      const checked = newGroupMembers.includes(member.userId)
-                      return (
-                        <label key={member.userId} className="instance-toggle">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setNewGroupMembers((curr) =>
-                                curr.includes(member.userId)
-                                  ? curr.filter((id) => id !== member.userId)
-                                  : [...curr, member.userId],
-                              )
-                            }
-                          />
-                          <span>{member.name}</span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                </div>
-              ) : null}
-              <div className="member-form-actions">
-                <button type="submit" className="secondary" disabled={groupSaving}>
-                  {groupSaving ? 'Creating…' : 'Create group'}
-                </button>
-              </div>
-            </form>
-          </div>
-        ) : null}
-
-        {canManage ? (
-          <form
-            className="member-form"
-            onSubmit={handleSave}
-            aria-label="Configure workspace shared model"
-          >
-            <div className="field">
-              <label htmlFor="shared-model-name">Display name</label>
-              <input
-                id="shared-model-name"
-                placeholder="Mac Mini Unsloth"
-                value={name}
-                onChange={(e) => {
-                  const next = e.target.value
-                  setName(next)
-                  if (!editingSlug && !slug) setSlug(slugifyName(next))
-                }}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="shared-model-slug">Slug (provider id: shared-&lt;slug&gt;)</label>
-              <input
-                id="shared-model-slug"
-                placeholder="unsloth-hub"
-                value={slug}
-                disabled={editingSlug !== null}
-                onChange={(e) => setSlug(slugifyName(e.target.value))}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="shared-model-kind">Server kind</label>
-              <select
-                id="shared-model-kind"
-                value={kind}
-                onChange={(e) => {
-                  const next = e.target.value as LocalProviderKind
-                  setKind(next)
-                  if (!editingSlug && DEFAULT_BASE_URLS[next]) {
-                    setBaseUrl(DEFAULT_BASE_URLS[next])
-                  }
-                }}
-              >
-                <option value="unsloth">Unsloth Studio</option>
-                <option value="ollama">Ollama</option>
-                <option value="lmstudio">LM Studio</option>
-                <option value="vllm">vLLM</option>
-                <option value="custom">Custom OpenAI-compatible</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="shared-model-visibility">Who can use these models</label>
-              <select
-                id="shared-model-visibility"
-                value={visibility}
-                onChange={(e) => {
-                  const next = e.target.value as SharedModelVisibility
-                  setVisibility(next)
-                  if (next === 'groups') setShowGroups(true)
-                }}
-              >
-                <option value="all">All members (public)</option>
-                <option value="groups">Selected groups only</option>
-              </select>
-            </div>
-
-            <div className="field field-wide">
-              <label htmlFor="shared-model-baseurl">Upstream base URL (reachable from hub)</label>
-              <input
-                id="shared-model-baseurl"
-                placeholder="http://127.0.0.1:8888"
-                value={baseUrl}
-                spellCheck={false}
-                onChange={(e) => setBaseUrl(e.target.value)}
-              />
-              <span className="muted small">
-                For a model running on the hub host (e.g. Mac mini Unsloth Studio), use{' '}
-                <code>http://127.0.0.1:8888</code>; remote devices connect via the hub proxy.
-              </span>
-            </div>
-
-            <div className="field field-wide">
-              <label htmlFor="shared-model-models">Model IDs (one per line, or click Discover after saving)</label>
-              <textarea
-                id="shared-model-models"
-                rows={3}
-                placeholder="unsloth/Qwen3-32B"
-                value={modelsText}
-                spellCheck={false}
-                onChange={(e) => setModelsText(e.target.value)}
-              />
-            </div>
-
-            <div className="field field-wide">
-              <label htmlFor="shared-model-apikey">
-                Upstream API key (optional, sealed on hub — never sent to devices)
-              </label>
-              <input
-                id="shared-model-apikey"
-                type="password"
-                autoComplete="new-password"
-                placeholder={editingSlug ? 'Leave blank to keep stored key' : 'Optional Bearer token'}
-                value={apiKey}
-                disabled={clearApiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-              />
-              {editingSlug ? (
-                <label className="instance-toggle">
-                  <input
-                    type="checkbox"
-                    checked={clearApiKey}
-                    onChange={(e) => {
-                      setClearApiKey(e.target.checked)
-                      if (e.target.checked) setApiKey('')
-                    }}
-                  />
-                  <span>Clear stored API key</span>
-                </label>
-              ) : null}
-            </div>
-
-            {visibility === 'groups' ? (
-              <div className="field field-wide">
-                <label>Allowed workspace groups</label>
-                {groups.length === 0 ? (
-                  <p className="muted small settings-zero-margin">
-                    No groups exist yet — create a group above first, or switch visibility to All
-                    workspace members.
-                  </p>
-                ) : (
-                  <div className="settings-inline-row">
-                    {groups.map((group) => (
-                      <label key={group.id} className="instance-toggle">
-                        <input
-                          type="checkbox"
-                          checked={allowedGroupIds.includes(group.id)}
-                          onChange={() => toggleAllowedGroup(group.id)}
-                        />
-                        <span>{group.displayName}</span>
-                      </label>
-                    ))}
-                  </div>
                 )}
               </div>
-            ) : null}
+              {isEditing ? (
+                <>
+                  <div className="settings-inline-row">
+                    {members.map((member) => (
+                      <CheckOption
+                        key={member.userId}
+                        label={`${member.name} (${member.email})`}
+                        value={member.userId}
+                        selected={editingMembers}
+                        onChange={setEditingMembers}
+                      />
+                    ))}
+                  </div>
+                  <ButtonGroup>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void act(`members:${group.id}`, async () => {
+                          await setOrgGroupMembers(group.id, editingMembers)
+                          setEditingId(null)
+                          return `Saved who is in ${group.displayName}.`
+                        })
+                      }
+                    >
+                      {busyKey === `members:${group.id}` ? 'Saving…' : 'Save people'}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setEditingId(null)}>
+                      Cancel
+                    </Button>
+                  </ButtonGroup>
+                </>
+              ) : null}
+            </div>
+          )
+        })}
 
-            <div className="field field-wide">
-              <label className="instance-toggle">
-                <input
-                  type="checkbox"
-                  checked={enabled}
-                  onChange={(e) => setEnabled(e.target.checked)}
+        <form
+          className="settings-stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void act('create', async () => {
+              const res = await createOrgGroup({
+                displayName: newName.trim(),
+                memberUserIds: newMembers,
+              })
+              setNewName('')
+              setNewMembers([])
+              return `Created ${res.group.displayName}.`
+            })
+          }}
+        >
+          <Field label="New group" htmlFor="org-group-name">
+            <Input
+              id="org-group-name"
+              placeholder="Engineering"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+          </Field>
+          {members.length > 0 ? (
+            <div className="settings-inline-row" role="group" aria-label="People in the new group">
+              {members.map((member) => (
+                <CheckOption
+                  key={member.userId}
+                  label={member.name}
+                  value={member.userId}
+                  selected={newMembers}
+                  onChange={setNewMembers}
                 />
-                <span>Enabled (visible to authorized members in the chat model picker)</span>
-              </label>
+              ))}
             </div>
-
-            <div className="member-form-actions">
-              <ButtonGroup>
-                <button type="submit" className="primary" disabled={saving}>
-                  {saving
-                    ? 'Saving…'
-                    : editingSlug
-                      ? 'Save shared model'
-                      : 'Add shared model'}
-                </button>
-                {editingSlug ? (
-                  <button type="button" className="ghost" onClick={resetForm}>
-                    Cancel edit
-                  </button>
-                ) : null}
-              </ButtonGroup>
-            </div>
-          </form>
-        ) : null}
+          ) : null}
+          <ButtonGroup>
+            <Button type="submit" disabled={busyKey !== null || !newName.trim()}>
+              {busyKey === 'create' ? 'Creating…' : 'Create group'}
+            </Button>
+          </ButtonGroup>
+        </form>
       </div>
-    </SectionCard>
+    </Dialog>
   )
 }
