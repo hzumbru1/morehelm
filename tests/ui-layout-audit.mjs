@@ -740,6 +740,12 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
       })
       break
     }
+    const tag = row.children[1].getBoundingClientRect()
+    const open = row.querySelector('button').getBoundingClientRect()
+    if (open.top >= tag.bottom) {
+      issues.push({ kind: 'split-run-controls', detail: describeEl(row) + ' Open wraps below the run status' })
+      break
+    }
   }
 
   // 5. Dense single-row headers wrapping into > 2 rows or overflowing their header box
@@ -1957,6 +1963,23 @@ async function main() {
     await auditView(page, '32c-settings-820', results)
     await page.openNavPane('Artifacts')
     await auditView(page, '32d-artifacts-820', results)
+
+    // The seeded hub has no live runs, so show one that waits on approval.
+    await page.eval(`(() => {
+      const realFetch = window.__realFetch = window.fetch
+      const run = {
+        conversationId: 'waiting', conversationTitle: 'Fix the login page', deviceId: 'd', deviceName: 'Studio', orgId: 'o',
+        orgName: 'Example workspace', harness: 'opencode', userId: 'u', userName: 'Alice', status: 'waiting_approval',
+        startedAt: new Date(Date.now() - 41 * 60_000).toISOString(), elapsedMs: 41 * 60_000, pendingApprovals: 12,
+      }
+      window.fetch = (input, init) => String(input.url ?? input).includes('/api/activity')
+        ? Promise.resolve(Response.json({ live: [run], recent: [] }))
+        : realFetch(input, init)
+    })()`)
+    await page.openNavPane('Mission Control')
+    await page.waitFor(`!!document.querySelector('.activity-row.waiting')`, 'run waiting on approval')
+    await auditView(page, '32e-mission-control-820', results)
+    await page.eval(`window.fetch = window.__realFetch`)
 
     // --- Mobile 390x844 ---
     console.log('\n=== Mobile 390x844 ===')

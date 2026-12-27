@@ -3655,7 +3655,7 @@
   white-space: nowrap;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   /* Title on its own line; status, time and Open share the next one. */
   .activity-main {
     flex-basis: 100%;
