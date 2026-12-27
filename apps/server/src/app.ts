@@ -120,6 +120,7 @@ import { registerLocalProviderRoutes } from './routes/local-providers.js'
 import { registerMcpRoutes } from './routes/mcp.js'
 import type { DnsLookupFn } from './ssrf.js'
 import { registerOrgSkillRoutes } from './routes/org-skills.js'
+import { registerOrgImportRoutes } from './routes/org-import.js'
 import { registerOrgGovernanceRoutes } from './routes/org-governance.js'
 import { registerLegalAcceptanceGate, registerLegalRoutes } from './routes/legal.js'
 import { legalAcceptanceEnforcedByDefault } from './legal-acceptance.js'
@@ -250,6 +251,8 @@ export interface BuildAppOptions {
   acpSessionPool?: AcpSessionPool<AcpSession>
   /** Optional injectable fetch for org-shared model proxy tests. */
   sharedModelFetchFn?: typeof fetch
+  /** Stands in for GitHub when skills are added from a link (tests); production fetches for real. */
+  githubFetchFn?: typeof fetch
   /** Optional real-time collaborative artifact hub override (tests). */
   artifactCollab?: ArtifactCollabHub
   /** Optional injectable `@ai` patch runner for collaborative artifact comment tests. */
@@ -657,6 +660,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       acpSessionPool,
     })
     registerOrgSkillRoutes(instance, db)
+    registerOrgImportRoutes(instance, db, { fetchFn: options.githubFetchFn })
     registerOrgGovernanceRoutes(instance, db, { runs, acpSessionPool })
     if (options.conversationRetentionScheduler) {
       stopConversationRetention = startConversationRetentionScheduler(db, { runs })

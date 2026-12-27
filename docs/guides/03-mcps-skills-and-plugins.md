@@ -28,8 +28,31 @@ Beyond raw tools, teams rely on reusable SOPs, coding conventions, and domain pr
 
 ### Creating or Importing Org Skills
 1. Open **Settings → Apps & tools → Skills**.
-2. Choose **New skill** to write one, or **Add from files** for `SKILL.md` files you already have, **or** import skills automatically from a Git repository in CI via `POST /api/org/skills/import-bundle` so your team's engineering playbooks stay version-controlled.
+2. Paste a GitHub link under **Add from a link** (see below), choose **Make one with AI**, choose **New skill** to write one, or use **Add from files** for `SKILL.md` files you already have, **or** import skills automatically from a Git repository in CI via `POST /api/org/skills/import-bundle` so your team's engineering playbooks stay version-controlled.
 3. Keep a skill switched **on** so it can be injected into runs and synced onto paired workstations with SHA-256 drift protection.
+
+### Adding Skills and Plugins from a GitHub Link (Owner / Admin)
+The **Skills** and **Plugins** tabs share one box, **Add from a link**. Paste a public GitHub link to any of these:
+
+| Link to | What you get |
+|---|---|
+| A `SKILL.md` file | That skill |
+| A folder or a whole repository | Every `SKILL.md` in it, up to 50 |
+| A plugin (`.claude-plugin/plugin.json`) | Its skills, its commands as skills, and a plugin that groups them |
+| A plugin list (`.claude-plugin/marketplace.json`) | A choice of its plugins, one at a time |
+| A `.mcpb` file under a release's Assets | The normal review on the **MCP servers** tab |
+
+1. Choose **Check link**. You see the full text of every skill, the MCP servers a plugin wants and what they run, what is **not** added, and the exact commit it comes from. Nothing is saved yet.
+2. Choose **Add**. MoreHelm saves that same commit, even if the repository changed in the meantime. The skills and the plugin are saved together or not at all. If a name is taken, you are asked before anything is replaced.
+3. MCP servers a plugin wants are added after that, **turned off**. Open **MCP servers**, choose **Edit** and turn on **Available** to use one. A server you already have under the same name is left as it is.
+4. Later, choose **Check for update** next to the skill or plugin. It says **Up to date**, or shows the new version for you to check. A plugin that came without any skills has no update button; paste its link again.
+
+Only text is taken over. Hooks, scripts, agents and other files are listed under **Not added**, so a skill that depends on its own scripts will not fully work. Private repositories do not work, because MoreHelm sends GitHub no sign-in. GitHub limits how many links one server can check in an hour.
+
+> Agents follow a skill's text for everyone in the workspace. Read it before you add it, as you would read a program before you run it.
+
+### Making a Skill with AI
+Choose **Make one with AI** on the **Skills** tab. A new chat opens with a message ready to send, and the agent asks what the skill should do. When it answers with a finished skill, the chat shows a card. Owners and admins choose **Review and add** to get the same check as for a link. Other members see that an owner or admin can add it.
 
 ### Grouping Tools into Plugin Bundles
 1. In **Settings → Apps & tools → Plugins**, choose **New plugin** and bundle related org skills and MCP servers (for example: *Engineering Starter Pack*, *Data & Analytics Pack*, or *Security Incident Pack*).

@@ -51,6 +51,7 @@ import {
   rowToOrgSkill,
   saveUserOrgSkillSettings,
   sha256Text,
+  upsertOrgSkill,
   type DeviceOrgSkillRow,
   type OrgPluginRow,
   type OrgSkillRow,
@@ -63,7 +64,7 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {}
 }
 
-function requireAdminRole(role: Role): void {
+export function requireAdminRole(role: Role): void {
   if (role !== 'owner' && role !== 'admin') {
     throw new ForbiddenError('only workspace owners and admins can manage org skills and plugins')
   }
@@ -324,7 +325,6 @@ export function registerOrgSkillRoutes(app: FastifyInstance, db: Db): void {
         name: string
         description: string
         content: string
-        hash: string
       }> = []
       for (const item of rawSkills) {
         const rec = asRecord(item)
@@ -342,7 +342,7 @@ export function registerOrgSkillRoutes(app: FastifyInstance, db: Db): void {
         if (!content.trim() || content.length > MAX_SKILL_CONTENT_LENGTH) {
           throw new BadRequestError(`invalid content for ${slug}`)
         }
-        validated.push({ slug, name, description, content, hash: sha256Text(content) })
+        validated.push({ slug, name, description, content })
       }
 
       const imported: string[] = []
@@ -350,41 +350,7 @@ export function registerOrgSkillRoutes(app: FastifyInstance, db: Db): void {
 
       await withTransaction(db, async (tx) => {
         for (const item of validated) {
-          const existing = await tx.get<{
-            version: number
-            created_by: string | null
-            created_at: string
-          }>(
-            'SELECT version, created_by, created_at FROM org_skills WHERE org_id = $1 AND slug = $2',
-            [session.org.id, item.slug],
-          )
-          const version = existing ? existing.version + 1 : 1
-          await tx.run(
-            `INSERT INTO org_skills
-               (org_id, slug, name, description, content, content_sha256, source_repo, enabled, version, created_by, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11)
-             ON CONFLICT (org_id, slug) DO UPDATE
-               SET name = EXCLUDED.name,
-                   description = EXCLUDED.description,
-                   content = EXCLUDED.content,
-                   content_sha256 = EXCLUDED.content_sha256,
-                   source_repo = EXCLUDED.source_repo,
-                   version = EXCLUDED.version,
-                   updated_at = EXCLUDED.updated_at`,
-            [
-              session.org.id,
-              item.slug,
-              item.name,
-              item.description,
-              item.content,
-              item.hash,
-              sourceRepo,
-              version,
-              existing?.created_by ?? session.user.id,
-              existing?.created_at ?? now,
-              now,
-            ],
-          )
+          await upsertOrgSkill(tx, session.org.id, session.user.id, { ...item, sourceRepo }, now)
           imported.push(item.slug)
         }
       })

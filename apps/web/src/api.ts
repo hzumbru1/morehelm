@@ -77,6 +77,8 @@ import type {
   OrgDiagnosticsReport,
   OrgGovernancePolicy,
   SiemDeliveryStats,
+  OrgImportPreview,
+  OrgImportResult,
   OrgPlugin,
   OrgSkill,
   Project,
@@ -5831,6 +5833,19 @@ export function saveOrgSkill(
     method: 'PUT',
     body: JSON.stringify(input),
   })
+}
+
+/** A GitHub link, or the text of a skill written in a chat. */
+export type OrgImportRequest = { url: string } | { skill: string }
+
+/** Read what a link or skill holds. Nothing is saved. */
+export function previewOrgImport(input: OrgImportRequest): Promise<OrgImportPreview> {
+  return post<OrgImportPreview>('/api/org/import/preview', input)
+}
+
+/** Save what the preview showed. `replace` repeats the names the person agreed to replace. */
+export function addOrgImport(input: OrgImportRequest & { replace: string[] }): Promise<OrgImportResult> {
+  return post<OrgImportResult>('/api/org/import', input)
 }
 
 export function deleteOrgSkill(slug: string): Promise<{ ok: boolean }> {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
+  MAKE_SKILL_PROMPT,
   parseModel3dManifest,
   type Conversation,
   type ConversationApprovalMode,
@@ -190,6 +191,8 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [newChatProjectId, setNewChatProjectId] = useState<string | null>(null)
+  // The number makes the same text fill the box again after it was cleared.
+  const [newChatPrompt, setNewChatPrompt] = useState({ text: '', n: 0 })
   const [pendingWorkspaceTab, setPendingWorkspaceTab] = useState<{
     conversationId: string
     tab: 'artifacts'
@@ -609,6 +612,7 @@ export function App() {
     deviceId?: string,
     ephemeralMode = false,
     projectId: string | null = null,
+    prompt = '',
   ) {
     if (ephemeralConversation) {
       void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
@@ -617,6 +621,7 @@ export function App() {
     if (deviceId) setSelectedDeviceId(deviceId)
     setNewChatEphemeral(ephemeralMode)
     setNewChatProjectId(projectId)
+    setNewChatPrompt((last) => (prompt || last.text ? { text: prompt, n: last.n + 1 } : last))
     setSelectedConversationId(null)
     setPane(null)
     setNavOpen(false)
@@ -957,6 +962,7 @@ export function App() {
       setSelectedDeviceId(created.deviceId)
       setSelectedConversationId(null)
       setNewChatEphemeral(false)
+      setNewChatPrompt((last) => (last.text ? { text: '', n: last.n + 1 } : last))
       setPendingDraft({ conversationId: created.id, text: payload.prompt, files: [] })
       setPane(null)
       setNavOpen(false)
@@ -980,6 +986,7 @@ export function App() {
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setNewChatProjectId(null)
+    setNewChatPrompt((last) => (last.text ? { text: '', n: last.n + 1 } : last))
     setUsageKey((key) => key + 1)
     setPendingDraft({
       conversationId: created.id,
@@ -1873,7 +1880,8 @@ export function App() {
                   </Banner>
                 ) : null}
                 <NewChatCanvas
-                key={newChatProjectId ?? 'default'}
+                key={`${newChatProjectId ?? 'default'}:${newChatPrompt.n}`}
+                initialPrompt={newChatPrompt.text}
                 devices={runnableDevices}
                 selectedDeviceId={selectedDeviceId}
                 onSelectDevice={handleSelectDevice}
@@ -2066,6 +2074,7 @@ export function App() {
               isInstanceAdmin={session.instanceAdmin === true}
               stagedMcpbFile={pendingMcpbFile}
               onStagedMcpbConsumed={() => setPendingMcpbFile(null)}
+              onMakeSkill={() => handleOpenNewChat(undefined, false, null, MAKE_SKILL_PROMPT)}
               availableUpdate={
                 desktopUpdate
                   ? {

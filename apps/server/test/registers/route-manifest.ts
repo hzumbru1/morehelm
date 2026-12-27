@@ -387,6 +387,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('PUT', '/api/org/plugins/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
   session('DELETE', '/api/org/plugins/:slug', 'The caller\'s org catalogue, readable by members and changed only by admins.', ['org-admin']),
 
+  // routes/org-import.ts
+  session('POST', '/api/org/import/preview', 'Reads a public GitHub link or a pasted skill for an admin, compared with the caller\'s org catalogue; saves nothing.', ['org-admin']),
+  session('POST', '/api/org/import', 'Saves the skills and plugin an admin just reviewed into the caller\'s org catalogue.', ['org-admin']),
+
   // routes/org-governance.ts
   session('GET', '/api/org/governance', 'The caller\'s org policy; members see the fields that govern them and admins change the rest.'),
   session('GET', '/api/org/governance/siem-delivery', 'SIEM delivery health for the caller\'s org, which describes its security plumbing.', ['org-admin']),
