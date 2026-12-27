@@ -34,6 +34,7 @@ import {
 } from '../tenancy.js'
 import type { StartConversationRunInput } from './chat.js'
 import { createConversation, findConversationRow } from './conversations.js'
+import { withDefaultModel } from './default-models.js'
 
 export interface ResearchRouteDeps {
   startRun: (input: StartConversationRunInput) => Promise<void>
@@ -111,10 +112,11 @@ export function registerResearchRoutes(
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
       if (!deviceId) throw new BadRequestError('deviceId is required')
 
+      const actor = { orgId: session.org.id, userId: session.user.id }
       const conversation = await createConversation(
         db,
-        { orgId: session.org.id, userId: session.user.id },
-        {
+        actor,
+        await withDefaultModel(db, actor, {
           deviceId,
           harness: typeof body.harness === 'string' ? body.harness : 'opencode',
           title: `Research: ${truncateToUtf16Length(topic, 120)}`,
@@ -124,7 +126,7 @@ export function registerResearchRoutes(
             ? { projectId: body.projectId.trim() }
             : {}),
           planMode: false,
-        },
+        }),
         clientIp(request),
       )
 

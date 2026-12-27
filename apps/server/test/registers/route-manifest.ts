@@ -164,6 +164,11 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/org/device-registration', 'Which roles in the caller\'s org may register devices, set by org admins.', ['org-admin']),
   session('PUT', '/api/org/device-registration', 'Which roles in the caller\'s org may register devices, set by org admins.', ['org-admin']),
 
+  // routes/default-models.ts
+  session('GET', '/api/default-model', 'The default models for new chats: the org\'s and the caller\'s own.'),
+  session('PUT', '/api/default-model', 'The caller\'s own default model, on their own membership row.'),
+  session('PUT', '/api/org/default-model', 'The org\'s default model, set by org admins.', ['org-admin']),
+
   // routes/system.ts
   session('GET', '/api/admin/system', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),
   session('POST', '/api/admin/system/pull', 'The hub host itself: image, updates and restart, for instance admins only.', ['instance-admin']),

@@ -41,6 +41,7 @@ import type {
   DeviceLocalProviders,
   DeviceMcpStatus,
   DeviceKind,
+  DefaultModelSettings,
   DeviceProviders,
   DeviceSandboxPolicy,
   DeviceSharingDisclosure,
@@ -720,6 +721,19 @@ export function getDeviceProviders(
 ): Promise<DeviceProviders> {
   return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers`, {
     signal,
+  })
+}
+
+/** `GET /api/default-model` — the workspace's default model, the caller's own and what can be chosen. */
+export function getDefaultModels(): Promise<DefaultModelSettings> {
+  return request<DefaultModelSettings>('/api/default-model')
+}
+
+/** Set or clear (null) a default model; `org` is for owners and admins. */
+export function setDefaultModel(scope: 'org' | 'user', model: string | null): Promise<DefaultModelSettings> {
+  return request<DefaultModelSettings>(scope === 'org' ? '/api/org/default-model' : '/api/default-model', {
+    method: 'PUT',
+    body: JSON.stringify({ model }),
   })
 }
 

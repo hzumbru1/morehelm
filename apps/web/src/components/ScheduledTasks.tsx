@@ -21,6 +21,7 @@ import {
   updateScheduledTask,
   type CreateScheduledTaskInput,
 } from '../api.js'
+import { listingFor } from '../default-models.js'
 import { Hint } from './Hint.js'
 import { formatElapsed, formatRelativeTime } from './MissionControl.js'
 import { Banner, EmptyState, Tag } from '../ui/index.js'
@@ -461,7 +462,7 @@ function TaskForm({
   const [projectId, setProjectId] = useState(initial?.projectId ?? '')
   const [planMode, setPlanMode] = useState(initial?.planMode ?? false)
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
-  const [providers, setProviders] = useState<DeviceProviders | null>(null)
+  const [listing, setListing] = useState<DeviceProviders | null>(null)
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -469,6 +470,7 @@ function TaskForm({
 
   const boundConversation = conversations.find((c) => c.id === boundConversationId)
   const effectiveDeviceId = boundConversation ? boundConversation.deviceId : deviceId
+  const providers = listingFor(listing, effectiveDeviceId)
 
   // Keep the device selection valid as devices load or disappear (fresh mode).
   useEffect(() => {
@@ -484,7 +486,7 @@ function TaskForm({
   // picker only offers what the device's agent can actually run.
   useEffect(() => {
     if (!effectiveDeviceId || boundConversationId) {
-      setProviders(null)
+      setListing(null)
       setModelsError('')
       setModelsLoading(false)
       return
@@ -494,11 +496,11 @@ function TaskForm({
     setModelsError('')
     getDeviceProviders(effectiveDeviceId)
       .then((listed) => {
-        if (!cancelled) setProviders(listed)
+        if (!cancelled) setListing(listed)
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setProviders(null)
+          setListing(null)
           setModelsError(errorMessage(err))
         }
       })
@@ -509,6 +511,9 @@ function TaskForm({
       cancelled = true
     }
   }, [effectiveDeviceId, boundConversationId])
+
+  // Before the list arrives nothing is sent, and the hub fills in the default.
+  const newTaskDefault = initial ? undefined : providers?.chatDefault
 
   let compiledCron = ''
   let cronError = ''
@@ -537,7 +542,8 @@ function TaskForm({
         ...(boundConversationId
           ? {}
           : {
-              model: model || null,
+              // The first allowed model is not saved, so the task follows a change of rules.
+              model: model || (newTaskDefault?.source !== 'rules' && newTaskDefault?.model) || null,
               cwd: cwd.trim() || null,
               projectId: projectId || null,
               planMode,
@@ -686,7 +692,15 @@ function TaskForm({
             <label>
               Model
               <select value={model} onChange={(e) => setModel(e.target.value)} disabled={modelsLoading}>
-                <option value="">{modelsLoading ? 'Loading models…' : 'Device default'}</option>
+                <option value="">
+                  {modelsLoading
+                    ? 'Loading models…'
+                    : newTaskDefault?.model
+                      ? `Default (${newTaskDefault.model})`
+                      : initial || newTaskDefault
+                        ? 'Device default'
+                        : 'Default'}
+                </option>
                 {(providers?.providers ?? []).map((provider) => (
                   <optgroup key={provider.id} label={provider.name}>
                     {provider.models.map((candidate) => (
@@ -720,7 +734,7 @@ function TaskForm({
           </div>
           {modelsError ? (
             <p className="muted small">
-              Could not list this device&apos;s models ({modelsError}); the device default will be
+              Could not list this device&apos;s models ({modelsError}); the default model will be
               used unless you pick one after fixing that.
             </p>
           ) : null}

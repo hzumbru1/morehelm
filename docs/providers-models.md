@@ -77,6 +77,40 @@ Without any provider credential, OpenCode offers **no models at all**
 (`session/new` fails: "No models are available") — configuring at least one
 provider credential or local endpoint is required for model availability.
 
+## Default models
+
+A new chat that names no model uses the first of these that the computer
+offers and the workspace rules allow:
+
+1. the person's own default (Account, "Default model")
+2. the workspace default (Settings → Providers & models, owners and admins)
+3. whatever the computer's agent is set to
+
+A workspace with an allowed-models list keeps its rule that a chat without a
+model gets the first allowed one, unless a default is allowed too. A model that
+is not on the list cannot be saved as a default. When the rules change later,
+Settings and the composer say that the saved default is skipped and what is
+used instead.
+
+A default whose model server is known to be down is skipped like a missing one.
+When the computer or its agent does not answer, the first allowed default is kept: not
+knowing is no reason to start with another model, and the run checks it anyway.
+
+- `GET /api/default-model` returns `{org, user, allowedModels, shared}`. `shared`
+  lists the shared models the person may use, so they can be chosen without a
+  computer. `PUT /api/default-model` and
+  `PUT /api/org/default-model` take `{model}`, or `{model: null}` to clear, and
+  answer 403 for a model the workspace rules do not allow.
+- The provider listing carries `chatDefault: {model, source, missing}`, so the
+  composer can name the default and say when one was skipped.
+- The composer sends the default it shows. When a new chat, temporary chat,
+  research run or scheduled task names no model, the server fills it in. A
+  shared default needs no answer from the computer; for any other it waits at
+  most 3 seconds.
+- The chat or task keeps its model: changing a default never changes existing
+  ones. When only the first allowed model is left, a task saves no model and
+  follows the rules at each run. A task that runs in an existing chat uses that chat's model.
+
 ## Provider credentials
 
 `provider_credentials` (org_id, provider, env_var, secret_ciphertext) holds

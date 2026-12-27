@@ -50,6 +50,7 @@ import {
 import type { RunRegistry } from '../runs.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
 import { parseModelRef } from '../providers.js'
+import { withDefaultModel } from './default-models.js'
 import {
   currentMcpServerConsents,
   isMcpServerName,
@@ -1301,10 +1302,11 @@ export function registerConversationRoutes(
   app.post('/api/conversations', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
+      const actor = { orgId: session.org.id, userId: session.user.id }
       const conversation = await createConversation(
         db,
-        { orgId: session.org.id, userId: session.user.id },
-        asRecord(request.body),
+        actor,
+        await withDefaultModel(db, actor, asRecord(request.body)),
         clientIp(request),
       )
       return reply.send(conversation)

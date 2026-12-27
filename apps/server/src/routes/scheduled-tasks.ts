@@ -38,6 +38,7 @@ import {
   parseConversationPlanMode,
   parseConversationProjectId,
 } from './conversations.js'
+import { defaultModelFor } from './default-models.js'
 import {
   MAX_TASK_NAME_LENGTH,
   MAX_TASK_PROMPT_LENGTH,
@@ -106,6 +107,14 @@ export function registerScheduledTaskRoutes(
       const session = await requireSession(db, request)
       const body = asRecord(request.body)
       const input = await parseTaskInput(db, session.org.id, session.user.id, body, null)
+      // Saved with the task, so a later change of default leaves it alone.
+      if (!input.model && !input.conversationId && input.harness === 'opencode') {
+        input.model = await defaultModelFor(
+          db,
+          { orgId: session.org.id, userId: session.user.id },
+          input.deviceId,
+        )
+      }
       const now = nowIso()
       const row: ScheduledTaskRow = {
         id: newId(),

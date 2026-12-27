@@ -136,7 +136,7 @@ user (foreign or unknown ids answer 404):
 | Route | Meaning |
 | --- | --- |
 | `GET /api/scheduled-tasks` | List the caller's tasks (with device/project/conversation display names). |
-| `POST /api/scheduled-tasks` | Create. Body: `name`, `prompt`, `deviceId`, `cron`, `timezone`; optional `harness`, `model`, `cwd`, `planMode`, `projectId`, `conversationId`, `enabled`. |
+| `POST /api/scheduled-tasks` | Create. Body: `name`, `prompt`, `deviceId`, `cron`, `timezone`; optional `harness`, `model`, `cwd`, `planMode`, `projectId`, `conversationId`, `enabled`. Without a `model`, the task saves your [default model](providers-models.md#default-models). |
 | `GET /api/scheduled-tasks/:id` | One task. |
 | `PATCH /api/scheduled-tasks/:id` | Update any field; explicit `null` clears `model`/`cwd`/`projectId`/`conversationId`. Changing the schedule or re-enabling recomputes `next_run_at` from now. |
 | `DELETE /api/scheduled-tasks/:id` | Delete the task and its history. |
