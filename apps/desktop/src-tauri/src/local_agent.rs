@@ -2005,6 +2005,8 @@ mod tests {
                 "set_hub_url",
                 "continue_without_sign_in",
                 "get_desktop_status",
+                "check_hub",
+                "install_local_hub",
             ] {
                 assert!(
                     authority.resolve_access(denied, "main", "main", &origin).is_none(),
