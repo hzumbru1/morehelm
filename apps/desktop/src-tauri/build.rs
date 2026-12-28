@@ -10,6 +10,8 @@ fn main() {
         "check_local_agent_status",
         "start_local_agent",
         "detect_local_model_servers",
+        "check_hub",
+        "install_local_hub",
         "get_autostart_enabled",
         "set_autostart_enabled",
         "get_desktop_shortcuts",

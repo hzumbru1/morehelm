@@ -38,6 +38,37 @@ The main window loads the **hub URL directly**. That is a deliberate choice:
 Consequence: the desktop app is useless without a reachable hub — same as
 the PWA. That matches the product goal (everything syncs to the hub).
 
+## First launch on macOS
+
+With no hub configured, a Mac shows two choices. Windows and Linux skip this
+and show the address and sign-in form described below.
+
+**Connect to a MoreHelm I already have** asks for the address and checks that
+`GET /health` there answers as MoreHelm. If the check fails you can still
+choose *Use this address anyway*: the check trusts only public certificate
+authorities and cannot pass a proxy sign-in page, while the app window can.
+
+**Set up MoreHelm on this computer** says what will be installed and waits for
+*Install MoreHelm*. It then runs `scripts/install/install.sh` (hub mode,
+default options, the copy built into the app) and shows its output. The
+installer clones the `main` branch, so the hub can be newer than the app. When
+the hub answers on `http://127.0.0.1:8787`, the screen shows the first-run
+setup token and *Open MoreHelm*.
+
+It changes nothing and says why when:
+
+- MoreHelm is already installed here and this app did not start that install
+  (a re-run would reset the hub's address and sandbox settings),
+- port 8787 is in use,
+- the Xcode Command Line Tools are missing (`xcode-select --install`).
+
+Quitting the app during an install can leave it half done. Open the app and
+choose setup again; the installer is safe to re-run.
+
+Only the app's own local page can use these two commands
+(`src-tauri/capabilities/local-setup.json`, macOS only). The page cannot pass
+anything into the installer's command line.
+
 ## Hub-URL configuration
 
 First run shows a setup page (`apps/desktop/src/setup.html`, a local Tauri
@@ -439,6 +470,8 @@ session):
 ## Files
 
 - `apps/desktop/package.json` — workspace package (`tauri dev` / `tauri build`)
+- `apps/desktop/src-tauri/src/local_setup.rs` — first launch on macOS: address
+  check and the bundled installer
 - `apps/desktop/src/setup.html`, `apps/desktop/src/setup.js` — first-run page
 - `apps/desktop/src-tauri/tauri.conf.json` — app/bundle/updater config
   (real pubkey, hub feed endpoint, all bundle targets)

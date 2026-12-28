@@ -55,6 +55,8 @@ pub struct DesktopStatus {
     pub has_session: bool,
     pub session_user: Option<SessionUserInfo>,
     pub updater_configured: bool,
+    /// First launch may offer to install a hub here.
+    pub local_setup_supported: bool,
 }
 
 fn hub_origin(hub: &Url) -> String {
@@ -392,6 +394,7 @@ pub async fn get_desktop_status(app: AppHandle) -> Result<DesktopStatus, String>
         has_session,
         session_user,
         updater_configured: updater_configured(&app),
+        local_setup_supported: cfg!(target_os = "macos"),
     })
 }
 
@@ -525,6 +528,7 @@ mod tests {
             has_session: true,
             session_user: None,
             updater_configured: false,
+            local_setup_supported: false,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["hubUrl"], "https://hub.example.com/");
