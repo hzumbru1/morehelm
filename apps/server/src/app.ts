@@ -167,6 +167,8 @@ import {
   type SharedModelProxyRegistry,
 } from './shared-models.js'
 import { registerQuotaRoutes } from './routes/quota.js'
+import { registerOutsideAccessRoutes } from './routes/outside-access.js'
+import { registerTaskWebhookRoutes } from './routes/task-webhooks.js'
 import { registerSecurity } from './security.js'
 
 export interface BuildAppOptions {
@@ -671,6 +673,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // scheduled prompt is indistinguishable from an interactive one once
     // it starts (quota, health gate, registry, notifications).
     registerScheduledTaskRoutes(instance, db, { startRun: chatHandle.startRun, runs })
+    // Outside automation (docs/automation.md): off until a user creates a
+    // token or a webhook. Both go through the same run starter.
+    registerOutsideAccessRoutes(instance, db, {
+      startRun: chatHandle.startRun,
+      runs,
+      enforceLegalAcceptance,
+    })
+    registerTaskWebhookRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     registerResearchRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     registerActivityRoutes(instance, db, runs)
     registerNotificationRoutes(instance, db, runs)

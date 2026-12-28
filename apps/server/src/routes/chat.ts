@@ -525,6 +525,8 @@ export interface StartConversationRunInput {
    * `startRun`); queued prompts and research keep the approval card.
    */
   scheduledTaskFire?: boolean
+  /** Picks org skills instead of `text`, so outside data in the prompt cannot pull any in. */
+  triggerText?: string
   /** Client IP for the audit row (null for scheduled fires — there is no client). */
   ip?: string | null
   /** Hub base URL (e.g. `http://127.0.0.1:4310`) used for run-scoped MCP callbacks. */
@@ -2165,7 +2167,7 @@ export function registerChatRoutes(
         buildMemoryPromptBlock(db, actor.orgId, actor.userId),
         getMemorySettings(db, actor.orgId, actor.userId),
         buildUserInstructionsPromptBlock(db, actor.orgId, actor.userId),
-        buildOrgSkillsAndPluginsPromptBlock(db, actor.orgId, actor.userId, basePromptText),
+        buildOrgSkillsAndPluginsPromptBlock(db, actor.orgId, actor.userId, input.triggerText ?? basePromptText),
         buildMandatoryOrgInstructionsBlock(db, actor.orgId),
       ])
       // Slice 37: evaluate triggered project knowledge entries against the prompt.

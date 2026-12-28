@@ -66,9 +66,10 @@ interface JoinedTaskRow extends ScheduledTaskRow {
   device_name: string | null
   project_name: string | null
   conversation_title: string | null
+  has_webhook: boolean
 }
 
-const JOINED_TASK_SELECT = `t.id, t.org_id, t.user_id, t.name, t.prompt, t.harness, t.device_id, t.model, t.cwd, t.plan_mode, t.project_id, t.conversation_id, t.cron, t.timezone, t.enabled, t.next_run_at, t.last_run_at, t.last_outcome, t.last_error, t.created_at, t.updated_at, d.name AS device_name, p.name AS project_name, c.title AS conversation_title`
+const JOINED_TASK_SELECT = `t.id, t.org_id, t.user_id, t.name, t.prompt, t.harness, t.device_id, t.model, t.cwd, t.plan_mode, t.project_id, t.conversation_id, t.cron, t.timezone, t.enabled, t.next_run_at, t.last_run_at, t.last_outcome, t.last_error, t.created_at, t.updated_at, t.run_once, EXISTS (SELECT 1 FROM task_webhooks w WHERE w.task_id = t.id) AS has_webhook, d.name AS device_name, p.name AS project_name, c.title AS conversation_title`
 
 const TASK_JOINS = `FROM scheduled_tasks t
   LEFT JOIN devices d ON d.id = t.device_id
@@ -76,11 +77,13 @@ const TASK_JOINS = `FROM scheduled_tasks t
   LEFT JOIN conversations c ON c.id = t.conversation_id`
 
 function mapJoinedTask(row: JoinedTaskRow, access: ReadonlyMap<string, ProjectAccess>): ScheduledTask {
-  return rowToScheduledTask(row, {
+  const task = rowToScheduledTask(row, {
     deviceName: row.device_name,
     projectName: row.project_id && access.has(row.project_id) ? row.project_name : null,
     conversationTitle: row.conversation_title,
   })
+  if (row.has_webhook) task.hasWebhook = true
+  return task
 }
 
 export function registerScheduledTaskRoutes(
@@ -143,6 +146,7 @@ export function registerScheduledTaskRoutes(
         last_error: null,
         created_at: now,
         updated_at: now,
+        run_once: input.runOnce ? 1 : 0,
       }
       await insertTask(db, row)
       await writeAudit(db, {
@@ -197,8 +201,8 @@ export function registerScheduledTaskRoutes(
         `UPDATE scheduled_tasks SET
            name = $1, prompt = $2, harness = $3, device_id = $4, model = $5, cwd = $6,
            plan_mode = $7, project_id = $8, conversation_id = $9, cron = $10, timezone = $11,
-           enabled = $12, next_run_at = $13, updated_at = $14
-         WHERE id = $15 AND org_id = $16 AND user_id = $17`,
+           enabled = $12, next_run_at = $13, updated_at = $14, run_once = $15
+         WHERE id = $16 AND org_id = $17 AND user_id = $18`,
         [
           input.name,
           input.prompt,
@@ -214,6 +218,7 @@ export function registerScheduledTaskRoutes(
           input.enabled ? 1 : 0,
           nextRunAt,
           now,
+          input.runOnce ? 1 : 0,
           existing.id,
           session.org.id,
           session.user.id,
@@ -239,6 +244,8 @@ export function registerScheduledTaskRoutes(
       const session = await requireSession(db, request)
       const existing = await requireTask(db, session.org.id, session.user.id, taskIdParam(request))
       await db.run('DELETE FROM scheduled_task_runs WHERE task_id = $1', [existing.id])
+      await db.run('DELETE FROM task_webhooks WHERE task_id = $1', [existing.id])
+      await db.run('DELETE FROM webhook_deliveries WHERE task_id = $1', [existing.id])
       await db.run('DELETE FROM scheduled_tasks WHERE id = $1 AND org_id = $2 AND user_id = $3', [
         existing.id,
         session.org.id,
@@ -305,6 +312,7 @@ interface TaskInput {
   cron: string
   timezone: string
   enabled: boolean
+  runOnce: boolean
 }
 
 /**
@@ -435,6 +443,8 @@ async function parseTaskInput(
     if (device) assertAgentAllowed(device, userId, harness)
   }
 
+  const runOnce = has('runOnce') ? body.runOnce === true : existing?.run_once === 1
+
   return {
     name,
     prompt,
@@ -448,6 +458,7 @@ async function parseTaskInput(
     cron,
     timezone,
     enabled,
+    runOnce,
   }
 }
 
@@ -507,13 +518,14 @@ function changedFields(existing: ScheduledTaskRow, input: TaskInput): string[] {
   if (input.cron !== existing.cron) fields.push('cron')
   if (input.timezone !== existing.timezone) fields.push('timezone')
   if (input.enabled !== (existing.enabled === 1)) fields.push('enabled')
+  if (input.runOnce !== (existing.run_once === 1)) fields.push('runOnce')
   return fields
 }
 
 async function insertTask(db: Db, row: ScheduledTaskRow): Promise<void> {
   await db.run(
     `INSERT INTO scheduled_tasks (${SCHEDULED_TASK_SELECT})
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
     [
       row.id,
       row.org_id,
@@ -536,6 +548,7 @@ async function insertTask(db: Db, row: ScheduledTaskRow): Promise<void> {
       row.last_error,
       row.created_at,
       row.updated_at,
+      row.run_once,
     ],
   )
 }

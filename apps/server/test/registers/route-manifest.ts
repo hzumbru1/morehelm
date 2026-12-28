@@ -321,6 +321,17 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/conversations/:id/checkpoints/:checkpointId/undo', 'Restores one reply\'s files on the creator\'s device; creator only.'),
   session('POST', '/api/conversations/:id/checkpoints/:checkpointId/rewind', 'A checkpoint in the caller\'s own conversation; rewind touches their device, so view-only sharees don\'t get it.'),
 
+  // routes/outside-access.ts
+  session('GET', '/api/account/api-tokens', "The caller's own personal API tokens in this workspace, never the token value."),
+  session('POST', '/api/account/api-tokens', "Makes a token for the caller only, after fresh re-authentication.", ['fresh-reauth']),
+  session('DELETE', '/api/account/api-tokens/:id', "The caller's own token; any other id is a 404."),
+  route('POST', '/api/hub-mcp', 'api-token', "Only the token owner's own chats and the computers that owner may already use, within the token's scopes."),
+
+  // routes/task-webhooks.ts
+  session('POST', '/api/scheduled-tasks/:id/webhook', "The caller's own task; creates or replaces its webhook secret."),
+  session('DELETE', '/api/scheduled-tasks/:id/webhook', "The caller's own task."),
+  route('POST', '/api/hooks/tasks/:id', 'webhook-secret', 'Fires only the task whose secret the caller proves, as its owner, with the body fenced as data.'),
+
   // routes/scheduled-tasks.ts
   session('GET', '/api/scheduled-tasks', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
   session('POST', '/api/scheduled-tasks', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),

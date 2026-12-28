@@ -12,6 +12,8 @@ import {
 } from '@morehelm/shared'
 import {
   createScheduledTask,
+  createTaskWebhook,
+  deleteTaskWebhook,
   deleteScheduledTask,
   errorMessage,
   getDeviceProviders,
@@ -21,6 +23,7 @@ import {
   updateScheduledTask,
   type CreateScheduledTaskInput,
 } from '../api.js'
+import { copyText } from '../clipboard.js'
 import { listingFor } from '../default-models.js'
 import { Hint } from './Hint.js'
 import { formatElapsed, formatRelativeTime } from './MissionControl.js'
@@ -231,6 +234,7 @@ export function ScheduledTasks({
                   else setConfirmDeleteId(task.id)
                 }}
                 onOpenConversation={onOpenConversation}
+                onChanged={() => void load()}
               />
             ))}
           </ul>
@@ -253,6 +257,7 @@ function TaskRow({
   onEdit,
   onDelete,
   onOpenConversation,
+  onChanged,
 }: {
   task: ScheduledTask
   now: number
@@ -266,7 +271,9 @@ function TaskRow({
   onEdit: () => void
   onDelete: () => void
   onOpenConversation: (conversationId: string) => void
+  onChanged: () => void
 }) {
+  const [webhookOpen, setWebhookOpen] = useState(false)
   return (
     <li className={`scheduled-row${task.enabled ? '' : ' disabled'}`}>
       <div className="scheduled-main">
@@ -289,7 +296,7 @@ function TaskRow({
           ) : null}
         </div>
         <span className="muted small">
-          {describeSchedule(task.cron, task.timezone)} · {task.deviceName ?? 'device'} ·{' '}
+          {describeSchedule(task.cron, task.timezone, task.runOnce)} · {task.deviceName ?? 'device'} ·{' '}
           {task.conversationId
             ? `into “${task.conversationTitle ?? 'a conversation'}”`
             : task.projectName
@@ -300,7 +307,11 @@ function TaskRow({
           {task.enabled
             ? task.nextRunAt
               ? `next run ${formatCountdown(task.nextRunAt, now)} (${new Date(task.nextRunAt).toLocaleString()})`
-              : 'enabled, but this schedule has no upcoming run'
+              : task.cron === NEVER_CRON
+                ? task.hasWebhook
+                  ? 'runs when its webhook is called'
+                  : 'waiting for a webhook: create one below'
+                : 'enabled, but this schedule has no upcoming run'
             : 'paused'}
           {task.lastRunAt
             ? ` · last ran ${formatRelativeTime(task.lastRunAt)}`
@@ -323,6 +334,14 @@ function TaskRow({
         <button type="button" className="ghost small" disabled={busy} onClick={onRunNow}>
           Run now
         </button>
+        <button
+          type="button"
+          className="ghost small"
+          aria-expanded={webhookOpen}
+          onClick={() => setWebhookOpen((open) => !open)}
+        >
+          {task.hasWebhook ? 'Webhook (on)' : 'Webhook'}
+        </button>
         <button type="button" className="ghost small" onClick={onToggleHistory}>
           {expanded ? 'Hide history' : 'History'}
         </button>
@@ -333,6 +352,7 @@ function TaskRow({
           {confirmingDelete ? 'Confirm delete' : 'Delete'}
         </button>
       </div>
+      {webhookOpen ? <WebhookPanel task={task} onChanged={onChanged} /> : null}
       {expanded ? (
         <div className="scheduled-history">
           {runs === undefined ? (
@@ -355,7 +375,9 @@ function TaskRow({
                     {run.status}
                   </Tag>
                   <span className="muted small">
-                    {run.kind === 'manual'
+                    {run.kind === 'webhook'
+                      ? 'webhook'
+                      : run.kind === 'manual'
                       ? 'run now'
                       : run.kind === 'catch_up'
                         ? 'catch-up'
@@ -382,6 +404,82 @@ function TaskRow({
   )
 }
 
+/** Create, replace or remove one task's webhook. The secret shows once. */
+function WebhookPanel({ task, onChanged }: { task: ScheduledTask; onChanged: () => void }) {
+  const [made, setMade] = useState<{ path: string; secret: string } | null>(null)
+  const [error, setError] = useState('')
+  const act = async (work: () => Promise<{ path: string; secret: string } | null>) => {
+    setError('')
+    try {
+      setMade(await work())
+      onChanged()
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    }
+  }
+  const url = made ? `${window.location.origin}${made.path}` : ''
+  return (
+    <div className="scheduled-history settings-stack-sm">
+      <span className="muted small">
+        A webhook lets another service start this task. What it sends is given to the agent as data only;
+        it cannot change the computer, folder, model or approval settings.
+      </span>
+      {error ? (
+        <Banner tone="danger" role="alert">
+          {error}
+        </Banner>
+      ) : null}
+      {made ? (
+        <div className="settings-stack-sm" role="status">
+          <span className="small">Copy the secret now. It is not shown again.</span>
+          <code className="settings-code-block">{url}</code>
+          <code className="settings-code-block">{made.secret}</code>
+          <span className="muted small">
+            Send it as <code>Authorization: Bearer SECRET</code>, or use it as the signing secret of a
+            GitHub webhook.
+          </span>
+        </div>
+      ) : null}
+      <div className="settings-inline-row">
+        {made ? (
+          <>
+            <button type="button" className="ghost small" onClick={() => void copyText(url)}>
+              Copy URL
+            </button>
+            <button type="button" className="ghost small" onClick={() => void copyText(made.secret)}>
+              Copy secret
+            </button>
+          </>
+        ) : null}
+        <button type="button" className="ghost small" onClick={() => void act(() => createTaskWebhook(task.id))}>
+          {task.hasWebhook ? 'Replace secret' : 'Create webhook'}
+        </button>
+        {task.hasWebhook ? (
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => void act(async () => (await deleteTaskWebhook(task.id), null))}
+          >
+            Remove webhook
+          </button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+/** A date that never comes (30 February): a task only its webhook or Run now starts. */
+const NEVER_CRON = '0 0 30 2 *'
+
+/** `2026-03-09T14:30` to the cron fields of that minute; the hub turns the task off after it fires. */
+function onceCron(at: string): string {
+  const match = /^\d{4}-(\d\d)-(\d\d)T(\d\d):(\d\d)$/.exec(at)
+  if (!match) throw new Error('pick a date and time')
+  const ahead = new Date(at).getTime() - Date.now()
+  if (ahead < 0 || ahead > 364 * 86_400_000) throw new Error('pick a time within the next year')
+  return `${Number(match[4])} ${Number(match[3])} ${Number(match[2])} ${Number(match[1])} *`
+}
+
 /** `in 3h 04m` / `due now` for a future ISO instant. */
 function formatCountdown(iso: string, now: number): string {
   const diff = Date.parse(iso) - now
@@ -393,7 +491,13 @@ function formatCountdown(iso: string, now: number): string {
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
 /** Friendly one-line description of a stored cron expression. */
-export function describeSchedule(cron: string, timezone: string): string {
+export function describeSchedule(cron: string, timezone: string, runOnce = false): string {
+  if (cron === NEVER_CRON) return 'No schedule'
+  const once = runOnce ? /^(\d+) (\d+) (\d+) (\d+) \*$/.exec(cron) : null
+  if (once) {
+    const [, minute, hour, day, month] = once
+    return `Once on ${month!.padStart(2, '0')}-${day!.padStart(2, '0')} at ${hour!.padStart(2, '0')}:${minute!.padStart(2, '0')} (${timezone})`
+  }
   const inferred = inferPreset(cron)
   switch (inferred.preset) {
     case 'hourly':
@@ -446,9 +550,13 @@ function TaskForm({
   onSaved: () => void
 }) {
   const inferred = inferPreset(initial?.cron ?? '0 9 * * *')
+  // A saved one-off has no year in its cron, so editing shows it as that cron.
+  const [at, setAt] = useState('')
   const [name, setName] = useState(initial?.name ?? '')
   const [prompt, setPrompt] = useState(initial?.prompt ?? '')
-  const [preset, setPreset] = useState<SchedulePresetId>(inferred.preset)
+  const [preset, setPreset] = useState<SchedulePresetId | 'once' | 'never'>(
+    initial?.cron === NEVER_CRON ? 'never' : inferred.preset,
+  )
   const [time, setTime] = useState(inferred.time)
   const [weekday, setWeekday] = useState(inferred.weekday)
   const [cronRaw, setCronRaw] = useState(initial?.cron ?? '0 9 * * *')
@@ -518,12 +626,18 @@ function TaskForm({
   let compiledCron = ''
   let cronError = ''
   try {
-    compiledCron = compileSchedulePreset(preset, { time, weekday, cron: cronRaw })
+    compiledCron =
+      preset === 'once'
+        ? onceCron(at)
+        : preset === 'never'
+          ? NEVER_CRON
+          : compileSchedulePreset(preset, { time, weekday, cron: cronRaw })
   } catch (err: unknown) {
     cronError = errorMessage(err)
   }
 
-  const nextPreview = cronError || !compiledCron ? null : describeSchedule(compiledCron, timezone)
+  const runOnce = preset === 'once' || (preset === 'custom' && initial?.runOnce === true)
+  const nextPreview = cronError || !compiledCron ? null : describeSchedule(compiledCron, timezone, runOnce)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -536,6 +650,7 @@ function TaskForm({
         prompt: prompt.trim(),
         deviceId: effectiveDeviceId,
         cron: compiledCron,
+        runOnce,
         timezone: timezone.trim(),
         enabled,
         conversationId: boundConversationId || null,
@@ -588,19 +703,27 @@ function TaskForm({
           Schedule
           <select
             value={preset}
-            onChange={(e) => setPreset(e.target.value as SchedulePresetId)}
+            onChange={(e) => setPreset(e.target.value as SchedulePresetId | 'once' | 'never')}
           >
             <option value="hourly">Hourly</option>
             <option value="daily">Daily</option>
             <option value="weekdays">Weekdays (Mon–Fri)</option>
             <option value="weekly">Weekly</option>
             <option value="custom">Custom cron…</option>
+            <option value="once">Once, at a set time</option>
+            <option value="never">No schedule (webhook only)</option>
           </select>
         </label>
         {preset === 'daily' || preset === 'weekdays' || preset === 'weekly' ? (
           <label>
             Time
             <input type="time" value={time} onChange={(e) => setTime(e.target.value)} required />
+          </label>
+        ) : null}
+        {preset === 'once' ? (
+          <label>
+            Run at
+            <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} required />
           </label>
         ) : null}
         {preset === 'weekly' ? (

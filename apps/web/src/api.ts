@@ -111,6 +111,8 @@ import type {
   RichArtifactSummary,
   RichArtifactVersionContent,
   Role,
+  ApiTokenScope,
+  ApiTokenSummary,
   ScheduledTask,
   ScheduledTaskRun,
   ScimGroupSummary,
@@ -5585,6 +5587,7 @@ export type { AppNotification }
 
 /** Body for creating a scheduled task (`POST /api/scheduled-tasks`). */
 export interface CreateScheduledTaskInput {
+  runOnce?: boolean
   name: string
   prompt: string
   deviceId: string
@@ -5633,6 +5636,33 @@ export function deleteScheduledTask(id: string): Promise<{ ok: boolean; id: stri
   return request<{ ok: boolean; id: string }>(`/api/scheduled-tasks/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   })
+}
+
+/** Create or replace a task's webhook; the secret is returned this once. */
+export function createTaskWebhook(id: string): Promise<{ path: string; secret: string }> {
+  return post<{ path: string; secret: string }>(`/api/scheduled-tasks/${encodeURIComponent(id)}/webhook`)
+}
+
+export function deleteTaskWebhook(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/scheduled-tasks/${encodeURIComponent(id)}/webhook`, { method: 'DELETE' })
+}
+
+export function listApiTokens(): Promise<ApiTokenSummary[]> {
+  return request<ApiTokenSummary[]>('/api/account/api-tokens')
+}
+
+export function createApiToken(input: {
+  name: string
+  scopes: ApiTokenScope[]
+  expiresInDays: number
+  password: string
+  totpCode: string
+}): Promise<{ token: ApiTokenSummary; secret: string }> {
+  return post<{ token: ApiTokenSummary; secret: string }>('/api/account/api-tokens', input)
+}
+
+export function revokeApiToken(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/account/api-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 /** `POST /api/scheduled-tasks/:id/run-now` — fire a task immediately; returns the recorded run. */

@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '69'
+export const SCHEMA_VERSION = '70'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2108,10 +2108,43 @@ CREATE TABLE IF NOT EXISTS project_shares (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_shares_target
   ON project_shares (project_id, COALESCE(user_id, ''), COALESCE(group_id, ''));
 -- END schema v63.
-
 -- BEGIN schema v68: saved project commands (project-commands.ts).
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS commands_json TEXT;
 -- END schema v68.
+
+-- BEGIN schema v70: outside automation (see docs/automation.md).
+-- Personal API tokens (hash only) that authenticate the hub MCP endpoint and
+-- nothing else; per-task webhook secrets (sealed, because HMAC needs the
+-- value); and the digests of accepted deliveries, so one is not run twice.
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id           TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL,
+  user_id      TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  scopes       TEXT NOT NULL,
+  auth_method  TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at   TEXT,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens (org_id, user_id);
+CREATE TABLE IF NOT EXISTS task_webhooks (
+  task_id           TEXT PRIMARY KEY,
+  org_id            TEXT NOT NULL,
+  secret_ciphertext TEXT NOT NULL,
+  created_at        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  task_id     TEXT NOT NULL,
+  org_id      TEXT NOT NULL,
+  digest      TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, digest)
+);
+ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS run_once INTEGER NOT NULL DEFAULT 0;
+-- END schema v70.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

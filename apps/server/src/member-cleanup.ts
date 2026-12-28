@@ -226,6 +226,16 @@ export async function cleanupOrgMemberData(
       WHERE org_id = $2 AND user_id = $3 AND enabled = 1`,
     [now, orgId, userId],
   )
+  // Outside automation must not outlive the membership, or return with it.
+  await tx.run(
+    'UPDATE api_tokens SET revoked_at = $1 WHERE org_id = $2 AND user_id = $3 AND revoked_at IS NULL',
+    [now, orgId, userId],
+  )
+  await tx.run(
+    `DELETE FROM task_webhooks
+      WHERE org_id = $1 AND task_id IN (SELECT id FROM scheduled_tasks WHERE org_id = $1 AND user_id = $2)`,
+    [orgId, userId],
+  )
   await tx.run(
     `UPDATE queued_prompts
         SET status = 'failed',

@@ -1401,15 +1401,32 @@ export interface PushPublicKey {
   publicKey: string | null
 }
 
+/* ------------------------------------------------------ personal API tokens -- */
+
+/** What a personal API token may do, on the hub MCP endpoint only. */
+export const API_TOKEN_SCOPES = ['chats:read', 'chats:write'] as const
+export type ApiTokenScope = (typeof API_TOKEN_SCOPES)[number]
+export const MAX_API_TOKEN_DAYS = 365
+
+/** A token as listed: never the token itself. */
+export interface ApiTokenSummary {
+  id: string
+  name: string
+  scopes: ApiTokenScope[]
+  createdAt: string
+  expiresAt: string
+  lastUsedAt?: string
+}
+
 /* -------------------------------------------------------- scheduled tasks -- */
 
 /**
  * How one scheduled-task fire came about: on time (`scheduled`), late
  * because the hub was down or busy across the fire time (`catch_up` — the
- * missed fires collapse into this one, never a burst), or fired by hand
- * from the UI's Run now (`manual`).
+ * missed fires collapse into this one, never a burst), fired by hand
+ * from the UI's Run now (`manual`), or by the task's webhook (`webhook`).
  */
-export type ScheduledTaskRunKind = 'scheduled' | 'catch_up' | 'manual'
+export type ScheduledTaskRunKind = 'scheduled' | 'catch_up' | 'manual' | 'webhook'
 
 /**
  * Outcome of one scheduled-task fire. `running` while the run is in flight;
@@ -1455,6 +1472,10 @@ export interface ScheduledTask {
   lastError?: string
   createdAt: string
   updatedAt: string
+  /** Fires once on schedule, then turns itself off. */
+  runOnce?: boolean
+  /** A webhook secret exists (the secret itself is never returned). */
+  hasWebhook?: boolean
 }
 
 /** One fire of a scheduled task (`GET /api/scheduled-tasks/:id/runs`). */

@@ -16,6 +16,9 @@ with that user's identity, and is charged to that user's org quota.
 Other members of the same org cannot see or manage it (every route is
 scoped to the session's org *and* user; foreign ids answer 404).
 
+A task can also be started by a webhook, or run just once at a set time:
+see [Outside automation](automation.md).
+
 ## Data model (schema v15)
 
 `scheduled_tasks` — one row per task:
@@ -32,7 +35,7 @@ scoped to the session's org *and* user; foreign ids answer 404).
 | `last_run_at`, `last_outcome`, `last_error` | Snapshot of the most recent fire, for the list view. |
 
 `scheduled_task_runs` — one row per fire (the task's history): fire
-time, kind (`scheduled` / `catch_up` / `manual`), status (`running` /
+time, kind (`scheduled` / `catch_up` / `manual` / `webhook`), status (`running` /
 `completed` / `failed` / `cancelled` / `skipped`), the conversation the
 fire ran in, and the error when the fire failed before or during start.
 A fire's row starts as `running`; its terminal outcome is reconciled
