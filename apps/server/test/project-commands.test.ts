@@ -2,6 +2,7 @@
  * Saved project commands: who may write them, what may be written, and that
  * another person's text never reaches your terminal unapproved.
  */
+import { terminalInput } from '../src/project-commands.js'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { FastifyInstance } from 'fastify'
@@ -147,6 +148,17 @@ describe('saved project commands', () => {
     expect(res.json()).toEqual({ input: "cd '/work/it'\\''s here' && (npm test; echo done)\r" })
     expect((await run(alice, c.id, two!.id)).json().input).toBe("cd '/work/it'\\''s here' && (npm test # all\r)\r")
     expect((await run(alice, c.id, 'nope')).statusCode).toBe(404)
+  })
+
+  it('types for cmd.exe on Windows, switching drive and opening a share', async () => {
+    const [one] = await saved([{ name: 'All', command: 'npm test # all' }])
+    const c = await chat(alice, 'D:\\work\\my site')
+    expect((await run(alice, c.id, one!.id)).json().input).toBe('pushd "D:\\work\\my site" && (npm test # all)\r')
+    expect(terminalInput('\\\\server\\share', 'dir')).toBe('pushd "\\\\server\\share" && (dir)\r')
+  })
+
+  it('refuses a Windows folder a shell would still expand', () => {
+    expect(() => terminalInput('D:\\%TEMP%', 'npm test')).toThrow()
   })
 
   it('shows another person’s text before it can run, and again when it changes', async () => {

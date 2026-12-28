@@ -58,17 +58,21 @@ export function parseCommandList(value: unknown, previous: ProjectCommand[], use
   return list
 }
 
-/** The line to type: the command in a subshell, so a failed `cd` runs nothing. */
+/**
+ * The line to type, built so a failed folder change runs nothing. A Windows
+ * device's terminal is `%ComSpec%`, so cmd.exe (Open Terminal and device/local.ts
+ * alike), where `pushd` also switches drive and accepts a network share.
+ */
+// shortcut: a Windows terminal switched to Windows PowerShell 5 rejects `&&`
+// and runs nothing; ask the device for its shell if one ships with PowerShell.
 export function terminalInput(cwd: string, command: string): string {
-  let folder: string
   if (/^([A-Za-z]:|\\\\)/.test(cwd)) {
-    // Windows: double quotes, refusing what a shell still expands inside them.
+    // Double quotes, refusing what a shell still expands inside them.
     if (/["$`%\r\n\0]/.test(cwd)) throw new BadRequestError('the folder path contains characters a command cannot use')
-    folder = `"${cwd}"`
-  } else {
-    if (UNSEEN.test(cwd)) throw new BadRequestError('the folder path contains characters a command cannot use')
-    folder = `'${cwd.replace(/'/g, `'\\''`)}'`
+    return `pushd "${cwd}" && (${command})\r`
   }
+  if (UNSEEN.test(cwd)) throw new BadRequestError('the folder path contains characters a command cannot use')
+  const folder = `'${cwd.replace(/'/g, `'\\''`)}'`
   // A `#` comment would swallow the closing bracket.
   return `cd ${folder} && (${command}${command.includes('#') ? '\r' : ''})\r`
 }

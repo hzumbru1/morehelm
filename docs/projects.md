@@ -122,7 +122,9 @@ Editors save named one-line commands on the project page, each with an optional
 dev server URL. In a chat in the project, **Run** types one into a terminal of
 its own, in the chat's folder, on the chat's computer. One command may be
 marked to run when a chat gets its own worktree. **Open preview** fills the
-address of the in-app browser; you press **Open**.
+address of the in-app browser; you press **Open**. On Windows the line is
+written for Command Prompt, the shell the terminal opens (`%ComSpec%`); Windows
+PowerShell 5 rejects it and runs nothing.
 
 - Only people with `edit` can change commands. Text with line breaks, control,
   bidirectional or zero-width characters is refused.
