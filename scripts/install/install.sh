@@ -968,13 +968,13 @@ derive_paths() {
   SYSTEMD_DIR="$HOME/.config/systemd/user"
 }
 
-# Capture this before ensure_dirs creates data/. A pre-existing hub may have
+# An empty data/ is what an install that stopped early leaves. A pre-existing hub may have
 # users already, so it does not need a new bootstrap token. An existing token,
 # when present, is still reused verbatim.
 detect_existing_hub() {
   HUB_INSTALL_PREEXISTED=0
   [ "$MODE" = "hub" ] || return 0
-  if [ -f "$HUB_ENV_FILE" ] || [ -d "$DATA_DIR" ] || [ -f "$SERVER_LAUNCHER" ]; then
+  if [ -f "$HUB_ENV_FILE" ] || [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ] || [ -f "$SERVER_LAUNCHER" ]; then
     HUB_INSTALL_PREEXISTED=1
   fi
 }

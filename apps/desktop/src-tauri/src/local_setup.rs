@@ -20,6 +20,7 @@ const INSTALL_SCRIPT: &str = include_str!("../../../../scripts/install/install.s
 /// Where the installer puts the hub when given no options.
 const LOCAL_HUB_URL: &str = "http://127.0.0.1:8787/";
 const TOKEN_LINE: &str = "First-run setup token (shown once): ";
+const TOKEN_HINT: &str = "If it asks for a setup token, it is in ~/.morehelm/etc/hub.env.";
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
@@ -45,17 +46,36 @@ async fn hub_answers(hub: &Url) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse to install over a hub that this app did not set up: a re-run of the
+/// Refuse to install over a setup this app did not start: a re-run of the
 /// installer resets the address and sandbox settings to their defaults.
 fn may_install(home: &Path, started_here: bool) -> Result<(), String> {
-    let installed = home.join(".morehelm/etc/hub.env").exists()
-        || home.join("Library/LaunchAgents/dev.morehelm.server.plist").exists();
-    if installed && !started_here {
-        return Err("MoreHelm is already installed on this computer. Go back and connect to it, \
-                    usually at http://127.0.0.1:8787. Nothing was changed."
+    let has = |file: &str| home.join(file).exists();
+    if started_here {
+        return Ok(());
+    }
+    if has(".morehelm/etc/hub.env") || has("Library/LaunchAgents/dev.morehelm.server.plist") {
+        return Err(format!(
+            "MoreHelm is already installed on this computer. Go back and connect to it, usually \
+             at http://127.0.0.1:8787. {TOKEN_HINT} Nothing was changed."
+        ));
+    }
+    if has(".morehelm/etc/open-terminal.env")
+        || has("Library/LaunchAgents/dev.morehelm.open-terminal.plist")
+    {
+        return Err("This computer is already set up as a device for a MoreHelm. Installing a hub \
+                    here would change that setup. Go back and connect to your MoreHelm. Nothing \
+                    was changed."
             .to_string());
     }
     Ok(())
+}
+
+/// The marker lets the app retry only an install of its own that stopped
+/// after writing its settings.
+fn settle_marker(home: &Path, marker: &Path, succeeded: bool) {
+    if succeeded || may_install(home, false).is_ok() {
+        let _ = std::fs::remove_file(marker);
+    }
 }
 
 /// Run the bundled installer. No part of the command comes from the page.
@@ -143,13 +163,21 @@ async fn install(app: &AppHandle, on_line: Channel<String>) -> Result<InstalledH
         .join("local-setup-started");
     may_install(&home, marker.exists())?;
     let local = Url::parse(LOCAL_HUB_URL).map_err(|e| e.to_string())?;
-    if std::net::TcpStream::connect("127.0.0.1:8787").is_ok() {
+    let in_use = |port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    if in_use(8787) {
         return Err(match hub_answers(&local).await {
-            Ok(()) => "MoreHelm is already running on this computer. Go back and connect to \
-                       http://127.0.0.1:8787.",
-            Err(_) => "Another program is using port 8787. Close it, then try again.",
-        }
-        .to_string());
+            Ok(()) => format!(
+                "MoreHelm is already running on this computer. Go back and connect to \
+                 http://127.0.0.1:8787. {TOKEN_HINT}"
+            ),
+            Err(_) => "Another program is using port 8787. Close it, then try again.".to_string(),
+        });
+    }
+    // On a retry the program on 18080 is our own.
+    if !marker.exists() && in_use(18080) {
+        return Err("Another program is using port 18080, which MoreHelm needs for Open Terminal. \
+                    Close it, then try again."
+            .to_string());
     }
     let has_tools = Command::new("/usr/bin/xcode-select")
         .arg("-p")
@@ -165,20 +193,26 @@ async fn install(app: &AppHandle, on_line: Channel<String>) -> Result<InstalledH
     }
     std::fs::write(&marker, "").map_err(|e| format!("cannot write config folder: {e}"))?;
 
-    let setup_token = tauri::async_runtime::spawn_blocking(move || {
-        run_installer(&home, &[], |line| {
+    let installer_home = home.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_installer(&installer_home, &[], |line| {
             let _ = on_line.send(line);
         })
     })
     .await
-    .map_err(|e| format!("installer task failed: {e}"))??;
+    .map_err(|e| format!("installer task failed: {e}"))?;
 
     // The installer only warns when the hub does not start, so ask it.
-    hub_answers(&local).await.map_err(|_| {
-        "The install finished, but the hub did not start. The reason is in \
-         ~/.morehelm/logs/server.log."
-            .to_string()
-    })?;
+    let result = match result {
+        Ok(token) => hub_answers(&local).await.map(|()| token).map_err(|_| {
+            "The install finished, but the hub did not start. The reason is in \
+             ~/.morehelm/logs/server.log."
+                .to_string()
+        }),
+        error => error,
+    };
+    settle_marker(&home, &marker, result.is_ok());
+    let setup_token = result?;
     Ok(InstalledHub {
         hub_url: local.to_string(),
         setup_token,
@@ -231,6 +265,35 @@ mod tests {
         std::fs::write(home.join(".morehelm/etc/hub.env"), "PORT='9000'\n").unwrap();
         assert!(may_install(&home, false).is_err());
         assert!(may_install(&home, true).is_ok(), "a retry of our own install is allowed");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn never_installs_over_a_computer_that_is_only_a_device() {
+        for file in [".morehelm/etc/open-terminal.env", "Library/LaunchAgents/dev.morehelm.open-terminal.plist"] {
+            let home = temp_home("device");
+            std::fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+            std::fs::write(home.join(file), "").unwrap();
+            let error = may_install(&home, false).unwrap_err();
+            assert!(error.contains("as a device"), "{error}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_retry_is_allowed_only_after_an_unfinished_install_that_left_files() {
+        let home = temp_home("marker");
+        let marker = home.join("local-setup-started");
+        let after = |succeeded| {
+            std::fs::write(&marker, "").unwrap();
+            settle_marker(&home, &marker, succeeded);
+            marker.exists()
+        };
+        assert!(!after(false), "nothing was written, so a later terminal install is not ours");
+        std::fs::create_dir_all(home.join(".morehelm/etc")).unwrap();
+        std::fs::write(home.join(".morehelm/etc/hub.env"), "").unwrap();
+        assert!(after(false), "half done: the app may finish it");
+        assert!(!after(true), "finished: a re-run would reset the settings");
         std::fs::remove_dir_all(home).unwrap();
     }
 

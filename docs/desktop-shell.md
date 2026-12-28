@@ -57,9 +57,10 @@ setup token and *Open MoreHelm*.
 
 It changes nothing and says why when:
 
-- MoreHelm is already installed here and this app did not start that install
-  (a re-run would reset the hub's address and sandbox settings),
-- port 8787 is in use,
+- MoreHelm, or only its device side (Open Terminal), is already set up here and
+  this app did not leave that setup unfinished (a re-run would reset the
+  address and sandbox settings),
+- port 8787 or 18080 is in use,
 - the Xcode Command Line Tools are missing (`xcode-select --install`).
 
 Quitting the app during an install can leave it half done. Open the app and
