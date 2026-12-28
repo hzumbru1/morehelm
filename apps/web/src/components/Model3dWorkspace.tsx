@@ -54,6 +54,8 @@ interface Model3dWorkspaceProps {
   onUnsaved: (unsaved: boolean) => void
   /** The selected part, for the chat message being written. */
   onSelect: (selection: Model3dSelection | null) => void
+  /** Adds text to the chat message being written. */
+  onAsk: (text: string) => void
 }
 
 /** A model filling the screen; the chat sits beside it (docs/artifacts.md). */
@@ -68,6 +70,7 @@ export function Model3dWorkspace({
   onRebuilt,
   onSelect,
   onUnsaved,
+  onAsk,
 }: Model3dWorkspaceProps) {
   const { detail, setDetail, error, setError } = useModel(artifactId, refreshKey)
   const [compareVersion, setCompareVersion] = useState(0)
@@ -215,6 +218,9 @@ export function Model3dWorkspace({
             onRebuild={editable ? rebuild : undefined}
             onSaveEdits={editable ? saveEdits : undefined}
             onUnsavedChange={setUnsaved}
+            onAsk={(text) =>
+              onAsk(`About the 3D model "${detail.title}" (artifactId ${artifactId}, version ${detail.currentVersion}). ${text}`)
+            }
             onExportFormat={(format) =>
               void exportRichArtifact(artifactId, format)
                 .then(downloadRichArtifactExport)

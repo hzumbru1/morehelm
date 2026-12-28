@@ -15,7 +15,9 @@ import {
   MAX_MODEL3D_SCRIPT_LENGTH,
   MAX_RICH_ARTIFACT_TITLE_LENGTH,
   isValidModel3dParamName,
+  model3dAgentReport,
   parseModel3dManifest,
+  type Model3dManifest,
   type Model3dParameter,
   type Model3dSourceEngine,
 } from '@morehelm/shared'
@@ -28,6 +30,7 @@ import { enforceRateLimit, enforceUserRateLimit } from '../rate-limit.js'
 import {
   appendRichArtifactVersion,
   createRichArtifact,
+  getArtifactBlob,
   getRichArtifactDetail,
 } from '../rich-artifacts.js'
 import { loadDeviceForUse, writeDeviceUseAudit } from '../device-access.js'
@@ -268,6 +271,18 @@ function parseOptionalArtifactId(rawArtifactId: unknown): string | null {
   return artifactId || null
 }
 
+/** CAD exports are Z-up; a lone uploaded GLB is Y-up. The viewer decides the same way. */
+function upAxis({ source, geometry }: Model3dManifest): 'y' | 'z' {
+  return source.engine === 'build123d' || geometry.stepBlobId || geometry.stlBlobId || geometry.threemfBlobId ? 'z' : 'y'
+}
+
+function parsePrinterMm(raw: unknown): [number, number, number] | undefined {
+  if (!Array.isArray(raw) || raw.length !== 3 || !raw.every((v) => typeof v === 'number' && v > 0 && v <= 100_000)) {
+    return undefined
+  }
+  return raw as [number, number, number]
+}
+
 /** What the agent gets back: what was made, what was measured, and a picture when there is one. */
 function modelResult(
   artifact: { id: string; currentVersion: number; title: string },
@@ -290,6 +305,7 @@ function modelResult(
     movement: output.joints ?? 'not read',
     overlaps: review?.overlaps ?? 'not checked',
     ...(review?.overlapPairsSkipped ? { overlapPairsNotChecked: review.overlapPairsSkipped } : {}),
+    ...model3dAgentReport(output.glb, upAxis(persisted.manifest)),
     picture: output.preview
       ? {
           views: 'top-left isometric, top-right front, bottom-left top, bottom-right right side',
@@ -728,6 +744,8 @@ export function registerCadRoutes(
             const manifest = detail ? parseModel3dManifest(detail.content) : null
             if (!manifest) return rpcOk(reply, id, toolError('That artifact is not a 3D model'))
             const { source, geometry } = manifest
+            const glb = await getArtifactBlob(db, grant.orgId, geometry.glbBlobId)
+            const wall = typeof args.minWallMm === 'number' && args.minWallMm > 0 ? args.minWallMm : undefined
             return rpcOk(reply, id, {
               content: [
                 {
@@ -742,6 +760,10 @@ export function registerCadRoutes(
                     boundsMm: geometry.boundsMm ?? null,
                     parts: geometry.parts ?? [],
                     movement: geometry.joints ?? [],
+                    steps: geometry.steps ?? [],
+                    ...(glb
+                      ? model3dAgentReport(glb.data, upAxis(manifest), parsePrinterMm(args.printerMm), wall)
+                      : {}),
                     script: source.script ?? null,
                   }),
                 },

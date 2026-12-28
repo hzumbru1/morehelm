@@ -248,6 +248,7 @@ export async function persistModel3dOutputs(
       ...(input.output.parts.length > 0 ? { parts: input.output.parts } : {}),
       ...(input.output.triangleCount !== undefined ? { triangleCount: input.output.triangleCount } : {}),
       ...(input.output.joints?.length ? { joints: input.output.joints } : {}),
+      ...(input.output.steps?.length ? { steps: input.output.steps } : {}),
     },
   }
   const content = validateRichArtifactContent('model3d', JSON.stringify(manifest))

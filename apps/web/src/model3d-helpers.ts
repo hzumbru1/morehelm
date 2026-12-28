@@ -56,6 +56,7 @@ export interface Model3dManifestLike {
     parts?: Model3dPartDef[]
     triangleCount?: number
     joints?: Model3dJoint[]
+    steps?: { name: string; parts: string[] }[]
   }
   previewPngBlobIds?: string[]
 }

@@ -286,6 +286,29 @@ def _read_joints(raw: Any, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _read_steps(raw: Any, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Check the script's optional `STEPS` (assembly order) and name its parts by id."""
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)) or len(raw) > 100:
+        raise CadCliError("STEPS must be a list of at most 100 build steps.")
+    ids = {p["id"]: p["id"] for p in parts}
+    ids.update({p["name"]: p["id"] for p in parts if p["name"] not in ids})
+    out: list[dict[str, Any]] = []
+    for n, step in enumerate(raw):
+        where = f"STEPS[{n}]"
+        try:
+            names = [step["parts"]] if isinstance(step["parts"], str) else list(step["parts"])
+            label = str(step.get("name") or f"Step {n + 1}")[:200]
+        except Exception as exc:
+            raise CadCliError(f"{where} needs parts ({type(exc).__name__}: {exc}).") from exc
+        missing = [name for name in names if name not in ids]
+        if not names or missing:
+            raise CadCliError(f"{where} names parts the model does not have: {missing}. Parts: {sorted(ids)}")
+        out.append({"name": label, "parts": [ids[name] for name in names]})
+    return out
+
+
 def _tessellate_shape_to_trimesh(shape: Any, tolerance: float = 0.1) -> Any:
     """Convert a build123d Shape into a trimesh.Trimesh."""
     import numpy as np
@@ -729,6 +752,7 @@ def _write_meta_json(
     triangle_count: int,
     review: dict[str, Any] | None = None,
     joints: list[dict[str, Any]] | None = None,
+    steps: list[dict[str, Any]] | None = None,
 ) -> None:
     meta: dict[str, Any] = {
         "boundsMm": bounds_mm if bounds_mm is not None else {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -739,6 +763,8 @@ def _write_meta_json(
         meta["review"] = review
     if joints is not None:
         meta["joints"] = joints
+    if steps:
+        meta["steps"] = steps
     meta_path = out_dir / "meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
@@ -1006,7 +1032,8 @@ def cmd_build(work_dir: Path = WORK_DIR) -> None:
 
     review = _review_model(out_dir, scene, named_shapes)
     joints = _read_joints(namespace.get("JOINTS"), parts_meta)
-    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review, joints)
+    steps = _read_steps(namespace.get("STEPS"), parts_meta)
+    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review, joints, steps)
 
 
 def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
@@ -1061,6 +1088,9 @@ def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
     else:
         scene = trimesh.Scene()
         scene.add_geometry(loaded, node_name=input_path.stem or "model", geom_name=input_path.stem or "model")
+    # A 3MF states its unit and trimesh keeps the raw numbers; everything downstream reads millimetres.
+    if ext == ".3mf" and scene.units not in (None, "millimeter", "millimeters", "mm"):
+        scene = scene.convert_units("millimeter")
 
     bounds_mm, parts_meta, triangle_count = _extract_scene_meta(scene)
     glb_bytes = scene.export(file_type="glb")

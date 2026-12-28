@@ -35,8 +35,9 @@ import {
   type Model3dPointAnchor,
   type Model3dRenderMode,
 } from '../model3d-helpers.js'
-import type { Model3dEdit } from '@morehelm/shared'
+import type { Model3dEdit, Model3dPrintReport } from '@morehelm/shared'
 import { editPose, jointMatrix, poseBox, type PoseMesh } from '../model3d-pose.js'
+import { Model3dPrintPanel, Model3dWoodPanel, type Model3dStepView } from './Model3dMakePanel.js'
 import { Model3dEditPanel, Model3dMovementPanel, type EditTarget } from './Model3dEditPanel.js'
 import { subscribeThemeChange } from '../theme/themeEngine.js'
 import {
@@ -89,6 +90,8 @@ export interface Model3dViewerProps {
   /** Saves hand edits as a new version. Left out when the model has no script to add them to. */
   onSaveEdits?: (edits: Model3dEdit[]) => Promise<void>
   onUnsavedChange?: (unsaved: boolean) => void
+  /** Puts text into the chat message being written. */
+  onAsk?: (text: string) => void
 }
 
 interface LoadedPart {
@@ -163,6 +166,10 @@ interface SceneController {
   explodeTargetCount: number
   activePin: ActivePinState | null
   selectedPart: string | null
+  /** Parts the current build step adds. */
+  stepParts: Set<string>
+  /** Where the print check found something. */
+  markGroup: THREE.Group
   highlightColor: THREE.Color
   measurePoints: PickedPoint[]
   measureGroup: THREE.Group
@@ -483,6 +490,7 @@ export function Model3dViewer({
   onSelectPart,
   onSaveEdits,
   onUnsavedChange,
+  onAsk,
 }: Model3dViewerProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const upAxis = model3dUpAxis(manifest)
@@ -502,7 +510,9 @@ export function Model3dViewer({
   const [loadedParts, setLoadedParts] = useState<LoadedPart[]>([])
   const [hiddenParts, setHiddenParts] = useState<ReadonlySet<string>>(new Set())
   const [selectedPart, setSelectedPart] = useState<string | null>(null)
-  const [panel, setPanel] = useState<'parts' | 'view' | 'edit' | 'move' | null>(null)
+  const [panel, setPanel] = useState<'parts' | 'view' | 'edit' | 'move' | 'print' | 'wood' | null>(null)
+  const [marks, setMarks] = useState<Model3dPrintReport['marks'] | null>(null)
+  const [stepView, setStepView] = useState<Model3dStepView | null>(null)
   const [edits, setEdits] = useState<Model3dEdit[]>([])
   const [addedTarget, setAddedTarget] = useState('')
   const [editTargets, setEditTargets] = useState<EditTarget[]>([])
@@ -652,7 +662,7 @@ export function Model3dViewer({
       ctrl.ghostMaterial.needsUpdate = true
 
       for (const rec of ctrl.meshRecords) {
-        const selected = rec.partName === ctrl.selectedPart
+        const selected = rec.partName === ctrl.selectedPart || ctrl.stepParts.has(rec.partName)
         // The selected part stays solid, so it also stands out in wireframe and X-ray.
         if (mode === 'xray' && !selected) {
           rec.mesh.material = ctrl.xrayMaterial
@@ -923,6 +933,8 @@ export function Model3dViewer({
       explodeTargetCount: 0,
       activePin: null,
       selectedPart: null,
+      stepParts: new Set(),
+      markGroup: new THREE.Group(),
       highlightColor: pinColor.clone(),
       measurePoints: [],
       measureGroup,
@@ -934,7 +946,7 @@ export function Model3dViewer({
       rafId: 0,
       disposed: false,
     }
-    scene.add(ctrl.editGroup)
+    scene.add(ctrl.editGroup, ctrl.markGroup)
     controllerRef.current = ctrl
     applyThemeToScene(ctrl)
 
@@ -1075,6 +1087,7 @@ export function Model3dViewer({
       disposeObjectSubtree(ctrl.pinGroup)
       disposeObjectSubtree(ctrl.measureGroup)
       disposeObjectSubtree(ctrl.editGroup)
+      disposeObjectSubtree(ctrl.markGroup)
       ctrl.ghostMaterial.dispose()
       ctrl.xrayMaterial.dispose()
       ctrl.wireMaterial.dispose()
@@ -1346,10 +1359,72 @@ export function Model3dViewer({
     const ctrl = controllerRef.current
     if (!ctrl || ctrl.disposed) return
     ctrl.selectedPart = selectedPart
+    const names = (ids: string[]) => new Set(ids.map((id) => THREE.PropertyBinding.sanitizeNodeName(id)))
+    const shown = stepView && names(stepView.shown)
+    ctrl.stepParts = names(stepView?.current ?? [])
     // Layers, unlike `visible`, do not take child meshes with them and are skipped by the raycaster.
-    for (const rec of ctrl.meshRecords) rec.mesh.layers.set(hiddenParts.has(rec.partName) ? 1 : 0)
+    for (const rec of ctrl.meshRecords) {
+      const hidden = hiddenParts.has(rec.partName) || (shown ? !shown.has(rec.partName) : false)
+      rec.mesh.layers.set(hidden ? 1 : 0)
+    }
     applyRenderAndClipping(ctrl, renderModeRef.current, clipAxisRef.current, clipPercentRef.current)
-  }, [selectedPart, hiddenParts, loadedParts, applyRenderAndClipping])
+  }, [selectedPart, hiddenParts, stepView, loadedParts, applyRenderAndClipping])
+
+  // Draw where the print check found something, over the model as it was modelled.
+  const shownMarks = panel === 'print' && edits.length === 0 && explodePercent === 0 ? marks : null
+  useEffect(() => {
+    const ctrl = controllerRef.current
+    if (!ctrl || ctrl.disposed || !shownMarks) return
+    const css = getComputedStyle(document.documentElement)
+    const colour = (token: string, fallback: number) => {
+      const out = new THREE.Color()
+      setThreeColorSafe(out, css.getPropertyValue(token).trim(), fallback)
+      return out
+    }
+    const shape = (points: number[]) =>
+      new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+    const surface = (points: number[], color: THREE.Color) => {
+      if (points.length === 0) return
+      // Lit, so a marked piece keeps its shape.
+      const geometry = shape(points)
+      geometry.computeVertexNormals()
+      const material = new THREE.MeshStandardMaterial({
+        color,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      })
+      ctrl.markGroup.add(new THREE.Mesh(geometry, material))
+    }
+    surface(shownMarks.floating, ctrl.highlightColor)
+    surface(shownMarks.overhang, colour('--warn', 0xf5c14d))
+    if (shownMarks.thin.length > 0) {
+      const dots = new THREE.PointsMaterial({
+        color: colour('--danger', 0xff6b6b),
+        size: 5 * ctrl.renderer.getPixelRatio(),
+        sizeAttenuation: false,
+        depthTest: false,
+      })
+      ctrl.markGroup.add(new THREE.Points(shape(shownMarks.thin), dots))
+    }
+    return () => {
+      disposeObjectSubtree(ctrl.markGroup)
+      ctrl.markGroup.clear()
+    }
+  }, [shownMarks, webglRetryNonce, upAxis])
+
+  // The checks describe the model as it was modelled, so put it back that way.
+  function openMakePanel(next: 'print' | 'wood') {
+    setPanel((prev) => (prev === next ? null : next))
+    setExplodePercent(0)
+    setPlaying('')
+    setJointValues({})
+  }
+  const partLabel = useCallback(
+    (id: string) => manifest.geometry.parts?.find((p) => p.id === id)?.name ?? id,
+    [manifest.geometry.parts],
+  )
 
   // Draw the compared version see-through over the current one.
   const compareUrl = compare?.glbUrl ?? ''
@@ -2063,6 +2138,16 @@ export function Model3dViewer({
               Movement ({joints.length})
             </Button>
           ) : null}
+          {!webglFallbackReason ? (
+            <>
+              <Button variant={panel === 'print' ? 'tonal' : 'secondary'} size="sm" aria-expanded={panel === 'print'} onClick={() => openMakePanel('print')}>
+                3D print
+              </Button>
+              <Button variant={panel === 'wood' ? 'tonal' : 'secondary'} size="sm" aria-expanded={panel === 'wood'} onClick={() => openMakePanel('wood')}>
+                Woodwork
+              </Button>
+            </>
+          ) : null}
           {toolButtons}
         </div>
       ) : (
@@ -2236,6 +2321,27 @@ export function Model3dViewer({
           <div className="model3d-drawer">
             {panel === 'parts' ? (
               partsPanel
+            ) : (panel === 'print' || panel === 'wood') && edits.length > 0 ? (
+              <Banner tone="warn">Save your changes first. The checks read the saved model.</Banner>
+            ) : panel === 'print' ? (
+              <Model3dPrintPanel
+                glbUrl={glbUrl}
+                up={upAxis}
+                label={partLabel}
+                formats={availableExports.map((o) => o.format)}
+                onExport={onExportFormat}
+                onMarks={setMarks}
+                onAsk={onAsk}
+              />
+            ) : panel === 'wood' ? (
+              <Model3dWoodPanel
+                glbUrl={glbUrl}
+                up={upAxis}
+                label={partLabel}
+                steps={manifest.geometry.steps}
+                onStep={setStepView}
+                onAsk={onAsk}
+              />
             ) : panel === 'edit' && onSaveEdits ? (
               <Model3dEditPanel
                 targets={editTargets}

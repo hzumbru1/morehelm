@@ -3071,6 +3071,10 @@ export function Chat({
           onRebuilt={() => setStored3dRefreshKey((key) => key + 1)}
           onSelect={setModelSelection}
           onUnsaved={setModelUnsaved}
+          onAsk={(text) => {
+            setInput((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))
+            setModelChatOpen(true)
+          }}
         />
       ) : null}
       <div className="chat-column">

@@ -4,6 +4,7 @@ import type { MessagePart } from './message-parts.js'
 
 export * from './text.js'
 export * from './artifacts.js'
+export * from './model3d-make.js'
 export * from './sheets.js'
 export * from './xlsx-core.js'
 export * from './prompts.js'

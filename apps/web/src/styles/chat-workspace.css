@@ -6762,3 +6762,56 @@ button.search-hit:hover {
   min-width: 56px;
   text-align: right;
 }
+
+.model3d-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.model3d-legend > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.model3d-mark-overhang {
+  background: var(--warn);
+}
+
+.model3d-mark-thin {
+  background: var(--danger);
+}
+
+.model3d-mark-floating {
+  background: var(--accent);
+}
+
+.model3d-sheet {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.model3d-sheet svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.model3d-sheet-stock {
+  fill: var(--layer-02);
+  stroke: var(--border-strong);
+  vector-effect: non-scaling-stroke;
+}
+
+.model3d-sheet-piece {
+  fill: var(--layer-01);
+  stroke: var(--accent);
+  vector-effect: non-scaling-stroke;
+}
+
+.model3d-sheet-label {
+  fill: var(--text);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
