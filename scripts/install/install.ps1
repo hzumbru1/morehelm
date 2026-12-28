@@ -173,7 +173,10 @@ param(
     [ValidateSet('none', 'allowlist', 'full')]
     [string]$SandboxNetwork = 'full',
 
-    [string]$SandboxRoot = ''
+    [string]$SandboxRoot = '',
+
+    # Set up Codex although its program is not installed (~400 MB).
+    [switch]$WithCodex
 )
 
 $ErrorActionPreference = 'Stop'
@@ -2235,6 +2238,12 @@ function Invoke-Install {
             Write-Plan "reuse OpenCode 2.x, or install Node.js if needed and @opencode/cli@$OpenCodeVersion under $root\opencode"
         } else {
             $agentReady = Install-OpenCode -RootPath $root -NodePreference $NodeInstall
+        }
+        $agentsScript = Join-Path $sourceDir 'scripts\install\agents.ps1'
+        if (-not $DryRun -and (Test-Path -LiteralPath $agentsScript)) {
+            . $agentsScript
+            $node = Find-NodeExe -RootPath $root
+            if ($node) { Install-Agents -RootPath $root -Node $node.Exe -WithCodex:$WithCodex }
         }
     }
 

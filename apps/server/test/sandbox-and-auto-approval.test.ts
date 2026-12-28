@@ -494,6 +494,17 @@ describe('Accept edits (auto_edits)', () => {
     expect(inside('c:/users/ALICE/app/a.ts', { cwd: 'C:\\Users\\alice\\app' })).toBe(true)
   })
 
+  it('knows the edit tools and argument names Claude uses', () => {
+    expect(inside({ file_path: '/Users/alice/app/a.ts' }, { name: 'Edit' })).toBe(true)
+    expect(inside({ file_path: 'a.ts' }, { name: 'Write' })).toBe(true)
+    for (const file_path of ['../b.ts', '.claude/settings.json', '.codex/config.toml', '.mcp.json']) {
+      expect(inside({ file_path }, { name: 'Edit' }), file_path).toBe(false)
+    }
+    // Claude names a server's tools `mcp__<server>__<tool>`.
+    expect(isHubGuiToolName('mcp__morehelm-desktop__desktop_click')).toBe(true)
+    expect(isHubGuiToolName('mcp__morehelm-chrome__chrome_click')).toBe(true)
+  })
+
   it('refuses paths that leave the folder or cannot be placed', () => {
     for (const path of ['../b.ts', 'src/../../b.ts', '/etc/hosts', '/Users/alice/app-other/a.ts', '~/.zshrc', '.', '', 'a\0b']) {
       expect(inside(path), path).toBe(false)

@@ -140,3 +140,13 @@ test('setup does not claim success while a program is missing', () => {
     'OpenCode',
   ])
 })
+
+test('a Claude or Codex list that offers nothing says why', () => {
+  const laptop = { name: 'Laptop', kind: 'open-terminal' } as const
+  const row = { id: 'claude', name: 'Claude', available: false, error: 'Run "claude" there and sign in.', models: [] }
+  assert.equal(
+    modelListNote(laptop, { providers: [row] })?.text,
+    'Claude is not working on Laptop. Run "claude" there and sign in.',
+  )
+  assert.equal(modelListNote(laptop, { providers: [{ ...row, available: true, error: undefined, models: [{}] }] }), null)
+})

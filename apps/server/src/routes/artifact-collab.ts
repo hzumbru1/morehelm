@@ -985,7 +985,7 @@ export function registerArtifactCollabRoutes(
 
         const body = asRecord(request.body)
         const governance = await getOrgGovernancePolicy(db, session.org.id)
-        let model = parseConversationModel(body.model)
+        let model = parseConversationModel(body.model, typeof body.harness === 'string' ? body.harness.trim() : undefined)
         if (governance.allowedModels && governance.allowedModels.length > 0) {
           if (model && !governance.allowedModels.includes(model)) {
             throw new ForbiddenError(

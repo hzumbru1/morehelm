@@ -611,6 +611,22 @@ function Update-OpenTerminal {
     Write-Detail "Open Terminal updated to v$pin"
 }
 
+# Claude and Codex adapters follow the pins of the updated checkout.
+function Update-Agents {
+    $agentsScript = Join-Path $script:AppDir 'scripts\install\agents.ps1'
+    if ($DryRun -or -not (Test-Path -LiteralPath $agentsScript)) { return }
+    . $agentsScript
+    $listPath = Join-Path $script:PrefixPath 'acp-agents.json'
+    $before = if (Test-Path -LiteralPath $listPath) { Get-Content -LiteralPath $listPath -Raw } else { '' }
+    Install-Agents -RootPath $script:PrefixPath -Node $script:NodeExe
+    $after = if (Test-Path -LiteralPath $listPath) { Get-Content -LiteralPath $listPath -Raw } else { '' }
+    $task = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+    if ($task -and $after -ne $before) {
+        if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue }
+        Start-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-UpdateRollback {
     $script:RollbackSucceeded = $false
     $errors = New-Object 'System.Collections.Generic.List[string]'
@@ -754,6 +770,7 @@ try {
     }
     $script:RollbackNeeded = $false
     try { Update-OpenTerminal } catch { Write-Warn "the Open Terminal update step failed: $($_.Exception.Message)" }
+    try { Update-Agents } catch { Write-Warn "the Claude and Codex update step failed: $($_.Exception.Message)" }
     Write-Step 'Update complete'
     Write-Detail "healthy at $($script:HealthUrl)"
     Write-Detail "backup retained at $($script:BackupDir)"

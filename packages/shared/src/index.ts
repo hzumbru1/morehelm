@@ -34,7 +34,22 @@ export type DeviceGrantEndReason =
   | 'device_deleted'
   | 'device_disconnected'
 export type DeviceGrantRequestStatus = 'pending' | 'approved' | 'denied' | 'cancelled'
-export type HarnessId = 'mock' | 'opencode'
+export type HarnessId = 'mock' | 'opencode' | OwnerAgentId
+
+/**
+ * Agents that run on the sign-in of the computer's owner, through that computer's
+ * own CLI. Nobody else who uses the computer may run them.
+ */
+export type OwnerAgentId = 'claude' | 'codex'
+
+export const OWNER_AGENTS: Record<OwnerAgentId, { name: string; provider: string; signIn: string }> = {
+  claude: { name: 'Claude', provider: 'acp-claude', signIn: 'claude' },
+  codex: { name: 'Codex', provider: 'acp-codex', signIn: 'codex login' },
+}
+
+export function isOwnerAgent(harness: string): harness is OwnerAgentId {
+  return Object.hasOwn(OWNER_AGENTS, harness)
+}
 
 export interface User { id: string; email: string; name: string }
 export interface Org { id: string; name: string; slug: string }

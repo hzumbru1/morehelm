@@ -1,3 +1,4 @@
+import type { OwnerAgentId } from '@morehelm/shared'
 /**
  * Typed client for the MoreHelm HTTP API.
  *
@@ -731,10 +732,19 @@ export function getDeviceSharingDisclosure(deviceId: string): Promise<DeviceShar
 export function getDeviceProviders(
   deviceId: string,
   signal?: AbortSignal,
+  harness?: HarnessId,
 ): Promise<DeviceProviders> {
-  return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers`, {
+  const query = harness && harness !== 'opencode' ? `?harness=${harness}` : ''
+  return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers${query}`, {
     signal,
   })
+}
+
+/** Claude and Codex, when this computer has them and the person owns it. */
+export function getDeviceAgents(
+  deviceId: string,
+): Promise<{ agents: { harness: OwnerAgentId; available: boolean }[] }> {
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/agents`)
 }
 
 /** `GET /api/default-model` — the workspace's default model, the caller's own and what can be chosen. */
