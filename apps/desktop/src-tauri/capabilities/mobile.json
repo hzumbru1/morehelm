@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../../node_modules/@tauri-apps/cli/config.schema.json",
+  "description": "The address check on the phone's local first screen. Remote origins, including the hub, never get this.",
+  "identifier": "mobile-setup",
+  "permissions": ["allow-check-hub"],
+  "platforms": ["android"],
+  "windows": ["main"]
+}

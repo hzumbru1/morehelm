@@ -71,6 +71,8 @@ function getTauriInvoke():
   | (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>)
   | null {
   if (typeof window === 'undefined') return null
+  // The Android app is a Tauri shell too, but has none of the desktop commands.
+  if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) return null
   const w = window as unknown as TauriInvokeWindow
   return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke ?? null
 }

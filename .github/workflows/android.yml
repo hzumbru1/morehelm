@@ -1,0 +1,118 @@
+# Android APK (arm64) of the desktop shell's phone build. See docs/android.md.
+#
+# Release APKs are signed only on tags and manual runs, and only when the
+# ANDROID_KEYSTORE_* secrets exist. Otherwise the artifact is a debug APK.
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The runner image ships the JDK, SDK and NDK.
+      - name: Point the build at the runner's Android tools
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Generate the Android project
+        working-directory: apps/desktop
+        run: |
+          npx tauri android init --ci --skip-targets-install
+          app=src-tauri/gen/android/app/src/main
+          cp android/MainActivity.kt "$app/java/dev/morehelm/android/MainActivity.kt"
+          # The session cookie must not travel into cloud or device backups.
+          sed -i 's/<application/<application android:allowBackup="false"/' "$app/AndroidManifest.xml"
+          test "$(grep -o 'android:allowBackup' "$app/AndroidManifest.xml" | wc -l)" = 1
+          npx tauri icon src-tauri/icons/icon.png -o "$RUNNER_TEMP/icons"
+          cp -R "$RUNNER_TEMP/icons/android/." "$app/res/"
+
+      - name: Check whether a release signing key is configured
+        id: signing
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ -n "$KEYSTORE" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the debug APK
+        if: steps.signing.outputs.release != 'true'
+        working-directory: apps/desktop
+        run: |
+          npx tauri android build --ci --apk --debug --target aarch64
+          mkdir -p "$RUNNER_TEMP/apk"
+          find src-tauri/gen/android/app/build/outputs/apk -name '*-debug.apk' \
+            -exec cp {} "$RUNNER_TEMP/apk/MoreHelm-arm64-debug.apk" \;
+
+      - name: Build the release APK
+        if: steps.signing.outputs.release == 'true'
+        working-directory: apps/desktop
+        run: npx tauri android build --ci --apk --target aarch64
+
+      - name: Sign the release APK
+        if: steps.signing.outputs.release == 'true'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          unsigned="$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk')"
+          mkdir -p "$RUNNER_TEMP/apk"
+          "$tools/zipalign" -P 16 -f 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          trap 'rm -f "$RUNNER_TEMP/release.keystore"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$RUNNER_TEMP/apk/MoreHelm-arm64.apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify "$RUNNER_TEMP/apk/MoreHelm-arm64.apk"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: morehelm-android-apk
+          path: ${{ runner.temp }}/apk/*.apk
+          if-no-files-found: error

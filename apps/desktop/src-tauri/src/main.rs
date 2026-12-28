@@ -12,6 +12,7 @@
 
 mod config;
 mod deep_link;
+mod hub_url;
 mod installer;
 mod local_agent;
 mod local_setup;

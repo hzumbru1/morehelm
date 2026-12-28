@@ -184,6 +184,7 @@
   var SIGN_IN_TEXT = 'Point the app at your hub and sign in.'
   var installButton = $('install')
   var installedHubUrl = ''
+  var mobile = false
 
   function show(id, visible) {
     $(id).classList.toggle('hidden', !visible)
@@ -222,7 +223,12 @@
   })
 
   function useAddress(url) {
-    return invoke('set_hub_url', { url: url }).then(function () {
+    return invoke('set_hub_url', { url: url }).then(function (saved) {
+      if (mobile) {
+        // replace, so Back from the hub leaves the app instead of returning here
+        window.location.replace(saved)
+        return
+      }
       clearError()
       statusBox.textContent = ''
       subtitle.textContent = 'Sign in to ' + url
@@ -304,10 +310,28 @@
       .catch(function (err) { showError(errorText(err)) })
   })
 
+  // Phone: only the address screen. A saved hub opens straight away, and this
+  // screen stays (with the reason) when it does not answer.
+  function startPhone(savedUrl) {
+    mobile = true
+    screen('connect-form', 'Enter the address of your MoreHelm.')
+    show('check-hub', true)
+    show('login-section', false)
+    $('hub-note').textContent = 'The https:// address of your hub, for example your Tailscale address.'
+    if (!savedUrl) return
+    hubInput.value = savedUrl.replace(/\/+$/, '')
+    $('check-hub').click()
+  }
+
   // Initial state: prefill the hub URL if one is already stored (e.g. the
   // session expired and the user is back here to sign in again).
   invoke('get_desktop_status')
     .then(function (status) {
+      if (status.mobile) {
+        startPhone(status.hubUrl)
+        return
+      }
+      refreshLocalAgentStatus()
       if (!status.hubUrl && status.localSetupSupported) {
         choose()
         return
@@ -325,6 +349,4 @@
       screen('connect-form', SIGN_IN_TEXT)
       showError(errorText(err))
     })
-
-  refreshLocalAgentStatus()
 })()

@@ -8,6 +8,7 @@ import vm from 'node:vm'
 const read = (file: string) => readFileSync(new URL(`../apps/desktop/src/${file}`, import.meta.url), 'utf8')
 
 async function open(status: Record<string, unknown>, replies: Record<string, unknown> = {}) {
+  const replaced: string[] = []
   const calls: [string, any][] = []
   const elements = new Map<string, any>()
   for (const [tag, id] of read('setup.html').matchAll(/<[a-z0-9]+\b[^>]*?\bid="([^"]+)"[^>]*>/g)) {
@@ -35,7 +36,10 @@ async function open(status: Record<string, unknown>, replies: Record<string, unk
     return typeof reply === 'function' ? reply(args) : (reply ?? {})
   }
   vm.runInNewContext(read('setup.js'), {
-    window: { __TAURI__: { core: { invoke, Channel: class {} } } },
+    window: {
+      __TAURI__: { core: { invoke, Channel: class {} } },
+      location: { replace: (url: string) => replaced.push(url) },
+    },
     document: { getElementById: (id: string) => elements.get(id) ?? null },
     navigator: {},
   })
@@ -44,6 +48,7 @@ async function open(status: Record<string, unknown>, replies: Record<string, unk
   const $ = (id: string) => elements.get(id)
   return {
     $,
+    replaced,
     shown: (id: string) => !$(id).classList.contains('hidden'),
     click: async (id: string) => {
       $(id).click()
@@ -111,4 +116,23 @@ test('a failed install says why and can be tried again', async () => {
   assert.equal(page.$('error').textContent, 'git is required.')
   assert.equal(page.$('install').disabled, false)
   assert.ok(!page.shown('done-section'))
+})
+
+test('the phone app asks only for an address, then opens a saved one straight away', async () => {
+  const hub = 'https://hub.example.com/'
+  const replies = { check_hub: hub, set_hub_url: hub }
+  const first = await open({ hubUrl: null, mobile: true }, replies)
+  assert.ok(first.shown('connect-form'))
+  assert.ok(first.shown('check-hub'))
+  assert.ok(!first.shown('login-section'))
+  assert.deepEqual(first.called(), [])
+
+  const again = await open({ hubUrl: hub, mobile: true }, replies)
+  assert.deepEqual(again.called(), ['check_hub', 'set_hub_url'])
+  assert.deepEqual(again.replaced, [hub])
+
+  const down = await open({ hubUrl: hub, mobile: true }, { check_hub: new Error('No answer.') })
+  assert.equal(down.$('error').textContent, 'No answer.')
+  assert.ok(down.shown('connect-form'))
+  assert.deepEqual(down.replaced, [])
 })
