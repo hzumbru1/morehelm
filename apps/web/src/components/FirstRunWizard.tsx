@@ -11,6 +11,7 @@ import {
   createDevice,
   deliverLocalProviderToDevice,
   errorMessage,
+  getDeviceHealth,
   getHubOpenTerminalStatus,
   getPairingStatus,
   isRunnableDevice,
@@ -23,6 +24,7 @@ import {
 } from '../api.js'
 import { copyText } from '../clipboard.js'
 import { plainConnectError } from '../connect-error.js'
+import { missingPrograms } from '../device-state.js'
 import {
   Banner,
   Button,
@@ -90,6 +92,8 @@ interface TauriLocalAgentStatus {
   hostname: string
   hasToken: boolean
   sandboxCapabilities?: TauriSandboxCapabilities
+  /** The app can run the full installer itself (Windows, from 0.9.1). */
+  installer?: boolean
 }
 
 interface TauriStartLocalAgentResult {
@@ -320,6 +324,10 @@ export function FirstRunWizard({
   const [nowTick, setNowTick] = useState(() => Date.now())
 
   const [pairedDevice, setPairedDevice] = useState<Device | null>(null)
+  // Set when a connected computer cannot run agents yet.
+  const [agentMissing, setAgentMissing] = useState('')
+  // True while the app's installer window is doing the setup.
+  const [installing, setInstalling] = useState(false)
 
   // Step 2 state: Model discovery & sharing
   const [scanningModels, setScanningModels] = useState(false)
@@ -340,6 +348,24 @@ export function FirstRunWizard({
   )
   const activeDevice = pairedDevice ?? runnableDevices[0] ?? null
 
+  // A computer that paired but cannot run agents is not set up.
+  const agentIsMissing = useCallback(async (device: Device) => {
+    const health = await getDeviceHealth(device.id).catch(() => null)
+    const missing = !!health && !health.agentAvailable && /not installed/i.test(health.error ?? '')
+    setAgentMissing(missing ? device.name : '')
+    if (missing) {
+      setInstalling(false)
+      setShowManualPairInTauri(true)
+    }
+    return missing
+  }, [])
+
+  useEffect(() => {
+    if (open && step === 1 && activeDevice) void agentIsMissing(activeDevice)
+    // Once per computer: its object changes on every refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, step, activeDevice?.id, agentIsMissing])
+
   // Reset transient state each time the wizard opens cleanly.
   useEffect(() => {
     if (!open) return
@@ -347,6 +373,8 @@ export function FirstRunWizard({
     setAutoPairError('')
     setAutoPairNeedsInstall(false)
     setShowManualPairInTauri(false)
+    setAgentMissing('')
+    setInstalling(false)
     setPairError('')
     setPairExpired(false)
     setPairCopied(false)
@@ -419,12 +447,16 @@ export function FirstRunWizard({
               (status.deviceId ? latest.find((d) => d.id === status.deviceId) : undefined) ??
               latest.find((d) => isRunnableDevice(d, currentUserId)) ??
               null
+            window.clearInterval(timer)
+            const missing = claimed ? await agentIsMissing(claimed) : false
             if (claimed) setPairedDevice(claimed)
+            setInstalling(false)
             setPairing(null)
-            setStep(2)
+            if (!missing) setStep(2)
             // Last: it re-renders the app, which restarts this effect and cancels this run.
             await onDevicesChanged()
           } else if (status.status === 'expired') {
+            setInstalling(false)
             setPairing(null)
             setPairExpired(true)
           }
@@ -437,7 +469,7 @@ export function FirstRunWizard({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [open, step, pairing, onDevicesChanged, currentUserId])
+  }, [open, step, pairing, onDevicesChanged, currentUserId, agentIsMissing])
 
   // Countdown tick while waiting for a browser pairing command to complete.
   useEffect(() => {
@@ -489,6 +521,31 @@ export function FirstRunWizard({
     onClose()
   }
 
+  // Windows: the app runs the real installer, which pairs this computer itself.
+  async function handleInstallTauri() {
+    if (autoPairBusy) return
+    setAutoPairBusy(true)
+    setAutoPairError('')
+    setPairExpired(false)
+    try {
+      const minted = await mintPairingCode()
+      // The app asks for the folder itself: a page may not hand it a path.
+      const started = await invokeTauri<boolean>('install_local_agent', {
+        pairCode: minted.code,
+        sandboxMode: sandboxChoice,
+      })
+      if (started) {
+        setPairing(minted)
+        setInstalling(true)
+      }
+    } catch (err: unknown) {
+      setAutoPairError(formatTauriBridgeError(err).message)
+      setShowManualPairInTauri(true)
+    } finally {
+      setAutoPairBusy(false)
+    }
+  }
+
   async function handleAutoConnectTauri() {
     if (autoPairBusy) return
     const trimmedRoot = sandboxWorkspaceRoot.trim()
@@ -514,6 +571,25 @@ export function FirstRunWizard({
     setAutoPairError('')
     setAutoPairNeedsInstall(false)
     try {
+      // The app only starts what is already installed, so check before claiming anything.
+      const status = await invokeTauri<TauriLocalAgentStatus>('check_local_agent_status')
+      setAgentStatus(status)
+      // A folder sandbox is a container on Windows, and elsewhere when one is
+      // available and the network is allowed (the app's `auto` backend).
+      const caps = status.sandboxCapabilities
+      const inContainer =
+        sandboxChoice === 'workspace' &&
+        (/win/i.test(navigator.platform) ||
+          (sandboxNetwork === 'full' && !!(caps?.docker || caps?.podman)))
+      const missing = missingPrograms(status, !inContainer)
+      if (missing.length > 0) {
+        setAutoPairNeedsInstall(true)
+        setShowManualPairInTauri(true)
+        setAutoPairError(
+          `Not installed on this computer yet: ${missing.join(' and ')}. The setup command below installs everything.`,
+        )
+        return
+      }
       const result = await invokeTauri<TauriStartLocalAgentResult>('start_local_agent', {
         sandbox: sandboxPolicy,
       })
@@ -541,7 +617,7 @@ export function FirstRunWizard({
         const updated = await updateDevice(existing.id, { sandbox: sandboxPolicy })
         await onDevicesChanged()
         setPairedDevice(updated)
-        setStep(2)
+        if (!(await agentIsMissing(updated))) setStep(2)
         return
       }
 
@@ -554,7 +630,7 @@ export function FirstRunWizard({
       })
       onDeviceCreated(created)
       setPairedDevice(created)
-      setStep(2)
+      if (!(await agentIsMissing(created))) setStep(2)
     } catch (err: unknown) {
       const formatted = formatTauriBridgeError(err)
       setAutoPairError(formatted.message)
@@ -575,7 +651,7 @@ export function FirstRunWizard({
       const created = await connectHubOpenTerminal()
       onDeviceCreated(created)
       setPairedDevice(created)
-      setStep(2)
+      if (!(await agentIsMissing(created))) setStep(2)
     } catch (err: unknown) {
       setPairError(errorMessage(err))
     } finally {
@@ -755,6 +831,12 @@ export function FirstRunWizard({
   }
 
   const showPairingFlow = !inTauri || showManualPairInTauri || autoPairNeedsInstall
+  // The app's installer asks for the folder in its own window.
+  const useInstaller = !!agentStatus?.installer
+  const appPicksFolder = useInstaller && !showPairingFlow
+  const hasContainer = !!(
+    agentStatus?.sandboxCapabilities?.docker || agentStatus?.sandboxCapabilities?.podman
+  )
 
   const footer =
     step === 1 ? (
@@ -762,7 +844,7 @@ export function FirstRunWizard({
         <Button variant="ghost" onClick={handleDismiss}>
           Skip for now
         </Button>
-        {activeDevice ? (
+        {activeDevice && !agentMissing ? (
           <Button variant="secondary" onClick={() => setStep(2)}>
             Next: Find models
           </Button>
@@ -849,7 +931,12 @@ export function FirstRunWizard({
 
         {step === 1 ? (
           <div className="first-run-section">
-            {activeDevice ? (
+            {agentMissing ? (
+              <Banner tone="warn" role="alert">
+                <strong>{agentMissing}</strong> is online, but the agent is not installed. Set it up
+                again below, then remove the old entry in Devices.
+              </Banner>
+            ) : activeDevice ? (
               <Banner tone="ok">
                 <strong>{activeDevice.name}</strong> is set up. Go to the next step, or connect
                 another computer below.
@@ -891,14 +978,22 @@ export function FirstRunWizard({
                 hint={
                   wholeComputer
                     ? 'Agents can read and change anything your account can.'
-                    : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
+                    : appPicksFolder
+                      ? 'You choose the folder after you press the button. Agents can only change files in it.'
+                      : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
                 }
               >
                 <Input
                   id="first-run-sandbox-root"
-                  placeholder={wholeComputer ? 'The whole computer' : '/srv/projects or C:\\Projects'}
-                  value={wholeComputer ? '' : sandboxWorkspaceRoot}
-                  disabled={wholeComputer}
+                  placeholder={
+                    wholeComputer
+                      ? 'The whole computer'
+                      : appPicksFolder
+                        ? 'You choose it in the next window'
+                        : '/srv/projects or C:\\Projects'
+                  }
+                  value={wholeComputer || appPicksFolder ? '' : sandboxWorkspaceRoot}
+                  disabled={wholeComputer || appPicksFolder}
                   autoComplete="off"
                   spellCheck={false}
                   onChange={(event) => {
@@ -1020,13 +1115,39 @@ export function FirstRunWizard({
                       {autoPairMessage}
                     </Banner>
                   ) : null}
+                  {useInstaller && !wholeComputer && !hasContainer ? (
+                    <p className="muted small settings-zero-margin">
+                      On Windows, a folder limit needs Docker Desktop or Podman. Without one, turn on
+                      the whole computer under Advanced.
+                    </p>
+                  ) : null}
+                  {installing && pairing ? (
+                    <Banner tone="accent" role="status">
+                      Setup is running in the PowerShell window. Say yes if Windows asks for
+                      permission. The next step opens by itself.
+                    </Banner>
+                  ) : null}
+                  {pairExpired && !showPairingFlow ? (
+                    <Banner tone="warn" role="alert">
+                      Setup did not finish in time. Check the PowerShell window, then try again. What
+                      is already installed is kept.
+                    </Banner>
+                  ) : null}
                   <ButtonGroup>
                     <Button
                       variant="primary"
-                      disabled={autoPairBusy}
-                      onClick={() => void handleAutoConnectTauri()}
+                      disabled={autoPairBusy || agentStatusLoading}
+                      onClick={() =>
+                        void (useInstaller ? handleInstallTauri() : handleAutoConnectTauri())
+                      }
                     >
-                      {autoPairBusy ? 'Connecting…' : 'Connect this computer'}
+                      {autoPairBusy
+                        ? useInstaller
+                          ? 'Starting setup…'
+                          : 'Connecting…'
+                        : useInstaller
+                          ? 'Set up this computer'
+                          : 'Connect this computer'}
                     </Button>
                     <Button
                       variant="ghost"

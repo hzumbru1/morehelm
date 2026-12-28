@@ -216,3 +216,16 @@ Run 'declined' '100.64.0.2' 'http://100.64.0.9:8787' -prompt
     assert.match(cases.declined ?? '', /^asked\nwarn /)
   },
 )
+
+test('install.ps1 installs git itself when the machine has none', () => {
+  // Node mode needs the source checkout, so a new computer without git could not be set up at all.
+  const source = readFileSync(INSTALL_PS1, 'utf8')
+  assert.match(source, /'install', '--id', 'Git\.Git'/)
+  assert.match(source, /\$git = Install-Git/)
+})
+
+test("install.ps1 takes the port over from an Open Terminal that runs as uv's Python", () => {
+  // uv's open-terminal.exe starts python.exe, and python is what listens on the port.
+  const source = readFileSync(INSTALL_PS1, 'utf8')
+  assert.match(source, /\^python[\s\S]{0,200}Win32_Process[\s\S]{0,200}open-terminal/)
+})

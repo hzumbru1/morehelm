@@ -9,6 +9,7 @@ fn main() {
         "install_desktop_update",
         "check_local_agent_status",
         "start_local_agent",
+        "install_local_agent",
         "detect_local_model_servers",
         "check_hub",
         "install_local_hub",

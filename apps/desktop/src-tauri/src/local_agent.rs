@@ -82,6 +82,8 @@ pub struct LocalAgentStatus {
     pub hostname: String,
     pub has_token: bool,
     pub sandbox_capabilities: SandboxCapabilities,
+    /// This app can run the full installer itself (`install_local_agent`).
+    pub installer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,6 +148,7 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .window("main")
         .permission("allow-check-local-agent-status")
         .permission("allow-start-local-agent")
+        .permission("allow-install-local-agent")
         .permission("allow-detect-local-model-servers")
         .permission("allow-check-for-updates")
         .permission("allow-install-desktop-update")
@@ -299,6 +302,13 @@ pub fn candidate_bin_dirs(
 
     if let Some(home_dir) = home {
         push(home_dir.join(".morehelm").join("bin"));
+        // Where install.sh and install.ps1 put their own OpenCode.
+        let own = home_dir.join(".morehelm").join("opencode");
+        push(if is_windows {
+            own.join("node_modules").join("@opencode").join("cli").join("bin")
+        } else {
+            own.join("bin")
+        });
         push(home_dir.join(".local").join("bin"));
         push(home_dir.join(".opencode").join("bin"));
         push(home_dir.join(".cargo").join("bin"));
@@ -982,6 +992,7 @@ pub async fn check_local_agent_status(
         hostname,
         has_token,
         sandbox_capabilities,
+        installer: cfg!(windows),
     })
 }
 
@@ -1446,6 +1457,15 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn finds_the_opencode_the_installers_put_under_morehelm() {
+        let home = Path::new("/h");
+        let own = home.join(".morehelm").join("opencode");
+        let windows = candidate_bin_dirs(Some(home), None, None, true);
+        assert!(windows.contains(&own.join("node_modules").join("@opencode").join("cli").join("bin")));
+        assert!(candidate_bin_dirs(Some(home), None, None, false).contains(&own.join("bin")));
+    }
+
+    #[test]
     fn generate_bearer_token_produces_unique_256_bit_hex() {
         let t1 = generate_bearer_token().expect("token 1");
         let t2 = generate_bearer_token().expect("token 2");
@@ -1777,6 +1797,7 @@ mod tests {
                 seatbelt: true,
                 bwrap: None,
             },
+            installer: false,
         };
         let status_json = serde_json::to_value(&status).unwrap();
         assert_eq!(status_json["sandboxCapabilities"]["docker"], "/usr/local/bin/docker");
