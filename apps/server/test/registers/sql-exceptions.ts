@@ -374,6 +374,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'offline-queue.ts', functionName: 'drainQueuedPrompts', table: 'queued_prompts', fingerprint: 'e562e1a5d4', category: 'maintenance', reason: 'The queue drain deleting or finalizing a prompt row it already claimed and re-checked.' },
   { file: 'offline-queue.ts', functionName: 'drainQueuedPrompts', table: 'memberships', fingerprint: 'e7b97a7028', category: 'maintenance', reason: 'The queue drain re-verifies the prompt owner\'s org membership before executing.' },
   { file: 'offline-queue.ts', functionName: 'drainQueuedPrompts', table: 'users', fingerprint: 'b7b9987703', category: 'maintenance', reason: 'The queue drain loads the prompt owner\'s email/name for the run actor context.' },
+  { file: 'offline-queue.ts', functionName: 'drainQueuedPrompts', table: 'open_runs', fingerprint: 'f56fa84862', category: 'maintenance', reason: 'The queue drain waits while the queued prompt owner\'s own chat has a reply in progress; ids come from the queued row.' },
 
   // oidc.ts
   { file: 'oidc.ts', functionName: 'saveOidcState', table: 'oidc_states', fingerprint: '5ace4f15a7', category: 'maintenance', reason: 'Opportunistic cleanup deleting expired pre-auth OIDC state rows before inserting a new one.' },

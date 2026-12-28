@@ -433,8 +433,8 @@ export async function drainQueuedPrompts(
     // Another hub's run, or one cut off and not yet recovered (interrupted-runs.ts).
     // A live writer beats every second; a minute covers the wait for recovery.
     const open = await db.get(
-      'SELECT 1 AS x FROM open_runs WHERE conversation_id = $1 AND org_id = $2 AND heartbeat_at > $3',
-      [conversationId, first.org_id, new Date(Date.now() - 60_000).toISOString()],
+      'SELECT 1 AS x FROM open_runs WHERE conversation_id = $1 AND org_id = $2 AND user_id = $3 AND heartbeat_at > $4',
+      [conversationId, first.org_id, first.user_id, new Date(Date.now() - 60_000).toISOString()],
     )
     if (open) continue
     const conversation = await findConversationRow(db, first.org_id, conversationId)
