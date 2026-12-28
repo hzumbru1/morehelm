@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   Artifact,
@@ -104,6 +104,8 @@ import { CopyButton } from './CopyButton.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
+import { Model3dCard, Model3dWorkspace } from './Model3dWorkspace.js'
+import { describeModel3dSelection, type Model3dSelection } from '../model3d-helpers.js'
 import { BrowserPanel } from './Browser.js'
 import {
   ComposerControls,
@@ -111,12 +113,14 @@ import {
   type ComposerEffort,
   type ComposerResponseStyle,
 } from './ComposerControls.js'
+import { loadConnectedApps, mcpToolRows, useSkillChoices, type ConnectedHubConnector } from './composerTools.js'
 import { ComposerSetup } from './ComposerSetup.js'
 import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
+import { ReplyChangesCard } from './ReplyChangesCard.js'
 import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
@@ -215,6 +219,10 @@ interface ChatProps {
   onInitialDraftConsumed?: () => void
   /** Optional right-side workspace tab to open automatically when mounting (e.g. 'artifacts'). */
   initialWorkspaceTab?: WorkspaceRightTab | null
+  /** A 3D model to open full screen beside this chat. */
+  initialModelId?: string | null
+  /** Called once initialModelId has been applied. */
+  onInitialModelConsumed?: () => void
   /** Called once initialWorkspaceTab has been applied. */
   onInitialWorkspaceTabConsumed?: () => void
   /** True when the desktop left sidebar is collapsed. */
@@ -246,12 +254,6 @@ interface CitationSource {
   host: string
 }
 
-interface ConnectedHubConnector {
-  key: string
-  slug: string
-  name: string
-  description: string
-}
 
 const WEB_SEARCH_TOOL_NAME_RE = /web[_-]?search/i
 
@@ -409,6 +411,8 @@ export function Chat({
   initialDraft = null,
   onInitialDraftConsumed,
   initialWorkspaceTab = null,
+  initialModelId = null,
+  onInitialModelConsumed,
   onInitialWorkspaceTabConsumed,
   sidebarCollapsed = false,
   onOpenSidebar,
@@ -735,13 +739,8 @@ export function Chat({
     conversation.enabledConnectors ?? [],
   )
   const [connectedHubConnectors, setConnectedHubConnectors] = useState<ConnectedHubConnector[]>([])
-  const [mcpPickerOpen, setMcpPickerOpen] = useState(false)
   const [mcpBusy, setMcpBusy] = useState(false)
-  const [orgSkills, setOrgSkills] = useState<OrgSkill[]>([])
-  const [orgPlugins, setOrgPlugins] = useState<OrgPlugin[]>([])
-  const [skillSettings, setSkillSettings] = useState<UserOrgSkillSettings | null>(null)
-  const [skillsPickerOpen, setSkillsPickerOpen] = useState(false)
-  const [skillsBusy, setSkillsBusy] = useState(false)
+  const { orgSkills, orgPlugins, skills } = useSkillChoices(conversation.orgId, running, (message) => setError(message))
   const [projectId, setProjectId] = useState<string | null>(conversation.projectId ?? null)
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
@@ -816,6 +815,15 @@ export function Chat({
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
   /** Bump mid-run when a CAD tool result arrives so stored 3D models refresh immediately. */
   const [stored3dRefreshKey, setStored3dRefreshKey] = useState(0)
+  /** The 3D model open full screen, if any. */
+  const [modelFocusId, setModelFocusId] = useState<string | null>(null)
+  const [modelChatOpen, setModelChatOpen] = useState(false)
+  const modelUnsavedRef = useRef(false)
+  const setModelUnsaved = useCallback((unsaved: boolean) => {
+    modelUnsavedRef.current = unsaved
+  }, [])
+  /** The part selected in that view; the next message is about it. */
+  const [modelSelection, setModelSelection] = useState<Model3dSelection | null>(null)
   /** Stored 3D CAD artifacts linked to this conversation (synced with ArtifactsPanel & counts). */
   const [stored3dItems, setStored3dItems] = useState<RichArtifactSummary[]>([])
   const stored3dListSeqRef = useRef(0)
@@ -981,6 +989,8 @@ export function Chat({
     if (brandNew.length === 0) return
     if (userClosedArtifactsRef.current) return
     const newest = brandNew[0]!
+    // Already full screen: show the new model there, unless that would drop unsaved hand edits.
+    setModelFocusId((current) => (current && !modelUnsavedRef.current ? newest.id : current))
     setSelectedArtifactId(`stored3d:${newest.id}`)
     setWorkspaceTab('artifacts')
     setWorkspaceOpen(true)
@@ -1053,7 +1063,6 @@ export function Chat({
     setBrowserBridge(conversation.browserBridge ?? false)
     setEnabledMcps(conversation.enabledMcpServers ?? null)
     setEnabledConnectors(conversation.enabledConnectors ?? [])
-    setMcpPickerOpen(false)
     setWorkspaceOpen(false)
     setWorkspaceExpanded(false)
     setSelectedArtifactId(null)
@@ -1434,36 +1443,8 @@ export function Chat({
       return
     }
     let active = true
-    Promise.all([
-      getActivepiecesStatus().catch(() => null),
-      listOAuthConnectors().catch(() => null),
-    ]).then(([ap, oauth]) => {
-      if (!active) return
-      const list: ConnectedHubConnector[] = []
-      if (ap?.orgConfig.enabled && ap.connection.configured) {
-        list.push({
-          key: 'activepieces',
-          slug: 'activepieces',
-          name: 'Activepieces',
-          description: 'Self-hosted connector hub via hub MCP proxy',
-        })
-      }
-      for (const app of oauth?.apps ?? []) {
-        const isNative = isNativeOAuthConnectorProvider(app.provider)
-        if (app.enabled && app.connection.connected && (app.mcpUrl || isNative)) {
-          const preset = findOAuthConnectorPreset(app.provider)
-          list.push({
-            key: `oauth:${app.id}`,
-            slug: app.slug,
-            name: app.name,
-            description:
-              isNative && !app.mcpUrl && preset
-                ? `${preset.builtInToolsSummary} via hub MCP proxy`
-                : 'OAuth connector via hub MCP proxy',
-          })
-        }
-      }
-      setConnectedHubConnectors(list)
+    void loadConnectedApps().then((list) => {
+      if (active) setConnectedHubConnectors(list)
     })
     return () => {
       active = false
@@ -1479,59 +1460,17 @@ export function Chat({
   }, [initialWorkspaceTab])
 
   useEffect(() => {
-    let active = true
-    Promise.all([
-      listOrgSkills().catch(() => [] as OrgSkill[]),
-      // Plugin rules are half of what the opt-out controls, so an org
-      // with rules and no skills still needs the picker (#47).
-      listOrgPlugins().catch(() => [] as OrgPlugin[]),
-      getUserOrgSkillSettings().catch(() => null),
-    ]).then(([skills, plugins, settings]) => {
-      if (!active) return
-      setOrgSkills(skills.filter((s) => s.enabled))
-      setOrgPlugins(plugins.filter((pl) => pl.enabled && pl.rulesMarkdown.trim().length > 0))
-      if (settings) setSkillSettings(settings)
-    })
-    return () => {
-      active = false
-    }
-  }, [conversation.orgId])
+    if (!initialModelId) return
+    setModelFocusId(initialModelId)
+    setModelChatOpen(false)
+    onInitialModelConsumed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialModelId])
 
-  async function handleToggleOrgSkillsAll() {
-    if (skillsBusy || running || !skillSettings) return
-    const prev = skillSettings
-    const nextEnabled = !skillSettings.enabled
-    setSkillsBusy(true)
-    setSkillSettings({ ...skillSettings, enabled: nextEnabled })
-    try {
-      const saved = await updateUserOrgSkillSettings({ enabled: nextEnabled })
-      setSkillSettings(saved)
-    } catch (err) {
-      setSkillSettings(prev)
-      setError(errorMessage(err))
-    } finally {
-      setSkillsBusy(false)
-    }
-  }
-
-  async function handleToggleOrgSkillSlug(slug: string) {
-    if (skillsBusy || running || !skillSettings) return
-    const prev = skillSettings
-    const disabled = new Set(skillSettings.disabledSlugs)
-    if (disabled.has(slug)) disabled.delete(slug)
-    else disabled.add(slug)
-    const nextSlugs = [...disabled]
-    setSkillsBusy(true)
-    setSkillSettings({ ...skillSettings, disabledSlugs: nextSlugs })
-    try {
-      const saved = await updateUserOrgSkillSettings({ disabledSlugs: nextSlugs })
-      setSkillSettings(saved)
-    } catch (err) {
-      setSkillSettings(prev)
-      setError(errorMessage(err))
-    } finally {
-      setSkillsBusy(false)
-    }
+  function openModel(id: string) {
+    // Unsaved hand edits keep the model that has them; Close asks before dropping them.
+    if (!modelUnsavedRef.current) setModelFocusId(id)
+    setModelChatOpen(false)
   }
 
   async function handleComputerUseChange(next: boolean) {
@@ -2182,15 +2121,18 @@ export function Chat({
     if (action !== 'send') return
     setInput('')
     setPendingAttachments([])
-    await submitPromptText(text, attachments)
+    // A slash command must stay at the start of the message.
+    const about = modelSelection && !text.startsWith('/') ? describeModel3dSelection(modelSelection) : undefined
+    await submitPromptText(text, attachments, { context: about })
   }
 
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { startedPromptId?: string; effort?: ComposerEffort } = {},
+    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string } = {},
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
+    const sent = options.context ? `${options.context}\n\n${text}` : text
 
     // A follow that is still opening would show this run twice.
     closeStreamRef.current?.()
@@ -2217,7 +2159,7 @@ export function Chat({
         id: optimisticId,
         conversationId: conversation.id,
         role: 'user',
-        content: text,
+        content: sent,
         ...(attachments.length > 0 ? { attachments } : {}),
         createdAt: new Date().toISOString(),
       },
@@ -2232,13 +2174,13 @@ export function Chat({
         // Regenerate already started the run on the server (#57); the
         // stream replays whatever it buffered in the meantime.
       } else if (conversation.ephemeral) {
-        const sending = sendEphemeralPrompt(conversation.id, text)
+        const sending = sendEphemeralPrompt(conversation.id, sent)
         sendingRef.current = sending
         await sending
       } else {
         const sending = sendPrompt(
           conversation.id,
-          text,
+          sent,
           attachments.map((attachment) => attachment.id),
           { effort: options.effort ?? effort, responseStyle },
         )
@@ -2662,42 +2604,18 @@ export function Chat({
     />
   )
 
-  // What the MCP picker can honestly offer for this chat (#50/#71).
-  // A device run loads whatever that device's own sync delivered, the
-  // hub attaches nothing in plan mode, and a server the hub won't run
-  // hub-locally says why instead of quietly not being there.
+  // A run's change card goes under its reply: the last message before the
+  // next prompt. It renders nothing when the run changed no files.
+  const changesUnder = new Map<string, ConversationCheckpoint[]>()
+  for (const [anchorId, list] of checkpointsAfter) {
+    let index = messages.findIndex((message) => message.id === anchorId)
+    while (messages[index + 1] && messages[index + 1]!.role !== 'user') index += 1
+    const replyId = messages[index]!.id
+    changesUnder.set(replyId, [...(changesUnder.get(replyId) ?? []), ...list])
+  }
+
+  // A device run loads whatever that device's own sync delivered (#50/#71).
   const mcpRemoteDevice = device?.kind === 'open-terminal'
-  const visibleMcps = orgMcps.filter(
-    (srv) => srv.enabled || (enabledMcps ?? []).includes(srv.name),
-  )
-  const mcpCountable = visibleMcps.filter((srv) => srv.enabled)
-  // A live opt-in whose definition is gone. Deleting through the API
-  // tombstones consents, so this is a row written around it, but the
-  // run still refuses on it by name -- and without a row here the
-  // member had no way to switch off the thing blocking their chat.
-  const deletedMcps = (enabledMcps ?? []).filter(
-    (name) => !orgMcps.some((srv) => srv.name === name),
-  )
-  const hasMcpOrConnectors =
-    visibleMcps.length + deletedMcps.length + connectedHubConnectors.length > 0
-  const activeToolsCount = (enabledMcps ?? []).length + enabledConnectors.length
-  const totalToolsCount = mcpCountable.length + connectedHubConnectors.length
-  const orgSkillItems = [
-    ...orgSkills.map((skill) => ({
-      slug: skill.slug,
-      label: skill.name,
-      title: skill.description || skill.name,
-      kind: 'skill' as const,
-    })),
-    ...orgPlugins
-      .filter((plugin) => !orgSkills.some((skill) => skill.slug === plugin.slug))
-      .map((plugin) => ({
-        slug: plugin.slug,
-        label: plugin.name,
-        title: plugin.description || `${plugin.name} plugin rules`,
-        kind: 'plugin rules' as const,
-      })),
-  ]
 
   // The context meter and the chosen model's facts. The denominator
   // has to belong to the model the recorded run used, not the one
@@ -2780,27 +2698,10 @@ export function Chat({
   const voiceModeAvailable = voiceCaps.serverTtsAvailable || browserTtsAvailable
 
   const composerConnectors: ComposerConnectorItem[] = [
-    ...visibleMcps.map((srv) => {
-      const target = srv.type === 'local' ? (srv.command ?? []).join(' ') : (srv.url ?? '')
-      const unavailable = mcpRemoteDevice ? undefined : srv.hubLocalUnavailableReason
-      return {
-        id: `mcp:${srv.name}`,
-        name: srv.displayName ?? srv.name,
-        description: mcpRemoteDevice
-          ? 'Managed on device (Settings → Apps & tools)'
-          : `${srv.type}${target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''}`,
-        enabled: (enabledMcps ?? []).includes(srv.name),
-        disabled: mcpRemoteDevice || conversation.harness !== 'opencode',
-        unavailableReason: unavailable,
-      }
+    ...mcpToolRows(orgMcps, enabledMcps ?? [], {
+      remoteDevice: mcpRemoteDevice,
+      opencode: conversation.harness === 'opencode',
     }),
-    ...deletedMcps.map((name) => ({
-      id: `mcp:${name}`,
-      name,
-      description: 'Definition deleted — switch off to run',
-      enabled: true,
-      disabled: conversation.harness !== 'opencode',
-    })),
     ...connectedHubConnectors.map((conn) => ({
       id: `connector:${conn.key}`,
       name: conn.name,
@@ -2899,7 +2800,15 @@ export function Chat({
   }
 
   return (
-    <div className="chat">
+    <div
+      className={
+        modelFocusId
+          ? modelChatOpen
+            ? 'chat chat-model-focus chat-model-focus-chat'
+            : 'chat chat-model-focus'
+          : 'chat'
+      }
+    >
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           {onOpenSidebar ? (
@@ -2957,7 +2866,7 @@ export function Chat({
                 type="button"
                 className="chat-topbar-btn"
                 aria-label="Conversation options"
-                title="Conversation options (context, folder, project, MCPs, export)"
+                title="Conversation options (context, folder, project, export)"
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -3003,26 +2912,6 @@ export function Chat({
                 onSelect={() => setProjectDialogOpen(true)}
               >
                 Project{activeProjectName ? `: ${activeProjectName}` : '…'}
-              </DropdownMenuItem>
-            ) : null}
-            {!conversation.ephemeral && hasMcpOrConnectors ? (
-              <DropdownMenuItem
-                disabled={running || mcpBusy}
-                onSelect={() => setMcpPickerOpen(true)}
-              >
-                MCP &amp; connectors ({planMode ? 'off in plan' : `${activeToolsCount}/${totalToolsCount}`})
-              </DropdownMenuItem>
-            ) : null}
-            {orgSkillItems.length > 0 && skillSettings ? (
-              <DropdownMenuItem
-                disabled={running || skillsBusy}
-                onSelect={() => setSkillsPickerOpen(true)}
-              >
-                Org skills (
-                {skillSettings.enabled
-                  ? `${orgSkillItems.filter((s) => !skillSettings.disabledSlugs.includes(s.slug)).length}/${orgSkillItems.length}`
-                  : 'off'}
-                )
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuSeparator />
@@ -3169,6 +3058,25 @@ export function Chat({
         }
         style={{ '--chat-side-width': `${sidePane.width}px` } as CSSProperties}
       >
+      {modelFocusId ? (
+        <Model3dWorkspace
+          key={modelFocusId}
+          artifactId={modelFocusId}
+          refreshKey={filesRefreshKey + stored3dRefreshKey}
+          currentUserId={currentUserId}
+          chatOpen={modelChatOpen}
+          chatNeedsYou={Boolean(permission || computerApproval)}
+          onToggleChat={() => setModelChatOpen((open) => !open)}
+          onClose={() => setModelFocusId(null)}
+          onRebuilt={() => setStored3dRefreshKey((key) => key + 1)}
+          onSelect={setModelSelection}
+          onUnsaved={setModelUnsaved}
+          onAsk={(text) => {
+            setInput((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))
+            setModelChatOpen(true)
+          }}
+        />
+      ) : null}
       <div className="chat-column">
       <div
         ref={scrollRef}
@@ -3434,6 +3342,18 @@ export function Chat({
                   </div>
                 ) : null}
                 {message.role === 'assistant' ? renderSources(message.parts) : null}
+                {(changesUnder.get(message.id) ?? []).map((checkpoint) => (
+                  <ReplyChangesCard
+                    key={checkpoint.id}
+                    checkpoint={checkpoint}
+                    canAct={!conversation.sharedWithMe}
+                    running={running}
+                    onUndone={() => {
+                      void reloadCheckpoints()
+                      setFilesRefreshKey((key) => key + 1)
+                    }}
+                  />
+                ))}
                 {memorySuggestions.has(message.id) ? (
                   <SectionCard
                     title="Remember this?"
@@ -3694,6 +3614,10 @@ export function Chat({
           <p className="muted small computer-approval-notice">{computerApprovalNotice}</p>
         ) : null}
 
+        {stored3dItems.map((item) => (
+          <Model3dCard key={item.id} summary={item} onOpen={() => openModel(item.id)} />
+        ))}
+
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
 
         {error ? <div className="error">{error}</div> : null}
@@ -3822,7 +3746,6 @@ export function Chat({
         activeProjectName ||
         computerUse ||
         browserBridge ||
-        activeToolsCount > 0 ||
         responseStyle !== 'normal' ? (
           <div className="composer-chips" aria-label="Active prompt context">
             {browserBridge ? (
@@ -3861,17 +3784,6 @@ export function Chat({
                 onClick={() => openWorkspaceTab('desktop')}
               >
                 Computer use · View Desktop
-              </button>
-            ) : null}
-            {activeToolsCount > 0 && !planMode ? (
-              <button
-                type="button"
-                className="pending-attachment composer-chip-link"
-                title="Choose connected tools for this chat"
-                disabled={running || mcpBusy}
-                onClick={() => setMcpPickerOpen(true)}
-              >
-                {activeToolsCount === 1 ? '1 connected tool' : `${activeToolsCount} connected tools`}
               </button>
             ) : null}
             {responseStyle !== 'normal' ? (
@@ -3985,6 +3897,16 @@ export function Chat({
           </ul>
         ) : null}
 
+        {modelSelection ? (
+          <div className="document-selection-bar" role="status">
+            <span className="muted small">Your message is about</span>
+            <Tag tone="accent">{modelSelection.part}</Tag>
+            <Button variant="ghost" size="sm" style={{ marginLeft: 'auto' }} onClick={() => setModelSelection(null)}>
+              Remove
+            </Button>
+          </div>
+        ) : null}
+
         <textarea
           ref={composerRef}
           className="composer-textarea"
@@ -4053,15 +3975,11 @@ export function Chat({
               connectorsBusy={mcpBusy}
               connectorsDisabledNote={
                 planMode
-                  ? 'Plan mode is on — org MCP servers and write connectors are paused.'
+                  ? 'Plan mode is on. MCP servers and app changes are paused.'
                   : undefined
               }
               onToggleConnector={(id) => handleToggleComposerConnector(id)}
-              onOpenConnectorsDialog={
-                !conversation.ephemeral && hasMcpOrConnectors
-                  ? () => setMcpPickerOpen(true)
-                  : undefined
-              }
+              skills={skills}
               voice={{
                 enabled: voiceModeEnabled,
                 available: voiceModeAvailable,
@@ -4191,7 +4109,8 @@ export function Chat({
         />
       ) : null}
 
-      {workspaceOpen ? (
+      {/* Full screen already shows the model, so the panel does not draw it a second time. */}
+      {workspaceOpen && !(modelFocusId && workspaceTab === 'artifacts') ? (
         <aside
           className="workspace-sidepanel"
           aria-label="Workspace panel"
@@ -4383,42 +4302,6 @@ export function Chat({
                   </div>
                 ) : null}
 
-                {!conversation.ephemeral && hasMcpOrConnectors ? (
-                  <div className="workspace-overview-card">
-                    <div className="workspace-overview-row">
-                      <strong className="small">MCP &amp; connectors</strong>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={running || mcpBusy}
-                        onClick={() => setMcpPickerOpen(true)}
-                      >
-                        Configure ({planMode ? 'off' : `${activeToolsCount}/${totalToolsCount}`})
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-
-                {orgSkillItems.length > 0 && skillSettings ? (
-                  <div className="workspace-overview-card">
-                    <div className="workspace-overview-row">
-                      <strong className="small">Org skills</strong>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={running || skillsBusy}
-                        onClick={() => setSkillsPickerOpen(true)}
-                      >
-                        Configure (
-                        {skillSettings.enabled
-                          ? `${orgSkillItems.filter((s) => !skillSettings.disabledSlugs.includes(s.slug)).length}/${orgSkillItems.length}`
-                          : 'off'}
-                        )
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-
                 <div className="workspace-overview-card">
                   <div className="workspace-overview-row">
                     <strong className="small">Artifacts ({totalArtifactsCount})</strong>
@@ -4528,6 +4411,7 @@ export function Chat({
                   )
                 }}
                 onClose={handleCloseWorkspacePanel}
+                onOpenFullScreen={openModel}
               />
             )}
           </div>
@@ -4789,162 +4673,6 @@ export function Chat({
             />
           </div>
         </form>
-      </Dialog>
-
-      <Dialog
-        open={mcpPickerOpen && !conversation.ephemeral && hasMcpOrConnectors}
-        onOpenChange={setMcpPickerOpen}
-        title="Active MCP servers & connectors"
-        description="Opt in to org-approved MCP servers (run on your device) and connected hub connectors (tokens sealed on the hub) for this conversation."
-        ariaLabel="MCP servers and connectors"
-        size="md"
-        footer={
-          <Button variant="primary" onClick={() => setMcpPickerOpen(false)}>
-            Done
-          </Button>
-        }
-      >
-        <div className="stack">
-          {planMode ? (
-            <Banner tone="warn" role="status">
-              Plan mode is on, so the hub attaches no org MCP servers and blocks non-read connector tools.
-            </Banner>
-          ) : mcpRemoteDevice && visibleMcps.length > 0 ? (
-            <Banner tone="accent" role="status">
-              Device MCP servers run directly on {device?.name ?? 'your device'} (configured in
-              Settings → Apps &amp; tools). Hub connectors below stay proxied through the hub.
-            </Banner>
-          ) : null}
-          {visibleMcps.length + deletedMcps.length > 0 ? (
-            <strong className="small">Org MCP servers (device-local)</strong>
-          ) : null}
-          {visibleMcps.map((srv) => {
-            const active = (enabledMcps ?? []).includes(srv.name)
-            const target = srv.type === 'local' ? (srv.command ?? []).join(' ') : (srv.url ?? '')
-            const unavailable = mcpRemoteDevice ? undefined : srv.hubLocalUnavailableReason
-            return (
-              <label
-                key={srv.name}
-                className="plan-toggle"
-                title={unavailable ?? `${srv.type}${target ? `: ${target}` : ''}`}
-              >
-                <input
-                  type="checkbox"
-                  checked={active}
-                  disabled={
-                    mcpBusy ||
-                    running ||
-                    mcpRemoteDevice ||
-                    conversation.harness !== 'opencode' ||
-                    (Boolean(unavailable) && !active)
-                  }
-                  onChange={() => void handleToggleMcpServer(srv.name)}
-                />
-                <span>
-                  {srv.name}{' '}
-                  <span className="muted small">
-                    ({srv.type}
-                    {target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''})
-                  </span>
-                  {unavailable ? (
-                    <Tag tone="warn" className="chat-inline-tag">
-                      unavailable — {unavailable}
-                    </Tag>
-                  ) : null}
-                </span>
-              </label>
-            )
-          })}
-          {deletedMcps.map((name) => (
-            <label key={name} className="plan-toggle">
-              <input
-                type="checkbox"
-                checked
-                disabled={mcpBusy || running || conversation.harness !== 'opencode'}
-                onChange={() => void handleToggleMcpServer(name)}
-              />
-              <span>
-                {name}
-                <Tag tone="warn" className="chat-inline-tag">
-                  definition deleted; switch off to run
-                </Tag>
-              </span>
-            </label>
-          ))}
-          {connectedHubConnectors.length > 0 ? (
-            <>
-              <strong className="small">Hub connectors (Activepieces &amp; OAuth)</strong>
-              <p className="muted small chat-dialog-copy">
-                Tokens stay sealed on the hub; write/send actions ask approval in chat.
-              </p>
-              {connectedHubConnectors.map((conn) => {
-                const active = enabledConnectors.includes(conn.key)
-                return (
-                  <label key={conn.key} className="plan-toggle">
-                    <input
-                      type="checkbox"
-                      checked={active}
-                      disabled={mcpBusy || running}
-                      onChange={() => void handleToggleConnector(conn.key)}
-                    />
-                    <span>
-                      {conn.name}{' '}
-                      <span className="muted small">(@{conn.slug} · {conn.description})</span>
-                    </span>
-                  </label>
-                )
-              })}
-            </>
-          ) : null}
-        </div>
-      </Dialog>
-
-      <Dialog
-        open={skillsPickerOpen && orgSkillItems.length > 0 && skillSettings !== null}
-        onOpenChange={setSkillsPickerOpen}
-        title="Org skills & plugin rules"
-        description="Toggle org-managed skills and plugin prompt rules for your chats."
-        ariaLabel="Org skills"
-        size="md"
-        footer={
-          <Button variant="primary" onClick={() => setSkillsPickerOpen(false)}>
-            Done
-          </Button>
-        }
-      >
-        {skillSettings ? (
-          <div className="stack">
-            <label className="plan-toggle">
-              <input
-                type="checkbox"
-                checked={skillSettings.enabled}
-                disabled={skillsBusy || running}
-                onChange={() => void handleToggleOrgSkillsAll()}
-              />
-              <strong className="small">Org skills &amp; plugin rules active</strong>
-            </label>
-            {orgSkillItems.map((item) => {
-              const checked =
-                skillSettings.enabled && !skillSettings.disabledSlugs.includes(item.slug)
-              return (
-                <label key={item.slug} className="plan-toggle" title={item.title}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={skillsBusy || running || !skillSettings.enabled}
-                    onChange={() => void handleToggleOrgSkillSlug(item.slug)}
-                  />
-                  <span>
-                    {item.label} <span className="muted small">({item.kind})</span>
-                  </span>
-                </label>
-              )
-            })}
-            <span className="muted small">
-              Opting out also updates your devices on the next MCP &amp; skills sync.
-            </span>
-          </div>
-        ) : null}
       </Dialog>
 
       {folderPickerOpen && device ? (

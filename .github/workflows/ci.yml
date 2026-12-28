@@ -50,11 +50,11 @@ jobs:
       - name: Build web bundle
         run: npm run build -w apps/web
 
-      - name: Test the Windows installer's file protection and agent setup
+      - name: Test the Windows installer's file protection, agent setup and key check
         if: runner.os == 'Windows'
         env:
           MOREHELM_TEST_DOWNLOADS: '1'
-        run: node --test tests/windows-installer.test.ts
+        run: node --test tests/windows-installer.test.ts tests/installer-terminal-key.test.ts
 
   root-tests:
     name: Root guards & CSS tests

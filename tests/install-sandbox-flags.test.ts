@@ -918,3 +918,13 @@ test('install.ps1 is ASCII-only with CRLF line endings and enforces hardened san
   }
   assert.equal(parseRes.status, 0, combinedOutput(parseRes))
 })
+
+test('install.sh still creates a setup token after an install that stopped early', (t) => {
+  const home = makeTempDir(t)
+  mkdirSync(join(home, '.morehelm', 'data'), { recursive: true })
+  const res = run('bash', [INSTALL_SH, '--dry-run', '--non-interactive'], {
+    env: { PATH: process.env.PATH, HOME: home, NO_COLOR: '1' },
+  })
+  assert.equal(res.status, 0, combinedOutput(res))
+  assert.match(combinedOutput(res), /First-run setup token \(shown once\)/)
+})

@@ -33,6 +33,7 @@
   function showError(message) {
     errorBox.textContent = message
     errorBox.style.display = 'block'
+    if (errorBox.scrollIntoView) errorBox.scrollIntoView({ block: 'nearest' })
   }
 
   function clearError() {
@@ -179,10 +180,139 @@
     })
   }
 
+  // First launch on a Mac: choose between installing a hub and connecting.
+  var SIGN_IN_TEXT = 'Point the app at your hub and sign in.'
+  var installButton = $('install')
+  var installedHubUrl = ''
+
+  function show(id, visible) {
+    $(id).classList.toggle('hidden', !visible)
+  }
+
+  function errorText(err) {
+    return err && err.message ? err.message : String(err)
+  }
+
+  function screen(name, text) {
+    clearError()
+    statusBox.textContent = ''
+    subtitle.textContent = text
+    ;['choose-section', 'install-section', 'done-section', 'connect-form'].forEach(function (id) {
+      show(id, id === name)
+    })
+  }
+
+  function choose() {
+    screen('choose-section', 'How do you want to start?')
+  }
+
+  $('choose-install').addEventListener('click', function () {
+    screen('install-section', 'Set up MoreHelm on this computer.')
+  })
+  $('install-back').addEventListener('click', choose)
+  $('connect-back').addEventListener('click', choose)
+
+  $('choose-connect').addEventListener('click', function () {
+    screen('connect-form', 'Enter the address of your MoreHelm.')
+    show('check-hub', true)
+    show('connect-back', true)
+    show('use-anyway', false)
+    show('login-section', false)
+    show('local-agent-card', false)
+  })
+
+  function useAddress(url) {
+    return invoke('set_hub_url', { url: url }).then(function () {
+      clearError()
+      statusBox.textContent = ''
+      subtitle.textContent = 'Sign in to ' + url
+      show('check-hub', false)
+      show('use-anyway', false)
+      show('login-section', true)
+      refreshLocalAgentStatus()
+    })
+  }
+
+  $('check-hub').addEventListener('click', function () {
+    clearError()
+    show('use-anyway', false)
+    if (!hubUrl()) {
+      showError('Enter the address first.')
+      return
+    }
+    $('check-hub').disabled = true
+    statusBox.textContent = 'Checking…'
+    invoke('check_hub', { url: hubUrl() })
+      .then(useAddress)
+      .catch(function (err) {
+        statusBox.textContent = ''
+        showError(errorText(err))
+        // The check does not trust your own certificates or pass a proxy sign-in.
+        show('use-anyway', true)
+      })
+      .then(function () { $('check-hub').disabled = false })
+  })
+
+  $('use-anyway').addEventListener('click', function () {
+    useAddress(hubUrl()).catch(function (err) { showError(errorText(err)) })
+  })
+
+  installButton.addEventListener('click', function () {
+    clearError()
+    installButton.disabled = true
+    $('install-back').disabled = true
+    show('install-progress', true)
+    var log = $('install-log')
+    var step = $('install-step')
+    log.textContent = ''
+    step.textContent = 'Starting…'
+    if (step.scrollIntoView) step.scrollIntoView()
+    var channel = new window.__TAURI__.core.Channel()
+    channel.onmessage = function (line) {
+      log.textContent += line + '\n'
+      log.scrollTop = log.scrollHeight
+      if (line.indexOf('==> ') === 0) step.textContent = line.slice(4)
+    }
+    invoke('install_local_hub', { onLine: channel })
+      .then(function (installed) {
+        installedHubUrl = installed.hubUrl
+        screen('done-section', 'Ready.')
+        $('setup-token').value = installed.setupToken || ''
+        show('token-section', !!installed.setupToken)
+      })
+      .catch(function (err) {
+        step.textContent = 'Not installed.'
+        $('install-details').open = true
+        showError(errorText(err))
+        installButton.disabled = false
+        $('install-back').disabled = false
+      })
+  })
+
+  $('copy-token').addEventListener('click', function () {
+    $('setup-token').select()
+    navigator.clipboard.writeText($('setup-token').value).then(
+      function () { statusBox.textContent = 'Copied.' },
+      function () { statusBox.textContent = 'Press Cmd+C to copy.' },
+    )
+  })
+
+  $('open-hub').addEventListener('click', function () {
+    clearError()
+    invoke('set_hub_url', { url: installedHubUrl })
+      .then(function () { return invoke('continue_without_sign_in') })
+      .catch(function (err) { showError(errorText(err)) })
+  })
+
   // Initial state: prefill the hub URL if one is already stored (e.g. the
   // session expired and the user is back here to sign in again).
   invoke('get_desktop_status')
     .then(function (status) {
+      if (!status.hubUrl && status.localSetupSupported) {
+        choose()
+        return
+      }
+      screen('connect-form', SIGN_IN_TEXT)
       if (status.hubUrl) hubInput.value = status.hubUrl
       if (status.hubUrl && status.hasSession && !status.sessionUser) {
         subtitle.textContent = 'Your saved sign-in expired. Sign in again to continue.'
@@ -192,7 +322,8 @@
       if (status.hubUrl) loginSection.classList.remove('hidden')
     })
     .catch(function (err) {
-      showError(err && err.message ? err.message : String(err))
+      screen('connect-form', SIGN_IN_TEXT)
+      showError(errorText(err))
     })
 
   refreshLocalAgentStatus()

@@ -56,6 +56,7 @@ import type {
   LegalDocuments,
   LocalProviderKind,
   LocalProviderProbe,
+  Model3dEdit,
   Model3dSourceEngine,
   ModelServerScanResult,
   OrgGroup,
@@ -64,6 +65,7 @@ import type {
   McpDeviceSyncSummary,
   McpDeviceScope,
   McpExtensionEnableResult,
+  McpCheckResult,
   McpServer,
   McpServerType,
   OrgPermitDevice,
@@ -96,7 +98,9 @@ import type {
   ResearchDepth,
   ResearchRun,
   ResponseStyle,
+  ReplyChange,
   RewindResult,
+  UndoResult,
   ArtifactComment,
   ArtifactCommentAnchorKind,
   ArtifactCommentStatus,
@@ -1631,6 +1635,8 @@ export interface CreateConversationInput {
   browserBridge?: boolean
   /** Explicit org MCP server subset for this conversation (#13). */
   enabledMcpServers?: string[] | null
+  /** Connected apps switched on for this conversation. */
+  enabledConnectors?: string[]
   /** Project to create the conversation in; absent means ungrouped. */
   projectId?: string
   /** Tool approval mode for this conversation (`ask`, `auto_sandbox`, `auto_all`). */
@@ -2187,9 +2193,11 @@ export function rebuildModel3dArtifact(
   artifactId: string,
   parameters: Record<string, number>,
   baseVersion?: number,
+  edits?: Model3dEdit[],
 ): Promise<RichArtifact> {
   return post<RichArtifact>(`/api/artifacts/${encodeURIComponent(artifactId)}/rebuild`, {
     parameters,
+    ...(edits ? { edits } : {}),
     ...(baseVersion !== undefined ? { baseVersion } : {}),
   })
 }
@@ -2673,6 +2681,25 @@ export function cancelRun(conversationId: string): Promise<unknown> {
 }
 
 /* ------------------------------------------------------ checkpoints ---- */
+
+/** What one reply changed, with contents (creator only). */
+export function listReplyChanges(conversationId: string, checkpointId: string): Promise<ReplyChange[]> {
+  return request<ReplyChange[]>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/checkpoints/${encodeURIComponent(checkpointId)}/changes`,
+  )
+}
+
+/** Restore one reply's files; `overwrite` names files changed since that may be replaced. */
+export function undoReply(
+  conversationId: string,
+  checkpointId: string,
+  overwrite: string[],
+): Promise<UndoResult> {
+  return post<UndoResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/checkpoints/${encodeURIComponent(checkpointId)}/undo`,
+    { overwrite },
+  )
+}
 
 /** `GET /api/conversations/:id/checkpoints` — the conversation's run checkpoints, oldest first. */
 export function listCheckpoints(conversationId: string): Promise<ConversationCheckpoint[]> {
@@ -5832,6 +5859,14 @@ export function syncDeviceMcpServers(
  * enable for an approved workspace MCP extension on an owned open-terminal
  * device (optionally saves personal credentials, binds consent, and syncs).
  */
+/** Connect once from that computer and list the server's tools; switches nothing on. */
+export function checkDeviceMcpServer(deviceId: string, name: string): Promise<McpCheckResult> {
+  return post<McpCheckResult>(
+    `/api/devices/${encodeURIComponent(deviceId)}/mcp/servers/${encodeURIComponent(name)}/check`,
+    {},
+  )
+}
+
 export function enableDeviceMcpServer(
   deviceId: string,
   name: string,

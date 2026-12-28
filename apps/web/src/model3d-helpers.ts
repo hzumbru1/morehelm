@@ -28,6 +28,8 @@ export interface Model3dParameterDef {
   unit?: string
 }
 
+import type { Model3dJoint } from '@morehelm/shared'
+
 export interface Model3dPartDef {
   id: string
   name: string
@@ -53,6 +55,8 @@ export interface Model3dManifestLike {
     boundsMm?: Model3dBoundsMm
     parts?: Model3dPartDef[]
     triangleCount?: number
+    joints?: Model3dJoint[]
+    steps?: { name: string; parts: string[] }[]
   }
   previewPngBlobIds?: string[]
 }
@@ -478,4 +482,71 @@ export function resolveViewportThemePalette(input: {
     keyIntensity: isLight ? 1.25 : 1.4,
     fillIntensity: isLight ? 0.6 : 0.7,
   }
+}
+
+/** Straight-line distance between two picked points, with the difference along each axis. */
+export function measureModel3dLabel(a: Model3dVec3, b: Model3dVec3): string {
+  const d = { x: Math.abs(b.x - a.x), y: Math.abs(b.y - a.y), z: Math.abs(b.z - a.z) }
+  return `${formatCoordMm(Math.hypot(d.x, d.y, d.z))} mm (X ${formatCoordMm(d.x)} · Y ${formatCoordMm(d.y)} · Z ${formatCoordMm(d.z)})`
+}
+
+const MODEL3D_PART_COLORS = [0x6f9ceb, 0xe8a04c, 0x5cbf8a, 0xd9747c, 0xa98be0, 0x4fb8c4, 0xc9b458, 0xb3886a]
+
+export function model3dPartColor(index: number): number {
+  return MODEL3D_PART_COLORS[index % MODEL3D_PART_COLORS.length]!
+}
+
+/** True for the plain default material a GLB loader gives a mesh that had none. */
+export function isUncolouredGltfMaterial(material: object): boolean {
+  const m = material as {
+    name?: string
+    color?: { getHex(): number }
+    metalness?: number
+    roughness?: number
+    map?: unknown
+    vertexColors?: boolean
+  }
+  return !m.name && !m.map && !m.vertexColors && m.color?.getHex() === 0xffffff && m.metalness === 1 && m.roughness === 1
+}
+
+/** Plain lines saying what changed between two versions; empty when nothing measured differs. */
+export function compareModel3dManifests(before: Model3dManifestLike, after: Model3dManifestLike): string[] {
+  const out: string[] = []
+  const size = (bounds?: Model3dBoundsMm) => formatModel3dBoundsMm(bounds) ?? 'unknown'
+  const changed = (label: string, a: string, b: string) => {
+    if (a !== b) out.push(`${label}: ${a} → ${b}`)
+  }
+  changed('Size', size(before.geometry.boundsMm), size(after.geometry.boundsMm))
+
+  const oldParams = new Map((before.source.parameters ?? []).map((p) => [p.name, p]))
+  for (const p of after.source.parameters ?? []) {
+    const prev = oldParams.get(p.name)
+    const unit = p.unit ? ` ${p.unit}` : ''
+    if (prev) changed(p.label, `${prev.value}${unit}`, `${p.value}${unit}`)
+  }
+
+  const oldParts = new Map((before.geometry.parts ?? []).map((p) => [p.id, p]))
+  for (const part of after.geometry.parts ?? []) {
+    const prev = oldParts.get(part.id)
+    if (!prev) out.push(`${part.name}: added`)
+    else changed(part.name, size(prev.boundsMm), size(part.boundsMm))
+    oldParts.delete(part.id)
+  }
+  for (const part of oldParts.values()) out.push(`${part.name}: removed`)
+  return out
+}
+
+/** The part the person has selected in the full-screen view. */
+export interface Model3dSelection {
+  artifactId: string
+  title: string
+  version: number
+  part: string
+  size: string | null
+}
+
+/** Sent ahead of the person's message, so the agent knows what "this" is. */
+export function describeModel3dSelection(s: Model3dSelection): string {
+  const size = s.size ? ` (${s.size})` : ''
+  return `About the part "${s.part}"${size} of the 3D model "${s.title}" (artifactId ${s.artifactId}, version ${s.version}):`
 }

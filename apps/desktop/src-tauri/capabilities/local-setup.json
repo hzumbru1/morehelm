@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../../node_modules/@tauri-apps/cli/config.schema.json",
+  "description": "First-launch hub setup, for the app's own local page on macOS only. Remote origins, including the hub, never get these.",
+  "identifier": "local-setup",
+  "permissions": ["allow-check-hub", "allow-install-local-hub"],
+  "platforms": ["macOS"],
+  "windows": ["main"]
+}

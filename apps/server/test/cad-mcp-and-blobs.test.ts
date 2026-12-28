@@ -19,6 +19,7 @@ import {
   type Model3dManifest,
   type RichArtifact,
 } from '@morehelm/shared'
+import { parseModel3dSteps } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { AUDIT_ACTIONS } from '../src/audit.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
@@ -57,6 +58,39 @@ function makeFakeGlb(tag = 1): Buffer {
   buf.writeUInt32LE(0x004e4942, binOffset + 4) // BIN\0
   binBuf.copy(buf, binOffset + 8)
   return buf
+}
+
+/** A real GLB of one triangle-soup box per part, so the print and cut checks have something to read. */
+function makeBoxGlb(boxes: Record<string, [number[], number[]]>): Buffer {
+  const names = Object.keys(boxes)
+  const faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+  const data = names.map((name) => {
+    const [min, max] = boxes[name]!
+    const corner = (i: number) => [0, 1, 2].map((k) => ((i >> k) & 1 ? max[k]! : min[k]!))
+    return Buffer.from(
+      new Float32Array(faces.flatMap(([a, b, c, d]) => [a!, b!, c!, a!, c!, d!].flatMap(corner))).buffer,
+    )
+  })
+  const json = JSON.stringify({
+    asset: { version: '2.0' },
+    scenes: [{ nodes: names.map((_, i) => i) }],
+    nodes: names.map((name, mesh) => ({ name, mesh })),
+    meshes: names.map((_, i) => ({ primitives: [{ attributes: { POSITION: i } }] })),
+    accessors: names.map((_, i) => ({ bufferView: i, componentType: 5126, count: 36, type: 'VEC3' })),
+    bufferViews: names.map((_, i) => ({ buffer: 0, byteOffset: i * 432, byteLength: 432 })),
+  })
+  const text = Buffer.from(json + ' '.repeat((4 - (json.length % 4)) % 4))
+  const bin = Buffer.concat(data)
+  const head = Buffer.alloc(20)
+  head.write('glTF')
+  head.writeUInt32LE(2, 4)
+  head.writeUInt32LE(28 + text.length + bin.length, 8)
+  head.writeUInt32LE(text.length, 12)
+  head.writeUInt32LE(0x4e4f534a, 16)
+  const binHead = Buffer.alloc(8)
+  binHead.writeUInt32LE(bin.length, 0)
+  binHead.writeUInt32LE(0x004e4942, 4)
+  return Buffer.concat([head, text, binHead, bin])
 }
 
 function makeFakeStep(comment = 'SolidWorks export'): Buffer {
@@ -161,6 +195,14 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
         buildCalls.push(input)
         const n = seq++
         const width = input.parameters?.width ?? 80
+        if (input.script.includes('# shelf')) {
+          return {
+            glb: makeBoxGlb({ side: [[0, 0, 0], [0.5, 200, 300]], top: [[0, 0, 300], [400, 200, 318]] }),
+            stl: makeFakeAsciiStl(),
+            parts: [{ id: 'side', name: 'side' }, { id: 'top', name: 'top' }],
+            steps: [{ name: 'Stand the side', parts: ['side'] }],
+          }
+        }
         return {
           glb: makeFakeGlb(n),
           step: makeFakeStep(`build-${n}-w${width}`),
@@ -169,6 +211,12 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
           boundsMm: { x: width, y: 50, z: 30 },
           parts: [{ id: 'body', name: 'Main Body', boundsMm: { x: width, y: 50, z: 30 } }],
           triangleCount: 512 + n,
+          ...(input.script.includes('# reviewed')
+            ? {
+                review: { overlaps: [{ a: 'body', b: 'lid', volumeMm3: 12 }], overlapPairsSkipped: 0 },
+                preview: Buffer.from('picture'),
+              }
+            : {}),
         }
       },
       async convertModel(input): Promise<CadRunOutput> {
@@ -420,6 +468,47 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     expect(v1ViaPinned.rawPayload.equals(makeFakeGlb(1))).toBe(true)
   })
 
+  it('POST /api/artifacts/:id/rebuild adds hand edits to the script and saves a new version', async () => {
+    const alice = await registerUser(app, 'alice-edits@example.com', 'Alice')
+    const blob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'box.glb',
+      data: makeFakeGlb(1),
+      createdBy: alice.id,
+    })
+    const art = (await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'Box',
+      content: JSON.stringify({
+        schema: 'morehelm.model3d.v1',
+        title: 'Box',
+        source: { engine: 'build123d', script: 'result = Box(1, 2, 3)' },
+        geometry: { glbBlobId: blob.id, parts: [{ id: 'body', name: 'body' }] },
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    }))!
+    const save = (edits: unknown) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${art.id}/rebuild`,
+        headers: { cookie: alice.cookie },
+        payload: { parameters: {}, edits, baseVersion: 1 },
+      })
+
+    const bad = await save([{ op: 'move', part: 'nope', by: [1, 0, 0] }])
+    expect(bad.statusCode).toBe(400)
+    expect(buildCalls).toHaveLength(0)
+
+    const ok = await save([{ op: 'move', part: 'body', by: [1, 0, 0] }])
+    expect(ok.statusCode).toBe(200)
+    const manifest = parseModel3dManifest((ok.json() as RichArtifact).content)!
+    expect(manifest.source.script).toContain('{"op":"move","part":"body","by":[1,0,0]}')
+    expect(buildCalls[0]!.script).toBe(manifest.source.script)
+  })
+
   it('POST /api/artifacts/import-3d validates magic bytes, converts STEP, stores direct GLB, and exports formats cleanly', async () => {
     const alice = await registerUser(app, 'alice-import@example.com', 'Alice')
 
@@ -539,6 +628,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     expect(listRes.json().result.tools.map((t: { name: string }) => t.name)).toEqual([
       'cad_run_build123d',
       'cad_ingest_model',
+      'cad_get_model',
     ])
 
     // Call cad_run_build123d to create v1
@@ -611,6 +701,81 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     })
     const v2Summary = JSON.parse(updateRes.json().result.content[0].text) as { version: number }
     expect(v2Summary.version).toBe(2)
+
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (
+        await app.inject({
+          method: 'POST',
+          url: CAD_MCP_PATH,
+          headers: authHeader,
+          payload: { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } },
+        })
+      ).json().result
+
+    // The agent can read back what is stored, including a size the person changed since.
+    const got = await call('cad_get_model', { artifactId: summary.artifactId })
+    const model = JSON.parse(got.content[0].text)
+    expect(model).toMatchObject({ version: 2, title: 'Raspberry Pi Enclosure', script })
+    expect(model.parameters[0]).toMatchObject({ name: 'width', value: 110 })
+    expect(model.parts[0].name).toBe('Main Body')
+    expect((await call('cad_get_model', { artifactId: 'nope' })).isError).toBe(true)
+
+    // A runner that reports no checks says so instead of implying there are no overlaps.
+    const plain = await call('cad_run_build123d', { title: 'Plain', script })
+    expect(plain.content).toHaveLength(1)
+    expect(JSON.parse(plain.content[0].text).overlaps).toBe('not checked')
+
+    const reviewed = await call('cad_run_build123d', { title: 'Checked', script: `${script} # reviewed` })
+    expect(JSON.parse(reviewed.content[0].text).overlaps).toEqual([{ a: 'body', b: 'lid', volumeMm3: 12 }])
+    expect(reviewed.content[1]).toEqual({
+      type: 'image',
+      mimeType: 'image/png',
+      data: Buffer.from('picture').toString('base64'),
+    })
+  })
+
+  it('tells the agent the print checks, cut list and build steps of a model, for a chosen printer', async () => {
+    const alice = await registerUser(app, 'alice-make@example.com', 'Alice')
+    const device = await app.inject({
+      method: 'POST',
+      url: '/api/devices',
+      headers: { cookie: alice.cookie },
+      payload: { name: 'workstation', kind: 'local' },
+    })
+    const conversation = await app.inject({
+      method: 'POST',
+      url: '/api/conversations',
+      headers: { cookie: alice.cookie },
+      payload: { deviceId: (device.json() as { id: string }).id, harness: 'mock', title: 'Make' },
+    })
+    const token = cadMcp.issueGrant({
+      orgId: alice.orgId,
+      userId: alice.id,
+      conversationId: (conversation.json() as { id: string }).id,
+      runId: 'run-make',
+    }).token
+    const call = async (name: string, args: unknown) =>
+      (
+        (
+          await app.inject({
+            method: 'POST',
+            url: CAD_MCP_PATH,
+            headers: { authorization: `Bearer ${token}` },
+            payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+          })
+        ).json() as { result: { content: { text: string }[] } }
+      ).result
+
+    const built = JSON.parse((await call('cad_run_build123d', { title: 'Shelf', script: 'result = 1 # shelf' })).content[0]!.text)
+    expect(built.printCheck.join(' ')).toContain('side: thin wall, 0.5 mm')
+    expect(built.printCheck.join(' ')).toContain('Printer size not checked')
+    expect(built.cutList).toContain('1 × 400 × 200 × 18 mm, sheet stock (top)')
+
+    const got = JSON.parse(
+      (await call('cad_get_model', { artifactId: built.artifactId, printerMm: [220, 220, 250] })).content[0]!.text,
+    )
+    expect(got.printCheck[0]).toContain('Too big for the 220 × 220 × 250 mm printer')
+    expect(got.steps).toEqual([{ name: 'Stand the side', parts: ['side'] }])
   })
 
   it('cad_ingest_model reads a SolidWorks/Autodesk .step from paired open-terminal device, converts to GLB, and creates model3d artifact', async () => {
@@ -1725,5 +1890,15 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       if (savedImageEnv === undefined) delete process.env.MOREHELM_CAD_RUNNER_IMAGE
       else process.env.MOREHELM_CAD_RUNNER_IMAGE = savedImageEnv
     }
+  })
+})
+
+describe('script build steps', () => {
+  it('keeps a step with an untidy name, so the order stays as written', () => {
+    const steps = parseModel3dSteps(
+      [{ name: 'Glue\nthe  sides', parts: ['a'] }, { name: '   ', parts: ['b'] }, { name: 'x'.repeat(300), parts: ['a'] }],
+      ['a', 'b'],
+    )
+    expect(steps.map((s) => s.name)).toEqual(['Glue the sides', 'Step 2', 'x'.repeat(200)])
   })
 })

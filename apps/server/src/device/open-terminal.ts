@@ -11,7 +11,8 @@
  *     half exists only for remote credential delivery (see
  *     `src/device/credentials.ts`) and is never exposed as a general file
  *     editor.
- *   - Commands: `POST /execute` runs one fixed `curl`, which asks a model
+ *   - Commands: `POST /execute` runs the MCP server check (`src/mcp-check.ts`)
+ *     and one fixed `curl`, which asks a model
  *     server on the device which context size it has loaded.
  *   - Agents: `GET /agents?provider=…` lists the device's agents with the
  *     models each one offers (discovered by Open Terminal over ACP, see
@@ -600,6 +601,79 @@ export async function fetchJsonOnDevice(
   } catch {
     throw new OpenTerminalRequestError('upstream', 'the model server on the device did not answer with JSON')
   }
+}
+
+/** A command on the device, as `/execute` reports it. `output` is what is new since `offset`. */
+export interface OpenTerminalCommandState {
+  id: string
+  running: boolean
+  output: string
+  nextOffset: number
+}
+
+async function commandState(response: Response, config: OpenTerminalConfig): Promise<OpenTerminalCommandState> {
+  await ensureOk(response, 'command', config.token)
+  const result = await readJson(response)
+  if (!isRecord(result) || typeof result.id !== 'string') {
+    throw new OpenTerminalRequestError('upstream', 'the device did not run the command')
+  }
+  const entries = Array.isArray(result.output) ? result.output : []
+  return {
+    id: result.id,
+    running: result.status === 'running',
+    output: entries.map((e) => (isRecord(e) && typeof e.data === 'string' ? e.data : '')).join(''),
+    nextOffset: typeof result.next_offset === 'number' ? result.next_offset : 0,
+  }
+}
+
+const commandPath = (id: string) => `/execute/${encodeURIComponent(id)}`
+
+/** `POST /execute`: start a command, waiting up to `waitSeconds` for it to finish. */
+export async function runOpenTerminalCommand(
+  config: OpenTerminalConfig,
+  command: string,
+  env: Record<string, string>,
+  waitSeconds: number,
+): Promise<OpenTerminalCommandState> {
+  const response = await request(config, `/execute?wait=${waitSeconds}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command, env }),
+    timeoutMs: (waitSeconds + 10) * 1000,
+  })
+  return commandState(response, config)
+}
+
+export async function readOpenTerminalCommand(
+  config: OpenTerminalConfig,
+  id: string,
+  offset: number,
+  waitSeconds: number,
+): Promise<OpenTerminalCommandState> {
+  const response = await request(config, `${commandPath(id)}/status`, {
+    query: { offset: String(offset), wait: String(waitSeconds) },
+    timeoutMs: (waitSeconds + 10) * 1000,
+  })
+  return commandState(response, config)
+}
+
+export async function sendOpenTerminalInput(config: OpenTerminalConfig, id: string, input: string): Promise<void> {
+  const response = await request(config, `${commandPath(id)}/input`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ input }),
+  })
+  await ensureOk(response, 'command input', config.token)
+  await discardBody(response)
+}
+
+export async function killOpenTerminalCommand(config: OpenTerminalConfig, id: string): Promise<void> {
+  const response = await request(config, commandPath(id), {
+    method: 'DELETE',
+    query: { force: 'true' },
+    discardResponseBody: true,
+  })
+  await discardBody(response)
 }
 
 /**

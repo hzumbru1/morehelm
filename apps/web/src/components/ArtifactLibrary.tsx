@@ -89,7 +89,8 @@ interface ArtifactLibraryProps {
   /** Start a new chat with the AI agent pre-seeded to create an artifact (auto-opens Artifacts pane). */
   onCreateWithAi?: (input: { kind: RichArtifactKind; title?: string; prompt: string }) => Promise<void>
   /** Open a chat seeded with an existing artifact so the AI agent can iterate on it. */
-  onEditWithAi?: (artifact: RichArtifact) => Promise<void>
+  onEditWithAi?: (artifact: RichArtifact) => Promise<unknown>
+  onOpenModel?: (artifact: RichArtifact) => Promise<void>
   currentUserId?: string
   devices?: Device[]
   initialSharedToken?: string | null
@@ -104,6 +105,7 @@ export function ArtifactLibrary({
   onOpenConversation,
   onCreateWithAi,
   onEditWithAi,
+  onOpenModel,
   currentUserId,
   devices = [],
   initialSharedToken,
@@ -360,6 +362,7 @@ export function ArtifactLibrary({
               devices={devices}
               onOpenConversation={onOpenConversation}
               onEditWithAi={onEditWithAi}
+              onOpenModel={onOpenModel}
               onChanged={() => void reload()}
               onDeleted={() => {
                 setSelectedId(null)
@@ -665,6 +668,7 @@ function ArtifactDetail({
   devices = [],
   onOpenConversation,
   onEditWithAi,
+  onOpenModel,
   onChanged,
   onDeleted,
 }: {
@@ -674,7 +678,8 @@ function ArtifactDetail({
   currentUserId?: string
   devices?: Device[]
   onOpenConversation: (conversationId: string) => void
-  onEditWithAi?: (artifact: RichArtifact) => Promise<void>
+  onEditWithAi?: (artifact: RichArtifact) => Promise<unknown>
+  onOpenModel?: (artifact: RichArtifact) => Promise<void>
   onChanged: () => void
   onDeleted: () => void
 }) {
@@ -1451,6 +1456,18 @@ function ArtifactDetail({
       {error ? <Banner tone="danger">{error}</Banner> : null}
 
       <div className="artifact-actions-row">
+        {detail.kind === 'model3d' && onOpenModel && canEdit && !directReadOnlyShare ? (
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              void onOpenModel(detail).catch((err: unknown) => setError(errorMessage(err)))
+            }
+          >
+            Open full screen
+          </Button>
+        ) : null}
         {onEditWithAi && !editing && !directReadOnlyShare ? (
           <button
             type="button"

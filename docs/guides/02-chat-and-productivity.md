@@ -49,7 +49,8 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
 ![MoreHelm Chat-First New Conversation canvas with unified sidebar and in-composer Computer, Model, and Mode controls](images/04-chat-workspace.png)
 
 ### Bottom Control Bar Inside the Composer
-- **`+` Menu:** Attach files, **Capture screenshot**, insert a **Saved assistant**, and switch tools on or off: **Web search**, **Computer use**, **My Chrome**, connected **MCP servers**, **Voice mode** and **Response style**. On the home screen it also assigns a **Project** and starts a **Temporary chat**. What you switch on shows as a chip above the message.
+- **`+` Menu:** Attach files, **Capture screenshot**, insert a **Saved assistant**, and set **Voice mode** and **Response style**. On the home screen it also assigns a **Project** and starts a **Temporary chat**.
+- **Tools button:** Shows what this chat can use, with a switch for each: **Web search** (set for the whole workspace, so its switch only reports it), **Computer use**, **My Chrome**, **MCP servers**, your connected apps, and **Skills and plugin rules**. It is in the chat box and the new chat box. MCP servers and apps start off and stay per chat; skill choices apply to all your chats. The button counts the servers and apps that are on.
 - **Computer (`Workstation Mac / acme-api ▾`):** Which computer the agent runs on, its folder, and whether it has a sandbox. A chat stays on one computer, so choosing another starts a new chat there.
 - **Model (`Model · Medium ▾`):** Any model from your cloud providers and local servers (**Unsloth Studio**, Ollama, LM Studio, vLLM), and how much the agent should think.
 - **Mode (`Ask first ▾`):** What the agent may do without asking.
@@ -61,6 +62,9 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
   Computer use and My Chrome always ask, whatever the mode. OpenCode decides when to request permission, so what it is set to allow on that computer runs without a request in every mode except Plan.
 - **On a phone:** one button opens Computer, Model and Mode together.
 - **Dictate & Send / Stop:** Click the compact microphone icon for local Whisper (`LOCAL_TRANSCRIBE_URL/CMD`) or browser Web Speech dictation, and press **Enter** or click **↑** to send (**■** to stop).
+
+### Chat Titles
+A new chat is first named after your first message. The model that answers then writes a short title of a few words, which replaces it after the first reply. If the model gives none, the first-message name stays. A title you set yourself with **Rename** is never changed. Research chats keep `Research:` in front, and scheduled tasks use the task name.
 
 ### Visual Folder Picker, Attachments & Turn Controls
 - **Visual Folder Picker:** Click **Computer → Change…** (or **Browse…** in the right Workspace Panel's **Overview** tab) to browse remote directories visually instead of typing paths by hand.
@@ -91,9 +95,9 @@ One honest exception, so nobody has to discover it in the database: token usage 
 ### Slim Top Bar (`⋯`) & Collapsible Right Workspace Panel
 Active conversations use a single 44px top header showing your `Computer / Conversation Title` breadcrumb on the left and two quiet controls on the right:
 - **Context circle:** The small ring next to the microphone shows how full the model's context is. Click it to see the total, what uses it, and when OpenCode shortens the chat by itself.
-- **`⋯` Conversation menu:** Open **Inspect context**, pick a **Working folder**, assign a **Project**, configure **MCP servers** or **Org skills**, or click **Export (.md)** to download a clean Markdown transcript (including tool outputs and code blocks).
+- **`⋯` Conversation menu:** Open **Inspect context**, pick a **Working folder**, assign a **Project**, or click **Export (.md)** to download a clean Markdown transcript (including tool outputs and code blocks).
 - **Workspace Panel toggle (top-right icon):** Closed by default so reading and chatting stay distraction-free. One click opens a resizable right-side panel (expandable to full width via `⇤` and full-screen on tablets/phones `<= 1024px`) with tabs for:
-  - **Overview:** Live run context meter + **Inspect context**, working folder input + **Browse…**, project picker, MCPs/Org skills shortcuts, and quick Artifact list.
+  - **Overview:** Live run context meter + **Inspect context**, working folder input + **Browse…**, project picker, and quick Artifact list.
   - **Terminal:** Live interactive shell (`xterm.js`) right beside your chat.
   - **Files:** Workspace file tree and live preview (switches to full dual-pane browser when expanded).
   - **Diff:** Working git status, side-by-side diffs, staging, commit, push, and Pull Request prep.
@@ -131,7 +135,7 @@ When an AI generates interactive HTML/SVG/JS widgets, dashboards, calculators, o
 
 The optional **MoreHelm Desktop** app (Tauri, in `apps/desktop/`) adds native OS workflows on top of the web UI:
 - **Global Screenshot-to-Chat (`Cmd/Ctrl+Shift+S`):** Capture a region or window anywhere on your desktop and attach it directly into your active MoreHelm chat (or New Conversation composer).
-- **Computer Use & Local Companion:** Switch on **Computer use** in the composer's **`+`** menu to attach approval-gated desktop tools and watch live in the right Workspace Panel's **Desktop** tab.
+- **Computer Use & Local Companion:** Switch on **Computer use** under **Tools** in the message box to attach approval-gated desktop tools and watch live in the right Workspace Panel's **Desktop** tab.
 - **Free Internal Code Signing & Self-Hosted Auto-Updates:** Companies can sign macOS, Windows, and Linux builds with their **internal PKI CA** (zero Apple/Windows commercial cert fees) and serve Ed25519-signed updates directly from MoreHelm via `MOREHELM_UPDATES_DIR`. Follow [`docs/AGENT-INTERNAL-SIGNING.md`](../AGENT-INTERNAL-SIGNING.md).
 
 ---

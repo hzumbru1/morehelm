@@ -261,7 +261,7 @@ Two paths, one store:
   session checks, `requireSharedArtifactRow`, manifest blob membership
   verification (optional `?version=`), and the same `nosniff` / `sandbox` CSP /
   `no-store` headers.
-- `POST /api/artifacts/:id/rebuild {parameters}` — re-run a `model3d`
+- `POST /api/artifacts/:id/rebuild {parameters, edits?}` — re-run a `model3d`
   artifact's stored parametric `build123d` script with updated numeric parameter
   values in the sandboxed CAD runner, store fresh blobs transactionally, and
   append a new artifact version (rate-limited per user).
@@ -387,6 +387,136 @@ non-`data:` URI, and provides:
   with dimensions, parts list, preview PNG (when available), and export buttons
   instead of crashing.
 
+### Full-screen 3D workspace
+
+A model in a chat shows as a card (name, version, size, number of parts).
+**Open 3D** on the card, **Full screen** in the Artifacts panel, or **Open
+full screen** in the library shows the model full screen with the chat beside
+it. From the library this opens the chat the model was made in; a model with no
+chat of yours gets a new one, with the same starting message as **Edit with
+AI** (this needs a connected computer). On a phone, **Chat** and **Model**
+switch between the two.
+
+- **Parts:** show, hide and highlight each part. Tap a part in the view to
+  select it and see its size. Parts that have no colour of their own get one
+  each, in the view only; exported files are not changed.
+- **Measure:** tap two points to get the straight distance and the difference
+  along X, Y and Z, in millimetres. The points are picked on the surface; they
+  do not snap to corners or edges. Exploding the view does not change the
+  result.
+- **Compare:** draws an earlier version see-through over the current one and
+  lists what changed in overall size, part sizes, parts added or removed, and
+  parameter values. A change that keeps every size the same is visible only in
+  the drawing.
+- **Rebuild:** a new version keeps the camera and the hidden parts as you
+  left them.
+
+### Changing a model by hand
+
+In the full-screen view, **Edit** moves, turns and resizes a part, adds a box or
+a cylinder, and drills a round hole, all by typing millimetres and degrees in
+the model's own X, Y and Z (Z is up). Changes show on screen first. **Undo
+last** and **Discard** drop them; **Save as new version** builds them. Closing
+the view with unsaved changes asks first. While changes are unsaved, a model the
+AI has just made, or another model's card, does not take this view's place.
+
+- A saved change is added to the end of the model's build123d script, under a
+  "Hand edits" heading. Parameter sliders keep working, and the AI reads the
+  changes with `cad_get_model` and keeps them.
+- **Turn** and **Resize** work about the middle of the part. **Resize** sets the
+  part's overall size along X, Y and Z and stretches everything in it, so round
+  holes can become oval.
+- A hole goes right through unless you give a depth, which is measured from the
+  part's + side on that axis. On screen it is a see-through rod until you save.
+- Only models built from a build123d script can be edited this way. Uploaded
+  STEP, STL, 3MF and GLB files cannot. There are no drag handles, and a part
+  cannot be deleted by hand (ask the AI).
+
+### Movement (hinges and slides)
+
+When the model's script lists its moving parts in `JOINTS`, the full-screen view
+gets a **Movement** button with a slider and **Play** for each one. Ask the AI
+in chat, for example "give the lid a hinge at the back". A hinge limit is in
+degrees and a slide limit in mm; `0` is the pose as modelled.
+
+```python
+JOINTS = [{"name": "Lid", "type": "hinge", "parts": ["lid", "knob"],
+           "origin": (0, 20, 10), "axis": (-1, 0, 0), "max": 110}]
+```
+
+The view only shows the movement. It does not check whether parts collide on the
+way, whether the hinge can be printed or built, or how strong it is. Moving,
+turning or resizing the first part of a joint by hand takes the joint with it.
+This needs a CAD runner image built from this version of `deploy/cad-runner`;
+with an older image the model builds but has no **Movement** button.
+
+### 3D printing checks
+
+In the full-screen view, **3D print** checks the saved model and marks on it
+what it found. Type your printer's width, depth and height and the thinnest
+wall you accept (0.8 mm to start); they are remembered in this browser. **Add to
+message** puts the findings into the chat box.
+
+- **Fit:** the whole model as modelled, also turned 90° on the bed. When it is
+  too big, parts that are too big even alone are named. Diagonal placing and
+  tipping a part over are not tried.
+- **Not on the bed:** each separate solid whose lowest point is more than 0.1 mm
+  above the lowest point of the model, and how much flat area touches the bed.
+- **Overhang:** faces that look down more than 45° from upright, with their
+  area. Faces on the bed do not count. Short bridges do count, and so does a
+  face that rests on another part.
+- **Thin walls:** from points spread over the surface (closer on small models),
+  a line is drawn straight into the part; it is a thin wall when it comes out of
+  a face turned the other way (within 30°) before the limit. A thin spot smaller
+  than the space between points can be missed. Wedges blunter than 30° are not
+  called thin.
+
+Not checked: strength, clearance between moving parts, warping, small holes
+closing up, or anything a slicer decides. STL and 3MF downloads are the build's
+own files. A model uploaded as GLB has neither, and one uploaded as STEP has no
+STL or 3MF.
+
+### Woodworking
+
+**Woodwork** gives a cut list, build steps and a sheet layout.
+
+- **Cut list:** every separate solid, as the smallest rectangular box around it
+  at any angle, with equal sizes counted together. A piece with holes, notches,
+  angles or curves is marked as a blank; the cuts themselves are not listed.
+- **Sheet stock** is a piece up to 40 mm thick and at least four times as wide
+  as thick; everything else is listed as a board.
+- **Sheet layout:** sheet stock of each thickness on sheets of the size you
+  give, with the blade width between pieces and only straight cuts right across.
+  Pieces keep their length along the sheet's length unless **Pieces may turn**
+  is on. It is a simple layout: nothing is trimmed off the sheet edges and it
+  may not use the fewest sheets.
+- **Build steps:** **Start** and **Next** show the model step by step, with the
+  new parts highlighted. The steps come from `STEPS` in the model's script:
+
+  ```python
+  STEPS = [{"name": "Stand the legs", "parts": ["leg_1", "leg_2"]},
+           {"name": "Fix the top", "parts": ["top"]}]
+  ```
+
+  Without them the view guesses (lowest parts first) and says so. `STEPS` needs
+  a CAD runner image built from this version of `deploy/cad-runner`; an older
+  image ignores them.
+
+The checks and the cut list are worked out from the triangles of the stored
+GLB, so they work on older and uploaded models. Flat faces are exact; curves
+are flat facets (about 0.1 mm). Models over 150,000 triangles are not checked.
+The AI gets the same findings and cut list after each build, and from
+`cad_get_model` (which also takes the printer size).
+
+### Why there are no strength estimates
+
+MoreHelm does not show strength or load numbers. It knows a model's shape, but
+not what would decide its strength: the material, wood grain or print layer
+direction, print infill and walls, how joints are glued or screwed, and how the
+load is applied. The runner has no stress solver. A number without these would
+look exact and be wrong, so none is given, and the AI is told not to present one
+as measured.
+
 ### Hardened `--network=none` parametric `build123d` runner
 
 Parametric CAD generation and `.step`/`.stp`/`.stl`/`.3mf`/`.glb` normalization
@@ -427,7 +557,7 @@ run strictly inside an isolated container (`deploy/cad-runner/Dockerfile` +
 
 During eligible chat runs, the hub mints a short-lived SHA-256-hashed bearer
 grant for the run-scoped MCP endpoint `POST /api/cad/mcp` (`morehelm-cad`,
-revoked automatically when the run finishes or cancels) exposing two tools:
+revoked automatically when the run finishes or cancels) exposing three tools:
 
 - `cad_run_build123d({ title, script, parameters?, artifactId? })` — runs a
   parametric `build123d` script in the `--network=none` CAD container, stores
@@ -436,6 +566,24 @@ revoked automatically when the run finishes or cancels) exposing two tools:
 - `cad_ingest_model({ devicePath, title?, engine?, artifactId? })` — ingests a
   `.step`, `.stp`, `.stl`, `.3mf`, or `.glb` file exported on the run's paired
   Open Terminal workstation into the unified 3D viewer.
+- `cad_get_model({ artifactId })` — reads a model's current script, settings and
+  part sizes and movements, so the agent changes what you have now, including
+  sizes you moved yourself and changes you made by hand.
+
+**What the agent gets back after a build.** The size of the model and of each
+part, where each part sits, the parts that share volume (worked out exactly from
+the solids), and one picture with four views (isometric, front, top, right).
+Mesh imports (STL, 3MF) get the picture but no overlap check, and a GLB file
+added as it is gets neither; the agent is told "not checked" or "none". At most
+300 part pairs, or about 10 seconds of checking, are done per build; the rest
+are counted as not checked. Very heavy models (over 1,000,000 triangles) get no
+picture. Both need a CAD runner image built from this version of
+`deploy/cad-runner`; older images still build models and simply report neither.
+
+**Pointing at a part.** Select a part in the full-screen view and the message
+box says your message is about it. The part's name, size, model and version are
+sent with your message, so you can write "make this thicker". Choose **Remove**
+to send a message without it.
 
 **Connecting SolidWorks and Autodesk (Fusion / Inventor / AutoCAD) MCP servers:**
 

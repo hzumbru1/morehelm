@@ -304,6 +304,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/checkpoints.ts
   session('GET', '/api/conversations/:id/checkpoints', 'Checkpoints of a conversation the caller created or was shared.'),
+  session('GET', '/api/conversations/:id/checkpoints/:checkpointId/changes', 'File contents before and after a reply in the caller\'s own conversation; creator only, not view-only sharees.'),
+  session('POST', '/api/conversations/:id/checkpoints/:checkpointId/undo', 'Restores one reply\'s files on the creator\'s device; creator only.'),
   session('POST', '/api/conversations/:id/checkpoints/:checkpointId/rewind', 'A checkpoint in the caller\'s own conversation; rewind touches their device, so view-only sharees don\'t get it.'),
 
   // routes/scheduled-tasks.ts
@@ -378,6 +380,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('DELETE', '/api/devices/:deviceId/mcp/:name/deliver', 'The caller\'s own device; delivery also needs an admin role, so an admin still cannot touch a device they don\'t own.', ['org-admin']),
   session('POST', '/api/devices/:deviceId/mcp/sync', 'The caller\'s own device through the device-use gate.'),
   session('POST', '/api/devices/:deviceId/mcp/servers/:name/enable', 'One-click enable of an approved org MCP extension on the caller\'s own open-terminal device (optional personal credentials, consent binding, and sync).'),
+  session('POST', '/api/devices/:deviceId/mcp/servers/:name/check', 'Connects once, from the caller\'s own device, to an enabled org MCP server permitted there and lists its tools; uses only the caller\'s personal credentials and switches nothing on.'),
   session('GET', '/api/account/mcp-credentials', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
   session('PUT', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),
   session('DELETE', '/api/account/mcp-credentials/:name', 'The caller\'s own sealed MCP credentials, which nobody reads back.'),

@@ -4,6 +4,7 @@ import type { MessagePart } from './message-parts.js'
 
 export * from './text.js'
 export * from './artifacts.js'
+export * from './model3d-make.js'
 export * from './sheets.js'
 export * from './xlsx-core.js'
 export * from './prompts.js'
@@ -1577,6 +1578,17 @@ export interface CheckpointFileEntry {
   captured: boolean
   /** Why no pre-image was captured, when `captured` is false. */
   reason?: string
+  /**
+   * Whether the run left this file different from how it found it. `null`
+   * means the hub could not tell; absent on checkpoints saved before the
+   * hub recorded run results.
+   */
+  changed?: boolean | null
+  /** Lines added and removed by the run, only when they could be counted. */
+  added?: number
+  removed?: number
+  /** True once an undo or a rewind put this file back. */
+  undone?: boolean
 }
 
 /** Change counts for one checkpoint, for the timeline entry. */
@@ -1630,6 +1642,28 @@ export interface RewindResult {
   notRestored: RewindMiss[]
   /** How many messages the rewind flagged as rewound. */
   messagesRewound: number
+}
+
+/**
+ * One file a reply changed (`GET .../checkpoints/:id/changes`, creator only).
+ * `ready`: still as the reply left it. `changed`: edited again since.
+ * `unknown`: the hub cannot tell. `same`: already as before the reply.
+ * `blocked`: no copy from before the reply, so it cannot be undone.
+ */
+export interface ReplyChange {
+  path: string
+  state: 'ready' | 'changed' | 'unknown' | 'same' | 'blocked'
+  reason?: string
+  /** Content before and after the reply: null when the file did not exist, absent when not saved. */
+  before?: string | null
+  after?: string | null
+}
+
+/** Result of `POST .../checkpoints/:id/undo`: files only, messages are not touched. */
+export interface UndoResult {
+  restored: string[]
+  deleted: string[]
+  notRestored: RewindMiss[]
 }
 
 /* ------------------------------------------------------- rich artifacts -- */
@@ -1687,6 +1721,19 @@ export interface UserMcpCredentialSummary {
   hasEnvironment: boolean
   hasHeaders: boolean
   updatedAt: string
+}
+
+export interface McpCheckTool {
+  name: string
+  description?: string
+}
+
+/** `POST /api/devices/:deviceId/mcp/servers/:name/check` */
+export interface McpCheckResult {
+  ok: boolean
+  tools: McpCheckTool[]
+  /** Why it failed, with stored secrets blanked out. */
+  error?: string
 }
 
 export interface McpSyncResult {

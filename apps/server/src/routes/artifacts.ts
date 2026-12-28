@@ -40,7 +40,9 @@ import {
   type RichArtifactKind,
   type RichArtifactSummary,
   type RichArtifactVersionContent,
+  MAX_MODEL3D_SCRIPT_LENGTH,
 } from '@morehelm/shared'
+import { appendHandEdits, parseHandEdits } from '../cad-edits.js'
 import { buildSheetXlsxBuffer } from '@morehelm/shared/xlsx-export'
 import type { Db } from '../db.js'
 import { DEFAULT_ORG_SHARE_EXPIRY_DAYS, nowIso, withTransaction } from '../db.js'
@@ -245,6 +247,8 @@ export async function persistModel3dOutputs(
       ...(input.output.boundsMm ? { boundsMm: input.output.boundsMm } : {}),
       ...(input.output.parts.length > 0 ? { parts: input.output.parts } : {}),
       ...(input.output.triangleCount !== undefined ? { triangleCount: input.output.triangleCount } : {}),
+      ...(input.output.joints?.length ? { joints: input.output.joints } : {}),
+      ...(input.output.steps?.length ? { steps: input.output.steps } : {}),
     },
   }
   const content = validateRichArtifactContent('model3d', JSON.stringify(manifest))
@@ -1509,10 +1513,16 @@ export function registerArtifactRoutes(
         }
       }
 
-      const output = await cadRunner.runBuild123d({
-        script: currentManifest.source.script,
-        parameters: paramValues,
-      })
+      let script = currentManifest.source.script
+      if (body.edits !== undefined) {
+        const parts = currentManifest.geometry.parts?.map((p) => p.id) ?? []
+        script = appendHandEdits(script, parseHandEdits(body.edits, parts))
+        if (script.length > MAX_MODEL3D_SCRIPT_LENGTH) {
+          throw new BadRequestError('This model has too many saved hand edits. Ask the AI to tidy up its script.')
+        }
+      }
+
+      const output = await cadRunner.runBuild123d({ script, parameters: paramValues })
 
       const updated = await withTransaction(db, async (tx) => {
         const persisted = await persistModel3dOutputs(tx, {
@@ -1521,7 +1531,7 @@ export function registerArtifactRoutes(
           title: row.title,
           source: {
             engine: 'build123d',
-            script: currentManifest.source.script,
+            script,
             ...(updatedParameters ? { parameters: updatedParameters } : {}),
           },
           output,

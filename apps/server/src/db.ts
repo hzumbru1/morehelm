@@ -641,6 +641,9 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_conversation
 -- recorded; otherwise reason says why (size cap, not a text file, no
 -- files API, post-hoc git sighting without a pre-image, ...).
 -- Added in schema version 17.
+-- A second row per path with capture = 'after' holds what the run left
+-- behind (content and existence), for line counts, review and undo; it
+-- becomes 'undone' once an undo or rewind restores the file.
 CREATE TABLE IF NOT EXISTS checkpoint_files (
   id              TEXT PRIMARY KEY,
   checkpoint_id   TEXT NOT NULL,

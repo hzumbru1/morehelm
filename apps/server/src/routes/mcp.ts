@@ -77,6 +77,8 @@ import {
   validateMcpbArchiveForInstall,
 } from '../mcpb-archive.js'
 import { MAX_MCPB_BODY_LIMIT_BYTES } from './mcp-import.js'
+import { checkMcpServer } from '../mcp-check.js'
+import { enforceUserRateLimit } from '../rate-limit.js'
 import {
   BadRequestError,
   ForbiddenError,
@@ -123,6 +125,7 @@ import {
   type DnsLookupFn,
   type McpServerRow,
   type UserMcpCredentialRow,
+  MCP_ALLOW_PRIVATE_ENV,
 } from '../mcp.js'
 import { InstanceSecretKeyMissingError } from '../settings.js'
 import { validateOutboundUrl } from '../ssrf.js'
@@ -1931,6 +1934,82 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         await deps.acpSessionPool?.disposeForDevice(session.org.id, device.id)
 
         const result: McpSyncResult = { deviceId: device.id, kind: 'open-terminal', ...outcome }
+        return reply.send(result)
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  /**
+   * Connect once from the computer that would run the server, and report its
+   * tools or why it failed. The same gates as turning it on, but nothing is
+   * selected, delivered or stored.
+   */
+  app.post(
+    '/api/devices/:deviceId/mcp/servers/:name/check',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        if (enforceUserRateLimit(request, reply, 'mcp.server.check', session.user.id)) return reply
+        const deviceId = deviceIdParam(request)
+        const name = mcpNameParam(request)
+        const device = await loadOwnedDeviceRow(db, session.org.id, session.user.id, deviceId)
+        assertDeviceConnected(device)
+        await assertLocalDeviceAllowed(db, device, session.user.id)
+
+        const row = await db.get<McpServerRow>(
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+            WHERE s.org_id = $1 AND s.name = $2`,
+          [session.org.id, name],
+        )
+        if (!row) throw new NotFoundError('no MCP server is defined with this name')
+        if (row.enabled !== 1) throw new HttpError(409, 'this MCP server is disabled by a workspace admin')
+        const onDevice = device.kind === 'open-terminal'
+        if (onDevice) {
+          if (!(await isDevicePermittedForServer(db, session.org.id, name, row.device_scope, device.id))) {
+            throw new ForbiddenError(MCP_DEVICE_NOT_PERMITTED_MESSAGE)
+          }
+        } else {
+          const unavailable = hubLocalMcpUnavailableReason({ ...row, enabled: true })
+          if (unavailable) throw new HttpError(409, unavailable)
+        }
+        if (row.bundle_sha256) {
+          throw new HttpError(409, 'Check can\'t run servers added from a file yet. Turn it on and try it in a chat.')
+        }
+        const base = openMcpServerDefinition(row)
+        if (!base) throw new HttpError(502, 'the stored secrets for this MCP server cannot be decrypted')
+        const credRow = await db.get<UserMcpCredentialRow>(
+          `SELECT org_id, user_id, server_name, environment_ciphertext, headers_ciphertext, definition_sha256, updated_at
+             FROM user_mcp_credentials
+            WHERE org_id = $1 AND user_id = $2 AND server_name = $3`,
+          [session.org.id, session.user.id, name],
+        )
+        const definition = mergeUserMcpCredentials(base, credRow)
+        if (!definition) throw new HttpError(502, 'your stored personal credentials cannot be decrypted')
+        const lookup = deps.mcpDnsLookup ? { lookup: deps.mcpDnsLookup } : {}
+        await assertRemoteMcpServerAllowed(definition, lookup)
+
+        let where: Parameters<typeof checkMcpServer>[1]
+        if (onDevice) {
+          const config = parseOpenTerminalConfig(device.config_json)
+          if (!config) throw new HttpError(400, 'device has no baseUrl configured')
+          where = { device: config }
+        } else {
+          where = { hub: true, allowPrivate: process.env[MCP_ALLOW_PRIVATE_ENV] === '1', ...lookup }
+        }
+        const result = await checkMcpServer(definition, where)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.mcpServerCheck,
+          targetType: 'device',
+          targetId: device.id,
+          metadata: { name, deviceId: device.id, ok: result.ok, toolCount: result.tools.length },
+          ip: clientIp(request),
+        })
         return reply.send(result)
       } catch (err) {
         return sendError(reply, err)

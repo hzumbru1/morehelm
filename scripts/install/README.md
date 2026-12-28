@@ -57,9 +57,10 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 - macOS (arm64 or x64) or Linux (x64 or arm64) for `install.sh`;
   Windows PowerShell 5.1 or PowerShell 7 for `install.ps1` (both are supported
   and the file is ASCII-only, so Windows PowerShell parses it without a BOM).
-- `curl` and `tar` (macOS/Linux); PowerShell 5.1+ and `git` (Windows).
+- `curl` and `tar` (macOS/Linux); PowerShell 5.1+ (Windows).
 - Hub mode (and Windows installs) additionally need `git` to clone and update
-  `https://github.com/hzumbru1/morehelm.git`.
+  `https://github.com/hzumbru1/morehelm.git`. `install.ps1` installs Git with winget
+  when it is missing (Windows asks for permission if the Git installer needs it).
 - A C/C++ toolchain for `node-pty` during `npm ci`: macOS Xcode Command Line
   Tools (`xcode-select --install`), Linux `build-essential` + `python3`.
   Windows `node-pty` ships `win32-x64`/`win32-arm64` prebuilds; install **Visual
@@ -69,8 +70,8 @@ above is only for the first install; it fails once `<prefix>/src` exists.
   phone/remote access. MoreHelm does not create tunnels or ACLs, and
   neither installer touches Tailscale or cloudflared.
 - Windows installs need no administrator rights for the source checkout, the
-  Node zip, uv, Open Terminal or the per-user Scheduled Tasks; winget is used
-  only when the shell is already elevated (the Node MSI is machine-wide).
+  Node zip, uv, Open Terminal or the per-user Scheduled Tasks; for Node, winget is
+  used only when the shell is already elevated (the Node MSI is machine-wide).
 
 ## Options
 

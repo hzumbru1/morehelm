@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ChatAttachment, ChatMessage, Conversation, Device, Project } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { TIME_LINE, hideTime } from './helpers/prompt.js'
+import { CHAT_TITLE_GUIDANCE } from '../src/routes/conversations.js'
 import { createTestDb } from './helpers/db.js'
 import { makePdf } from './helpers/pdf-fixture.js'
 import { buildPromptBlocks } from '../src/acp/acp.js'
@@ -993,6 +994,8 @@ describe('project context in prompts', () => {
         RICH_ARTIFACT_PROMPT_GUIDANCE +
         '\n\n' +
         MEMORY_AUTO_EXTRACT_GUIDANCE +
+        '\n\n' +
+        CHAT_TITLE_GUIDANCE +
         `\n\n${TIME_LINE}` +
         '\n\n[Project instructions for "Pirate" — follow these for every reply in this project:]\n' +
         'Always answer in pirate speak.\n[End of project instructions]\n\nhello there". (mock harness)',
@@ -1007,13 +1010,13 @@ describe('project context in prompts', () => {
     const inBare = await createConversation(app, alice, device.id, { projectId: bare.id })
     const bareMessages = await runMockPrompt(app, alice, inBare.id, 'plain prompt')
     expect(hideTime(bareMessages[1]?.content)).toBe(
-      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nplain prompt". (mock harness)',
+      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nplain prompt". (mock harness)',
     )
 
     const solo = await createConversation(app, alice, device.id)
     const soloMessages = await runMockPrompt(app, alice, solo.id, 'solo prompt')
     expect(hideTime(soloMessages[1]?.content)).toBe(
-      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nsolo prompt". (mock harness)',
+      'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nsolo prompt". (mock harness)',
     )
   })
 

@@ -6,7 +6,7 @@
  * `(orgId, userId, deviceId, conversationId, projectId, runId)` for the
  * hub's Streamable HTTP MCP endpoint (`/api/cad/mcp`).
  *
- * Exposes two tools to agent runs:
+ * Exposes three tools to agent runs:
  * - `cad_run_build123d`: executes a parametric `build123d` Python script
  *   inside the hardened `--network=none` CAD runner container and creates or
  *   updates a live interactive `model3d` artifact.
@@ -14,6 +14,8 @@
  *   from the paired Open Terminal device (e.g. exported by SolidWorks or
  *   Autodesk MCP servers), converts it to GLB when needed, and creates or
  *   updates a live interactive `model3d` artifact.
+ * - `cad_get_model`: reads a stored model's current script, parameters and
+ *   part sizes, so the agent changes what the person now has.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { MAX_MODEL3D_SCRIPT_LENGTH, MAX_RICH_ARTIFACT_TITLE_LENGTH } from '@morehelm/shared'
@@ -22,7 +24,7 @@ export const CAD_MCP_PATH = '/api/cad/mcp'
 export const CAD_MCP_SERVER_NAME = 'morehelm-cad'
 export const DEFAULT_CAD_MCP_GRANT_TTL_MS = 2 * 60 * 60_000
 
-export type CadMcpToolName = 'cad_run_build123d' | 'cad_ingest_model'
+export type CadMcpToolName = 'cad_run_build123d' | 'cad_ingest_model' | 'cad_get_model'
 
 export interface CadMcpToolDefinition {
   name: CadMcpToolName
@@ -34,6 +36,13 @@ export const CAD_MCP_PROMPT_GUIDANCE = [
   '3D CAD design tools from "morehelm-cad" are available for this conversation:',
   '- cad_run_build123d: execute a parametric build123d Python script in an isolated --network=none sandbox to generate a live interactive 3D model artifact (.glb, .step, .stl, .3mf). Bind the final solid/part/compound to `result` and read numeric inputs from `PARAMS` so the user can adjust parameters with live sliders.',
   '- cad_ingest_model: load an existing .step, .stp, .stl, .3mf, or .glb file from the paired device (including models just exported by SolidWorks or Autodesk Fusion/Inventor/AutoCAD MCP servers) into the interactive 3D viewer.',
+  '- cad_get_model: read a model\'s current script, settings and part sizes. Call it before changing an existing model: the person may have changed a size since you last built it.',
+  'After a build or import, read the result: overlaps lists parts that share volume (fix them unless one is meant to sit inside the other) and the picture shows the model from four sides. "not checked" and "none" mean exactly that, so do not claim you checked.',
+  'If the model really moves (a lid on a hinge, a drawer on a slide), set `JOINTS` in the script so the person can play it, e.g. JOINTS = [{"name": "Lid", "type": "hinge", "parts": ["lid"], "origin": (0, D/2, H), "axis": (-1, 0, 0), "min": 0, "max": 110}]. Hinge limits are degrees, slide limits mm, 0 is the pose as modelled, and the first part is the main one. Check the direction: a positive hinge angle follows the right-hand rule around the axis. The viewer only shows the movement; it does not check for collisions along the way.',
+  'The result of a build also carries `printCheck` (thin walls, overhangs, pieces off the bed) and `cutList` (smallest rectangular blank per piece), measured from the mesh. Call cad_get_model with printerMm = [width, depth, height] to check the person\'s printer. Quote these as measured and say what they cannot detect; they are not a slicer or a strength check.',
+  'For furniture or anything assembled by hand, set `STEPS` in the script so the person can step through the build, e.g. STEPS = [{"name": "Glue the sides to the base", "parts": ["base", "left", "right"]}]. Each part appears in one step, in assembly order.',
+  'No strength, load or stress analysis is available here. Do not present a strength figure as measured or simulated.',
+  'Give each part of an assembly a short name with `part.label = "lid"`, so the person can point at it.',
   'Prefer parametric build123d designs with clear dimensions (in millimeters), named parts, and sensible parameter ranges when designing from scratch. Pass `artifactId` when iterating on an existing 3D model so changes append cleanly to its version history.',
 ].join('\n')
 
@@ -152,6 +161,27 @@ export const CAD_MCP_TOOLS: readonly CadMcpToolDefinition[] = [
         },
       },
       required: ['devicePath'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cad_get_model',
+    description:
+      'Read a stored 3D model: its current version, build123d script, parameter values, part sizes and movements. Use it before changing an existing model. A block headed "Hand edits" holds changes the person made themselves: keep their effect.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        printerMm: {
+          type: 'array',
+          items: { type: 'number', exclusiveMinimum: 0 },
+          minItems: 3,
+          maxItems: 3,
+          description: 'Printer width, depth and height in mm, to check whether the model fits.',
+        },
+        minWallMm: { type: 'number', exclusiveMinimum: 0, description: 'Thinnest acceptable wall in mm (default 0.8).' },
+        artifactId: { type: 'string', minLength: 1, maxLength: 128, description: 'The model3d artifact ID.' },
+      },
+      required: ['artifactId'],
       additionalProperties: false,
     },
   },

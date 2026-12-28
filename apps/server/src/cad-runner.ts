@@ -14,6 +14,7 @@
  * compatible with `openchamber-provisioner.ts`'s {@link CommandRunner}, so full
  * unit tests run hermetically without Docker installed.
  */
+import { parseModel3dJoints, parseModel3dSteps, type Model3dBuildStep, type Model3dJoint } from '@morehelm/shared'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -93,8 +94,21 @@ export interface CadModelPart {
   boundsMm?: CadBoundsMm
 }
 
+/** What the runner worked out about a model, for the agent. Runner images before this report none. */
+export interface CadReview {
+  parts?: Array<{ id: string; minMm: number[]; maxMm: number[]; volumeMm3: number }>
+  /** Volume shared by two parts. Absent when not checked (mesh imports). */
+  overlaps?: Array<{ a: string; b: string; volumeMm3: number }>
+  overlapPairsSkipped?: number
+  /** Which colour each part has in the picture. */
+  colours?: Array<{ id: string; colour: string }>
+}
+
 /** Result of a sandboxed parametric CAD build or model conversion. */
 export interface CadRunOutput {
+  review?: CadReview
+  /** PNG with four views of the model. */
+  preview?: Buffer
   glb: Buffer
   step?: Buffer
   stl?: Buffer
@@ -102,6 +116,9 @@ export interface CadRunOutput {
   boundsMm?: CadBoundsMm
   parts: CadModelPart[]
   triangleCount?: number
+  /** Movements the script declared. Absent from runner images before this. */
+  joints?: Model3dJoint[]
+  steps?: Model3dBuildStep[]
   stderr?: string
 }
 
@@ -1226,10 +1243,49 @@ function parseBoundsMm(raw: unknown): CadBoundsMm | undefined {
   return { x: obj.x, y: obj.y, z: obj.z }
 }
 
+const PNG_MAGIC = Buffer.from('89504e470d0a1a0a', 'hex')
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+/** A picture is extra: one that is missing or not a sensible PNG is dropped, never an error. */
+function readPreview(files: ReadonlyMap<string, Buffer>): Buffer | undefined {
+  const png = files.get('preview.png')
+  return png && png.length <= MAX_PREVIEW_BYTES && png.subarray(0, 8).equals(PNG_MAGIC) ? png : undefined
+}
+
+function parseReview(raw: unknown): CadReview | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const r = raw as Record<string, unknown>
+  const text = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 200
+  const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
+  const vec = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(num)
+  const list = <T>(v: unknown, ok: (e: Record<string, unknown>) => boolean): T[] | undefined =>
+    Array.isArray(v)
+      ? (v.filter((e) => typeof e === 'object' && e !== null && ok(e)).slice(0, 500) as T[])
+      : undefined
+  const parts = list<NonNullable<CadReview['parts']>[number]>(
+    r.parts,
+    (e) => text(e.id) && vec(e.minMm) && vec(e.maxMm) && num(e.volumeMm3),
+  )
+  const overlaps = list<NonNullable<CadReview['overlaps']>[number]>(
+    r.overlaps,
+    (e) => text(e.a) && text(e.b) && num(e.volumeMm3),
+  )
+  const colours = list<NonNullable<CadReview['colours']>[number]>(r.colours, (e) => text(e.id) && text(e.colour))
+  return {
+    ...(parts ? { parts } : {}),
+    ...(overlaps ? { overlaps } : {}),
+    ...(num(r.overlapPairsSkipped) ? { overlapPairsSkipped: r.overlapPairsSkipped as number } : {}),
+    ...(colours ? { colours } : {}),
+  }
+}
+
 function parseMetaJson(buf: Buffer | undefined): {
+  review?: CadReview
   boundsMm?: CadBoundsMm
   parts: CadModelPart[]
   triangleCount?: number
+  joints?: Model3dJoint[]
+  steps?: Model3dBuildStep[]
 } {
   if (!buf) return { parts: [] }
 
@@ -1270,7 +1326,16 @@ function parseMetaJson(buf: Buffer | undefined): {
     triangleCount = Math.floor(record.triangleCount)
   }
 
+  const review = parseReview(record.review)
+  const joints = Array.isArray(record.joints)
+    ? parseModel3dJoints(record.joints, parts.map((p) => p.id))
+    : undefined
+
+  const steps = parseModel3dSteps(record.steps, parts.map((p) => p.id))
   return {
+    ...(steps.length > 0 ? { steps } : {}),
+    ...(review ? { review } : {}),
+    ...(joints ? { joints } : {}),
     ...(boundsMm ? { boundsMm } : {}),
     parts,
     ...(triangleCount !== undefined ? { triangleCount } : {}),
@@ -1505,6 +1570,7 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
 
       const metaBuf = readBoundedTarOutput(run.files, 'meta.json', MAX_META_JSON_BYTES, false)
       const meta = parseMetaJson(metaBuf)
+      const preview = readPreview(run.files)
 
       return {
         glb,
@@ -1513,6 +1579,10 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
         ...(threemf ? { threemf } : {}),
         ...(meta.boundsMm ? { boundsMm: meta.boundsMm } : {}),
         parts: meta.parts,
+        ...(meta.review ? { review: meta.review } : {}),
+        ...(meta.joints ? { joints: meta.joints } : {}),
+        ...(meta.steps ? { steps: meta.steps } : {}),
+        ...(preview ? { preview } : {}),
         ...(meta.triangleCount !== undefined ? { triangleCount: meta.triangleCount } : {}),
         ...(run.stderr ? { stderr: run.stderr } : {}),
       }
@@ -1537,6 +1607,7 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
 
       const metaBuf = readBoundedTarOutput(run.files, 'meta.json', MAX_META_JSON_BYTES, false)
       const meta = parseMetaJson(metaBuf)
+      const preview = readPreview(run.files)
 
       return {
         glb,
@@ -1545,6 +1616,10 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
         ...(inputFormat === '3mf' ? { threemf: data } : {}),
         ...(meta.boundsMm ? { boundsMm: meta.boundsMm } : {}),
         parts: meta.parts,
+        ...(meta.review ? { review: meta.review } : {}),
+        ...(meta.joints ? { joints: meta.joints } : {}),
+        ...(meta.steps ? { steps: meta.steps } : {}),
+        ...(preview ? { preview } : {}),
         ...(meta.triangleCount !== undefined ? { triangleCount: meta.triangleCount } : {}),
         ...(run.stderr ? { stderr: run.stderr } : {}),
       }

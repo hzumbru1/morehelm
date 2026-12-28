@@ -25,14 +25,17 @@
 import { execFile } from 'node:child_process'
 import type { Dirent, Stats } from 'node:fs'
 import { mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { TextDecoder, promisify } from 'node:util'
 import type {
   CheckpointFileKind,
+  CheckpointFileEntry,
   ConversationCheckpoint,
   GitFileStatus,
   GitStatus,
+  ReplyChange,
   RewindResult,
+  UndoResult,
 } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransaction } from './db.js'
@@ -194,7 +197,7 @@ const LOCAL_READ_LIMIT_BYTES = 1024 * 1024
 const LOCAL_JAIL_REASON = 'the path is outside the conversation working directory'
 
 const execFileAsync = promisify(execFile)
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function isWithinRoot(root: string, path: string): boolean {
   if (path === root) return true
@@ -565,7 +568,8 @@ export interface CheckpointEntry {
   preimage: string | null
   /** True when a rewind can restore this file's pre-run state. */
   captured: boolean
-  capture: 'pre' | 'posthoc'
+  /** 'after' rows hold what the run left behind, not a pre-image. */
+  capture: 'pre' | 'posthoc' | 'after'
   /** Why no pre-image was captured, when `captured` is false. */
   reason: string | null
 }
@@ -598,6 +602,26 @@ export interface CheckpointSnapshot {
   knownFiles: Set<string>
   /** Directory prefixes the walk deliberately did not enter (`.git`). */
   skippedPrefixes: string[]
+  /** Directories whose listing was read. */
+  listedDirs: Set<string>
+  /** Every entry in those listings, lowercased (the disk may ignore case). */
+  names: Set<string>
+}
+
+/**
+ * Whether the walk proves `path` did not exist at run start: the nearest
+ * listed directory above it has no entry leading to it. A path outside the
+ * root, through a symlink or an unentered directory proves nothing, and
+ * calling it absent would make an undo delete a file that was there.
+ */
+function provenAbsent(snapshot: CheckpointSnapshot, path: string): boolean {
+  if (!snapshot.complete || posix.normalize(path) !== path) return false
+  for (let child = path; ; ) {
+    const parent = posix.dirname(child)
+    if (parent === child) return false
+    if (snapshot.listedDirs.has(parent)) return !snapshot.names.has(child.toLowerCase())
+    child = parent
+  }
 }
 
 /**
@@ -615,6 +639,8 @@ export async function buildCheckpointSnapshot(
   const files = new Map<string, string>()
   const knownFiles = new Set<string>()
   const skippedPrefixes: string[] = []
+  const listedDirs = new Set<string>()
+  const names = new Set<string>()
   let complete = true
   let contentBytes = 0
   let contentFiles = 0
@@ -634,7 +660,12 @@ export async function buildCheckpointSnapshot(
         complete = false
         continue
       }
+      // A device that names entries under another path (a resolved link) would
+      // make every file here look absent, so such a listing proves nothing.
+      const listed = dir.replace(/\/+$/, '')
+      if (entries.every((entry) => entry.path.startsWith(`${listed}/`))) listedDirs.add(listed || '/')
       for (const entry of entries) {
+        names.add(entry.path.toLowerCase())
         entriesScanned += 1
         if (entriesScanned > SNAPSHOT_MAX_ENTRIES) {
           complete = false
@@ -670,7 +701,7 @@ export async function buildCheckpointSnapshot(
   } catch {
     return null
   }
-  return { complete, files, knownFiles, skippedPrefixes }
+  return { complete, files, knownFiles, skippedPrefixes, listedDirs, names }
 }
 
 /**
@@ -712,12 +743,7 @@ export class CheckpointTracker {
     if (snapshot) {
       const content = snapshot.files.get(path)
       if (content !== undefined) return { status: 'ok', content }
-      const underSkipped = snapshot.skippedPrefixes.some(
-        (prefix) => path === prefix || path.startsWith(`${prefix}/`),
-      )
-      if (snapshot.complete && !snapshot.knownFiles.has(path) && !underSkipped) {
-        return { status: 'missing' }
-      }
+      if (provenAbsent(snapshot, path)) return { status: 'missing' }
     }
     return (this.access as CheckpointFileAccess).read(path)
   }
@@ -878,6 +904,44 @@ export class CheckpointTracker {
     }
   }
 
+  /**
+   * {@link finalEntries} plus, per observed path, what the run left
+   * behind, under the same size caps. A result that cannot be read is
+   * recorded as unknown, never guessed.
+   */
+  async finalEntriesWithResults(): Promise<CheckpointEntry[]> {
+    const entries = this.finalEntries()
+    const results: CheckpointEntry[] = []
+    let totalBytes = 0
+    for (const entry of entries) {
+      const result: CheckpointEntry = {
+        path: entry.path,
+        kind: entry.kind,
+        existedBefore: null,
+        preimage: null,
+        captured: false,
+        capture: 'after',
+        reason: 'what the reply left in this file was not saved',
+      }
+      results.push(result)
+      if (entry.capture !== 'pre' || !this.access || !this.entries.has(entry.path)) continue
+      const read: CheckpointRead = await this.access
+        .read(entry.path)
+        .catch(() => ({ status: 'unreadable', reason: result.reason as string }))
+      if (read.status === 'missing') {
+        Object.assign(result, { existedBefore: false, captured: true, reason: null })
+      } else if (read.status === 'ok') {
+        result.existedBefore = true
+        const bytes = Buffer.byteLength(read.content, 'utf8')
+        if (bytes <= this.caps.perFileBytes && totalBytes + bytes <= this.caps.totalBytes) {
+          totalBytes += bytes
+          Object.assign(result, { preimage: read.content, captured: true, reason: null })
+        }
+      }
+    }
+    return [...entries, ...results]
+  }
+
   /** Every recorded entry, plus the overflow marker when the file cap dropped any. */
   finalEntries(): CheckpointEntry[] {
     const entries = [...this.entries.values()]
@@ -1012,7 +1076,7 @@ export async function listConversationCheckpoints(
     filesByCheckpoint.set(file.checkpoint_id, list)
   }
   return rows.map((row) => {
-    const files = filesByCheckpoint.get(row.id) ?? []
+    const { files, results } = splitRows(filesByCheckpoint.get(row.id) ?? [])
     const checkpoint: ConversationCheckpoint = {
       id: row.id,
       conversationId: row.conversation_id,
@@ -1024,12 +1088,7 @@ export async function listConversationCheckpoints(
         deleted: files.filter((f) => f.kind === 'deleted').length,
         uncheckpointed: files.filter((f) => f.captured !== 1).length,
       },
-      files: files.map((f) => ({
-        path: f.path,
-        kind: f.kind as CheckpointFileKind,
-        captured: f.captured === 1,
-        ...(f.captured !== 1 && f.reason ? { reason: f.reason } : {}),
-      })),
+      files: files.map((f) => fileEntry(f, results.get(f.path))),
     }
     if (row.cwd) checkpoint.cwd = row.cwd
     if (row.user_message_id) checkpoint.userMessageId = row.user_message_id
@@ -1153,7 +1212,7 @@ async function performRewindInner(
   // Earliest entry per path, in checkpoint order (target first).
   const earliest = new Map<string, CheckpointFileRow>()
   for (const checkpoint of affected) {
-    for (const file of filesByCheckpoint.get(checkpoint.id) ?? []) {
+    for (const file of splitRows(filesByCheckpoint.get(checkpoint.id) ?? []).files) {
       if (!earliest.has(file.path)) earliest.set(file.path, file)
     }
   }
@@ -1239,8 +1298,172 @@ async function performRewindInner(
     }
     await tx.run('UPDATE conversations SET updated_at = $1 WHERE id = $2 AND org_id = $3', [now, conversation.id, orgId])
   })
+  await markUndone(db, conversation.id, affected.map((row) => row.id), [...restored, ...deleted])
 
   return { checkpointId: target.id, restored, deleted, notRestored, messagesRewound }
+}
+
+/* ------------------------------------------------------- one reply: undo */
+
+async function markUndone(db: Db, conversationId: string, checkpointIds: string[], paths: string[]): Promise<void> {
+  for (const checkpointId of checkpointIds) {
+    for (const path of paths) {
+      await db.run(
+        `UPDATE checkpoint_files SET capture = 'undone'
+          WHERE checkpoint_id = $1 AND path = $2 AND capture = 'after'
+            AND checkpoint_id IN (SELECT id FROM checkpoints WHERE conversation_id = $3)`,
+        [checkpointId, path, conversationId],
+      )
+    }
+  }
+}
+
+interface ReplyInput {
+  orgId: string
+  conversation: Pick<ConversationRow, 'id' | 'device_id' | 'user_id'>
+  checkpointId: string
+}
+
+/**
+ * The files one run changed, each compared with the device as it is now.
+ * Files the run did not change are left out, so an undo can never touch
+ * them. Throws like {@link performRewind}.
+ */
+async function loadReplyChanges(db: Db, { orgId, conversation, checkpointId }: ReplyInput) {
+  const row = await db.get<CheckpointRow>(
+    `SELECT id, org_id, conversation_id, device_id, user_message_id, cwd, created_at, finished_at, rewound_at
+       FROM checkpoints
+      WHERE id = $1 AND conversation_id = $2 AND org_id = $3`,
+    [checkpointId, conversation.id, orgId],
+  )
+  if (!row || row.device_id !== conversation.device_id) throw new NotFoundError('checkpoint not found')
+  if (!row.finished_at) throw new ConflictError('this reply has not finished yet')
+  const access = await buildCheckpointAccess(db, orgId, conversation.device_id, conversation.user_id, row.cwd)
+  const { files, results } = splitRows(
+    await db.all<CheckpointFileRow>(
+      `SELECT checkpoint_id, path, kind, existed_before, preimage_base64, captured, capture, reason
+         FROM checkpoint_files
+        WHERE checkpoint_id = $1
+        ORDER BY position ASC`,
+      [row.id],
+    ),
+  )
+  const shared = await pathsSharedWithOtherChats(db, conversation.user_id, row)
+  const changes: ReplyChange[] = []
+  for (const file of files) {
+    const result = results.get(file.path)
+    if (!result || runChanged(file, result) === false) continue
+    const content = (row: CheckpointFileRow) =>
+      row.captured !== 1 ? undefined : row.existed_before === 1 ? rowText(row) : null
+    const before = content(file)
+    const change: ReplyChange = { path: file.path, state: 'blocked', before, after: content(result) }
+    changes.push(change)
+    if (file.captured !== 1 || file.existed_before === null || !access) {
+      change.reason = file.reason ?? NO_FILES_API_REASON
+      continue
+    }
+    const now = await access.read(file.path)
+    const is = (saved: CheckpointFileRow) =>
+      saved.existed_before === 0
+        ? now.status === 'missing'
+        : now.status === 'ok' && now.content === rowText(saved)
+    if (is(file)) change.state = 'same'
+    else if (result.captured === 1 && is(result)) change.state = 'ready'
+    else change.state = result.captured === 1 && now.status !== 'unreadable' ? 'changed' : 'unknown'
+    if (result.captured !== 1) change.reason = result.reason ?? undefined
+    if (now.status === 'unreadable') change.reason = now.reason
+    // "As the reply left it" may include that other chat's work.
+    if (change.state === 'ready' && shared.has(file.path)) {
+      change.state = 'unknown'
+      change.reason = 'Another chat was changing this file while this reply ran.'
+    }
+  }
+  return { access, changes }
+}
+
+/** Paths the person's other chats on the device recorded while this run was going. */
+async function pathsSharedWithOtherChats(db: Db, userId: string, row: CheckpointRow): Promise<Set<string>> {
+  const rows = await db.all<{ path: string }>(
+    `SELECT f.path
+       FROM conversations v
+       JOIN checkpoints c ON c.conversation_id = v.id AND c.org_id = v.org_id
+       JOIN checkpoint_files f ON f.checkpoint_id = c.id
+      WHERE v.org_id = $1 AND v.user_id = $2 AND v.id <> $3 AND c.device_id = $4
+        AND c.created_at < $5 AND c.finished_at > $6 AND f.capture IN ('pre', 'posthoc')`,
+    [row.org_id, userId, row.conversation_id, row.device_id, row.finished_at, row.created_at],
+  )
+  return new Set(rows.map((other) => other.path))
+}
+
+/**
+ * Whether another of the person's chats is running in the same (or a
+ * nested) folder of the device. Its files are not recorded until it ends, so an undo must wait.
+ */
+export async function otherChatRunningHere(
+  db: Db,
+  input: ReplyInput,
+  isRunning: (conversationId: string) => boolean,
+): Promise<boolean> {
+  const { orgId, conversation, checkpointId } = input
+  const rows = await db.all<{ conversation_id: string; cwd: string | null; mine: string | null }>(
+    `SELECT c.conversation_id, c.cwd, t.cwd AS mine
+       FROM conversations v
+       JOIN checkpoints c ON c.conversation_id = v.id AND c.org_id = v.org_id
+       JOIN checkpoints t ON t.org_id = c.org_id AND t.device_id = c.device_id
+      WHERE v.org_id = $1 AND v.user_id = $2 AND v.id <> $3 AND c.finished_at IS NULL
+        AND t.id = $4 AND t.conversation_id = $3`,
+    [orgId, conversation.user_id, conversation.id, checkpointId],
+  )
+  const inside = (a: string, b: string) => a === b || a.startsWith(`${b.replace(/\/+$/, '')}/`)
+  return rows.some(
+    ({ conversation_id, cwd, mine }) =>
+      isRunning(conversation_id) && (!cwd || !mine || inside(cwd, mine) || inside(mine, cwd)),
+  )
+}
+
+export async function listReplyChanges(db: Db, input: ReplyInput): Promise<ReplyChange[]> {
+  return withConversationWorkHold(db, input.orgId, input.conversation.id, async () =>
+    (await loadReplyChanges(db, input)).changes,
+  )
+}
+
+/**
+ * Put back the files one run changed. Messages are not touched. A file
+ * edited since (or that cannot be checked) is left alone unless its path
+ * is in `overwrite`, so nothing newer is lost without the user being told.
+ */
+export async function undoReply(db: Db, input: ReplyInput & { overwrite: string[] }): Promise<UndoResult> {
+  return withConversationWorkHold(db, input.orgId, input.conversation.id, async () => {
+    const { access, changes } = await loadReplyChanges(db, input)
+    const overwrite = new Set(input.overwrite)
+    const result: UndoResult = { restored: [], deleted: [], notRestored: [] }
+    const done: string[] = []
+    for (const { path, state, before, reason } of changes) {
+      if (state === 'same') {
+        done.push(path)
+      } else if (state === 'blocked' || !access || before === undefined) {
+        result.notRestored.push({ path, reason: reason ?? NO_FILES_API_REASON })
+      } else if (state !== 'ready' && !overwrite.has(path)) {
+        result.notRestored.push({ path, reason: 'it changed after this reply, or could not be checked, so it was left as it is' })
+      } else {
+        try {
+          // `before` is null exactly when the file did not exist before the run.
+          if (before === null) {
+            await access.remove(path)
+            result.deleted.push(path)
+          } else {
+            await access.write(path, before)
+            result.restored.push(path)
+          }
+          done.push(path)
+        } catch {
+          result.notRestored.push({ path, reason: 'the restore operation failed on the device' })
+        }
+      }
+    }
+    await markUndone(db, input.conversation.id, [input.checkpointId], done)
+    return result
+  })
 }
 
 /* -------------------------------------------------------------- helpers */
@@ -1253,6 +1476,86 @@ function stringField(args: unknown, ...keys: string[]): string | null {
     if (typeof value === 'string' && value.length > 0) return value
   }
   return null
+}
+
+/** Most line edits {@link countLineChanges} searches before giving up. */
+const MAX_COUNTED_EDITS = 4_000
+
+/**
+ * Lines a minimal diff adds and removes (Myers' edit distance, matching
+ * `git diff --numstat`), or null when the files differ too much to count.
+ */
+export function countLineChanges(before: string, after: string): { added: number; removed: number } | null {
+  const a = before ? before.split(/(?<=\n)/) : []
+  const b = after ? after.split(/(?<=\n)/) : []
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1
+  let end = 0
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end += 1
+  const n = a.length - start - end
+  const m = b.length - start - end
+  if (n === 0 || m === 0) return { added: m, removed: n }
+  const max = Math.min(n + m, MAX_COUNTED_EDITS)
+  const offset = max + 1
+  const v = new Int32Array(2 * max + 3)
+  for (let d = 0; d <= max; d += 1) {
+    for (let k = -d; k <= d; k += 2) {
+      let x =
+        k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)
+          ? v[offset + k + 1]!
+          : v[offset + k - 1]! + 1
+      let y = x - k
+      while (x < n && y < m && a[start + x] === b[start + y]) {
+        x += 1
+        y += 1
+      }
+      v[offset + k] = x
+      if (x >= n && y >= m) return { added: (d + m - n) / 2, removed: (d + n - m) / 2 }
+    }
+  }
+  return null
+}
+
+/** The stored text of a row; '' for an absent file. */
+function rowText(row: CheckpointFileRow): string {
+  return row.preimage_base64 === null ? '' : Buffer.from(row.preimage_base64, 'base64').toString('utf8')
+}
+
+/** Split a checkpoint's rows into its files and the run results, by path. */
+function splitRows(rows: CheckpointFileRow[]) {
+  const files: CheckpointFileRow[] = []
+  const results = new Map<string, CheckpointFileRow>()
+  for (const row of rows) {
+    if (row.capture === 'after' || row.capture === 'undone') results.set(row.path, row)
+    else files.push(row)
+  }
+  return { files, results }
+}
+
+/** Whether the run left a file different; null when that cannot be told. */
+function runChanged(before: CheckpointFileRow, after: CheckpointFileRow): boolean | null {
+  if (before.capture === 'posthoc') return true
+  if (before.existed_before === null || after.existed_before === null) return null
+  if (before.existed_before !== after.existed_before) return true
+  if (after.existed_before === 0) return false
+  if (before.captured !== 1 || after.captured !== 1) return null
+  return rowText(before) !== rowText(after)
+}
+
+function fileEntry(file: CheckpointFileRow, result: CheckpointFileRow | undefined): CheckpointFileEntry {
+  const entry: CheckpointFileEntry = {
+    path: file.path,
+    kind: file.kind as CheckpointFileKind,
+    captured: file.captured === 1,
+    ...(file.captured !== 1 && file.reason ? { reason: file.reason } : {}),
+  }
+  if (!result) return entry
+  entry.changed = runChanged(file, result)
+  if (result.capture === 'undone') entry.undone = true
+  if (file.captured === 1 && result.captured === 1) {
+    Object.assign(entry, countLineChanges(rowText(file), rowText(result)) ?? {})
+  }
+  return entry
 }
 
 /** Join a git repo root with a status path (both device-side POSIX paths). */

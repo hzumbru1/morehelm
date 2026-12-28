@@ -7,7 +7,7 @@ export interface DeviceState {
   /** What is wrong, if anything, and what to do next. Reads after "<name> is offline." too. */
   next: string
   /** The app's own action for it, when there is one. */
-  action?: 'chat' | 'token' | 'models'
+  action?: 'chat' | 'token' | 'models' | 'setup'
 }
 
 const NOT_WORKING = 'It is online, but its agent is not working'
@@ -22,7 +22,9 @@ function agentProblem(error: string, mine: boolean): Pick<DeviceState, 'next' | 
     const fix = mine ? 'Edit it in Devices and paste the new token.' : 'Ask its owner to add the new token.'
     return { next: `It is online, but its token was refused. ${fix}`, action: 'token' }
   }
-  if (/not installed/i.test(error)) return { next: `It is online, but the agent is not installed. ${rerun}` }
+  if (/not installed/i.test(error)) {
+    return { next: `It is online, but the agent is not installed. ${rerun}`, ...(mine ? { action: 'setup' as const } : {}) }
+  }
   if (/no models are available/i.test(error)) {
     return {
       next: 'It is online, but it has no AI models yet. Sign in to a provider on it. Admins can also share models in Settings.',
@@ -112,4 +114,19 @@ export function modelListNote(
 /** Whether only the computer running the hub can open this address. */
 export function onlyThisComputer(url: string): boolean {
   return /^(https?:\/\/)?(localhost|[^/:]+\.localhost|127(\.\d+){3}|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
+}
+
+/**
+ * The programs setup still has to install before this computer can run agents.
+ * A container sandbox brings its own, so it needs none on the host.
+ */
+export function missingPrograms(
+  status: { openTerminal: { installed: boolean }; opencode: { installed: boolean } },
+  onHost: boolean,
+): string[] {
+  if (!onHost) return []
+  return [
+    ...(status.openTerminal.installed ? [] : ['Open Terminal']),
+    ...(status.opencode.installed ? [] : ['OpenCode']),
+  ]
 }

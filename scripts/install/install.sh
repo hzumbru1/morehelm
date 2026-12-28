@@ -968,13 +968,13 @@ derive_paths() {
   SYSTEMD_DIR="$HOME/.config/systemd/user"
 }
 
-# Capture this before ensure_dirs creates data/. A pre-existing hub may have
+# An empty data/ is what an install that stopped early leaves. A pre-existing hub may have
 # users already, so it does not need a new bootstrap token. An existing token,
 # when present, is still reused verbatim.
 detect_existing_hub() {
   HUB_INSTALL_PREEXISTED=0
   [ "$MODE" = "hub" ] || return 0
-  if [ -f "$HUB_ENV_FILE" ] || [ -d "$DATA_DIR" ] || [ -f "$SERVER_LAUNCHER" ]; then
+  if [ -f "$HUB_ENV_FILE" ] || [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ] || [ -f "$SERVER_LAUNCHER" ]; then
     HUB_INSTALL_PREEXISTED=1
   fi
 }
@@ -2794,6 +2794,9 @@ install_services() {
   fi
   ensure_templates
   cleanup_stale_open_terminal_container
+  if [ "$DRY_RUN" -eq 0 ]; then
+    free_terminal_port
+  fi
   if [ "$OS" = "macos" ]; then
     launchd_install "$TERMINAL_LABEL" "$HOME" "$LOG_DIR/open-terminal.log" /bin/bash "$TERMINAL_LAUNCHER"
     if [ "$MODE" = "hub" ]; then
@@ -2835,6 +2838,77 @@ probe_host() {
   esac
 }
 
+# HTTP status of an authenticated request: 000 when nothing answers. The key
+# goes to curl on stdin, never on a command line, and never through a proxy.
+terminal_key_status() {
+  printf 'header = "Authorization: Bearer %s"\n' "$(json_escape "$API_KEY")" |
+    curl -s -o /dev/null -w '%{http_code}' --max-time 20 --noproxy '*' -K - \
+      "http://$(probe_host "$TERMINAL_BIND"):$TERMINAL_PORT/agents" 2>/dev/null || true
+}
+
+# 404: an Open Terminal too old to have the route cannot be asked.
+terminal_key_accepted() {
+  case "$1" in 2??|404) return 0 ;; *) return 1 ;; esac
+}
+
+port_listener_pids() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -t -iTCP:"$TERMINAL_PORT" -sTCP:LISTEN 2>/dev/null || true
+  else
+    ss -ltnpH "sport = :$TERMINAL_PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 || true
+  fi
+}
+
+# Another Open Terminal (the desktop app starts one with its own key) would keep
+# the port, and the new service could not start.
+free_terminal_port() {
+  ftp_status="$(terminal_key_status)"
+  if [ "$ftp_status" = "000" ] || terminal_key_accepted "$ftp_status"; then
+    return 0
+  fi
+  ftp_busy="Port $TERMINAL_PORT is used by another program. Stop it, or re-run with --terminal-port <port>."
+  ftp_stopped=0
+  for ftp_pid in $(port_listener_pids); do
+    case "$(ps -p "$ftp_pid" -o command= 2>/dev/null)" in
+      *open-terminal*)
+        kill "$ftp_pid" 2>/dev/null || die "$ftp_busy"
+        log "stopped an Open Terminal (pid $ftp_pid) that used another key on port $TERMINAL_PORT"
+        ftp_stopped=1
+        ;;
+    esac
+  done
+  [ "$ftp_stopped" -eq 1 ] || die "$ftp_busy"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # launchd restarts a stopped service at once, and it then has the new key.
+    ftp_status="$(terminal_key_status)"
+    if [ "$ftp_status" = "000" ] || terminal_key_accepted "$ftp_status"; then
+      return 0
+    fi
+    sleep 1
+  done
+  die "$ftp_busy"
+}
+
+# Fails unless the Open Terminal on the port accepts this install's key. A hub
+# that only got no answer warns and returns 1: its summary still has to print.
+verify_terminal_key() {
+  vtk_i=0
+  while :; do
+    vtk_status="$(terminal_key_status)"
+    terminal_key_accepted "$vtk_status" && return 0
+    case "$vtk_status" in
+      401|403) die "The Open Terminal on port $TERMINAL_PORT refuses this install's key, so another one holds the port. Stop it, then re-run the installer." ;;
+    esac
+    vtk_i=$((vtk_i + 1))
+    [ "$vtk_i" -lt "$1" ] || break
+    sleep 1
+  done
+  vtk_msg="Open Terminal did not answer on port $TERMINAL_PORT (HTTP $vtk_status). Check ${LOG_DIR:-the log directory}/open-terminal.log, then re-run the installer."
+  [ "${MODE:-}" = "hub" ] || die "$vtk_msg"
+  warn "$vtk_msg"
+  return 1
+}
+
 probe_services() {
   if [ "$DO_SERVICES" -eq 0 ]; then
     log "skipping the health probe (services were not installed)"
@@ -2857,10 +2931,8 @@ probe_services() {
   if [ "$SANDBOX_EFFECTIVE_BACKEND" = "container" ]; then
     terminal_wait_secs=120
   fi
-  if wait_for_http "http://$terminal_probe_host:$TERMINAL_PORT/health" "$terminal_wait_secs"; then
+  if verify_terminal_key "$terminal_wait_secs"; then
     ok "Open Terminal is answering on http://$terminal_probe_host:$TERMINAL_PORT"
-  else
-    warn "Open Terminal did not answer on port $TERMINAL_PORT within ${terminal_wait_secs}s; check $LOG_DIR/open-terminal.log"
   fi
   if [ "$MODE" = "hub" ]; then
     hub_probe_host="$(probe_host "$HUB_HOST")"
@@ -3069,6 +3141,11 @@ register_with_hub() {
   [ "$MODE" = "node" ] && [ -n "$PAIR_CODE" ] || return 0
   if [ "$DRY_RUN" -eq 1 ]; then
     log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim with the pairing code, this host's name, $DEVICE_URL, sandbox policy, and the API token"
+    return 0
+  fi
+  # A service that did not start was never checked, so its key may not be the one in use.
+  if [ "$SERVICE_WARN" -ne 0 ]; then
+    warn "not pairing: Open Terminal was not started. Start it, then paste the pairing string from the summary into the hub's Devices panel."
     return 0
   fi
   local payload

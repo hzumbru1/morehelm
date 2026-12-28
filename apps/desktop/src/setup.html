@@ -208,6 +208,31 @@
       .local-agent-btn {
         margin-top: 10px;
       }
+      ul {
+        color: var(--muted);
+        margin: 0 0 16px;
+        padding-left: 18px;
+      }
+      li {
+        margin-bottom: 6px;
+        overflow-wrap: anywhere;
+      }
+      pre {
+        max-height: 180px;
+        overflow: auto;
+        margin: 8px 0 0;
+        padding: 10px;
+        background: var(--field-bg);
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      summary {
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 8px;
+      }
     </style>
   </head>
   <body>
@@ -216,6 +241,62 @@
       <h1>MoreHelm</h1>
       <p id="subtitle">Point the app at your hub and sign in.</p>
 
+      <div id="choose-section" class="hidden">
+        <button id="choose-install" type="button">Set up MoreHelm on this computer</button>
+        <button id="choose-connect" class="link" type="button">
+          Connect to a MoreHelm I already have
+        </button>
+      </div>
+
+      <div id="install-section" class="hidden">
+        <p>This will install, for your user account only:</p>
+        <ul>
+          <li>
+            MoreHelm, downloaded from <code>github.com/hzumbru1/morehelm</code>, into
+            <code>~/.morehelm</code>. Your chats and data are kept there too.
+          </li>
+          <li>
+            The tools it needs: Node.js, uv, Open Terminal and OpenCode. They go into
+            <code>~/.morehelm</code>, unless you already have a copy that works. uv may put Python
+            in <code>~/.local/share/uv</code>.
+          </li>
+          <li>Two background services that start when you log in, in <code>~/Library/LaunchAgents</code>.</li>
+        </ul>
+        <p>
+          MoreHelm will be able to run commands and read files on this computer as you. It only
+          accepts connections from this computer. No administrator password is needed. It needs the
+          internet and can take several minutes. Keep this app open until it finishes.
+        </p>
+        <button id="install" type="button">Install MoreHelm</button>
+        <button id="install-back" class="link" type="button">Back</button>
+        <div id="install-progress" class="hidden">
+          <p id="install-step" class="note" role="status"></p>
+          <details id="install-details">
+            <summary>Details</summary>
+            <pre id="install-log"></pre>
+          </details>
+        </div>
+      </div>
+
+      <div id="done-section" class="hidden">
+        <p>MoreHelm is installed and running on this computer.</p>
+        <div id="token-section">
+          <label for="setup-token">Setup token</label>
+          <input id="setup-token" type="text" readonly />
+          <button id="copy-token" class="link" type="button">Copy</button>
+          <p class="note">
+            Copy this now. In the next screen, choose Create account and paste it. It is not shown
+            again.
+          </p>
+        </div>
+        <p class="note">
+          If MoreHelm asks for a setup token you do not have, it is in
+          <code>~/.morehelm/etc/hub.env</code>, on the line <code>MOREHELM_SETUP_TOKEN</code>.
+        </p>
+        <button id="open-hub" type="button">Open MoreHelm</button>
+      </div>
+
+      <div id="connect-form" class="hidden">
       <div id="hub-section">
         <label for="hub-url">Hub URL</label>
         <input
@@ -230,6 +311,9 @@
           The hub address — your Tailscale URL, Cloudflare Tunnel hostname, or
           <code>http://127.0.0.1:8787</code> when the hub runs on this machine.
         </p>
+        <button id="check-hub" class="hidden" type="button">Check address</button>
+        <button id="use-anyway" class="link hidden" type="button">Use this address anyway</button>
+        <button id="connect-back" class="link hidden" type="button">Back</button>
       </div>
 
       <div id="login-section">
@@ -269,6 +353,7 @@
         <button id="start-local-agent" class="link local-agent-btn hidden" type="button">
           Start local agent silently
         </button>
+      </div>
       </div>
 
       <div id="error" role="alert"></div>

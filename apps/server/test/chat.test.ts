@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ChatMessage, Conversation, Device, StreamEvent } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { TIME_LINE, hideTime } from './helpers/prompt.js'
+import { CHAT_TITLE_GUIDANCE } from '../src/routes/conversations.js'
 import { createTestDb } from './helpers/db.js'
 import { MOCK_PERMISSION_ID, MOCK_PERMISSION_OPTIONS, MOCK_USAGE } from '../src/acp/mock.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
@@ -589,7 +590,7 @@ describe('chat with the mock harness', () => {
       (await getMessages(app, alice, conversation.id)).map((message) => hideTime(message.content)),
     ).toEqual([
       'retry succeeds',
-      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nretry succeeds". (mock harness)',
+      'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nretry succeeds". (mock harness)',
     ])
   })
 

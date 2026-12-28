@@ -34,6 +34,7 @@ import { resetRateLimits } from '../src/rate-limit.js'
 import type { Db } from '../src/db.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 import { TIME_LINE, hideTime } from './helpers/prompt.js'
+import { CHAT_TITLE_GUIDANCE } from '../src/routes/conversations.js'
 import { createTestDb } from './helpers/db.js'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
@@ -795,7 +796,7 @@ describe('remote ACP execution', () => {
           .map((event) => (event.type === 'message.delta' ? event.text : ''))
           .join('')
         expect(hideTime(text)).toContain(
-          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello remote"',
+          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello remote"',
         )
         expect(text).toContain('(fake acp agent)')
         const usage = client.events.find((event) => event.type === 'usage')
@@ -1134,7 +1135,7 @@ describe('remote ACP execution', () => {
           .map((event) => (event.type === 'message.delta' ? event.text : ''))
           .join('')
         expect(hideTime(text)).toContain(
-          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello remote"',
+          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello remote"',
         )
         expect(text).toContain('(fake acp agent)')
         const messages = await getMessages(app, user, conversation.id)

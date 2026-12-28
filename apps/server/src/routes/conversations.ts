@@ -195,12 +195,39 @@ export function deriveConversationTitleFromPrompt(
     if (!fname) return null
     cleaned = fname
   }
+  return clipAutoTitle(cleaned)
+}
+
+function clipAutoTitle(cleaned: string): string {
   const MAX_AUTO_LEN = 60
   if (cleaned.length <= MAX_AUTO_LEN) return cleaned
   const slice = cleaned.slice(0, MAX_AUTO_LEN - 1)
   const lastSpace = slice.lastIndexOf(' ')
   const cut = lastSpace >= 24 ? slice.slice(0, lastSpace) : slice
   return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
+}
+
+/** Asks the answering model for the title; see {@link sanitizeModelTitle}. */
+export const CHAT_TITLE_GUIDANCE =
+  '[MoreHelm chat title: at the very end of this reply, append a ```chat-title fence holding one line that names this chat: 3 to 6 words of plain text, in the language of the user, with no emoji, quotes or Markdown. Do not mention it.]'
+
+/**
+ * A title the model wrote, safe to show as a chat name: the first line, without
+ * emoji, quotes, Markdown marks or invisible characters. Null when nothing is left.
+ */
+export function sanitizeModelTitle(lines: readonly string[]): string | null {
+  const cleaned = (lines.find((line) => line.trim()) ?? '')
+    .slice(0, 500)
+    .replace(/\p{RI}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*/gu, '')
+    // The two joiners stay: Persian and Indic words need them.
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/(?![\u200C\u200D])[\p{DI}\p{Cf}]/gu, '')
+    .replace(/[*`~"“”„«»「」『』]+/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[#>_'‘’\- ]+/, '')
+    .replace(/^title\s*:\s*/i, '')
+    .replace(/^['‘’_ ]+|['‘’_.,;:!?\- ]+$/g, '')
+  return /[\p{L}\p{N}]/u.test(cleaned) ? clipAutoTitle(cleaned) : null
 }
 
 function parseConversationTitle(value: unknown): string {
@@ -908,6 +935,8 @@ export async function createConversation(
     null,
   )
 
+  const enabledConnectors = parseConversationEnabledConnectors(body.enabledConnectors ?? []) ?? []
+
   // Optional working directory for the conversation's agent sessions.
   // The shape is validated here; existence is verified below (after
   // the agent health gate) — on the device for an open-terminal
@@ -1000,13 +1029,14 @@ export async function createConversation(
   if (computerUse) conversation.computerUse = true
   if (browserBridge) conversation.browserBridge = true
   if (enabledMcpServers !== null) conversation.enabledMcpServers = enabledMcpServers
+  if (enabledConnectors.length > 0) conversation.enabledConnectors = enabledConnectors
   if (projectId) conversation.projectId = projectId
   conversation.approvalMode = approvalMode
   const enabledMcpServersJson =
     enabledMcpConsents !== null ? JSON.stringify(enabledMcpConsents) : null
   await db.run(
-    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, approval_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, approval_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at, enabled_connectors_json)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
     [
       conversation.id,
       conversation.orgId,
@@ -1024,6 +1054,7 @@ export async function createConversation(
       conversation.title,
       conversation.createdAt,
       conversation.updatedAt,
+      enabledConnectors.length > 0 ? JSON.stringify(enabledConnectors) : null,
     ],
   )
   await writeAudit(db, {
