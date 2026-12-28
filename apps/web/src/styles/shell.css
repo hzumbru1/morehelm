@@ -714,6 +714,11 @@ a {
   display: inline-block;
 }
 
+.sidebar-conv-sub .ui-tag.sidebar-conv-status {
+  flex: none;
+  max-width: none;
+}
+
 .sidebar-conv-more {
   flex: 0 0 26px;
   width: 26px;

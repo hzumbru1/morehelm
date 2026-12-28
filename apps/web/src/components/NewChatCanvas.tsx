@@ -55,6 +55,8 @@ import {
   Tooltip,
 } from '../ui/index.js'
 import { modelListNote } from '../device-state.js'
+import { loadDraft, saveDraft } from '../drafts.js'
+import { attachmentContextWarning, isPastedText, pastedTextFile } from '../large-paste.js'
 
 export interface StartChatPayload {
   deviceId: string
@@ -102,6 +104,8 @@ export interface NewChatCanvasProps {
   initialProjectId?: string | null
   /** Text already in the box, for the person to change or send. */
   initialPrompt?: string
+  /** Keeps the unsent message for this person. */
+  currentUserId?: string
 }
 
 /** Every new chat starts here, whatever the last one used. */
@@ -129,10 +133,13 @@ export function NewChatCanvas({
   initialEphemeral = false,
   initialProjectId = null,
   initialPrompt = '',
+  currentUserId,
 }: NewChatCanvasProps) {
   const activeDevice =
     devices.find((device) => device.id === selectedDeviceId) ?? devices[0] ?? null
-  const [input, setInput] = useState(initialPrompt)
+  const [input, setInput] = useState(
+    () => initialPrompt || (currentUserId && !initialEphemeral ? loadDraft(currentUserId, 'new').text : ''),
+  )
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
@@ -143,6 +150,9 @@ export function NewChatCanvas({
   const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
   const [files, setFiles] = useState<File[]>([])
+  useEffect(() => {
+    if (currentUserId && !ephemeral) saveDraft(currentUserId, 'new', { text: input, attachments: [] })
+  }, [currentUserId, ephemeral, input])
   const [listing, setListing] = useState<DeviceProviders | null>(null)
   const providers = listingFor(listing, activeDevice?.id)
   const [modelsLoading, setModelsLoading] = useState(false)
@@ -513,6 +523,13 @@ export function NewChatCanvas({
   const skippedDefault =
     model || modelsLoading ? '' : skippedDefaultNote(providers?.chatDefault, activeDevice?.name ?? '')
 
+  const chosenId = model || providers?.chatDefault?.model || providers?.defaultModel
+  const contextWarning = attachmentContextWarning(
+    files.map((file) => ({ mimeType: file.type, sizeBytes: file.size })),
+    providers?.providers.flatMap((provider) => provider.models).find((candidate) => candidate.id === chosenId)?.context
+      ?.served,
+  )
+
   async function submitNewChat() {
     if (busy || !activeDevice) return
     const text = input.trim()
@@ -541,6 +558,8 @@ export function NewChatCanvas({
         prompt: text,
         files: ephemeral ? [] : files,
       })
+      // Starting the chat closes this screen, so the save above never sees the empty box.
+      if (currentUserId && !ephemeral) saveDraft(currentUserId, 'new', { text: '', attachments: [] })
       setInput('')
       setFiles([])
     } catch (err) {
@@ -611,7 +630,19 @@ export function NewChatCanvas({
     if (pasted.length > 0) {
       event.preventDefault()
       handleQueueFiles(pasted)
+      return
     }
+    const textFile = pastedTextFile(event.clipboardData.getData('text/plain'))
+    if (textFile) {
+      event.preventDefault()
+      handleQueueFiles([textFile])
+    }
+  }
+
+  async function handleShowAsText(index: number) {
+    const text = await files[index]!.text()
+    setInput((current) => (current ? `${current}\n${text}` : text))
+    handleRemoveFile(index)
   }
 
   function handleDragOver(event: DragEvent<HTMLFormElement>) {
@@ -651,6 +682,7 @@ export function NewChatCanvas({
       label: ephemeral ? 'Turn off temporary chat' : 'Temporary chat',
       onSelect: () => {
         if (!ephemeral) {
+          if (currentUserId) saveDraft(currentUserId, 'new', { text: '', attachments: [] })
           setFiles([])
           setProjectId('')
           setBrowserBridge(false)
@@ -821,7 +853,12 @@ export function NewChatCanvas({
                     ) : null}
                     {files.map((file, idx) => (
                       <span key={`${file.name}-${idx}`} className="pending-attachment">
-                        {file.name} · {formatSize(file.size)}
+                        {isPastedText(file.name) ? 'Pasted text' : file.name} · {formatSize(file.size)}
+                        {isPastedText(file.name) ? (
+                          <button type="button" className="ghost small" onClick={() => void handleShowAsText(idx)}>
+                            Show as text
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="ghost small"
@@ -835,6 +872,7 @@ export function NewChatCanvas({
                   </div>
                 ) : null}
 
+                {contextWarning ? <Banner tone="warn">{contextWarning}</Banner> : null}
                 {error ? <Banner tone="danger">{error}</Banner> : null}
                 {skippedDefault ? (
                   <p className="muted small composer-hint">{skippedDefault}</p>

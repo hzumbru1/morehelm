@@ -105,6 +105,8 @@ import { CopyButton } from './CopyButton.js'
 import { QuoteSelection, selectedReply } from './QuoteSelection.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
+import { loadDraft, saveDraft } from '../drafts.js'
+import { attachmentContextWarning, isPastedText, pastedTextFile } from '../large-paste.js'
 import { ArtifactsPanel } from './Artifacts.js'
 import { Model3dCard, Model3dWorkspace } from './Model3dWorkspace.js'
 import { describeModel3dSelection, type Model3dSelection } from '../model3d-helpers.js'
@@ -458,7 +460,10 @@ export function Chat({
     warning: ModelSwitchWarning
   } | null>(null)
   const [running, setRunning] = useState(false)
-  const [input, setInput] = useState('')
+  // The unsent message survives switching chats; temporary chats keep nothing.
+  const draftOwner = conversation.ephemeral ? undefined : currentUserId
+  const [savedDraft] = useState(() => (draftOwner ? loadDraft(draftOwner, conversation.id) : null))
+  const [input, setInput] = useState(savedDraft?.text ?? '')
   // Fork-to-continue (shared conversations are read-only): the target must be
   // one of the signed-in user's runnable devices (owned or full-access grant).
   const runnableForkDevices = useMemo(
@@ -807,11 +812,14 @@ export function Chat({
   /** Queue id whose cancel request is in flight. */
   const [queueBusyId, setQueueBusyId] = useState<string | null>(null)
   /** Attachments uploaded for the next prompt (sent with it, then cleared). */
-  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>(savedDraft?.attachments ?? [])
   const pendingAttachmentsRef = useRef(pendingAttachments)
   pendingAttachmentsRef.current = pendingAttachments
   const [attachError, setAttachError] = useState('')
   const [attaching, setAttaching] = useState(false)
+  useEffect(() => {
+    if (draftOwner) saveDraft(draftOwner, conversation.id, { text: input, attachments: pendingAttachments })
+  }, [draftOwner, conversation.id, input, pendingAttachments])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   /** Bump to reload the file tree and git status after a run finishes. */
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
@@ -1885,7 +1893,7 @@ export function Chat({
   }
 
   async function handleAttachFiles(files: FileList | File[] | null) {
-    if (!files || files.length === 0 || attaching || conversation.ephemeral) return
+    if (!files || files.length === 0 || attaching || conversation.ephemeral) return false
     setAttaching(true)
     setAttachError('')
     try {
@@ -1893,10 +1901,24 @@ export function Chat({
         const attachment = await uploadAttachment(conversation.id, file)
         setPendingAttachments((current) => [...current, attachment])
       }
+      return true
     } catch (err: unknown) {
       setAttachError(errorMessage(err))
+      return false
     } finally {
       setAttaching(false)
+    }
+  }
+
+  /** Put a pasted file's text back in the box and drop the file. */
+  async function handleShowAsText(attachment: ChatAttachment) {
+    try {
+      const { dataBase64 } = await getAttachment(conversation.id, attachment.id)
+      const text = new TextDecoder().decode(Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0)))
+      setInput((current) => (current ? `${current}\n${text}` : text))
+      await handleRemovePendingAttachment(attachment)
+    } catch (err: unknown) {
+      setAttachError(errorMessage(err))
     }
   }
 
@@ -1914,6 +1936,15 @@ export function Chat({
     if (files.length > 0) {
       event.preventDefault()
       void handleAttachFiles(files)
+      return
+    }
+    const text = event.clipboardData.getData('text/plain')
+    const pasted = pastedTextFile(text)
+    if (pasted) {
+      event.preventDefault()
+      void handleAttachFiles([pasted]).then((attached) => {
+        if (!attached) setInput((current) => restoredDraft(text, current))
+      })
     }
   }
 
@@ -2771,6 +2802,10 @@ export function Chat({
       })
 
 
+  const contextWarning = attachmentContextWarning(
+    pendingAttachments,
+    chosenModel?.context?.served ?? liveContext?.size ?? lastContext?.size,
+  )
   const activeProjectName = projectId
     ? (projects.find((project) => project.id === projectId)?.name ?? null)
     : null
@@ -3954,7 +3989,13 @@ export function Chat({
             ) : null}
             {pendingAttachments.map((attachment) => (
               <span key={attachment.id} className="pending-attachment">
-                {attachment.filename} · {formatAttachmentSize(attachment.sizeBytes)}
+                {isPastedText(attachment.filename) ? 'Pasted text' : attachment.filename} ·{' '}
+                {formatAttachmentSize(attachment.sizeBytes)}
+                {isPastedText(attachment.filename) ? (
+                  <button type="button" className="ghost small" onClick={() => void handleShowAsText(attachment)}>
+                    Show as text
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="ghost small"
@@ -3981,6 +4022,7 @@ export function Chat({
           </Banner>
         ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
+        {contextWarning ? <Banner tone="warn">{contextWarning}</Banner> : null}
         {modelNote && !modelsLoading && !conversation.archivedAt ? (
           <Banner tone="warn">{modelNote.text}</Banner>
         ) : null}

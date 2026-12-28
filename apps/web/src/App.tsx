@@ -35,6 +35,7 @@ import {
   restoreConversation,
   updateConversation,
 } from './api.js'
+import { clearDrafts } from './drafts.js'
 import type { CreateDeviceInput } from './api.js'
 import {
   installDesktopUpdate,
@@ -912,6 +913,7 @@ export function App() {
     } catch {
       /* logging out locally is still fine */
     }
+    clearDrafts()
     setAuthState({ status: 'anonymous' })
   }
 
@@ -1648,6 +1650,7 @@ export function App() {
               onDelete={handleDeleteConversation}
               currentUserId={session.user.id}
               canDeleteAny={canViewAudit}
+              statusKey={usageKey}
             />
           </div>
 
@@ -1900,6 +1903,7 @@ export function App() {
                 <NewChatCanvas
                 key={`${newChatProjectId ?? 'default'}:${newChatPrompt.n}`}
                 initialPrompt={newChatPrompt.text}
+                currentUserId={session.user.id}
                 devices={runnableDevices}
                 selectedDeviceId={selectedDeviceId}
                 onSelectDevice={handleSelectDevice}

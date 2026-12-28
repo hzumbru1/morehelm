@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Conversation, Device, Project } from '@morehelm/shared'
 import {
   conversationExportUrl,
   errorMessage,
+  getActivity,
   listMembers,
   shareConversation,
   unshareConversation,
 } from '../api.js'
 import type { Member } from '../api.js'
+import { chatStatuses, type ChatStatus } from '../chat-status.js'
 import { getPinnedAt, groupSidebarChats } from '../sidebar-chats.js'
 import { formatRelativeTime } from './MissionControl.js'
 import { ProjectsPanel, SidebarSectionToggle } from './Projects.js'
@@ -20,7 +22,61 @@ import {
   DropdownMenuSeparator,
   EmptyState,
   Tag,
+  type TagTone,
 } from '../ui/index.js'
+
+const STATUS_POLL_MS = 5_000
+
+const STATUS_TAGS: Record<ChatStatus, { label: string; tone: TagTone }> = {
+  working: { label: 'Working', tone: 'accent' },
+  waiting: { label: 'Waiting for you', tone: 'warn' },
+  unread: { label: 'New reply', tone: 'ok' },
+  failed: { label: 'Failed', tone: 'danger' },
+}
+
+/** Status per chat from the activity feed; what has been seen is kept in this browser. */
+function useChatStatuses(userId: string, viewingId: string | null, refreshKey: number) {
+  const [feed, setFeed] = useState<Awaited<ReturnType<typeof getActivity>> | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const load = () => {
+      if (document.hidden) return
+      getActivity()
+        .then((next) => {
+          if (!cancelled) setFeed(next)
+        })
+        .catch(() => {
+          /* the marks are extra; keep the last ones */
+        })
+    }
+    load()
+    const timer = window.setInterval(load, STATUS_POLL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [refreshKey])
+  const key = `morehelm.seen.${userId}`
+  const result = useMemo(() => {
+    if (!feed) return null
+    let seen = null
+    try {
+      seen = JSON.parse(localStorage.getItem(key) ?? 'null') as Record<string, string> | null
+    } catch {
+      /* unreadable: start as a first visit */
+    }
+    return chatStatuses(feed, seen, viewingId)
+  }, [feed, key, viewingId])
+  useEffect(() => {
+    if (!result) return
+    try {
+      localStorage.setItem(key, JSON.stringify(result.seen))
+    } catch {
+      /* without storage, replies count as unread again after a reload */
+    }
+  }, [key, result])
+  return result?.statuses ?? {}
+}
 
 export interface ConversationListProps {
   conversations: Conversation[]
@@ -49,6 +105,8 @@ export interface ConversationListProps {
   currentUserId: string
   /** True when the signed-in user is an org owner/admin (may delete others' conversations). */
   canDeleteAny: boolean
+  /** Changes when a run ends here, to refresh the status marks at once. */
+  statusKey?: number
 }
 
 export function ConversationList({
@@ -69,7 +127,9 @@ export function ConversationList({
   onDelete,
   currentUserId,
   canDeleteAny,
+  statusKey = 0,
 }: ConversationListProps) {
+  const statuses = useChatStatuses(currentUserId, selectedId, statusKey)
   const [confirmDelete, setConfirmDelete] = useState<Conversation | null>(null)
   const [shareTarget, setShareTarget] = useState<Conversation | null>(null)
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null)
@@ -180,6 +240,7 @@ export function ConversationList({
       []
     ).length
     const timeLabel = formatRelativeTime(conversation.updatedAt || conversation.createdAt)
+    const status = statuses[conversation.id]
 
     return (
       <li key={conversation.id} className="sidebar-conv-row">
@@ -210,6 +271,7 @@ export function ConversationList({
             {timeLabel ? <span className="sidebar-conv-time">{timeLabel}</span> : null}
           </span>
           <span className="sidebar-conv-sub">
+            {status ? <Tag className="sidebar-conv-status" tone={STATUS_TAGS[status].tone}>{STATUS_TAGS[status].label}</Tag> : null}
             <span className="sidebar-conv-device">{dev}</span>
             {proj ? <Tag tone="neutral">{proj}</Tag> : null}
             {conversation.sharedWithMe ? (
