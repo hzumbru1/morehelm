@@ -102,7 +102,12 @@ const APPLY = String.raw`def _hand_edit(result, ops, joints):
         box = shape.bounding_box()
         c = box.center()
         # A joint follows its main part (the first one it names).
-        mine = [j for j in joints if isinstance(j, dict) and (j.get("parts") or [None])[0] in (op["part"], name)]
+        mine = []
+        for j in joints:
+            main = j.get("parts") if isinstance(j, dict) else None
+            if (main if isinstance(main, str) else (main or [None])[0]) in (op["part"], name):
+                j.setdefault("origin", (0, 0, 0))
+                mine.append(j)
         if op["op"] == "move":
             shape = shape.moved(Location(tuple(op["by"])))
             for j in mine:
@@ -117,7 +122,8 @@ const APPLY = String.raw`def _hand_edit(result, ops, joints):
                     j["origin"] = tuple(c + at.rotate(Axis((0, 0, 0), axis), deg))
                     j["axis"] = tuple(Vector(*j["axis"]).rotate(Axis((0, 0, 0), axis), deg))
         elif op["op"] == "resize":
-            f = [t / s if s > 1e-6 else 1 for t, s in zip(op["size"], (box.size.X, box.size.Y, box.size.Z))]
+            # The viewer sends sizes to 0.01 mm; an axis left alone must not be stretched by that rounding.
+            f = [t / s if s > 1e-6 and abs(t - s) > 0.0051 else 1 for t, s in zip(op["size"], (box.size.X, box.size.Y, box.size.Z))]
             shape = scale(shape, by=tuple(f), about=c)
             for j in mine:
                 at = Vector(*j["origin"]) - c

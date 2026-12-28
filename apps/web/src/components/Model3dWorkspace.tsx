@@ -50,6 +50,8 @@ interface Model3dWorkspaceProps {
   onClose: () => void
   /** The model got a new version here, so the chat's own list of models is out of date. */
   onRebuilt: () => void
+  /** True while hand edits are not saved, so nothing else may take this view's place. */
+  onUnsaved: (unsaved: boolean) => void
   /** The selected part, for the chat message being written. */
   onSelect: (selection: Model3dSelection | null) => void
 }
@@ -65,6 +67,7 @@ export function Model3dWorkspace({
   onClose,
   onRebuilt,
   onSelect,
+  onUnsaved,
 }: Model3dWorkspaceProps) {
   const { detail, setDetail, error, setError } = useModel(artifactId, refreshKey)
   const [compareVersion, setCompareVersion] = useState(0)
@@ -85,6 +88,15 @@ export function Model3dWorkspace({
     )
   }, [part, artifactId, title, version, onSelect])
   useEffect(() => () => onSelect(null), [onSelect])
+
+  useEffect(() => {
+    onUnsaved(unsaved)
+    if (!unsaved) return
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved, onUnsaved])
+  useEffect(() => () => onUnsaved(false), [onUnsaved])
 
   // The workspace covers the whole app, so keyboard and screen reader must not reach what is under it.
   useEffect(() => {
@@ -135,12 +147,22 @@ export function Model3dWorkspace({
   )
   const otherVersions = detail?.versions.filter((v) => v.version !== detail.currentVersion) ?? []
 
+  /** A refused save may mean someone else saved first: load their version, so the next try can work. */
+  async function save(params: Record<string, number>, baseVersion: number, edits?: Model3dEdit[]) {
+    try {
+      setDetail(await rebuildModel3dArtifact(artifactId, params, baseVersion, edits))
+    } catch (err) {
+      await getRichArtifact(artifactId).then(setDetail, () => {})
+      throw err
+    }
+    onRebuilt()
+  }
+
   async function rebuild(params: Record<string, number>) {
     if (!detail) return
     setRebuilding(true)
     try {
-      setDetail(await rebuildModel3dArtifact(artifactId, params, detail.currentVersion))
-      onRebuilt()
+      await save(params, detail.currentVersion)
     } finally {
       setRebuilding(false)
     }
@@ -149,8 +171,7 @@ export function Model3dWorkspace({
   async function saveEdits(edits: Model3dEdit[]) {
     if (!detail) return
     // No new setting values: the rebuild keeps the ones the model has.
-    setDetail(await rebuildModel3dArtifact(artifactId, {}, detail.currentVersion, edits))
-    onRebuilt()
+    await save({}, detail.currentVersion, edits)
   }
 
   return (

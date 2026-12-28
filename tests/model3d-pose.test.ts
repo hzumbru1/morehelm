@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as THREE from '../node_modules/three/build/three.module.js'
 import { editPose, jointMatrix, poseBox } from '../apps/web/src/model3d-pose.ts'
 
@@ -41,4 +42,13 @@ test('a hinge turns about its own line and a slide moves along its axis', () => 
   const hinge = { name: 'h', type: 'hinge' as const, parts: ['lid'], origin: [0, 10, 0] as [number, number, number], axis: [2, 0, 0] as [number, number, number], min: 0, max: 90 }
   near(new THREE.Vector3(0, 0, 0).applyMatrix4(jointMatrix(hinge, 90)), [0, 10, -10])
   near(new THREE.Vector3(1, 1, 1).applyMatrix4(jointMatrix({ ...hinge, type: 'slide', axis: [0, 5, 0] }, 7)), [1, 8, 1])
+})
+
+test('the hinge the agent is shown as an example opens its lid upwards', () => {
+  const guidance = readFileSync(new URL('../apps/server/src/cad-mcp.ts', import.meta.url), 'utf8')
+  const [, axis] = guidance.match(/"origin": \(0, D\/2, H\), "axis": \(([^)]*)\)/)!
+  const hinge = { name: 'Lid', type: 'hinge' as const, parts: ['lid'], origin: [0, 20, 10] as [number, number, number], axis: axis!.split(',').map(Number) as [number, number, number], min: 0, max: 110 }
+  // The front edge of a lid that is centred on the origin, as build123d boxes are.
+  const front = new THREE.Vector3(0, -20, 10).applyMatrix4(jointMatrix(hinge, 90))
+  near(front, [0, 20, 50])
 })

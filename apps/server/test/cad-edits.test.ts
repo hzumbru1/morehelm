@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { parseModel3dManifest } from '@morehelm/shared'
 import { appendHandEdits, parseHandEdits } from '../src/cad-edits.js'
@@ -43,6 +44,40 @@ describe('hand edits', () => {
     expect(script.startsWith('result = Box(1, 2, 3)\n')).toBe(true)
     expect(script).toContain('# Hand edits')
     expect(script).toContain('{"op":"move","part":"lid","by":[5,0,0]}')
+  })
+})
+
+// Just enough of build123d to run the appended script for a move, without the CAD image.
+const BUILD123D_STUB = `
+import sys, types
+class Vector(tuple):
+    def __new__(cls, x=0, y=0, z=0): return super().__new__(cls, (x, y, z))
+    def __add__(self, o): return Vector(*[a + b for a, b in zip(self, o)])
+    def __sub__(self, o): return Vector(*[a - b for a, b in zip(self, o)])
+class Shape:
+    label, children = "", ()
+    def solids(self): return [self]
+    def moved(self, at): return self
+    def bounding_box(self):
+        return types.SimpleNamespace(center=lambda: Vector(), size=None)
+class Compound(Shape):
+    def __init__(self, children=()): self.children = list(children)
+b = types.ModuleType("build123d")
+b.__dict__.update(Vector=Vector, Shape=Shape, Compound=Compound, Location=lambda v: v, Axis=None, Box=None, Cylinder=None, Pos=None, scale=None)
+sys.modules["build123d"] = b
+`
+
+describe('a joint follows its main part when that part is moved by hand', () => {
+  it.each([
+    ['a list of parts and no origin', '{"parts": ["lid"]}'],
+    ['one part given as text', '{"parts": "lid", "origin": (0, 0, 0)}'],
+  ])('with %s', (_, joint) => {
+    const script = appendHandEdits(
+      `${BUILD123D_STUB}\nlid = Shape(); lid.label = "lid"\nJOINTS = [${joint}]\nresult = Compound([lid])`,
+      parseHandEdits([{ op: 'move', part: 'lid', by: [5, 0, 1] }], parts),
+    )
+    const out = execFileSync('python3', ['-I', '-c', `${script}\nprint(list(JOINTS[0]["origin"]))`])
+    expect(out.toString().trim()).toBe('[5, 0, 1]')
   })
 })
 

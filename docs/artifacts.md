@@ -417,7 +417,8 @@ In the full-screen view, **Edit** moves, turns and resizes a part, adds a box or
 a cylinder, and drills a round hole, all by typing millimetres and degrees in
 the model's own X, Y and Z (Z is up). Changes show on screen first. **Undo
 last** and **Discard** drop them; **Save as new version** builds them. Closing
-the view with unsaved changes asks first.
+the view with unsaved changes asks first. While changes are unsaved, a model the
+AI has just made, or another model's card, does not take this view's place.
 
 - A saved change is added to the end of the model's build123d script, under a
   "Hand edits" heading. Parameter sliders keep working, and the AI reads the

@@ -1285,15 +1285,18 @@ export function Model3dViewer({
           sceneCtrl.framedKey = key ?? null
         }
 
-        const declared = new Map((manifestRef.current.geometry.parts ?? []).map((p) => [p.id, p.name]))
+        // Node names lose characters such as dots. The declared sizes are exact; the drawn mesh is not.
+        const declared = new Map(
+          (manifestRef.current.geometry.parts ?? []).map((p) => [THREE.PropertyBinding.sanitizeNodeName(p.id), p]),
+        )
         setLoadedParts(
           [...parts].map(([name, part]) => {
             const extent = part.box.getSize(new THREE.Vector3())
             return {
               name,
-              label: declared.get(name) ?? name,
+              label: declared.get(name)?.name ?? name,
               color: part.color,
-              boundsLabel: formatModel3dBoundsMm({ x: extent.x, y: extent.y, z: extent.z }),
+              boundsLabel: formatModel3dBoundsMm(declared.get(name)?.boundsMm ?? { x: extent.x, y: extent.y, z: extent.z }),
             }
           }),
         )
@@ -1449,10 +1452,13 @@ export function Model3dViewer({
     const all = new Map([...meshes, ...added])
     const targets: EditTarget[] = [...all].map(([id, found]) => {
       const box = poseBox(found, matrices.get(id) ?? new THREE.Matrix4())
+      const part = declared.find((p) => p.id === id)
+      const reshaped = edits.some((e) => (e.op === 'rotate' || e.op === 'resize') && e.part === id)
+      const exact = reshaped ? undefined : part?.boundsMm
       return {
         id,
-        label: declared.find((p) => p.id === id)?.name ?? id,
-        size: box.getSize(new THREE.Vector3()).toArray(),
+        label: part?.name ?? id,
+        size: exact ? [exact.x, exact.y, exact.z] : box.getSize(new THREE.Vector3()).toArray(),
         centre: box.getCenter(new THREE.Vector3()).toArray(),
       }
     })
@@ -1494,6 +1500,15 @@ export function Model3dViewer({
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
   }, [playing, playable])
+
+  // Measured points belong to the pose they were picked in.
+  useEffect(() => {
+    const ctrl = controllerRef.current
+    if (!ctrl) return
+    ctrl.measurePoints = []
+    drawMeasure(ctrl)
+    setMeasureLabel('')
+  }, [jointValues])
 
   const unsaved = edits.length > 0
   useEffect(() => {

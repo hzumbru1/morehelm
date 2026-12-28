@@ -712,7 +712,7 @@ export function App() {
       const scriptSnippet = parsed?.source.script?.trim()
         ? `\n\nCurrent build123d script:\n\`\`\`python\n${
             parsed.source.script.length > 8_000
-              ? `${parsed.source.script.slice(0, 8_000)}\n# ...(truncated)`
+              ? `${parsed.source.script.slice(0, 8_000)}\n# ...(truncated: call cad_get_model for the full script before changing it)`
               : parsed.source.script
           }\n\`\`\``
         : ''

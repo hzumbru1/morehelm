@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
 import type {
   Artifact,
@@ -827,6 +827,10 @@ export function Chat({
   /** The 3D model open full screen, if any. */
   const [modelFocusId, setModelFocusId] = useState<string | null>(null)
   const [modelChatOpen, setModelChatOpen] = useState(false)
+  const modelUnsavedRef = useRef(false)
+  const setModelUnsaved = useCallback((unsaved: boolean) => {
+    modelUnsavedRef.current = unsaved
+  }, [])
   /** The part selected in that view; the next message is about it. */
   const [modelSelection, setModelSelection] = useState<Model3dSelection | null>(null)
   /** Stored 3D CAD artifacts linked to this conversation (synced with ArtifactsPanel & counts). */
@@ -994,8 +998,8 @@ export function Chat({
     if (brandNew.length === 0) return
     if (userClosedArtifactsRef.current) return
     const newest = brandNew[0]!
-    // Already full screen: show the new model there.
-    setModelFocusId((current) => (current ? newest.id : current))
+    // Already full screen: show the new model there, unless that would drop unsaved hand edits.
+    setModelFocusId((current) => (current && !modelUnsavedRef.current ? newest.id : current))
     setSelectedArtifactId(`stored3d:${newest.id}`)
     setWorkspaceTab('artifacts')
     setWorkspaceOpen(true)
@@ -1502,7 +1506,8 @@ export function Chat({
   }, [initialModelId])
 
   function openModel(id: string) {
-    setModelFocusId(id)
+    // Unsaved hand edits keep the model that has them; Close asks before dropping them.
+    if (!modelUnsavedRef.current) setModelFocusId(id)
     setModelChatOpen(false)
   }
 
@@ -3220,6 +3225,7 @@ export function Chat({
           onClose={() => setModelFocusId(null)}
           onRebuilt={() => setStored3dRefreshKey((key) => key + 1)}
           onSelect={setModelSelection}
+          onUnsaved={setModelUnsaved}
         />
       ) : null}
       <div className="chat-column">
