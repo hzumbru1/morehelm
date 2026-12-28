@@ -530,7 +530,7 @@ export function registerDeviceGrantRoutes(
             await tx.run(
               `UPDATE queued_prompts
                   SET status = 'failed', error = 'device access grant ended', resolved_at = $1
-                WHERE org_id = $2 AND user_id = $3 AND device_id = $4 AND status = 'queued'`,
+                WHERE org_id = $2 AND user_id = $3 AND device_id = $4 AND status IN ('queued', 'paused')`,
               [now, session.org.id, existing.grantee_user_id, device.id],
             )
             await tx.run(

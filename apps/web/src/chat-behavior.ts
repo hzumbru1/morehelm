@@ -30,9 +30,9 @@ export function composerSubmitAction(input: {
   text: string
   attachmentCount: number
   running: boolean
-}): 'send' | 'busy' | 'empty' {
+}): 'send' | 'queue' | 'empty' {
   if (!input.text.trim() && input.attachmentCount === 0) return 'empty'
-  return input.running ? 'busy' : 'send'
+  return input.running ? 'queue' : 'send'
 }
 
 /**

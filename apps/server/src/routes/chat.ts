@@ -122,7 +122,15 @@ import {
 } from '../default-workspace.js'
 import { loadDeviceForUse } from '../device-access.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
-import { checkConversationDeviceHealth, enqueuePrompt } from '../offline-queue.js'
+import {
+  checkConversationDeviceHealth,
+  enqueuePrompt,
+  drainQueuedPrompts,
+  findQueuedPrompt,
+  listQueuedPrompts,
+  pauseQueuedPrompts,
+  promoteQueuedPrompt,
+} from '../offline-queue.js'
 import { reconcileResearchRuns } from '../research.js'
 import { hasPendingRecovery } from '../account-recovery.js'
 import {
@@ -1088,6 +1096,7 @@ export function registerChatRoutes(
     if (state.registryEntry) {
       registry.unregisterIf(state.conversationId, state.registryEntry)
     }
+    sendNextQueued(state.conversationId)
 
     // Reconcile any research run bound to this conversation as soon as its
     // durable finished_runs row lands (best-effort, non-blocking).
@@ -1602,13 +1611,26 @@ export function registerChatRoutes(
    * harness's own shutdown then closes the ACP session and releases
    * the device-side session.
    */
-  function cancelRun(state: RunState): void {
+  /** Send this chat's next queued prompt now rather than on the scheduler's next tick. */
+  function sendNextQueued(conversationId: string): void {
+    void drainQueuedPrompts(db, { startRun, runs: registry }, new Date(), conversationId).catch(
+      (err: unknown) => app.log.error({ err }, 'failed to send the queued prompt'),
+    )
+  }
+
+  function cancelRun(state: RunState, { pauseQueue = true } = {}): void {
     // A run whose terminal event already landed is finishing, not live:
     // its outcome is decided and finishRun is persisting it (the
     // registry entry now outlives that persistence). Cancelling here
     // could only rewrite the outcome, so it is a no-op.
     if (state.finished) return
     if (state.outcome === null) state.outcome = 'cancelled'
+    // Chained into `writes` so finishRun sees the pause before it looks for a next prompt.
+    if (pauseQueue) {
+      state.writes = state.writes
+        .then(() => pauseQueuedPrompts(db, state.conversationId))
+        .catch((err: unknown) => app.log.error({ err }, 'failed to pause queued prompts'))
+    }
     // Clear pending permissions synchronously before telling the harness to
     // cancel so a cancelled run can never accept permission responses during
     // its shutdown grace window.
@@ -1696,13 +1718,17 @@ export function registerChatRoutes(
       // with no health verdict: mock/local) takes the exact path it
       // always did, with no queue hop.
       const queueIfOffline = parseQueueIfOffline(body.queueIfOffline)
-      if (
-        queueIfOffline &&
-        !runs.has(conversation.id) &&
-        !registry.isStartReserved(conversation.id)
-      ) {
-        const health = await checkConversationDeviceHealth(db, session.org.id, conversation)
-        if (health.applicable && !health.available) {
+      // `whileBusy: 'queue'` holds the prompt behind a live reply; without it that stays a 409.
+      if (body.whileBusy !== undefined && body.whileBusy !== 'queue') {
+        throw new BadRequestError("whileBusy must be 'queue'")
+      }
+      const busy = runs.has(conversation.id) || registry.isStartReserved(conversation.id)
+      const behindRun = busy && body.whileBusy === 'queue'
+      if (behindRun || (queueIfOffline && !busy)) {
+        const health = behindRun
+          ? null
+          : await checkConversationDeviceHealth(db, session.org.id, conversation)
+        if (behindRun || (health!.applicable && !health!.available)) {
           if (!text && attachmentIds.length === 0) {
             throw new BadRequestError('text is required (or attach a file)')
           }
@@ -1720,6 +1746,8 @@ export function registerChatRoutes(
             attachmentIds,
             ip: clientIp(request),
           })
+          // The reply may have ended while this was being stored.
+          if (behindRun) sendNextQueued(conversation.id)
           return reply
             .code(202)
             .send({ ok: true, queued: true, conversationId: conversation.id, queuedPrompt })
@@ -3638,11 +3666,50 @@ export function registerChatRoutes(
       const state = runs.get(conversation.id)
       if (!state) throw new NotFoundError('no active run for this conversation')
       cancelRun(state)
+      await state.writes
       return reply.send({ ok: true, conversationId: conversation.id })
     } catch (err) {
       return sendError(reply, err)
     }
   })
+
+  /**
+   * "Send now" on a queued prompt. No agent protocol here takes input into a
+   * running turn, so a live reply is stopped first and this prompt goes next.
+   */
+  app.post(
+    '/api/conversations/:id/queued-prompts/:queueId/send',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        if (conversation.archived_at) {
+          throw new ConflictError('this conversation is archived; restore it before sending new prompts')
+        }
+        const { queueId } = request.params as { queueId: string }
+        const row = await findQueuedPrompt(db, session.org.id, conversation.id, queueId)
+        if (!row) throw new NotFoundError('queued prompt not found')
+        if (row.status !== 'queued' && row.status !== 'paused') {
+          throw new ConflictError(`queued prompt is already ${row.status}`)
+        }
+        await promoteQueuedPrompt(db, conversation.id, row.id)
+        const state = runs.get(conversation.id)
+        if (state) cancelRun(state, { pauseQueue: false })
+        else await drainQueuedPrompts(db, { startRun, runs: registry }, new Date(), conversation.id)
+        return reply.send({
+          ok: true,
+          queuedPrompts: await listQueuedPrompts(db, session.org.id, conversation.id),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   return {
     startRun,

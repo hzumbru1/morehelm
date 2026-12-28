@@ -125,7 +125,7 @@ export async function endDeviceGrant(
           SET status = 'failed',
               error = $1,
               resolved_at = $2
-        WHERE org_id = $3 AND user_id = $4 AND device_id = $5 AND status = 'queued'`,
+        WHERE org_id = $3 AND user_id = $4 AND device_id = $5 AND status IN ('queued', 'paused')`,
       [
         `device access grant ended (${input.reason})`,
         now,

@@ -1090,6 +1090,13 @@
   border-left-color: var(--border-strong);
 }
 
+.queued-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .message.hidden-msg .msg-role,
 .message.hidden-msg .msg-content {
   color: var(--muted);

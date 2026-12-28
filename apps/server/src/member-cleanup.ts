@@ -231,7 +231,7 @@ export async function cleanupOrgMemberData(
         SET status = 'failed',
             error = 'member removed from organization',
             resolved_at = $1
-      WHERE org_id = $2 AND user_id = $3 AND status = 'queued'`,
+      WHERE org_id = $2 AND user_id = $3 AND status IN ('queued', 'paused')`,
     [now, orgId, userId],
   )
   // An inactive link, created if there wasn't one (#67). This is the
@@ -422,7 +422,7 @@ export async function cleanupOrgMemberData(
             error = 'device owner removed from organization',
             resolved_at = $1
       WHERE org_id = $2
-        AND status = 'queued'
+        AND status IN ('queued', 'paused')
         AND device_id IN (
               SELECT id FROM devices WHERE org_id = $2 AND owner_user_id = $3
             )`,

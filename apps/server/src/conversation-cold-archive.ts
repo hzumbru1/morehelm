@@ -405,7 +405,7 @@ export async function coldArchiveConversation(
       const busy = await tx.get<{ x: number }>(
         `SELECT 1 AS x WHERE EXISTS (
                   SELECT 1 FROM queued_prompts
-                   WHERE conversation_id = $1 AND status = 'queued')
+                   WHERE conversation_id = $1 AND status IN ('queued', 'paused'))
               OR EXISTS (
                   SELECT 1 FROM research_runs
                    WHERE conversation_id = $1 AND status = 'running')`,

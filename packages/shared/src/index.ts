@@ -885,7 +885,7 @@ export interface BranchSelectResult {
  * (`error` says why); `cancelled` is only reported by the cancel
  * endpoint's response — cancelled rows are deleted, not stored.
  */
-export type QueuedPromptStatus = 'queued' | 'started' | 'expired' | 'failed' | 'cancelled'
+export type QueuedPromptStatus = 'queued' | 'paused' | 'started' | 'expired' | 'failed' | 'cancelled'
 
 /**
  * One prompt queued for an offline device (`GET

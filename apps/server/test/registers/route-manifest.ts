@@ -342,6 +342,9 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/conversations/:id/queued-prompts', 'Queued prompts in a conversation the caller may see.'),
   session('DELETE', '/api/conversations/:id/queued-prompts/:queueId', 'A queued prompt the caller queued, or a stuck one an org admin cancels without reading the conversation.'),
 
+  // routes/chat.ts
+  session('POST', '/api/conversations/:id/queued-prompts/:queueId/send', 'Creator only: stops a live reply and sends one of their queued prompts next.'),
+
   // routes/attachments.ts
   session('POST', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
   session('GET', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),

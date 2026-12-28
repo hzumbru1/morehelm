@@ -2524,6 +2524,8 @@ function browserTimeZone(): { timeZone: string } {
 export interface SendPromptOptions {
   effort?: PromptEffort
   responseStyle?: PromptResponseStyle
+  /** Hold the message behind a reply that is still running instead of being refused. */
+  whileBusy?: 'queue'
 }
 
 export function sendPrompt(
@@ -2537,6 +2539,7 @@ export function sendPrompt(
     ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
     ...(options?.effort ? { effort: options.effort } : {}),
     ...(options?.responseStyle ? { responseStyle: options.responseStyle } : {}),
+    ...(options?.whileBusy ? { whileBusy: options.whileBusy } : {}),
     ...browserTimeZone(),
   })
 }
@@ -2552,6 +2555,17 @@ export function listQueuedPrompts(conversationId: string): Promise<QueuedPrompt[
   return request<unknown>(
     `/api/conversations/${encodeURIComponent(conversationId)}/queued-prompts`,
   ).then((data) => unwrapList<QueuedPrompt>(data, 'queuedPrompts'))
+}
+
+/** Send a queued prompt next, stopping the live reply if there is one. */
+export function sendQueuedPrompt(
+  conversationId: string,
+  queueId: string,
+): Promise<{ ok: boolean; queuedPrompts: QueuedPrompt[] }> {
+  return post(
+    `/api/conversations/${encodeURIComponent(conversationId)}/queued-prompts/${encodeURIComponent(queueId)}/send`,
+    {},
+  )
 }
 
 /**

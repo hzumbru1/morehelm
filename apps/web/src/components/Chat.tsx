@@ -44,6 +44,7 @@ import {
   branchConversationMessage,
   cancelEphemeralRun,
   cancelQueuedPrompt,
+  sendQueuedPrompt,
   cancelRun,
   consumePendingScreenshot,
   conversationExportUrl,
@@ -1105,6 +1106,8 @@ export function Chat({
       })
 
     setQueuedPrompts([])
+    waitingIdsRef.current = []
+    followNextRef.current = false
     setAvailablePrompts([])
     setSlashIndex(0)
     setSlashDismissedFor(null)
@@ -1581,7 +1584,7 @@ export function Chat({
     if (!syncFollowOutput(pane)) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
     lastScrollTopRef.current = pane.scrollTop
-  }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories])
+  }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories, queuedPrompts])
 
   // Search deep link: once the history containing the target message has
   // loaded, scroll it into view, flash it, and hand the scroll back.
@@ -1645,11 +1648,84 @@ export function Chat({
   }
 
   /** Cancel one queued prompt; the server removes it and we drop it locally. */
+  async function handleSendQueued(item: QueuedPrompt) {
+    if (queueBusyId) return
+    setQueueBusyId(item.id)
+    setError('')
+    try {
+      const result = await sendQueuedPrompt(conversation.id, item.id)
+      setQueuedPrompts(result.queuedPrompts)
+    } catch (err) {
+      setError(errorMessage(err))
+      void reloadQueuedPrompts()
+    } finally {
+      setQueueBusyId(null)
+    }
+  }
+
+  /** Add to the server's queue behind the reply that is running. */
+  async function queuePrompt(text: string, attachments: ChatAttachment[]) {
+    setError('')
+    const generation = streamGenerationRef.current
+    try {
+      const result = await sendPrompt(
+        conversation.id,
+        text,
+        attachments.map((attachment) => attachment.id),
+        { whileBusy: 'queue' },
+      )
+      if (streamGenerationRef.current !== generation) return
+      const { queuedPrompt } = result
+      if (queuedPrompt) setQueuedPrompts((current) => [...current, queuedPrompt])
+      // The reply ended first, so the message started a run of its own.
+      else followActiveRun()
+    } catch (err) {
+      if (streamGenerationRef.current !== generation) return
+      setError(errorMessage(err))
+      setInput((current) => restoredDraft(text, current))
+      setPendingAttachments((current) => [...attachments, ...current])
+    }
+  }
+
+  // A queued prompt that leaves the list has become the next turn: show its run.
+  const waitingIdsRef = useRef<string[]>([])
+  const followNextRef = useRef(false)
+  useEffect(() => {
+    const mine = queuedPrompts.filter((item) => item.conversationId === conversation.id)
+    if (waitingIdsRef.current.some((id) => !mine.some((item) => item.id === id))) followNextRef.current = true
+    waitingIdsRef.current = mine
+      .filter((item) => item.status === 'queued' || item.status === 'paused')
+      .map((item) => item.id)
+    if (running) return
+    if (followNextRef.current) {
+      followNextRef.current = false
+      followActiveRun()
+      return
+    }
+    if (!mine.some((item) => item.status === 'queued')) return
+    let stale = false
+    const timer = window.setTimeout(() => {
+      listQueuedPrompts(conversation.id)
+        .then((list) => {
+          if (!stale) setQueuedPrompts(list)
+        })
+        .catch(() => {
+          /* the next run or reload reads the list again */
+        })
+    }, 2000)
+    return () => {
+      stale = true
+      window.clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedPrompts, running, conversation.id])
+
   async function handleCancelQueued(item: QueuedPrompt) {
     if (queueBusyId) return
     setQueueBusyId(item.id)
     try {
       await cancelQueuedPrompt(conversation.id, item.id)
+      waitingIdsRef.current = waitingIdsRef.current.filter((id) => id !== item.id)
       setQueuedPrompts((current) => current.filter((entry) => entry.id !== item.id))
     } catch (err) {
       setError(errorMessage(err))
@@ -2117,13 +2193,18 @@ export function Chat({
       attachmentCount: attachments.length,
       running: runningRef.current,
     })
-    if (action === 'busy') setBusyNotice(true)
-    if (action !== 'send') return
+    // Temporary chats have no server queue; the message waits in the box.
+    if (action === 'queue' && conversation.ephemeral) {
+      setBusyNotice(true)
+      return
+    }
+    if (action === 'empty') return
     setInput('')
     setPendingAttachments([])
     // A slash command must stay at the start of the message.
     const about = modelSelection && !text.startsWith('/') ? describeModel3dSelection(modelSelection) : undefined
-    await submitPromptText(text, attachments, { context: about })
+    if (action === 'queue') await queuePrompt(about ? `${about}\n\n${text}` : text, attachments)
+    else await submitPromptText(text, attachments, { context: about })
   }
 
   async function submitPromptText(
@@ -3402,43 +3483,6 @@ export function Chat({
 
         {trailingCheckpoints.map(renderCheckpoint)}
 
-        {queuedPrompts.map((item) => (
-          <article key={item.id} className="message user queued">
-            <MessageAvatar role="user" />
-            <div className="msg-body">
-              <div className="msg-head">
-                <span className="msg-role">user</span>
-            {item.status === 'queued' ? (
-              <span className="badge" title={`Queued at ${new Date(item.createdAt).toLocaleString()}; expires ${new Date(item.expiresAt).toLocaleString()}`}>
-                Queued — will send when {device?.name ?? 'the device'} is back
-              </span>
-            ) : item.status === 'expired' ? (
-              <span className="badge" title="The device did not come back within 24 hours">
-                Expired — not sent
-              </span>
-            ) : (
-              <span className="badge" title={item.error ?? undefined}>
-                Could not send{item.error ? ` — ${item.error}` : ''}
-              </span>
-            )}
-              </div>
-              <div className="msg-content">
-            {item.text}
-            {item.status === 'queued' ? (
-              <button
-                type="button"
-                className="ghost small"
-                disabled={queueBusyId === item.id}
-                onClick={() => void handleCancelQueued(item)}
-              >
-                {queueBusyId === item.id ? 'Cancelling…' : 'Cancel'}
-              </button>
-            ) : null}
-              </div>
-            </div>
-          </article>
-        ))}
-
         {lastRewind ? (
           <div className="rewind-result" role="status">
             <strong>Rewind complete.</strong> Restored {lastRewind.restored.length} file(s),
@@ -3619,6 +3663,63 @@ export function Chat({
         ))}
 
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
+
+        {queuedPrompts.map((item) => {
+          const waiting = item.status === 'queued' || item.status === 'paused'
+          return (
+            <article key={item.id} className="message user queued">
+              <MessageAvatar role="user" />
+              <div className="msg-body">
+                <div className="msg-head">
+                  <span className="msg-role">user</span>
+                  <span
+                    className="badge"
+                    title={
+                      waiting
+                        ? `Queued at ${new Date(item.createdAt).toLocaleString()}; expires ${new Date(item.expiresAt).toLocaleString()}`
+                        : (item.error ?? undefined)
+                    }
+                  >
+                    {item.status === 'paused'
+                      ? 'Paused, because the reply was stopped'
+                      : item.status === 'expired'
+                        ? 'Expired, not sent'
+                        : item.status === 'failed'
+                          ? `Could not send${item.error ? `: ${item.error}` : ''}`
+                          : running
+                            ? 'Queued, sends when this reply finishes'
+                            : `Queued, waiting for ${device?.name ?? 'the device'}`}
+                  </span>
+                </div>
+                <div className="msg-content">{item.text}</div>
+                {waiting && !conversation.sharedWithMe ? (
+                  <div className="queued-actions">
+                    <Button
+                      size="sm"
+                      disabled={queueBusyId !== null}
+                      title={
+                        running
+                          ? 'The agent cannot take a message mid-reply, so this stops the reply and sends now'
+                          : undefined
+                      }
+                      onClick={() => void handleSendQueued(item)}
+                    >
+                      {running ? 'Stop and send now' : 'Send now'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={queueBusyId !== null}
+                      onClick={() => void handleCancelQueued(item)}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </article>
+          )
+        })}
 
         {error ? <div className="error">{error}</div> : null}
 
@@ -3916,7 +4017,9 @@ export function Chat({
               ? 'Restore this conversation to send new messages'
               : planMode
                 ? 'Plan with the agent… (plan mode: no file edits or terminal commands)'
-                : 'Message MoreHelm… (Enter sends, Shift+Enter adds a line)'
+                : running && !conversation.ephemeral
+                  ? 'Add a follow-up… (Enter queues it behind this reply)'
+                  : 'Message MoreHelm… (Enter sends, Shift+Enter adds a line)'
           }
           disabled={Boolean(conversation.archivedAt)}
           value={input}
@@ -4069,12 +4172,13 @@ export function Chat({
                   <rect x="6" y="6" width="12" height="12" />
                 </svg>
               </button>
-            ) : (
+            ) : null}
+            {!running || (!conversation.ephemeral && (input.trim() || pendingAttachments.length > 0)) ? (
               <button
                 type="submit"
                 className="composer-send-btn primary"
-                aria-label="Send"
-                title="Send message"
+                aria-label={running ? 'Queue message' : 'Send'}
+                title={running ? 'Queue behind this reply' : 'Send message'}
                 disabled={
                   Boolean(conversation.archivedAt) ||
                   (!input.trim() && pendingAttachments.length === 0)
@@ -4094,7 +4198,7 @@ export function Chat({
                   <path d="M12 19V5M5 12l7-7 7 7" />
                 </svg>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </form>

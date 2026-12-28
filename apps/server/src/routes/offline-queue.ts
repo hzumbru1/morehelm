@@ -81,12 +81,12 @@ export function registerOfflineQueueRoutes(app: FastifyInstance, db: Db): void {
         if (!isOwner && !isAdmin) {
           throw new NotFoundError('queued prompt not found')
         }
-        if (row.status !== 'queued') {
+        if (row.status !== 'queued' && row.status !== 'paused') {
           throw new ConflictError(`queued prompt is already ${row.status}`)
         }
         const deleted = await db.run(
           'DELETE FROM queued_prompts WHERE id = $1 AND org_id = $2 AND status = $3',
-          [row.id, session.org.id, 'queued'],
+          [row.id, session.org.id, row.status],
         )
         if (deleted === 0) {
           throw new ConflictError('queued prompt is no longer queued')

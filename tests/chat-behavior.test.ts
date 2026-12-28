@@ -42,8 +42,8 @@ test('a transcript shorter than its pane counts as being at the bottom', () => {
 
 test('submitting during a run is reported as busy instead of being dropped silently', () => {
   assert.equal(composerSubmitAction({ text: 'hi', attachmentCount: 0, running: false }), 'send')
-  assert.equal(composerSubmitAction({ text: 'hi', attachmentCount: 0, running: true }), 'busy')
-  assert.equal(composerSubmitAction({ text: '', attachmentCount: 1, running: true }), 'busy')
+  assert.equal(composerSubmitAction({ text: 'hi', attachmentCount: 0, running: true }), 'queue')
+  assert.equal(composerSubmitAction({ text: '', attachmentCount: 1, running: true }), 'queue')
   assert.equal(composerSubmitAction({ text: '  ', attachmentCount: 0, running: true }), 'empty')
   assert.equal(composerSubmitAction({ text: '', attachmentCount: 1, running: false }), 'send')
 })

@@ -1,4 +1,4 @@
-# Offline queue
+# Prompt queue (offline and busy)
 
 Prompts sent to an **existing** conversation whose device is currently
 offline/unhealthy are queued instead of failing, and run automatically
@@ -22,9 +22,9 @@ when the device comes back.
 
 1. The conversation is resolved org-scoped as always (another org's
    conversation is a 404).
-2. If a run is already active for the conversation, the existing busy
-   behaviour (409) still rules — nothing queues behind a live run via
-   this check; queueing is for an idle conversation on a down device.
+2. If a run is already active for the conversation, the send is a 409
+   unless the body carries `whileBusy: "queue"` (the web composer does),
+   in which case it queues behind the reply. See below.
 3. The hub checks the conversation's device health with the same cached
    agent-health probe that backs conversation creation and
    `GET /api/devices/:deviceId/health` (60 s cache, 15 s probe timeout;
@@ -83,6 +83,23 @@ likewise resolve at drain time through the normal run path.
   the transcript. The list is server-side state, so queued prompts
   survive a page reload.
 
+## Behind a running reply
+
+A queued prompt goes out as the next turn as soon as the reply ends (the
+drain runs for that conversation then, without waiting for the scheduler).
+
+- **Stop pauses the queue.** Cancelling a run marks the conversation's
+  `queued` items `paused`; nothing is sent until the person asks. Paused
+  items expire after 24 h like any other.
+- **Send now.** `POST /api/conversations/:id/queued-prompts/:queueId/send`
+  (creator only) resumes the queue with that item first. If a reply is
+  running it is stopped first: ACP has no way to add input to a running
+  `session/prompt`, so there is no mid-turn steering, and the button reads
+  **Stop and send now**.
+- Per-send `effort` and `responseStyle` are not stored; a queued turn uses
+  the defaults.
+- Temporary chats have no queue.
+
 ## Drain loop
 
 `startOfflineQueueScheduler` (src/offline-queue.ts) follows the
@@ -127,8 +144,8 @@ not be sent.
 In the chat view, queued items render in the transcript as pending
 user messages:
 
-- `queued`: a "Queued — will send when \<device\> is back" badge and a
-  **Cancel** button;
+- `queued` and `paused`: a badge saying what it is waiting for, with
+  **Send now** (**Stop and send now** during a reply) and **Remove**;
 - `expired`: an "Expired — not sent" badge;
 - `failed`: a "Could not send — \<reason\>" badge.
 
