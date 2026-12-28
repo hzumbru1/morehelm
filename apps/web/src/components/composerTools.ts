@@ -65,7 +65,9 @@ export function mcpToolRows(
         id: `mcp:${srv.name}`,
         name: srv.displayName ?? srv.name,
         description: remoteDevice
-          ? 'Managed on device (Settings → Apps & tools)'
+          ? opencode
+            ? 'Managed on device (Settings → Apps & tools)'
+            : 'This agent uses the servers set up in its own program on that computer'
           : `MCP server${target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''}`,
         enabled: enabled.includes(srv.name),
         disabled: remoteDevice || !opencode,

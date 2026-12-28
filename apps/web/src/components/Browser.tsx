@@ -15,6 +15,8 @@ interface BrowserPanelProps {
   device: Device
   /** Tab buttons rendered by the shell at the start of the pane header. */
   tabs?: ReactNode
+  /** Fills the address field; the person still presses Open. */
+  initialUrl?: string
   onClose: () => void
 }
 
@@ -34,8 +36,8 @@ interface BrowserPanelProps {
  * when the pane unmounts (tab close, device switch, logout) and on the explicit
  * "Close session" button.
  */
-export function BrowserPanel({ device, tabs, onClose }: BrowserPanelProps) {
-  const [urlInput, setUrlInput] = useState('')
+export function BrowserPanel({ device, tabs, initialUrl = '', onClose }: BrowserPanelProps) {
+  const [urlInput, setUrlInput] = useState(initialUrl)
   const [targetUrl, setTargetUrl] = useState('')
   const [session, setSession] = useState<BrowserSession | null>(null)
   const [opening, setOpening] = useState(false)

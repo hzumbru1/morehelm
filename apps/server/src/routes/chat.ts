@@ -20,8 +20,10 @@ import type {
   PromptResponseStyle,
   RunOutcome,
   StreamEvent,
+  QuestionAnswers,
   Usage,
 } from '@morehelm/shared'
+import { isOwnerAgent } from '@morehelm/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
   PROMPT_EFFORTS,
@@ -120,9 +122,17 @@ import {
   resolveAndAssertLocalWorkspaceCwd,
   resolveConfiguredWorkspaceRoot,
 } from '../default-workspace.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
-import { checkConversationDeviceHealth, enqueuePrompt } from '../offline-queue.js'
+import {
+  checkConversationDeviceHealth,
+  enqueuePrompt,
+  drainQueuedPrompts,
+  findQueuedPrompt,
+  listQueuedPrompts,
+  pauseQueuedPrompts,
+  promoteQueuedPrompt,
+} from '../offline-queue.js'
 import { reconcileResearchRuns } from '../research.js'
 import { hasPendingRecovery } from '../account-recovery.js'
 import {
@@ -145,6 +155,15 @@ import {
   issueWebSearchGrant,
 } from './web-search.js'
 import { LOCAL_EXECUTION_DISABLED, isLocalExecutionAllowed } from '../device/local.js'
+import { keepAwake as defaultKeepAwake, type KeepAwake } from '../keep-awake.js'
+import {
+  INTERRUPTED_ERROR,
+  INTERRUPTED_NOTE,
+  INTERRUPTED_TOOL_NAME,
+  OPEN_RUN_SAVE_MS,
+  deleteOpenRun,
+  saveOpenRun,
+} from '../interrupted-runs.js'
 import { isInstanceAdmin } from '../settings.js'
 import {
   MEMORY_AUTO_EXTRACT_GUIDANCE,
@@ -261,6 +280,8 @@ interface RunState {
   /** Last assistant segment this run persisted, when a compaction split the reply. */
   lastAssistantMessageId: string | null
   pendingPermissions: Set<string>
+  /** Agent questions waiting for the owner; apart from permissions, so neither route answers the other. */
+  pendingQuestions: Set<string>
   /** Details of the pending permissions, keyed by request id (Mission Control / notifications). */
   pendingDetails: Map<string, PendingApproval>
   /** Pending permission metadata for fail-closed chat-scoped allowlist checks. */
@@ -376,6 +397,11 @@ interface RunState {
    * finalizing the checkpoint.
    */
   checkpointWrites: Promise<void>
+  /** Mirrors the unsaved reply into `open_runs` while the run is live. */
+  saveTimer?: NodeJS.Timeout
+  /** Set when the hub closing is what ended this run. */
+  interrupted?: boolean
+  releaseAwake?: () => void
 }
 
 interface Subscriber {
@@ -388,6 +414,9 @@ interface Subscriber {
   /** Immediate forced teardown (unshare, delete, offboarding, logout, expiry, restore). */
   revoke(): void
 }
+
+/** How long a question waits for its owner before the agent carries on without an answer. */
+const QUESTION_TIMEOUT_MS = 10 * 60_000
 
 /** How many finished-run event buffers to keep for late subscribers. */
 const RECENT_BUFFER_LIMIT = 50
@@ -457,6 +486,8 @@ export interface ChatRouteDeps {
   isRestoring?: () => boolean
   /** Optional periodic SSE re-auth interval override (ms, for tests; default 5000). */
   sseReauthIntervalMs?: number
+  /** Holds off sleep while a run is live (tests inject a recorder). */
+  keepAwake?: KeepAwake
   /** Optional warm ACP session pool shared across turns of the same conversation. */
   acpSessionPool?: AcpSessionPool<AcpSession>
 }
@@ -663,7 +694,10 @@ const MAX_BRANCH_CONTEXT_CHARS = 24_000
  * newly branched turn so the fresh ACP session sees the conversation up to the
  * branch point without altering normal linear prompt assembly.
  */
-function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string | undefined {
+function formatBranchTranscriptContext(
+  ancestors: readonly MessageRow[],
+  about = 'context for the edited message below',
+): string | undefined {
   const usable = ancestors
     .filter((row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1)
     // An unanswered or refused memory suggestion must not come back as history.
@@ -693,7 +727,7 @@ function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string
   }
   kept.reverse()
   return (
-    '[Prior conversation history on this branch (context for the edited message below):]\n' +
+    `[Prior conversation history on this branch (${about}):]\n` +
     kept.join('\n\n') +
     '\n[End of prior branch history]'
   )
@@ -935,6 +969,11 @@ export function registerChatRoutes(
     state.revokeCadMcp?.()
     state.revokeSharedModel?.()
     state.finished = true
+    clearInterval(state.saveTimer)
+    state.releaseAwake?.()
+    // A signal can reach the agent process before the hub's own cancel does.
+    if (registry.closing && state.outcome === 'failed') state.interrupted = true
+    if (state.interrupted) state.lastError = INTERRUPTED_ERROR
     runs.delete(state.conversationId)
     savingRuns.set(state.conversationId, state)
     state.pendingPermissions.clear()
@@ -984,12 +1023,25 @@ export function registerChatRoutes(
           leafAdvanced = true
         }
       }
+      if (state.interrupted) {
+        const note = await insertMessage(db, {
+          conversationId: state.conversationId,
+          role: 'system',
+          toolName: INTERRUPTED_TOOL_NAME,
+          content: INTERRUPTED_NOTE,
+          parentMessageId: state.activeLeafMessageId,
+        })
+        state.activeLeafMessageId = note.id
+        leafAdvanced = true
+      }
       if (leafAdvanced) {
         await db.run(
           'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
           [state.activeLeafMessageId, nowIso(), state.conversationId, state.orgId, state.userId],
         )
       }
+      // The reply is saved; a failure above leaves the row to be recovered.
+      await deleteOpenRun(db, state.runId, state.orgId, state.userId)
       // Take the model's title after the first reply, with a compare-and-set on
       // the automatic one so a rename by the user (before or during the run) is
       // never overwritten. Without a title, the one from the first message stays.
@@ -1088,6 +1140,7 @@ export function registerChatRoutes(
     if (state.registryEntry) {
       registry.unregisterIf(state.conversationId, state.registryEntry)
     }
+    sendNextQueued(state.conversationId)
 
     // Reconcile any research run bound to this conversation as soon as its
     // durable finished_runs row lands (best-effort, non-blocking).
@@ -1102,17 +1155,18 @@ export function registerChatRoutes(
       // so their actions disappear, then tell the owner how the run ended.
       // A run the owner cancelled themselves needs no notification.
       await resolveApprovalNotifications(db, state.conversationId)
-      if (outcome !== 'cancelled') {
+      if (outcome !== 'cancelled' || state.interrupted) {
+        const failed = outcome === 'failed' || state.interrupted === true
         await createNotification(db, {
           userId: state.userId,
           orgId: state.orgId,
-          type: outcome === 'failed' ? 'run_failed' : 'run_finished',
+          type: failed ? 'run_failed' : 'run_finished',
           title:
-            outcome === 'failed'
+            failed
               ? `Run failed — ${state.conversationTitle}`
               : `Run finished — ${state.conversationTitle}`,
           body:
-            outcome === 'failed'
+            failed
               ? `${state.deviceName}: ${state.lastError ?? 'the run failed'}`
               : `${state.deviceName}: the run completed.`,
           conversationId: state.conversationId,
@@ -1339,6 +1393,29 @@ export function registerChatRoutes(
             app.log.error({ err }, 'failed to create the approval notification')
           })
       }
+    }
+
+    if (event.type === 'question.request') {
+      state.pendingQuestions.add(event.id)
+      state.writes = state.writes
+        .then(async () => {
+          await createNotification(db, {
+            userId: state.userId,
+            orgId: state.orgId,
+            type: 'approval_needed',
+            title: `Question for you — ${state.conversationTitle}`,
+            // The question itself stays in the chat: notifications reach lock screens.
+            body: `${state.deviceName}: the agent is waiting for an answer.`,
+            conversationId: state.conversationId,
+            conversationTitle: state.conversationTitle,
+            deviceName: state.deviceName,
+          })
+        })
+        .catch((err: unknown) => {
+          app.log.error({ err }, 'failed to create the question notification')
+        })
+    } else if (event.type === 'question.resolved') {
+      state.pendingQuestions.delete(event.id)
     }
 
     state.events.push(eventToEmit)
@@ -1602,13 +1679,29 @@ export function registerChatRoutes(
    * harness's own shutdown then closes the ACP session and releases
    * the device-side session.
    */
-  function cancelRun(state: RunState): void {
+  /** Send this chat's next queued prompt now rather than on the scheduler's next tick. */
+  function sendNextQueued(conversationId: string): void {
+    void drainQueuedPrompts(db, { startRun, runs: registry }, new Date(), conversationId).catch(
+      (err: unknown) => app.log.error({ err }, 'failed to send the queued prompt'),
+    )
+  }
+
+  function cancelRun(state: RunState, { pauseQueue = true } = {}): void {
     // A run whose terminal event already landed is finishing, not live:
     // its outcome is decided and finishRun is persisting it (the
     // registry entry now outlives that persistence). Cancelling here
     // could only rewrite the outcome, so it is a no-op.
     if (state.finished) return
-    if (state.outcome === null) state.outcome = 'cancelled'
+    if (state.outcome === null) {
+      state.outcome = 'cancelled'
+      if (registry.closing) state.interrupted = true
+    }
+    // Chained into `writes` so finishRun sees the pause before it looks for a next prompt.
+    if (pauseQueue) {
+      state.writes = state.writes
+        .then(() => pauseQueuedPrompts(db, state.conversationId))
+        .catch((err: unknown) => app.log.error({ err }, 'failed to pause queued prompts'))
+    }
     // Clear pending permissions synchronously before telling the harness to
     // cancel so a cancelled run can never accept permission responses during
     // its shutdown grace window.
@@ -1696,13 +1789,17 @@ export function registerChatRoutes(
       // with no health verdict: mock/local) takes the exact path it
       // always did, with no queue hop.
       const queueIfOffline = parseQueueIfOffline(body.queueIfOffline)
-      if (
-        queueIfOffline &&
-        !runs.has(conversation.id) &&
-        !registry.isStartReserved(conversation.id)
-      ) {
-        const health = await checkConversationDeviceHealth(db, session.org.id, conversation)
-        if (health.applicable && !health.available) {
+      // `whileBusy: 'queue'` holds the prompt behind a live reply; without it that stays a 409.
+      if (body.whileBusy !== undefined && body.whileBusy !== 'queue') {
+        throw new BadRequestError("whileBusy must be 'queue'")
+      }
+      const busy = runs.has(conversation.id) || registry.isStartReserved(conversation.id)
+      const behindRun = busy && body.whileBusy === 'queue'
+      if (behindRun || (queueIfOffline && !busy)) {
+        const health = behindRun
+          ? null
+          : await checkConversationDeviceHealth(db, session.org.id, conversation)
+        if (behindRun || (health!.applicable && !health!.available)) {
           if (!text && attachmentIds.length === 0) {
             throw new BadRequestError('text is required (or attach a file)')
           }
@@ -1720,10 +1817,26 @@ export function registerChatRoutes(
             attachmentIds,
             ip: clientIp(request),
           })
+          // The reply may have ended while this was being stored.
+          if (behindRun) sendNextQueued(conversation.id)
           return reply
             .code(202)
             .send({ ok: true, queued: true, conversationId: conversation.id, queuedPrompt })
         }
+      }
+
+      // Continue after an interrupted reply: the agent session died with the
+      // hub, so the new one is told what was said.
+      let history: string | undefined
+      if (body.continueInterrupted === true) {
+        const tree = resolveMessageTree(
+          await listMessageRows(db, conversation.id),
+          conversation.active_leaf_message_id ?? null,
+        )
+        history = formatBranchTranscriptContext(
+          collectAncestorMessages(tree, conversation.active_leaf_message_id ?? null),
+          'earlier messages, the last reply cut off',
+        )
       }
 
       const started = await startRunInternal({
@@ -1731,6 +1844,7 @@ export function registerChatRoutes(
         conversation,
         text,
         attachmentIds,
+        ...(history ? { branchTranscriptContext: history, forceColdSession: true } : {}),
         ...(effort ? { effort } : {}),
         ...(responseStyle ? { responseStyle } : {}),
         timeZone: body.timeZone,
@@ -2175,6 +2289,7 @@ export function registerChatRoutes(
         ...harnessOptions,
         ...(allowedModels && allowedModels.length > 0 ? { allowedModels } : {}),
         approvalMode: conversationApprovalMode,
+        questionTimeoutMs: QUESTION_TIMEOUT_MS,
         deviceSandboxMode,
         allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
         isAutoApproveUnsandboxedAllowed: async () => {
@@ -2773,7 +2888,7 @@ export function registerChatRoutes(
       if (input.forceColdSession) {
         await deps.acpSessionPool?.disposeForConversation(actor.orgId, conversation.id)
       }
-      if (conversation.harness === 'opencode' && deps.acpSessionPool) {
+      if (conversation.harness !== 'mock' && deps.acpSessionPool) {
         const mcpSignature = computeMcpSignature(runMcpServers)
         // A warm agent read its config at start, so it must not be reused
         // after a model was loaded again at another size.
@@ -3008,6 +3123,7 @@ export function registerChatRoutes(
         deferredCompactionNotes: [],
         lastAssistantMessageId: null,
         pendingPermissions: new Set(),
+        pendingQuestions: new Set(),
         pendingDetails: new Map(),
         pendingMeta: new Map(),
         connectorApprovalIds: new Set(),
@@ -3108,6 +3224,7 @@ export function registerChatRoutes(
         scheduledTaskName: state.scheduledTaskName,
         startedAt: now,
         pendingApprovals: () => [...state.pendingDetails.values()],
+        hasPendingQuestion: () => state.pendingQuestions.size > 0,
         isFinished: () => state.finished,
         outcome: () => state.outcome,
         answerPermission: (requestId, optionId) =>
@@ -3120,6 +3237,40 @@ export function registerChatRoutes(
       registry.register(registryEntry)
       registry.releaseStart(conversation.id)
       handedOff = true
+
+      const saveReply = () => {
+        state.writes = state.writes
+          .then(() =>
+            saveOpenRun(db, {
+              runId: state.runId,
+              orgId: state.orgId,
+              conversationId: state.conversationId,
+              deviceId: state.deviceId,
+              userId: state.userId,
+              model: state.model,
+              harness: state.harness,
+              startedAt: state.startedAt,
+              scheduledTaskName: state.scheduledTaskName,
+              leafMessageId: state.activeLeafMessageId,
+              content: state.assistantText,
+              partsJson: encodeMessageParts(
+                markOwnerOnlyParts(state.timeline.parts, state.ownerOnlyCalls),
+                state.assistantText,
+              ),
+            }),
+          )
+          .catch((err: unknown) => {
+            app.log.error({ err }, 'failed to save the reply in progress')
+          })
+      }
+      saveReply()
+      state.saveTimer = setInterval(saveReply, OPEN_RUN_SAVE_MS)
+      state.saveTimer.unref()
+      // The device command is hub-fixed and the actor already passed the
+      // full-access gate; a sandboxed device is left alone.
+      state.releaseAwake = (deps.keepAwake ?? defaultKeepAwake)(
+        deviceSandboxMode === 'none' ? (harnessOptions.remote?.config ?? null) : null,
+      )
 
       // A remote run uses the working directory the device resolved for
       // its agent session; a local run roots in the conversation's own
@@ -3555,6 +3706,7 @@ export function registerChatRoutes(
         const visible = forThisViewer(event)
         // An answered question must not be asked again.
         if (active && event.type === 'permission.request' && !waiting.has(event.id)) continue
+        if (active && event.type === 'question.request' && !active.pendingQuestions.has(event.id)) continue
         raw.write(`data: ${JSON.stringify(visible)}\n\n`)
       }
 
@@ -3626,6 +3778,39 @@ export function registerChatRoutes(
     },
   )
 
+  app.post(
+    '/api/conversations/:id/questions/:requestId',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        const requestId = paramValue(request.params, 'requestId') ?? ''
+        const body = asRecord(request.body)
+        const skip = body.skip === true
+        if (!skip && (typeof body.answers !== 'object' || body.answers === null || Array.isArray(body.answers))) {
+          throw new BadRequestError('answers or skip is required')
+        }
+        await loadDeviceForUse(db, session.org.id, session.user.id, conversation.device_id, 'full')
+
+        const state = runs.get(conversation.id)
+        if (!state || state.finished || state.outcome === 'cancelled' || !state.pendingQuestions.has(requestId)) {
+          throw new NotFoundError('that question is no longer waiting')
+        }
+        const result = state.run.respondQuestion?.(requestId, skip ? null : (body.answers as QuestionAnswers))
+        if (result === 'invalid') throw new BadRequestError('the answers do not match the question')
+        if (result !== 'ok') throw new NotFoundError('that question is no longer waiting')
+        return reply.send({ ok: true, requestId })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
   app.post('/api/conversations/:id/cancel', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -3638,11 +3823,50 @@ export function registerChatRoutes(
       const state = runs.get(conversation.id)
       if (!state) throw new NotFoundError('no active run for this conversation')
       cancelRun(state)
+      await state.writes
       return reply.send({ ok: true, conversationId: conversation.id })
     } catch (err) {
       return sendError(reply, err)
     }
   })
+
+  /**
+   * "Send now" on a queued prompt. No agent protocol here takes input into a
+   * running turn, so a live reply is stopped first and this prompt goes next.
+   */
+  app.post(
+    '/api/conversations/:id/queued-prompts/:queueId/send',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        if (conversation.archived_at) {
+          throw new ConflictError('this conversation is archived; restore it before sending new prompts')
+        }
+        const { queueId } = request.params as { queueId: string }
+        const row = await findQueuedPrompt(db, session.org.id, conversation.id, queueId)
+        if (!row) throw new NotFoundError('queued prompt not found')
+        if (row.status !== 'queued' && row.status !== 'paused') {
+          throw new ConflictError(`queued prompt is already ${row.status}`)
+        }
+        await promoteQueuedPrompt(db, conversation.id, row.id)
+        const state = runs.get(conversation.id)
+        if (state) cancelRun(state, { pauseQueue: false })
+        else await drainQueuedPrompts(db, { startRun, runs: registry }, new Date(), conversation.id)
+        return reply.send({
+          ok: true,
+          queuedPrompts: await listQueuedPrompts(db, session.org.id, conversation.id),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   return {
     startRun,
@@ -3689,8 +3913,9 @@ export async function resolveHarnessOptions(
   conversation: ConversationRow,
   deps: { mcpDnsLookup?: DnsLookupFn } = {},
 ): Promise<CreateHarnessOptions> {
-  if (conversation.harness !== 'opencode') return {}
+  if (conversation.harness === 'mock') return {}
   const device = await loadDeviceForUse(db, orgId, conversation.user_id, conversation.device_id, 'full')
+  assertAgentAllowed(device, conversation.user_id, conversation.harness)
   if (device.kind !== 'open-terminal') {
     const instanceAdmin = await isInstanceAdmin(db, conversation.user_id)
     if (!isLocalExecutionAllowed({ instanceAdmin })) {
@@ -3711,6 +3936,19 @@ export async function resolveHarnessOptions(
   }
   const config = parseOpenTerminalConfig(device.config_json)
   if (!config) throw new BadRequestError(OPEN_TERMINAL_NOT_IMPLEMENTED)
+  const remote = {
+    config,
+    owner: orgId,
+    chat: conversation.id,
+    requestId: newId(),
+    // The conversation's working directory on the device, when set; the
+    // device resolves it at session spawn (home when unset) and re-checks
+    // it exists, so a directory deleted since the conversation was written
+    // fails this turn with the device's 400 instead of running elsewhere.
+    cwd: conversation.cwd ?? undefined,
+  }
+  // Claude and Codex read their own config, so none of the delivery below is theirs.
+  if (isOwnerAgent(conversation.harness)) return { remote }
   // A device that was asleep while a token was deleted or a server was
   // disabled is still holding the old entry, and OpenCode would load
   // it for this very run (#48). Nobody tells the hub a desktop woke
@@ -3772,17 +4010,7 @@ export async function resolveHarnessOptions(
           }),
         }
       : {}),
-    remote: {
-      config,
-      owner: orgId,
-      chat: conversation.id,
-      requestId: newId(),
-      // The conversation's working directory on the device, when set; the
-      // device resolves it at session spawn (home when unset) and re-checks
-      // it exists, so a directory deleted since the conversation was written
-      // fails this turn with the device's 400 instead of running elsewhere.
-      cwd: conversation.cwd ?? undefined,
-    },
+    remote,
   }
 }
 

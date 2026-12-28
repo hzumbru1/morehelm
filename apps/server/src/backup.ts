@@ -101,6 +101,7 @@ import { orgMcpServerAad, userMcpCredentialAad } from './mcp.js'
 import { oauthAppSecretAad, openOAuthUserToken, type OAuthUserTokenKind } from './oauth-connectors.js'
 import { webSearchKeyAad } from './web-search.js'
 import { resolveAppVersion } from './routes/system.js'
+import { MAX_ATTACHMENT_CEILING_BYTES } from './routes/attachments.js'
 import { BadRequestError } from './tenancy.js'
 import { LEGACY_BACKUP_FORMAT } from './legacy-names.js'
 
@@ -138,6 +139,8 @@ export const TRANSIENT_TABLES = new Set([
   // Live Chrome extension pairing bearer token hashes (schema v55) are
   // credentials and must never travel in backup archives.
   'browser_extension_tokens',
+  // Replies still being written belong to the process writing them.
+  'open_runs',
 ])
 
 /**
@@ -158,6 +161,8 @@ function isClaimedPairingCode(row: Record<string, unknown>): boolean {
 
 const MAX_TOTAL_ROWS = 500_000
 const MAX_STRING_LENGTH = 5_000_000
+/** Attachment bytes are one base64 string, however low the upload limit is set now. */
+const MAX_ATTACHMENT_BASE64_LENGTH = Math.ceil((MAX_ATTACHMENT_CEILING_BYTES * 4) / 3) + 4
 /** Base64 limit for a single 25 MiB BYTEA blob (~35 MB encoded). */
 const MAX_BYTEA_BASE64_LENGTH = 36_000_000
 const IDENT = /^[a-z_][a-z0-9_]*$/
@@ -295,7 +300,10 @@ function checkValue(table: string, col: ColumnInfo, value: unknown): void {
     case 'character varying':
     case 'character':
       if (typeof value !== 'string') fail(`table "${table}" column "${col.name}" must be a string`)
-      else if (value.length > MAX_STRING_LENGTH) fail(`table "${table}" column "${col.name}" is too large`)
+      else if (
+        value.length >
+        (table === 'chat_attachments' && col.name === 'data_base64' ? MAX_ATTACHMENT_BASE64_LENGTH : MAX_STRING_LENGTH)
+      ) fail(`table "${table}" column "${col.name}" is too large`)
       return
     case 'integer':
     case 'smallint':

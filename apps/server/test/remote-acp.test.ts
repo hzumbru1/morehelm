@@ -35,6 +35,8 @@ import type { Db } from '../src/db.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 import { TIME_LINE, hideTime } from './helpers/prompt.js'
 import { CHAT_TITLE_GUIDANCE } from '../src/routes/conversations.js'
+import { createHarness } from '../src/harness.js'
+import { clearAgentHealthCache } from '../src/device/agent-health.js'
 import { createTestDb } from './helpers/db.js'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
@@ -92,6 +94,8 @@ interface FakeAgentServer {
   agentAvailable: boolean
   /** When true, every attached agent socket is terminated shortly after auth. */
   dropEverySocket: boolean
+  /** Extra agents this computer is configured with, as `OPEN_TERMINAL_ACP_AGENTS` adds them. */
+  extraAgents: string[]
   /** WebSocket attaches (auth successes), in order, for reconnect assertions. */
   attaches: string[]
   /** Terminate every attached agent socket (a network drop; the agent keeps running). */
@@ -129,6 +133,7 @@ async function startFakeAgentServer(agentCwd: string): Promise<FakeAgentServer> 
     scenario: 'happy',
     agentAvailable: true,
     dropEverySocket: false,
+    extraAgents: ['acp-claude', 'acp-codex'],
     attaches: [],
     dropAgentSockets: () => {
       for (const session of sessions.values()) {
@@ -312,6 +317,23 @@ async function startFakeAgentServer(agentCwd: string): Promise<FakeAgentServer> 
     // providers route both read this. `agentAvailable` flips the opencode
     // entry to unavailable for the health-gate tests.
     if (req.method === 'GET' && url.pathname === '/agents') {
+      const wanted = url.searchParams.get('provider')
+      if (wanted && wanted !== 'opencode') {
+        if (!fake.extraAgents.includes(wanted)) {
+          sendJson(res, 400, { detail: 'Unknown agent provider' })
+          return
+        }
+        const name = wanted === 'acp-claude' ? 'Claude' : 'Codex'
+        if (fake.scenario === 'slow-discovery') {
+          sendJson(res, 200, { agents: [{ id: wanted, name, available: false, error: 'Agent discovery failed', models: [] }] })
+          return
+        }
+        sendJson(res, 200, {
+          protocol_version: 1,
+          agents: [{ id: wanted, name, available: true, models: [{ id: 'default', name: 'Default (recommended)' }, { id: 'sonnet', name: 'Sonnet' }] }],
+        })
+        return
+      }
       if (fake.agentAvailable) {
         sendJson(res, 200, {
           protocol_version: 1,
@@ -360,7 +382,7 @@ async function startFakeAgentServer(agentCwd: string): Promise<FakeAgentServer> 
     const createMatch = /^\/agents\/([^/]+)\/sessions$/.exec(url.pathname)
     if (req.method === 'POST' && createMatch) {
       const provider = decodeURIComponent(createMatch[1] as string)
-      if (provider !== 'opencode') {
+      if (provider !== 'opencode' && !fake.extraAgents.includes(provider)) {
         sendJson(res, 404, { detail: 'Unknown agent provider' })
         return
       }
@@ -390,7 +412,8 @@ async function startFakeAgentServer(agentCwd: string): Promise<FakeAgentServer> 
         return
       }
       const id = randomBytes(8).toString('hex')
-      const child = spawn(process.execPath, [FIXTURE, `--scenario=${fake.scenario}`], {
+      const extra = provider === 'opencode' ? [] : [`--agent=${provider.slice('acp-'.length)}`]
+      const child = spawn(process.execPath, [FIXTURE, `--scenario=${fake.scenario}`, ...extra], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env },
       })
@@ -1417,5 +1440,197 @@ describe('remote ACP execution', () => {
       await app.close()
       await db.close()
     }
+  })
+})
+
+describe('Claude and Codex', () => {
+  let agentCwd: string
+  let fake: FakeAgentServer
+  let ctx: TestContext
+
+  beforeAll(async () => {
+    agentCwd = await mkdtemp(join(tmpdir(), 'morehelm-owner-agents-'))
+    fake = await startFakeAgentServer(agentCwd)
+  })
+  afterAll(async () => {
+    await fake.close()
+    await rm(agentCwd, { recursive: true, force: true })
+  })
+  afterEach(async () => {
+    await ctx?.app.close()
+    fake.scenario = 'happy'
+    fake.extraAgents = ['acp-claude', 'acp-codex']
+  })
+
+  async function setup() {
+    ctx = await buildMoreHelm()
+    const owner = await registerUser(ctx.app, 'owner@example.com', 'Owner')
+    const device = await addDevice(ctx.app, owner, {
+      name: 'Shared computer',
+      kind: 'open-terminal',
+      baseUrl: fake.baseUrl,
+      token: fake.token,
+    })
+    return { owner, device }
+  }
+
+  const create = (user: TestUser, payload: Record<string, unknown>) =>
+    ctx.app.inject({ method: 'POST', url: '/api/conversations', headers: { cookie: user.cookie }, payload })
+
+  const get = (user: TestUser, url: string) =>
+    ctx.app.inject({ method: 'GET', url, headers: { cookie: user.cookie } })
+
+  async function turn(user: TestUser, conversationId: string): Promise<StreamEvent[]> {
+    const client = await openEvents(`http://127.0.0.1:${ctx.port}`, user, conversationId)
+    expect(await postPrompt(ctx.app, user, conversationId, 'hello')).toBe(202)
+    await waitFor(() => client.events.find((event) => event.type === 'done'))
+    client.close()
+    await client.done
+    return client.events
+  }
+
+  const reply = (events: StreamEvent[]) =>
+    events.flatMap((event) => (event.type === 'message.delta' ? [event.text] : [])).join('')
+
+  it.each([
+    ['claude', {}, { mode: 'default' }],
+    ['claude', { planMode: true }, { mode: 'plan' }],
+    ['codex', {}, { mode: 'read-only', collaboration_mode: 'default' }],
+    ['codex', { planMode: true }, { mode: 'read-only', collaboration_mode: 'plan' }],
+  ])('sets %s %o so it asks before acting', async (harness, extra, expected) => {
+    const { owner, device } = await setup()
+    fake.scenario = 'report-mode'
+    const res = await create(owner, { deviceId: device.id, harness, ...extra })
+    expect(res.statusCode).toBe(200)
+    const events = await turn(owner, (res.json() as Conversation).id)
+    expect(fake.creates.at(-1)?.provider).toBe(`acp-${harness}`)
+    expect(JSON.parse(reply(events))).toEqual(expected)
+  })
+
+  it('does not send the prompt when the agent cannot be made to ask', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'no-mode'
+    const res = await create(owner, { deviceId: device.id, harness: 'claude' })
+    const events = await turn(owner, (res.json() as Conversation).id)
+    expect(events.find((event) => event.type === 'error')).toMatchObject({
+      message: expect.stringContaining('ask before acting'),
+    })
+    expect(reply(events)).toBe('')
+  })
+
+  it('takes the agents’ own model ids, which name no provider', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'report-mode'
+    const res = await create(owner, { deviceId: device.id, harness: 'claude', model: 'sonnet' })
+    expect(res.json()).toMatchObject({ model: 'sonnet' })
+    const patched = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/api/conversations/${(res.json() as Conversation).id}`,
+      headers: { cookie: owner.cookie },
+      payload: { model: 'claude-opus-5[1m]' },
+    })
+    expect(patched.json()).toMatchObject({ model: 'claude-opus-5[1m]' })
+    // Still not anything at all, and OpenCode still names its provider.
+    expect((await create(owner, { deviceId: device.id, harness: 'claude', model: 'a b' })).statusCode).toBe(400)
+    expect((await create(owner, { deviceId: device.id, harness: 'opencode', model: 'sonnet' })).statusCode).toBe(400)
+  })
+
+  it('leaves plan mode to the agent and refuses what it asks to run', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'owner-bash'
+    const res = await create(owner, { deviceId: device.id, harness: 'claude', planMode: true })
+    const events = await turn(owner, (res.json() as Conversation).id)
+    expect(events.filter((event) => event.type === 'error')).toEqual([])
+    expect(events.filter((event) => event.type === 'permission.request')).toEqual([])
+    expect(reply(events)).toBe('permission cancelled')
+  })
+
+  it('shows the plan Claude made, and does not let it start on it', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'owner-plan'
+    const res = await create(owner, { deviceId: device.id, harness: 'claude', planMode: true })
+    expect(reply(await turn(owner, (res.json() as Conversation).id))).toBe('1. Add x. permission cancelled')
+  })
+
+  it('shows what a Codex file change would do before it is approved', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'owner-codex-edit'
+    const res = await create(owner, { deviceId: device.id, harness: 'codex' })
+    const id = (res.json() as Conversation).id
+    const client = await openEvents(`http://127.0.0.1:${ctx.port}`, owner, id)
+    expect(await postPrompt(ctx.app, owner, id, 'hello')).toBe(202)
+    const ask = await waitFor(() => client.events.find((event) => event.type === 'permission.request'))
+    const args = { filePath: '/work/a.txt', oldString: 'a', newString: 'b' }
+    expect(ask).toMatchObject({ args })
+    if (ask.type === 'permission.request') await postPermission(ctx.app, owner, id, ask.id, 'allow_once')
+    await waitFor(() => client.events.find((event) => event.type === 'done'))
+    expect(client.events.find((event) => event.type === 'tool.call')).toMatchObject({ name: 'edit', args })
+    client.close()
+    await client.done
+  })
+
+  it('lets a chat start when listing models failed, but not where the agent is not set up', async () => {
+    const { owner, device } = await setup()
+    clearAgentHealthCache()
+    fake.scenario = 'slow-discovery'
+    expect((await create(owner, { deviceId: device.id, harness: 'claude' })).statusCode).toBe(200)
+    clearAgentHealthCache()
+    fake.extraAgents = []
+    expect((await create(owner, { deviceId: device.id, harness: 'claude' })).statusCode).toBe(400)
+    clearAgentHealthCache()
+  })
+
+  it('lists the agents and their models for the owner', async () => {
+    const { owner, device } = await setup()
+    fake.extraAgents = ['acp-claude']
+    expect((await get(owner, `/api/devices/${device.id}/agents`)).json()).toEqual({
+      agents: [{ harness: 'claude', available: true }],
+    })
+    const listed = (await get(owner, `/api/devices/${device.id}/providers?harness=claude`)).json()
+    expect(listed.providers).toEqual([
+      { id: 'claude', name: 'Claude', available: true, models: [{ id: 'sonnet', name: 'Sonnet' }] },
+    ])
+  })
+
+  it('keeps them for the owner of a computer other people use', async () => {
+    const { owner, device } = await setup()
+    const mine = (await create(owner, { deviceId: device.id, harness: 'claude' })).json() as Conversation
+    const guest = await registerUser(ctx.app, 'guest@example.com', 'Guest')
+    const now = new Date().toISOString()
+    // Same workspace, with the widest grant there is.
+    await ctx.db.run('UPDATE memberships SET org_id = $1 WHERE user_id = $2', [owner.orgId, guest.id])
+    await ctx.db.run(
+      `INSERT INTO device_grants (id, org_id, device_id, grantee_user_id, granted_by_user_id, level, reason, expires_at, created_at, updated_at)
+       VALUES ('grant-1', $1, $2, $3, $4, 'full', 'test', $5, $6, $6)`,
+      [owner.orgId, device.id, guest.id, owner.id, new Date(Date.now() + 3_600_000).toISOString(), now],
+    )
+    expect((await create(guest, { deviceId: device.id, harness: 'opencode' })).statusCode).toBe(200)
+    for (const harness of ['claude', 'codex']) {
+      expect((await create(guest, { deviceId: device.id, harness })).statusCode).toBe(403)
+      expect((await get(guest, `/api/devices/${device.id}/providers?harness=${harness}`)).statusCode).toBe(403)
+    }
+    expect((await get(guest, `/api/devices/${device.id}/agents`)).json()).toEqual({ agents: [] })
+    for (const url of ['/api/ephemeral/conversations', '/api/scheduled-tasks']) {
+      const res = await ctx.app.inject({
+        method: 'POST',
+        url,
+        headers: { cookie: guest.cookie },
+        payload: { deviceId: device.id, harness: 'claude', name: 'x', prompt: 'x', cron: '0 3 * * *', timezone: 'UTC' },
+      })
+      expect([url, res.statusCode]).toEqual([url, 403])
+    }
+    // The run itself checks too, whatever got a chat bound to the agent.
+    await ctx.db.run('UPDATE conversations SET user_id = $1 WHERE id = $2', [guest.id, mine.id])
+    const creates = fake.creates.length
+    expect(await postPrompt(ctx.app, guest, mine.id, 'hello')).toBe(403)
+    expect(fake.creates.length).toBe(creates)
+    // Nor may somebody else send into the owner's chat.
+    await ctx.db.run('UPDATE conversations SET user_id = $1 WHERE id = $2', [owner.id, mine.id])
+    expect(await postPrompt(ctx.app, guest, mine.id, 'hello')).toBe(404)
+  })
+
+  it('runs them only on a paired computer', async () => {
+    await setup()
+    expect(() => createHarness('claude')).toThrow(/paired computer/)
   })
 })

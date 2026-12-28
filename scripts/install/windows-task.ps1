@@ -324,6 +324,18 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
             $env:OPEN_TERMINAL_OPENCODE_COMMAND = $openCodeExe
         }
     }
+    # Claude and Codex, when the installer set them up (agents.ps1).
+    $agentsPath = Join-Path $RootPath 'acp-agents.json'
+    if (Test-Path -LiteralPath $agentsPath) {
+        $env:OPEN_TERMINAL_ACP_AGENTS = ("$(Get-Content -LiteralPath $agentsPath -Raw -Encoding UTF8)").Trim()
+    }
+    $claudePointer = Join-Path $RootPath 'claude-path.txt'
+    if (Test-Path -LiteralPath $claudePointer) {
+        $claudeExe = ("$(Get-Content -LiteralPath $claudePointer -TotalCount 1 -Encoding UTF8)").Trim()
+        if ($claudeExe -and (Test-Path -LiteralPath $claudeExe -PathType Leaf)) {
+            $env:CLAUDE_CODE_EXECUTABLE = $claudeExe
+        }
+    }
     # Refresh Machine + User PATH and ensure common user-level CLI locations
     # (including OpenCode's default ~/.opencode/bin and npm globals) are on PATH
     # so Open Terminal discovers opencode out of the box.

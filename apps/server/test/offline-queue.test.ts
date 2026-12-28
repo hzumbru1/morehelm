@@ -709,6 +709,113 @@ describe('offline queue', () => {
     clearAgentHealthCache()
   }
 
+  /** Send one prompt, optionally asking to queue behind a live reply. */
+  function send(harness: Harness, user: TestUser, conversationId: string, text: string, queue = true) {
+    return harness.app.inject({
+      method: 'POST',
+      url: `/api/conversations/${conversationId}/prompt`,
+      headers: { cookie: user.cookie },
+      payload: { text, ...(queue ? { whileBusy: 'queue' } : {}) },
+    })
+  }
+
+  /** Approve the live run's permission card, which lets the `happy` agent finish. */
+  async function approve(harness: Harness, conversationId: string): Promise<void> {
+    const [run, approval] = await waitFor(() => {
+      const live = harness.runs.get(conversationId)
+      const pending = live?.pendingApprovals()[0]
+      return live && pending ? ([live, pending] as const) : null
+    })
+    harness.runs.answerPermission(conversationId, approval.requestId, 'allow_once')
+    await waitFor(() => (harness.runs.get(conversationId) === run ? null : true))
+  }
+
+  const userTexts = async (harness: Harness, user: TestUser, conversationId: string) =>
+    (await getMessages(harness.app, user, conversationId)).filter((m) => m.role === 'user').map((m) => m.content)
+
+  it('queues behind a live reply and sends it as the next turn when that reply ends', async () => {
+    const db = await createTestDb()
+    const harness = await buildHarness(db)
+    try {
+      const user = await registerUser(harness.app, 'busy@example.com', 'Busy')
+      const conversation = await healthyConversation(harness, user)
+      fake.scenario = 'happy'
+      expect((await send(harness, user, conversation.id, 'first', false)).statusCode).toBe(202)
+      // Without the flag the old busy refusal stands.
+      expect((await send(harness, user, conversation.id, 'nope', false)).statusCode).toBe(409)
+      const res = await send(harness, user, conversation.id, 'second')
+      expect(res.statusCode).toBe(202)
+      expect(res.json()).toMatchObject({ queued: true, queuedPrompt: { text: 'second', status: 'queued' } })
+
+      await approve(harness, conversation.id) // no scheduler runs here
+      await approve(harness, conversation.id)
+      expect(await userTexts(harness, user, conversation.id)).toEqual(['first', 'second'])
+      expect((await listQueued(harness.app, user, conversation.id)).items).toEqual([])
+    } finally {
+      await harness.app.close()
+    }
+  })
+
+  it('Stop pauses the queue; Send now resumes it with the chosen prompt first', async () => {
+    const db = await createTestDb()
+    const harness = await buildHarness(db)
+    try {
+      const user = await registerUser(harness.app, 'stop@example.com', 'Stop')
+      const conversation = await healthyConversation(harness, user)
+      fake.scenario = 'cancel'
+      await send(harness, user, conversation.id, 'first', false)
+      await send(harness, user, conversation.id, 'second')
+      await send(harness, user, conversation.id, 'third')
+      const stop = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/cancel`,
+        headers: { cookie: user.cookie },
+      })
+      expect(stop.statusCode).toBe(200)
+      const paused = (await listQueued(harness.app, user, conversation.id)).items
+      expect(paused.map((i) => [i.text, i.status])).toEqual([['second', 'paused'], ['third', 'paused']])
+      await waitFor(() => (harness.runs.get(conversation.id) ? null : true))
+      await drainQueuedPrompts(db, { startRun: harness.chat.startRun, runs: harness.runs })
+      expect(await userTexts(harness, user, conversation.id)).toEqual(['first'])
+
+      fake.scenario = 'happy'
+      const now = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/queued-prompts/${paused[1]!.id}/send`,
+        headers: { cookie: user.cookie },
+      })
+      expect(now.statusCode).toBe(200)
+      await approve(harness, conversation.id)
+      await approve(harness, conversation.id)
+      expect(await userTexts(harness, user, conversation.id)).toEqual(['first', 'third', 'second'])
+    } finally {
+      fake.scenario = 'happy'
+      await harness.app.close()
+    }
+  })
+
+  it('Send now during a reply stops it and sends that prompt; only the creator may', async () => {
+    const db = await createTestDb()
+    const harness = await buildHarness(db)
+    try {
+      const user = await registerUser(harness.app, 'steer@example.com', 'Steer')
+      const other = await registerMember(harness.app, db, 'peek@example.com', 'Peek', user.orgId, 'admin')
+      const conversation = await healthyConversation(harness, user)
+      fake.scenario = 'cancel'
+      await send(harness, user, conversation.id, 'first', false)
+      const queued = (await send(harness, user, conversation.id, 'change course')).json() as { queuedPrompt: QueuedPrompt }
+      const url = `/api/conversations/${conversation.id}/queued-prompts/${queued.queuedPrompt.id}/send`
+      expect((await harness.app.inject({ method: 'POST', url, headers: { cookie: other.cookie } })).statusCode).toBe(404)
+      fake.scenario = 'happy'
+      expect((await harness.app.inject({ method: 'POST', url, headers: { cookie: user.cookie } })).statusCode).toBe(200)
+      await approve(harness, conversation.id)
+      expect(await userTexts(harness, user, conversation.id)).toEqual(['first', 'change course'])
+    } finally {
+      fake.scenario = 'happy'
+      await harness.app.close()
+    }
+  })
+
   it('queues a prompt sent while the device is down instead of failing', async () => {
     const db = await createTestDb()
     const harness = await buildHarness(db)
@@ -874,11 +981,9 @@ describe('offline queue', () => {
       const first = await drainQueuedPrompts(db, { startRun: harness.chat.startRun, runs: harness.runs })
       // One run at a time per conversation: only the oldest starts.
       expect(first.started).toHaveLength(1)
-      await driveRunToCompletion(harness, conversation.id)
-
-      const second = await drainQueuedPrompts(db, { startRun: harness.chat.startRun, runs: harness.runs })
-      expect(second.started).toHaveLength(1)
-      await driveRunToCompletion(harness, conversation.id)
+      // The second follows the finished turn without waiting for a sweep.
+      await approve(harness, conversation.id)
+      await approve(harness, conversation.id)
 
       expect((await listQueued(harness.app, user, conversation.id)).items).toHaveLength(0)
       const messages = await getMessages(harness.app, user, conversation.id)

@@ -34,7 +34,22 @@ export type DeviceGrantEndReason =
   | 'device_deleted'
   | 'device_disconnected'
 export type DeviceGrantRequestStatus = 'pending' | 'approved' | 'denied' | 'cancelled'
-export type HarnessId = 'mock' | 'opencode'
+export type HarnessId = 'mock' | 'opencode' | OwnerAgentId
+
+/**
+ * Agents that run on the sign-in of the computer's owner, through that computer's
+ * own CLI. Nobody else who uses the computer may run them.
+ */
+export type OwnerAgentId = 'claude' | 'codex'
+
+export const OWNER_AGENTS: Record<OwnerAgentId, { name: string; provider: string; signIn: string }> = {
+  claude: { name: 'Claude', provider: 'acp-claude', signIn: 'claude' },
+  codex: { name: 'Codex', provider: 'acp-codex', signIn: 'codex login' },
+}
+
+export function isOwnerAgent(harness: string): harness is OwnerAgentId {
+  return Object.hasOwn(OWNER_AGENTS, harness)
+}
 
 export interface User { id: string; email: string; name: string }
 export interface Org { id: string; name: string; slug: string }
@@ -300,8 +315,24 @@ export interface Project {
   shared: boolean
   /** Absent when the project has no owner; workspace admins manage it then. */
   ownerUserId?: string
+  /** Saved commands; absent when there are none. */
+  commands?: ProjectCommand[]
   createdAt: string
   updatedAt: string
+}
+
+/** A named command an editor saved for a project's chats. */
+export interface ProjectCommand {
+  id: string
+  name: string
+  /** One line, run in the chat's folder. */
+  command: string
+  /** Where its dev server answers, for the in-app browser. */
+  previewUrl?: string
+  /** Run after a chat gets its own worktree. At most one per project. */
+  setup?: boolean
+  /** Who last wrote `command`; set by the hub. Others must approve it to run it. */
+  updatedBy?: string
 }
 
 /** `use`: see it and chat with it. `edit`: also change it. `manage`: also share and delete it. */
@@ -885,7 +916,7 @@ export interface BranchSelectResult {
  * (`error` says why); `cancelled` is only reported by the cancel
  * endpoint's response — cancelled rows are deleted, not stored.
  */
-export type QueuedPromptStatus = 'queued' | 'started' | 'expired' | 'failed' | 'cancelled'
+export type QueuedPromptStatus = 'queued' | 'paused' | 'started' | 'expired' | 'failed' | 'cancelled'
 
 /**
  * One prompt queued for an offline device (`GET
@@ -1018,6 +1049,21 @@ export type ComputerUseApprovalReason =
   | 'transport_disconnect'
   | 'revoked'
 
+export interface AgentQuestion {
+  key: string
+  header: string
+  prompt: string
+  options: { value: string; label: string; description?: string }[]
+  multiple: boolean
+  /** A typed answer is accepted, instead of (or with several choices, besides) the options. */
+  freeText: boolean
+}
+
+/** Per question key: the chosen option values and/or the typed answer. */
+export type QuestionAnswers = Record<string, { picked: string[]; text: string }>
+
+export type QuestionOutcome = 'answered' | 'skipped' | 'expired' | 'cancelled'
+
 export type StreamEvent =
   | { type: 'message.delta'; text: string }
   | { type: 'thinking.delta'; text: string }
@@ -1050,6 +1096,15 @@ export type StreamEvent =
        */
       allowForChatEligible?: boolean
     }
+  | {
+      /** The agent is waiting for the run's owner to answer (ACP form elicitation). */
+      type: 'question.request'
+      id: string
+      questions: AgentQuestion[]
+      /** ISO-8601: when the hub gives up and lets the agent carry on without an answer. */
+      expiresAt: string
+    }
+  | { type: 'question.resolved'; id: string; outcome: QuestionOutcome }
   | {
       type: 'permission.auto_approved'
       tool: string

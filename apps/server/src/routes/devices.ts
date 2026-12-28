@@ -1033,7 +1033,7 @@ export function registerDeviceRoutes(
                     SET status = 'failed',
                         error = 'device access grant ended (device_deleted)',
                         resolved_at = $1
-                  WHERE org_id = $2 AND user_id = $3 AND device_id = $4 AND status = 'queued'`,
+                  WHERE org_id = $2 AND user_id = $3 AND device_id = $4 AND status IN ('queued', 'paused')`,
                 [at, session.org.id, granteeId, row.id],
               )
               await tx.run(
@@ -1197,7 +1197,7 @@ export function registerDeviceRoutes(
                       SET status = 'failed',
                           error = 'device access grant ended (device_disconnected)',
                           resolved_at = $1
-                    WHERE org_id = $2 AND user_id = $3 AND device_id = $4 AND status = 'queued'`,
+                    WHERE org_id = $2 AND user_id = $3 AND device_id = $4 AND status IN ('queued', 'paused')`,
                   [at, session.org.id, granteeId, row.id],
                 )
               }

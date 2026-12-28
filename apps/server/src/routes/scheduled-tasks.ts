@@ -25,7 +25,8 @@ import {
   requireSession,
   sendError,
 } from '../tenancy.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
+import { isOwnerAgent } from '@morehelm/shared'
 import { loadProjectAccess } from '../project-access.js'
 import { cronValidationError, nextRunAfter } from '../schedule.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
@@ -354,7 +355,7 @@ async function parseTaskInput(
   const model = has('model')
     ? body.model === null
       ? null
-      : parseConversationModel(body.model)
+      : parseConversationModel(body.model, harness)
     : (existing?.model ?? null)
   const cwd = has('cwd')
     ? body.cwd === null
@@ -423,6 +424,15 @@ async function parseTaskInput(
     throw new BadRequestError(
       'deviceId does not match the bound conversation; unbind the conversation to change devices',
     )
+  }
+
+  if (isOwnerAgent(harness)) {
+    // Each fire checks again; this only says so while there is someone to tell.
+    const device = await loadDeviceForUse(db, orgId, userId, deviceId, 'full').catch((err: unknown) => {
+      if (err instanceof ConflictError) return null
+      throw err
+    })
+    if (device) assertAgentAllowed(device, userId, harness)
   }
 
   return {

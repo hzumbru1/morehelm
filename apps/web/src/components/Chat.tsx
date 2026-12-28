@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
+import { isOwnerAgent } from '@morehelm/shared'
 import type {
   Artifact,
   AtMentionItem,
@@ -44,6 +45,7 @@ import {
   branchConversationMessage,
   cancelEphemeralRun,
   cancelQueuedPrompt,
+  sendQueuedPrompt,
   cancelRun,
   consumePendingScreenshot,
   conversationExportUrl,
@@ -96,13 +98,16 @@ import {
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
 import { placeMemorySuggestions } from '../memory-suggestions.js'
-import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt } from '../chat-behavior.js'
+import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt, quoteIntoDraft, recallPrompt } from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { CopyButton } from './CopyButton.js'
+import { QuoteSelection, selectedReply } from './QuoteSelection.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
+import { loadDraft, saveDraft } from '../drafts.js'
+import { attachmentContextWarning, isPastedText, pastedTextFile } from '../large-paste.js'
 import { ArtifactsPanel } from './Artifacts.js'
 import { Model3dCard, Model3dWorkspace } from './Model3dWorkspace.js'
 import { describeModel3dSelection, type Model3dSelection } from '../model3d-helpers.js'
@@ -119,8 +124,12 @@ import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
+import { ChatWorktree } from './ChatWorktree.js'
+import { ChatCommands } from './ProjectCommands.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ReplyChangesCard } from './ReplyChangesCard.js'
+import { QuestionCard, type QuestionRequest } from './QuestionCard.js'
+import { formatDiffComments, type DiffComment } from '../diff-comments.js'
 import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
@@ -439,6 +448,7 @@ export function Chat({
   /** The prompt on its way to the hub. */
   const sendingRef = useRef<Promise<unknown> | null>(null)
   const [permission, setPermission] = useState<PermissionState | null>(null)
+  const [questions, setQuestions] = useState<QuestionRequest[]>([])
   /** The hub's own desktop-approval card, while a run waits on it. */
   const [computerApproval, setComputerApproval] = useState<ComputerApprovalState | null>(null)
   /** How the last desktop card ended, when that isn't obvious from the run. */
@@ -456,7 +466,11 @@ export function Chat({
     warning: ModelSwitchWarning
   } | null>(null)
   const [running, setRunning] = useState(false)
-  const [input, setInput] = useState('')
+  // The unsent message survives switching chats; temporary chats keep nothing.
+  const draftOwner = conversation.ephemeral ? undefined : currentUserId
+  const [savedDraft] = useState(() => (draftOwner ? loadDraft(draftOwner, conversation.id) : null))
+  const [input, setInput] = useState(savedDraft?.text ?? '')
+  const [diffComments, setDiffComments] = useState<DiffComment[]>(savedDraft?.comments ?? [])
   // Fork-to-continue (shared conversations are read-only): the target must be
   // one of the signed-in user's runnable devices (owned or full-access grant).
   const runnableForkDevices = useMemo(
@@ -749,6 +763,17 @@ export function Chat({
   const [renameBusy, setRenameBusy] = useState(false)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
+  // Saved commands each get their own shell, which stays while the panel is open.
+  const [commandTerms, setCommandTerms] = useState<
+    Array<{ id: string; name: string; run: number; input: string }>
+  >([])
+  const [activeTerm, setActiveTerm] = useState<string | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+  useEffect(() => {
+    if (workspaceOpen) return
+    setCommandTerms([])
+    setActiveTerm(null)
+  }, [workspaceOpen])
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
   const userClosedArtifactsRef = useRef(false)
@@ -805,11 +830,14 @@ export function Chat({
   /** Queue id whose cancel request is in flight. */
   const [queueBusyId, setQueueBusyId] = useState<string | null>(null)
   /** Attachments uploaded for the next prompt (sent with it, then cleared). */
-  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([])
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>(savedDraft?.attachments ?? [])
   const pendingAttachmentsRef = useRef(pendingAttachments)
   pendingAttachmentsRef.current = pendingAttachments
   const [attachError, setAttachError] = useState('')
   const [attaching, setAttaching] = useState(false)
+  useEffect(() => {
+    if (draftOwner) saveDraft(draftOwner, conversation.id, { text: input, attachments: pendingAttachments, comments: diffComments })
+  }, [draftOwner, conversation.id, input, pendingAttachments, diffComments])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   /** Bump to reload the file tree and git status after a run finishes. */
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
@@ -836,6 +864,7 @@ export function Chat({
   /** Draft text for which the user dismissed the slash picker with Escape. */
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
+  const recalledRef = useRef<number | null>(null)
   /** Checkpoint whose Rewind action is in its confirm step, if any. */
   const [confirmRewindId, setConfirmRewindId] = useState<string | null>(null)
   const [rewindBusy, setRewindBusy] = useState(false)
@@ -1045,6 +1074,7 @@ export function Chat({
     replyRef.current = EMPTY_REPLY_TIMELINE
     pendingReplyRef.current = null
     setPermission(null)
+    setQuestions([])
     setComputerApproval(null)
     setComputerApprovalNotice('')
     setUsage(null)
@@ -1105,6 +1135,8 @@ export function Chat({
       })
 
     setQueuedPrompts([])
+    waitingIdsRef.current = []
+    followNextRef.current = false
     setAvailablePrompts([])
     setSlashIndex(0)
     setSlashDismissedFor(null)
@@ -1187,14 +1219,14 @@ export function Chat({
   // model that the device no longer offers still shows as the current value;
   // the next run fails fast with the reason instead of silently switching.
   useEffect(() => {
-    if (conversation.harness !== 'opencode' || !conversation.deviceId) {
+    if (conversation.harness === 'mock' || !conversation.deviceId) {
       setProviders(null)
       setModelsLoading(false)
       return
     }
     let cancelled = false
     setModelsLoading(true)
-    getDeviceProviders(conversation.deviceId)
+    getDeviceProviders(conversation.deviceId, undefined, conversation.harness)
       .then((listed) => {
         if (!cancelled) setProviders(listed)
       })
@@ -1581,7 +1613,7 @@ export function Chat({
     if (!syncFollowOutput(pane)) return
     bottomRef.current?.scrollIntoView({ block: 'end' })
     lastScrollTopRef.current = pane.scrollTop
-  }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories])
+  }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories, queuedPrompts])
 
   // Search deep link: once the history containing the target message has
   // loaded, scroll it into view, flash it, and hand the scroll back.
@@ -1645,11 +1677,89 @@ export function Chat({
   }
 
   /** Cancel one queued prompt; the server removes it and we drop it locally. */
+  async function handleSendQueued(item: QueuedPrompt) {
+    if (queueBusyId) return
+    setQueueBusyId(item.id)
+    setError('')
+    try {
+      const result = await sendQueuedPrompt(conversation.id, item.id)
+      setQueuedPrompts(result.queuedPrompts)
+    } catch (err) {
+      setError(errorMessage(err))
+      void reloadQueuedPrompts()
+    } finally {
+      setQueueBusyId(null)
+    }
+  }
+
+  /** Add to the server's queue behind the reply that is running. */
+  async function queuePrompt(
+    text: string,
+    attachments: ChatAttachment[],
+    options: { context?: string; comments?: DiffComment[] } = {},
+  ) {
+    setError('')
+    const generation = streamGenerationRef.current
+    try {
+      const result = await sendPrompt(
+        conversation.id,
+        [options.context, text].filter(Boolean).join('\n\n'),
+        attachments.map((attachment) => attachment.id),
+        { whileBusy: 'queue' },
+      )
+      if (streamGenerationRef.current !== generation) return
+      const { queuedPrompt } = result
+      if (queuedPrompt) setQueuedPrompts((current) => [...current, queuedPrompt])
+      // The reply ended first, so the message started a run of its own.
+      else followActiveRun()
+    } catch (err) {
+      if (streamGenerationRef.current !== generation) return
+      setError(errorMessage(err))
+      setInput((current) => restoredDraft(text, current))
+      setPendingAttachments((current) => [...attachments, ...current])
+      setDiffComments((current) => [...(options.comments ?? []), ...current])
+    }
+  }
+
+  // A queued prompt that leaves the list has become the next turn: show its run.
+  const waitingIdsRef = useRef<string[]>([])
+  const followNextRef = useRef(false)
+  useEffect(() => {
+    const mine = queuedPrompts.filter((item) => item.conversationId === conversation.id)
+    if (waitingIdsRef.current.some((id) => !mine.some((item) => item.id === id))) followNextRef.current = true
+    waitingIdsRef.current = mine
+      .filter((item) => item.status === 'queued' || item.status === 'paused')
+      .map((item) => item.id)
+    if (running) return
+    if (followNextRef.current) {
+      followNextRef.current = false
+      followActiveRun()
+      return
+    }
+    if (!mine.some((item) => item.status === 'queued')) return
+    let stale = false
+    const timer = window.setTimeout(() => {
+      listQueuedPrompts(conversation.id)
+        .then((list) => {
+          if (!stale) setQueuedPrompts(list)
+        })
+        .catch(() => {
+          /* the next run or reload reads the list again */
+        })
+    }, 2000)
+    return () => {
+      stale = true
+      window.clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedPrompts, running, conversation.id])
+
   async function handleCancelQueued(item: QueuedPrompt) {
     if (queueBusyId) return
     setQueueBusyId(item.id)
     try {
       await cancelQueuedPrompt(conversation.id, item.id)
+      waitingIdsRef.current = waitingIdsRef.current.filter((id) => id !== item.id)
       setQueuedPrompts((current) => current.filter((entry) => entry.id !== item.id))
     } catch (err) {
       setError(errorMessage(err))
@@ -1697,6 +1807,7 @@ export function Chat({
     setBusyNotice(false)
     // Nobody is waiting for an answer any more.
     setPermission(null)
+    setQuestions([])
     setComputerApproval(null)
     closeStreamRef.current?.()
     closeStreamRef.current = null
@@ -1770,6 +1881,12 @@ export function Chat({
           allowForChatEligible: event.allowForChatEligible === true,
         })
         break
+      case 'question.request':
+        setQuestions((current) => [...current.filter((q) => q.id !== event.id), event])
+        break
+      case 'question.resolved':
+        setQuestions((current) => current.filter((q) => q.id !== event.id))
+        break
       case 'computer_use.approval_request':
         setComputerApprovalNotice('')
         setComputerApproval(event)
@@ -1807,7 +1924,7 @@ export function Chat({
   }
 
   async function handleAttachFiles(files: FileList | File[] | null) {
-    if (!files || files.length === 0 || attaching || conversation.ephemeral) return
+    if (!files || files.length === 0 || attaching || conversation.ephemeral) return false
     setAttaching(true)
     setAttachError('')
     try {
@@ -1815,10 +1932,24 @@ export function Chat({
         const attachment = await uploadAttachment(conversation.id, file)
         setPendingAttachments((current) => [...current, attachment])
       }
+      return true
     } catch (err: unknown) {
       setAttachError(errorMessage(err))
+      return false
     } finally {
       setAttaching(false)
+    }
+  }
+
+  /** Put a pasted file's text back in the box and drop the file. */
+  async function handleShowAsText(attachment: ChatAttachment) {
+    try {
+      const { dataBase64 } = await getAttachment(conversation.id, attachment.id)
+      const text = new TextDecoder().decode(Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0)))
+      setInput((current) => (current ? `${current}\n${text}` : text))
+      await handleRemovePendingAttachment(attachment)
+    } catch (err: unknown) {
+      setAttachError(errorMessage(err))
     }
   }
 
@@ -1836,6 +1967,15 @@ export function Chat({
     if (files.length > 0) {
       event.preventDefault()
       void handleAttachFiles(files)
+      return
+    }
+    const text = event.clipboardData.getData('text/plain')
+    const pasted = pastedTextFile(text)
+    if (pasted) {
+      event.preventDefault()
+      void handleAttachFiles([pasted]).then((attached) => {
+        if (!attached) setInput((current) => restoredDraft(text, current))
+      })
     }
   }
 
@@ -2108,31 +2248,49 @@ export function Chat({
     }
   }
 
+  const canComment = !conversation.archivedAt && !conversation.sharedWithMe
+  const addDiffComment = (comment: DiffComment) => setDiffComments((current) => [...current, comment])
+
   async function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = input.trim()
     const attachments = pendingAttachments
     const action = composerSubmitAction({
       text,
-      attachmentCount: attachments.length,
+      attachmentCount: attachments.length + diffComments.length,
       running: runningRef.current,
     })
-    if (action === 'busy') setBusyNotice(true)
-    if (action !== 'send') return
+    // Temporary chats have no server queue; the message waits in the box.
+    if (action === 'queue' && conversation.ephemeral) {
+      setBusyNotice(true)
+      return
+    }
+    if (action === 'empty') return
     setInput('')
     setPendingAttachments([])
     // A slash command must stay at the start of the message.
-    const about = modelSelection && !text.startsWith('/') ? describeModel3dSelection(modelSelection) : undefined
-    await submitPromptText(text, attachments, { context: about })
+    const slash = text.startsWith('/')
+    const about = modelSelection && !slash ? describeModel3dSelection(modelSelection) : ''
+    const comments = slash ? [] : diffComments
+    if (!slash) setDiffComments([])
+    const context = [formatDiffComments(comments), about].filter(Boolean).join('\n\n')
+    if (action === 'queue') await queuePrompt(text, attachments, { context, comments })
+    else await submitPromptText(text, attachments, { context, comments })
   }
 
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string } = {},
+    options: {
+      startedPromptId?: string
+      effort?: ComposerEffort
+      context?: string
+      comments?: DiffComment[]
+      continueInterrupted?: boolean
+    } = {},
   ) {
-    if ((!text && attachments.length === 0) || runningRef.current) return
-    const sent = options.context ? `${options.context}\n\n${text}` : text
+    if ((!text && !options.context && attachments.length === 0) || runningRef.current) return
+    const sent = [options.context, text].filter(Boolean).join('\n\n')
 
     // A follow that is still opening would show this run twice.
     closeStreamRef.current?.()
@@ -2144,6 +2302,7 @@ export function Chat({
     pendingReplyRef.current = null
     promptIdRef.current = options.startedPromptId ?? null
     setPermission(null)
+    setQuestions([])
     setComputerApproval(null)
     setComputerApprovalNotice('')
     setUsage(null)
@@ -2182,7 +2341,7 @@ export function Chat({
           conversation.id,
           sent,
           attachments.map((attachment) => attachment.id),
-          { effort: options.effort ?? effort, responseStyle },
+          { effort: options.effort ?? effort, responseStyle, continueInterrupted: options.continueInterrupted },
         )
         sendingRef.current = sending
         const result = await sending
@@ -2212,8 +2371,10 @@ export function Chat({
       runningRef.current = false
       setRunning(false)
       setMessages((current) => current.filter((message) => message.id !== optimisticId))
-      setInput((current) => restoredDraft(text, current))
+      // Continue's text is not the person's: sent by hand it would go without the history.
+      if (!options.continueInterrupted) setInput((current) => restoredDraft(text, current))
       setPendingAttachments((current) => [...attachments, ...current])
+      setDiffComments((current) => [...(options.comments ?? []), ...current])
       // Refused because a reply is already running: show that one.
       if (!conversation.ephemeral) followActiveRun()
       return
@@ -2262,6 +2423,7 @@ export function Chat({
         replyRef.current = EMPTY_REPLY_TIMELINE
         setLiveParts([])
         setPermission(null)
+        setQuestions([])
         setComputerApproval(null)
         promptIdRef.current = null
         if (!runningRef.current) {
@@ -2325,6 +2487,7 @@ export function Chat({
     const request = permission
     if (!request) return
     setPermission(null)
+    setQuestions([])
     try {
       if (conversation.ephemeral) {
         await respondEphemeralPermission(conversation.id, request.id, optionId)
@@ -2530,6 +2693,38 @@ export function Chat({
     requestAnimationFrame(() => composerRef.current?.focus())
   }
 
+  function quoteReply(text: string) {
+    setInput((current) => quoteIntoDraft(current, text))
+    requestAnimationFrame(() => {
+      const box = composerRef.current
+      box?.focus()
+      box?.setSelectionRange(box.value.length, box.value.length)
+    })
+  }
+
+  /** Up and Down bring back this chat's earlier prompts; true when the key was used. */
+  function recallEarlierPrompt(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+    if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false
+    const box = event.currentTarget
+    const step = recallPrompt({
+      history: messages
+        .filter((message) => message.role === 'user' && !message.rewound && message.content.trim())
+        .map((message) => message.content),
+      at: recalledRef.current,
+      draft: input,
+      key: event.key,
+      caretAtEnd: box.selectionStart === input.length && box.selectionEnd === input.length,
+    })
+    if (!step) return false
+    event.preventDefault()
+    recalledRef.current = step.at
+    setInput(step.text)
+    // A recalled "/name" or "@name" must not open a picker that takes the arrows.
+    setSlashDismissedFor(step.text)
+    setAtDismissedFor(step.text)
+    return true
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (slashOpen && slashMatches.length > 0) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -2567,6 +2762,7 @@ export function Chat({
         return
       }
     }
+    if (recallEarlierPrompt(event)) return
     // In an empty box, Cmd/Ctrl+Enter is left to the shortcut that accepts a waiting edit.
     if (permission && input === '' && (event.metaKey || event.ctrlKey)) return
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -2655,6 +2851,10 @@ export function Chat({
       })
 
 
+  const contextWarning = attachmentContextWarning(
+    pendingAttachments,
+    chosenModel?.context?.served ?? liveContext?.size ?? lastContext?.size,
+  )
   const activeProjectName = projectId
     ? (projects.find((project) => project.id === projectId)?.name ?? null)
     : null
@@ -2669,7 +2869,7 @@ export function Chat({
         allowUnsandboxed: orgGovernance?.allowAutoApproveUnsandboxed !== false,
       })
   const canPickFolder =
-    conversation.harness === 'opencode' &&
+    conversation.harness !== 'mock' &&
     (device?.kind === 'open-terminal' || device?.kind === 'local')
   const canShowFilesTab = Boolean(device && (filesAvailable || device.kind === 'open-terminal'))
   const canShowDiffTab = Boolean(device && (device.kind === 'open-terminal' || device.kind === 'local'))
@@ -2799,6 +2999,23 @@ export function Chat({
     document.body.removeChild(anchor)
   }
 
+  const terminalSwitch =
+    commandTerms.length > 0 ? (
+      <span className="command-terminal-switch">
+        {[{ id: null, name: 'Shell' }, ...commandTerms].map((term) => (
+          <Button
+            key={term.id ?? 'shell'}
+            variant={activeTerm === term.id ? 'secondary' : 'ghost'}
+            size="sm"
+            aria-pressed={activeTerm === term.id}
+            onClick={() => setActiveTerm(term.id)}
+          >
+            {term.name}
+          </Button>
+        ))}
+      </span>
+    ) : undefined
+
   return (
     <div
       className={
@@ -2854,6 +3071,27 @@ export function Chat({
           {conversation.ephemeral ? <Tag tone="accent">Temporary</Tag> : null}
           {conversation.sharedWithMe ? <Tag tone="neutral">Shared</Tag> : null}
           {conversation.archivedAt ? <Tag tone="warn">Archived</Tag> : null}
+          <ChatWorktree conversation={conversation} running={running} onCwdChanged={onCwdChanged} onError={setError} />
+          {terminalAvailable && !conversation.sharedWithMe && !conversation.ephemeral ? (
+            <ChatCommands
+              conversation={conversation}
+              project={projects.find((project) => project.id === conversation.projectId)}
+              canPreview={browserAvailable}
+              onRun={(command, input) => {
+                setCommandTerms((terms) => [
+                  ...terms.filter((term) => term.id !== command.id),
+                  { id: command.id, name: command.name, run: Date.now(), input },
+                ])
+                setActiveTerm(command.id)
+                openWorkspaceTab('terminal')
+              }}
+              onPreview={(url) => {
+                setPreviewUrl(url)
+                openWorkspaceTab('browser')
+              }}
+              onError={setError}
+            />
+          ) : null}
         </div>
 
         <div className="chat-topbar-right">
@@ -2882,7 +3120,7 @@ export function Chat({
               </button>
             }
           >
-            {conversation.harness === 'opencode' ? (
+            {conversation.harness !== 'mock' ? (
               <DropdownMenuItem onSelect={() => setInspectorOpen(true)}>
                 Inspect context ({meter.text})
               </DropdownMenuItem>
@@ -3155,6 +3393,22 @@ export function Chat({
                         label={message.role === 'user' ? 'message' : 'reply'}
                       />
                     ) : null}
+                    {message.role === 'assistant' && message.content.trim() && !conversation.sharedWithMe && !conversation.archivedAt ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Quote the selected text, or the whole reply"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          const selected = selectedReply()
+                          quoteReply(
+                            selected?.messageId === message.id ? selected.text : stripMemoryFences(message.content),
+                          )
+                        }}
+                      >
+                        Quote
+                      </Button>
+                    ) : null}
                     {canEditOrRegenerate ? (
                       message.role === 'user' ? (
                         <Button
@@ -3234,7 +3488,7 @@ export function Chat({
                     />
                     <div className="msg-branch-editor-actions">
                       <span className="muted small">
-                        Creates a new branch; earlier turns stay intact.
+                        Creates a new branch; earlier turns stay intact. Files changed by earlier replies are not restored.
                       </span>
                       <ButtonGroup>
                         <Button
@@ -3348,6 +3602,7 @@ export function Chat({
                     checkpoint={checkpoint}
                     canAct={!conversation.sharedWithMe}
                     running={running}
+                    onComment={canComment ? addDiffComment : undefined}
                     onUndone={() => {
                       void reloadCheckpoints()
                       setFilesRefreshKey((key) => key + 1)
@@ -3393,6 +3648,27 @@ export function Chat({
                     ))}
                   </SectionCard>
                 ) : null}
+                {message.toolName === 'interrupted' &&
+                messageIndex === messages.length - 1 &&
+                !running &&
+                !conversation.sharedWithMe &&
+                !conversation.archivedAt ? (
+                  <ButtonGroup>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        void submitPromptText(
+                          'Continue where you left off. Check what already happened before repeating anything that changes files or systems.',
+                          [],
+                          { continueInterrupted: true },
+                        )
+                      }
+                    >
+                      Continue
+                    </Button>
+                  </ButtonGroup>
+                ) : null}
               </div>
             </article>
             {(checkpointsAfter.get(message.id) ?? []).map(renderCheckpoint)}
@@ -3401,43 +3677,6 @@ export function Chat({
         })}
 
         {trailingCheckpoints.map(renderCheckpoint)}
-
-        {queuedPrompts.map((item) => (
-          <article key={item.id} className="message user queued">
-            <MessageAvatar role="user" />
-            <div className="msg-body">
-              <div className="msg-head">
-                <span className="msg-role">user</span>
-            {item.status === 'queued' ? (
-              <span className="badge" title={`Queued at ${new Date(item.createdAt).toLocaleString()}; expires ${new Date(item.expiresAt).toLocaleString()}`}>
-                Queued — will send when {device?.name ?? 'the device'} is back
-              </span>
-            ) : item.status === 'expired' ? (
-              <span className="badge" title="The device did not come back within 24 hours">
-                Expired — not sent
-              </span>
-            ) : (
-              <span className="badge" title={item.error ?? undefined}>
-                Could not send{item.error ? ` — ${item.error}` : ''}
-              </span>
-            )}
-              </div>
-              <div className="msg-content">
-            {item.text}
-            {item.status === 'queued' ? (
-              <button
-                type="button"
-                className="ghost small"
-                disabled={queueBusyId === item.id}
-                onClick={() => void handleCancelQueued(item)}
-              >
-                {queueBusyId === item.id ? 'Cancelling…' : 'Cancel'}
-              </button>
-            ) : null}
-              </div>
-            </div>
-          </article>
-        ))}
 
         {lastRewind ? (
           <div className="rewind-result" role="status">
@@ -3469,7 +3708,7 @@ export function Chat({
               </div>
               <ReplyTimeline
                 parts={liveParts}
-                live={permission || computerApproval ? 'waiting' : 'running'}
+                live={permission || computerApproval || questions.length > 0 ? 'waiting' : 'running'}
                 renderText={(text, artifactOffset) =>
                   renderReplyText(text, 'streaming', artifactOffset)
                 }
@@ -3478,6 +3717,15 @@ export function Chat({
             </div>
           </article>
         ) : null}
+
+        {questions.map((request) => (
+          <QuestionCard
+            key={request.id}
+            conversationId={conversation.id}
+            request={request}
+            canAnswer={!conversation.sharedWithMe}
+          />
+        ))}
 
         {permission ? (
           <div className="permission" ref={permissionCardRef}>
@@ -3620,6 +3868,63 @@ export function Chat({
 
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
 
+        {queuedPrompts.map((item) => {
+          const waiting = item.status === 'queued' || item.status === 'paused'
+          return (
+            <article key={item.id} className="message user queued">
+              <MessageAvatar role="user" />
+              <div className="msg-body">
+                <div className="msg-head">
+                  <span className="msg-role">user</span>
+                  <span
+                    className="badge"
+                    title={
+                      waiting
+                        ? `Queued at ${new Date(item.createdAt).toLocaleString()}; expires ${new Date(item.expiresAt).toLocaleString()}`
+                        : (item.error ?? undefined)
+                    }
+                  >
+                    {item.status === 'paused'
+                      ? 'Paused, because the reply was stopped'
+                      : item.status === 'expired'
+                        ? 'Expired, not sent'
+                        : item.status === 'failed'
+                          ? `Could not send${item.error ? `: ${item.error}` : ''}`
+                          : running
+                            ? 'Queued, sends when this reply finishes'
+                            : `Queued, waiting for ${device?.name ?? 'the device'}`}
+                  </span>
+                </div>
+                <div className="msg-content">{item.text}</div>
+                {waiting && !conversation.sharedWithMe ? (
+                  <div className="queued-actions">
+                    <Button
+                      size="sm"
+                      disabled={queueBusyId !== null}
+                      title={
+                        running
+                          ? 'The agent cannot take a message mid-reply, so this stops the reply and sends now'
+                          : undefined
+                      }
+                      onClick={() => void handleSendQueued(item)}
+                    >
+                      {running ? 'Stop and send now' : 'Send now'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={queueBusyId !== null}
+                      onClick={() => void handleCancelQueued(item)}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </article>
+          )
+        })}
+
         {error ? <div className="error">{error}</div> : null}
 
         <div ref={bottomRef} />
@@ -3679,6 +3984,7 @@ export function Chat({
         </div>
       ) : (
       <div className="composer-shell">
+      <QuoteSelection onQuote={quoteReply} />
       {droppedFolderPath ? (
         <Banner
           tone="accent"
@@ -3743,6 +4049,7 @@ export function Chat({
         onDrop={handleComposerDrop}
       >
         {pendingAttachments.length > 0 ||
+        diffComments.length > 0 ||
         activeProjectName ||
         computerUse ||
         browserBridge ||
@@ -3799,9 +4106,30 @@ export function Chat({
                 </button>
               </span>
             ) : null}
+            {diffComments.map((comment) => (
+              <span key={comment.id} className="pending-attachment" title={comment.text}>
+                <span className="diff-comment-chip">
+                  {comment.file.split('/').at(-1)}, {comment.lines}: {comment.text}
+                </span>
+                <button
+                  type="button"
+                  className="ghost small"
+                  aria-label={`Remove comment on ${comment.file}, ${comment.lines}`}
+                  onClick={() => setDiffComments((current) => current.filter((c) => c.id !== comment.id))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
             {pendingAttachments.map((attachment) => (
               <span key={attachment.id} className="pending-attachment">
-                {attachment.filename} · {formatAttachmentSize(attachment.sizeBytes)}
+                {isPastedText(attachment.filename) ? 'Pasted text' : attachment.filename} ·{' '}
+                {formatAttachmentSize(attachment.sizeBytes)}
+                {isPastedText(attachment.filename) ? (
+                  <button type="button" className="ghost small" onClick={() => void handleShowAsText(attachment)}>
+                    Show as text
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="ghost small"
@@ -3828,6 +4156,7 @@ export function Chat({
           </Banner>
         ) : null}
         {attachError ? <div className="error">{attachError}</div> : null}
+        {contextWarning ? <Banner tone="warn">{contextWarning}</Banner> : null}
         {modelNote && !modelsLoading && !conversation.archivedAt ? (
           <Banner tone="warn">{modelNote.text}</Banner>
         ) : null}
@@ -3916,7 +4245,9 @@ export function Chat({
               ? 'Restore this conversation to send new messages'
               : planMode
                 ? 'Plan with the agent… (plan mode: no file edits or terminal commands)'
-                : 'Message MoreHelm… (Enter sends, Shift+Enter adds a line)'
+                : running && !conversation.ephemeral
+                  ? 'Add a follow-up… (Enter queues it behind this reply)'
+                  : 'Message MoreHelm… (Enter sends, Shift+Enter adds a line)'
           }
           disabled={Boolean(conversation.archivedAt)}
           value={input}
@@ -3955,7 +4286,7 @@ export function Chat({
               deepResearchAvailable={Boolean(onOpenResearch) && !conversation.ephemeral}
               onOpenDeepResearch={onOpenResearch}
               computerUseAvailable={
-                conversation.harness === 'opencode' &&
+                conversation.harness !== 'mock' &&
                 device?.kind === 'open-terminal' &&
                 !conversation.ephemeral
               }
@@ -3963,7 +4294,7 @@ export function Chat({
               computerUseBusy={computerUseBusy}
               onToggleComputerUse={handleComputerUseChange}
               browserBridgeAvailable={
-                conversation.harness === 'opencode' &&
+                conversation.harness !== 'mock' &&
                 !conversation.ephemeral &&
                 Boolean(browserBridgeStatus?.paired || browserBridge)
               }
@@ -4011,8 +4342,9 @@ export function Chat({
                 actions: onOpenDevices ? [{ label: 'Manage computers…', onSelect: onOpenDevices }] : [],
               }}
               model={
-                conversation.harness === 'opencode'
+                conversation.harness !== 'mock'
                   ? {
+                      agent: isOwnerAgent(conversation.harness) ? { value: conversation.harness } : undefined,
                       providers,
                       loading: modelsLoading,
                       value: model,
@@ -4039,7 +4371,7 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
-            {conversation.harness === 'opencode' ? (
+            {conversation.harness !== 'mock' ? (
               <ContextCircle
                 conversationId={conversation.id}
                 meter={meter}
@@ -4069,15 +4401,16 @@ export function Chat({
                   <rect x="6" y="6" width="12" height="12" />
                 </svg>
               </button>
-            ) : (
+            ) : null}
+            {!running || (!conversation.ephemeral && (input.trim() || pendingAttachments.length > 0 || diffComments.length > 0)) ? (
               <button
                 type="submit"
                 className="composer-send-btn primary"
-                aria-label="Send"
-                title="Send message"
+                aria-label={running ? 'Queue message' : 'Send'}
+                title={running ? 'Queue behind this reply' : 'Send message'}
                 disabled={
                   Boolean(conversation.archivedAt) ||
-                  (!input.trim() && pendingAttachments.length === 0)
+                  (!input.trim() && pendingAttachments.length === 0 && diffComments.length === 0)
                 }
               >
                 <svg
@@ -4094,7 +4427,7 @@ export function Chat({
                   <path d="M12 19V5M5 12l7-7 7 7" />
                 </svg>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </form>
@@ -4218,9 +4551,29 @@ export function Chat({
           </div>
 
           <div className="workspace-sidepanel-body">
+            {device && terminalAvailable
+              ? commandTerms.map((term) => (
+                  <div
+                    key={`${term.id}-${term.run}`}
+                    className="command-terminal"
+                    hidden={workspaceTab !== 'terminal' || activeTerm !== term.id}
+                  >
+                    <TerminalPanel
+                      device={device}
+                      tabs={terminalSwitch}
+                      takeInput={() => {
+                        const line = term.input
+                        term.input = ''
+                        return line
+                      }}
+                      onClose={() => setWorkspaceOpen(false)}
+                    />
+                  </div>
+                ))
+              : null}
             {workspaceTab === 'overview' ? (
               <div className="workspace-overview">
-                {conversation.harness === 'opencode' ? (
+                {conversation.harness !== 'mock' ? (
                   <div className="workspace-overview-card">
                     <div className="workspace-overview-row">
                       <strong className="small">Run context</strong>
@@ -4354,7 +4707,9 @@ export function Chat({
                 </div>
               </div>
             ) : workspaceTab === 'terminal' && device && terminalAvailable ? (
-              <TerminalPanel device={device} onClose={() => setWorkspaceOpen(false)} />
+              activeTerm === null ? (
+                <TerminalPanel device={device} tabs={terminalSwitch} onClose={() => setWorkspaceOpen(false)} />
+              ) : null
             ) : workspaceTab === 'files' && device && canShowFilesTab ? (
               workspaceExpanded ? (
                 <FilesPanel device={device} onClose={() => setWorkspaceOpen(false)} />
@@ -4372,11 +4727,13 @@ export function Chat({
                 rootPath={conversation.cwd}
                 refreshKey={filesRefreshKey}
                 onClose={() => setWorkspaceOpen(false)}
+                onComment={canComment ? addDiffComment : undefined}
               />
             ) : workspaceTab === 'browser' && device && browserAvailable ? (
               <BrowserPanel
-                key={`browser-${device.id}`}
+                key={`browser-${device.id}-${previewUrl}`}
                 device={device}
+                initialUrl={previewUrl}
                 onClose={() => setWorkspaceOpen(false)}
               />
             ) : workspaceTab === 'desktop' && device && desktopAvailable ? (

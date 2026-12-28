@@ -54,6 +54,13 @@ Snippets come from `ts_headline` with matches wrapped in
 on the markers and renders text nodes, so stored message content can
 never inject markup into the page.
 
+Conversation titles also match on any part of a word (`ILIKE`, with the
+person's wildcards escaped), so half-typed words find a chat. Message
+text matches whole words and their stems only.
+
+Within an org, a person finds only chats they created or that were shared
+with them.
+
 ## Tenancy
 
 Every search query filters on `org_id = ANY($orgIds)`, where `$orgIds`

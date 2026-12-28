@@ -621,6 +621,31 @@ update_open_terminal() {
   log "Open Terminal updated to v$pin"
 }
 
+# Claude and Codex adapters follow the pins of the updated checkout, with the
+# installer's own functions. Like Open Terminal, this never rolls the hub back.
+update_agents() {
+  local installer="$APP_DIR/scripts/install/install.sh" ot_env="$PREFIX/etc/open-terminal.env"
+  [ -f "$ot_env" ] && grep -q '^ensure_agents()' "$installer" || return 0
+  local before
+  before="$(cat "$ot_env")"
+  # In a subshell: sourcing the installer replaces this script's variables and helpers.
+  (
+    agents_prefix="$PREFIX" agents_env="$ot_env" agents_node="$NODE_BIN" agents_npm="$NPM_BIN" agents_dry="$DRY_RUN"
+    . "$installer"
+    PREFIX="$agents_prefix" OT_ENV_FILE="$agents_env" NODE_BIN="$agents_node" NPM_BIN="$agents_npm" DRY_RUN="$agents_dry"
+    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/morehelm-agents.XXXXXX")"
+    trap 'rm -rf -- "$TMP_DIR"' EXIT
+    ensure_node() { :; }
+    sandbox="$(read_env_value "$OT_ENV_FILE" "MOREHELM_SANDBOX_MODE")"
+    SANDBOX_EFFECTIVE_BACKEND="${sandbox:-none}"
+    ensure_agents
+    write_agent_env
+  ) || warn "Claude and Codex could not be updated; re-run the installer"
+  if [ "$(cat "$ot_env")" != "$before" ]; then
+    restart_terminal_service || warn "restart Open Terminal so the change takes effect"
+  fi
+}
+
 on_exit() {
   local status=$?
   trap - EXIT
@@ -729,6 +754,7 @@ fi
 
 ROLLBACK_NEEDED=0
 update_open_terminal
+update_agents
 
 if [ "$DRY_RUN" -eq 0 ]; then
   printf 'new_commit=%s\nupdate_complete=1\n' "$NEW_COMMIT" >> "$BACKUP_DIR/update.meta"

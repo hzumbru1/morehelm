@@ -117,6 +117,8 @@ services:
       OIDC_DEFAULT_ORG_SLUG: ${OIDC_DEFAULT_ORG_SLUG:-}
       OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-true}
       OIDC_ROLE: ${OIDC_ROLE:-member}
+      MOREHELM_MAX_ATTACHMENT_MB: ${MOREHELM_MAX_ATTACHMENT_MB:-}
+      MOREHELM_MAX_ATTACHMENTS_PER_PROMPT: ${MOREHELM_MAX_ATTACHMENTS_PER_PROMPT:-}
       # Outgoing email (optional; see docs/email.md). A provider saved in
       # Settings → Instance → Email wins over these; with neither, invitations
       # work via the copy/share link.

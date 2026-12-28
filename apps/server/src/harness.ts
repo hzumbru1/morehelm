@@ -6,7 +6,8 @@
  * harness is deterministic and is limited to tests or explicitly enabled
  * development; the ACP harness is the real agent bridge and stays optional.
  */
-import type { HarnessId, PromptEffort, StreamEvent } from '@morehelm/shared'
+import type { HarnessId, PromptEffort, StreamEvent, QuestionAnswers } from '@morehelm/shared'
+import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import {
   AcpHarness,
@@ -112,6 +113,8 @@ export interface HarnessStartInput {
 export interface HarnessRun {
   start(input: HarnessStartInput, emit: (event: StreamEvent) => void): Promise<void>
   respondPermission(requestId: string, optionId: string): void
+  /** Answer a `question.request`; null skips it. */
+  respondQuestion?(requestId: string, answers: QuestionAnswers | null): 'ok' | 'invalid' | 'gone'
   prepare?(input: HarnessStartInput, emit: (event: StreamEvent) => void): Promise<void>
   dispose?(): Promise<void>
   cancel(): void
@@ -150,8 +153,16 @@ export function createHarness(
     case 'mock':
       if (!isMockHarnessEnabled()) throw new Error(MOCK_HARNESS_DISABLED)
       return new MockHarness()
-    case 'opencode': {
-      const { remote, ...acpOptions } = options
+    case 'opencode':
+    case 'claude':
+    case 'codex': {
+      const { remote: target, ...acpOptions } = options
+      let remote = target
+      if (isOwnerAgent(harness)) {
+        // Without a device the bridge would fall back to the hub's own agent command.
+        if (!target) throw new Error(`${OWNER_AGENTS[harness].name} runs only on a paired computer`)
+        remote = { ...target, provider: OWNER_AGENTS[harness].provider }
+      }
       return new AcpHarness({
         ...acpOptions,
         ...(acpOptions.stallTimeoutMs === undefined

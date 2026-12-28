@@ -37,6 +37,8 @@ import {
   type ActiveSession,
   type ClientConnection,
   type ContentBlock,
+  type CreateElicitationRequest,
+  type CreateElicitationResponse,
   type Implementation,
   type InitializeResponse,
   type RequestPermissionRequest,
@@ -53,12 +55,15 @@ import type {
   DeviceSandboxMode,
   HarnessId,
   PromptEffort,
+  QuestionAnswers,
+  QuestionOutcome,
   StreamEvent,
   Usage,
 } from '@morehelm/shared'
-import { reportedContextSize } from '@morehelm/shared'
+import { OWNER_AGENTS, isOwnerAgent, reportedContextSize } from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
+import { answerContent, parseQuestions, type ParsedQuestion } from './questions.js'
 import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
 import type {
   AcpSessionCheckout,
@@ -131,6 +136,12 @@ export interface AcpHarnessOptions {
    * persist inside a warm process.
    */
   allowPoolReturn?: boolean
+  /**
+   * Set when a person can answer the agent's questions: the hub then offers
+   * ACP form elicitation and waits this long before the agent carries on
+   * unanswered. Unset runs have nobody to ask.
+   */
+  questionTimeoutMs?: number
   /** Per-conversation tool approval mode (`ask` | `auto_sandbox` | `auto_all`). */
   approvalMode?: ConversationApprovalMode
   /** Sandbox mode of the target device (`none` | `read-only` | `workspace`). */
@@ -359,10 +370,10 @@ export const PLAN_MODE_PROMPT_PREFIX =
 
 /**
  * How much of a text attachment is inlined into the prompt text when the
- * agent does not advertise embedded resources (mirrors the upload limit's
- * spirit: the prompt must stay bounded).
+ * agent does not advertise embedded resources. A long paste arrives as a
+ * file, so this must hold what a person would paste.
  */
-export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
+export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 200_000
 
 /**
  * Build the `session/prompt` payload for a turn with attachments.
@@ -760,6 +771,7 @@ export interface AcpSessionTurnHandlers {
   onStderr(text: string): void
   onConnectionClosed(): void
   onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse>
+  onElicitation(params: CreateElicitationRequest): Promise<CreateElicitationResponse>
 }
 
 interface AcpSessionEventBridge {
@@ -1032,11 +1044,22 @@ export class AcpHarness implements HarnessRun {
   private session: ActiveSession | null = null
   private emit: ((event: StreamEvent) => void) | null = null
   private readonly pending = new Map<string, PendingPermission>()
+  private readonly questions = new Map<
+    string,
+    {
+      parsed: ParsedQuestion[]
+      timer: ReturnType<typeof setTimeout>
+      resolve: (response: CreateElicitationResponse) => void
+    }
+  >()
+  private questionSeq = 0
   private readonly toolTitles = new Map<string, string>()
   private readonly toolNames = new Map<string, string>()
   /** Only real `update.name` values (never `title`), used by plan-mode checks. */
   private readonly verifiedToolNames = new Map<string, string>()
   private readonly toolResults = new Set<string>()
+  /** File changes an agent described only by their diffs, by tool call id. */
+  private readonly changes = new Map<string, { name: string; args: Record<string, unknown> }>()
   /** Tool calls announced without arguments; their `tool.call` event is
    * held until a `tool_call_update` carries the real rawInput. */
   private readonly toolArgsPending = new Set<string>()
@@ -1178,8 +1201,19 @@ export class AcpHarness implements HarnessRun {
     pending.resolve(optionId)
   }
 
+  respondQuestion(requestId: string, answers: QuestionAnswers | null): 'ok' | 'invalid' | 'gone' {
+    const question = this.questions.get(requestId)
+    if (!question) return 'gone'
+    const content = answers === null ? {} : answerContent(question.parsed, answers)
+    if (!content) return 'invalid'
+    this.settleQuestion(requestId, answers === null ? 'skipped' : 'answered', { action: 'accept', content })
+    return 'ok'
+  }
+
   cancel(): void {
     if (this.finished || this.cancelled) return
+    // Before `cancelled` flips, so the card is closed in the chat.
+    this.cancelQuestions()
     this.cancelled = true
     this.resolvePending(CANCEL_OPTION)
 
@@ -1253,6 +1287,7 @@ export class AcpHarness implements HarnessRun {
         this.signalStop()
       },
       onPermissionRequest: (params) => this.onPermissionRequest(params),
+      onElicitation: (params) => this.onElicitation(params),
     }
   }
 
@@ -1295,6 +1330,7 @@ export class AcpHarness implements HarnessRun {
     this.toolNames.clear()
     this.verifiedToolNames.clear()
     this.toolResults.clear()
+    this.changes.clear()
     this.toolArgsPending.clear()
     this.knownUsage = null
     this.usageFlushed = false
@@ -1368,6 +1404,10 @@ export class AcpHarness implements HarnessRun {
         : Promise.resolve({ outcome: { outcome: 'cancelled' } }),
     )
 
+    clientApp.onRequest(CLIENT_METHODS.elicitation_create, (context) =>
+      bridge.handlers ? bridge.handlers.onElicitation(context.params) : Promise.resolve({ action: 'cancel' }),
+    )
+
     const stream = ndJsonStream(toWritable(proc.stdin), toReadable(proc.stdout))
     const connection = clientApp.connect(stream)
     this.connection = connection
@@ -1388,6 +1428,9 @@ export class AcpHarness implements HarnessRun {
           // Agents must not send the update without the advertisement,
           // so without this line a run could compact silently.
           session: { compaction: {} },
+          // Only when someone can answer: without it the agent is told
+          // the question couldn't be shown and carries on by itself.
+          ...(this.options.questionTimeoutMs === undefined ? {} : { elicitation: { form: {} } }),
         },
         clientInfo: { name: 'morehelm', version: '0.0.0' },
       }),
@@ -1420,7 +1463,9 @@ export class AcpHarness implements HarnessRun {
     // Plan mode is applied the same way, through the agent's `mode` config
     // option (`plan` — OpenCode's built-in read-only Plan agent), with a
     // prompt prefix + server-side guard as the fallback (see applyPlanMode).
-    if (input.planMode) {
+    if (isOwnerAgent(this.options.harness ?? '')) {
+      await this.applyOwnerMode(connection, session, Boolean(input.planMode))
+    } else if (input.planMode) {
       await this.applyPlanMode(connection, session)
     }
 
@@ -1731,6 +1776,41 @@ export class AcpHarness implements HarnessRun {
   }
 
   /**
+   * Claude and Codex start in whatever permission mode the computer's own
+   * settings name, which can be one that never asks. Put them in the asking one,
+   * or their plan mode, before the first prompt, so the hub's approval settings
+   * decide. A read-only sandbox plans too. Fails the turn when that is refused.
+   */
+  private async applyOwnerMode(
+    connection: ClientConnection,
+    session: ActiveSession,
+    planMode: boolean,
+  ): Promise<void> {
+    const readOnly = planMode || this.options.deviceSandboxMode === 'read-only'
+    const wanted: [string, string][] =
+      this.options.harness === 'claude'
+        ? [['mode', readOnly ? 'plan' : 'default']]
+        : [['mode', 'read-only'], ['collaboration_mode', readOnly ? 'plan' : 'default']]
+    let options = session.newSessionResponse.configOptions ?? []
+    for (const [configId, value] of wanted) {
+      const option = options.find((candidate) => candidate.id === configId)
+      if (option?.type === 'select' && option.currentValue === value) continue
+      const refused = new Error(
+        `the agent could not be set to ask before acting (${configId}=${value}), so nothing was sent to it`,
+      )
+      if (option?.type !== 'select') throw refused
+      const response = await this.handshake(
+        connection.agent.request('session/set_config_option', { sessionId: session.sessionId, configId, value }),
+        'session/set_config_option',
+      )
+      options = response.configOptions ?? []
+      const updated = options.find((candidate) => candidate.id === configId)
+      if (updated?.type !== 'select' || updated.currentValue !== value) throw refused
+    }
+    if (planMode) this.diagnostics.planModeMechanism = 'config-option'
+  }
+
+  /**
    * Apply optional per-turn thinking / reasoning effort through an agent's
    * advertised `thought_level` / `effort` session config option. Best-effort:
    * agents that do not advertise an effort selector (or reject the value) are
@@ -1775,6 +1855,47 @@ export class AcpHarness implements HarnessRun {
 
   // -- ACP callbacks ------------------------------------------------------
 
+  private onElicitation(params: CreateElicitationRequest): Promise<CreateElicitationResponse> {
+    const timeoutMs = this.options.questionTimeoutMs
+    if (this.finished || this.cancelled) return Promise.resolve({ action: 'cancel' })
+    const parsed =
+      timeoutMs !== undefined && params.mode === 'form' && 'requestedSchema' in params
+        ? parseQuestions(params.requestedSchema)
+        : []
+    if (parsed.length === 0) return Promise.resolve({ action: 'decline' })
+
+    const id = `question-${++this.questionSeq}`
+    const answer = new Promise<CreateElicitationResponse>((resolve) => {
+      // An empty accept, not a decline: OpenCode ends the whole turn on a decline.
+      const timer = setTimeout(
+        () => this.settleQuestion(id, 'expired', { action: 'accept', content: {} }),
+        timeoutMs,
+      )
+      timer.unref?.()
+      this.questions.set(id, { parsed, timer, resolve })
+    })
+    this.emitEvent({
+      type: 'question.request',
+      id,
+      questions: parsed.map(({ type: _type, customKey: _customKey, ...question }) => question),
+      expiresAt: new Date(Date.now() + (timeoutMs ?? 0)).toISOString(),
+    })
+    return answer
+  }
+
+  private settleQuestion(id: string, outcome: QuestionOutcome, response: CreateElicitationResponse): void {
+    const question = this.questions.get(id)
+    if (!question) return
+    this.questions.delete(id)
+    clearTimeout(question.timer)
+    this.emitEvent({ type: 'question.resolved', id, outcome })
+    question.resolve(response)
+  }
+
+  private cancelQuestions(): void {
+    for (const id of [...this.questions.keys()]) this.settleQuestion(id, 'cancelled', { action: 'cancel' })
+  }
+
   private async onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     if (this.finished || this.cancelled) {
       return { outcome: { outcome: 'cancelled' } }
@@ -1799,6 +1920,11 @@ export class AcpHarness implements HarnessRun {
         !isPlanModeToolAllowed(toolCall.name, { desktopMcpAttached: this.desktopMcpAttached }))
     ) {
       this.diagnostics.planModeBlocked += 1
+      // Claude hands over its plan in the call that asks to start on it, not in its reply.
+      const plan = toolCall.name === 'ExitPlanMode' ? asRecord(toolCall.rawInput).plan : undefined
+      if (this.options.harness === 'claude' && typeof plan === 'string') {
+        this.emitEvent({ type: 'message.delta', text: plan })
+      }
       return { outcome: { outcome: 'cancelled' } }
     }
 
@@ -1907,7 +2033,7 @@ export class AcpHarness implements HarnessRun {
       tool,
       options,
       toolCallId: toolCall.toolCallId,
-      args: toolCall.rawInput ?? {},
+      args: toolCall.rawInput ?? this.changes.get(toolCall.toolCallId)?.args ?? {},
       toolNameVerified,
     })
     if (this.cancelled || this.finished) this.resolvePending(CANCEL_OPTION)
@@ -1939,6 +2065,9 @@ export class AcpHarness implements HarnessRun {
     // `emitEvent` already drops transcript events once cancelled, so
     // nothing reaches the chat either way.
     if (this.cancelled) return true
+    // Claude and Codex enforce their own plan mode and report a tool before
+    // deciding whether it may run; the permission request is where the hub says no.
+    if (isOwnerAgent(this.options.harness ?? '')) return false
     const planModeActive = this.diagnostics.planMode
     const readOnlySandbox = this.options.deviceSandboxMode === 'read-only'
     if (!planModeActive && !readOnlySandbox) return false
@@ -2013,7 +2142,14 @@ export class AcpHarness implements HarnessRun {
         this.toolNames.set(update.toolCallId, name)
         if (update.name) this.verifiedToolNames.set(update.toolCallId, update.name)
         this.noteFirstOutput()
-        if (hasToolArgs(update.rawInput)) {
+        const change = isOwnerAgent(this.options.harness ?? '') && !update.name ? changeArgs(update.content) : null
+        if (change) {
+          // Codex gives a file change as diffs alone. Named and argued like an
+          // edit, so the card shows it and undo records the files first.
+          this.changes.set(update.toolCallId, change)
+          this.toolNames.set(update.toolCallId, change.name)
+          this.emitEvent({ type: 'tool.call', id: update.toolCallId, name: change.name, args: change.args })
+        } else if (hasToolArgs(update.rawInput)) {
           this.emitEvent({
             type: 'tool.call',
             id: update.toolCallId,
@@ -2141,9 +2277,9 @@ export class AcpHarness implements HarnessRun {
         ? Math.floor(update.size)
         : null
     const model = this.activeModel(this.session)
-    const size =
-      (model !== null ? this.options.contextSizes?.[model] : undefined) ??
-      reportedContextSize(reported, model)
+    const size = isOwnerAgent(this.options.harness ?? '')
+      ? reported
+      : ((model !== null ? this.options.contextSizes?.[model] : undefined) ?? reportedContextSize(reported, model))
     this.diagnostics.contextWindowSize = size
     if (size !== null) this.contextSize = size
     return {
@@ -2316,6 +2452,7 @@ export class AcpHarness implements HarnessRun {
       event.type === 'tool.result' ||
       event.type === 'permission.request' ||
       event.type === 'permission.auto_approved' ||
+      event.type === 'question.request' ||
       event.type === 'compaction'
     ) {
       this.emittedTurnOutput = true
@@ -2340,7 +2477,8 @@ export class AcpHarness implements HarnessRun {
       this.stallTimer = null
     }
     const timeoutMs = this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
-    if (!(timeoutMs > 0) || this.finished || this.cancelled) return
+    // Silence while the person is reading a question is not a stuck agent.
+    if (!(timeoutMs > 0) || this.finished || this.cancelled || this.questions.size > 0) return
     this.stallTimer = setTimeout(() => {
       this.stallTimer = null
       const silence =
@@ -2412,6 +2550,7 @@ export class AcpHarness implements HarnessRun {
 
   private async shutdown(): Promise<void> {
     this.resolvePending(CANCEL_OPTION)
+    this.cancelQuestions()
     this.detachSessionTurn?.()
     this.detachSessionTurn = null
     if (this.cancelTimer) {
@@ -2531,6 +2670,13 @@ export class AcpHarness implements HarnessRun {
     // part, so it is appended there.
     const fromAgent = err instanceof RequestError
     const parts = [message]
+    const harness = this.options.harness ?? ''
+    // The sign-in is the CLI's own; MoreHelm neither offers one nor sees it.
+    if (isOwnerAgent(harness) && /auth|log ?in|sign ?in|401/i.test(message)) {
+      parts.push(
+        `sign in by running "${OWNER_AGENTS[harness].signIn}" in a terminal on that computer, then try again`,
+      )
+    }
     if (!fromAgent) {
       const stderr = (this.process?.stderrText() ?? '').trim()
       if (stderr) parts.push(`agent stderr: ${stderr}`)
@@ -2564,6 +2710,20 @@ export function flattenSessionConfigOptionValues(
 }
 
 /** Text of a content block, or '' when it carries no text. */
+/** The diffs of a tool call as the arguments of an `edit`, or of a `patch` for several files. */
+function changeArgs(content: unknown): { name: string; args: Record<string, unknown> } | null {
+  const diffs = (Array.isArray(content) ? content : []).map(asRecord).filter((block) => block.type === 'diff')
+  const [first] = diffs
+  if (!first) return null
+  if (diffs.length === 1) {
+    return { name: 'edit', args: { filePath: first.path, oldString: first.oldText ?? '', newString: first.newText ?? '' } }
+  }
+  const patchText = diffs
+    .map((diff) => `*** ${diff.oldText == null ? 'Add' : 'Update'} File: ${String(diff.path)}`)
+    .join('\n')
+  return { name: 'patch', args: { patchText } }
+}
+
 /** True when an ACP `rawInput` actually carries arguments. */
 function hasToolArgs(rawInput: unknown): rawInput is Record<string, unknown> {
   return (

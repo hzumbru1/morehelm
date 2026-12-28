@@ -190,6 +190,9 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/conversations/:id/restore', 'The caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/share', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
   session('DELETE', '/api/conversations/:id/share/:userId', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
+  session('POST', '/api/conversations/:id/commands/:commandId', 'Creator-owned chat only; the command comes from its project, which the caller must reach, and the computer needs full access. Returns text, runs nothing.'),
+  session('POST', '/api/conversations/:id/worktree', 'The caller\'s own conversation, on a computer they have full access to.'),
+  session('DELETE', '/api/conversations/:id/worktree', 'The caller\'s own conversation, on a computer they have full access to.'),
   session('POST', '/api/conversations/:id/fork', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
   session('DELETE', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
   session('GET', '/api/conversations/:id/messages', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
@@ -279,6 +282,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/conversations/:id/messages/:messageId/branch', 'Non-destructive branch off a user message in the caller\'s own conversation.'),
   session('GET', '/api/conversations/:id/events', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
   session('POST', '/api/conversations/:id/permissions/:requestId', 'The live run in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/questions/:requestId', 'The live run in the caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/cancel', 'The live run in the caller\'s own conversation.'),
 
   // routes/ephemeral.ts
@@ -342,6 +346,9 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/conversations/:id/queued-prompts', 'Queued prompts in a conversation the caller may see.'),
   session('DELETE', '/api/conversations/:id/queued-prompts/:queueId', 'A queued prompt the caller queued, or a stuck one an org admin cancels without reading the conversation.'),
 
+  // routes/chat.ts
+  session('POST', '/api/conversations/:id/queued-prompts/:queueId/send', 'Creator only: stops a live reply and sends one of their queued prompts next.'),
+
   // routes/attachments.ts
   session('POST', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
   session('GET', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
@@ -351,6 +358,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/providers.ts
   session('GET', '/api/devices/:deviceId/providers', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/health', 'The caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:deviceId/agents', 'The device-use gate, and only its owner is told of any agent.'),
   session('GET', '/api/providers/credentials', 'Which org provider credentials exist; only admins change them and no secret returns.'),
   session('PUT', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
   session('DELETE', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),

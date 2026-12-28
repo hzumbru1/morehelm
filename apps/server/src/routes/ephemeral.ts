@@ -45,7 +45,7 @@ import {
   reserveUserQuotaRun,
 } from '../org-governance.js'
 import { buildOrgSkillsAndPluginsPromptBlock } from '../org-skills.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
 import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import {
   ensureLocalWorkspaceDir,
@@ -79,6 +79,7 @@ import {
   resolveHubOrigin,
 } from './chat.js'
 import type { SharedModelProxyRegistry } from '../shared-models.js'
+import { keepAwake } from '../keep-awake.js'
 
 export const EPHEMERAL_IDLE_TTL_MS = 2 * 60 * 60_000
 /** Longest a disposal waits for a cancelled run's usage before giving up (#54). */
@@ -545,11 +546,12 @@ export function registerEphemeralRoutes(
       if (!CONVERSATION_HARNESSES.includes(harness as HarnessId)) {
         throw new BadRequestError(`harness must be one of: ${CONVERSATION_HARNESSES.join(', ')}`)
       }
+      assertAgentAllowed(device, session.user.id, harness)
       if (harness === 'mock' && !isMockHarnessEnabled()) {
         throw new BadRequestError(MOCK_HARNESS_DISABLED)
       }
 
-      let model = parseConversationModel(body.model)
+      let model = parseConversationModel(body.model, harness)
       if (governance.allowedModels && governance.allowedModels.length > 0) {
         if (model && !governance.allowedModels.includes(model)) {
           throw new ForbiddenError(`model "${model}" is not allowed by workspace governance policy`)
@@ -959,6 +961,9 @@ export function registerEphemeralRoutes(
         }
 
         const cwd = harnessOptions.remote ? undefined : localCwd
+        const releaseAwake = keepAwake(
+          deviceSandboxMode === 'none' ? (harnessOptions.remote?.config ?? null) : null,
+        )
         void (async () => {
           try {
             await runState.run.start(
@@ -978,6 +983,8 @@ export function registerEphemeralRoutes(
             const message = err instanceof Error ? err.message : String(err)
             emit({ type: 'error', message })
             emit({ type: 'done' })
+          } finally {
+            releaseAwake()
           }
         })()
 

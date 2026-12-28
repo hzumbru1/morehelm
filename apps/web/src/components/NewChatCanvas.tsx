@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
+import type { OwnerAgentId } from '@morehelm/shared'
 import type {
   AtMentionItem,
   BrowserBridgeStatus,
@@ -29,6 +30,7 @@ import {
   createAssistant,
   errorMessage,
   getBrowserBridgeStatus,
+  getDeviceAgents,
   getDeviceProviders,
   listAssistants,
   listMcpServers,
@@ -47,6 +49,8 @@ import { loadConnectedApps, mcpToolRows, useSkillChoices, type ConnectedHubConne
 import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
+import { useGitBranch } from './ChatWorktree.js'
+import { Switch } from '../ui/index.js'
 import {
   Banner,
   Button,
@@ -55,6 +59,8 @@ import {
   Tooltip,
 } from '../ui/index.js'
 import { modelListNote } from '../device-state.js'
+import { loadDraft, saveDraft } from '../drafts.js'
+import { attachmentContextWarning, isPastedText, pastedTextFile } from '../large-paste.js'
 
 export interface StartChatPayload {
   deviceId: string
@@ -70,6 +76,8 @@ export interface StartChatPayload {
   enabledMcpServers?: string[]
   enabledConnectors?: string[]
   ephemeral?: boolean
+  /** Give the new chat its own git worktree and branch. */
+  worktree?: boolean
   prompt: string
   files: File[]
 }
@@ -102,6 +110,8 @@ export interface NewChatCanvasProps {
   initialProjectId?: string | null
   /** Text already in the box, for the person to change or send. */
   initialPrompt?: string
+  /** Keeps the unsent message for this person. */
+  currentUserId?: string
 }
 
 /** Every new chat starts here, whatever the last one used. */
@@ -129,10 +139,13 @@ export function NewChatCanvas({
   initialEphemeral = false,
   initialProjectId = null,
   initialPrompt = '',
+  currentUserId,
 }: NewChatCanvasProps) {
   const activeDevice =
     devices.find((device) => device.id === selectedDeviceId) ?? devices[0] ?? null
-  const [input, setInput] = useState(initialPrompt)
+  const [input, setInput] = useState(
+    () => initialPrompt || (currentUserId && !initialEphemeral ? loadDraft(currentUserId, 'new').text : ''),
+  )
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState('')
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
@@ -143,12 +156,21 @@ export function NewChatCanvas({
   const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
   const [files, setFiles] = useState<File[]>([])
+  useEffect(() => {
+    if (currentUserId && !ephemeral) saveDraft(currentUserId, 'new', { text: input, attachments: [] })
+  }, [currentUserId, ephemeral, input])
   const [listing, setListing] = useState<DeviceProviders | null>(null)
   const providers = listingFor(listing, activeDevice?.id)
   const [modelsLoading, setModelsLoading] = useState(false)
+  // Claude and Codex, when the computer has them and it is this person's own.
+  const [ownAgents, setOwnAgents] = useState<{ deviceId: string; agents: OwnerAgentId[] } | null>(null)
+  const [chosenAgent, setChosenAgent] = useState<HarnessId>('opencode')
+  const agents = ownAgents && ownAgents.deviceId === activeDevice?.id ? ownAgents.agents : []
+  const agent: HarnessId = agents.find((id) => id === chosenAgent) ?? 'opencode'
   const [modelsError, setModelsError] = useState('')
   const [defaultChanges, setDefaultChanges] = useState(0)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
+  const [worktree, setWorktree] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
   const [assistantDialogOpen, setAssistantDialogOpen] = useState(false)
   const [assistants, setAssistants] = useState<SavedAssistant[]>([])
@@ -246,7 +268,7 @@ export function NewChatCanvas({
       setModeSettings(ASK_FIRST)
     }
     if (activeDevice.kind !== 'open-terminal') setComputerUse(false)
-    getDeviceProviders(activeDevice.id)
+    getDeviceProviders(activeDevice.id, undefined, agent)
       .then((loaded) => {
         if (!cancelled) setListing(loaded)
       })
@@ -263,7 +285,28 @@ export function NewChatCanvas({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDevice?.id, providersRefreshKey, defaultChanges])
+  }, [activeDevice?.id, providersRefreshKey, defaultChanges, agent])
+
+  useEffect(() => {
+    if (!activeDevice || activeDevice.kind !== 'open-terminal') return
+    let cancelled = false
+    getDeviceAgents(activeDevice.id)
+      .then((found) => {
+        if (!cancelled) setOwnAgents({ deviceId: activeDevice.id, agents: found.agents.map((row) => row.harness) })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDevice?.id, providersRefreshKey])
+
+  // Another agent has other models.
+  function chooseAgent(next: HarnessId) {
+    setChosenAgent(next)
+    setModel('')
+    setListing(null)
+  }
 
   // Until the new list arrives no default is shown or sent, and the hub fills it in.
   const reloadDefault = useCallback(() => {
@@ -513,6 +556,14 @@ export function NewChatCanvas({
   const skippedDefault =
     model || modelsLoading ? '' : skippedDefaultNote(providers?.chatDefault, activeDevice?.name ?? '')
 
+  const chosenId = model || providers?.chatDefault?.model || providers?.defaultModel
+  const contextWarning = attachmentContextWarning(
+    files.map((file) => ({ mimeType: file.type, sizeBytes: file.size })),
+    providers?.providers.flatMap((provider) => provider.models).find((candidate) => candidate.id === chosenId)?.context
+      ?.served,
+  )
+  const branch = useGitBranch(activeDevice?.id, cwd.trim())
+
   async function submitNewChat() {
     if (busy || !activeDevice) return
     const text = input.trim()
@@ -520,9 +571,11 @@ export function NewChatCanvas({
     setBusy(true)
     setError('')
     try {
-      const harness: HarnessId = activeDevice.capabilities.harnesses.includes('opencode')
-        ? 'opencode'
-        : activeDevice.capabilities.harnesses[0] ?? 'opencode'
+      const harness: HarnessId = agent !== 'opencode'
+        ? agent
+        : activeDevice.capabilities.harnesses.includes('opencode')
+          ? 'opencode'
+          : activeDevice.capabilities.harnesses[0] ?? 'opencode'
       // Send the default this screen shows, so the chat cannot start with another.
       const chosenModel = model || (harness === 'opencode' && providers?.chatDefault?.model)
       await onStartChat({
@@ -538,9 +591,12 @@ export function NewChatCanvas({
         ...(enabledMcps.length > 0 && opencode && !mcpRemoteDevice ? { enabledMcpServers: enabledMcps } : {}),
         ...(enabledConnectors.length > 0 ? { enabledConnectors } : {}),
         ephemeral,
+        ...(worktree && branch && !ephemeral ? { worktree: true } : {}),
         prompt: text,
         files: ephemeral ? [] : files,
       })
+      // Starting the chat closes this screen, so the save above never sees the empty box.
+      if (currentUserId && !ephemeral) saveDraft(currentUserId, 'new', { text: '', attachments: [] })
       setInput('')
       setFiles([])
     } catch (err) {
@@ -611,7 +667,19 @@ export function NewChatCanvas({
     if (pasted.length > 0) {
       event.preventDefault()
       handleQueueFiles(pasted)
+      return
     }
+    const textFile = pastedTextFile(event.clipboardData.getData('text/plain'))
+    if (textFile) {
+      event.preventDefault()
+      handleQueueFiles([textFile])
+    }
+  }
+
+  async function handleShowAsText(index: number) {
+    const text = await files[index]!.text()
+    setInput((current) => (current ? `${current}\n${text}` : text))
+    handleRemoveFile(index)
   }
 
   function handleDragOver(event: DragEvent<HTMLFormElement>) {
@@ -651,6 +719,7 @@ export function NewChatCanvas({
       label: ephemeral ? 'Turn off temporary chat' : 'Temporary chat',
       onSelect: () => {
         if (!ephemeral) {
+          if (currentUserId) saveDraft(currentUserId, 'new', { text: '', attachments: [] })
           setFiles([])
           setProjectId('')
           setBrowserBridge(false)
@@ -821,7 +890,12 @@ export function NewChatCanvas({
                     ) : null}
                     {files.map((file, idx) => (
                       <span key={`${file.name}-${idx}`} className="pending-attachment">
-                        {file.name} · {formatSize(file.size)}
+                        {isPastedText(file.name) ? 'Pasted text' : file.name} · {formatSize(file.size)}
+                        {isPastedText(file.name) ? (
+                          <button type="button" className="ghost small" onClick={() => void handleShowAsText(idx)}>
+                            Show as text
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="ghost small"
@@ -835,6 +909,7 @@ export function NewChatCanvas({
                   </div>
                 ) : null}
 
+                {contextWarning ? <Banner tone="warn">{contextWarning}</Banner> : null}
                 {error ? <Banner tone="danger">{error}</Banner> : null}
                 {skippedDefault ? (
                   <p className="muted small composer-hint">{skippedDefault}</p>
@@ -999,6 +1074,9 @@ export function NewChatCanvas({
                         ],
                       }}
                       model={{
+                        agent: agents.length > 0
+                          ? { value: agent, choose: { options: ['opencode', ...agents], onChange: chooseAgent } }
+                          : undefined,
                         providers,
                         chatDefault: providers?.chatDefault,
                         loading: modelsLoading,
@@ -1059,6 +1137,15 @@ export function NewChatCanvas({
                     </button>
                   </div>
                 </div>
+                {branch && !ephemeral ? (
+                  <Switch
+                    checked={worktree}
+                    onCheckedChange={setWorktree}
+                    disabled={busy}
+                    label="Own worktree"
+                    description={`A separate folder and branch from ${branch}. Uncommitted changes stay where they are.`}
+                  />
+                ) : null}
               </form>
             </div>
           ) : null}

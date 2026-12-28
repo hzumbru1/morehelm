@@ -41,6 +41,7 @@ import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { assertProjectAccess, findProjectAccess, loadProjectAccess } from '../project-access.js'
 import { BadRequestError, NotFoundError, requireSession, sendError } from '../tenancy.js'
+import { parseCommandList, parseCommands } from '../project-commands.js'
 import {
   MAX_ATTACHMENT_BODY_LIMIT_BYTES,
   attachmentMagicMatches,
@@ -84,6 +85,7 @@ export interface ProjectRow {
   name: string
   description: string | null
   instructions: string | null
+  commands_json: string | null
   conversation_count: number | string
   attachment_count: number | string
   created_at: string
@@ -95,7 +97,7 @@ export interface ProjectRow {
  * only conversations the viewer can see (own + shared with them).
  */
 function projectSelectSql(viewerParam: string): string {
-  return `p.id, p.org_id, p.owner_user_id, p.name, p.description, p.instructions, p.created_at, p.updated_at,
+  return `p.id, p.org_id, p.owner_user_id, p.name, p.description, p.instructions, p.commands_json, p.created_at, p.updated_at,
   EXISTS (SELECT 1 FROM project_shares ps WHERE ps.project_id = p.id) AS shared,
   (SELECT COUNT(*) FROM conversations c WHERE c.org_id = p.org_id AND c.project_id = p.id AND (c.user_id = ${viewerParam} OR EXISTS (
         SELECT 1 FROM conversation_shares s
@@ -118,6 +120,8 @@ export function rowToProject(row: ProjectRow): Project {
   if (row.owner_user_id) project.ownerUserId = row.owner_user_id
   if (row.description) project.description = row.description
   if (row.instructions) project.instructions = row.instructions
+  const commands = parseCommands(row.commands_json)
+  if (commands.length > 0) project.commands = commands
   return project
 }
 
@@ -312,7 +316,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
   })
 
   /**
-   * Change a project's name, description and/or custom instructions (needs
+   * Change a project's name, description, custom instructions and/or commands (needs
    * `edit`). They apply to the next run of every conversation in the project. At least one field must be
    * present; `null` (or an empty string) clears a description/instructions
    * value. The audit row records which fields changed, never the instruction
@@ -326,8 +330,9 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       const hasName = Object.prototype.hasOwnProperty.call(body, 'name')
       const hasDescription = Object.prototype.hasOwnProperty.call(body, 'description')
       const hasInstructions = Object.prototype.hasOwnProperty.call(body, 'instructions')
-      if (!hasName && !hasDescription && !hasInstructions) {
-        throw new BadRequestError('name, description or instructions is required')
+      const hasCommands = Object.prototype.hasOwnProperty.call(body, 'commands')
+      if (!hasName && !hasDescription && !hasInstructions && !hasCommands) {
+        throw new BadRequestError('name, description, instructions or commands is required')
       }
 
       const name = hasName ? parseProjectName(body.name) : row.name
@@ -337,15 +342,23 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       const instructions = hasInstructions
         ? parseProjectOptionalText(body.instructions, MAX_PROJECT_INSTRUCTIONS_LENGTH, 'instructions')
         : row.instructions
+      const commands = hasCommands
+        ? JSON.stringify(parseCommandList(body.commands, parseCommands(row.commands_json), session.user.id))
+        : row.commands_json
 
-      if (name === row.name && description === row.description && instructions === row.instructions) {
+      if (
+        name === row.name &&
+        description === row.description &&
+        instructions === row.instructions &&
+        commands === row.commands_json
+      ) {
         return reply.send(rowToProject(row))
       }
 
       const now = nowIso()
       await db.run(
-        'UPDATE projects SET name = $1, description = $2, instructions = $3, updated_at = $4 WHERE id = $5 AND org_id = $6',
-        [name, description, instructions, now, row.id, session.org.id],
+        'UPDATE projects SET name = $1, description = $2, instructions = $3, commands_json = $4, updated_at = $5 WHERE id = $6 AND org_id = $7',
+        [name, description, instructions, commands, now, row.id, session.org.id],
       )
       await writeAudit(db, {
         orgId: session.org.id,
@@ -357,6 +370,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
           ...(name !== row.name ? { name } : {}),
           ...(description !== row.description ? { descriptionChanged: true } : {}),
           ...(instructions !== row.instructions ? { instructionsChanged: true } : {}),
+          ...(commands !== row.commands_json ? { commandsChanged: true } : {}),
         },
         ip: clientIp(request),
       })

@@ -72,6 +72,9 @@ const app = buildApp(db, {
   // (`OFFLINE_QUEUE_INTERVAL_MS`, `0` disables) and stops when the app
   // closes. See docs/offline-queue.md.
   offlineQueueScheduler: true,
+  // Embedded PGlite belongs to this process alone, so a reply left unfinished
+  // by the last one is settled at boot without waiting (interrupted-runs.ts).
+  ...(DATABASE_URL.startsWith('postgres') ? {} : { interruptedRunStaleMs: 0 }),
   // Periodic conversation retention (#32): boot pass + 24h interval.
   // Archival only — inactive chats are compressed, never deleted (#74),
   // and orgs without a window are not visited at all.

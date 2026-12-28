@@ -65,6 +65,8 @@ export interface ActiveRun {
   startedAt: string
   /** Unanswered permission requests, in arrival order. */
   pendingApprovals(): PendingApproval[]
+  /** The agent asked its owner something and is waiting. */
+  hasPendingQuestion?(): boolean
   /** True once the run's terminal event arrived and finishing began. */
   isFinished(): boolean
   /** Outcome once known (set by the error/cancel paths before finishing). */
@@ -102,7 +104,7 @@ export interface ActiveRun {
 
 /** Mission Control status of a live run. */
 export function runStatus(run: ActiveRun): RunStatus {
-  if (run.pendingApprovals().length > 0) return 'waiting_approval'
+  if (run.pendingApprovals().length > 0 || run.hasPendingQuestion?.()) return 'waiting_approval'
   if (run.isFinished()) return 'finishing'
   return 'running'
 }
@@ -145,6 +147,8 @@ interface StartReservation {
 export class RunRegistry {
   private readonly active = new Map<string, ActiveRun>()
   private readonly starting = new Map<string, StartReservation>()
+  /** True once the hub is shutting down: a run ending now was interrupted. */
+  closing = false
   /** Epoch ms when this hub process's run registry booted (for orphan detection). */
   readonly startedAtMs = Date.now()
   /**

@@ -133,18 +133,19 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db): void {
                   c.org_id, o.name AS org_name,
                   ts_headline('english', c.title,
                     websearch_to_tsquery('english', $2), $3) AS snippet,
-                  ts_rank(c.search_vector, websearch_to_tsquery('english', $2)) AS rank,
+                  GREATEST(ts_rank(c.search_vector, websearch_to_tsquery('english', $2)), 0.1) AS rank,
                   c.updated_at
              FROM conversations c
              LEFT JOIN orgs o ON o.id = c.org_id
             WHERE c.org_id = ANY($1)
-              AND c.search_vector @@ websearch_to_tsquery('english', $2)
+              AND (c.search_vector @@ websearch_to_tsquery('english', $2) OR c.title ILIKE $6)
               AND (c.user_id = $5 OR EXISTS (
                     SELECT 1 FROM conversation_shares s
                      WHERE s.conversation_id = c.id AND s.shared_with_user_id = $5))
             ORDER BY rank DESC, c.updated_at DESC
             LIMIT $4`,
-          [orgIds, query, HEADLINE_OPTIONS, limit, session.user.id],
+          // Part of a word finds a title too; wildcards typed by the person are literal.
+          [orgIds, query, HEADLINE_OPTIONS, limit, session.user.id, `%${query.replace(/[\\%_]/g, '\\$&')}%`],
         ),
         db.all<ProjectHitRow>(
           `SELECT p.id AS project_id, p.name AS project_name,

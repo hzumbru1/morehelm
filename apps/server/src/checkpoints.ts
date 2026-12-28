@@ -753,7 +753,7 @@ export class CheckpointTracker {
     try {
       const name = toolName.trim().toLowerCase()
       if (name === 'edit' || name === 'write') {
-        const raw = stringField(args, 'path', 'filePath', 'file')
+        const raw = stringField(args, 'path', 'filePath', 'file_path', 'file')
         if (!raw) return
         await this.capturePath(resolveCheckpointPath(this.cwd, raw), 'modified')
       } else if (name === 'patch') {

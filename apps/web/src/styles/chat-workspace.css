@@ -610,6 +610,12 @@
   flex-wrap: wrap;
 }
 
+/* Follows a text selection in a reply. */
+.quote-selection {
+  position: fixed;
+  z-index: 30;
+}
+
 /* With a mouse, actions wait until the message is pointed at or focused. */
 @media (hover: hover) {
   .chat-msg-actions {
@@ -1088,6 +1094,13 @@
 .message.queued .msg-content {
   color: var(--muted);
   border-left-color: var(--border-strong);
+}
+
+.queued-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .message.hidden-msg .msg-role,
@@ -6815,3 +6828,151 @@ button.search-hit:hover {
   text-anchor: middle;
   dominant-baseline: central;
 }
+
+/* Diff lines picked for a comment (CommentableDiff). */
+.diff-pick {
+  display: flex;
+  justify-content: flex-start;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+
+.diff-pick:not(.add, .del, .git-diff-line-add, .git-diff-line-del) {
+  color: var(--text);
+}
+
+.diff-pick:hover:not(:disabled) {
+  background: var(--layer-hover);
+}
+
+.diff-pick.selected,
+.diff-pick.selected:hover:not(:disabled) {
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+}
+
+.diff-pick:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.git-diff-pre .diff-pick {
+  display: block;
+  white-space: pre;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.diff-comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  white-space: normal;
+  font-family: inherit;
+  background: var(--layer-01);
+  border-block: 1px solid var(--border);
+}
+
+.diff-comment-added {
+  padding: var(--space-1) var(--space-2);
+  white-space: normal;
+  color: var(--muted);
+}
+
+.diff-comment-chip {
+  min-width: 0;
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Questions from the agent reuse the permission card. */
+.question-card fieldset {
+  min-width: 0;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.question-card legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  font-weight: 600;
+}
+
+.permission.question-card h3::before {
+  content: '?';
+}
+
+.question-card input[type='radio'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.question-card .checkbox-row {
+  align-self: flex-start;
+}
+
+/* Branch in the chat top bar (ChatWorktree) */
+.chat-topbar-left > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.chat-branch {
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chat-branch > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .chat-branch {
+    max-width: 12ch;
+  }
+
+  .chat-branch-prefix {
+    display: none;
+  }
+}
+
+.chat-branch-lost {
+  overflow-wrap: anywhere;
+}
+
+/* Saved project commands */
+.project-command { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.project-command code, .project-command > .muted, .project-command-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-command-menu { max-width: min(420px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto; }
+.project-command-list { list-style: none; margin: 0 0 16px; padding: 0; }
+.project-command-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 11px 0; border-bottom: 1px solid var(--border-hairline); }
+.command-terminal { display: contents; }
+.command-terminal[hidden] { display: none; }
+.command-terminal-switch { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }

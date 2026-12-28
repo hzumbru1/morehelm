@@ -303,7 +303,8 @@ describe('CheckpointTracker capture', () => {
     access.files.set('/work/existing.txt', 'old')
     const tracker = new CheckpointTracker(access, '/work')
     await tracker.observe('write', { path: '/work/new.txt', content: 'fresh' })
-    await tracker.observe('write', { path: '/work/existing.txt', content: 'replaced' })
+    // Claude's spelling of the same tool.
+    await tracker.observe('Write', { file_path: '/work/existing.txt', content: 'replaced' })
     const entries = tracker.finalEntries()
     expect(entries).toHaveLength(2)
     expect(entries[0]).toMatchObject({ path: '/work/new.txt', kind: 'created', existedBefore: false, captured: true })

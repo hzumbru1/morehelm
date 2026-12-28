@@ -284,7 +284,8 @@ export function storedApprovalMode(raw: string | null | undefined): Conversation
 }
 
 /** Agent tools that only change files, by their exact name. */
-const FILE_EDIT_TOOLS = new Set(['edit', 'write', 'patch', 'apply_patch'])
+// The capitalised pair is how Claude names them.
+const FILE_EDIT_TOOLS = new Set(['edit', 'write', 'patch', 'apply_patch', 'Edit', 'Write'])
 
 /**
  * Whether a permission request is for editing files inside the chat's folder,
@@ -314,7 +315,7 @@ export function isEditInsideFolder(
     string,
     unknown
   >
-  const files: unknown[] = ['path', 'filePath', 'file'].filter((key) => key in input).map((key) => input[key])
+  const files: unknown[] = ['path', 'filePath', 'file_path', 'file'].filter((key) => key in input).map((key) => input[key])
   if ('patchText' in input) {
     const named = [
       ...String(input.patchText).matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm),
@@ -333,7 +334,7 @@ export function isEditInsideFolder(
     const parts = relative.toLowerCase().split(paths.sep)
     if (parts[0] === '..') return false
     // These decide what runs on a commit, and what the agent may do without asking.
-    return !parts.some((part) => part === '.git' || part === '.opencode') && !/^opencode\.jsonc?$/.test(parts.at(-1)!)
+    return !parts.some((part) => part === '.git' || part === '.opencode' || part === '.claude' || part === '.codex') && !/^(opencode\.jsonc?|\.mcp\.json)$/.test(parts.at(-1)!)
   })
 }
 
@@ -404,7 +405,9 @@ export function isHubGuiToolName(name: string | null | undefined): boolean {
     normalized.startsWith('morehelm-desktop_') ||
     normalized.startsWith('morehelm-desktop:') ||
     normalized.startsWith('morehelm-chrome_') ||
-    normalized.startsWith('morehelm-chrome:')
+    normalized.startsWith('morehelm-chrome:') ||
+    normalized.startsWith('mcp__morehelm-desktop__') ||
+    normalized.startsWith('mcp__morehelm-chrome__')
   )
 }
 

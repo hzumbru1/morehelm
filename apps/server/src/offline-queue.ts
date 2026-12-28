@@ -43,6 +43,7 @@ import {
   insertMessage,
   type ConversationRow,
 } from './routes/conversations.js'
+import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
 
 /** How long a queued prompt waits for its device before it expires. */
 export const QUEUE_TTL_MS = 24 * 60 * 60 * 1000
@@ -129,7 +130,7 @@ export const checkConversationDeviceHealth: ConversationHealthCheck = async (
   orgId,
   conversation,
 ) => {
-  if (conversation.harness !== 'opencode') return { applicable: false, available: true }
+  if (conversation.harness === 'mock') return { applicable: false, available: true }
   // Owner- or active full-grant-scoped on the conversation's creator: a
   // device that is not theirs (or whose grant ended) is not usable, and a
   // disconnected device counts as unavailable so prompts queue until back.
@@ -148,7 +149,10 @@ export const checkConversationDeviceHealth: ConversationHealthCheck = async (
   if (device.kind !== 'open-terminal') return { applicable: false, available: true }
   const config = parseOpenTerminalConfig(device.config_json)
   if (!config) return { applicable: false, available: true }
-  const health = await checkOpenTerminalAgentHealth(config, { owner: orgId })
+  const health = await checkOpenTerminalAgentHealth(config, {
+    owner: orgId,
+    ...(isOwnerAgent(conversation.harness) ? { provider: OWNER_AGENTS[conversation.harness].provider } : {}),
+  })
   return {
     applicable: true,
     available: health.available,
@@ -232,7 +236,7 @@ export async function listQueuedPrompts(
 ): Promise<QueuedPrompt[]> {
   const rows = await db.all<QueuedPromptRow>(
     `SELECT ${QUEUED_PROMPT_SELECT} FROM queued_prompts
-      WHERE org_id = $1 AND conversation_id = $2 AND status IN ('queued', 'expired', 'failed')
+      WHERE org_id = $1 AND conversation_id = $2 AND status IN ('queued', 'paused', 'expired', 'failed')
       ORDER BY created_at ASC, ctid ASC`,
     [orgId, conversationId],
   )
@@ -254,6 +258,33 @@ export async function findQueuedPrompt(
   return row ?? null
 }
 
+/** Stop pauses the queue: nothing goes out until the person asks for it. */
+export async function pauseQueuedPrompts(db: Db, conversationId: string): Promise<void> {
+  await db.run(
+    `UPDATE queued_prompts SET status = 'paused' WHERE conversation_id = $1 AND status = 'queued'`,
+    [conversationId],
+  )
+}
+
+/** "Send now": resume the conversation's queue with this item at its head. */
+export async function promoteQueuedPrompt(db: Db, conversationId: string, queueId: string): Promise<void> {
+  await db.run(
+    `UPDATE queued_prompts SET status = 'queued' WHERE conversation_id = $1 AND status = 'paused'`,
+    [conversationId],
+  )
+  const head = await db.get<{ id: string; created_at: string }>(
+    `SELECT id, created_at FROM queued_prompts
+      WHERE conversation_id = $1 AND status = 'queued' ORDER BY created_at ASC, ctid ASC LIMIT 1`,
+    [conversationId],
+  )
+  if (!head || head.id === queueId) return
+  // FIFO order is by enqueue time, so the head is taken by dating just before it (expiry is separate).
+  await db.run('UPDATE queued_prompts SET created_at = $1 WHERE id = $2', [
+    new Date(Date.parse(head.created_at) - 1).toISOString(),
+    queueId,
+  ])
+}
+
 /* ------------------------------------------------------------------------ */
 /* Expiry                                                                    */
 /* ------------------------------------------------------------------------ */
@@ -273,13 +304,13 @@ export async function expireQueuedPrompts(
   const rows = conversationId
     ? await db.all<QueuedPromptRow>(
         `SELECT ${QUEUED_PROMPT_SELECT} FROM queued_prompts
-          WHERE status = 'queued' AND expires_at <= $1 AND conversation_id = $2
+          WHERE status IN ('queued', 'paused') AND expires_at <= $1 AND conversation_id = $2
           ORDER BY created_at ASC`,
         [nowIsoValue, conversationId],
       )
     : await db.all<QueuedPromptRow>(
         `SELECT ${QUEUED_PROMPT_SELECT} FROM queued_prompts
-          WHERE status = 'queued' AND expires_at <= $1
+          WHERE status IN ('queued', 'paused') AND expires_at <= $1
           ORDER BY created_at ASC`,
         [nowIsoValue],
       )
@@ -287,7 +318,7 @@ export async function expireQueuedPrompts(
   for (const row of rows) {
     const updated = await db.run(
       `UPDATE queued_prompts SET status = 'expired', resolved_at = $1
-        WHERE id = $2 AND status = 'queued'`,
+        WHERE id = $2 AND status IN ('queued', 'paused')`,
       [nowIsoValue, row.id],
     )
     if (updated === 0) continue
@@ -305,7 +336,7 @@ async function recordExpiryVisibility(db: Db, row: QueuedPromptRow): Promise<voi
     await insertMessage(db, {
       conversationId: row.conversation_id,
       role: 'system',
-      content: `Queued prompt expired after 24 hours and was not sent (the device did not come back in time): "${excerpt}"`,
+      content: `Queued prompt expired after 24 hours and was not sent: "${excerpt}"`,
       ...(conversation?.active_leaf_message_id
         ? { parentMessageId: conversation.active_leaf_message_id }
         : {}),
@@ -319,7 +350,7 @@ async function recordExpiryVisibility(db: Db, row: QueuedPromptRow): Promise<voi
       orgId: row.org_id,
       type: 'run_failed',
       title: `Queued prompt expired — ${conversation?.title ?? 'conversation'}`,
-      body: 'The device did not come back within 24 hours, so the queued prompt was not sent.',
+      body: 'The prompt waited 24 hours without being sent, so it has expired.',
       conversationId: row.conversation_id,
       ...(conversation ? { conversationTitle: conversation.title } : {}),
     })
@@ -362,7 +393,7 @@ function isRetryableStartError(err: unknown): boolean {
   // of them end on their own, so the prompt waits. A removal answers 403
   // instead and does fail the prompt, which is the distinction the
   // registry's cancel reasons exist to keep.
-  return err instanceof HttpError && (err.statusCode === 429 || err.statusCode === 409)
+  return err instanceof HttpError && (err.statusCode === 429 || err.statusCode === 409 || err.statusCode === 503)
 }
 
 /**
@@ -377,6 +408,7 @@ export async function drainQueuedPrompts(
   db: Db,
   deps: OfflineQueueDeps,
   now: Date = new Date(),
+  onlyConversationId?: string,
 ): Promise<DrainResult> {
   const result: DrainResult = { started: [], deferred: [], failed: [], expired: 0 }
   result.expired = await expireQueuedPrompts(db, now)
@@ -396,7 +428,15 @@ export async function drainQueuedPrompts(
   for (const [conversationId, items] of byConversation) {
     const first = items[0]
     if (!first) continue
+    if (onlyConversationId && conversationId !== onlyConversationId) continue
     if (deps.runs.get(conversationId)) continue // a run is live; next tick
+    // Another hub's run, or one cut off and not yet recovered (interrupted-runs.ts).
+    // A live writer beats every second; a minute covers the wait for recovery.
+    const open = await db.get(
+      'SELECT 1 AS x FROM open_runs WHERE conversation_id = $1 AND org_id = $2 AND user_id = $3 AND heartbeat_at > $4',
+      [conversationId, first.org_id, first.user_id, new Date(Date.now() - 60_000).toISOString()],
+    )
+    if (open) continue
     const conversation = await findConversationRow(db, first.org_id, conversationId)
     if (!conversation) {
       // The conversation is gone (not reachable through the API today,
@@ -470,7 +510,7 @@ export async function drainQueuedPrompts(
         await insertMessage(db, {
           conversationId,
           role: 'system',
-          content: `A queued prompt could not be sent when the device came back: ${message}`,
+          content: `A queued prompt could not be sent: ${message}`,
           ...(conversation?.active_leaf_message_id
             ? { parentMessageId: conversation.active_leaf_message_id }
             : {}),
