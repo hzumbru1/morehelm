@@ -45,6 +45,7 @@ export interface PoolableAcpSession {
 
 /** Inputs hashed into {@link AcpSessionPoolKey.configFingerprint}. */
 export interface AcpConfigFingerprintInput {
+  harness?: string
   model: string | null | undefined
   cwd: string | null | undefined
   planMode: boolean
@@ -131,6 +132,7 @@ function sha256Hex(value: string): string {
  */
 export function computeAcpConfigFingerprint(input: AcpConfigFingerprintInput): string {
   const canonical = JSON.stringify({
+    harness: input.harness ?? null,
     model: input.model ?? null,
     cwd: input.cwd ?? null,
     planMode: Boolean(input.planMode),

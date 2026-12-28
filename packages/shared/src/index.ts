@@ -47,6 +47,19 @@ export const OWNER_AGENTS: Record<OwnerAgentId, { name: string; provider: string
   codex: { name: 'Codex', provider: 'acp-codex', signIn: 'codex login' },
 }
 
+/** One limit window of a Claude or ChatGPT plan, as its own adapter reports it. */
+export interface PlanMeter {
+  label: string
+  usedPercent: number
+  resetsAt?: string
+}
+
+export interface PlanUsage {
+  meters: PlanMeter[]
+  /** When the hub was told. */
+  at: string
+}
+
 export function isOwnerAgent(harness: string): harness is OwnerAgentId {
   return Object.hasOwn(OWNER_AGENTS, harness)
 }

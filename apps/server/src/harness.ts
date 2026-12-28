@@ -108,6 +108,8 @@ export interface HarnessStartInput {
    * option when advertised by the agent; ignored by the mock harness.
    */
   effort?: PromptEffort
+  /** Earlier messages of the chat, sent only to a session that has had none of them. */
+  history?: string
 }
 
 export interface HarnessRun {

@@ -359,6 +359,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/devices/:deviceId/providers', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/health', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/agents', 'The device-use gate, and only its owner is told of any agent.'),
+  session('GET', '/api/devices/:deviceId/plan-usage', 'The device-use gate; only the owner of the computer is answered.'),
   session('GET', '/api/providers/credentials', 'Which org provider credentials exist; only admins change them and no secret returns.'),
   session('PUT', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
   session('DELETE', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),

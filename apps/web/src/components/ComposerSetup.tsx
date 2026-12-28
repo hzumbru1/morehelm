@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ChatDefault, ConversationApprovalMode, DeviceProviders, DeviceSandboxMode, HarnessId } from '@morehelm/shared'
+import type { ChatDefault, ConversationApprovalMode, DeviceProviders, DeviceSandboxMode, HarnessId, PlanUsage } from '@morehelm/shared'
 import { OWNER_AGENTS, isOwnerAgent, modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
   autoNeedsConfirm,
@@ -32,9 +32,15 @@ export interface ComposerModel {
   /** Set when the chat runs Claude or Codex, or could. */
   agent?: {
     value: HarnessId
-    /** New chats only: a chat keeps its agent. */
-    choose?: { options: readonly HarnessId[]; onChange: (agent: HarnessId) => void }
+    choose?: {
+      options: readonly HarnessId[]
+      onChange: (agent: HarnessId) => void
+      /** What choosing does, when there is a chat to carry over. */
+      note?: string
+    }
   }
+  /** The plan of the Claude or Codex account, as it last reported it. */
+  plan?: PlanUsage | null
   providers: DeviceProviders | null
   /** New chats only: what sending without a choice uses. */
   chatDefault?: ChatDefault
@@ -329,6 +335,18 @@ function ModelSection({ model, close }: { model: ComposerModel; close: () => voi
           disabled={model.disabled}
           onChange={model.agent.choose.onChange}
         />
+      ) : null}
+      {model.agent?.choose?.note ? <div className="muted small">{model.agent.choose.note}</div> : null}
+      {model.plan ? (
+        <div className="muted small" role="group" aria-label="Plan left">
+          {model.plan.meters.map((meter) => (
+            <div key={meter.label}>
+              {meter.label}: {Math.floor(100 - meter.usedPercent)}% left
+              {meter.resetsAt ? `, resets ${new Date(meter.resetsAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : ''}
+            </div>
+          ))}
+          <div>As reported {new Date(model.plan.at).toLocaleTimeString([], { timeStyle: 'short' })}.</div>
+        </div>
       ) : null}
       <div className="composer-popover-title">Model</div>
       {all.length > FILTER_FROM ? (

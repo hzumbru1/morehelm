@@ -97,6 +97,8 @@ export interface AcpHarnessOptions {
   handshakeTimeoutMs?: number
   /** Deadline for the best-effort `session/close` (default 2s). */
   closeTimeoutMs?: number
+  /** Told each `quota/status_update` the agent sends: how much of its account's plan is used. */
+  onPlanUsage?: (report: unknown) => void
   /** How long an agent gets to end the turn after `cancel()` (default 1s). */
   cancelGraceMs?: number
   /** How long the child gets to exit after SIGTERM before SIGKILL (default 1s). */
@@ -1408,6 +1410,11 @@ export class AcpHarness implements HarnessRun {
       bridge.handlers ? bridge.handlers.onElicitation(context.params) : Promise.resolve({ action: 'cancel' }),
     )
 
+    const onPlanUsage = this.options.onPlanUsage
+    if (onPlanUsage) {
+      clientApp.onNotification('quota/status_update', (params) => params, (context) => onPlanUsage(context.params))
+    }
+
     const stream = ndJsonStream(toWritable(proc.stdin), toReadable(proc.stdout))
     const connection = clientApp.connect(stream)
     this.connection = connection
@@ -1562,10 +1569,12 @@ export class AcpHarness implements HarnessRun {
     // `resource` blocks (or inline text), PDFs as the extracted text in the
     // same two forms, anything else as a reference line in the text — the
     // agent has no other way to read those bytes.
+    // A session that has had no turn knows nothing of the chat before it.
+    const text = input.history && acpSession.turns === 0 ? `${input.history}\n\n${input.text}` : input.text
     const promptText =
       input.planMode && this.diagnostics.planModeMechanism === 'prompt+guard'
-        ? `${PLAN_MODE_PROMPT_PREFIX}${input.text}`
-        : input.text
+        ? `${PLAN_MODE_PROMPT_PREFIX}${text}`
+        : text
     this.promptInFlight = true
     const prompt = session.prompt(
       buildPromptBlocks(promptText, input.attachments, this.diagnostics.promptCapabilities),

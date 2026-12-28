@@ -1,4 +1,4 @@
-import type { OwnerAgentId } from '@morehelm/shared'
+import type { OwnerAgentId, PlanUsage } from '@morehelm/shared'
 /**
  * Typed client for the MoreHelm HTTP API.
  *
@@ -745,6 +745,11 @@ export function getDeviceAgents(
   deviceId: string,
 ): Promise<{ agents: { harness: OwnerAgentId; available: boolean }[] }> {
   return request(`/api/devices/${encodeURIComponent(deviceId)}/agents`)
+}
+
+/** What Claude or Codex last reported of the plan on this computer; only its owner is told. */
+export function getPlanUsage(deviceId: string, harness: HarnessId): Promise<{ usage: PlanUsage | null }> {
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/plan-usage?harness=${harness}`)
 }
 
 /** `GET /api/default-model` — the workspace's default model, the caller's own and what can be chosen. */
@@ -1693,6 +1698,8 @@ export function removeWorktree(
 }
 
 export interface UpdateConversationInput {
+  /** Change the agent mid-chat; the new one is handed the earlier messages. */
+  harness?: HarnessId
   title?: string
   model?: string | null
   cwd?: string | null
