@@ -450,6 +450,64 @@ turning or resizing the first part of a joint by hand takes the joint with it.
 This needs a CAD runner image built from this version of `deploy/cad-runner`;
 with an older image the model builds but has no **Movement** button.
 
+### 3D printing checks
+
+In the full-screen view, **3D print** checks the saved model and marks on it
+what it found. Type your printer's width, depth and height and the thinnest
+wall you accept (0.8 mm to start); they are remembered in this browser. **Add to
+message** puts the findings into the chat box.
+
+- **Fit:** the whole model as modelled, also turned 90° on the bed. When it is
+  too big, parts that are too big even alone are named. Diagonal placing and
+  tipping a part over are not tried.
+- **Not on the bed:** each separate solid whose lowest point is more than 0.1 mm
+  above the lowest point of the model, and how much flat area touches the bed.
+- **Overhang:** faces that look down more than 45° from upright, with their
+  area. Faces on the bed do not count. Short bridges do count, and so does a
+  face that rests on another part.
+- **Thin walls:** from points spread over the surface (closer on small models),
+  a line is drawn straight into the part; it is a thin wall when it comes out of
+  a face turned the other way (within 30°) before the limit. A thin spot smaller
+  than the space between points can be missed. Wedges blunter than 30° are not
+  called thin.
+
+Not checked: strength, clearance between moving parts, warping, small holes
+closing up, or anything a slicer decides. STL and 3MF downloads are the build's
+own files. A model uploaded as GLB has neither, and one uploaded as STEP has no
+STL or 3MF.
+
+### Woodworking
+
+**Woodwork** gives a cut list, build steps and a sheet layout.
+
+- **Cut list:** every separate solid, as the smallest rectangular box around it
+  at any angle, with equal sizes counted together. A piece with holes, notches,
+  angles or curves is marked as a blank; the cuts themselves are not listed.
+- **Sheet stock** is a piece up to 40 mm thick and at least four times as wide
+  as thick; everything else is listed as a board.
+- **Sheet layout:** sheet stock of each thickness on sheets of the size you
+  give, with the blade width between pieces and only straight cuts right across.
+  Pieces keep their length along the sheet's length unless **Pieces may turn**
+  is on. It is a simple layout: nothing is trimmed off the sheet edges and it
+  may not use the fewest sheets.
+- **Build steps:** **Start** and **Next** show the model step by step, with the
+  new parts highlighted. The steps come from `STEPS` in the model's script:
+
+  ```python
+  STEPS = [{"name": "Stand the legs", "parts": ["leg_1", "leg_2"]},
+           {"name": "Fix the top", "parts": ["top"]}]
+  ```
+
+  Without them the view guesses (lowest parts first) and says so. `STEPS` needs
+  a CAD runner image built from this version of `deploy/cad-runner`; an older
+  image ignores them.
+
+The checks and the cut list are worked out from the triangles of the stored
+GLB, so they work on older and uploaded models. Flat faces are exact; curves
+are flat facets (about 0.1 mm). Models over 150,000 triangles are not checked.
+The AI gets the same findings and cut list after each build, and from
+`cad_get_model` (which also takes the printer size).
+
 ### Why there are no strength estimates
 
 MoreHelm does not show strength or load numbers. It knows a model's shape, but

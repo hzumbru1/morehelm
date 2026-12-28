@@ -989,6 +989,7 @@ export interface Model3dViewProps {
   onSelectPart?: (part: { label: string; size: string | null } | null) => void
   onSaveEdits?: (edits: Model3dEdit[]) => Promise<void>
   onUnsavedChange?: (unsaved: boolean) => void
+  onAsk?: (text: string) => void
 }
 
 /**
@@ -1013,6 +1014,7 @@ export function Model3dView({
   onSelectPart,
   onSaveEdits,
   onUnsavedChange,
+  onAsk,
 }: Model3dViewProps) {
   const manifest = useMemo(() => parseModel3dManifest(content), [content])
 
@@ -1115,6 +1117,7 @@ export function Model3dView({
         // Hand edits are added to the model's script, so an uploaded mesh cannot take them.
         onSaveEdits={manifest.source.engine === 'build123d' && manifest.source.script ? onSaveEdits : undefined}
         onUnsavedChange={onUnsavedChange}
+        onAsk={onAsk}
         viewKey={artifactId ?? shareToken}
         previewImageUrl={previewImageUrl}
         editable={editable}

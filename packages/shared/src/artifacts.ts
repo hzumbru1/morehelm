@@ -16,6 +16,8 @@
 import { trimChars } from './text.js'
 
 /** How an artifact is rendered in the panel. */
+import type { Model3dBuildStep } from './model3d-make.js'
+
 export type ArtifactKind = 'html' | 'markdown' | 'svg' | 'code' | 'document' | 'sheet' | 'slides' | 'app' | 'model3d'
 
 /**
@@ -103,6 +105,21 @@ export type Model3dEdit =
 export const MAX_MODEL3D_EDITS = 50
 const MAX_MODEL3D_JOINTS = 100
 
+/** The build steps that are sound and name real parts; anything else is left out. */
+export function parseModel3dSteps(raw: unknown, partIds: ReadonlyArray<string>): Model3dBuildStep[] {
+  if (!Array.isArray(raw)) return []
+  const known = new Set(partIds)
+  const out: Model3dBuildStep[] = []
+  for (const step of raw.slice(0, MAX_MODEL3D_JOINTS)) {
+    if (!isPlainObject(step)) continue
+    const { name, parts } = step
+    if (typeof name !== 'string' || !name.trim() || name.length > 200 || hasControlChar(name)) continue
+    if (!Array.isArray(parts) || parts.length === 0 || !parts.every((p) => typeof p === 'string' && known.has(p))) continue
+    out.push({ name, parts: parts as string[] })
+  }
+  return out
+}
+
 /** The joints that are sound and name real parts; anything else is left out. */
 export function parseModel3dJoints(raw: unknown, partIds: ReadonlyArray<string>): Model3dJoint[] {
   if (!Array.isArray(raw)) return []
@@ -141,6 +158,8 @@ export interface Model3dManifest {
     parts?: Model3dPart[]
     triangleCount?: number
     joints?: Model3dJoint[]
+    /** Assembly order the script declares. */
+    steps?: Model3dBuildStep[]
   }
   previewPngBlobIds?: string[]
 }
@@ -979,6 +998,8 @@ export function parseModel3dManifest(raw: string): Model3dManifest | null {
   }
   const joints = parseModel3dJoints(parsed.geometry.joints, geometry.parts?.map((p) => p.id) ?? [])
   if (joints.length > 0) geometry.joints = joints
+  const steps = parseModel3dSteps(parsed.geometry.steps, geometry.parts?.map((p) => p.id) ?? [])
+  if (steps.length > 0) geometry.steps = steps
 
   const manifest: Model3dManifest = {
     schema: 'morehelm.model3d.v1',
