@@ -195,12 +195,39 @@ export function deriveConversationTitleFromPrompt(
     if (!fname) return null
     cleaned = fname
   }
+  return clipAutoTitle(cleaned)
+}
+
+function clipAutoTitle(cleaned: string): string {
   const MAX_AUTO_LEN = 60
   if (cleaned.length <= MAX_AUTO_LEN) return cleaned
   const slice = cleaned.slice(0, MAX_AUTO_LEN - 1)
   const lastSpace = slice.lastIndexOf(' ')
   const cut = lastSpace >= 24 ? slice.slice(0, lastSpace) : slice
   return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
+}
+
+/** Asks the answering model for the title; see {@link sanitizeModelTitle}. */
+export const CHAT_TITLE_GUIDANCE =
+  '[MoreHelm chat title: at the very end of this reply, append a ```chat-title fence holding one line that names this chat: 3 to 6 words of plain text, in the language of the user, with no emoji, quotes or Markdown. Do not mention it.]'
+
+/**
+ * A title the model wrote, safe to show as a chat name: the first line, without
+ * emoji, quotes, Markdown marks or invisible characters. Null when nothing is left.
+ */
+export function sanitizeModelTitle(lines: readonly string[]): string | null {
+  const cleaned = (lines.find((line) => line.trim()) ?? '')
+    .slice(0, 500)
+    .replace(/\p{RI}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*/gu, '')
+    // The two joiners stay: Persian and Indic words need them.
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/(?![\u200C\u200D])[\p{DI}\p{Cf}]/gu, '')
+    .replace(/[*`~"“”„«»「」『』]+/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[#>_'‘’\- ]+/, '')
+    .replace(/^title\s*:\s*/i, '')
+    .replace(/^['‘’_ ]+|['‘’_.,;:!?\- ]+$/g, '')
+  return /[\p{L}\p{N}]/u.test(cleaned) ? clipAutoTitle(cleaned) : null
 }
 
 function parseConversationTitle(value: unknown): string {
