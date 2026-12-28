@@ -83,12 +83,13 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
       const saved = await saveActivepiecesConnection(payload)
       setConn(saved)
       setTokenDraft('')
-      setNotice('Activepieces MCP connection saved (token sealed at rest).')
+      // One button: saving is only useful if the address also answers.
+      await handleProbe()
     } catch (err: unknown) {
       setError(errorMessage(err))
+      setTokenDraft('')
     } finally {
       setBusy(null)
-      setTokenDraft('')
     }
   }
 
@@ -110,7 +111,7 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
       )
       if (res.ok) {
         setNotice(
-          `Discovered ${res.tools.length} tool${res.tools.length === 1 ? '' : 's'} (${res.readCount} read-only, ${res.writeCount} write/action).`,
+          `Connected. ${res.tools.length} tool${res.tools.length === 1 ? '' : 's'} (${res.readCount} read only, ${res.writeCount} can change things).`,
         )
       } else {
         setError(res.error ?? 'Activepieces MCP probe failed.')
@@ -158,14 +159,20 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
       description="700+ more apps, through an Activepieces server you run yourself."
       actions={
         conn?.configured ? (
-          <Tag tone="ok">Connected</Tag>
+          conn.lastProbeError ? (
+            <Tag tone="warn">Not working</Tag>
+          ) : conn.lastProbedAt ? (
+            <Tag tone="ok">Connected</Tag>
+          ) : (
+            <Tag tone="neutral">Not tested</Tag>
+          )
         ) : orgConfig?.enabled ? (
-          <Tag tone="accent">Enabled</Tag>
+          <Tag tone="neutral">Not connected</Tag>
         ) : null
       }
     >
       <p className="muted small settings-zero-margin">
-        Choose it in a chat from the + menu, or type <code>@activepieces</code>. It asks before it
+        Switch it on under Tools in a chat, or type <code>@activepieces</code>. It asks before it
         changes anything. Activepieces has its own accounts, so removing somebody here does not
         remove them there.
       </p>
@@ -214,6 +221,12 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
             <span className="muted small">
               Only you can use it. Admins can't see your token.
             </span>
+            <ol className="muted small">
+              <li>In Activepieces, open your project&apos;s MCP page.</li>
+              <li>Copy the server address, and the token if it shows one.</li>
+              <li>Paste them here and choose Connect.</li>
+            </ol>
+            {conn?.lastProbeError && !error ? <Banner tone="warn">Last test: {conn.lastProbeError}</Banner> : null}
             <input
               type="url"
               aria-label="Your Activepieces MCP endpoint URL"
@@ -238,18 +251,10 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
                 disabled={busy !== null || mcpUrlDraft.trim().length === 0}
                 onClick={() => void handleSaveConnection()}
               >
-                {busy === 'conn' ? 'Saving…' : 'Save connection'}
+                {busy === 'conn' || busy === 'probe' ? 'Connecting…' : conn?.configured ? 'Save and test' : 'Connect'}
               </button>
               {conn?.configured ? (
                 <>
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy !== null}
-                    onClick={() => void handleProbe()}
-                  >
-                    {busy === 'probe' ? 'Testing…' : 'Test & discover tools'}
-                  </button>
                   <button
                     type="button"
                     className="ghost danger"

@@ -72,7 +72,7 @@ export const OAUTH_CONNECTOR_PRESETS: readonly OAuthConnectorPreset[] = [
       'https://www.googleapis.com/auth/calendar.events',
     ],
     builtInToolsSummary: 'Gmail, Google Drive, Google Calendar (6 built-in tools)',
-    setupHint: 'Create a Web Application OAuth client in Google Cloud Console and add the redirect URI above.',
+    setupHint: 'Create a Web Application OAuth client in Google Cloud Console and add this hub as a redirect URI.',
   },
   {
     provider: 'github',
@@ -83,7 +83,7 @@ export const OAUTH_CONNECTOR_PRESETS: readonly OAuthConnectorPreset[] = [
     tokenUrl: 'https://github.com/login/oauth/access_token',
     recommendedScopes: ['read:user', 'repo'],
     builtInToolsSummary: 'Repositories, Issues, Pull Requests (6 built-in tools)',
-    setupHint: 'Register an OAuth App in GitHub Developer Settings with the callback URL above.',
+    setupHint: 'Register an OAuth App in GitHub Developer Settings with this hub as the callback URL.',
   },
   {
     provider: 'slack',

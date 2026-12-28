@@ -1491,6 +1491,10 @@
   min-width: 0;
 }
 
+.composer-tools-btn {
+  flex: none;
+}
+
 .composer-controls-popover {
   width: min(330px, calc(100vw - 24px));
   padding: 12px;

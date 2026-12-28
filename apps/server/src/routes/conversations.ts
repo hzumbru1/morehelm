@@ -935,6 +935,8 @@ export async function createConversation(
     null,
   )
 
+  const enabledConnectors = parseConversationEnabledConnectors(body.enabledConnectors ?? []) ?? []
+
   // Optional working directory for the conversation's agent sessions.
   // The shape is validated here; existence is verified below (after
   // the agent health gate) — on the device for an open-terminal
@@ -1027,13 +1029,14 @@ export async function createConversation(
   if (computerUse) conversation.computerUse = true
   if (browserBridge) conversation.browserBridge = true
   if (enabledMcpServers !== null) conversation.enabledMcpServers = enabledMcpServers
+  if (enabledConnectors.length > 0) conversation.enabledConnectors = enabledConnectors
   if (projectId) conversation.projectId = projectId
   conversation.approvalMode = approvalMode
   const enabledMcpServersJson =
     enabledMcpConsents !== null ? JSON.stringify(enabledMcpConsents) : null
   await db.run(
-    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, approval_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+    `INSERT INTO conversations (id, org_id, user_id, device_id, harness, model, cwd, plan_mode, approval_mode, computer_use, browser_bridge, enabled_mcp_servers_json, project_id, title, created_at, updated_at, enabled_connectors_json)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
     [
       conversation.id,
       conversation.orgId,
@@ -1051,6 +1054,7 @@ export async function createConversation(
       conversation.title,
       conversation.createdAt,
       conversation.updatedAt,
+      enabledConnectors.length > 0 ? JSON.stringify(enabledConnectors) : null,
     ],
   )
   await writeAudit(db, {

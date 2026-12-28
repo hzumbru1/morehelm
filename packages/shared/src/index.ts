@@ -1689,6 +1689,19 @@ export interface UserMcpCredentialSummary {
   updatedAt: string
 }
 
+export interface McpCheckTool {
+  name: string
+  description?: string
+}
+
+/** `POST /api/devices/:deviceId/mcp/servers/:name/check` */
+export interface McpCheckResult {
+  ok: boolean
+  tools: McpCheckTool[]
+  /** Why it failed, with stored secrets blanked out. */
+  error?: string
+}
+
 export interface McpSyncResult {
   deviceId: string
   kind: DeviceKind

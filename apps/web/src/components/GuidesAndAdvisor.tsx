@@ -107,7 +107,7 @@ const GUIDES: readonly GuideEntry[] = [
     category: 'Chat & Tools',
     title: 'Desktop Computer Use & Screenshot-to-Chat (Cmd/Ctrl+Shift+S)',
     summary: 'Let agents see and interact with Open Terminal desktops, or capture your screen into chat.',
-    whereInUi: 'Composer Mode (Computer use) & + menu (Capture screenshot) · Workspace Panel (Desktop)',
+    whereInUi: 'Chat → Tools (Computer use) & + menu (Capture screenshot) · Workspace Panel (Desktop)',
     steps: [
       'For an Open Terminal device, switch the composer Mode selector to Computer use to attach approval-gated desktop tools and open the Desktop tab in the right Workspace Panel.',
       'In the browser composer, click + → Capture screenshot to capture a window/screen into your next prompt.',
@@ -121,7 +121,7 @@ const GUIDES: readonly GuideEntry[] = [
     category: 'MCP & Skills',
     title: 'Add MCP servers, and use them with your own key',
     summary: 'An owner or admin adds a server once. Everyone turns it on for their own computers.',
-    whereInUi: 'Settings → Apps & tools → MCP servers · Chat + or ⋯ → MCP servers',
+    whereInUi: 'Settings → Apps & tools → MCP servers · Chat → Tools',
     steps: [
       'Owners and admins: open Settings → Apps & tools → MCP servers and choose Add MCP servers. Pick one, paste its config, or enter a command or address.',
       'If it says Needs your key, choose Your key and paste it. It is stored encrypted, and other members and admins cannot see it.',

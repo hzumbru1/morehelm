@@ -20,6 +20,16 @@ export interface ComposerConnectorItem {
   unavailableReason?: string
 }
 
+/** Org skills and plugin rules, as the person has them switched. */
+export interface ComposerSkills {
+  items: readonly { slug: string; label: string; hint: string; enabled: boolean }[]
+  /** The master switch. */
+  enabled: boolean
+  busy: boolean
+  onToggleAll: () => void
+  onToggle: (slug: string) => void
+}
+
 export interface ComposerControlsProps {
   /** What can be added to the message, listed first. */
   actions: readonly { label: string; disabled?: boolean; onSelect: () => void }[]
@@ -62,8 +72,7 @@ export interface ComposerControlsProps {
   /** Optional note shown when connectors are suspended (e.g. Plan mode active). */
   connectorsDisabledNote?: string
   onToggleConnector?: (id: string, enabled: boolean) => void | Promise<void>
-  /** Optional callback to open the full MCP & Connectors dialog. */
-  onOpenConnectorsDialog?: () => void
+  skills?: ComposerSkills
 
   /** Voice mode; absent where the surface has none. */
   voice?: { enabled: boolean; available: boolean; onToggle: () => void }
@@ -151,8 +160,8 @@ export function Segmented<T extends string>({
 }
 
 /**
- * The message box's + menu: things to add to the message, then the tools the
- * agent may use, then how it should answer.
+ * The message box's two menus: + adds things to the message and sets how it is
+ * answered, Tools shows what this chat can use, with a switch for each.
  */
 export function ComposerControls({
   actions,
@@ -180,11 +189,12 @@ export function ComposerControls({
   connectorsBusy = false,
   connectorsDisabledNote,
   onToggleConnector,
-  onOpenConnectorsDialog,
+  skills,
   voice,
   responseStyle,
   onResponseStyleChange,
 }: ComposerControlsProps) {
+  const [addOpen, setAddOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
 
   const connectorList = connectors ?? []
@@ -203,30 +213,25 @@ export function ComposerControls({
   const showBrowserBridge = Boolean(
     (browserBridgeAvailable || browserBridgeEnabled) && onToggleBrowserBridge,
   )
-  const showConnectors = Boolean(
-    connectors !== undefined && (connectorList.length > 0 || onOpenConnectorsDialog),
-  )
-  const hasAnyToolControls =
-    showWebSearch ||
-    showDeepResearch ||
-    showComputerUse ||
-    showBrowserBridge ||
-    Boolean(voice)
+  const showConnectors = connectors !== undefined
+  const hasTools =
+    showWebSearch || showDeepResearch || showComputerUse || showBrowserBridge || showConnectors || Boolean(skills)
 
   return (
+    <>
     <Popover
-      open={toolsOpen}
-      onOpenChange={setToolsOpen}
+      open={addOpen}
+      onOpenChange={setAddOpen}
       side="top"
       align="start"
-      ariaLabel="Add to message and tools"
+      ariaLabel="Add to message"
       className="composer-controls-popover"
       trigger={
         <button
           type="button"
           className="composer-icon-btn ghost"
           aria-label="Add attachment or option"
-          title="Add files, tools and options"
+          title="Add files and options"
           disabled={disabled}
         >
           <svg
@@ -253,7 +258,7 @@ export function ComposerControls({
                 className="composer-popover-item"
                 disabled={action.disabled}
                 onClick={() => {
-                  setToolsOpen(false)
+                  setAddOpen(false)
                   action.onSelect()
                 }}
               >
@@ -262,10 +267,53 @@ export function ComposerControls({
             </li>
           ))}
         </ul>
-        {hasAnyToolControls ? (
-          <>
+        {voice ? (
+          <div className="composer-controls-section">
+                <Switch
+                  checked={voice.enabled}
+                  onCheckedChange={voice.onToggle}
+                  disabled={disabled || !voice.available}
+                  label="Voice mode"
+                  description={
+                    voice.available
+                      ? 'Speaks finished replies aloud'
+                      : 'Needs a browser with speech, or text-to-speech on the hub'
+                  }
+                />
+          </div>
+        ) : null}
+        {responseStyle && onResponseStyleChange ? (
+          <Segmented
+            label="Response style"
+            options={STYLE_OPTIONS}
+            value={responseStyle}
+            disabled={disabled}
+            onChange={onResponseStyleChange}
+          />
+        ) : null}
+      </div>
+    </Popover>
+    {hasTools ? (
+      <Popover
+        open={toolsOpen}
+        onOpenChange={setToolsOpen}
+        side="top"
+        align="start"
+        ariaLabel="Tools for this chat"
+        className="composer-controls-popover"
+        trigger={
+          <button type="button" className="composer-chip-btn composer-tools-btn" disabled={disabled}>
+            {enabledConnectorsCount > 0 ? `Tools · ${enabledConnectorsCount}` : 'Tools'}
+            <span className="composer-caret" aria-hidden="true">
+              ▾
+            </span>
+          </button>
+        }
+      >
+        <div className="composer-controls-stack">
+          {showWebSearch || showDeepResearch || showComputerUse || showBrowserBridge ? (
             <div className="composer-controls-section">
-              <span className="composer-popover-title">Tools</span>
+              <span className="composer-popover-title">Built in</span>
               {showWebSearch ? (
                 <Switch
                   checked={webSearchAvailable !== false && webSearchEnabled}
@@ -349,26 +397,12 @@ export function ComposerControls({
                   }
                 />
               ) : null}
-
-              {voice ? (
-                <Switch
-                  checked={voice.enabled}
-                  onCheckedChange={voice.onToggle}
-                  disabled={disabled || !voice.available}
-                  label="Voice mode"
-                  description={
-                    voice.available
-                      ? 'Speaks finished replies aloud'
-                      : 'Needs a browser with speech, or text-to-speech on the hub'
-                  }
-                />
-              ) : null}
             </div>
-
+          ) : null}
             {showConnectors ? (
               <div className="composer-controls-section">
                 <div className="composer-controls-section-head">
-                  <span className="composer-popover-title">MCP &amp; connectors</span>
+                  <span className="composer-popover-title">MCP servers and apps</span>
                   <Tag tone={enabledConnectorsCount > 0 ? 'accent' : 'neutral'}>
                     {enabledConnectorsCount}/{connectorList.length}
                   </Tag>
@@ -408,53 +442,56 @@ export function ComposerControls({
                   </div>
                 ) : (
                   <p className="muted small composer-popover-note">
-                    No MCP servers or connectors configured yet.
+                    None set up yet.
                   </p>
                 )}
 
-                {onOpenConnectorsDialog ? (
+                <p className="muted small composer-popover-note">Add more in Settings → Apps &amp; tools.</p>
+                {showDeepResearch && onToggleDeepResearch && onOpenDeepResearch ? (
                   <div className="composer-popover-foot">
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={disabled || connectorsBusy}
+                      disabled={disabled}
                       onClick={() => {
                         setToolsOpen(false)
-                        onOpenConnectorsDialog()
+                        onOpenDeepResearch()
                       }}
                     >
-                      Manage connectors…
+                      Research panel…
                     </Button>
-                    {showDeepResearch && onToggleDeepResearch && onOpenDeepResearch ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={disabled}
-                        onClick={() => {
-                          setToolsOpen(false)
-                          onOpenDeepResearch()
-                        }}
-                      >
-                        Research panel…
-                      </Button>
-                    ) : null}
                   </div>
                 ) : null}
               </div>
             ) : null}
-
-          </>
-        ) : null}
-        {responseStyle && onResponseStyleChange ? (
-          <Segmented
-            label="Response style"
-            options={STYLE_OPTIONS}
-            value={responseStyle}
-            disabled={disabled}
-            onChange={onResponseStyleChange}
-          />
-        ) : null}
-      </div>
-    </Popover>
+            {skills ? (
+              <div className="composer-controls-section">
+                <Switch
+                  checked={skills.enabled}
+                  onCheckedChange={skills.onToggleAll}
+                  disabled={disabled || running || skills.busy}
+                  label="Skills and plugin rules"
+                  description="Applies to all your chats"
+                />
+                {skills.enabled ? (
+                  <div className="composer-connectors-list">
+                    {skills.items.map((item) => (
+                      <Switch
+                        key={item.slug}
+                        checked={item.enabled}
+                        onCheckedChange={() => skills.onToggle(item.slug)}
+                        disabled={disabled || running || skills.busy}
+                        label={item.label}
+                        description={item.hint}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+        </div>
+      </Popover>
+    ) : null}
+    </>
   )
 }

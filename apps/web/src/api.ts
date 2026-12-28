@@ -64,6 +64,7 @@ import type {
   McpDeviceSyncSummary,
   McpDeviceScope,
   McpExtensionEnableResult,
+  McpCheckResult,
   McpServer,
   McpServerType,
   OrgPermitDevice,
@@ -1631,6 +1632,8 @@ export interface CreateConversationInput {
   browserBridge?: boolean
   /** Explicit org MCP server subset for this conversation (#13). */
   enabledMcpServers?: string[] | null
+  /** Connected apps switched on for this conversation. */
+  enabledConnectors?: string[]
   /** Project to create the conversation in; absent means ungrouped. */
   projectId?: string
   /** Tool approval mode for this conversation (`ask`, `auto_sandbox`, `auto_all`). */
@@ -5832,6 +5835,14 @@ export function syncDeviceMcpServers(
  * enable for an approved workspace MCP extension on an owned open-terminal
  * device (optionally saves personal credentials, binds consent, and syncs).
  */
+/** Connect once from that computer and list the server's tools; switches nothing on. */
+export function checkDeviceMcpServer(deviceId: string, name: string): Promise<McpCheckResult> {
+  return post<McpCheckResult>(
+    `/api/devices/${encodeURIComponent(deviceId)}/mcp/servers/${encodeURIComponent(name)}/check`,
+    {},
+  )
+}
+
 export function enableDeviceMcpServer(
   deviceId: string,
   name: string,

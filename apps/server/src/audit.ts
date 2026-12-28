@@ -115,6 +115,7 @@ export const AUDIT_ACTIONS = {
   mcpServerDeliver: 'mcp.server.deliver',
   mcpServerUndeliver: 'mcp.server.undeliver',
   mcpDeviceSync: 'mcp.device.sync',
+  mcpServerCheck: 'mcp.server.check',
   mcpUserCredentialSet: 'mcp.user_credential.set',
   mcpUserCredentialDelete: 'mcp.user_credential.delete',
   orgSkillSet: 'org.skill.set',

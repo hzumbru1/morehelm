@@ -181,6 +181,19 @@ describe('hub-terminated MCP proxy, member quotas, mentions, workspaces gate, an
     else process.env.MOREHELM_ENABLE_WORKSPACES = prevWorkspaces
   })
 
+  it('accepts connected apps switched on in the new chat box, and rejects bad keys', async () => {
+    const convo = await db.get<{ device_id: string; harness: string }>(
+      'SELECT device_id, harness FROM conversations WHERE id = $1',
+      [conversationId],
+    )
+    const base = { deviceId: convo!.device_id, harness: convo!.harness }
+    const bad = await injectJson(app, member, 'POST', '/api/conversations', { ...base, enabledConnectors: ['invalid:key'] })
+    expect(bad.statusCode).toBe(400)
+    const ok = await injectJson(app, member, 'POST', '/api/conversations', { ...base, enabledConnectors: ['activepieces'] })
+    expect(ok.statusCode).toBeLessThan(300)
+    expect(ok.json().enabledConnectors).toEqual(['activepieces'])
+  })
+
   it('persists per-conversation enabledConnectors opt-in, rejects invalid connector keys, and supports renaming + auto-naming titles', async () => {
     const bad = await injectJson(app, member, 'PATCH', `/api/conversations/${conversationId}`, {
       enabledConnectors: ['invalid:key'],
