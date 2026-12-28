@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { Device } from '@morehelm/shared'
 import { ApiError, errorMessage, readDeviceFile } from '../api.js'
+import type { DiffComment, DiffRow } from '../diff-comments.js'
 import { Banner } from '../ui/index.js'
+import { CommentableDiff } from './CommentableDiff.js'
 
 /**
  * Unified diffs for agent-proposed file edits, rendered without a diff
@@ -175,16 +177,29 @@ export function resolveAgentPath(cwd: string | undefined, path: string): string 
   return `${cwd.replace(/[\\/]+$/, '')}/${path.replace(/^[./]+/, '')}`
 }
 
+function hunkRows(hunk: DiffHunk): DiffRow[] {
+  let oldLine = hunk.oldStart
+  let newLine = hunk.newStart
+  return hunk.lines.map((line): DiffRow => {
+    const text = `${line.type}${line.text}`
+    if (line.type === '+') return { kind: 'add', text, newLine: newLine++ }
+    if (line.type === '-') return { kind: 'del', text, oldLine: oldLine++ }
+    return { kind: 'ctx', text, oldLine: oldLine++, newLine: newLine++ }
+  })
+}
+
 /** Render one unified diff as lines with `+`/`-`/context styling. */
 export function DiffView({
   hunks,
   filePath,
   excerpt = false,
+  onComment,
 }: {
   hunks: DiffHunk[]
   filePath: string
   /** The text is part of a file, so its line numbers would be wrong: leave them out. */
   excerpt?: boolean
+  onComment?: (comment: DiffComment) => void
 }) {
   if (hunks.length === 0) {
     return <p className="empty-hint">No changes — the new content matches the file.</p>
@@ -198,17 +213,21 @@ export function DiffView({
               @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
             </div>
           )}
-          {hunk.lines.map((line, lineIndex) => (
-            <div
-              key={lineIndex}
-              className={`diff-line ${line.type === '+' ? 'add' : line.type === '-' ? 'del' : 'ctx'}`}
-            >
-              <span className="diff-sign" aria-hidden="true">
-                {line.type}
-              </span>
-              <span className="diff-text">{line.text || ' '}</span>
-            </div>
-          ))}
+          <CommentableDiff
+            file={filePath}
+            rows={hunkRows(hunk)}
+            onComment={excerpt ? undefined : onComment}
+            rowClass={(row) => `diff-line ${row.kind}`}
+          >
+            {(row) => (
+              <>
+                <span className="diff-sign" aria-hidden="true">
+                  {row.text[0]}
+                </span>
+                <span className="diff-text">{row.text.slice(1) || ' '}</span>
+              </>
+            )}
+          </CommentableDiff>
         </div>
       ))}
     </div>

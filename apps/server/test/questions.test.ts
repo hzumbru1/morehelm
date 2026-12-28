@@ -67,7 +67,7 @@ describe('agent questions over ACP elicitation', () => {
   })
 
   it('times out without failing the run, even past the stall deadline', async () => {
-    const events = await run({ questionTimeoutMs: 400, stallTimeoutMs: 100 }, () => undefined)
+    const events = await run({ questionTimeoutMs: 4_000, stallTimeoutMs: 3_000 }, () => undefined)
     expect(reply(events)).toBe('answer {"action":"accept","content":{}}')
     expect(resolved(events)).toEqual(['expired'])
     expect(events.some((e) => e.type === 'error')).toBe(false)

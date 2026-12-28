@@ -2397,6 +2397,7 @@ export class AcpHarness implements HarnessRun {
       event.type === 'tool.result' ||
       event.type === 'permission.request' ||
       event.type === 'permission.auto_approved' ||
+      event.type === 'question.request' ||
       event.type === 'compaction'
     ) {
       this.emittedTurnOutput = true

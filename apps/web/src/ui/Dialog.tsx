@@ -55,7 +55,9 @@ export function Dialog({
           {...(!description ? { 'aria-describedby': undefined } : {})}
           className={contentClasses}
           onEscapeKeyDown={(event) => {
-            if (!dismissible) event.preventDefault()
+            // Escape inside `data-own-escape` closes that inner editor, not the dialog.
+            const inner = event.target instanceof Element && event.target.closest('[data-own-escape]')
+            if (!dismissible || inner) event.preventDefault()
           }}
           onPointerDownOutside={(event) => {
             if (!dismissible) event.preventDefault()

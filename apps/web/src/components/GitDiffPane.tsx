@@ -8,7 +8,9 @@ import {
   getDeviceGitStatus,
   getDeviceGitDiff,
 } from '../api.js'
+import { parseUnifiedDiff, type DiffComment, type DiffRow } from '../diff-comments.js'
 import { Banner, EmptyState, Tag } from '../ui/index.js'
+import { CommentableDiff } from './CommentableDiff.js'
 
 interface GitDiffPaneProps {
   device: Device
@@ -17,7 +19,12 @@ interface GitDiffPaneProps {
   /** Increment to refresh git state after a run completes. */
   refreshKey: number
   onClose: () => void
+  /** Absent when the chat cannot be written to. */
+  onComment?: (comment: DiffComment) => void
 }
+
+const LINE_CLASS = { add: 'git-diff-line-add', del: 'git-diff-line-del', ctx: '', meta: '' }
+const lineClass = (row: DiffRow) => (row.text.startsWith('@@') ? 'git-diff-line-hunk' : LINE_CLASS[row.kind])
 
 /**
  * Diff / PR side pane for code sessions.
@@ -26,7 +33,7 @@ interface GitDiffPaneProps {
  * directly alongside the conversation so code work does not require switching
  * to the terminal.
  */
-export function GitDiffPane({ device, rootPath, refreshKey, onClose }: GitDiffPaneProps) {
+export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }: GitDiffPaneProps) {
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [selectedFile, setSelectedFile] = useState<GitFileStatus | null>(null)
@@ -281,23 +288,17 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose }: GitDiffPa
                     ) : !entry.diff.trim() ? (
                       <p className="muted small">No textual diff lines.</p>
                     ) : (
-                      <pre className="git-diff-pre">
-                        {entry.diff.split('\n').map((line, i) => {
-                          const lineClass =
-                            line.startsWith('+') && !line.startsWith('+++')
-                              ? 'git-diff-line-add'
-                              : line.startsWith('-') && !line.startsWith('---')
-                                ? 'git-diff-line-del'
-                                : line.startsWith('@@')
-                                  ? 'git-diff-line-hunk'
-                                  : undefined
-                          return (
-                            <div key={i} className={lineClass}>
-                              {line || ' '}
-                            </div>
-                          )
-                        })}
-                      </pre>
+                        <CommentableDiff
+                          frame={(lines) => <pre className="git-diff-pre">{lines}</pre>}
+                          // A selection belongs to the text it was made in.
+                          key={entry.diff}
+                          file={entry.staged ? `${entry.path} (staged)` : entry.path}
+                          rows={parseUnifiedDiff(entry.diff)}
+                          rowClass={lineClass}
+                          onComment={onComment}
+                        >
+                          {(row) => row.text || ' '}
+                        </CommentableDiff>
                     )}
                   </div>
                 )

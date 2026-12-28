@@ -128,6 +128,7 @@ import type {
   Usage,
   UserSession,
   VoiceCapabilities,
+  QuestionAnswers,
 } from '@morehelm/shared'
 
 /** Error thrown for non-2xx responses (and network failures, with status 0). */
@@ -2662,6 +2663,18 @@ function readFileAsBase64(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('could not read the file'))
     reader.readAsDataURL(file)
   })
+}
+
+/** `answers` null skips the question. */
+export function answerQuestion(
+  conversationId: string,
+  requestId: string,
+  answers: QuestionAnswers | null,
+): Promise<unknown> {
+  return post<unknown>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/questions/${encodeURIComponent(requestId)}`,
+    answers ? { answers } : { skip: true },
+  )
 }
 
 export function respondPermission(
