@@ -1396,7 +1396,7 @@ export async function buildChatOrgMcpServers(
     throw new BadRequestError(
       'this chat has MCP servers switched on that the hub won\'t run, so the run wasn\'t started without them: ' +
         refused.map((entry) => `"${entry.name}" (${entry.reason})`).join('; ') +
-        '. Switch the server off in the MCP picker to run without it.',
+        '. Switch the server off under Tools to run without it.',
     )
   }
   return buildAcpMcpServers(attachable, { allowLocal: isHubLocalOrgMcpAllowed(env) })

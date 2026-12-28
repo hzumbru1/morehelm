@@ -31,8 +31,12 @@ interface Connection {
   close(): Promise<void>
 }
 
-/** A reason the person can read. Thrown text never carries a secret we hold: see `redact`. */
-class CheckFailed extends Error {}
+/** A reason the person can read, plus what was printed. Both are redacted before anyone sees them. */
+class CheckFailed extends Error {
+  constructor(message: string, readonly output = '') {
+    super(message)
+  }
+}
 
 function parseReply(line: string, id: number): Reply | null {
   try {
@@ -52,6 +56,7 @@ function lastOutput(text: string): string {
     .filter((line) => line && !line.includes('"jsonrpc"'))
     .slice(-4)
     .join(' ')
+    // Only ever cut after redacting: half a secret no longer matches.
     .slice(-400)
 }
 
@@ -62,7 +67,7 @@ function lineConnection(io: {
   close(): Promise<void>
 }, deadline: number): Connection {
   let output = ''
-  const stopped = () => new CheckFailed(`The command stopped. ${lastOutput(output)}`.trim())
+  const stopped = () => new CheckFailed('The command stopped.', output)
   return {
     async send(message) {
       try {
@@ -83,7 +88,7 @@ function lineConnection(io: {
         }
         if (!chunk.running) throw stopped()
         if (Date.now() > deadline) {
-          throw new CheckFailed(`No answer in time. ${lastOutput(output)}`.trim())
+          throw new CheckFailed('No answer in time.', output)
         }
       }
     },
@@ -137,16 +142,29 @@ function hubCommand(
   let pending = ''
   let running = true
   let wake: (() => void) | null = null
-  const take = (chunk: unknown) => {
-    if (pending.length <= MAX_RESPONSE_BYTES) pending += String(chunk)
+  const take = (chunk: string) => {
+    if (pending.length <= MAX_RESPONSE_BYTES) pending += chunk
     wake?.()
   }
   const ended = () => {
     running = false
     wake?.()
   }
-  child.stdout.on('data', take)
-  child.stderr.on('data', take)
+  // Whole lines only, so a log line on stderr can't land inside a reply on stdout.
+  for (const stream of [child.stdout, child.stderr]) {
+    let partial = ''
+    stream.setEncoding('utf8')
+    stream.on('data', (chunk: string) => {
+      partial += chunk
+      const end = partial.length > MAX_RESPONSE_BYTES ? partial.length : partial.lastIndexOf('\n') + 1
+      if (!end) return
+      take(partial.slice(0, end))
+      partial = partial.slice(end)
+    })
+    stream.on('end', () => {
+      if (partial) take(`${partial}\n`)
+    })
+  }
   child.stdin.on('error', () => {})
   child.on('error', (err) => {
     take(`${err.message}\n`)
@@ -270,7 +288,7 @@ function devicePost(config: OpenTerminalConfig, url: string): Post {
       rest = end < 0 ? '' : rest.slice(end + 2)
     }
     const status = Number(/^HTTP\/\S+ (\d{3})/.exec(head)?.[1])
-    if (!status) throw new CheckFailed(`The computer could not reach it. ${lastOutput(rest || result.output)}`.trim())
+    if (!status) throw new CheckFailed('The computer could not reach it.', rest || result.output)
     return { status, sessionId: /^mcp-session-id:\s*(\S+)/im.exec(head)?.[1] ?? null, body: rest }
   }
 }
@@ -338,8 +356,9 @@ export async function checkMcpServer(
     }
     return { ok: true, tools: await listTools(connection) }
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'The check failed.'
-    return { ok: false, tools: [], error: redact(message, definition) }
+    const message = redact(err instanceof Error ? err.message : 'The check failed.', definition)
+    const output = err instanceof CheckFailed ? lastOutput(redact(err.output, definition)) : ''
+    return { ok: false, tools: [], error: `${message} ${output}`.trim() }
   } finally {
     await connection?.close().catch(() => {})
   }

@@ -1004,7 +1004,7 @@ export function McpExtensionsGallery({
                             Cancel
                           </Button>
                         </>
-                      ) : (
+                      ) : server.hasBundle ? null : (
                         <Button
                           variant="ghost"
                           size="sm"

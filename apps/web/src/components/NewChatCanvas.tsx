@@ -372,7 +372,11 @@ export function NewChatCanvas({
   const opencode = Boolean(activeDevice?.capabilities.harnesses.includes('opencode'))
   const webSearchConfigured = Boolean(webSearch && webSearch.provider !== 'disabled')
   const composerConnectors: ComposerConnectorItem[] = [
-    ...mcpToolRows(orgMcps, enabledMcps, { remoteDevice: mcpRemoteDevice, opencode }),
+    // A choice made for another computer is not sent with this one, so it must not show as on.
+    ...mcpToolRows(orgMcps, mcpRemoteDevice || !opencode ? [] : enabledMcps, {
+      remoteDevice: mcpRemoteDevice,
+      opencode,
+    }),
     ...connectedApps.map((app) => ({
       id: `connector:${app.key}`,
       name: app.name,

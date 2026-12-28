@@ -237,7 +237,9 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                         ? [
                             app.connection.accountLabel ? `Signed in as ${app.connection.accountLabel}` : 'Signed in',
                             app.connection.connectedAt ? `on ${new Date(app.connection.connectedAt).toLocaleDateString()}` : '',
-                          ].filter(Boolean).join(' ') + '. Switch it on under Tools in a chat.'
+                          ].filter(Boolean).join(' ') +
+                          // Only apps with tools appear under Tools (see loadConnectedApps).
+                          (app.enabled && (app.mcpUrl || isNative) ? '. Switch it on under Tools in a chat.' : '.')
                         : `Sign in opens ${preset?.shortLabel ?? app.name}, then brings you back here.`}
                     </div>
                     {isNative && preset ? (
@@ -369,7 +371,10 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
               />
             </div>
 
-            <details className="field field-wide import-skill" open={provider === 'generic' || undefined}>
+            <details className="field field-wide import-skill" open={provider === 'generic' || undefined}
+              // A closed section can't show which field stopped Add app.
+              onInvalidCapture={(e) => (e.currentTarget.open = true)}
+            >
               <summary>Advanced settings (already filled in)</summary>
               <div className="member-form">
             <div className="field">

@@ -41,6 +41,26 @@ describe('checking a command server on the hub', () => {
     expect(result.error).not.toContain('sekret-value')
   })
 
+  it('blanks a secret that the error message cuts in half', async () => {
+    const script = `console.error(process.env.TOKEN + 'x'.repeat(394)); process.exit(1)`
+    const result = await checkMcpServer(local([process.execPath, '-e', script], { TOKEN: 'sekret-value' }), hub)
+    expect(result.error).not.toContain('value')
+  })
+
+  it('reads a reply when a log line arrives in the middle of it', async () => {
+    const script = `
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.id === undefined) return
+  const out = JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [] } })
+  process.stdout.write(out.slice(0, 10))
+  setTimeout(() => process.stderr.write('still working\\n'), 30)
+  setTimeout(() => process.stdout.write(out.slice(10) + '\\n'), 60)
+})`
+    const result = await checkMcpServer(local([process.execPath, '-e', script]), hub, 3000)
+    expect(result).toEqual({ ok: true, tools: [] })
+  })
+
   it('says when the command does not exist', async () => {
     const result = await checkMcpServer(local(['no-such-mcp-binary']), hub)
     expect(result.ok).toBe(false)
