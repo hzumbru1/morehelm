@@ -64,6 +64,7 @@
  *                                       (the first caller flips `claimed_at`),
  *                                       and both mint and claim are audited.
  */
+import { fileVersion } from '../file-version.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
@@ -1690,7 +1691,8 @@ export function registerDeviceRoutes(
             request,
             metadata: { path },
           })
-          return reply.send(file)
+          // Sent back on save, so a file that changed meanwhile isn't overwritten.
+          return reply.send({ ...file, version: fileVersion(file.content) })
         } catch (err) {
           // Open Terminal answers 404 for a directory too; distinguish it so a
           // directory is a client error (400), not "file not found" (404).
@@ -1952,7 +1954,7 @@ function readPathQuery(request: FastifyRequest, options: { required: boolean }):
 }
 
 /** Map adapter/tenancy failures onto the documented device-proxy statuses. */
-function sendDeviceProxyError(reply: FastifyReply, err: unknown, action: string): void {
+export function sendDeviceProxyError(reply: FastifyReply, err: unknown, action: string): void {
   if (err instanceof HttpError) {
     sendError(reply, err)
     return

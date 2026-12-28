@@ -6994,3 +6994,17 @@ button.search-hit:hover {
 .command-terminal { display: contents; }
 .command-terminal[hidden] { display: none; }
 .command-terminal-switch { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+
+.file-actions {
+  margin-bottom: var(--space-3);
+}
+
+.file-editor {
+  width: 100%;
+  min-height: 16rem;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  resize: vertical;
+}

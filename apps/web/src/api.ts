@@ -283,7 +283,7 @@ async function doFetch(path: string, init: RequestInit = {}): Promise<Response> 
   return response
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
     response = await doFetch(path, init)
@@ -1037,6 +1037,8 @@ export interface DeviceFileContent {
   path: string
   content: string
   truncated?: boolean
+  /** Sent back on save, so a file that changed meanwhile isn't overwritten. */
+  version?: string
 }
 
 /** `GET /api/devices/:id/files?path=` — list a directory on a remote device. */
@@ -1170,6 +1172,7 @@ function normalizeContent(data: unknown, requestedPath: string): DeviceFileConte
   else if (typeof record.data === 'string') content = record.data
   const result: DeviceFileContent = { path, content }
   if (record.truncated === true) result.truncated = true
+  if (typeof record.version === 'string') result.version = record.version
   return result
 }
 

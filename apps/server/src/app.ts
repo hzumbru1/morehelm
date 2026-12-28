@@ -52,6 +52,7 @@ import { HttpError, NotFoundError, requireSession, sendError } from './tenancy.j
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerAccountRoutes } from './routes/account.js'
 import { registerAuditRoutes } from './routes/audit.js'
+import { registerCodeToolRoutes } from './routes/code-tools.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
 import {
@@ -455,6 +456,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const grantDeps: DeviceGrantDeps = {
       ...(options.closeBrowserTab ? { closeBrowserTab: options.closeBrowserTab } : {}),
     }
+    registerCodeToolRoutes(instance, db)
     registerDeviceRoutes(instance, db, {
       enforceLegalAcceptance,
       grantDeps,

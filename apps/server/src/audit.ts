@@ -59,6 +59,7 @@ export const AUDIT_ACTIONS = {
   deviceGitStatus: 'device.git_status',
   deviceGitDiff: 'device.git_diff',
   deviceFileRead: 'device.file_read',
+  deviceFileWrite: 'device.file_write',
   deviceGitCommit: 'device.git_commit',
   deviceGitPrCreate: 'device.git_pr_create',
   deviceBrowserStart: 'device.browser_start',

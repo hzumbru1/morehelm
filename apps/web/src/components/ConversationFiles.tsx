@@ -8,6 +8,7 @@ import {
   readDeviceFile,
 } from '../api.js'
 import type { DeviceFileContent, DeviceFileEntry } from '../api.js'
+import { FileView } from './FileView.js'
 import { Banner, EmptyState, Tag } from '../ui/index.js'
 
 /**
@@ -45,6 +46,7 @@ export function ConversationFiles({ device, rootPath, refreshKey, onClose }: Con
   const [fileLoading, setFileLoading] = useState(false)
   const [fileError, setFileError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  const [fileReloadKey, setFileReloadKey] = useState(0)
 
   const canBrowse = device.kind === 'open-terminal'
 
@@ -94,7 +96,7 @@ export function ConversationFiles({ device, rootPath, refreshKey, onClose }: Con
     return () => {
       cancelled = true
     }
-  }, [device.id, selectedPath])
+  }, [device.id, selectedPath, fileReloadKey])
 
   function handleRefresh() {
     setReloadKey((key) => key + 1)
@@ -175,7 +177,7 @@ export function ConversationFiles({ device, rootPath, refreshKey, onClose }: Con
             {fileError ? <Banner tone="danger">{fileError}</Banner> : null}
             {!fileError && fileLoading ? <p className="empty-hint">Loading…</p> : null}
             {!fileError && !fileLoading && file ? (
-              <pre className="file-content">{file.content}</pre>
+              <FileView key={file.path} deviceId={device.id} file={file} onSaved={setFile} onReload={() => setFileReloadKey((key) => key + 1)} />
             ) : null}
           </>
         ) : (

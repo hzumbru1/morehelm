@@ -607,6 +607,7 @@ export async function fetchJsonOnDevice(
 export interface OpenTerminalCommandState {
   id: string
   running: boolean
+  exitCode: number | null
   output: string
   nextOffset: number
   /** Null while the command runs. */
@@ -623,6 +624,7 @@ async function commandState(response: Response, config: OpenTerminalConfig): Pro
   return {
     id: result.id,
     running: result.status === 'running',
+    exitCode: typeof result.exit_code === 'number' ? result.exit_code : null,
     output: entries.map((e) => (isRecord(e) && typeof e.data === 'string' ? e.data : '')).join(''),
     nextOffset: typeof result.next_offset === 'number' ? result.next_offset : 0,
     exitCode: typeof result.exit_code === 'number' ? result.exit_code : null,

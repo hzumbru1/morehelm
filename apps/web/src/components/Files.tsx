@@ -3,6 +3,7 @@ import type { CSSProperties, FormEvent, ReactNode } from 'react'
 import type { Device } from '@morehelm/shared'
 import { ApiError, errorMessage, listDeviceFiles, readDeviceFile, settleWithin } from '../api.js'
 import type { DeviceFileContent, DeviceFileEntry } from '../api.js'
+import { FileView } from './FileView.js'
 import { Banner, EmptyState, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
 
 /** How long the pane waits for a listing before offering a retry. */
@@ -245,7 +246,7 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
               {fileError ? <Banner tone="danger">{fileError}</Banner> : null}
               {!fileError && fileLoading ? <p className="empty-hint">Loading…</p> : null}
               {!fileError && !fileLoading && file ? (
-                <pre className="file-content">{file.content}</pre>
+                <FileView key={file.path} deviceId={device.id} file={file} onSaved={setFile} onReload={() => setFileReloadKey((key) => key + 1)} />
               ) : null}
             </>
           ) : (
