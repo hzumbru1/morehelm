@@ -632,7 +632,7 @@ describe('createCadMcpRegistry and CAD MCP constants', () => {
     expect(CAD_MCP_SERVER_NAME).toBe('morehelm-cad')
     expect(CAD_MCP_PROMPT_GUIDANCE).toContain('cad_run_build123d')
     expect(CAD_MCP_PROMPT_GUIDANCE).toContain('cad_ingest_model')
-    expect(CAD_MCP_TOOLS.map((t) => t.name)).toEqual(['cad_run_build123d', 'cad_ingest_model'])
+    expect(CAD_MCP_TOOLS.map((t) => t.name)).toEqual(['cad_run_build123d', 'cad_ingest_model', 'cad_get_model'])
     for (const tool of CAD_MCP_TOOLS) {
       expect(tool.inputSchema).toMatchObject({ type: 'object', additionalProperties: false })
     }

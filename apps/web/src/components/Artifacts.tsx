@@ -95,6 +95,8 @@ export interface ArtifactsPanelProps {
   /** Called after rebuilding a stored 3D artifact so parent summaries stay in sync. */
   onStored3dUpdated?: (updated: RichArtifact) => void
   onClose: () => void
+  /** Open a stored 3D model full screen beside the chat. */
+  onOpenFullScreen?: (artifactId: string) => void
 }
 
 interface FileEntry {
@@ -146,6 +148,7 @@ export function ArtifactsPanel({
   stored3dItems: propStored3dItems,
   onStored3dUpdated,
   onClose,
+  onOpenFullScreen,
 }: ArtifactsPanelProps) {
   const [selectedId, setSelectedId] = useState<string | null>(selectedArtifactId ?? null)
   const [files, setFiles] = useState<FileEntry[]>([])
@@ -602,6 +605,11 @@ export function ArtifactsPanel({
               </Tag>
               <span className="spacer" />
               <div className="artifacts-actions-group">
+                {onOpenFullScreen ? (
+                  <Button variant="primary" size="sm" onClick={() => onOpenFullScreen(stored3dDetail.id)}>
+                    Full screen
+                  </Button>
+                ) : null}
                 <Button
                   variant="secondary"
                   size="sm"

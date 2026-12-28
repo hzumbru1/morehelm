@@ -630,6 +630,44 @@ describe('createCadRunner', () => {
     expect(output.triangleCount).toBe(12)
   })
 
+  it('runBuild123d passes on the part check and picture, and drops what is malformed', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(8)])
+    const run = async (review: unknown, picture?: Buffer) =>
+      createCadRunner({
+        commandRunner: async () => ({
+          code: 0,
+          stdout: '',
+          stderr: '',
+          stdoutBuffer: createTarArchive([
+            { name: 'model.glb', data: makeValidGlb({ binBytes: 16 }) },
+            { name: 'meta.json', data: Buffer.from(JSON.stringify({ parts: [], review }), 'utf8') },
+            ...(picture ? [{ name: 'preview.png', data: picture }] : []),
+          ]),
+        }),
+      }).runBuild123d({ script: 'result = 1' })
+
+    const full = await run(
+      {
+        parts: [{ id: 'a', minMm: [0, 0, 0], maxMm: [1, 2, 3], volumeMm3: 6 }, { id: 'bad', minMm: [0] }],
+        overlaps: [{ a: 'a', b: 'b', volumeMm3: 4.5 }, { a: 'a' }],
+        overlapPairsSkipped: 2,
+        colours: [{ id: 'a', colour: 'blue' }],
+      },
+      png,
+    )
+    expect(full.review).toEqual({
+      parts: [{ id: 'a', minMm: [0, 0, 0], maxMm: [1, 2, 3], volumeMm3: 6 }],
+      overlaps: [{ a: 'a', b: 'b', volumeMm3: 4.5 }],
+      overlapPairsSkipped: 2,
+      colours: [{ id: 'a', colour: 'blue' }],
+    })
+    expect(full.preview).toEqual(png)
+
+    const old = await run(undefined, Buffer.from('not a png'))
+    expect(old.review).toBeUndefined()
+    expect(old.preview).toBeUndefined()
+  })
+
   it('runBuild123d returns structured error on non-zero exit and strips host paths', async () => {
     const fakeRunner: CadCommandRunner = async () => ({
       code: 1,

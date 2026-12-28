@@ -197,6 +197,10 @@ export function App() {
     conversationId: string
     tab: 'artifacts'
   } | null>(null)
+  const [pendingModelFocus, setPendingModelFocus] = useState<{
+    conversationId: string
+    artifactId: string
+  } | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [usageKey, setUsageKey] = useState(0)
@@ -677,7 +681,7 @@ export function App() {
     if (artifact.conversationId && conversations.some((c) => c.id === artifact.conversationId)) {
       setPendingWorkspaceTab({ conversationId: artifact.conversationId, tab: 'artifacts' })
       handleOpenConversation(artifact.conversationId)
-      return
+      return artifact.conversationId
     }
     const targetDevice =
       runnableDevices.find((d) => d.id === selectedDeviceId) ?? runnableDevices[0]
@@ -708,7 +712,7 @@ export function App() {
       const scriptSnippet = parsed?.source.script?.trim()
         ? `\n\nCurrent build123d script:\n\`\`\`python\n${
             parsed.source.script.length > 8_000
-              ? `${parsed.source.script.slice(0, 8_000)}\n# ...(truncated)`
+              ? `${parsed.source.script.slice(0, 8_000)}\n# ...(truncated: call cad_get_model for the full script before changing it)`
               : parsed.source.script
           }\n\`\`\``
         : ''
@@ -736,6 +740,13 @@ export function App() {
     setPendingDraft({ conversationId: created.id, text: editPrompt, files: [] })
     setPane(null)
     setNavOpen(false)
+    return created.id
+  }
+
+  /** Full screen with chat: the model's own chat, or a new one when it has none here. */
+  async function handleOpenModel(artifact: RichArtifact) {
+    const conversationId = await handleEditArtifactWithAi(artifact)
+    setPendingModelFocus({ conversationId, artifactId: artifact.id })
   }
 
   function handleOpenSidebar() {
@@ -1841,6 +1852,12 @@ export function App() {
                     : null
                 }
                 onInitialWorkspaceTabConsumed={() => setPendingWorkspaceTab(null)}
+                initialModelId={
+                  pendingModelFocus?.conversationId === selectedConversation.id
+                    ? pendingModelFocus.artifactId
+                    : null
+                }
+                onInitialModelConsumed={() => setPendingModelFocus(null)}
                 sidebarCollapsed={sidebarCollapsed}
                 onOpenSidebar={handleOpenSidebar}
                 onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
@@ -2037,6 +2054,7 @@ export function App() {
               onOpenConversation={handleOpenConversation}
               onCreateWithAi={handleCreateArtifactWithAi}
               onEditWithAi={handleEditArtifactWithAi}
+              onOpenModel={handleOpenModel}
               currentUserId={session.user.id}
               devices={runnableDevices}
               initialSharedToken={pendingArtifactToken}

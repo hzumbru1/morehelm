@@ -78,6 +78,51 @@ export interface Model3dPart {
   boundsMm?: { x: number; y: number; z: number }
 }
 
+/** A movement the person can play: a hinge turns (degrees), a slide moves (mm). 0 is as modelled. */
+export interface Model3dJoint {
+  name: string
+  type: 'hinge' | 'slide'
+  /** Ids of the parts that move together; the first is the main one. */
+  parts: string[]
+  origin: [number, number, number]
+  axis: [number, number, number]
+  min: number
+  max: number
+}
+
+/** A change the person makes by hand in the viewer. Millimetres and degrees, in the model's own axes. */
+export type Model3dEdit =
+  | { op: 'move'; part: string; by: [number, number, number] }
+  | { op: 'rotate'; part: string; deg: [number, number, number] }
+  | { op: 'resize'; part: string; size: [number, number, number] }
+  /** A box of `size`, or an upright cylinder `size[0]` across and `size[2]` tall, centred on `at`. */
+  | { op: 'add'; shape: 'box' | 'cylinder'; name: string; size: [number, number, number]; at: [number, number, number] }
+  /** A round hole along `axis` through `at`; `depth` 0 goes right through, else it starts at the + face. */
+  | { op: 'hole'; part: string; axis: 'x' | 'y' | 'z'; diameter: number; at: [number, number, number]; depth: number }
+
+export const MAX_MODEL3D_EDITS = 50
+const MAX_MODEL3D_JOINTS = 100
+
+/** The joints that are sound and name real parts; anything else is left out. */
+export function parseModel3dJoints(raw: unknown, partIds: ReadonlyArray<string>): Model3dJoint[] {
+  if (!Array.isArray(raw)) return []
+  const known = new Set(partIds)
+  const vec = (v: unknown): v is [number, number, number] =>
+    Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(n))
+  const out: Model3dJoint[] = []
+  for (const j of raw.slice(0, MAX_MODEL3D_JOINTS)) {
+    if (!isPlainObject(j)) continue
+    const { name, type, parts, origin, axis, min, max } = j
+    if (typeof name !== 'string' || !name.trim() || name.length > 200 || hasControlChar(name)) continue
+    if (type !== 'hinge' && type !== 'slide') continue
+    if (!Array.isArray(parts) || parts.length === 0 || !parts.every((p) => typeof p === 'string' && known.has(p))) continue
+    if (!vec(origin) || !vec(axis) || axis.every((n) => n === 0)) continue
+    if (typeof min !== 'number' || typeof max !== 'number' || !(min <= 0 && max >= 0 && min < max)) continue
+    out.push({ name: name.trim(), type, parts: parts as string[], origin, axis, min, max })
+  }
+  return out
+}
+
 export interface Model3dManifest {
   schema: 'morehelm.model3d.v1'
   title: string
@@ -95,6 +140,7 @@ export interface Model3dManifest {
     boundsMm?: { x: number; y: number; z: number }
     parts?: Model3dPart[]
     triangleCount?: number
+    joints?: Model3dJoint[]
   }
   previewPngBlobIds?: string[]
 }
@@ -931,6 +977,8 @@ export function parseModel3dManifest(raw: string): Model3dManifest | null {
     if (typeof tc !== 'number' || !Number.isInteger(tc) || tc < 0) return null
     geometry.triangleCount = tc
   }
+  const joints = parseModel3dJoints(parsed.geometry.joints, geometry.parts?.map((p) => p.id) ?? [])
+  if (joints.length > 0) geometry.joints = joints
 
   const manifest: Model3dManifest = {
     schema: 'morehelm.model3d.v1',

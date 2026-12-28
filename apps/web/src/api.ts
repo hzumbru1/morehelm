@@ -56,6 +56,7 @@ import type {
   LegalDocuments,
   LocalProviderKind,
   LocalProviderProbe,
+  Model3dEdit,
   Model3dSourceEngine,
   ModelServerScanResult,
   OrgGroup,
@@ -2192,9 +2193,11 @@ export function rebuildModel3dArtifact(
   artifactId: string,
   parameters: Record<string, number>,
   baseVersion?: number,
+  edits?: Model3dEdit[],
 ): Promise<RichArtifact> {
   return post<RichArtifact>(`/api/artifacts/${encodeURIComponent(artifactId)}/rebuild`, {
     parameters,
+    ...(edits ? { edits } : {}),
     ...(baseVersion !== undefined ? { baseVersion } : {}),
   })
 }

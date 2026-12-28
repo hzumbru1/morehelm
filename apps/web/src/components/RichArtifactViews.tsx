@@ -12,6 +12,7 @@ import {
   splitSlides,
   type ArtifactCollabPeer,
   type ArtifactPresenceCursor,
+  type Model3dEdit,
 } from '@morehelm/shared'
 import { artifactBlobUrl, sharedArtifactBlobUrl } from '../api.js'
 import {
@@ -983,6 +984,11 @@ export interface Model3dViewProps {
   onRebuild?: (params: Record<string, number>) => Promise<void>
   onRequestComment?: (anchor: Model3dPointAnchor) => void
   onExportFormat?: (fmt: Model3dExportFormat) => void
+  immersive?: boolean
+  compare?: { glbUrl: string; label: string; changes: string[] } | null
+  onSelectPart?: (part: { label: string; size: string | null } | null) => void
+  onSaveEdits?: (edits: Model3dEdit[]) => Promise<void>
+  onUnsavedChange?: (unsaved: boolean) => void
 }
 
 /**
@@ -1002,6 +1008,11 @@ export function Model3dView({
   onRebuild,
   onRequestComment,
   onExportFormat,
+  immersive,
+  compare,
+  onSelectPart,
+  onSaveEdits,
+  onUnsavedChange,
 }: Model3dViewProps) {
   const manifest = useMemo(() => parseModel3dManifest(content), [content])
 
@@ -1098,6 +1109,13 @@ export function Model3dView({
       <LazyModel3dViewer
         manifest={manifest}
         glbUrl={glbUrl}
+        immersive={immersive}
+        compare={compare}
+        onSelectPart={onSelectPart}
+        // Hand edits are added to the model's script, so an uploaded mesh cannot take them.
+        onSaveEdits={manifest.source.engine === 'build123d' && manifest.source.script ? onSaveEdits : undefined}
+        onUnsavedChange={onUnsavedChange}
+        viewKey={artifactId ?? shareToken}
         previewImageUrl={previewImageUrl}
         editable={editable}
         rebuilding={rebuilding}

@@ -169,6 +169,12 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
           boundsMm: { x: width, y: 50, z: 30 },
           parts: [{ id: 'body', name: 'Main Body', boundsMm: { x: width, y: 50, z: 30 } }],
           triangleCount: 512 + n,
+          ...(input.script.includes('# reviewed')
+            ? {
+                review: { overlaps: [{ a: 'body', b: 'lid', volumeMm3: 12 }], overlapPairsSkipped: 0 },
+                preview: Buffer.from('picture'),
+              }
+            : {}),
         }
       },
       async convertModel(input): Promise<CadRunOutput> {
@@ -420,6 +426,47 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     expect(v1ViaPinned.rawPayload.equals(makeFakeGlb(1))).toBe(true)
   })
 
+  it('POST /api/artifacts/:id/rebuild adds hand edits to the script and saves a new version', async () => {
+    const alice = await registerUser(app, 'alice-edits@example.com', 'Alice')
+    const blob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'box.glb',
+      data: makeFakeGlb(1),
+      createdBy: alice.id,
+    })
+    const art = (await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'Box',
+      content: JSON.stringify({
+        schema: 'morehelm.model3d.v1',
+        title: 'Box',
+        source: { engine: 'build123d', script: 'result = Box(1, 2, 3)' },
+        geometry: { glbBlobId: blob.id, parts: [{ id: 'body', name: 'body' }] },
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    }))!
+    const save = (edits: unknown) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${art.id}/rebuild`,
+        headers: { cookie: alice.cookie },
+        payload: { parameters: {}, edits, baseVersion: 1 },
+      })
+
+    const bad = await save([{ op: 'move', part: 'nope', by: [1, 0, 0] }])
+    expect(bad.statusCode).toBe(400)
+    expect(buildCalls).toHaveLength(0)
+
+    const ok = await save([{ op: 'move', part: 'body', by: [1, 0, 0] }])
+    expect(ok.statusCode).toBe(200)
+    const manifest = parseModel3dManifest((ok.json() as RichArtifact).content)!
+    expect(manifest.source.script).toContain('{"op":"move","part":"body","by":[1,0,0]}')
+    expect(buildCalls[0]!.script).toBe(manifest.source.script)
+  })
+
   it('POST /api/artifacts/import-3d validates magic bytes, converts STEP, stores direct GLB, and exports formats cleanly', async () => {
     const alice = await registerUser(app, 'alice-import@example.com', 'Alice')
 
@@ -539,6 +586,7 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     expect(listRes.json().result.tools.map((t: { name: string }) => t.name)).toEqual([
       'cad_run_build123d',
       'cad_ingest_model',
+      'cad_get_model',
     ])
 
     // Call cad_run_build123d to create v1
@@ -611,6 +659,37 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     })
     const v2Summary = JSON.parse(updateRes.json().result.content[0].text) as { version: number }
     expect(v2Summary.version).toBe(2)
+
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (
+        await app.inject({
+          method: 'POST',
+          url: CAD_MCP_PATH,
+          headers: authHeader,
+          payload: { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } },
+        })
+      ).json().result
+
+    // The agent can read back what is stored, including a size the person changed since.
+    const got = await call('cad_get_model', { artifactId: summary.artifactId })
+    const model = JSON.parse(got.content[0].text)
+    expect(model).toMatchObject({ version: 2, title: 'Raspberry Pi Enclosure', script })
+    expect(model.parameters[0]).toMatchObject({ name: 'width', value: 110 })
+    expect(model.parts[0].name).toBe('Main Body')
+    expect((await call('cad_get_model', { artifactId: 'nope' })).isError).toBe(true)
+
+    // A runner that reports no checks says so instead of implying there are no overlaps.
+    const plain = await call('cad_run_build123d', { title: 'Plain', script })
+    expect(plain.content).toHaveLength(1)
+    expect(JSON.parse(plain.content[0].text).overlaps).toBe('not checked')
+
+    const reviewed = await call('cad_run_build123d', { title: 'Checked', script: `${script} # reviewed` })
+    expect(JSON.parse(reviewed.content[0].text).overlaps).toEqual([{ a: 'body', b: 'lid', volumeMm3: 12 }])
+    expect(reviewed.content[1]).toEqual({
+      type: 'image',
+      mimeType: 'image/png',
+      data: Buffer.from('picture').toString('base64'),
+    })
   })
 
   it('cad_ingest_model reads a SolidWorks/Autodesk .step from paired open-terminal device, converts to GLB, and creates model3d artifact', async () => {

@@ -6480,3 +6480,285 @@ button.search-hit:hover {
     font-size: 16px;
   }
 }
+
+/* ------------------------------------------------- 3D model workspace ---- */
+
+.model3d-stage {
+  display: flex;
+  position: relative;
+  min-width: 0;
+}
+
+.model3d-stage > .model3d-viewport {
+  flex: 1;
+}
+
+.model3d-parts {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.model3d-parts > * {
+  flex: none;
+}
+
+.model3d-parts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-2);
+}
+
+.model3d-part {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.model3d-part-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model3d-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+}
+
+.model3d-compare {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 120px;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.model3d-compare ul {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+
+.model3d-workspace .model3d-immersive {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.model3d-immersive .model3d-stage {
+  flex: 1;
+  min-height: 0;
+}
+
+.model3d-immersive .model3d-viewport {
+  height: auto;
+  min-height: 0;
+}
+
+.model3d-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(340px, 50%);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  background: var(--layer-01);
+}
+
+.model3d-drawer > * {
+  flex: none;
+}
+
+/* Covers the sidebar; menus and dialogs still open above it. */
+.chat.chat-model-focus {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-rail) + 2);
+  background: var(--bg);
+}
+
+.chat-model-focus .chat-topbar,
+.chat-model-focus .chat-main > .ui-resize-handle,
+.chat-model-focus .workspace-sidepanel {
+  display: none;
+}
+
+.chat-model-focus .chat-column {
+  display: flex;
+  flex: 0 0 min(420px, 40%);
+  border-left: 1px solid var(--border);
+}
+
+.model3d-workspace {
+  order: -1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.model3d-workspace-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: max(var(--space-2), env(safe-area-inset-top)) var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.model3d-workspace-title {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model3d-workspace-head .model3d-workspace-compare {
+  width: auto;
+  min-width: 0;
+}
+
+.model3d-workspace-chat {
+  display: none;
+}
+
+.model3d-workspace-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-2);
+  overflow: auto;
+}
+
+.model3d-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background: var(--layer-01);
+  min-width: 0;
+}
+
+.model3d-card-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .model3d-workspace-chat {
+    display: inline-flex;
+  }
+
+  .chat-model-focus .chat-main {
+    flex-direction: column;
+  }
+
+  .chat-model-focus .chat-column {
+    display: none;
+    flex: 1;
+    border-left: 0;
+  }
+
+  .chat-model-focus.chat-model-focus-chat .chat-column {
+    display: flex;
+  }
+
+  .chat-model-focus-chat .model3d-workspace {
+    flex: none;
+  }
+
+  .chat-model-focus-chat .model3d-workspace-body {
+    display: none;
+  }
+
+  /* A sheet over the lower part of the model, so the model stays in view. */
+  .model3d-drawer {
+    position: absolute;
+    inset: auto 0 0 0;
+    width: auto;
+    max-height: 60%;
+    z-index: var(--z-sticky);
+  }
+
+  /* Editing needs the model in view, so it sits above the fields instead of behind them. */
+  .model3d-stage:has(.model3d-edit) {
+    flex-direction: column;
+  }
+
+  .model3d-stage:has(.model3d-edit) > .model3d-viewport {
+    flex: 1 1 45%;
+  }
+
+  .model3d-stage > .model3d-drawer:has(.model3d-edit) {
+    position: static;
+    flex: 0 1 55%;
+    max-height: none;
+  }
+}
+
+.model3d-edit,
+.model3d-joint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.model3d-edit > *,
+.model3d-joint > * {
+  flex: none;
+}
+
+.model3d-edit-list {
+  margin: 0;
+  padding-left: var(--space-5);
+  overflow-wrap: anywhere;
+}
+
+.model3d-numbers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.model3d-numbers > span {
+  grid-column: 1 / -1;
+}
+
+.model3d-number {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.model3d-joint-value {
+  flex: none;
+  min-width: 56px;
+  text-align: right;
+}
