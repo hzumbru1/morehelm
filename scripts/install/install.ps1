@@ -1207,12 +1207,17 @@ function Wait-ForTcp([string]$TargetHost, [int]$Port, [int]$TimeoutSeconds) {
 
 # HTTP status of an authenticated request; 0 when nothing answers.
 function Get-TerminalKeyStatus([string]$Url, [string]$Key) {
+    # Asked directly: a proxy's own 403 would read as a refused key.
+    $proxy = [Net.WebRequest]::DefaultWebProxy
+    [Net.WebRequest]::DefaultWebProxy = $null
     try {
         $response = Invoke-WebRequest -Uri "$Url/agents" -Headers @{ Authorization = "Bearer $Key" } -UseBasicParsing -TimeoutSec 20 -MaximumRedirection 0
         return [int]$response.StatusCode
     } catch {
         if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode }
         return 0
+    } finally {
+        [Net.WebRequest]::DefaultWebProxy = $proxy
     }
 }
 

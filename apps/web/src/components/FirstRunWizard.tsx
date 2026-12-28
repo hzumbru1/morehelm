@@ -574,9 +574,14 @@ export function FirstRunWizard({
       // The app only starts what is already installed, so check before claiming anything.
       const status = await invokeTauri<TauriLocalAgentStatus>('check_local_agent_status')
       setAgentStatus(status)
-      // On Windows a folder sandbox is a container, which brings its own agent.
-      const needsHostAgent = sandboxChoice === 'none' || !/win/i.test(navigator.platform)
-      const missing = missingPrograms(status, needsHostAgent)
+      // A folder sandbox is a container on Windows, and elsewhere when one is
+      // available and the network is allowed (the app's `auto` backend).
+      const caps = status.sandboxCapabilities
+      const inContainer =
+        sandboxChoice === 'workspace' &&
+        (/win/i.test(navigator.platform) ||
+          (sandboxNetwork === 'full' && !!(caps?.docker || caps?.podman)))
+      const missing = missingPrograms(status, !inContainer)
       if (missing.length > 0) {
         setAutoPairNeedsInstall(true)
         setShowManualPairInTauri(true)

@@ -118,14 +118,15 @@ export function onlyThisComputer(url: string): boolean {
 
 /**
  * The programs setup still has to install before this computer can run agents.
- * A container sandbox brings its own agent, so it needs none on the host.
+ * A container sandbox brings its own, so it needs none on the host.
  */
 export function missingPrograms(
   status: { openTerminal: { installed: boolean }; opencode: { installed: boolean } },
-  needsHostAgent: boolean,
+  onHost: boolean,
 ): string[] {
+  if (!onHost) return []
   return [
     ...(status.openTerminal.installed ? [] : ['Open Terminal']),
-    ...(status.opencode.installed || !needsHostAgent ? [] : ['OpenCode']),
+    ...(status.opencode.installed ? [] : ['OpenCode']),
   ]
 }

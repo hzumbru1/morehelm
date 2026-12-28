@@ -2839,10 +2839,10 @@ probe_host() {
 }
 
 # HTTP status of an authenticated request: 000 when nothing answers. The key
-# goes to curl on stdin, never on a command line.
+# goes to curl on stdin, never on a command line, and never through a proxy.
 terminal_key_status() {
   printf 'header = "Authorization: Bearer %s"\n' "$(json_escape "$API_KEY")" |
-    curl -s -o /dev/null -w '%{http_code}' --max-time 20 -K - \
+    curl -s -o /dev/null -w '%{http_code}' --max-time 20 --noproxy '*' -K - \
       "http://$(probe_host "$TERMINAL_BIND"):$TERMINAL_PORT/agents" 2>/dev/null || true
 }
 
@@ -2879,13 +2879,18 @@ free_terminal_port() {
   done
   [ "$ftp_stopped" -eq 1 ] || die "$ftp_busy"
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ "$(terminal_key_status)" = "000" ] && return 0
+    # launchd restarts a stopped service at once, and it then has the new key.
+    ftp_status="$(terminal_key_status)"
+    if [ "$ftp_status" = "000" ] || terminal_key_accepted "$ftp_status"; then
+      return 0
+    fi
     sleep 1
   done
   die "$ftp_busy"
 }
 
-# Fails unless the Open Terminal on the port accepts this install's key.
+# Fails unless the Open Terminal on the port accepts this install's key. A hub
+# that only got no answer warns and returns 1: its summary still has to print.
 verify_terminal_key() {
   vtk_i=0
   while :; do
@@ -2895,9 +2900,13 @@ verify_terminal_key() {
       401|403) die "The Open Terminal on port $TERMINAL_PORT refuses this install's key, so another one holds the port. Stop it, then re-run the installer." ;;
     esac
     vtk_i=$((vtk_i + 1))
-    [ "$vtk_i" -lt "$1" ] || die "Open Terminal did not answer on port $TERMINAL_PORT (HTTP $vtk_status). Check $LOG_DIR/open-terminal.log, then re-run the installer."
+    [ "$vtk_i" -lt "$1" ] || break
     sleep 1
   done
+  vtk_msg="Open Terminal did not answer on port $TERMINAL_PORT (HTTP $vtk_status). Check ${LOG_DIR:-the log directory}/open-terminal.log, then re-run the installer."
+  [ "${MODE:-}" = "hub" ] || die "$vtk_msg"
+  warn "$vtk_msg"
+  return 1
 }
 
 probe_services() {
@@ -2922,8 +2931,9 @@ probe_services() {
   if [ "$SANDBOX_EFFECTIVE_BACKEND" = "container" ]; then
     terminal_wait_secs=120
   fi
-  verify_terminal_key "$terminal_wait_secs"
-  ok "Open Terminal is answering on http://$terminal_probe_host:$TERMINAL_PORT"
+  if verify_terminal_key "$terminal_wait_secs"; then
+    ok "Open Terminal is answering on http://$terminal_probe_host:$TERMINAL_PORT"
+  fi
   if [ "$MODE" = "hub" ]; then
     hub_probe_host="$(probe_host "$HUB_HOST")"
     if wait_for_http "http://$hub_probe_host:$HUB_PORT/health" 60; then

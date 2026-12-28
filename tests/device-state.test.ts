@@ -134,6 +134,7 @@ test('setup does not claim success while a program is missing', () => {
   assert.deepEqual(missingPrograms(status, true), ['OpenCode'])
   // A container brings its own agent.
   assert.deepEqual(missingPrograms(status, false), [])
+  assert.deepEqual(missingPrograms({ openTerminal: tool(false), opencode: tool(false) }, false), [])
   assert.deepEqual(missingPrograms({ openTerminal: tool(false), opencode: tool(false) }, true), [
     'Open Terminal',
     'OpenCode',
