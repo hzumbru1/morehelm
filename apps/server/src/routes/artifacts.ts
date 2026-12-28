@@ -125,6 +125,38 @@ export function cadExtensionToFormat(safeFilename: string): CadBinaryFormat {
   throw new BadRequestError('Unsupported CAD file extension; allowed: .step, .stp, .stl, .3mf, .glb')
 }
 
+/**
+ * glTF files measure in metres and MoreHelm in millimetres, so an imported GLB
+ * gets one node on top that scales it. MoreHelm's own GLB files are already in
+ * millimetres; trimesh, which writes them, names itself in them.
+ */
+export function glbInMillimetres(file: Buffer): Buffer {
+  try {
+    const length = file.readUInt32LE(12)
+    const json = JSON.parse(file.subarray(20, 20 + length).toString('utf8')) as {
+      asset?: { generator?: string }
+      nodes?: object[]
+      scenes?: { nodes?: number[] }[]
+    }
+    if (json.asset?.generator?.includes('trimesh') || !json.scenes?.length) return file
+    const nodes = (json.nodes ??= [])
+    for (const scene of json.scenes) {
+      if (!scene.nodes?.length) continue
+      nodes.push({ scale: [1000, 1000, 1000], children: scene.nodes })
+      scene.nodes = [nodes.length - 1]
+    }
+    const text = Buffer.from(JSON.stringify(json))
+    const chunk = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, ' ')])
+    const head = Buffer.from(file.subarray(0, 20))
+    const rest = file.subarray(20 + length)
+    head.writeUInt32LE(20 + chunk.length + rest.length, 8)
+    head.writeUInt32LE(chunk.length, 12)
+    return Buffer.concat([head, chunk, rest])
+  } catch {
+    return file
+  }
+}
+
 export function defaultTitleFromCadFilename(safeFilename: string): string {
   const dot = safeFilename.lastIndexOf('.')
   const stem = (dot > 0 ? safeFilename.slice(0, dot) : safeFilename).trim()
@@ -748,7 +780,7 @@ export function registerArtifactRoutes(
 
         let output: CadRunOutput
         if (format === 'glb') {
-          output = { glb: rawBytes, parts: [] }
+          output = { glb: glbInMillimetres(rawBytes), parts: [] }
         } else {
           const converted = await cadRunner.convertModel({ filename: safeFilename, data: rawBytes })
           output = {

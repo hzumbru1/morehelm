@@ -87,7 +87,7 @@ test('an empty model list says why, and what to do', () => {
     })
   }
   assert.deepEqual(modelListNote(laptop, { providers: [], error: 'connection timed out.' }), {
-    text: 'Laptop is offline. Turn it on and check that it is connected to the network.',
+    text: 'Laptop is offline. MoreHelm can’t reach it. Check that it is on, connected, and that its firewall lets the hub in.',
     fix: 'device',
     dot: 'offline',
   })

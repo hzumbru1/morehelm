@@ -6,6 +6,8 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {
   areParametersDirty,
   clampParameterValue,
+  commitParameterDraft,
+  model3dUpAxis,
   computeCameraPresetPose,
   computeClipPlaneParams,
   computeExplodeOffset,
@@ -118,6 +120,7 @@ interface SceneController {
   modelRoot: THREE.Group | null
   meshRecords: MeshRecord[]
   xrayMaterial: THREE.MeshStandardMaterial
+  wireMaterial: THREE.MeshBasicMaterial
   pinMarker: THREE.Mesh
   pinHalo: THREE.Mesh
   pinGroup: THREE.Group
@@ -247,7 +250,7 @@ function findExplodeCarrier(
 
 function clearLoadedModel(sceneCtrl: SceneController): void {
   if (sceneCtrl.modelRoot) {
-    const sharedSkip = new Set<THREE.Material>([sceneCtrl.xrayMaterial])
+    const sharedSkip = new Set<THREE.Material>([sceneCtrl.xrayMaterial, sceneCtrl.wireMaterial])
     sceneCtrl.scene.remove(sceneCtrl.modelRoot)
     disposeObjectSubtree(sceneCtrl.modelRoot, sharedSkip)
     const disposedMats = new Set<THREE.Material>()
@@ -305,9 +308,10 @@ function readViewportTheme(container: HTMLElement | null) {
 function createThemedGrid(
   size: number,
   center: THREE.Vector3,
-  minY: number,
+  floor: number,
   palette: ReturnType<typeof resolveViewportThemePalette>,
   isLight: boolean,
+  up: 'y' | 'z',
 ): THREE.GridHelper {
   const gridSpan = Math.max(size * 2.4, 20)
   const primary = new THREE.Color()
@@ -316,7 +320,12 @@ function createThemedGrid(
   setThreeColorSafe(secondary, palette.gridSecondary, isLight ? 0xdcdce0 : 0x2e2e35)
   const grid = new THREE.GridHelper(gridSpan, 16, primary, secondary)
   const yOffset = Math.max(size * 0.005, 0.02)
-  grid.position.set(center.x, minY - yOffset, center.z)
+  if (up === 'z') {
+    grid.rotation.x = Math.PI / 2
+    grid.position.set(center.x, center.y, floor - yOffset)
+  } else {
+    grid.position.set(center.x, floor - yOffset, center.z)
+  }
   const mats = Array.isArray(grid.material) ? grid.material : [grid.material]
   for (const m of mats) {
     m.transparent = true
@@ -339,6 +348,7 @@ export function Model3dViewer({
   onExportFormat,
 }: Model3dViewerProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const upAxis = model3dUpAxis(manifest)
   const controllerRef = useRef<SceneController | null>(null)
   const instanceId = useId()
 
@@ -393,9 +403,11 @@ export function Model3dViewer({
 
   useEffect(() => {
     setParamValues(initParameterValues(parameters))
+    setDrafts({})
     setRebuildError('')
   }, [parameterSignature])
 
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
   const availableExports = useMemo(() => getAvailableModel3dExports(manifest), [manifest])
   const effectiveBounds = manifest.geometry.boundsMm ?? computedBounds
   const boundsLabel = useMemo(() => formatModel3dBoundsMm(effectiveBounds), [effectiveBounds])
@@ -419,6 +431,7 @@ export function Model3dViewer({
     ctrl.fillLight.intensity = palette.fillIntensity
 
     setThreeColorSafe(ctrl.xrayMaterial.color, palette.xrayTint, isLight ? 0x6b4bad : 0xc6abff)
+    setThreeColorSafe(ctrl.wireMaterial.color, palette.accent, isLight ? 0x6b4bad : 0xc6abff)
     const pinMat = ctrl.pinMarker.material
     if (pinMat instanceof THREE.MeshStandardMaterial) {
       setThreeColorSafe(pinMat.color, palette.accent, isLight ? 0x6b4bad : 0xc6abff)
@@ -433,7 +446,8 @@ export function Model3dViewer({
       ctrl.scene.remove(ctrl.gridHelper)
       disposeObjectSubtree(ctrl.gridHelper)
       const maxDim = Math.max(ctrl.modelSize.x, ctrl.modelSize.y, ctrl.modelSize.z, 10)
-      ctrl.gridHelper = createThemedGrid(maxDim, ctrl.modelCenter, ctrl.boundsMin.y, palette, isLight)
+      const up = ctrl.camera.up.z === 1 ? 'z' : 'y'
+      ctrl.gridHelper = createThemedGrid(maxDim, ctrl.modelCenter, ctrl.boundsMin[up], palette, isLight, up)
       ctrl.scene.add(ctrl.gridHelper)
     }
   }, [])
@@ -461,17 +475,18 @@ export function Model3dViewer({
       const activePlanes = clipActive ? [ctrl.clipPlane] : []
       ctrl.xrayMaterial.clippingPlanes = activePlanes
       ctrl.xrayMaterial.needsUpdate = true
+      ctrl.wireMaterial.clippingPlanes = activePlanes
+      ctrl.wireMaterial.needsUpdate = true
 
       for (const rec of ctrl.meshRecords) {
         if (mode === 'xray') {
           rec.mesh.material = ctrl.xrayMaterial
+        } else if (mode === 'wireframe') {
+          // Lit model materials draw near-black lines on a mesh without normals.
+          rec.mesh.material = ctrl.wireMaterial
         } else {
-          const isWire = mode === 'wireframe'
           for (const snap of rec.shadedMaterials) {
             const mat = snap.material
-            if ('wireframe' in mat) {
-              ;(mat as THREE.MeshStandardMaterial).wireframe = isWire
-            }
             mat.transparent = snap.transparent
             mat.opacity = snap.opacity
             mat.depthWrite = snap.depthWrite
@@ -542,6 +557,7 @@ export function Model3dViewer({
       size: { x: ctrl.modelSize.x, y: ctrl.modelSize.y, z: ctrl.modelSize.z },
       fovDeg: ctrl.camera.fov,
       aspect: width / height,
+      up: ctrl.camera.up.z === 1 ? 'z' : 'y',
     })
 
     ctrl.camera.aspect = width / height
@@ -620,6 +636,8 @@ export function Model3dViewer({
     const camera = new THREE.PerspectiveCamera(45, initWidth / initHeight, 0.1, 2000)
     camera.position.set(120, 96, 120)
 
+    // OrbitControls reads the up axis when it is made, so set it first.
+    camera.up.set(0, upAxis === 'z' ? 0 : 1, upAxis === 'z' ? 1 : 0)
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.dampingFactor = 0.08
@@ -678,8 +696,10 @@ export function Model3dViewer({
     pinGroup.add(pinMarker, pinHalo)
     scene.add(pinGroup)
 
-    const gridHelper = createThemedGrid(100, new THREE.Vector3(0, 0, 0), 0, palette, isLight)
+    const gridHelper = createThemedGrid(100, new THREE.Vector3(0, 0, 0), 0, palette, isLight, upAxis)
     scene.add(gridHelper)
+
+    const wireMaterial = new THREE.MeshBasicMaterial({ wireframe: true })
 
     const ctrl: SceneController = {
       renderer,
@@ -695,6 +715,7 @@ export function Model3dViewer({
       modelRoot: null,
       meshRecords: [],
       xrayMaterial,
+      wireMaterial,
       pinMarker,
       pinHalo,
       pinGroup,
@@ -835,6 +856,7 @@ export function Model3dViewer({
       scene.remove(ctrl.pinGroup)
       disposeObjectSubtree(ctrl.pinGroup)
       ctrl.xrayMaterial.dispose()
+      ctrl.wireMaterial.dispose()
 
       renderer.dispose()
       if (renderer.domElement.parentNode === container) {
@@ -844,7 +866,7 @@ export function Model3dViewer({
         controllerRef.current = null
       }
     }
-  }, [applyThemeToScene, isWebglFallback, webglRetryNonce])
+  }, [applyThemeToScene, isWebglFallback, webglRetryNonce, upAxis])
 
   // Fetch & parse `.glb` via authenticated same-origin fetch + offline GLTFLoader.parse
   useEffect(() => {
@@ -1155,7 +1177,14 @@ export function Model3dViewer({
     }
   }
 
+  function commitDraft(param: Model3dParameterDef, current: number) {
+    const text = drafts[param.name]
+    if (text === undefined) return
+    updateParameter(param, commitParameterDraft(param, text, current))
+  }
+
   function updateParameter(param: Model3dParameterDef, rawValue: number) {
+    setDrafts(({ [param.name]: _done, ...rest }) => rest)
     const clamped = clampParameterValue(param, rawValue)
     setParamValues((prev) => ({ ...prev, [param.name]: clamped }))
     setRebuildError('')
@@ -1532,12 +1561,12 @@ export function Model3dViewer({
                       min={param.min}
                       max={param.max}
                       step={param.step > 0 ? param.step : 1}
-                      value={currentValue}
+                      value={drafts[param.name] ?? currentValue}
                       disabled={!editable || isRebuilding}
-                      onChange={(e) => {
-                        if (e.target.value.trim() === '') return
-                        const parsed = Number(e.target.value)
-                        if (Number.isFinite(parsed)) updateParameter(param, parsed)
+                      onChange={(e) => setDrafts((all) => ({ ...all, [param.name]: e.target.value }))}
+                      onBlur={() => commitDraft(param, currentValue)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitDraft(param, currentValue)
                       }}
                     />
                     {param.unit ? (

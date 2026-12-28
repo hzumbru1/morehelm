@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import {
   areParametersDirty,
   clampParameterValue,
+  commitParameterDraft,
+  model3dUpAxis,
   computeCameraPresetPose,
   computeClipPlaneParams,
   computeExplodeOffset,
@@ -317,4 +319,35 @@ test('Model3dViewer is 100% offline-bundled, lazy-exportable, and implements Web
       `Model3dViewer.tsx must apply .${cls}`,
     )
   }
+})
+
+test('a typed size is limited when the box is left, not after every key', () => {
+  const width = { name: 'w', label: 'Width', value: 80, min: 40, max: 200, step: 1 }
+  assert.equal(commitParameterDraft(width, '120', 80), 120)
+  assert.equal(commitParameterDraft(width, '1', 80), 40)
+  assert.equal(commitParameterDraft(width, '', 80), 80)
+  assert.equal(commitParameterDraft(width, 'abc', 80), 80)
+  // The viewer keeps the typed text while the person types.
+  assert.doesNotMatch(readFileSync(VIEWER_PATH, 'utf8'), /if \(Number\.isFinite\(parsed\)\) updateParameter/)
+})
+
+test('CAD models stand on Z and glTF models on Y', () => {
+  const manifest = (engine: string, extra: Record<string, string> = {}) =>
+    ({ source: { engine }, geometry: { glbBlobId: 'g', ...extra } }) as unknown as Model3dManifestLike
+  assert.equal(model3dUpAxis(manifest('build123d')), 'z')
+  assert.equal(model3dUpAxis(manifest('external', { stlBlobId: 's' })), 'z')
+  assert.equal(model3dUpAxis(manifest('external')), 'y')
+
+  const center = { x: 0, y: 0, z: 25 }
+  const size = { x: 100, y: 80, z: 50 }
+  const front = computeCameraPresetPose({ preset: 'front', center, size, up: 'z' })
+  const top = computeCameraPresetPose({ preset: 'top', center, size, up: 'z' })
+  const iso = computeCameraPresetPose({ preset: 'iso', center, size, up: 'z' })
+  assert.ok(front.position.y < 0 && Math.abs(front.position.z - center.z) < 1e-6)
+  assert.ok(top.position.z > center.z && Math.abs(top.position.x) < 1e-6)
+  assert.ok(iso.position.x > 0 && iso.position.y < 0 && iso.position.z > center.z)
+})
+
+test('wireframe draws with its own plain material', () => {
+  assert.match(readFileSync(VIEWER_PATH, 'utf8'), /wireMaterial = new THREE\.MeshBasicMaterial/)
 })
