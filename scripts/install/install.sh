@@ -2794,6 +2794,9 @@ install_services() {
   fi
   ensure_templates
   cleanup_stale_open_terminal_container
+  if [ "$DRY_RUN" -eq 0 ]; then
+    free_terminal_port
+  fi
   if [ "$OS" = "macos" ]; then
     launchd_install "$TERMINAL_LABEL" "$HOME" "$LOG_DIR/open-terminal.log" /bin/bash "$TERMINAL_LAUNCHER"
     if [ "$MODE" = "hub" ]; then
@@ -2835,6 +2838,68 @@ probe_host() {
   esac
 }
 
+# HTTP status of an authenticated request: 000 when nothing answers. The key
+# goes to curl on stdin, never on a command line.
+terminal_key_status() {
+  printf 'header = "Authorization: Bearer %s"\n' "$(json_escape "$API_KEY")" |
+    curl -s -o /dev/null -w '%{http_code}' --max-time 20 -K - \
+      "http://$(probe_host "$TERMINAL_BIND"):$TERMINAL_PORT/agents" 2>/dev/null || true
+}
+
+# 404: an Open Terminal too old to have the route cannot be asked.
+terminal_key_accepted() {
+  case "$1" in 2??|404) return 0 ;; *) return 1 ;; esac
+}
+
+port_listener_pids() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -t -iTCP:"$TERMINAL_PORT" -sTCP:LISTEN 2>/dev/null || true
+  else
+    ss -ltnpH "sport = :$TERMINAL_PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 || true
+  fi
+}
+
+# Another Open Terminal (the desktop app starts one with its own key) would keep
+# the port, and the new service could not start.
+free_terminal_port() {
+  ftp_status="$(terminal_key_status)"
+  if [ "$ftp_status" = "000" ] || terminal_key_accepted "$ftp_status"; then
+    return 0
+  fi
+  ftp_busy="Port $TERMINAL_PORT is used by another program. Stop it, or re-run with --terminal-port <port>."
+  ftp_stopped=0
+  for ftp_pid in $(port_listener_pids); do
+    case "$(ps -p "$ftp_pid" -o command= 2>/dev/null)" in
+      *open-terminal*)
+        kill "$ftp_pid" 2>/dev/null || die "$ftp_busy"
+        log "stopped an Open Terminal (pid $ftp_pid) that used another key on port $TERMINAL_PORT"
+        ftp_stopped=1
+        ;;
+    esac
+  done
+  [ "$ftp_stopped" -eq 1 ] || die "$ftp_busy"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(terminal_key_status)" = "000" ] && return 0
+    sleep 1
+  done
+  die "$ftp_busy"
+}
+
+# Fails unless the Open Terminal on the port accepts this install's key.
+verify_terminal_key() {
+  vtk_i=0
+  while :; do
+    vtk_status="$(terminal_key_status)"
+    terminal_key_accepted "$vtk_status" && return 0
+    case "$vtk_status" in
+      401|403) die "The Open Terminal on port $TERMINAL_PORT refuses this install's key, so another one holds the port. Stop it, then re-run the installer." ;;
+    esac
+    vtk_i=$((vtk_i + 1))
+    [ "$vtk_i" -lt "$1" ] || die "Open Terminal did not answer on port $TERMINAL_PORT (HTTP $vtk_status). Check $LOG_DIR/open-terminal.log, then re-run the installer."
+    sleep 1
+  done
+}
+
 probe_services() {
   if [ "$DO_SERVICES" -eq 0 ]; then
     log "skipping the health probe (services were not installed)"
@@ -2857,11 +2922,8 @@ probe_services() {
   if [ "$SANDBOX_EFFECTIVE_BACKEND" = "container" ]; then
     terminal_wait_secs=120
   fi
-  if wait_for_http "http://$terminal_probe_host:$TERMINAL_PORT/health" "$terminal_wait_secs"; then
-    ok "Open Terminal is answering on http://$terminal_probe_host:$TERMINAL_PORT"
-  else
-    warn "Open Terminal did not answer on port $TERMINAL_PORT within ${terminal_wait_secs}s; check $LOG_DIR/open-terminal.log"
-  fi
+  verify_terminal_key "$terminal_wait_secs"
+  ok "Open Terminal is answering on http://$terminal_probe_host:$TERMINAL_PORT"
   if [ "$MODE" = "hub" ]; then
     hub_probe_host="$(probe_host "$HUB_HOST")"
     if wait_for_http "http://$hub_probe_host:$HUB_PORT/health" 60; then
@@ -3069,6 +3131,11 @@ register_with_hub() {
   [ "$MODE" = "node" ] && [ -n "$PAIR_CODE" ] || return 0
   if [ "$DRY_RUN" -eq 1 ]; then
     log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim with the pairing code, this host's name, $DEVICE_URL, sandbox policy, and the API token"
+    return 0
+  fi
+  # A service that did not start was never checked, so its key may not be the one in use.
+  if [ "$SERVICE_WARN" -ne 0 ]; then
+    warn "not pairing: Open Terminal was not started. Start it, then paste the pairing string from the summary into the hub's Devices panel."
     return 0
   fi
   local payload

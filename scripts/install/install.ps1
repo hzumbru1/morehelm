@@ -1205,6 +1205,48 @@ function Wait-ForTcp([string]$TargetHost, [int]$Port, [int]$TimeoutSeconds) {
     return $false
 }
 
+# HTTP status of an authenticated request; 0 when nothing answers.
+function Get-TerminalKeyStatus([string]$Url, [string]$Key) {
+    try {
+        $response = Invoke-WebRequest -Uri "$Url/agents" -Headers @{ Authorization = "Bearer $Key" } -UseBasicParsing -TimeoutSec 20 -MaximumRedirection 0
+        return [int]$response.StatusCode
+    } catch {
+        if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode }
+        return 0
+    }
+}
+
+# 404: an Open Terminal too old to have the route cannot be asked.
+function Test-TerminalKeyAccepted([int]$Status) {
+    return (($Status -ge 200 -and $Status -lt 300) -or $Status -eq 404)
+}
+
+# Another Open Terminal (the desktop app starts one with its own key) would keep
+# the port, and the new task could not start. Only Open Terminal is stopped.
+function Clear-TerminalPort([string]$Url, [string]$Key, [string]$PidPath, [int]$Port) {
+    $status = Get-TerminalKeyStatus $Url $Key
+    if ($status -eq 0 -or (Test-TerminalKeyAccepted $status)) { return }
+    Stop-OrphanedService -PidPath $PidPath -ProcessNames @('open-terminal') -Port $Port
+    $status = Get-TerminalKeyStatus $Url $Key
+    if ($status -ne 0 -and -not (Test-TerminalKeyAccepted $status)) {
+        throw "Port $Port is used by another program. Stop it, or re-run with -TerminalPort <port>."
+    }
+}
+
+# Throws unless the Open Terminal on the port accepts this install's key.
+function Assert-TerminalKey([string]$Url, [string]$Key, [int]$TimeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ($true) {
+        $status = Get-TerminalKeyStatus $Url $Key
+        if (Test-TerminalKeyAccepted $status) { return }
+        if ($status -eq 401 -or $status -eq 403) {
+            throw "The Open Terminal at $Url refuses this install's key, so another one holds the port. Stop it, then re-run the installer."
+        }
+        if ((Get-Date) -ge $deadline) { throw "Open Terminal did not answer at $Url (HTTP $status). Re-run the installer." }
+        Start-Sleep -Seconds 1
+    }
+}
+
 function Show-TaskFailure([string]$TaskName, [string]$LogPath) {
     try {
         $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
@@ -2254,6 +2296,7 @@ function Invoke-Install {
     }
     if (-not $DryRun) {
         Stop-StaleOpenTerminalContainer
+        Clear-TerminalPort -Url $terminalUrl -Key $apiKey -PidPath (Join-Path $root 'run\terminal.pid') -Port $TerminalPort
     }
     Restart-MoreHelmTask -TaskName $TerminalTaskName `
         -PidPath (Join-Path $root 'run\terminal.pid') `
@@ -2290,7 +2333,8 @@ function Invoke-Install {
             Show-TaskFailure -TaskName $TerminalTaskName -LogPath (Join-Path $logDir 'terminal.log')
             throw "Open Terminal did not start listening on $($terminalProbeHost):$TerminalPort. Check the log above and the task in Task Scheduler, then re-run the installer."
         }
-        Write-Detail 'Open Terminal is listening'
+        Assert-TerminalKey -Url $terminalUrl -Key $apiKey -TimeoutSeconds $terminalWaitTimeout
+        Write-Detail 'Open Terminal is listening and accepts the key'
         if (-not $isHub) {
             Add-TerminalFirewallRule -BindHost $terminalBindHost -Port $TerminalPort -HubUrl $Hub -CanPrompt:((-not $NonInteractive) -and [Environment]::UserInteractive)
         }
