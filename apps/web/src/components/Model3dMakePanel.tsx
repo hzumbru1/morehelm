@@ -70,10 +70,11 @@ function useStored<T extends Record<string, string | boolean>>(key: string, init
 
 const positive = (text: string) => (Number(text) > 0 && Number.isFinite(Number(text)) ? Number(text) : 0)
 
-function NumberField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+function NumberField({ label, value, onChange, zero }: { label: string; value: string; onChange: (value: string) => void; zero?: boolean }) {
   const id = useId()
+  const valid = positive(value) || (zero && value !== '' && Number(value) === 0)
   return (
-    <Field label={label} htmlFor={id} error={positive(value) ? undefined : 'Enter a number above 0.'}>
+    <Field label={label} htmlFor={id} error={valid ? undefined : zero ? 'Enter 0 or more.' : 'Enter a number above 0.'}>
       <Input id={id} type="number" inputMode="decimal" min={0} value={value} onChange={(e) => onChange(e.target.value)} />
     </Field>
   )
@@ -254,7 +255,7 @@ export function Model3dWoodPanel({ glbUrl, up, label, steps: declared, onStep, o
       <FieldGrid minColWidth={88}>
         <NumberField label="Sheet length" value={sheet.length} onChange={(next) => setSheet({ length: next })} />
         <NumberField label="Sheet width" value={sheet.width} onChange={(next) => setSheet({ width: next })} />
-        <NumberField label="Blade width" value={sheet.kerf} onChange={(next) => setSheet({ kerf: next })} />
+        <NumberField label="Blade width" zero value={sheet.kerf} onChange={(next) => setSheet({ kerf: next })} />
       </FieldGrid>
       <Switch
         label="Pieces may turn"

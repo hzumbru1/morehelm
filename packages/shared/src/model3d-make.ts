@@ -55,13 +55,21 @@ export function weldModel3dMesh(name: string, points: ArrayLike<number>, indices
     if (a !== b && b !== c && c !== a) triangles.push(a, b, c)
   }
   const mesh = { name, positions, triangles }
-  if (volumeOf(mesh, triangles.keys()) < 0) flip(mesh)
+  if (volumeOf(mesh, triangles.keys()) < 0) flip(mesh, triangles.keys())
+  // A closed shell that is inside out and not inside another is a solid wound the wrong way, not a void.
+  const all = shells(mesh)
+  if (all.length > 1) {
+    for (const shell of all) {
+      if (shell.volume < 0 && !containerOf(shell, all) && !isOpen(mesh, shell.triangles)) flip(mesh, shell.triangles)
+    }
+  }
   return mesh
 }
 
-function flip(mesh: Model3dMesh): void {
+/** Reverse the triangles whose first index positions are listed (or all, three at a time). */
+function flip(mesh: Model3dMesh, starts: Iterable<number>): void {
   const t = mesh.triangles
-  for (let i = 0; i < t.length; i += 3) [t[i + 1], t[i + 2]] = [t[i + 2]!, t[i + 1]!]
+  for (const i of starts) if (i % 3 === 0) [t[i + 1], t[i + 2]] = [t[i + 2]!, t[i + 1]!]
 }
 
 /** Signed volume of the triangles whose first index positions are listed (or all, three at a time). */
@@ -186,8 +194,8 @@ interface Piece {
   volume: number
 }
 
-/** The separate solids of a mesh. Inner shells (closed voids) are not pieces of their own. */
-function solidPieces(mesh: Model3dMesh): Piece[] {
+/** The connected surfaces of a mesh. */
+function shells(mesh: Model3dMesh): (Piece & { min: V; max: V })[] {
   const parent = [...Array(mesh.positions.length / 3).keys()]
   const find = (i: number): number => {
     while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!
@@ -205,18 +213,46 @@ function solidPieces(mesh: Model3dMesh): Piece[] {
     if (list) list.push(i)
     else groups.set(root, [i])
   }
-  const all = [...groups.values()].map((triangles) => ({ mesh, triangles, volume: volumeOf(mesh, triangles) }))
+  return [...groups.values()].map((triangles) => {
+    const min: V = [Infinity, Infinity, Infinity]
+    const max: V = [-Infinity, -Infinity, -Infinity]
+    for (const i of triangles) {
+      for (let k = 0; k < 3; k += 1) {
+        vertex(mesh, t[i + k]!).forEach((v, axis) => {
+          if (v < min[axis]!) min[axis] = v
+          if (v > max[axis]!) max[axis] = v
+        })
+      }
+    }
+    return { mesh, triangles, volume: volumeOf(mesh, triangles), min, max }
+  })
+}
+
+type Shell = ReturnType<typeof shells>[number]
+
+/** The smallest solid shell whose box holds this one. */
+function containerOf(inner: Shell, all: Shell[]): Shell | undefined {
+  return all
+    .filter((o) => o.volume > 0 && o.min.every((v, k) => v < inner.min[k]! && o.max[k]! > inner.max[k]!))
+    .sort((a, b) => a.volume - b.volume)[0]
+}
+
+/** The separate solids of a mesh. Inner shells (closed voids) are not pieces of their own. */
+function solidPieces(mesh: Model3dMesh): Piece[] {
+  const all = shells(mesh)
   const solids = all.filter((p) => p.volume > 0)
-  // One solid with voids: its real volume is the outside less the voids.
-  if (solids.length === 1) solids[0]!.volume = all.reduce((sum, p) => sum + p.volume, 0)
-  return solids.length > 0 ? solids : all
+  if (solids.length === 0) return all
+  // A piece's real volume is its outside less its voids.
+  const voids = all.filter((p) => p.volume < 0).map((p) => [containerOf(p, all), p.volume] as const)
+  for (const [container, volume] of voids) if (container) container.volume += volume
+  return solids
 }
 
 /** Edges that do not join exactly two triangles: the surface has holes or folds. */
-function isOpen(mesh: Model3dMesh): boolean {
+function isOpen(mesh: Model3dMesh, starts?: number[]): boolean {
   const count = new Map<string, number>()
   const t = mesh.triangles
-  for (let i = 0; i < t.length; i += 3) {
+  for (const i of starts ?? Array.from({ length: t.length / 3 }, (_, n) => n * 3)) {
     for (let k = 0; k < 3; k += 1) {
       const [a, b] = [t[i + k]!, t[i + ((k + 1) % 3)]!]
       const key = a < b ? `${a},${b}` : `${b},${a}`
@@ -635,7 +671,9 @@ export function model3dCutList(meshes: Model3dMesh[]): Model3dCutRow[] {
       const exact = smallestBox(piece)
       const [length, width, thickness] = exact.map(round1) as V
       // Anything missing from the box (a hole, a notch, a round edge) makes it a blank, not the part.
-      const rectangle = piece.volume >= exact[0] * exact[1] * exact[2] * 0.9995
+      // Allow only for rounding in the stored vertices, spread over the faces.
+      const [x, y, z] = exact
+      const rectangle = piece.volume >= x * y * z - 2 * (x * y + x * z + y * z) * 5e-5
       const key = [length, width, thickness, rectangle].join('×')
       let row = rows.get(key)
       if (!row) {

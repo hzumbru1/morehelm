@@ -1088,6 +1088,9 @@ def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
     else:
         scene = trimesh.Scene()
         scene.add_geometry(loaded, node_name=input_path.stem or "model", geom_name=input_path.stem or "model")
+    # A 3MF states its unit and trimesh keeps the raw numbers; everything downstream reads millimetres.
+    if ext == ".3mf" and scene.units not in (None, "millimeter", "millimeters", "mm"):
+        scene = scene.convert_units("millimeter")
 
     bounds_mm, parts_meta, triangle_count = _extract_scene_meta(scene)
     glb_bytes = scene.export(file_type="glb")

@@ -19,6 +19,7 @@ import {
   type Model3dManifest,
   type RichArtifact,
 } from '@morehelm/shared'
+import { parseModel3dSteps } from '@morehelm/shared'
 import { buildApp } from '../src/app.js'
 import { AUDIT_ACTIONS } from '../src/audit.js'
 import { exportBackup, restoreBackup, validateBackup } from '../src/backup.js'
@@ -1889,5 +1890,15 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
       if (savedImageEnv === undefined) delete process.env.MOREHELM_CAD_RUNNER_IMAGE
       else process.env.MOREHELM_CAD_RUNNER_IMAGE = savedImageEnv
     }
+  })
+})
+
+describe('script build steps', () => {
+  it('keeps a step with an untidy name, so the order stays as written', () => {
+    const steps = parseModel3dSteps(
+      [{ name: 'Glue\nthe  sides', parts: ['a'] }, { name: '   ', parts: ['b'] }, { name: 'x'.repeat(300), parts: ['a'] }],
+      ['a', 'b'],
+    )
+    expect(steps.map((s) => s.name)).toEqual(['Glue the sides', 'Step 2', 'x'.repeat(200)])
   })
 })

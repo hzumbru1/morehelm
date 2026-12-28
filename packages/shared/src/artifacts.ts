@@ -113,9 +113,11 @@ export function parseModel3dSteps(raw: unknown, partIds: ReadonlyArray<string>):
   for (const step of raw.slice(0, MAX_MODEL3D_JOINTS)) {
     if (!isPlainObject(step)) continue
     const { name, parts } = step
-    if (typeof name !== 'string' || !name.trim() || name.length > 200 || hasControlChar(name)) continue
+    if (typeof name !== 'string') continue
     if (!Array.isArray(parts) || parts.length === 0 || !parts.every((p) => typeof p === 'string' && known.has(p))) continue
-    out.push({ name, parts: parts as string[] })
+    // Tidy the name rather than drop the step, which would change the order.
+    const label = name.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 200)
+    out.push({ name: label || `Step ${out.length + 1}`, parts: parts as string[] })
   }
   return out
 }

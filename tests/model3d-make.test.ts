@@ -173,3 +173,26 @@ test('two pieces share a sheet with exactly one blade width between them', () =>
   const [a, b] = sheets[0]!
   assert.ok(Math.max(b!.x - (a!.x + a!.w), b!.y - (a!.y + a!.h)) >= 4)
 })
+
+test('a shell wound the wrong way beside another solid is still a piece: listed, and its thin wall found', () => {
+  const mesh = meshOf('two', boxPoints([0, 0, 0], [100, 100, 20]), boxPoints([200, 0, 0], [230, 0.5, 20], 0, true))
+  assert.equal(model3dCutList([mesh]).length, 2)
+  assert.deepEqual(checkModel3dPrint([mesh], options).thin, [{ part: 'two', thinnestMm: 0.5 }])
+})
+
+test('a closed void makes its piece a blank even when the mesh holds other pieces', () => {
+  const mesh = meshOf(
+    'two',
+    boxPoints([0, 0, 0], [100, 100, 100]),
+    boxPoints([10, 10, 10], [90, 90, 90], 0, true),
+    boxPoints([200, 0, 0], [240, 40, 400]),
+  )
+  assert.deepEqual(model3dCutList([mesh]).map((r) => [r.lengthMm, r.rectangle]), [[100, false], [400, true]])
+})
+
+test('a small hole in a big panel is not called a plain rectangle', () => {
+  // A 600 x 300 x 18 panel with 2 x 2 x 16 mm missing from it.
+  const panel = meshOf('p', boxPoints([0, 0, 0], [600, 300, 18]), boxPoints([10, 10, 1], [12, 12, 17], 0, true))
+  assert.equal(model3dCutList([panel])[0]!.rectangle, false)
+  assert.equal(model3dCutList([box('q', [2000, 2000, 2000], [2600, 2300, 2003], 37)])[0]!.rectangle, true)
+})
