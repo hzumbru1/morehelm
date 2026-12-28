@@ -22,6 +22,7 @@ import type {
   StreamEvent,
   Usage,
 } from '@morehelm/shared'
+import { isOwnerAgent } from '@morehelm/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
   PROMPT_EFFORTS,
@@ -120,7 +121,7 @@ import {
   resolveAndAssertLocalWorkspaceCwd,
   resolveConfiguredWorkspaceRoot,
 } from '../default-workspace.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
 import { checkConversationDeviceHealth, enqueuePrompt } from '../offline-queue.js'
 import { reconcileResearchRuns } from '../research.js'
@@ -2773,7 +2774,7 @@ export function registerChatRoutes(
       if (input.forceColdSession) {
         await deps.acpSessionPool?.disposeForConversation(actor.orgId, conversation.id)
       }
-      if (conversation.harness === 'opencode' && deps.acpSessionPool) {
+      if (conversation.harness !== 'mock' && deps.acpSessionPool) {
         const mcpSignature = computeMcpSignature(runMcpServers)
         // A warm agent read its config at start, so it must not be reused
         // after a model was loaded again at another size.
@@ -3689,8 +3690,9 @@ export async function resolveHarnessOptions(
   conversation: ConversationRow,
   deps: { mcpDnsLookup?: DnsLookupFn } = {},
 ): Promise<CreateHarnessOptions> {
-  if (conversation.harness !== 'opencode') return {}
+  if (conversation.harness === 'mock') return {}
   const device = await loadDeviceForUse(db, orgId, conversation.user_id, conversation.device_id, 'full')
+  assertAgentAllowed(device, conversation.user_id, conversation.harness)
   if (device.kind !== 'open-terminal') {
     const instanceAdmin = await isInstanceAdmin(db, conversation.user_id)
     if (!isLocalExecutionAllowed({ instanceAdmin })) {
@@ -3711,6 +3713,19 @@ export async function resolveHarnessOptions(
   }
   const config = parseOpenTerminalConfig(device.config_json)
   if (!config) throw new BadRequestError(OPEN_TERMINAL_NOT_IMPLEMENTED)
+  const remote = {
+    config,
+    owner: orgId,
+    chat: conversation.id,
+    requestId: newId(),
+    // The conversation's working directory on the device, when set; the
+    // device resolves it at session spawn (home when unset) and re-checks
+    // it exists, so a directory deleted since the conversation was written
+    // fails this turn with the device's 400 instead of running elsewhere.
+    cwd: conversation.cwd ?? undefined,
+  }
+  // Claude and Codex read their own config, so none of the delivery below is theirs.
+  if (isOwnerAgent(conversation.harness)) return { remote }
   // A device that was asleep while a token was deleted or a server was
   // disabled is still holding the old entry, and OpenCode would load
   // it for this very run (#48). Nobody tells the hub a desktop woke
@@ -3772,17 +3787,7 @@ export async function resolveHarnessOptions(
           }),
         }
       : {}),
-    remote: {
-      config,
-      owner: orgId,
-      chat: conversation.id,
-      requestId: newId(),
-      // The conversation's working directory on the device, when set; the
-      // device resolves it at session spawn (home when unset) and re-checks
-      // it exists, so a directory deleted since the conversation was written
-      // fails this turn with the device's 400 instead of running elsewhere.
-      cwd: conversation.cwd ?? undefined,
-    },
+    remote,
   }
 }
 

@@ -130,7 +130,9 @@ async function probe(
   if (!entry) {
     return { available: false, reachable: true, error: `agent "${provider}" is not installed on this device` }
   }
-  if (!entry.available) {
+  // Claude and Codex are listed because they are set up there. Listing their
+  // models can time out on a busy computer, so a failure is left to the first turn.
+  if (!entry.available && !provider.startsWith('acp-')) {
     return {
       available: false,
       reachable: true,

@@ -28,6 +28,7 @@
  */
 import type { FastifyRequest } from 'fastify'
 import type { Device, DeviceAccessLevel, DeviceKind, DeviceSandboxMode } from '@morehelm/shared'
+import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { clientIp, writeAudit } from './audit.js'
@@ -120,6 +121,25 @@ export async function assertLocalDeviceAllowed(
   const admin = await db.get('SELECT 1 AS x FROM instance_admins WHERE user_id = $1', [userId])
   if (!isLocalExecutionAllowed({ instanceAdmin: Boolean(admin) })) {
     throw new ForbiddenError(LOCAL_EXECUTION_DISABLED)
+  }
+}
+
+/**
+ * Claude and Codex use the sign-in of whoever owns the computer, so only that
+ * person may run them, and only on a paired computer. A grant does not cover it.
+ */
+export function assertAgentAllowed(
+  device: Pick<DeviceAccessRow, 'kind' | 'owner_user_id'>,
+  userId: string,
+  harness: string,
+): void {
+  if (!isOwnerAgent(harness)) return
+  const name = OWNER_AGENTS[harness].name
+  if (device.kind !== 'open-terminal') {
+    throw new HttpError(400, `${name} runs only on a paired computer`)
+  }
+  if (device.owner_user_id !== userId) {
+    throw new ForbiddenError(`only the owner of this computer can use ${name} on it`)
   }
 }
 

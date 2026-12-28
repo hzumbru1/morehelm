@@ -17,6 +17,7 @@
 **Run AI coding agents on all your computers from one place, using your own local models or a cloud provider.**
 
 MoreHelm is a self-hosted hub. Install it on one machine, pair your other computers, then chat with [OpenCode](https://opencode.ai) agents that work on any of them. Use it from a browser, your phone, or the desktop app.
+On your own computers a chat can also run [Claude or Codex](docs/claude-codex.md), on your own sign-in.
 
 MoreHelm was called Overseeker until version 0.7.0. If you installed it then, see [how to move](docs/renamed-from-overseeker.md).
 

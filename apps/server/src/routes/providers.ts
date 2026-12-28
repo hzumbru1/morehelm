@@ -59,10 +59,11 @@ import type {
   Role,
 } from '@morehelm/shared'
 import type { Db } from '../db.js'
+import { OWNER_AGENTS, isOwnerAgent, type OwnerAgentId } from '@morehelm/shared'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { chooseChatDefault } from '../default-models.js'
-import {
+import { assertAgentAllowed,
   assertDeviceConnected,
   assertLocalDeviceAllowed,
   loadDeviceForUse,
@@ -429,6 +430,44 @@ export async function discoverDeviceProviders(
   throw new BadRequestError('device kind does not support providers')
 }
 
+/**
+ * Claude or Codex on one computer: the models its own CLI offers. None of the
+ * hub's keys, model servers or shared models reach these agents, so none are added.
+ */
+async function discoverOwnerAgent(
+  orgId: string,
+  device: DeviceAccessRow,
+  harness: OwnerAgentId,
+): Promise<DeviceProviders> {
+  const config = parseOpenTerminalConfig(device.config_json)
+  if (!config) throw new HttpError(400, 'device has no baseUrl configured')
+  const { name, provider, signIn } = OWNER_AGENTS[harness]
+  const row = { id: harness, name, available: false, models: [] }
+  try {
+    const [agent] = await listOpenTerminalAgents(config, { provider, owner: orgId })
+    if (agent) {
+      // Claude lists its own "default" too, which would read as a second Default in the picker.
+      const models = agent.models.filter((model) => model.id !== 'default')
+      return {
+        deviceId: device.id,
+        providers: [{
+          ...row,
+          available: agent.available && models.length > 0,
+          models,
+          // The sign-in is the CLI's own; MoreHelm neither offers one nor sees it.
+          ...(agent.available && models.length > 0
+            ? {}
+            : { error: `Run "${signIn}" in a terminal there and sign in.${agent.error ? ` (${agent.error})` : ''}` }),
+        }],
+        defaultModel: null,
+      }
+    }
+    return { deviceId: device.id, providers: [], defaultModel: null, error: `${name} is not set up on this computer` }
+  } catch (err) {
+    return { deviceId: device.id, providers: [], defaultModel: null, error: err instanceof Error ? err.message : 'model discovery failed' }
+  }
+}
+
 export function registerProviderRoutes(
   app: FastifyInstance,
   db: Db,
@@ -443,6 +482,12 @@ export function registerProviderRoutes(
       // disconnected device refuses (409).
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceId, 'read')
 
+      const { harness } = request.query as { harness?: unknown }
+      if (typeof harness === 'string' && isOwnerAgent(harness)) {
+        assertAgentAllowed(device, session.user.id, harness)
+        return reply.send(await discoverOwnerAgent(session.org.id, device, harness))
+      }
+
       const listed = await discoverDeviceProviders(
         db,
         { orgId: session.org.id, userId: session.user.id },
@@ -450,6 +495,36 @@ export function registerProviderRoutes(
       )
       const chatDefault = await chooseChatDefault(db, session.org.id, session.user.id, listed)
       return reply.send({ ...listed, chatDefault })
+    } catch (err) {
+      return sendProviderError(reply, err, 'agent discovery')
+    }
+  })
+
+  /**
+   * Which of Claude and Codex the signed-in person can use on this computer:
+   * the ones it is configured with, and only when they own it.
+   */
+  app.get('/api/devices/:deviceId/agents', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceIdParam(request), 'read')
+      const config = parseOpenTerminalConfig(device.config_json)
+      if (device.kind !== 'open-terminal' || device.owner_user_id !== session.user.id || !config) {
+        return reply.send({ agents: [] })
+      }
+      const found = await Promise.all(
+        (Object.keys(OWNER_AGENTS) as OwnerAgentId[]).map(async (harness) => {
+          // A computer without the agent answers 400; one that is off, nothing at all.
+          const [agent] = await listOpenTerminalAgents(config, {
+            provider: OWNER_AGENTS[harness].provider,
+            owner: session.org.id,
+          }).catch(() => [])
+          return agent
+            ? { harness, available: agent.available, ...(agent.error ? { error: agent.error } : {}) }
+            : null
+        }),
+      )
+      return reply.send({ agents: found.filter((agent) => agent !== null) })
     } catch (err) {
       return sendProviderError(reply, err, 'agent discovery')
     }

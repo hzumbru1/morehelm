@@ -33,7 +33,7 @@ import {
   sendError,
 } from '../tenancy.js'
 import { assertProjectAccess, findProjectAccess } from '../project-access.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
 import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
   OPEN_TERMINAL_NOT_IMPLEMENTED,
@@ -43,6 +43,7 @@ import {
   OpenTerminalRequestError,
 } from '../device/open-terminal.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
+import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
 import {
   ensureDeviceWorkspaceDir,
   ensureLocalWorkspaceDir,
@@ -85,7 +86,7 @@ import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
 import { parseConversationApprovalMode, storedApprovalMode } from '../sandbox-policy.js'
 
-export const CONVERSATION_HARNESSES: readonly HarnessId[] = ['mock', 'opencode']
+export const CONVERSATION_HARNESSES: readonly HarnessId[] = ['mock', 'opencode', 'claude', 'codex']
 
 const MAX_TITLE_LENGTH = 200
 /** Longest working directory accepted (the device resolves it; this only bounds the request). */
@@ -897,11 +898,13 @@ export async function createConversation(
     throw new BadRequestError(MOCK_HARNESS_DISABLED)
   }
 
+  assertAgentAllowed(device, actor.userId, harness)
+
   // Optional model for the conversation's agent sessions, as the ACP
   // model value (`<provider>/<model>`). Only the shape is validated
   // here; whether the device offers it is checked when a run starts, so
   // a model list fetched earlier cannot go stale between create and run.
-  let model = parseConversationModel(body.model)
+  let model = parseConversationModel(body.model, harness)
 
   // Optional plan mode for the conversation's agent sessions. Only a
   // boolean is accepted; anything else is a 400 (see
@@ -956,15 +959,17 @@ export async function createConversation(
   // existing failure mode (the run fails at spawn); the mock harness
   // never touches a device, so it is not probed.
   let deviceConfig: OpenTerminalConfig | null = null
-  if (device.kind === 'open-terminal' && harness === 'opencode') {
+  if (device.kind === 'open-terminal' && harness !== 'mock') {
     deviceConfig = parseOpenTerminalConfig(device.config_json)
     if (!deviceConfig) throw new BadRequestError(OPEN_TERMINAL_NOT_IMPLEMENTED)
+    const agent = isOwnerAgent(harness) ? OWNER_AGENTS[harness] : null
     const health = await checkOpenTerminalAgentHealth(deviceConfig, {
       owner: actor.orgId,
+      ...(agent ? { provider: agent.provider } : {}),
     })
     if (!health.available) {
       throw new BadRequestError(
-        `OpenCode is not available on device "${device.name}": ${health.error ?? 'agent unavailable'}`,
+        `${agent?.name ?? 'OpenCode'} is not available on device "${device.name}": ${health.error ?? 'agent unavailable'}`,
       )
     }
   }
@@ -987,7 +992,7 @@ export async function createConversation(
         'cwd is only supported for conversations on an open-terminal or local device',
       )
     }
-  } else if (harness === 'opencode') {
+  } else if (harness !== 'mock') {
     // No explicit directory: apply the default working directory
     // (docs/remote-execution.md) — a dedicated per-device workspace
     // folder, created on demand and STORED as the conversation's cwd,
@@ -1652,7 +1657,7 @@ export function registerConversationRoutes(
       const model = hasModel
         ? body.model === null
           ? null
-          : parseConversationModel(body.model)
+          : parseConversationModel(body.model, row.harness)
         : row.model
       const planMode = hasPlanMode ? parseConversationPlanMode(body.planMode) : row.plan_mode === 1
       const currentApprovalMode = storedApprovalMode(row.approval_mode)
@@ -1701,7 +1706,7 @@ export function registerConversationRoutes(
           // filesystem, and when the default cannot be established,
           // where NULL keeps its legacy meaning.
           cwd = null
-          if (row.harness === 'opencode') {
+          if (row.harness !== 'mock') {
             // The device-use gate (#49): a gated local device gets no
             // hub-filesystem default directory. A deleted device keeps
             // the old leniency — clearing the cwd still works.
@@ -2374,9 +2379,15 @@ export function conversationIdParam(request: FastifyRequest): string {
  * `<provider>/<model>`. The canonical `provider/model` string is returned so
  * the stored value never carries stray whitespace.
  */
-export function parseConversationModel(value: unknown): string | null {
+export function parseConversationModel(value: unknown, harness?: string): string | null {
   if (value === undefined) return null
   if (typeof value === 'string' && value.trim() === '') return null
+  // Claude and Codex name a model with no provider: `sonnet`, `gpt-6-sol`.
+  if (harness && isOwnerAgent(harness)) {
+    const id = typeof value === 'string' ? value.trim() : ''
+    if (/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,200}$/.test(id)) return id
+    throw new BadRequestError('model must be one of the ids this agent lists')
+  }
   const parsed = parseModelRef(value)
   if (!parsed) {
     throw new BadRequestError('model must be a "<provider>/<model>" reference')

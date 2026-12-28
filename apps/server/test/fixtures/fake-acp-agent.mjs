@@ -111,6 +111,31 @@ const MODE_OPTIONS = [
 ]
 const DEFAULT_MODE = MODE_OPTIONS[0].value
 
+// `--agent=claude|codex` advertises those adapters' permission options, each
+// starting wide open, as a user's own settings can leave them.
+const agent = argValue('agent')
+const OWNER_MODES = {
+  claude: [['mode', 'mode', ['auto', 'default', 'plan']]],
+  codex: [
+    ['mode', 'mode', ['agent-full-access', 'read-only']],
+    ['collaboration_mode', 'collaboration_mode', ['default', 'plan']],
+  ],
+}
+
+function ownerConfigOptions(session) {
+  return [
+    ...modelConfigOptions(session).filter((option) => option.id === 'model'),
+    ...(scenario === 'no-mode' ? [] : OWNER_MODES[agent]).map(([id, category, values]) => ({
+      id,
+      name: id,
+      category,
+      type: 'select',
+      currentValue: session.config[id] ?? values[0],
+      options: values.map((value) => ({ value, name: value })),
+    })),
+  ]
+}
+
 function modelConfigOptions(session) {
   return [
     {
@@ -218,14 +243,19 @@ async function handleInitialize(id, params) {
 function handleNewSession(id, params) {
   if (scenario === 'silent') return
   const sessionId = `fake-session-${sessions.size + 1}`
-  sessions.set(sessionId, { cwd: params?.cwd ?? process.cwd(), turn: null, model: DEFAULT_MODEL, mode: DEFAULT_MODE })
-  respond(id, { sessionId, configOptions: modelConfigOptions(sessions.get(sessionId)) })
+  sessions.set(sessionId, { cwd: params?.cwd ?? process.cwd(), turn: null, model: DEFAULT_MODEL, mode: DEFAULT_MODE, config: {} })
+  respond(id, { sessionId, configOptions: (agent ? ownerConfigOptions : modelConfigOptions)(sessions.get(sessionId)) })
 }
 
 function handleSetConfigOption(id, params) {
   const session = params?.sessionId ? sessions.get(params.sessionId) : undefined
   if (!session) {
     respondError(id, -32002, `unknown session: ${params?.sessionId ?? '(missing)'}`)
+    return
+  }
+  if (agent && params?.configId !== 'model') {
+    session.config[params.configId] = params.value
+    respond(id, { configOptions: ownerConfigOptions(session) })
     return
   }
   if (params?.configId === 'model') {
@@ -281,6 +311,56 @@ async function handlePrompt(id, params) {
         -32603,
         'Internal error: turn failed: llm-fake: no API key for provider route "fake"; store FAKE_API_KEY or export it in the launching environment',
       )
+      return
+    }
+
+    // What an owner agent was set to before the prompt reached it.
+    if (scenario === 'report-mode') {
+      const modes = ownerConfigOptions(session).filter((option) => option.id !== 'model')
+      textChunk(sessionId, JSON.stringify(Object.fromEntries(modes.map((option) => [option.id, option.currentValue]))))
+      respond(id, { stopReason: 'end_turn' })
+      return
+    }
+
+    // An agent running its own plan mode reports a tool, then asks to use it.
+    if (scenario === 'owner-bash') {
+      sessionUpdate(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'b1', name: 'Bash', title: 'ls', rawInput: { command: 'ls' } })
+      const answer = await request('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'b1', name: 'Bash', title: 'ls', rawInput: { command: 'ls' } },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        ],
+      })
+      textChunk(sessionId, `permission ${answer?.outcome?.outcome}`)
+      respond(id, { stopReason: 'end_turn' })
+      return
+    }
+
+    // Claude ends its plan mode by asking to leave it, with the plan in the call.
+    if (scenario === 'owner-plan') {
+      const answer = await request('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'p1', name: 'ExitPlanMode', title: 'Ready to code?', rawInput: { plan: '1. Add x.' } },
+        options: [{ optionId: 'allow', name: 'Yes', kind: 'allow_once' }],
+      })
+      textChunk(sessionId, ` permission ${answer?.outcome?.outcome}`)
+      respond(id, { stopReason: 'end_turn' })
+      return
+    }
+
+    // Codex describes a file change by its diffs alone: no tool name, no rawInput.
+    if (scenario === 'owner-codex-edit') {
+      const content = [{ type: 'diff', path: '/work/a.txt', oldText: 'a', newText: 'b' }]
+      sessionUpdate(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'e1', title: 'Editing files', kind: 'edit', content })
+      await request('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'e1', title: 'Editing files', kind: 'edit' },
+        options: [{ optionId: 'allow_once', name: 'Yes', kind: 'allow_once' }],
+      })
+      sessionUpdate(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: 'completed' })
+      respond(id, { stopReason: 'end_turn' })
       return
     }
 

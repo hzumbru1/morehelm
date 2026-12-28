@@ -78,6 +78,7 @@ export function modelListNote(
   listed: {
     providers: readonly {
       id: string
+      name?: string
       available: boolean
       error?: string
       models: readonly unknown[]
@@ -86,6 +87,12 @@ export function modelListNote(
   } | null,
 ): { text: string; fix: 'device' | 'models'; dot: DeviceState['dot'] } | null {
   if (!listed) return null
+  // A Claude or Codex list has that one row, and the hub words its problem.
+  const own = listed.providers.find((provider) => provider.id === 'claude' || provider.id === 'codex')
+  if (own) {
+    if (own.available && own.models.length > 0) return null
+    return { text: `${own.name} is not working on ${device.name}. ${own.error ?? ''}`.trim(), fix: 'device', dot: 'unknown' }
+  }
   const agent = listed.providers.find((provider) => provider.id === 'opencode')
   const reason = listed.error ?? (agent?.available === false ? (agent.error ?? 'OpenCode is not available') : null)
   if (reason) {

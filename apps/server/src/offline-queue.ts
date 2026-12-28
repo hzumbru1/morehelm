@@ -43,6 +43,7 @@ import {
   insertMessage,
   type ConversationRow,
 } from './routes/conversations.js'
+import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
 
 /** How long a queued prompt waits for its device before it expires. */
 export const QUEUE_TTL_MS = 24 * 60 * 60 * 1000
@@ -129,7 +130,7 @@ export const checkConversationDeviceHealth: ConversationHealthCheck = async (
   orgId,
   conversation,
 ) => {
-  if (conversation.harness !== 'opencode') return { applicable: false, available: true }
+  if (conversation.harness === 'mock') return { applicable: false, available: true }
   // Owner- or active full-grant-scoped on the conversation's creator: a
   // device that is not theirs (or whose grant ended) is not usable, and a
   // disconnected device counts as unavailable so prompts queue until back.
@@ -148,7 +149,10 @@ export const checkConversationDeviceHealth: ConversationHealthCheck = async (
   if (device.kind !== 'open-terminal') return { applicable: false, available: true }
   const config = parseOpenTerminalConfig(device.config_json)
   if (!config) return { applicable: false, available: true }
-  const health = await checkOpenTerminalAgentHealth(config, { owner: orgId })
+  const health = await checkOpenTerminalAgentHealth(config, {
+    owner: orgId,
+    ...(isOwnerAgent(conversation.harness) ? { provider: OWNER_AGENTS[conversation.harness].provider } : {}),
+  })
   return {
     applicable: true,
     available: health.available,

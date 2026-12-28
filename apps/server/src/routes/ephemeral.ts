@@ -45,7 +45,7 @@ import {
   reserveUserQuotaRun,
 } from '../org-governance.js'
 import { buildOrgSkillsAndPluginsPromptBlock } from '../org-skills.js'
-import { loadDeviceForUse } from '../device-access.js'
+import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
 import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import {
   ensureLocalWorkspaceDir,
@@ -545,11 +545,12 @@ export function registerEphemeralRoutes(
       if (!CONVERSATION_HARNESSES.includes(harness as HarnessId)) {
         throw new BadRequestError(`harness must be one of: ${CONVERSATION_HARNESSES.join(', ')}`)
       }
+      assertAgentAllowed(device, session.user.id, harness)
       if (harness === 'mock' && !isMockHarnessEnabled()) {
         throw new BadRequestError(MOCK_HARNESS_DISABLED)
       }
 
-      let model = parseConversationModel(body.model)
+      let model = parseConversationModel(body.model, harness)
       if (governance.allowedModels && governance.allowedModels.length > 0) {
         if (model && !governance.allowedModels.includes(model)) {
           throw new ForbiddenError(`model "${model}" is not allowed by workspace governance policy`)

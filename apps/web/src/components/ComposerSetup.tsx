@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ChatDefault, ConversationApprovalMode, DeviceProviders, DeviceSandboxMode } from '@morehelm/shared'
-import { modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
+import type { ChatDefault, ConversationApprovalMode, DeviceProviders, DeviceSandboxMode, HarnessId } from '@morehelm/shared'
+import { OWNER_AGENTS, isOwnerAgent, modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
   autoNeedsConfirm,
   COMPOSER_MODES,
@@ -29,6 +29,12 @@ export interface ComposerWhere {
 }
 
 export interface ComposerModel {
+  /** Set when the chat runs Claude or Codex, or could. */
+  agent?: {
+    value: HarnessId
+    /** New chats only: a chat keeps its agent. */
+    choose?: { options: readonly HarnessId[]; onChange: (agent: HarnessId) => void }
+  }
   providers: DeviceProviders | null
   /** New chats only: what sending without a choice uses. */
   chatDefault?: ChatDefault
@@ -74,6 +80,10 @@ function modelName(model: ComposerModel): string {
   return name.slice(name.lastIndexOf('/') + 1).trim() || name
 }
 
+function agentLabel(id: HarnessId): string {
+  return isOwnerAgent(id) ? OWNER_AGENTS[id].name : 'OpenCode'
+}
+
 /**
  * Where the agent runs, which model it uses and what it may do without
  * asking: three buttons, or one that opens all three on a small screen.
@@ -84,7 +94,8 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
   const toggle = (id: Exclude<typeof open, null>) => (next: boolean) => setOpen(next ? id : null)
 
   const whereLabel = where.folder ? `${where.name} / ${shortFolder(where.folder)}` : where.name
-  const modelLabel = model && `${modelName(model)}${model.effort ? ` · ${EFFORT_OPTIONS.find((e) => e.value === model.effort!.value)!.label}` : ''}`
+  const agentName = model?.agent && model.agent.value !== 'opencode' ? `${agentLabel(model.agent.value)} · ` : ''
+  const modelLabel = model && `${agentName}${modelName(model)}${model.effort ? ` · ${EFFORT_OPTIONS.find((e) => e.value === model.effort!.value)!.label}` : ''}`
   const modeLabel = mode && COMPOSER_MODES.find((m) => m.id === mode.state.mode)!.label
   const unguarded = mode?.state.mode === 'auto' && mode.sandbox === 'none'
   const dot = <span className={`dot ${where.status}`} aria-hidden="true" />
@@ -306,6 +317,19 @@ function ModelSection({ model, close }: { model: ComposerModel; close: () => voi
 
   return (
     <div className="composer-controls-section">
+      {model.agent?.choose ? (
+        <Segmented
+          label="Agent"
+          options={model.agent.choose.options.map((id) => ({
+            value: id,
+            label: agentLabel(id),
+            hint: isOwnerAgent(id) ? `${agentLabel(id)} on your own sign-in on this computer` : 'OpenCode, with the models set up here',
+          }))}
+          value={model.agent.value}
+          disabled={model.disabled}
+          onChange={model.agent.choose.onChange}
+        />
+      ) : null}
       <div className="composer-popover-title">Model</div>
       {all.length > FILTER_FROM ? (
         <Input

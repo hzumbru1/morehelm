@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
+import type { OwnerAgentId } from '@morehelm/shared'
 import type {
   AtMentionItem,
   BrowserBridgeStatus,
@@ -29,6 +30,7 @@ import {
   createAssistant,
   errorMessage,
   getBrowserBridgeStatus,
+  getDeviceAgents,
   getDeviceProviders,
   listAssistants,
   listMcpServers,
@@ -146,6 +148,11 @@ export function NewChatCanvas({
   const [listing, setListing] = useState<DeviceProviders | null>(null)
   const providers = listingFor(listing, activeDevice?.id)
   const [modelsLoading, setModelsLoading] = useState(false)
+  // Claude and Codex, when the computer has them and it is this person's own.
+  const [ownAgents, setOwnAgents] = useState<{ deviceId: string; agents: OwnerAgentId[] } | null>(null)
+  const [chosenAgent, setChosenAgent] = useState<HarnessId>('opencode')
+  const agents = ownAgents && ownAgents.deviceId === activeDevice?.id ? ownAgents.agents : []
+  const agent: HarnessId = agents.find((id) => id === chosenAgent) ?? 'opencode'
   const [modelsError, setModelsError] = useState('')
   const [defaultChanges, setDefaultChanges] = useState(0)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
@@ -246,7 +253,7 @@ export function NewChatCanvas({
       setModeSettings(ASK_FIRST)
     }
     if (activeDevice.kind !== 'open-terminal') setComputerUse(false)
-    getDeviceProviders(activeDevice.id)
+    getDeviceProviders(activeDevice.id, undefined, agent)
       .then((loaded) => {
         if (!cancelled) setListing(loaded)
       })
@@ -263,7 +270,28 @@ export function NewChatCanvas({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDevice?.id, providersRefreshKey, defaultChanges])
+  }, [activeDevice?.id, providersRefreshKey, defaultChanges, agent])
+
+  useEffect(() => {
+    if (!activeDevice || activeDevice.kind !== 'open-terminal') return
+    let cancelled = false
+    getDeviceAgents(activeDevice.id)
+      .then((found) => {
+        if (!cancelled) setOwnAgents({ deviceId: activeDevice.id, agents: found.agents.map((row) => row.harness) })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDevice?.id, providersRefreshKey])
+
+  // Another agent has other models.
+  function chooseAgent(next: HarnessId) {
+    setChosenAgent(next)
+    setModel('')
+    setListing(null)
+  }
 
   // Until the new list arrives no default is shown or sent, and the hub fills it in.
   const reloadDefault = useCallback(() => {
@@ -520,9 +548,11 @@ export function NewChatCanvas({
     setBusy(true)
     setError('')
     try {
-      const harness: HarnessId = activeDevice.capabilities.harnesses.includes('opencode')
-        ? 'opencode'
-        : activeDevice.capabilities.harnesses[0] ?? 'opencode'
+      const harness: HarnessId = agent !== 'opencode'
+        ? agent
+        : activeDevice.capabilities.harnesses.includes('opencode')
+          ? 'opencode'
+          : activeDevice.capabilities.harnesses[0] ?? 'opencode'
       // Send the default this screen shows, so the chat cannot start with another.
       const chosenModel = model || (harness === 'opencode' && providers?.chatDefault?.model)
       await onStartChat({
@@ -999,6 +1029,9 @@ export function NewChatCanvas({
                         ],
                       }}
                       model={{
+                        agent: agents.length > 0
+                          ? { value: agent, choose: { options: ['opencode', ...agents], onChange: chooseAgent } }
+                          : undefined,
                         providers,
                         chatDefault: providers?.chatDefault,
                         loading: modelsLoading,

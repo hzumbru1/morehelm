@@ -69,6 +69,10 @@ UV_VERSION="0.13.15"
 # integrity hash. Keep it on the 2.x line the hub writes config for, and equal
 # to $OpenCodeVersion in install.ps1.
 OPENCODE_VERSION="2.6.7"
+# The adapters that let MoreHelm drive Claude and Codex. Pinned like the rest,
+# and equal to the pins in agents.ps1.
+CLAUDE_ACP_VERSION="0.120.1"
+CODEX_ACP_VERSION="2.18.0"
 UV_DIST_URL="https://github.com/astral-sh/uv/releases/download"
 HUB_LABEL="dev.morehelm.server"
 TERMINAL_LABEL="dev.morehelm.open-terminal"
@@ -93,6 +97,7 @@ TERMINAL_PORT="${MOREHELM_TERMINAL_PORT:-$DEFAULT_TERMINAL_PORT}"
 DRY_RUN=0
 DO_SERVICES=1
 BUNDLE_NODE=0
+WITH_CODEX=0
 NON_INTERACTIVE=0
 AUTO_CONNECT_HUB_TERMINAL=1
 AUTO_CONNECT_HUB_TERMINAL_EXPLICIT=0
@@ -126,6 +131,8 @@ INSTALL_ENV_FILE=""
 SERVER_LAUNCHER=""
 TERMINAL_LAUNCHER=""
 OPENCODE_BIN=""
+ACP_AGENTS_JSON=""
+CLAUDE_BIN=""
 NODE_BIN=""
 NODE_BIN_DIR=""
 NPM_BIN=""
@@ -497,6 +504,7 @@ Options:
                         Skip writing hub Open Terminal auto-connect settings into hub.env
   --non-interactive     Do not prompt for interactive hub setup choices (use safe defaults)
   --bundle-node         Always install Node 24.22.3 into <prefix>/node
+  --with-codex          Set up Codex although its program is not installed (~400 MB)
   --no-services         Write files but do not load/start launchd/systemd units
   --dry-run             Print every action without changing anything
   --version             Print the installer version
@@ -680,6 +688,10 @@ parse_args() {
         ;;
       --non-interactive)
         NON_INTERACTIVE=1
+        shift
+        ;;
+      --with-codex)
+        WITH_CODEX=1
         shift
         ;;
       --bundle-node)
@@ -1620,6 +1632,103 @@ ensure_opencode() {
   warn "OpenCode was not installed; continuing without the agent."
 }
 
+# Claude and Codex are optional. Each needs an adapter beside Open Terminal and is
+# set up only when its own program is here (Codex also with --with-codex, its
+# adapter being ~400 MB). People sign in with those programs, never with MoreHelm.
+find_cli() {
+  for cli_candidate in "$(command -v "$1" 2>/dev/null || true)" "$HOME/.local/bin/$1" /opt/homebrew/bin/"$1" /usr/local/bin/"$1"; do
+    if [ -n "$cli_candidate" ] && [ -x "$cli_candidate" ]; then
+      printf '%s' "$cli_candidate"
+      return 0
+    fi
+  done
+}
+
+# install_adapter <id> <package> <version> [npm flags…]; sets ADAPTER_ENTRY.
+install_adapter() {
+  adapter_dir="$PREFIX/agents/$1"
+  adapter_root="$adapter_dir/node_modules/@agentclientprotocol/$2"
+  ADAPTER_ENTRY="$adapter_root/dist/index.js"
+  adapter_pkg="@agentclientprotocol/$2@$3"
+  adapter_have="$("$NODE_BIN" -p 'require(process.argv[1]).version' "$adapter_root/package.json" 2>/dev/null || true)"
+  [ "$adapter_have" != "$3" ] || return 0
+  shift 3
+  run "$NPM_BIN" install --prefix "$adapter_dir" --no-audit --no-fund "$@" "$adapter_pkg"
+}
+
+# Needs NODE_BIN and NPM_BIN. Sets ACP_AGENTS_JSON (Open Terminal's list of
+# extra agents; other people's entries in it are kept) and CLAUDE_BIN.
+setup_agents() {
+  ACP_AGENTS_JSON=""
+  CLAUDE_BIN="$(find_cli claude)"
+  codex_bin="$(find_cli codex)"
+  agents_old="$(read_env_value "$OT_ENV_FILE" "OPEN_TERMINAL_ACP_AGENTS")"
+  set --
+  if [ -n "$CLAUDE_BIN" ]; then
+    # The adapter runs the person's own claude, so its bundled copy is left out.
+    if install_adapter claude claude-agent-acp "$CLAUDE_ACP_VERSION" --omit=optional; then
+      set -- "$@" claude Claude "$ADAPTER_ENTRY"
+    else
+      warn "the Claude adapter could not be installed; re-run the installer to try again"
+      CLAUDE_BIN=""
+    fi
+  fi
+  # Once set up it stays, so a re-run without --with-codex does not take it away.
+  if [ -n "$codex_bin" ] || [ "$WITH_CODEX" -eq 1 ] || [ -d "$PREFIX/agents/codex" ]; then
+    if install_adapter codex codex-acp "$CODEX_ACP_VERSION"; then
+      set -- "$@" codex Codex "$ADAPTER_ENTRY"
+    else
+      warn "the Codex adapter could not be installed; re-run the installer to try again"
+    fi
+  fi
+  [ "$#" -gt 0 ] || [ -n "$agents_old" ] || return 0
+  ACP_AGENTS_JSON="$("$NODE_BIN" -e '
+    const [old, node, ...rest] = process.argv.slice(1)
+    let agents = {}
+    try { agents = JSON.parse(old || "{}") } catch {}
+    delete agents.claude
+    delete agents.codex
+    const quoted = (path) => `"${path.replaceAll("\\", "/")}"`
+    for (let i = 0; i < rest.length; i += 3) agents[rest[i]] = { name: rest[i + 1], command: `${quoted(node)} ${quoted(rest[i + 2])}` }
+    process.stdout.write(JSON.stringify(agents))
+  ' -- "$agents_old" "$NODE_BIN" "$@")"
+}
+
+write_agent_env() {
+  agent_kvs=()
+  if [ -n "$ACP_AGENTS_JSON" ]; then
+    agent_kvs+=("OPEN_TERMINAL_ACP_AGENTS=$(shq "$ACP_AGENTS_JSON")")
+  fi
+  if [ -n "$CLAUDE_BIN" ]; then
+    agent_kvs+=("CLAUDE_CODE_EXECUTABLE=$(shq "$CLAUDE_BIN")")
+  fi
+  [ "${#agent_kvs[@]}" -eq 0 ] || merge_env_file "$OT_ENV_FILE" "# Open Terminal environment for the MoreHelm device host." "${agent_kvs[@]}"
+}
+
+# Never fatal: the computer works without them.
+ensure_agents() {
+  if [ -z "$(find_cli claude)$(find_cli codex)" ] && [ "$WITH_CODEX" -eq 0 ] &&
+    [ -z "$(read_env_value "$OT_ENV_FILE" "OPEN_TERMINAL_ACP_AGENTS")" ]; then
+    return 0
+  fi
+  step "Setting up Claude and Codex"
+  if [ "$SANDBOX_EFFECTIVE_BACKEND" != "none" ]; then
+    log "skipped: they are not supported inside a sandbox yet"
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] install the pinned adapter for each of claude and codex that is installed, under $PREFIX/agents"
+    return 0
+  fi
+  # In a subshell first, so a failed Node.js download cannot end the whole install.
+  if ! (ensure_node); then
+    warn "Claude and Codex were not set up, because Node.js could not be installed"
+    return 0
+  fi
+  ensure_node >/dev/null
+  setup_agents
+}
+
 ensure_api_key() {
   step "Preparing the Open Terminal API key"
   existing_key="$(read_env_value "$OT_ENV_FILE" "OPEN_TERMINAL_API_KEY")"
@@ -1718,6 +1827,7 @@ write_open_terminal_env() {
 # installer sets it to the hub origin only — see scripts/install/README.md.
 # Restart the service after editing." \
     "${kvs[@]}"
+  write_agent_env
 }
 
 prompt_hub_setup() {
@@ -3187,6 +3297,7 @@ main() {
   ensure_uv
   install_open_terminal
   ensure_opencode
+  ensure_agents
   ensure_api_key
   if [ "$MODE" = "hub" ]; then
     ensure_hub_secrets

@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent } from 'react'
+import { isOwnerAgent } from '@morehelm/shared'
 import type {
   Artifact,
   AtMentionItem,
@@ -1187,14 +1188,14 @@ export function Chat({
   // model that the device no longer offers still shows as the current value;
   // the next run fails fast with the reason instead of silently switching.
   useEffect(() => {
-    if (conversation.harness !== 'opencode' || !conversation.deviceId) {
+    if (conversation.harness === 'mock' || !conversation.deviceId) {
       setProviders(null)
       setModelsLoading(false)
       return
     }
     let cancelled = false
     setModelsLoading(true)
-    getDeviceProviders(conversation.deviceId)
+    getDeviceProviders(conversation.deviceId, undefined, conversation.harness)
       .then((listed) => {
         if (!cancelled) setProviders(listed)
       })
@@ -2669,7 +2670,7 @@ export function Chat({
         allowUnsandboxed: orgGovernance?.allowAutoApproveUnsandboxed !== false,
       })
   const canPickFolder =
-    conversation.harness === 'opencode' &&
+    conversation.harness !== 'mock' &&
     (device?.kind === 'open-terminal' || device?.kind === 'local')
   const canShowFilesTab = Boolean(device && (filesAvailable || device.kind === 'open-terminal'))
   const canShowDiffTab = Boolean(device && (device.kind === 'open-terminal' || device.kind === 'local'))
@@ -2882,7 +2883,7 @@ export function Chat({
               </button>
             }
           >
-            {conversation.harness === 'opencode' ? (
+            {conversation.harness !== 'mock' ? (
               <DropdownMenuItem onSelect={() => setInspectorOpen(true)}>
                 Inspect context ({meter.text})
               </DropdownMenuItem>
@@ -3955,7 +3956,7 @@ export function Chat({
               deepResearchAvailable={Boolean(onOpenResearch) && !conversation.ephemeral}
               onOpenDeepResearch={onOpenResearch}
               computerUseAvailable={
-                conversation.harness === 'opencode' &&
+                conversation.harness !== 'mock' &&
                 device?.kind === 'open-terminal' &&
                 !conversation.ephemeral
               }
@@ -3963,7 +3964,7 @@ export function Chat({
               computerUseBusy={computerUseBusy}
               onToggleComputerUse={handleComputerUseChange}
               browserBridgeAvailable={
-                conversation.harness === 'opencode' &&
+                conversation.harness !== 'mock' &&
                 !conversation.ephemeral &&
                 Boolean(browserBridgeStatus?.paired || browserBridge)
               }
@@ -4011,8 +4012,9 @@ export function Chat({
                 actions: onOpenDevices ? [{ label: 'Manage computers…', onSelect: onOpenDevices }] : [],
               }}
               model={
-                conversation.harness === 'opencode'
+                conversation.harness !== 'mock'
                   ? {
+                      agent: isOwnerAgent(conversation.harness) ? { value: conversation.harness } : undefined,
                       providers,
                       loading: modelsLoading,
                       value: model,
@@ -4039,7 +4041,7 @@ export function Chat({
           </div>
 
           <div className="composer-bar-right">
-            {conversation.harness === 'opencode' ? (
+            {conversation.harness !== 'mock' ? (
               <ContextCircle
                 conversationId={conversation.id}
                 meter={meter}
@@ -4220,7 +4222,7 @@ export function Chat({
           <div className="workspace-sidepanel-body">
             {workspaceTab === 'overview' ? (
               <div className="workspace-overview">
-                {conversation.harness === 'opencode' ? (
+                {conversation.harness !== 'mock' ? (
                   <div className="workspace-overview-card">
                     <div className="workspace-overview-row">
                       <strong className="small">Run context</strong>

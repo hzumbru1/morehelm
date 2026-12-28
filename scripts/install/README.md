@@ -91,6 +91,8 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 --pair-code CODE      one-time pairing code from the hub's Devices panel
 --terminal-bind ADDR  Open Terminal bind address (default 127.0.0.1)
 --terminal-port PORT  Open Terminal port (default 18080)
+--with-codex          set up Codex although its program is not installed (~400 MB);
+                      see docs/claude-codex.md
 --bundle-node         always install Node 24.22.3 into <prefix>/node
 --no-services         write files but do not load/start services
 --dry-run             print every action, change nothing
