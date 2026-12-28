@@ -200,10 +200,26 @@ describe('postgres dialect', () => {
     }
   })
 
+  it('upgrades a v63 database, adding the project commands and open runs', async () => {
+    const db = await createDb(':memory:')
+    try {
+      await db.exec('DROP TABLE open_runs')
+      await db.exec('ALTER TABLE projects DROP COLUMN commands_json')
+      await db.run("DELETE FROM schema_migrations WHERE version = $1", [SCHEMA_VERSION])
+      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['42', '63'])
+      await migrate(db)
+      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['42', '63', SCHEMA_VERSION])
+      expect(await db.all('SELECT commands_json FROM projects')).toEqual([])
+      expect(await db.all('SELECT run_id FROM open_runs')).toEqual([])
+    } finally {
+      await db.close()
+    }
+  })
+
   it('records the current schema version once across repeated migrations', async () => {
     const db = await createDb(':memory:')
     try {
-      expect(SCHEMA_VERSION).toBe('68')
+      expect(SCHEMA_VERSION).toBe('69')
       const initial = await migrationRows(db)
       // The v42 legacy-repair marker rides beside the current version:
       // the repair gates on its literal, so a later bump keeps both rows.
@@ -243,7 +259,7 @@ describe('postgres dialect', () => {
       await migrate(db)
       await migrate(db)
 
-      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['1', '42', '63', '68'])
+      expect((await migrationRows(db)).map((row) => row.version)).toEqual(['1', '42', '63', '69'])
       expect(await db.get('SELECT id FROM users WHERE id = $1', ['legacy-user'])).toBeDefined()
       const columns = await db.all<{ column_name: string }>(
         `SELECT column_name FROM information_schema.columns

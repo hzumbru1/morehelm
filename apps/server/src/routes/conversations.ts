@@ -2457,6 +2457,7 @@ export function registerConversationRoutes(
         await tx.run('DELETE FROM chat_attachments WHERE conversation_id = $1', [row.id])
         await tx.run('DELETE FROM queued_prompts WHERE conversation_id = $1', [row.id])
         await tx.run('DELETE FROM finished_runs WHERE conversation_id = $1', [row.id])
+        await tx.run('DELETE FROM open_runs WHERE conversation_id = $1', [row.id])
         // Notifications scoped to this conversation (approval prompts, run
         // notices) can never be acted on once it is gone; left behind, an
         // approval notification would show as pending forever and 409 on

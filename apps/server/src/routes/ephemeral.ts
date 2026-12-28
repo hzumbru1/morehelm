@@ -79,6 +79,7 @@ import {
   resolveHubOrigin,
 } from './chat.js'
 import type { SharedModelProxyRegistry } from '../shared-models.js'
+import { keepAwake } from '../keep-awake.js'
 
 export const EPHEMERAL_IDLE_TTL_MS = 2 * 60 * 60_000
 /** Longest a disposal waits for a cancelled run's usage before giving up (#54). */
@@ -960,6 +961,9 @@ export function registerEphemeralRoutes(
         }
 
         const cwd = harnessOptions.remote ? undefined : localCwd
+        const releaseAwake = keepAwake(
+          deviceSandboxMode === 'none' ? (harnessOptions.remote?.config ?? null) : null,
+        )
         void (async () => {
           try {
             await runState.run.start(
@@ -979,6 +983,8 @@ export function registerEphemeralRoutes(
             const message = err instanceof Error ? err.message : String(err)
             emit({ type: 'error', message })
             emit({ type: 'done' })
+          } finally {
+            releaseAwake()
           }
         })()
 

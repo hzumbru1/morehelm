@@ -2281,7 +2281,13 @@ export function Chat({
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string; comments?: DiffComment[] } = {},
+    options: {
+      startedPromptId?: string
+      effort?: ComposerEffort
+      context?: string
+      comments?: DiffComment[]
+      continueInterrupted?: boolean
+    } = {},
   ) {
     if ((!text && !options.context && attachments.length === 0) || runningRef.current) return
     const sent = [options.context, text].filter(Boolean).join('\n\n')
@@ -2335,7 +2341,7 @@ export function Chat({
           conversation.id,
           sent,
           attachments.map((attachment) => attachment.id),
-          { effort: options.effort ?? effort, responseStyle },
+          { effort: options.effort ?? effort, responseStyle, continueInterrupted: options.continueInterrupted },
         )
         sendingRef.current = sending
         const result = await sending
@@ -2365,7 +2371,8 @@ export function Chat({
       runningRef.current = false
       setRunning(false)
       setMessages((current) => current.filter((message) => message.id !== optimisticId))
-      setInput((current) => restoredDraft(text, current))
+      // Continue's text is not the person's: sent by hand it would go without the history.
+      if (!options.continueInterrupted) setInput((current) => restoredDraft(text, current))
       setPendingAttachments((current) => [...attachments, ...current])
       setDiffComments((current) => [...(options.comments ?? []), ...current])
       // Refused because a reply is already running: show that one.
@@ -3640,6 +3647,27 @@ export function Chat({
                       </ListRow>
                     ))}
                   </SectionCard>
+                ) : null}
+                {message.toolName === 'interrupted' &&
+                messageIndex === messages.length - 1 &&
+                !running &&
+                !conversation.sharedWithMe &&
+                !conversation.archivedAt ? (
+                  <ButtonGroup>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        void submitPromptText(
+                          'Continue where you left off. Check what already happened before repeating anything that changes files or systems.',
+                          [],
+                          { continueInterrupted: true },
+                        )
+                      }
+                    >
+                      Continue
+                    </Button>
+                  </ButtonGroup>
                 ) : null}
               </div>
             </article>

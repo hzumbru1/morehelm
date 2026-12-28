@@ -25,8 +25,37 @@ org parameter to get wrong):
 
 The web view (left sidebar → **More → Mission Control**) groups live runs by device,
 polls every 5 s, highlights waiting-on-approval rows, and deep-links each
-row into its conversation. Live runs do not survive a hub restart (they are
-in-flight process state); finished history does.
+row into its conversation. Finished history survives a hub restart; live runs
+do not (see below).
+
+## When the hub stops mid-reply
+
+A live run cannot be re-attached: the agent protocol state lives in the hub
+process (a run on the hub also loses its agent process), and sending the
+prompt again could repeat what the agent already did. So the hub keeps what
+had arrived and says so.
+
+- While a run is live its text and steps are saved to `open_runs` every
+  second. The table is runtime state and is not backed up.
+- A clean shutdown or restart saves the partial reply and adds a note to the
+  chat.
+- After a crash the next hub process does the same, records the run as
+  failed (`interrupted by hub restart`) and notifies its owner. With the
+  embedded database this happens at boot; with a shared Postgres, once the
+  row has gone 30 seconds without an update.
+- **Continue** under the note sends a new, visible message and gives the new
+  agent session the chat so far. Nothing is ever re-sent automatically.
+  Temporary chats are not saved and cannot be recovered.
+
+## Keeping computers awake
+
+While a run is live the hub holds off idle sleep on itself and, for a run on
+a paired computer, on that computer: `caffeinate` on macOS, `systemd-inhibit`
+on Linux, `SetThreadExecutionState` on Windows. Each hold lasts two minutes
+and is renewed every minute, so it lapses by itself if the hub dies. Sandboxed
+devices are not touched. Set `MOREHELM_KEEP_AWAKE=0` on the hub to turn it off.
+It does not stop a laptop sleeping when its lid is closed, and needs the tool
+above to be present (a container without it is left as it is).
 
 ## Notifications
 

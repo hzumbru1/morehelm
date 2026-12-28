@@ -335,6 +335,15 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       device_id: 'Historical record of which device executed the run; visibility is strictly per user_id.',
     },
   }),
+  userInOrg('open_runs', 'user_id', {
+    access: 'The hub only; it becomes a message in the conversation if the hub stops before the run ends.',
+    retention: 'As long as the run, or until the conversation is deleted.',
+    offboarding: kept('Offboarding cancels the live run, which removes its row.'),
+    backup: 'transient',
+    explainedColumns: {
+      device_id: 'Device the run is on, carried into its history row.',
+    },
+  }),
   userInOrg('scheduled_tasks', 'user_id', {
     access: 'The task owner only, including its runs; the scheduler fires it as that owner.',
     retention: 'Until the owner deletes the task.',

@@ -430,6 +430,12 @@ export async function drainQueuedPrompts(
     if (!first) continue
     if (onlyConversationId && conversationId !== onlyConversationId) continue
     if (deps.runs.get(conversationId)) continue // a run is live; next tick
+    // Another hub's run, or one cut off and not yet recovered (interrupted-runs.ts).
+    const open = await db.get('SELECT 1 AS x FROM open_runs WHERE conversation_id = $1 AND org_id = $2', [
+      conversationId,
+      first.org_id,
+    ])
+    if (open) continue
     const conversation = await findConversationRow(db, first.org_id, conversationId)
     if (!conversation) {
       // The conversation is gone (not reachable through the API today,

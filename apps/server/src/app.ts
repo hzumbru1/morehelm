@@ -111,6 +111,8 @@ import { registerOfflineQueueRoutes } from './routes/offline-queue.js'
 import { startOfflineQueueScheduler } from './offline-queue.js'
 import type { CancelAllResult } from './runs.js'
 import { createRunRegistry } from './runs.js'
+import { OPEN_RUN_STALE_MS, recoverInterruptedRuns } from './interrupted-runs.js'
+import type { KeepAwake } from './keep-awake.js'
 import {
   createAcpSessionPool,
   type AcpSession,
@@ -227,6 +229,13 @@ export interface BuildAppOptions {
    * waiting on a timer.
    */
   offlineQueueScheduler?: boolean
+  /**
+   * How long an unfinished reply must go unwritten before this process
+   * settles it (default 30 s; 0 for a database with a single owner).
+   */
+  interruptedRunStaleMs?: number
+  /** Holds off sleep while a run is live (tests inject a recorder). */
+  keepAwake?: KeepAwake
   /**
    * Optional run-scoped computer-use capability registry override (tests).
    */
@@ -525,9 +534,13 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         : {}),
     })
     registerSearchRoutes(instance, db)
-    cancelLiveRuns = () => runs.cancelAll()
+    cancelLiveRuns = () => {
+      runs.closing = true
+      return runs.cancelAll()
+    }
     const chatHandle = registerChatRoutes(instance, db, {
       runs,
+      ...(options.keepAwake ? { keepAwake: options.keepAwake } : {}),
       computerUse,
       browserBridge,
       cadMcp,
@@ -541,6 +554,21 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       acpSessionPool,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
+    // Replies a previous hub process was still writing (see interrupted-runs.ts).
+    // Embedded PGlite has one owner, so boot settles everything; on a shared
+    // Postgres a row is taken over only once its writer stops updating it.
+    const staleMs = options.interruptedRunStaleMs ?? OPEN_RUN_STALE_MS
+    const recover = () =>
+      recoverInterruptedRuns(db, runs, staleMs).then(
+        () => undefined,
+        (err: unknown) => app.log.error({ err }, 'failed to recover interrupted replies'),
+      )
+    instance.addHook('onReady', recover)
+    if (staleMs > 0) {
+      const timer = setInterval(() => void recover(), 10_000)
+      timer.unref()
+      instance.addHook('onClose', async () => clearInterval(timer))
+    }
     chatSubscribers.disconnectConversationUser = chatHandle.disconnectConversationUser
     chatSubscribers.disconnectConversation = chatHandle.disconnectConversation
     chatSubscribers.clearConversationAllowlist = chatHandle.clearConversationAllowlist

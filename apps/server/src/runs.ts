@@ -147,6 +147,8 @@ interface StartReservation {
 export class RunRegistry {
   private readonly active = new Map<string, ActiveRun>()
   private readonly starting = new Map<string, StartReservation>()
+  /** True once the hub is shutting down: a run ending now was interrupted. */
+  closing = false
   /** Epoch ms when this hub process's run registry booted (for orphan detection). */
   readonly startedAtMs = Date.now()
   /**

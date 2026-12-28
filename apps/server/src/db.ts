@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '68'
+export const SCHEMA_VERSION = '69'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -552,6 +552,25 @@ CREATE TABLE IF NOT EXISTS finished_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_finished_runs_org_finished
   ON finished_runs (org_id, finished_at);
+
+-- Replies still being written (see src/interrupted-runs.ts). A row lives as
+-- long as its run; one whose hub stopped beating is turned into a partial
+-- reply marked interrupted. Runtime state only: never in backups.
+CREATE TABLE IF NOT EXISTS open_runs (
+  run_id          TEXT PRIMARY KEY,
+  org_id          TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  device_id       TEXT NOT NULL,
+  user_id         TEXT NOT NULL,
+  model           TEXT,
+  harness         TEXT NOT NULL,
+  started_at      TEXT NOT NULL,
+  scheduled_task_name TEXT,
+  leaf_message_id TEXT NOT NULL,
+  content         TEXT NOT NULL DEFAULT '',
+  parts_json      TEXT,
+  heartbeat_at    TEXT NOT NULL
+);
 
 -- Scheduled tasks (see docs/scheduled-tasks.md). One row per task, owned
 -- by one user in one org: a prompt the hub fires unattended on a 5-field

@@ -2574,6 +2574,8 @@ export interface SendPromptOptions {
   responseStyle?: PromptResponseStyle
   /** Hold the message behind a reply that is still running instead of being refused. */
   whileBusy?: 'queue'
+  /** Pick up an interrupted reply: the hub passes the transcript to the new agent session. */
+  continueInterrupted?: boolean
 }
 
 export function sendPrompt(
@@ -2588,6 +2590,8 @@ export function sendPrompt(
     ...(options?.effort ? { effort: options.effort } : {}),
     ...(options?.responseStyle ? { responseStyle: options.responseStyle } : {}),
     ...(options?.whileBusy ? { whileBusy: options.whileBusy } : {}),
+    // Not queued when the device is down: a queued prompt would lose the history.
+    ...(options?.continueInterrupted ? { continueInterrupted: true, queueIfOffline: false } : {}),
     ...browserTimeZone(),
   })
 }
