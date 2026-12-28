@@ -9,6 +9,8 @@ import type { ChatMessage, Conversation, Device } from '@morehelm/shared'
 import { MockHarness } from '../src/acp/mock.js'
 import type { Db } from '../src/db.js'
 import { buildApp } from '../src/app.js'
+import { drainQueuedPrompts } from '../src/offline-queue.js'
+import { RunRegistry } from '../src/runs.js'
 import { createTestDb } from './helpers/db.js'
 
 const PARTIAL = 'Half of the answer, and then'
@@ -152,6 +154,12 @@ describe('a reply cut off by the hub stopping', () => {
     try {
       expect(await db.all('SELECT 1 FROM open_runs')).toHaveLength(1)
       expect((await transcript(sibling, headers, conversation.id)).map((r) => r[0])).toEqual(['user'])
+
+      // Nor does its queue start a second run beside the first.
+      await prompt(owner, headers, conversation.id, { text: 'next', whileBusy: 'queue' })
+      const startRun = vi.fn()
+      await drainQueuedPrompts(db, { startRun, runs: new RunRegistry() })
+      expect(startRun).not.toHaveBeenCalled()
     } finally {
       await sibling.close()
       await owner.close()
