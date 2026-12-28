@@ -5,6 +5,7 @@ import type {
   DeviceMcpStatus,
   McpBundleStats,
   McpImportError,
+  McpCheckResult,
   McpServer,
   McpUserConfigField,
   OrgPermitDevice,
@@ -15,6 +16,7 @@ import type {
 import {
   ApiError,
   deleteMcpServer,
+  checkDeviceMcpServer,
   enableDeviceMcpServer,
   errorMessage,
   getDeviceMcpStatus,
@@ -128,6 +130,37 @@ export interface McpExtensionsGalleryProps {
   canManageAllowlist?: boolean
 }
 
+/** What the last Check found on one computer. */
+function McpCheckReport({ device, check }: { device: string; check: McpCheckResult | 'busy' | undefined }) {
+  if (!check) return null
+  if (check === 'busy') {
+    return (
+      <p className="muted small settings-zero-margin" role="status">
+        Checking on {device}… the first run can take a minute.
+      </p>
+    )
+  }
+  if (!check.ok) {
+    return (
+      <Banner tone="danger">
+        <span className="settings-break-all">
+          Did not work on {device}: {check.error}
+        </span>
+      </Banner>
+    )
+  }
+  return (
+    <Banner tone="ok">
+      Connected on {device}. {check.tools.length === 1 ? '1 tool' : `${check.tools.length} tools`}
+      {check.tools.length > 0 ? (
+        <span className="settings-break-all">: {check.tools.map((tool) => tool.name).join(', ')}</span>
+      ) : (
+        '.'
+      )}
+    </Banner>
+  )
+}
+
 /**
  * The workspace's MCP servers, one row each: turn it on for your computer, save
  * your own key and, for owners and admins, edit, delete and limit it to some
@@ -191,6 +224,9 @@ export function McpExtensionsGallery({
   const [editing, setEditing] = useState<McpServer | 'new' | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
+  const [confirmingCheck, setConfirmingCheck] = useState<string | null>(null)
+  // Keyed by computer and server: an answer from one computer says nothing about another.
+  const [checks, setChecks] = useState<Record<string, McpCheckResult | 'busy'>>({})
   const [turningOff, setTurningOff] = useState<string | null>(null)
   const [keyServer, setKeyServer] = useState<McpServer | null>(null)
   const [pendingKeyDevices, setPendingKeyDevices] = useState<DeviceSyncPendingItem[]>([])
@@ -596,6 +632,20 @@ export function McpExtensionsGallery({
     }
   }
 
+  // A command server runs that command, so it is confirmed first; a web server is only asked.
+  async function handleCheck(server: McpServer, device: Device) {
+    const key = `${device.id}:${server.name}`
+    setConfirmingCheck(null)
+    setChecks((prev) => ({ ...prev, [key]: 'busy' }))
+    let result: McpCheckResult
+    try {
+      result = await checkDeviceMcpServer(device.id, server.name)
+    } catch (err: unknown) {
+      result = { ok: false, tools: [], error: errorMessage(err) }
+    }
+    setChecks((prev) => ({ ...prev, [key]: result }))
+  }
+
   async function handleTurnOff(server: McpServer, device: Device) {
     setTurningOff(server.name)
     setError('')
@@ -617,6 +667,7 @@ export function McpExtensionsGallery({
   }
 
   async function handleSaved(message: string) {
+    setChecks({})
     await reload()
     setNotice(message)
     onChanged?.()
@@ -806,7 +857,7 @@ export function McpExtensionsGallery({
   return (
     <SectionCard
       title="MCP servers"
-      description="Extra tools for your agents. Turn one on for your computer, or choose it in a single chat from the + menu."
+      description="Extra tools for your agents. Turn one on for your computer, or choose it in a single chat under Tools."
     >
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
@@ -910,6 +961,12 @@ export function McpExtensionsGallery({
                         : `Not allowed on ${activeDevice.name}. Ask an owner or admin for access.`}
                     </div>
                   ) : null}
+                  {activeDevice ? (
+                    <McpCheckReport
+                      device={activeDevice.name}
+                      check={checks[`${activeDevice.id}:${server.name}`]}
+                    />
+                  ) : null}
                 </div>
                 <ButtonGroup>
                   {deleting === server.name ? (
@@ -937,6 +994,35 @@ export function McpExtensionsGallery({
                           </Button>
                         </>
                       ) : null}
+                      {activeDevice && confirmingCheck === server.name ? (
+                        <>
+                          <span className="member-confirm">Run this command once on {activeDevice.name}?</span>
+                          <Button variant="secondary" size="sm" onClick={() => void handleCheck(server, activeDevice)}>
+                            Run check
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => setConfirmingCheck(null)}>
+                            Cancel
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={
+                            !activeDevice ||
+                            !devicePermitted ||
+                            !server.enabled ||
+                            checks[`${activeDevice.id}:${server.name}`] === 'busy'
+                          }
+                          onClick={() => {
+                            if (!activeDevice) return
+                            if (server.type === 'local') setConfirmingCheck(server.name)
+                            else void handleCheck(server, activeDevice)
+                          }}
+                        >
+                          Check
+                        </Button>
+                      )}
                       <Button variant="ghost" size="sm" onClick={() => setKeyServer(server)}>
                         Your key
                       </Button>

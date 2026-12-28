@@ -56,7 +56,7 @@ MoreHelm does not ship a shared OAuth client; your organization registers its ow
      - Provider: `Microsoft Entra ID` (MoreHelm automatically sends `response_mode=query` and PKCE `S256`).
    - Fill in `Slug` (e.g. `microsoft-365`), `Display name`, `Client ID`, optional `Client Secret`, and space-separated `Scopes`, then click **Save OAuth app**.
 5. **Member sign-in:**
-   - Each workspace member opens **Settings → Apps & tools → Apps** and clicks **Connect** to complete Microsoft sign-in and individual consent.
+   - Each workspace member opens **Settings → Apps & tools → Apps** and clicks **Sign in** to complete Microsoft sign-in and individual consent.
 
 ---
 

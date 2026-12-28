@@ -18,7 +18,7 @@ MoreHelm includes a **foundation integration** for **Activepieces** (MIT license
 3. Complete Activepieces' own initial setup at `http://127.0.0.1:8080`. Activepieces maintains a **separate platform admin and user accounts** from MoreHelm — there is no automatic SSO or SCIM sync between the two.
 4. In MoreHelm, open **Settings → Apps & tools → Apps → Activepieces**:
    - **Workspace admins:** Enable Activepieces and set your workspace's Activepieces base URL (e.g., `http://127.0.0.1:8080`).
-   - **Each user:** Paste your own Activepieces MCP endpoint URL and optional Bearer token (write-only, sealed under `INSTANCE_SECRET_KEY`), then click **Test & discover tools**.
+   - **Each user:** Paste your own Activepieces MCP endpoint URL and optional Bearer token (write-only, sealed under `INSTANCE_SECRET_KEY`), then click **Connect**, which saves and tests in one step.
 
 ## Microsoft 365 & edition caveats
 

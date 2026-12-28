@@ -63,7 +63,8 @@ Choose **Make one with AI** on the **Skills** tab. A new chat opens with a messa
 ## 3. Member Self-Sync & Per-Chat Overrides
 
 - **One-Click Member Sync:** Members open **Settings → Apps & tools → MCP servers → On your computers** to choose which approved org MCPs, skills (`~/.config/opencode/skills/<slug>/SKILL.md`), and plugin bundles to sync to each Open Terminal workstation (unchecked or admin-disabled servers are cleanly removed with their secrets; local devices attach MCP servers per conversation without syncing).
-- **Per-Chat MCP Toggle:** Inside any conversation, click **`+`** in the composer bottom bar (or **`⋯` → MCP servers** in the top header / **Overview** in the right Workspace Panel) to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
+- **Per-Chat MCP Toggle:** In any conversation, or before the first message of a new one, click **Tools** in the message box to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
+- **Check:** In **Settings → Apps & tools → MCP servers**, **Check** connects once from the computer chosen there and lists the tools the server offers, or says why it failed. A command server asks first, because the check runs its command. It switches nothing on and saves nothing. It uses your saved key. Limits: servers added from a `.mcpb` file can't be checked yet, a command check on a connected computer needs a macOS or Linux computer, a web server check there needs `curl`, and servers that only speak the older SSE transport report an error. A first `npx` run may take longer than the 60-second limit; run the check again.
 - **Governance Enforcement:** Any tool or MCP pattern blocked by **Settings → Workspace → Governance** takes precedence over individual chat toggles.
 
 ---

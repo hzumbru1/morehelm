@@ -981,6 +981,8 @@ export function App() {
       ...(payload.projectId ? { projectId: payload.projectId } : {}),
       ...(payload.computerUse ? { computerUse: true } : {}),
       ...(payload.browserBridge ? { browserBridge: true } : {}),
+      ...(payload.enabledMcpServers ? { enabledMcpServers: payload.enabledMcpServers } : {}),
+      ...(payload.enabledConnectors ? { enabledConnectors: payload.enabledConnectors } : {}),
     })
     setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
     setSelectedDeviceId(created.deviceId)

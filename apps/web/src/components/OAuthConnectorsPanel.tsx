@@ -8,6 +8,7 @@ import {
   type OAuthConnectorProvider,
 } from '@morehelm/shared'
 import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import { CopyButton } from './CopyButton.js'
 
 function readCsrfCookie(): string {
   const match = /(?:^|;\s*)morehelm_csrf=([^;]+)/.exec(document.cookie)
@@ -146,7 +147,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       })
       setClientSecret('')
       setAdding(false)
-      setNotice('Added. Choose Connect to sign in with your own account.')
+      setNotice('Added. Choose Sign in to use your own account.')
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save OAuth connector app')
@@ -207,7 +208,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
   return (
       <SectionCard
         title="Apps"
-        description="Connect your own accounts, such as Google or GitHub. Then choose the app in a chat from the + menu, or type @ and its name."
+        description="Sign in with your own accounts, such as Google or GitHub. Then switch the app on under Tools in a chat, or type @ and its name."
         actions={canManageOrg ? (
           <Button variant={data?.apps.length ? 'secondary' : 'primary'} size="sm" aria-expanded={adding} onClick={() => setAdding(!adding)}>
             {adding ? 'Close' : 'Add an app'}
@@ -231,6 +232,14 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                         {app.connection.connected ? 'Connected' : 'Not connected'}
                       </Tag>
                     </div>
+                    <div className="muted small">
+                      {app.connection.connected
+                        ? [
+                            app.connection.accountLabel ? `Signed in as ${app.connection.accountLabel}` : 'Signed in',
+                            app.connection.connectedAt ? `on ${new Date(app.connection.connectedAt).toLocaleDateString()}` : '',
+                          ].filter(Boolean).join(' ') + '. Switch it on under Tools in a chat.'
+                        : `Sign in opens ${preset?.shortLabel ?? app.name}, then brings you back here.`}
+                    </div>
                     {isNative && preset ? (
                       <div className="muted small">{preset.builtInToolsSummary}</div>
                     ) : null}
@@ -242,7 +251,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                       disabled={busyId === app.id}
                       onClick={() => void handleConnect(app.id)}
                     >
-                      {app.connection.connected ? 'Reconnect' : 'Connect'}
+                      {app.connection.connected ? 'Sign in again' : busyId === app.id ? 'Opening…' : 'Sign in'}
                     </button>
                     {app.connection.connected ? (
                       <button
@@ -279,20 +288,13 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
         {canManageOrg && adding ? (
           <form className="member-form" onSubmit={(e) => void handleCreate(e)}>
             <div className="field field-wide">
-              <strong>Add an app</strong>
-              <span className="muted small">
-                Each app needs to be registered once on its own website, so it knows this hub.
-              </span>
-              {data?.callbackUrl ? (
-                <span className="muted small settings-break-all">
-                  When it asks for a redirect or callback address, use <code>{data.callbackUrl}</code>
-                </span>
-              ) : null}
+              <strong>Add an app in three steps</strong>
+              <span className="muted small">You do this once. After that, everyone just chooses Sign in.</span>
             </div>
 
             <div className="field field-wide">
               <div className="settings-stack-sm">
-                <span className="muted small">Choose the app:</span>
+                <span className="small">1. Choose the app</span>
                 <ButtonGroup>
                   {OAUTH_CONNECTOR_PRESETS.map((preset) => (
                     <button
@@ -306,10 +308,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                   ))}
                 </ButtonGroup>
                 {activePreset ? (
-                  <span className="muted small">
-                    <strong>{activePreset.shortLabel}:</strong> {activePreset.builtInToolsSummary}.{' '}
-                    {activePreset.setupHint}
-                  </span>
+                  <span className="muted small">{activePreset.builtInToolsSummary}.</span>
                 ) : null}
               </div>
             </div>
@@ -333,6 +332,46 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
               </div>
             ) : null}
 
+            <div className="field field-wide">
+              <span className="small">2. Register this hub with the app</span>
+              <span className="muted small">
+                {activePreset?.setupHint ?? 'Create an OAuth client on the app’s own website.'} When it asks for a redirect or callback address, use this one:
+              </span>
+              {data?.callbackUrl ? (
+                <div className="settings-inline-row">
+                  <code className="small settings-break-all">{data.callbackUrl}</code>
+                  <CopyButton text={data.callbackUrl} label="Copy callback address" />
+                </div>
+              ) : null}
+            </div>
+
+            <div className="field field-wide">
+              <span className="small">3. Paste what it gives you</span>
+            </div>
+            <div className="field">
+              <label htmlFor="oauth-client-id">Client ID</label>
+              <input
+                id="oauth-client-id"
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="oauth-client-secret">Client Secret (leave blank if it gave none)</label>
+              <input
+                id="oauth-client-secret"
+                type="password"
+                autoComplete="new-password"
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
+                placeholder="Stored encrypted"
+              />
+            </div>
+
+            <details className="field field-wide import-skill" open={provider === 'generic' || undefined}>
+              <summary>Advanced settings (already filled in)</summary>
+              <div className="member-form">
             <div className="field">
               <label htmlFor="oauth-slug">Slug</label>
               <input id="oauth-slug" value={slug} onChange={(e) => setSlug(e.target.value)} required />
@@ -385,26 +424,6 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
               />
             </div>
             <div className="field">
-              <label htmlFor="oauth-client-id">Client ID</label>
-              <input
-                id="oauth-client-id"
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-                required
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="oauth-client-secret">Client Secret (optional for public PKCE apps, write-only)</label>
-              <input
-                id="oauth-client-secret"
-                type="password"
-                autoComplete="new-password"
-                value={clientSecret}
-                onChange={(e) => setClientSecret(e.target.value)}
-                placeholder="Stored encrypted"
-              />
-            </div>
-            <div className="field">
               <label htmlFor="oauth-scopes">Scopes (space-separated)</label>
               <input
                 id="oauth-scopes"
@@ -422,6 +441,8 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                 placeholder="https://mcp.example.com"
               />
             </div>
+              </div>
+            </details>
             <div className="member-form-actions">
               <button type="submit" className="primary" disabled={saving}>
                 {saving ? 'Saving…' : 'Add app'}

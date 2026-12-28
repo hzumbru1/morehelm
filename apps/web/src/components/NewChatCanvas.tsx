@@ -15,6 +15,7 @@ import type {
   Project,
   SavedPrompt,
   SlashCompletionItem,
+  WebSearchSettingsView,
 } from '@morehelm/shared'
 import {
   filterAtMentions,
@@ -35,12 +36,14 @@ import {
   listOrgSkills,
   listProjectPrompts,
   listUserPrompts,
+  getWebSearchSettings,
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
 import { listingFor, skippedDefaultNote } from '../default-models.js'
 import { BrandMark } from './BrandMark'
-import { ComposerControls, type ComposerEffort } from './ComposerControls.js'
+import { ComposerControls, type ComposerConnectorItem, type ComposerEffort } from './ComposerControls.js'
+import { loadConnectedApps, mcpToolRows, useSkillChoices, type ConnectedHubConnector } from './composerTools.js'
 import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
@@ -64,6 +67,8 @@ export interface StartChatPayload {
   effort: ComposerEffort
   computerUse?: boolean
   browserBridge?: boolean
+  enabledMcpServers?: string[]
+  enabledConnectors?: string[]
   ephemeral?: boolean
   prompt: string
   files: File[]
@@ -158,6 +163,11 @@ export function NewChatCanvas({
   const [orgSkills, setOrgSkills] = useState<OrgSkill[]>([])
   const [orgPlugins, setOrgPlugins] = useState<OrgPlugin[]>([])
   const [orgMcps, setOrgMcps] = useState<McpServer[]>([])
+  // Nothing is on until it is switched on here or in the chat.
+  const [enabledMcps, setEnabledMcps] = useState<string[]>([])
+  const [connectedApps, setConnectedApps] = useState<ConnectedHubConnector[]>([])
+  const [enabledConnectors, setEnabledConnectors] = useState<string[]>([])
+  const [webSearch, setWebSearch] = useState<WebSearchSettingsView | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
   const [atIndex, setAtIndex] = useState(0)
   const [dragOver, setDragOver] = useState(false)
@@ -185,6 +195,21 @@ export function NewChatCanvas({
       .catch(() => {
         if (active) setBrowserBridgeStatus(null)
       })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void loadConnectedApps().then((list) => {
+      if (active) setConnectedApps(list)
+    })
+    getWebSearchSettings()
+      .then((loaded) => {
+        if (active) setWebSearch(loaded)
+      })
+      .catch(() => {})
     return () => {
       active = false
     }
@@ -339,6 +364,23 @@ export function NewChatCanvas({
   const modelNote = activeDevice ? modelListNote(activeDevice, providers) : null
 
 
+  const { skills } = useSkillChoices(undefined, busy, setError)
+  // Only an OpenCode chat on the hub takes per-chat MCP servers.
+  const mcpRemoteDevice = activeDevice?.kind === 'open-terminal'
+  const toggled = (list: string[], key: string) =>
+    list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
+  const opencode = Boolean(activeDevice?.capabilities.harnesses.includes('opencode'))
+  const webSearchConfigured = Boolean(webSearch && webSearch.provider !== 'disabled')
+  const composerConnectors: ComposerConnectorItem[] = [
+    ...mcpToolRows(orgMcps, enabledMcps, { remoteDevice: mcpRemoteDevice, opencode }),
+    ...connectedApps.map((app) => ({
+      id: `connector:${app.key}`,
+      name: app.name,
+      description: app.description,
+      enabled: enabledConnectors.includes(app.key),
+    })),
+  ]
+
   const selectedProject = projects.find((project) => project.id === projectId) ?? null
   const canPickFolder =
     activeDevice !== null && (activeDevice.kind === 'open-terminal' || activeDevice.kind === 'local')
@@ -489,6 +531,8 @@ export function NewChatCanvas({
         ...(computerUse ? { computerUse: true } : {}),
         effort,
         ...(browserBridge && !ephemeral ? { browserBridge: true } : {}),
+        ...(enabledMcps.length > 0 && opencode && !mcpRemoteDevice ? { enabledMcpServers: enabledMcps } : {}),
+        ...(enabledConnectors.length > 0 ? { enabledConnectors } : {}),
         ephemeral,
         prompt: text,
         files: ephemeral ? [] : files,
@@ -900,6 +944,18 @@ export function NewChatCanvas({
                     <ComposerControls
                       disabled={busy}
                       actions={composerActions}
+                      webSearchAvailable={webSearchConfigured}
+                      webSearchEnabled={webSearchConfigured && !modeSettings.planMode}
+                      onToggleWebSearch={webSearchConfigured ? undefined : () => {}}
+                      connectors={ephemeral ? undefined : composerConnectors}
+                      connectorsDisabledNote={
+                        modeSettings.planMode ? 'Plan mode is on. MCP servers and app changes are paused.' : undefined
+                      }
+                      onToggleConnector={(id) => {
+                        if (id.startsWith('mcp:')) setEnabledMcps((on) => toggled(on, id.slice(4)))
+                        else setEnabledConnectors((on) => toggled(on, id.slice(10)))
+                      }}
+                      skills={skills}
                       computerUseAvailable={activeDevice.kind === 'open-terminal' && !ephemeral}
                       computerUseEnabled={computerUse}
                       onToggleComputerUse={(on) => {

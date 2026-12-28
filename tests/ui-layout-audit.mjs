@@ -1524,8 +1524,8 @@ async function main() {
     await auditView(page, '03b-new-chat-desktop', results)
 
     // Toggle "My Chrome" on NewChatCanvas to audit active toggle + active context chip
-    await page.realClickAriaOrSelector('Add attachment or option')
-    await page.waitFor(`!!document.querySelector('.composer-controls-popover')`, 'New Chat plus menu')
+    await page.clickText('.composer-bar button', 'Tools')
+    await page.waitFor(`!!document.querySelector('.composer-controls-popover')`, 'New Chat tools menu')
     await page.clickText('.composer-controls-popover label', 'My Chrome')
     await page.waitFor(`document.body.textContent.includes('My Chrome · 2 tabs')`, 'My Chrome active chip on New Chat canvas')
     await auditView(page, '03b2-new-chat-my-chrome-desktop', results)
