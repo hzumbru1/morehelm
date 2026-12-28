@@ -539,3 +539,9 @@ test('Windows & macOS installers guard PowerShell stderr, hide console windows, 
     'Tauri desktop main.rs must suppress console window on Windows release builds',
   )
 })
+
+test('update.sh waits for launchd to finish stopping the server before loading it again', () => {
+  const script = readFileSync(join(import.meta.dirname, '../scripts/update/update.sh'), 'utf8')
+  const stop = script.slice(script.indexOf('stop_service()'), script.indexOf('start_service()'))
+  assert.match(stop, /bootout[\s\S]*while launchctl print/)
+})
