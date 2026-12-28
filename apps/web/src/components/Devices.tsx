@@ -945,16 +945,18 @@ export function Devices({
                             {sharingOpen ? 'Hide sharing' : 'Sharing'}
                           </button>
                         ) : null}
-                        {mine && !device.disconnectedAt ? (
+                        {mine ? (
                           <>
-                            <button
-                              type="button"
-                              className="ghost small"
-                              title="Edit this device's name and Open Terminal connection settings"
-                              onClick={() => startEdit(device)}
-                            >
-                              Edit
-                            </button>
+                            {!device.disconnectedAt ? (
+                              <button
+                                type="button"
+                                className="ghost small"
+                                title="Edit this device's name and Open Terminal connection settings"
+                                onClick={() => startEdit(device)}
+                              >
+                                Edit
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               className="ghost danger small"
