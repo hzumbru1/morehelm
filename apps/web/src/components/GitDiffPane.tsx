@@ -15,7 +15,7 @@ import {
   getDeviceGitStatus,
   getDeviceGitDiff,
 } from '../api.js'
-import { getGitCompare, getGitRefs } from '../code-api.js'
+import { getGitCompare, getGitRefs, switchGitBranch } from '../code-api.js'
 import { parseUnifiedDiff, splitDiff, type DiffComment, type DiffRow } from '../diff-comments.js'
 import { Banner, Button, EmptyState, Input, Select, Tag } from '../ui/index.js'
 import { CommentableDiff } from './CommentableDiff.js'
@@ -211,6 +211,29 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
     }
   }
 
+  /** Null while the name box for a new branch is closed. */
+  const [newBranch, setNewBranch] = useState<string | null>(null)
+
+  async function goToBranch(name: string, create = false) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await switchGitBranch(device.id, { path: rootPath, name, create })
+      setNewBranch(null)
+      setSource('')
+      setSelectedFile(null)
+      setDiffs([])
+      setNotice(`Now on ${name}.`)
+      await loadStatus()
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function handleCreatePr(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || !prTitle.trim()) return
@@ -291,7 +314,29 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
       ) : status ? (
         <div className="git-diff-body">
           <div className="small git-diff-summary">
-            <Tag tone="neutral">{status.branch || 'HEAD'}</Tag>
+            {refs && refs.branches.length > 0 ? (
+              <>
+                <Select
+                  className="git-branch-select"
+                  aria-label="Branch"
+                  value={refs.current}
+                  disabled={busy}
+                  onChange={(event) => void goToBranch(event.target.value)}
+                >
+                  {refs.current ? null : <option value="">Detached HEAD</option>}
+                  {refs.branches.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </Select>
+                <Button size="sm" variant="ghost" disabled={busy} aria-expanded={newBranch !== null} onClick={() => setNewBranch(newBranch === null ? '' : null)}>
+                  New branch
+                </Button>
+              </>
+            ) : (
+              <Tag tone="neutral">{status.branch || 'HEAD'}</Tag>
+            )}
             {status.ahead > 0 ? <span className="muted">↑{status.ahead}</span> : null}
             {status.behind > 0 ? <span className="muted">↓{status.behind}</span> : null}
             <span className="muted">
@@ -300,6 +345,28 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
                 : `${status.files.length} changed ${status.files.length === 1 ? 'file' : 'files'}`}
             </span>
           </div>
+
+          {newBranch !== null ? (
+            <form
+              className="git-diff-find"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void goToBranch(newBranch.trim(), true)
+              }}
+            >
+              <Input
+                autoFocus
+                aria-label="New branch name"
+                placeholder="New branch name…"
+                value={newBranch}
+                disabled={busy}
+                onChange={(event) => setNewBranch(event.target.value)}
+              />
+              <Button size="sm" variant="primary" type="submit" disabled={busy || !newBranch.trim()}>
+                Create
+              </Button>
+            </form>
+          ) : null}
 
           {refs ? (
             <Select aria-label="Changes to show" value={source} onChange={(event) => setSource(event.target.value)}>

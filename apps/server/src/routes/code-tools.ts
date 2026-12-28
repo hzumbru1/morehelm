@@ -50,6 +50,35 @@ export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
       }
     })
 
+  app.post('/api/devices/:id/git/branch', async (request, reply) => {
+    try {
+      const { session, device } = await requireWritableDevice(db, request)
+      const body = (request.body ?? {}) as { path?: unknown; name?: unknown; create?: unknown }
+      const path = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      const create = body.create === true
+      const git = deviceGit(device, path, session.instanceAdmin)
+      // `check-ref-format` turns away names git can't hold; a leading dash would be read as an option.
+      const valid = name && !name.startsWith('-') && (await git(['check-ref-format', `refs/heads/${name}`])).exitCode === 0
+      if (!valid) throw new BadRequestError('that is not a usable branch name')
+      // Plain `switch` keeps uncommitted work or refuses. Never add --force, --discard-changes or --merge.
+      const run = await git(['switch', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name], { write: true })
+      if (run.exitCode !== 0) throw new BadRequestError(run.stderr.trim() || 'git could not switch branches')
+      await writeDeviceUseAudit(db, {
+        orgId: device.org_id,
+        actorUserId: session.user.id,
+        action: AUDIT_ACTIONS.deviceGitBranch,
+        deviceId: device.id,
+        ownerUserId: device.owner_user_id,
+        request,
+        metadata: { path: path ?? null, branch: name, create },
+      })
+      return reply.send({ ok: true })
+    } catch (err) {
+      return sendDeviceProxyError(reply, err, 'branch switch')
+    }
+  })
+
   gitRead('/api/devices/:id/git/refs', readRefs)
   gitRead('/api/devices/:id/git/compare', readCompare)
 

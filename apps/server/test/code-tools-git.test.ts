@@ -63,4 +63,47 @@ describe.each(['open-terminal', 'local'] as const)('git tools on an %s device', 
     await expect(readFile(join(hub.dir, 'stolen'))).rejects.toThrow()
     expect((await hub.call('GET', `/git/refs?${at()}`, undefined, hub.bob)).statusCode).toBe(404)
   })
+
+  const branchTo = (name: string, create = false, user = hub.alice) =>
+    hub.call('POST', '/git/branch', { path: hub.dir, name, create }, user)
+  const text = (file: string) => readFile(join(hub.dir, file), 'utf8')
+
+  it('switches and creates, carrying uncommitted work along', async () => {
+    await writeFile(join(hub.dir, 'a.txt'), 'edited\n')
+    expect((await branchTo('main')).statusCode).toBe(200)
+    expect(hub.git('branch', '--show-current')).toBe('main')
+    expect((await branchTo('next', true)).statusCode).toBe(200)
+    expect(hub.git('branch', '--show-current')).toBe('next')
+    expect(await text('a.txt')).toBe('edited\n')
+  })
+
+  it('refuses rather than lose a changed, untracked or ignored file', async () => {
+    // main has no b.txt, and its own a.txt differs from the one on this branch.
+    await writeFile(join(hub.dir, 'a.txt'), 'two\n')
+    hub.git('commit', '-qam', 'change a')
+    await writeFile(join(hub.dir, 'a.txt'), 'not committed\n')
+    const dirty = await branchTo('main')
+    expect(dirty.statusCode).toBe(400)
+    expect(dirty.json().error).toContain('a.txt')
+    expect(await text('a.txt')).toBe('not committed\n')
+    hub.git('checkout', '-q', 'a.txt')
+
+    expect((await branchTo('main')).statusCode).toBe(200)
+    await writeFile(join(hub.dir, 'b.txt'), 'untracked\n')
+    expect((await branchTo('feature')).statusCode).toBe(400)
+    await writeFile(join(hub.dir, '.git/info/exclude'), 'b.txt\n')
+    expect((await branchTo('feature')).statusCode).toBe(400)
+    expect(await text('b.txt')).toBe('untracked\n')
+  })
+
+  it('refuses odd names, other users and read-only devices', async () => {
+    for (const [name, create] of [['-f', false], ['--discard-changes', false], ['a b', true], ['', true], ['HEAD~1', false]] as const) {
+      expect((await branchTo(name, create)).statusCode, name).toBe(400)
+    }
+    expect((await branchTo('main', false, hub.bob)).statusCode).toBe(404)
+    await hub.db.run("UPDATE devices SET sandbox_mode = 'read-only' WHERE id = $1", [hub.device.id])
+    // A local device is never sandboxed.
+    if (kind === 'open-terminal') expect((await branchTo('main')).statusCode).toBe(403)
+    expect(hub.git('branch', '--show-current')).toBe('feature')
+  })
 })

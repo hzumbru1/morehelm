@@ -24,3 +24,10 @@ export function getGitCompare(
 ): Promise<GitCompare> {
   return request(`${device(deviceId)}/git/compare?${query(opts)}`)
 }
+
+export function switchGitBranch(
+  deviceId: string,
+  input: { path?: string; name: string; create?: boolean },
+): Promise<{ ok: true }> {
+  return request(`${device(deviceId)}/git/branch`, { method: 'POST', body: JSON.stringify(input) })
+}

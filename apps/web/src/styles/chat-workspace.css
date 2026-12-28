@@ -3455,6 +3455,12 @@
   outline-offset: -2px;
 }
 
+.git-diff-summary > .git-branch-select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .git-diff-find {
   display: flex;
   align-items: center;

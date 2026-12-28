@@ -61,6 +61,7 @@ export const AUDIT_ACTIONS = {
   deviceFileRead: 'device.file_read',
   deviceFileWrite: 'device.file_write',
   deviceGitCommit: 'device.git_commit',
+  deviceGitBranch: 'device.git_branch',
   deviceGitPrCreate: 'device.git_pr_create',
   deviceBrowserStart: 'device.browser_start',
   deviceDesktopAccess: 'device.desktop_access',
