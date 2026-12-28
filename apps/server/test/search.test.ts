@@ -212,6 +212,15 @@ describe('chat search', () => {
     expect(hit?.snippet).toContain('<mark>')
   })
 
+  it('finds a title by part of a word, taking wildcards literally', async () => {
+    await seedAlice()
+    const titles = async (q: string) =>
+      (await search(app, alice, `/api/search?q=${encodeURIComponent(q)}`)).body.hits.filter((h) => h.kind === 'conversation')
+    expect(await titles('Relea')).not.toHaveLength(0)
+    expect(await titles('%%')).toHaveLength(0)
+    expect(await titles('__')).toHaveLength(0)
+  })
+
   it('finds projects by name, description and instructions', async () => {
     const byInstructions = await createProject(app, alice, {
       name: 'Apollo',
