@@ -1242,6 +1242,21 @@ export interface GitPrResult {
   output?: string
 }
 
+/** Local branches and the newest commits of the current one. */
+export interface GitRefs {
+  /** Empty when HEAD is detached. */
+  current: string
+  branches: string[]
+  /** What the current branch is compared against, when one can be told. */
+  base: string | null
+  commits: { sha: string; author: string; date: string; subject: string }[]
+}
+
+export interface GitCompare {
+  diff: string
+  truncated?: boolean
+}
+
 export type TerminalClientFrame =
   | { type: 'input'; data: string }
   | { type: 'resize'; cols: number; rows: number }

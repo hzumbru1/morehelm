@@ -1,9 +1,11 @@
-/** Routes behind the code tools: saving files (git and commit messages join below). */
+/** Routes behind the code tools: saving files, and looking at and switching branches. */
 import { posix, win32 } from 'node:path'
+import type { GitCompare, GitRefs } from '@morehelm/shared'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { AUDIT_ACTIONS } from '../audit.js'
 import type { Db } from '../db.js'
-import { loadDeviceForUse, writeDeviceUseAudit } from '../device-access.js'
+import { loadDeviceForUse, writeCoalescedDeviceReadAudit, writeDeviceUseAudit } from '../device-access.js'
+import { deviceGit, type DeviceGit } from '../device/git-exec.js'
 import {
   MAX_FILE_CONTENT_BYTES,
   parseOpenTerminalConfig,
@@ -19,8 +21,38 @@ import { sendDeviceProxyError } from './devices.js'
 
 /** JSON escaping can grow a control character sixfold. */
 const SAVE_BODY_LIMIT = MAX_FILE_CONTENT_BYTES * 6 + 64 * 1024
+const MAX_DIFF_CHARS = 512 * 1024
+const MAX_COMMITS = 100
 
 export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
+  /** A read of the repository in `?path=`, gated and audited like the diff it sits beside. */
+  const gitRead = <T>(route: string, read: (git: DeviceGit, query: Record<string, string>) => Promise<T>) =>
+    app.get<{ Params: { id: string }; Querystring: Record<string, string> }>(route, async (request, reply) => {
+      try {
+        const session = await requireSession(db, request)
+        const device = await loadDeviceForUse(db, session.org.id, session.user.id, request.params.id, 'read')
+        const query = request.query
+        const path = query.path?.trim() || undefined
+        const result = await read(deviceGit(device, path, session.instanceAdmin), query)
+        await writeCoalescedDeviceReadAudit(db, {
+          orgId: device.org_id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.deviceGitDiff,
+          deviceId: device.id,
+          ownerUserId: device.owner_user_id,
+          request,
+          coalesceKey: JSON.stringify(query),
+          metadata: { ...query },
+        })
+        return reply.send(result)
+      } catch (err) {
+        return sendDeviceProxyError(reply, err, 'git')
+      }
+    })
+
+  gitRead('/api/devices/:id/git/refs', readRefs)
+  gitRead('/api/devices/:id/git/compare', readCompare)
+
   app.put<{ Params: { id: string } }>(
     '/api/devices/:id/files/content',
     { bodyLimit: SAVE_BODY_LIMIT },
@@ -98,4 +130,49 @@ async function insideWorkspace(db: Db, config: OpenTerminalConfig, deviceId: str
     throw new ForbiddenError("the file is outside this device's sandbox folder")
   }
   return real
+}
+
+/** Run git and return what it printed, or fail with what it said. */
+async function gitOut(git: DeviceGit, args: string[]): Promise<string> {
+  const run = await git(args)
+  if (run.exitCode !== 0) throw new BadRequestError(run.stderr.trim() || 'git did not answer')
+  return run.stdout
+}
+
+const lines = (text: string) => text.split('\n').filter(Boolean)
+
+async function readRefs(git: DeviceGit): Promise<GitRefs> {
+  const current = (await gitOut(git, ['branch', '--show-current'])).trim()
+  const branches = lines(await gitOut(git, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']))
+  const origin = await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
+  const main = ['main', 'master'].find((name) => name !== current && branches.includes(name))
+  const base = (origin.exitCode === 0 ? origin.stdout.trim() : '') || main || null
+  // A repository with no commit yet has no log.
+  const log = await git(['log', '-n', String(MAX_COMMITS), '--format=%H%x09%an%x09%as%x09%s'])
+  const commits = (log.exitCode === 0 ? lines(log.stdout) : []).map((line) => {
+    const [sha = '', author = '', date = '', ...subject] = line.split('\t')
+    return { sha, author, date, subject: subject.join('\t') }
+  })
+  return { current, branches, base, commits }
+}
+
+/** The commit a caller's ref names; anything that could be read as an option is refused. */
+async function commitOf(git: DeviceGit, ref: string): Promise<string> {
+  const run = ref.startsWith('-') ? null : await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
+  if (run?.exitCode !== 0) throw new BadRequestError(`no such branch or commit: ${ref}`)
+  return run.stdout.trim()
+}
+
+/** `?base=` is everything the branch added since it left `base`; `?commit=` is that one commit. */
+async function readCompare(git: DeviceGit, query: Record<string, string>): Promise<GitCompare> {
+  const plain = ['--no-color', '--no-ext-diff', '--no-textconv']
+  if (!query.base && !query.commit) throw new BadRequestError('base or commit is required')
+  const args = query.commit
+    ? ['show', ...plain, '--format=', '--diff-merges=first-parent', await commitOf(git, query.commit)]
+    : ['diff', ...plain, `${await commitOf(git, query.base!)}...HEAD`]
+  const run = await git(args)
+  // Past the host's own buffer git reports a failure, but what arrived is already over the limit.
+  const truncated = run.stdout.length > MAX_DIFF_CHARS
+  if (run.exitCode !== 0 && !truncated) throw new BadRequestError(run.stderr.trim() || 'git diff failed')
+  return { diff: run.stdout.slice(0, MAX_DIFF_CHARS), ...(truncated ? { truncated: true } : {}) }
 }

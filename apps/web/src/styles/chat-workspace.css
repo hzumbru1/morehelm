@@ -3446,6 +3446,26 @@
   color: var(--danger);
 }
 
+.git-diff-line-match {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.git-diff-line-current {
+  outline: 2px solid var(--warn);
+  outline-offset: -2px;
+}
+
+.git-diff-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-diff-find > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
 .git-diff-line-hunk {
   color: var(--accent);
 }
