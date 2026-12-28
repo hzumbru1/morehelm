@@ -108,18 +108,23 @@ Native chat accepts images and files on a prompt:
 - **Upload** — `POST /api/conversations/:id/attachments`
   (`{ filename, mimeType, dataBase64 }` → metadata only). JSON base64,
   not multipart: the server has no multipart plugin and a JSON body needs
-  no new dependency. Limits: **5 MB decoded per file**, **4 attachments
-  per prompt**; allowed types are images (`png/jpeg/gif/webp`), text
+  no new dependency. Limits: **20 MB decoded per file**
+  (`MOREHELM_MAX_ATTACHMENT_MB`, at most 100), 5 MB per picture, 10 MB per
+  Office file, 5 MB per project file, and **10 attachments per prompt**
+  (`MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`, at most 20); allowed types are images (`png/jpeg/gif/webp`), text
   (`text/plain`, `text/markdown`, `text/csv`) and PDF. Image magic bytes
   are checked against the declared MIME type, and PDFs against their `%PDF`
   prefix, so a mislabelled upload is a `400`. The upload route carries a
-  per-route 8 MB body limit — Fastify's default 1 MB limit would otherwise
-  reject a 5 MB file with a 413 before the route's own 400 could fire.
+  per-route body limit sized to the file limit; a reverse proxy in front of
+  the hub must allow about a third more than that. A pasted text over 10,000
+  characters is sent as a text file, and the composer warns when the files
+  take more than a quarter of the model's known context.
 - **Storage: the database.** Bytes live in `chat_attachments.data_base64`
   (base64 TEXT), following the existing convention that durable values are
   TEXT columns. A PGlite/Postgres backup covers attachments, there is no
   second store to lose or permission, and no on-disk path to serve safely.
-  The 5 MB cap bounds the bloat; a future move to on-disk storage under
+  The size caps bound the bloat, but backups grow with them: a restore is
+  limited by `MOREHELM_RESTORE_BODY_LIMIT_BYTES` (256 MB by default). A future move to on-disk storage under
   the install prefix would only change `src/routes/attachments.ts` and
   `src/db.ts`.
 - **Transcript** — the prompt stores the attachments' metadata on the user

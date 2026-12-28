@@ -826,9 +826,25 @@ describe('chat attachments', () => {
     const oversize = await upload(alice, conversationId, {
       filename: 'big.bin',
       mimeType: 'text/plain',
-      dataBase64: Buffer.alloc(5 * 1024 * 1024 + 1, 'a').toString('base64'),
+      dataBase64: Buffer.alloc(20 * 1024 * 1024 + 1, 'a').toString('base64'),
     })
     expect(oversize.status).toBe(400)
+
+    // Text files may be larger than the old 5 MB; pictures stay at 5 MB.
+    const large = await upload(alice, conversationId, {
+      filename: 'large.txt',
+      mimeType: 'text/plain',
+      dataBase64: Buffer.alloc(8 * 1024 * 1024, 'a').toString('base64'),
+    })
+    expect(large.status).toBe(200)
+    const picture = Buffer.alloc(5 * 1024 * 1024 + 1)
+    Buffer.from(TINY_PNG_BASE64, 'base64').copy(picture)
+    const largePicture = await upload(alice, conversationId, {
+      filename: 'large.png',
+      mimeType: 'image/png',
+      dataBase64: picture.toString('base64'),
+    })
+    expect(largePicture.status).toBe(400)
 
     const traversal = await upload(alice, conversationId, {
       filename: '../../etc/passwd',
@@ -967,12 +983,12 @@ describe('chat attachments', () => {
     })
     expect(empty.status).toBe(400)
 
-    // More than four attachments on one prompt is a 400.
+    // More than ten attachments on one prompt is a 400.
     const tooMany = await inject(app, {
       method: 'POST',
       url: `/api/conversations/${secondId}/prompt`,
       user: alice,
-      payload: { text: 'hi', attachmentIds: ['a', 'b', 'c', 'd', 'e'] },
+      payload: { text: 'hi', attachmentIds: [...'abcdefghijk'] },
     })
     expect(tooMany.status).toBe(400)
   })

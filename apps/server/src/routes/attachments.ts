@@ -26,15 +26,16 @@
  * That keeps the single-database deployment story — a PGlite/Postgres backup
  * covers attachments, there is no second store to lose or permission, and no
  * on-disk path to serve safely. The cost is database bloat, bounded by the
- * 5 MB per-file limit below; a future move to on-disk storage under the
+ * per-file limits below; a future move to on-disk storage under the
  * install prefix would only change this module and `src/db.ts`.
  *
  * Uploads are JSON base64 rather than multipart: the server has no
  * multipart plugin and a JSON body needs no new dependency. The upload route
- * carries a per-route `bodyLimit` of 8 MB because Fastify's default 1 MB
- * body limit would otherwise reject a 5 MB file before the route's own size
- * check could answer `400`. Limits: 5 MB decoded per file, 4 attachments
- * per prompt, images (png/jpeg/gif/webp)
+ * carries a per-route `bodyLimit` because Fastify's default 1 MB body limit
+ * would otherwise reject a file before the route's own size check could
+ * answer `400`. Limits: 20 MB decoded per file (`MOREHELM_MAX_ATTACHMENT_MB`),
+ * 5 MB per picture, 10 MB per Office file, 10 attachments per prompt
+ * (`MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`); images (png/jpeg/gif/webp)
  * plus plain-text files (text/plain, text/markdown, text/csv) and PDF.
  * Image magic bytes are checked against the declared MIME type, and PDFs
  * against their `%PDF` prefix, so a mislabelled upload is a `400`, not a
@@ -67,6 +68,7 @@ import {
 } from './conversations.js'
 import {
   DOCX_MIME_TYPE,
+  MAX_ZIP_ARCHIVE_BYTES,
   OFFICE_MIME_TYPES,
   PPTX_MIME_TYPE,
   XLSX_MIME_TYPE,
@@ -75,20 +77,48 @@ import {
 /** Longest accepted attachment filename (after sanitising). */
 export const MAX_ATTACHMENT_FILENAME_LENGTH = 255
 
-/** Largest decoded attachment: 5 MiB. */
-export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+const MB = 1024 * 1024
 
-/** Largest base64 payload accepted (5 MiB decodes from ~6.8 MB of base64). */
-export const MAX_ATTACHMENT_BASE64_LENGTH = 7_100_000
+/** Largest decoded picture or project file: 5 MiB. */
+export const MAX_ATTACHMENT_BYTES = 5 * MB
 
-/**
- * JSON body limit for the upload route: 8 MB covers a 5 MB file as base64
- * plus the envelope. Fastify answers 413 above this, before the route runs.
- */
-export const MAX_ATTACHMENT_BODY_LIMIT_BYTES = 8 * 1024 * 1024
+/** The most an operator can set; backup validation allows this much too (backup.ts). */
+export const MAX_ATTACHMENT_CEILING_BYTES = 100 * MB
+
+/** JSON body limit for a base64 upload of `bytes`, plus the envelope. Fastify answers 413 above it. */
+function bodyLimitFor(bytes: number): number {
+  return Math.ceil((bytes * 4) / 3) + MB
+}
+
+/** Body limit for the project upload route. */
+export const MAX_ATTACHMENT_BODY_LIMIT_BYTES = bodyLimitFor(MAX_ATTACHMENT_BYTES)
+
+function envCount(raw: string | undefined, fallback: number, max: number): number {
+  const value = Number(raw?.trim() || fallback)
+  return Number.isInteger(value) && value >= 1 ? Math.min(value, max) : fallback
+}
+
+/** Largest chat attachment: `MOREHELM_MAX_ATTACHMENT_MB`, 20 by default. */
+export function resolveMaxAttachmentBytes(env: NodeJS.ProcessEnv = process.env): number {
+  return envCount(env.MOREHELM_MAX_ATTACHMENT_MB, 20, MAX_ATTACHMENT_CEILING_BYTES / MB) * MB
+}
+
+/** `MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`, 10 by default. */
+export function resolveMaxAttachmentsPerPrompt(env: NodeJS.ProcessEnv = process.env): number {
+  return envCount(env.MOREHELM_MAX_ATTACHMENTS_PER_PROMPT, 10, 20)
+}
+
+export const MAX_CHAT_ATTACHMENT_BYTES = resolveMaxAttachmentBytes()
 
 /** Most attachments one prompt may reference. */
-export const MAX_ATTACHMENTS_PER_PROMPT = 4
+export const MAX_ATTACHMENTS_PER_PROMPT = resolveMaxAttachmentsPerPrompt()
+
+/** Pictures stay small for model providers, and Office files at what the text extractor opens. */
+function chatAttachmentLimit(mimeType: string): number {
+  if (mimeType.startsWith('image/')) return Math.min(MAX_CHAT_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES)
+  if (OFFICE_MIME_TYPES.has(mimeType)) return Math.min(MAX_CHAT_ATTACHMENT_BYTES, MAX_ZIP_ARCHIVE_BYTES)
+  return MAX_CHAT_ATTACHMENT_BYTES
+}
 
 /** MIME types an attachment may carry. */
 export const ALLOWED_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
@@ -127,9 +157,6 @@ export const TEXT_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
 /** Office Open XML MIME types whose text is extracted on the server. */
 export const OFFICE_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = OFFICE_MIME_TYPES
 
-/** How much of a text file is inlined into the prompt when the agent has no embedded-resource support. */
-export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
-
 /** A stored attachment row (snake_case columns, see db.ts). Exactly one of `conversation_id` / `project_id` is set (see the scope check in db.ts). */
 export interface ChatAttachmentRow {
   id: string
@@ -166,11 +193,10 @@ export function rowToChatAttachment(
 
 /** Register the attachment routes on `app`. */
 export function registerAttachmentRoutes(app: FastifyInstance, db: Db): void {
-  // 8 MB of JSON covers a 5 MB file as base64 (~6.8 MB) plus the envelope;
-  // anything larger is a 413 from Fastify before the route's own 400.
+  // Anything over the body limit is a 413 from Fastify before the route's own 400.
   app.post(
     '/api/conversations/:id/attachments',
-    { bodyLimit: MAX_ATTACHMENT_BODY_LIMIT_BYTES },
+    { bodyLimit: bodyLimitFor(MAX_CHAT_ATTACHMENT_BYTES) },
     async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -183,7 +209,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, db: Db): void {
       const body = asRecord(request.body)
       const filename = parseAttachmentFilename(body.filename)
       const mimeType = parseAttachmentMimeType(body.mimeType)
-      const { bytes, dataBase64 } = parseAttachmentData(body.dataBase64)
+      const { bytes, dataBase64 } = parseAttachmentData(body.dataBase64, chatAttachmentLimit(mimeType))
       if (!attachmentMagicMatches(bytes, mimeType)) {
         throw new BadRequestError('the file content does not match its declared type')
       }
@@ -358,13 +384,16 @@ export function parseAttachmentMimeType(value: unknown): string {
 }
 
 /** Base64 payload: valid base64, within the size limit once decoded. Shared with the project-attachment routes. */
-export function parseAttachmentData(value: unknown): { bytes: Buffer; dataBase64: string } {
+export function parseAttachmentData(
+  value: unknown,
+  maxBytes: number = MAX_ATTACHMENT_BYTES,
+): { bytes: Buffer; dataBase64: string } {
   if (typeof value !== 'string' || value.length === 0) {
     throw new BadRequestError('dataBase64 is required')
   }
-  if (value.length > MAX_ATTACHMENT_BASE64_LENGTH) {
-    throw new BadRequestError(`attachment must be ${MAX_ATTACHMENT_BYTES} bytes or fewer`)
-  }
+  const tooLarge = `this file must be ${maxBytes / MB} MB or smaller`
+  // Refuse before decoding; the slack covers padding.
+  if (value.length > Math.ceil((maxBytes * 4) / 3) + 4) throw new BadRequestError(tooLarge)
   if (!/^[A-Za-z0-9+/=_-]+$/.test(value)) {
     throw new BadRequestError('dataBase64 must be base64')
   }
@@ -375,9 +404,7 @@ export function parseAttachmentData(value: unknown): { bytes: Buffer; dataBase64
     throw new BadRequestError('dataBase64 must be base64')
   }
   if (bytes.length === 0) throw new BadRequestError('dataBase64 must not decode to empty')
-  if (bytes.length > MAX_ATTACHMENT_BYTES) {
-    throw new BadRequestError(`attachment must be ${MAX_ATTACHMENT_BYTES} bytes or fewer`)
-  }
+  if (bytes.length > maxBytes) throw new BadRequestError(tooLarge)
   // Normalise to canonical base64 so the stored value round-trips exactly.
   return { bytes, dataBase64: bytes.toString('base64') }
 }

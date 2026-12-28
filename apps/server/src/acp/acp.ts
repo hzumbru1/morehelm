@@ -359,10 +359,10 @@ export const PLAN_MODE_PROMPT_PREFIX =
 
 /**
  * How much of a text attachment is inlined into the prompt text when the
- * agent does not advertise embedded resources (mirrors the upload limit's
- * spirit: the prompt must stay bounded).
+ * agent does not advertise embedded resources. A long paste arrives as a
+ * file, so this must hold what a person would paste.
  */
-export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 8_000
+export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 200_000
 
 /**
  * Build the `session/prompt` payload for a turn with attachments.
