@@ -1421,6 +1421,7 @@ export function registerConversationRoutes(
     try {
       const target = await worktreeTarget(request)
       const { session, row } = target
+      let conversation: Conversation | undefined
       const result = await removeWorktree(target.host, target.cwd, {
         discardIgnored: asRecord(request.query).discardIgnored === '1',
         assertUnused: async (tree) => {
@@ -1437,6 +1438,10 @@ export function registerConversationRoutes(
           // A warm agent holds the folder open, which Windows will not delete.
           await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
         },
+        leave: async (path) => {
+          conversation = await target.move(await target.resolve(path))
+          return () => target.move(target.cwd)
+        },
       })
       if ('ignored' in result) {
         return reply.code(409).send({
@@ -1444,7 +1449,6 @@ export function registerConversationRoutes(
           ignored: result.ignored,
         })
       }
-      const conversation = await target.move(await target.resolve(result.path))
       return reply.send({ conversation, keptBranch: result.keptBranch })
     } catch (err) {
       return sendError(reply, err)

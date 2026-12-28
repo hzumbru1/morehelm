@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { FastifyInstance } from 'fastify'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation, Device } from '@morehelm/shared'
 import type { Db } from '../src/db.js'
 import { buildApp } from '../src/app.js'
@@ -201,6 +201,21 @@ describe.each(['local', 'open-terminal'] as const)('chat worktrees on a %s devic
     expect(gone.statusCode, gone.body).toBe(200)
     expect(gone.json().keptBranch).toBeUndefined()
     expect(await git(repo, ['branch', '--list', branch])).toBe('')
+  })
+
+  it('keeps the worktree when the chat cannot be moved back, so removing works later', async () => {
+    const c = await chat(repo)
+    const tree = ((await add(c.id)).json() as Conversation).cwd!
+    const run = db.run.bind(db)
+    const failing = vi.spyOn(db, 'run').mockImplementation((sql, params) => {
+      if (sql.startsWith('UPDATE conversations SET cwd')) return Promise.reject(new Error('database is down'))
+      return run(sql, params)
+    })
+    expect((await remove(c.id)).statusCode).toBe(500)
+    failing.mockRestore()
+    expect(existsSync(tree)).toBe(true)
+    expect((await remove(c.id)).statusCode).toBe(200)
+    expect(existsSync(tree)).toBe(false)
   })
 
   it('refuses a folder that is not a repository', async () => {

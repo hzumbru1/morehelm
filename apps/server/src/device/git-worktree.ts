@@ -96,6 +96,11 @@ export async function removeWorktree(
     discardIgnored: boolean
     /** Throws when something else still needs the worktree at `tree`. */
     assertUnused: (tree: string) => Promise<void>
+    /**
+     * Moves the chat to `path` before anything is deleted, so a failed save
+     * never leaves it pointing at a missing folder. Returns the way back.
+     */
+    leave: (path: string) => Promise<() => Promise<unknown>>
   },
 ): Promise<{ path: string; keptBranch?: string } | { ignored: string[] }> {
   const { top, prefix } = await locate(host, cwd)
@@ -127,13 +132,18 @@ export async function removeWorktree(
     if (!ignored.ok) throw new HttpError(502, `git ls-files failed: ${ignored.output.trim()}`)
     if (ignored.output.trim()) return { ignored: lines(ignored.output) }
   }
+  const back = prefix && (await host.git(repo, ['cat-file', '-e', `HEAD:${prefix}`])).ok
+  const path = back ? `${repo}/${prefix}` : repo
+  const restore = await opts.leave(path)
   const removed = await host.git(repo, ['worktree', 'remove', top])
-  if (!removed.ok) throw new ConflictError(`git would not remove the worktree: ${removed.output.trim()}`)
+  if (!removed.ok) {
+    await restore()
+    throw new ConflictError(`git would not remove the worktree: ${removed.output.trim()}`)
+  }
   // `-d` refuses an unmerged branch, which then stays. A branch we did not make is left alone.
   const keptBranch =
     branch.startsWith('morehelm/') && !(await host.git(repo, ['branch', '-d', branch])).ok
       ? branch
       : undefined
-  const back = prefix && (await host.git(repo, ['cat-file', '-e', `HEAD:${prefix}`])).ok
-  return { path: back ? `${repo}/${prefix}` : repo, ...(keptBranch ? { keptBranch } : {}) }
+  return { path, ...(keptBranch ? { keptBranch } : {}) }
 }
