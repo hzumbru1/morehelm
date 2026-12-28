@@ -1190,7 +1190,7 @@ export function registerChatRoutes(
         const before = await state.gitBefore
         const after = await state.tracker.gitSnapshot()
         state.tracker.reconcile(before, after)
-        await saveCheckpointEntries(db, state.checkpointId, state.tracker.finalEntries())
+        await saveCheckpointEntries(db, state.checkpointId, await state.tracker.finalEntriesWithResults())
       } catch (err) {
         app.log.error({ err }, 'failed to finalize the run checkpoint')
       }

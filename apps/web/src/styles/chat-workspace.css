@@ -4319,6 +4319,27 @@ button.search-hit:hover {
   padding-left: 1.2rem;
 }
 
+/* Files a reply changed */
+.reply-changes {
+  max-width: 78ch;
+  margin-top: var(--space-3);
+}
+
+.reply-changes .ui-card-body:empty {
+  display: none;
+}
+
+.reply-changes-heading {
+  margin: var(--space-3) 0 var(--space-1);
+  font-weight: 600;
+}
+
+.reply-changes-list {
+  margin: 0;
+  padding-left: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------------ rich artifacts -- */
 
 .document-view {

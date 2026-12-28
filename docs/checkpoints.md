@@ -245,3 +245,30 @@ through a real mock-harness run, and the local filesystem access
 the end-to-end local-device path — a local device's checkpoint access
 captures real pre-images from the hub's filesystem and the rewind route
 restores the files on disk.
+
+## The card under a reply
+
+When a reply changes files, a card under it shows how many files and
+lines changed, with two actions for the chat's creator:
+
+- **Review** shows each file before and after the reply.
+- **Undo** puts back this reply's files only, after you confirm. A file
+  the reply created is deleted. Your messages stay as they are.
+
+This is separate from **Rewind**, which also undoes every later reply
+and marks the messages as rewound.
+
+**Later changes.** If a file changed after the reply (you, another
+reply, or anything else), Undo says so and lets you keep those changes
+or overwrite them. The hub checks again when you confirm, and leaves
+alone any newly changed file you were not told about.
+
+**What it cannot do.** Files changed by shell commands, and files with
+no saved copy (too large, not text, or a device without a files API),
+cannot be undone; the card and the undo result name them. Line counts
+are left out when they cannot be measured. To show the card, the hub
+saves what the reply left in each file, under the same size limits as
+the copy from before. Replies from before this feature have no card.
+
+**API** (creator only): `GET /api/conversations/:id/checkpoints/:checkpointId/changes`
+and `POST .../undo` with `{ "overwrite": ["/path"] }`.

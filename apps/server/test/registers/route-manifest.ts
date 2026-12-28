@@ -304,6 +304,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/checkpoints.ts
   session('GET', '/api/conversations/:id/checkpoints', 'Checkpoints of a conversation the caller created or was shared.'),
+  session('GET', '/api/conversations/:id/checkpoints/:checkpointId/changes', 'File contents before and after a reply in the caller\'s own conversation; creator only, not view-only sharees.'),
+  session('POST', '/api/conversations/:id/checkpoints/:checkpointId/undo', 'Restores one reply\'s files on the creator\'s device; creator only.'),
   session('POST', '/api/conversations/:id/checkpoints/:checkpointId/rewind', 'A checkpoint in the caller\'s own conversation; rewind touches their device, so view-only sharees don\'t get it.'),
 
   // routes/scheduled-tasks.ts

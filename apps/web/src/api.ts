@@ -96,7 +96,9 @@ import type {
   ResearchDepth,
   ResearchRun,
   ResponseStyle,
+  ReplyChange,
   RewindResult,
+  UndoResult,
   ArtifactComment,
   ArtifactCommentAnchorKind,
   ArtifactCommentStatus,
@@ -2673,6 +2675,25 @@ export function cancelRun(conversationId: string): Promise<unknown> {
 }
 
 /* ------------------------------------------------------ checkpoints ---- */
+
+/** What one reply changed, with contents (creator only). */
+export function listReplyChanges(conversationId: string, checkpointId: string): Promise<ReplyChange[]> {
+  return request<ReplyChange[]>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/checkpoints/${encodeURIComponent(checkpointId)}/changes`,
+  )
+}
+
+/** Restore one reply's files; `overwrite` names files changed since that may be replaced. */
+export function undoReply(
+  conversationId: string,
+  checkpointId: string,
+  overwrite: string[],
+): Promise<UndoResult> {
+  return post<UndoResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/checkpoints/${encodeURIComponent(checkpointId)}/undo`,
+    { overwrite },
+  )
+}
 
 /** `GET /api/conversations/:id/checkpoints` — the conversation's run checkpoints, oldest first. */
 export function listCheckpoints(conversationId: string): Promise<ConversationCheckpoint[]> {

@@ -165,6 +165,7 @@ export const AUDIT_ACTIONS = {
   chatPromptQueueCancel: 'chat.prompt_queue_cancel',
   toolAutoApproved: 'chat.tool_auto_approved',
   checkpointRewind: 'checkpoint.rewind',
+  checkpointUndo: 'checkpoint.undo',
   savedPromptCreate: 'saved_prompt.create',
   savedPromptUpdate: 'saved_prompt.update',
   savedPromptDelete: 'saved_prompt.delete',
