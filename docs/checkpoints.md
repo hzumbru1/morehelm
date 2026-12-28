@@ -52,7 +52,9 @@ harness starts, the hub walks the conversation's working directory
 through the device files API and records file contents (bounded by the
 checkpoint caps plus walk limits; `.git` is skipped — git changes are
 reconciled separately). When the snapshot decides a path — content
-recorded, or proven absence on a complete walk — it wins. Anything it
+recorded, or proven absence on a complete walk (the nearest listed
+directory has no entry leading to the path, so a path outside the root
+or through a link proves nothing) — it wins. Anything it
 does not cover (files beyond the caps, trees too large to walk fully)
 falls back to a read at observation time, which is exact for agents
 that report calls ahead of execution and degrades honestly otherwise.
@@ -245,3 +247,37 @@ through a real mock-harness run, and the local filesystem access
 the end-to-end local-device path — a local device's checkpoint access
 captures real pre-images from the hub's filesystem and the rewind route
 restores the files on disk.
+
+## The card under a reply
+
+When a reply changes files, a card under it shows how many files and
+lines changed, with two actions for the chat's creator:
+
+- **Review** shows each file before and after the reply.
+- **Undo** puts back this reply's files only, after you confirm. A file
+  the reply created is deleted. Your messages stay as they are.
+
+This is separate from **Rewind**, which also undoes every later reply
+and marks the messages as rewound.
+
+**Later changes.** If a file changed after the reply (you, another
+reply, or anything else), Undo says so and lets you keep those changes
+or overwrite them. The hub checks again when you confirm, and leaves
+alone any newly changed file you were not told about.
+
+**Other chats.** Undo waits while another of your chats is running in
+the same folder. If one changed a file while this reply was running,
+Undo treats it like a later change and asks first. Chats of other
+people who share the device are not checked this way.
+
+**What it cannot do.** Files changed by shell commands, and files with
+no saved copy (too large, not text, or a device without a files API),
+cannot be undone; the card and the undo result name them. Line counts
+are left out when they cannot be measured. To show the card, the hub
+saves what the reply left in each file, under the same size limits as
+the copy from before. Replies from before this feature have no card.
+An edit you make by hand while the reply is still running cannot be
+told apart from the reply's own.
+
+**API** (creator only): `GET /api/conversations/:id/checkpoints/:checkpointId/changes`
+and `POST .../undo` with `{ "overwrite": ["/path"] }`.

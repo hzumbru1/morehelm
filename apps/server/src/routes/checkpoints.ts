@@ -16,7 +16,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
 import { acquireConversationWorkHold } from '../conversation-cold-archive.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
-import { listConversationCheckpoints, performRewind } from '../checkpoints.js'
+import {
+  listConversationCheckpoints,
+  listReplyChanges,
+  otherChatRunningHere,
+  performRewind,
+  undoReply,
+} from '../checkpoints.js'
 import type { RunRegistry } from '../runs.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
 import {
@@ -85,6 +91,91 @@ export function registerCheckpointRoutes(
     },
   )
 
+  /** Rewriting files under a running agent would race its writes. */
+  function refuseWhileRunning(conversationId: string, stop: string): void {
+    const activeRun = deps.runs?.get(conversationId)
+    if (!activeRun) return
+    // A finished run still registered is inside its finishing span — its
+    // checkpoint is still being written — so "stop it" would be a lie.
+    throw new ConflictError(
+      activeRun.isFinished()
+        ? 'a run for this conversation just finished and is still saving; wait a moment and try again'
+        : `a run is active for this conversation; ${stop}`,
+    )
+  }
+
+  app.get(
+    '/api/conversations/:id/checkpoints/:checkpointId/changes',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        // Creator-only: this returns file contents from the creator's device.
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        const checkpointId = paramValue(request.params, 'checkpointId')
+        if (!checkpointId) throw new BadRequestError('checkpoint id is required')
+        await waitForFinishingRun(deps.runs, conversation.id)
+        return reply.send(await listReplyChanges(db, { orgId: session.org.id, conversation, checkpointId }))
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  app.post(
+    '/api/conversations/:id/checkpoints/:checkpointId/undo',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        const checkpointId = paramValue(request.params, 'checkpointId')
+        if (!checkpointId) throw new BadRequestError('checkpoint id is required')
+        const overwrite = (request.body as { overwrite?: unknown } | null)?.overwrite ?? []
+        if (!Array.isArray(overwrite) || !overwrite.every((path) => typeof path === 'string')) {
+          throw new BadRequestError('overwrite must be a list of file paths')
+        }
+        refuseWhileRunning(conversation.id, 'stop it before undoing')
+        const target = { orgId: session.org.id, conversation, checkpointId }
+        if (await otherChatRunningHere(db, target, (id) => deps.runs?.get(id) !== undefined)) {
+          throw new ConflictError('another chat is working in this folder; wait for it to finish, then undo')
+        }
+        const result = await undoReply(db, {
+          orgId: session.org.id,
+          conversation,
+          checkpointId,
+          overwrite: overwrite as string[],
+        })
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.checkpointUndo,
+          targetType: 'checkpoint',
+          targetId: checkpointId,
+          metadata: {
+            conversationId: conversation.id,
+            restored: result.restored.length,
+            deleted: result.deleted.length,
+            notRestored: result.notRestored.length,
+            overwrite: overwrite.length,
+          },
+          ip: clientIp(request),
+        })
+        return reply.send(result)
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
   app.post(
     '/api/conversations/:id/checkpoints/:checkpointId/rewind',
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -98,20 +189,7 @@ export function registerCheckpointRoutes(
         )
         const checkpointId = paramValue(request.params, 'checkpointId')
         if (!checkpointId) throw new BadRequestError('checkpoint id is required')
-        const activeRun = deps.runs?.get(conversation.id)
-        if (activeRun) {
-          // A finished run still registered is inside its finishing
-          // span — its checkpoint entries are still being written — so
-          // the refusal stands, but "stop it" would be a lie: the run
-          // already finished, and cancelling a finished run is a
-          // no-op. Say what is actually true: it is still saving, and
-          // the state clears on its own in a moment.
-          throw new ConflictError(
-            activeRun.isFinished()
-              ? 'a run for this conversation just finished and is still saving; wait a moment and try again'
-              : 'a run is active for this conversation; stop it before rewinding',
-          )
-        }
+        refuseWhileRunning(conversation.id, 'stop it before rewinding')
         // No access is built here: performRewind roots each affected
         // checkpoint's restores at that checkpoint's own stored
         // capture-time cwd, because a rewound range can span a

@@ -494,6 +494,8 @@ describe('run-start snapshot', () => {
       files: new Map(),
       knownFiles: new Set(),
       skippedPrefixes: [],
+      listedDirs: new Set(),
+      names: new Set(),
     }
     const tracker = new CheckpointTracker(access, '/work', undefined, Promise.resolve(partial))
     await tracker.observe('write', { path: 'a.txt', content: 'newer' })

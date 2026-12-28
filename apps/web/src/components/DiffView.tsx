@@ -51,17 +51,17 @@ function splitLines(text: string): string[] {
 
 /**
  * Line diff between `before` and `after`, as unified hunks with 3 lines of
- * context. A longest-common-subsequence table drives it; inputs over 500
- * lines each fall back to a single whole-file hunk (all removals, then all
+ * context. A longest-common-subsequence table drives it; inputs over
+ * `maxLines` (500) lines fall back to a single whole-file hunk (all removals, then all
  * additions) so a huge file cannot wedge the UI with an O(n·m) table.
  */
-export function computeUnifiedDiff(before: string, after: string): DiffHunk[] {
+export function computeUnifiedDiff(before: string, after: string, maxLines = 500): DiffHunk[] {
   const oldLines = splitLines(before)
   const newLines = splitLines(after)
   const context = 3
 
   // Whole-file fallback for large inputs.
-  if (oldLines.length > 500 || newLines.length > 500) {
+  if (oldLines.length > maxLines || newLines.length > maxLines) {
     const lines: DiffLine[] = [
       ...oldLines.map((text): DiffLine => ({ type: '-', text })),
       ...newLines.map((text): DiffLine => ({ type: '+', text })),

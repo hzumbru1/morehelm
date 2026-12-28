@@ -118,6 +118,7 @@ import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
+import { ReplyChangesCard } from './ReplyChangesCard.js'
 import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
@@ -2567,6 +2568,16 @@ export function Chat({
     />
   )
 
+  // A run's change card goes under its reply: the last message before the
+  // next prompt. It renders nothing when the run changed no files.
+  const changesUnder = new Map<string, ConversationCheckpoint[]>()
+  for (const [anchorId, list] of checkpointsAfter) {
+    let index = messages.findIndex((message) => message.id === anchorId)
+    while (messages[index + 1] && messages[index + 1]!.role !== 'user') index += 1
+    const replyId = messages[index]!.id
+    changesUnder.set(replyId, [...(changesUnder.get(replyId) ?? []), ...list])
+  }
+
   // A device run loads whatever that device's own sync delivered (#50/#71).
   const mcpRemoteDevice = device?.kind === 'open-terminal'
 
@@ -3268,6 +3279,18 @@ export function Chat({
                   </div>
                 ) : null}
                 {message.role === 'assistant' ? renderSources(message.parts) : null}
+                {(changesUnder.get(message.id) ?? []).map((checkpoint) => (
+                  <ReplyChangesCard
+                    key={checkpoint.id}
+                    checkpoint={checkpoint}
+                    canAct={!conversation.sharedWithMe}
+                    running={running}
+                    onUndone={() => {
+                      void reloadCheckpoints()
+                      setFilesRefreshKey((key) => key + 1)
+                    }}
+                  />
+                ))}
                 {memorySuggestions.has(message.id) ? (
                   <SectionCard
                     title="Remember this?"
