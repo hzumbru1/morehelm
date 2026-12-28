@@ -56,7 +56,7 @@ export function deviceState(
   const problem = agentProblem(error, mine)
   if (problem) return { dot: 'unknown', label: 'Needs attention', ...problem }
   if (health ? !ANSWERED.test(error) && !(health.reachable ?? device.status !== 'offline') : device.status === 'offline') {
-    return { dot: 'offline', label: 'Offline', next: 'Turn it on and check that it is connected to the network.' }
+    return { dot: 'offline', label: 'Offline', next: 'MoreHelm can’t reach it. Check that it is on, connected, and that its firewall lets the hub in.' }
   }
   if (health) {
     return { dot: 'unknown', label: 'Needs attention', next: `${NOT_WORKING}. Open Details to see why.` }

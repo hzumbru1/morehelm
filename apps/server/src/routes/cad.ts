@@ -58,6 +58,7 @@ import {
   isArtifactEditable,
   persistModel3dOutputs,
   requireVisibleArtifactRow,
+  glbInMillimetres,
 } from './artifacts.js'
 
 const MCP_PROTOCOL_VERSION = '2025-03-26'
@@ -582,7 +583,7 @@ export function registerCadRoutes(
 
             let output: CadRunOutput
             if (format === 'glb') {
-              output = { glb: rawBytes, parts: [] }
+              output = { glb: glbInMillimetres(rawBytes), parts: [] }
             } else {
               const converted = await cadRunner.convertModel({
                 filename: safeFilename,

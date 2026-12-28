@@ -330,6 +330,8 @@ export function computeCameraPresetPose(input: {
   size: Model3dVec3
   fovDeg?: number
   aspect?: number
+  /** The model's up axis. CAD uses Z, glTF uses Y. */
+  up?: 'y' | 'z'
 }): Model3dCameraPose {
   const fovDeg = Number.isFinite(input.fovDeg) && (input.fovDeg ?? 0) > 1 ? input.fovDeg! : 45
   const aspect = Number.isFinite(input.aspect) && (input.aspect ?? 0) > 0.1 ? input.aspect! : 1.5
@@ -358,6 +360,9 @@ export function computeCameraPresetPose(input: {
       dir = { x: 1, y: 0.8, z: 1 }
       break
   }
+
+  // Same views for a Z-up model: what was up becomes Z, what faced the viewer -Y.
+  if (input.up === 'z') dir = { x: dir.x, y: -dir.z, z: dir.y }
 
   const len = Math.hypot(dir.x, dir.y, dir.z) || 1
   const nx = dir.x / len
@@ -408,6 +413,21 @@ export function clampParameterValue(param: Model3dParameterDef, raw: number): nu
     return Math.max(lo, Math.min(hi, fallback))
   }
   return Math.max(lo, Math.min(hi, raw))
+}
+
+/** What a typed size becomes once the person has finished typing it. */
+export function commitParameterDraft(param: Model3dParameterDef, text: string, current: number): number {
+  const parsed = Number(text)
+  return text.trim() && Number.isFinite(parsed) ? clampParameterValue(param, parsed) : current
+}
+
+/**
+ * CAD models (built here, or converted from STEP, STL or 3MF) have Z up.
+ * A GLB file brought in as it is has Y up, as the glTF format says.
+ */
+export function model3dUpAxis(manifest: Model3dManifestLike): 'y' | 'z' {
+  const { stepBlobId, stlBlobId, threemfBlobId } = manifest.geometry
+  return manifest.source.engine === 'build123d' || stepBlobId || stlBlobId || threemfBlobId ? 'z' : 'y'
 }
 
 /** Build the initial parameter map from manifest parameter definitions. */
