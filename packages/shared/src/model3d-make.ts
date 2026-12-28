@@ -194,21 +194,39 @@ interface Piece {
   volume: number
 }
 
-/** The connected surfaces of a mesh. */
+/** The triangles that use each edge. */
+function edgeUsers(mesh: Model3dMesh): number[][] {
+  const users = new Map<string, number[]>()
+  const t = mesh.triangles
+  for (let i = 0; i < t.length; i += 3) {
+    for (let k = 0; k < 3; k += 1) {
+      const [a, b] = [t[i + k]!, t[i + ((k + 1) % 3)]!]
+      const key = a < b ? `${a},${b}` : `${b},${a}`
+      const list = users.get(key)
+      if (list) list.push(i)
+      else users.set(key, [i])
+    }
+  }
+  return [...users.values()]
+}
+
+/**
+ * The separate surfaces of a mesh: triangles joined across edges that exactly two of them share.
+ * Bodies that only touch, at a corner or along an edge, stay apart.
+ */
 function shells(mesh: Model3dMesh): (Piece & { min: V; max: V })[] {
-  const parent = [...Array(mesh.positions.length / 3).keys()]
+  const t = mesh.triangles
+  const parent = [...Array(t.length / 3).keys()]
   const find = (i: number): number => {
     while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!
     return i
   }
-  const t = mesh.triangles
-  for (let i = 0; i < t.length; i += 3) {
-    parent[find(t[i + 1]!)] = find(t[i]!)
-    parent[find(t[i + 2]!)] = find(t[i]!)
+  for (const users of edgeUsers(mesh)) {
+    if (users.length === 2) parent[find(users[0]! / 3)] = find(users[1]! / 3)
   }
   const groups = new Map<number, number[]>()
   for (let i = 0; i < t.length; i += 3) {
-    const root = find(t[i]!)
+    const root = find(i / 3)
     const list = groups.get(root)
     if (list) list.push(i)
     else groups.set(root, [i])
@@ -248,18 +266,9 @@ function solidPieces(mesh: Model3dMesh): Piece[] {
   return solids
 }
 
-/** Edges that do not join exactly two triangles: the surface has holes or folds. */
-function isOpen(mesh: Model3dMesh, starts?: number[]): boolean {
-  const count = new Map<string, number>()
-  const t = mesh.triangles
-  for (const i of starts ?? Array.from({ length: t.length / 3 }, (_, n) => n * 3)) {
-    for (let k = 0; k < 3; k += 1) {
-      const [a, b] = [t[i + k]!, t[i + ((k + 1) % 3)]!]
-      const key = a < b ? `${a},${b}` : `${b},${a}`
-      count.set(key, (count.get(key) ?? 0) + 1)
-    }
-  }
-  return [...count.values()].some((n) => n !== 2)
+/** A surface with a hole or a fold: some edge of it is not shared by exactly two of its triangles. */
+function isOpen(mesh: Model3dMesh, starts: number[]): boolean {
+  return edgeUsers({ ...mesh, triangles: starts.flatMap((i) => mesh.triangles.slice(i, i + 3)) }).some((u) => u.length !== 2)
 }
 
 /* ---------------------------------------------------------------- ray casts */
@@ -456,14 +465,17 @@ export function checkModel3dPrint(input: Model3dMesh[], options: Model3dPrintOpt
 
   meshes.forEach((mesh, m) => {
     const tris = lists[m]!
-    if (isOpen(mesh)) openParts.push(mesh.name)
+    if (shells(mesh).some((shell) => isOpen(mesh, shell.triangles))) openParts.push(mesh.name)
     for (const piece of solidPieces(mesh)) {
       let low = Infinity
       for (const i of piece.triangles) {
         for (let k = 0; k < 3; k += 1) low = Math.min(low, mesh.positions[mesh.triangles[i + k]! * 3 + 2]!)
       }
       if (low - bed <= BED_TOLERANCE_MM) continue
-      floating.push({ part: mesh.name, aboveMm: round1(low - bed) })
+      const above = round1(low - bed)
+      const known = floating.find((f) => f.part === mesh.name)
+      if (known) known.aboveMm = Math.min(known.aboveMm, above)
+      else floating.push({ part: mesh.name, aboveMm: above })
       for (const i of piece.triangles) {
         for (let k = 0; k < 3; k += 1) mark(marks.floating, vertex(mesh, mesh.triangles[i + k]!))
       }

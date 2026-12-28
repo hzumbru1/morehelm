@@ -196,3 +196,21 @@ test('a small hole in a big panel is not called a plain rectangle', () => {
   assert.equal(model3dCutList([panel])[0]!.rectangle, false)
   assert.equal(model3dCutList([box('q', [2000, 2000, 2000], [2600, 2300, 2003], 37)])[0]!.rectangle, true)
 })
+
+test('boards that touch along an edge in one mesh stay separate boards, with no false holes', () => {
+  // A shelf as an uploaded STL gives it: one mesh, the sides standing on the base, corners shared.
+  const shelf = meshOf(
+    's',
+    boxPoints([0, 0, 0], [600, 300, 18]),
+    boxPoints([0, 0, 18], [18, 300, 418]),
+    boxPoints([582, 0, 18], [600, 300, 418]),
+  )
+  assert.deepEqual(model3dCutList([shelf]).map((r) => [r.qty, r.lengthMm, r.widthMm, r.thicknessMm, r.rectangle]), [
+    [1, 600, 300, 18, true],
+    [2, 400, 300, 18, true],
+  ])
+  const report = checkModel3dPrint([shelf], options)
+  assert.deepEqual(report.openParts, [])
+  // One line per part, not one per loose piece.
+  assert.deepEqual(report.floating, [{ part: 's', aboveMm: 18 }])
+})
