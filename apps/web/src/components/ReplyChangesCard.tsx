@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ConversationCheckpoint, ReplyChange, UndoResult } from '@morehelm/shared'
+import type { DiffComment } from '../diff-comments.js'
 import { errorMessage, listReplyChanges, undoReply } from '../api.js'
 import { Banner, Button, ButtonGroup, Dialog, SectionCard, Tag } from '../ui/index.js'
 import { computeUnifiedDiff, DiffView } from './DiffView.js'
@@ -25,13 +26,15 @@ interface ReplyChangesCardProps {
   running: boolean
   /** Files on the device were restored. */
   onUndone: () => void
+  /** Absent when the chat cannot be written to. */
+  onComment?: (comment: DiffComment) => void
 }
 
 /**
  * The card under a reply that changed files (see docs/checkpoints.md):
  * how much changed, the diff, and an undo for this reply's files only.
  */
-export function ReplyChangesCard({ checkpoint, canAct, running, onUndone }: ReplyChangesCardProps) {
+export function ReplyChangesCard({ checkpoint, canAct, running, onUndone, onComment }: ReplyChangesCardProps) {
   const [mode, setMode] = useState<'review' | 'undo' | null>(null)
   const [changes, setChanges] = useState<ReplyChange[] | null>(null)
   const [result, setResult] = useState<UndoResult | null>(null)
@@ -238,7 +241,7 @@ export function ReplyChangesCard({ checkpoint, canAct, running, onUndone }: Repl
                     {before === null ? 'New empty file.' : after === null ? 'Empty file deleted.' : 'Only line endings differ.'}
                   </p>
                 ) : (
-                  <DiffView hunks={hunks} filePath={relative(change.path)} />
+                  <DiffView hunks={hunks} filePath={relative(change.path)} onComment={onComment} />
                 )}
               </div>
             )

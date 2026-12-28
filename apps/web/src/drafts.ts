@@ -3,10 +3,13 @@
  * switching chats or reloading does not lose it. Cleared on sign-out.
  */
 import type { ChatAttachment } from '@morehelm/shared'
+import type { DiffComment } from './diff-comments.js'
 
 export interface Draft {
   text: string
   attachments: ChatAttachment[]
+  /** Diff line comments waiting to go with the next message. */
+  comments?: DiffComment[]
 }
 
 const PREFIX = 'morehelm.draft.'
@@ -17,6 +20,7 @@ export function loadDraft(userId: string, chatId: string, store: Storage = local
     return {
       text: typeof saved.text === 'string' ? saved.text : '',
       attachments: Array.isArray(saved.attachments) ? saved.attachments : [],
+      ...(Array.isArray(saved.comments) && saved.comments.length > 0 ? { comments: saved.comments } : {}),
     }
   } catch {
     return { text: '', attachments: [] }
@@ -26,7 +30,7 @@ export function loadDraft(userId: string, chatId: string, store: Storage = local
 export function saveDraft(userId: string, chatId: string, draft: Draft, store: Storage = localStorage): void {
   const key = `${PREFIX}${userId}.${chatId}`
   try {
-    if (draft.text || draft.attachments.length > 0) store.setItem(key, JSON.stringify(draft))
+    if (draft.text || draft.attachments.length > 0 || draft.comments?.length) store.setItem(key, JSON.stringify(draft))
     else store.removeItem(key)
   } catch {
     // A full or blocked store only costs the draft its persistence.

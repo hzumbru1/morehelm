@@ -6,7 +6,7 @@
  * harness is deterministic and is limited to tests or explicitly enabled
  * development; the ACP harness is the real agent bridge and stays optional.
  */
-import type { HarnessId, PromptEffort, StreamEvent } from '@morehelm/shared'
+import type { HarnessId, PromptEffort, StreamEvent, QuestionAnswers } from '@morehelm/shared'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import {
   AcpHarness,
@@ -112,6 +112,8 @@ export interface HarnessStartInput {
 export interface HarnessRun {
   start(input: HarnessStartInput, emit: (event: StreamEvent) => void): Promise<void>
   respondPermission(requestId: string, optionId: string): void
+  /** Answer a `question.request`; null skips it. */
+  respondQuestion?(requestId: string, answers: QuestionAnswers | null): 'ok' | 'invalid' | 'gone'
   prepare?(input: HarnessStartInput, emit: (event: StreamEvent) => void): Promise<void>
   dispose?(): Promise<void>
   cancel(): void

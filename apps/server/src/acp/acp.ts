@@ -37,6 +37,8 @@ import {
   type ActiveSession,
   type ClientConnection,
   type ContentBlock,
+  type CreateElicitationRequest,
+  type CreateElicitationResponse,
   type Implementation,
   type InitializeResponse,
   type RequestPermissionRequest,
@@ -53,12 +55,15 @@ import type {
   DeviceSandboxMode,
   HarnessId,
   PromptEffort,
+  QuestionAnswers,
+  QuestionOutcome,
   StreamEvent,
   Usage,
 } from '@morehelm/shared'
 import { reportedContextSize } from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
+import { answerContent, parseQuestions, type ParsedQuestion } from './questions.js'
 import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
 import type {
   AcpSessionCheckout,
@@ -131,6 +136,12 @@ export interface AcpHarnessOptions {
    * persist inside a warm process.
    */
   allowPoolReturn?: boolean
+  /**
+   * Set when a person can answer the agent's questions: the hub then offers
+   * ACP form elicitation and waits this long before the agent carries on
+   * unanswered. Unset runs have nobody to ask.
+   */
+  questionTimeoutMs?: number
   /** Per-conversation tool approval mode (`ask` | `auto_sandbox` | `auto_all`). */
   approvalMode?: ConversationApprovalMode
   /** Sandbox mode of the target device (`none` | `read-only` | `workspace`). */
@@ -760,6 +771,7 @@ export interface AcpSessionTurnHandlers {
   onStderr(text: string): void
   onConnectionClosed(): void
   onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse>
+  onElicitation(params: CreateElicitationRequest): Promise<CreateElicitationResponse>
 }
 
 interface AcpSessionEventBridge {
@@ -1032,6 +1044,15 @@ export class AcpHarness implements HarnessRun {
   private session: ActiveSession | null = null
   private emit: ((event: StreamEvent) => void) | null = null
   private readonly pending = new Map<string, PendingPermission>()
+  private readonly questions = new Map<
+    string,
+    {
+      parsed: ParsedQuestion[]
+      timer: ReturnType<typeof setTimeout>
+      resolve: (response: CreateElicitationResponse) => void
+    }
+  >()
+  private questionSeq = 0
   private readonly toolTitles = new Map<string, string>()
   private readonly toolNames = new Map<string, string>()
   /** Only real `update.name` values (never `title`), used by plan-mode checks. */
@@ -1178,8 +1199,19 @@ export class AcpHarness implements HarnessRun {
     pending.resolve(optionId)
   }
 
+  respondQuestion(requestId: string, answers: QuestionAnswers | null): 'ok' | 'invalid' | 'gone' {
+    const question = this.questions.get(requestId)
+    if (!question) return 'gone'
+    const content = answers === null ? {} : answerContent(question.parsed, answers)
+    if (!content) return 'invalid'
+    this.settleQuestion(requestId, answers === null ? 'skipped' : 'answered', { action: 'accept', content })
+    return 'ok'
+  }
+
   cancel(): void {
     if (this.finished || this.cancelled) return
+    // Before `cancelled` flips, so the card is closed in the chat.
+    this.cancelQuestions()
     this.cancelled = true
     this.resolvePending(CANCEL_OPTION)
 
@@ -1253,6 +1285,7 @@ export class AcpHarness implements HarnessRun {
         this.signalStop()
       },
       onPermissionRequest: (params) => this.onPermissionRequest(params),
+      onElicitation: (params) => this.onElicitation(params),
     }
   }
 
@@ -1368,6 +1401,10 @@ export class AcpHarness implements HarnessRun {
         : Promise.resolve({ outcome: { outcome: 'cancelled' } }),
     )
 
+    clientApp.onRequest(CLIENT_METHODS.elicitation_create, (context) =>
+      bridge.handlers ? bridge.handlers.onElicitation(context.params) : Promise.resolve({ action: 'cancel' }),
+    )
+
     const stream = ndJsonStream(toWritable(proc.stdin), toReadable(proc.stdout))
     const connection = clientApp.connect(stream)
     this.connection = connection
@@ -1388,6 +1425,9 @@ export class AcpHarness implements HarnessRun {
           // Agents must not send the update without the advertisement,
           // so without this line a run could compact silently.
           session: { compaction: {} },
+          // Only when someone can answer: without it the agent is told
+          // the question couldn't be shown and carries on by itself.
+          ...(this.options.questionTimeoutMs === undefined ? {} : { elicitation: { form: {} } }),
         },
         clientInfo: { name: 'morehelm', version: '0.0.0' },
       }),
@@ -1774,6 +1814,47 @@ export class AcpHarness implements HarnessRun {
   }
 
   // -- ACP callbacks ------------------------------------------------------
+
+  private onElicitation(params: CreateElicitationRequest): Promise<CreateElicitationResponse> {
+    const timeoutMs = this.options.questionTimeoutMs
+    if (this.finished || this.cancelled) return Promise.resolve({ action: 'cancel' })
+    const parsed =
+      timeoutMs !== undefined && params.mode === 'form' && 'requestedSchema' in params
+        ? parseQuestions(params.requestedSchema)
+        : []
+    if (parsed.length === 0) return Promise.resolve({ action: 'decline' })
+
+    const id = `question-${++this.questionSeq}`
+    const answer = new Promise<CreateElicitationResponse>((resolve) => {
+      // An empty accept, not a decline: OpenCode ends the whole turn on a decline.
+      const timer = setTimeout(
+        () => this.settleQuestion(id, 'expired', { action: 'accept', content: {} }),
+        timeoutMs,
+      )
+      timer.unref?.()
+      this.questions.set(id, { parsed, timer, resolve })
+    })
+    this.emitEvent({
+      type: 'question.request',
+      id,
+      questions: parsed.map(({ type: _type, customKey: _customKey, ...question }) => question),
+      expiresAt: new Date(Date.now() + (timeoutMs ?? 0)).toISOString(),
+    })
+    return answer
+  }
+
+  private settleQuestion(id: string, outcome: QuestionOutcome, response: CreateElicitationResponse): void {
+    const question = this.questions.get(id)
+    if (!question) return
+    this.questions.delete(id)
+    clearTimeout(question.timer)
+    this.emitEvent({ type: 'question.resolved', id, outcome })
+    question.resolve(response)
+  }
+
+  private cancelQuestions(): void {
+    for (const id of [...this.questions.keys()]) this.settleQuestion(id, 'cancelled', { action: 'cancel' })
+  }
 
   private async onPermissionRequest(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     if (this.finished || this.cancelled) {
@@ -2316,6 +2397,7 @@ export class AcpHarness implements HarnessRun {
       event.type === 'tool.result' ||
       event.type === 'permission.request' ||
       event.type === 'permission.auto_approved' ||
+      event.type === 'question.request' ||
       event.type === 'compaction'
     ) {
       this.emittedTurnOutput = true
@@ -2340,7 +2422,8 @@ export class AcpHarness implements HarnessRun {
       this.stallTimer = null
     }
     const timeoutMs = this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
-    if (!(timeoutMs > 0) || this.finished || this.cancelled) return
+    // Silence while the person is reading a question is not a stuck agent.
+    if (!(timeoutMs > 0) || this.finished || this.cancelled || this.questions.size > 0) return
     this.stallTimer = setTimeout(() => {
       this.stallTimer = null
       const silence =
@@ -2412,6 +2495,7 @@ export class AcpHarness implements HarnessRun {
 
   private async shutdown(): Promise<void> {
     this.resolvePending(CANCEL_OPTION)
+    this.cancelQuestions()
     this.detachSessionTurn?.()
     this.detachSessionTurn = null
     if (this.cancelTimer) {

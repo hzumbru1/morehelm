@@ -125,6 +125,8 @@ import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ReplyChangesCard } from './ReplyChangesCard.js'
+import { QuestionCard, type QuestionRequest } from './QuestionCard.js'
+import { formatDiffComments, type DiffComment } from '../diff-comments.js'
 import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
@@ -443,6 +445,7 @@ export function Chat({
   /** The prompt on its way to the hub. */
   const sendingRef = useRef<Promise<unknown> | null>(null)
   const [permission, setPermission] = useState<PermissionState | null>(null)
+  const [questions, setQuestions] = useState<QuestionRequest[]>([])
   /** The hub's own desktop-approval card, while a run waits on it. */
   const [computerApproval, setComputerApproval] = useState<ComputerApprovalState | null>(null)
   /** How the last desktop card ended, when that isn't obvious from the run. */
@@ -464,6 +467,7 @@ export function Chat({
   const draftOwner = conversation.ephemeral ? undefined : currentUserId
   const [savedDraft] = useState(() => (draftOwner ? loadDraft(draftOwner, conversation.id) : null))
   const [input, setInput] = useState(savedDraft?.text ?? '')
+  const [diffComments, setDiffComments] = useState<DiffComment[]>(savedDraft?.comments ?? [])
   // Fork-to-continue (shared conversations are read-only): the target must be
   // one of the signed-in user's runnable devices (owned or full-access grant).
   const runnableForkDevices = useMemo(
@@ -818,8 +822,8 @@ export function Chat({
   const [attachError, setAttachError] = useState('')
   const [attaching, setAttaching] = useState(false)
   useEffect(() => {
-    if (draftOwner) saveDraft(draftOwner, conversation.id, { text: input, attachments: pendingAttachments })
-  }, [draftOwner, conversation.id, input, pendingAttachments])
+    if (draftOwner) saveDraft(draftOwner, conversation.id, { text: input, attachments: pendingAttachments, comments: diffComments })
+  }, [draftOwner, conversation.id, input, pendingAttachments, diffComments])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   /** Bump to reload the file tree and git status after a run finishes. */
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
@@ -1056,6 +1060,7 @@ export function Chat({
     replyRef.current = EMPTY_REPLY_TIMELINE
     pendingReplyRef.current = null
     setPermission(null)
+    setQuestions([])
     setComputerApproval(null)
     setComputerApprovalNotice('')
     setUsage(null)
@@ -1674,13 +1679,17 @@ export function Chat({
   }
 
   /** Add to the server's queue behind the reply that is running. */
-  async function queuePrompt(text: string, attachments: ChatAttachment[]) {
+  async function queuePrompt(
+    text: string,
+    attachments: ChatAttachment[],
+    options: { context?: string; comments?: DiffComment[] } = {},
+  ) {
     setError('')
     const generation = streamGenerationRef.current
     try {
       const result = await sendPrompt(
         conversation.id,
-        text,
+        [options.context, text].filter(Boolean).join('\n\n'),
         attachments.map((attachment) => attachment.id),
         { whileBusy: 'queue' },
       )
@@ -1694,6 +1703,7 @@ export function Chat({
       setError(errorMessage(err))
       setInput((current) => restoredDraft(text, current))
       setPendingAttachments((current) => [...attachments, ...current])
+      setDiffComments((current) => [...(options.comments ?? []), ...current])
     }
   }
 
@@ -1783,6 +1793,7 @@ export function Chat({
     setBusyNotice(false)
     // Nobody is waiting for an answer any more.
     setPermission(null)
+    setQuestions([])
     setComputerApproval(null)
     closeStreamRef.current?.()
     closeStreamRef.current = null
@@ -1855,6 +1866,12 @@ export function Chat({
           args: event.args,
           allowForChatEligible: event.allowForChatEligible === true,
         })
+        break
+      case 'question.request':
+        setQuestions((current) => [...current.filter((q) => q.id !== event.id), event])
+        break
+      case 'question.resolved':
+        setQuestions((current) => current.filter((q) => q.id !== event.id))
         break
       case 'computer_use.approval_request':
         setComputerApprovalNotice('')
@@ -2217,13 +2234,16 @@ export function Chat({
     }
   }
 
+  const canComment = !conversation.archivedAt && !conversation.sharedWithMe
+  const addDiffComment = (comment: DiffComment) => setDiffComments((current) => [...current, comment])
+
   async function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = input.trim()
     const attachments = pendingAttachments
     const action = composerSubmitAction({
       text,
-      attachmentCount: attachments.length,
+      attachmentCount: attachments.length + diffComments.length,
       running: runningRef.current,
     })
     // Temporary chats have no server queue; the message waits in the box.
@@ -2235,18 +2255,22 @@ export function Chat({
     setInput('')
     setPendingAttachments([])
     // A slash command must stay at the start of the message.
-    const about = modelSelection && !text.startsWith('/') ? describeModel3dSelection(modelSelection) : undefined
-    if (action === 'queue') await queuePrompt(about ? `${about}\n\n${text}` : text, attachments)
-    else await submitPromptText(text, attachments, { context: about })
+    const slash = text.startsWith('/')
+    const about = modelSelection && !slash ? describeModel3dSelection(modelSelection) : ''
+    const comments = slash ? [] : diffComments
+    if (!slash) setDiffComments([])
+    const context = [formatDiffComments(comments), about].filter(Boolean).join('\n\n')
+    if (action === 'queue') await queuePrompt(text, attachments, { context, comments })
+    else await submitPromptText(text, attachments, { context, comments })
   }
 
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string } = {},
+    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string; comments?: DiffComment[] } = {},
   ) {
-    if ((!text && attachments.length === 0) || runningRef.current) return
-    const sent = options.context ? `${options.context}\n\n${text}` : text
+    if ((!text && !options.context && attachments.length === 0) || runningRef.current) return
+    const sent = [options.context, text].filter(Boolean).join('\n\n')
 
     // A follow that is still opening would show this run twice.
     closeStreamRef.current?.()
@@ -2258,6 +2282,7 @@ export function Chat({
     pendingReplyRef.current = null
     promptIdRef.current = options.startedPromptId ?? null
     setPermission(null)
+    setQuestions([])
     setComputerApproval(null)
     setComputerApprovalNotice('')
     setUsage(null)
@@ -2328,6 +2353,7 @@ export function Chat({
       setMessages((current) => current.filter((message) => message.id !== optimisticId))
       setInput((current) => restoredDraft(text, current))
       setPendingAttachments((current) => [...attachments, ...current])
+      setDiffComments((current) => [...(options.comments ?? []), ...current])
       // Refused because a reply is already running: show that one.
       if (!conversation.ephemeral) followActiveRun()
       return
@@ -2376,6 +2402,7 @@ export function Chat({
         replyRef.current = EMPTY_REPLY_TIMELINE
         setLiveParts([])
         setPermission(null)
+        setQuestions([])
         setComputerApproval(null)
         promptIdRef.current = null
         if (!runningRef.current) {
@@ -2439,6 +2466,7 @@ export function Chat({
     const request = permission
     if (!request) return
     setPermission(null)
+    setQuestions([])
     try {
       if (conversation.ephemeral) {
         await respondEphemeralPermission(conversation.id, request.id, optionId)
@@ -3515,6 +3543,7 @@ export function Chat({
                     checkpoint={checkpoint}
                     canAct={!conversation.sharedWithMe}
                     running={running}
+                    onComment={canComment ? addDiffComment : undefined}
                     onUndone={() => {
                       void reloadCheckpoints()
                       setFilesRefreshKey((key) => key + 1)
@@ -3599,7 +3628,7 @@ export function Chat({
               </div>
               <ReplyTimeline
                 parts={liveParts}
-                live={permission || computerApproval ? 'waiting' : 'running'}
+                live={permission || computerApproval || questions.length > 0 ? 'waiting' : 'running'}
                 renderText={(text, artifactOffset) =>
                   renderReplyText(text, 'streaming', artifactOffset)
                 }
@@ -3608,6 +3637,15 @@ export function Chat({
             </div>
           </article>
         ) : null}
+
+        {questions.map((request) => (
+          <QuestionCard
+            key={request.id}
+            conversationId={conversation.id}
+            request={request}
+            canAnswer={!conversation.sharedWithMe}
+          />
+        ))}
 
         {permission ? (
           <div className="permission" ref={permissionCardRef}>
@@ -3931,6 +3969,7 @@ export function Chat({
         onDrop={handleComposerDrop}
       >
         {pendingAttachments.length > 0 ||
+        diffComments.length > 0 ||
         activeProjectName ||
         computerUse ||
         browserBridge ||
@@ -3987,6 +4026,21 @@ export function Chat({
                 </button>
               </span>
             ) : null}
+            {diffComments.map((comment) => (
+              <span key={comment.id} className="pending-attachment" title={comment.text}>
+                <span className="diff-comment-chip">
+                  {comment.file.split('/').at(-1)}, {comment.lines}: {comment.text}
+                </span>
+                <button
+                  type="button"
+                  className="ghost small"
+                  aria-label={`Remove comment on ${comment.file}, ${comment.lines}`}
+                  onClick={() => setDiffComments((current) => current.filter((c) => c.id !== comment.id))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
             {pendingAttachments.map((attachment) => (
               <span key={attachment.id} className="pending-attachment">
                 {isPastedText(attachment.filename) ? 'Pasted text' : attachment.filename} ·{' '}
@@ -4267,7 +4321,7 @@ export function Chat({
                 </svg>
               </button>
             ) : null}
-            {!running || (!conversation.ephemeral && (input.trim() || pendingAttachments.length > 0)) ? (
+            {!running || (!conversation.ephemeral && (input.trim() || pendingAttachments.length > 0 || diffComments.length > 0)) ? (
               <button
                 type="submit"
                 className="composer-send-btn primary"
@@ -4275,7 +4329,7 @@ export function Chat({
                 title={running ? 'Queue behind this reply' : 'Send message'}
                 disabled={
                   Boolean(conversation.archivedAt) ||
-                  (!input.trim() && pendingAttachments.length === 0)
+                  (!input.trim() && pendingAttachments.length === 0 && diffComments.length === 0)
                 }
               >
                 <svg
@@ -4570,6 +4624,7 @@ export function Chat({
                 rootPath={conversation.cwd}
                 refreshKey={filesRefreshKey}
                 onClose={() => setWorkspaceOpen(false)}
+                onComment={canComment ? addDiffComment : undefined}
               />
             ) : workspaceTab === 'browser' && device && browserAvailable ? (
               <BrowserPanel

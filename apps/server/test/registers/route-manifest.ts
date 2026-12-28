@@ -279,6 +279,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/conversations/:id/messages/:messageId/branch', 'Non-destructive branch off a user message in the caller\'s own conversation.'),
   session('GET', '/api/conversations/:id/events', 'A conversation the caller may see; running a turn still belongs to its creator and their device.'),
   session('POST', '/api/conversations/:id/permissions/:requestId', 'The live run in the caller\'s own conversation.'),
+  session('POST', '/api/conversations/:id/questions/:requestId', 'The live run in the caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/cancel', 'The live run in the caller\'s own conversation.'),
 
   // routes/ephemeral.ts
