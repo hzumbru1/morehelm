@@ -41,6 +41,7 @@ import {
   type ContextBlockInput,
   type KnowledgeEntry,
   stripMemoryFences,
+  createChatTitleFilter,
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
   type ReplyTimeline,
@@ -208,6 +209,8 @@ import {
   findVisibleConversationRow,
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitleFromPrompt,
+  CHAT_TITLE_GUIDANCE,
+  sanitizeModelTitle,
   insertMessage,
   listMessageRows,
   materializeLegacyChainIfNeeded,
@@ -281,13 +284,16 @@ interface RunState {
   /** Current leaf message id for chaining assistant/system segments onto the active branch. */
   activeLeafMessageId: string
   /** Original prompt text & first attachment filename for first-turn smart title refinement. */
-  userPromptText: string
-  firstAttachmentFilename: string | undefined
   /**
    * Expected auto-generated title to match via CAS when refining after the
    * first assistant reply; null when the conversation was not auto-titled.
    */
   autoTitleInitial: string | null
+  /** Hides the reply's chat-title block before anything stores or streams it. */
+  titleFilter: ReturnType<typeof createChatTitleFilter>
+  /** The cleaned title from that block, when the model wrote one. */
+  modelTitle: string | null
+  titlePrefix: string
   finished: boolean
   /** Who/where this run is, for the run registry, history and notifications. */
   userId: string
@@ -497,6 +503,11 @@ export interface StartConversationRunInput {
    */
   runId?: string
   /**
+   * Set when the hub built the chat's title itself and the model's title may
+   * replace it, behind this prefix (research: `Research: `).
+   */
+  titlePrefix?: string
+  /**
    * Work to commit in the same transaction as the user message, after
    * every check that can refuse the run (#57). Regenerate passes its
    * truncation here: the harness is resolved, the device is reachable,
@@ -643,164 +654,6 @@ function isSingleUseAllowOption(
   const label = match.label.trim().toLowerCase()
   if (/(?:always|deny|reject|cancel|never)/.test(`${id} ${label}`)) return false
   return /(?:allow|approve|accept|once)/.test(`${id} ${label}`)
-}
-
-const GENERIC_HEADING_RE =
-  /^(?:overview|summary|introduction|intro|answer|response|reply|result|results|solution|explanation|plan|steps|notes|details|conclusion|tldr|tl;dr|next steps|background|context)$/i
-
-const GENERIC_PROMPT_TITLE_RE =
-  /^(?:hi|hello|hey|help|please help|can you help|could you help|check this|look at this|fix this|explain this|what is this|summarize this|review this|question|quick question|test|please look at the attached)\b/i
-
-const ECHO_OR_BOILERPLATE_REPLY_RE =
-  /(?:\(mock harness\)|\(fake acp agent\)|^here is the file\.\s*you said:|^you said:\s*"|^the tool call was rejected|^(?:i'?m sorry|sorry|i cannot|i can't|as an ai)\b)/i
-
-function truncateConversationTitle(raw: string, maxLen = 60): string | null {
-  const collapsed = raw.replace(/\s+/g, ' ').trim()
-  if (!collapsed) return null
-  if (collapsed.length <= maxLen) return collapsed.replace(/[.,;:!?-]+$/, '').trim() || collapsed
-  const slice = collapsed.slice(0, maxLen - 1)
-  const lastSpace = slice.lastIndexOf(' ')
-  const cut = lastSpace >= 24 ? slice.slice(0, lastSpace) : slice
-  return `${cut.replace(/[.,;:!?-]+$/, '').trim()}…`
-}
-
-const MAX_SMART_TITLE_REPLY_CHARS = 4_096
-const MAX_SMART_TITLE_LINE_CHARS = 512
-const MAX_SMART_TITLE_LINES = 24
-
-const SINGLE_FILLER_PREFIX_RE =
-  /^(?:sure|certainly|absolutely|of course|happy to help|great question|good question|here(?:'s| is| are)|below is|let(?:'s| me)|i(?:'ve| have| can| will|'ll)|to answer your question|in short|basically|overall|yes|no|okay|ok)(?=[,!:\s—-]|$)/i
-
-function stripMarkdownLinksLinear(raw: string): string {
-  let out = ''
-  let i = 0
-  while (i < raw.length) {
-    if (raw[i] === '[') {
-      const closeBracket = raw.indexOf(']', i + 1)
-      if (closeBracket > i + 1 && raw[closeBracket + 1] === '(') {
-        const closeParen = raw.indexOf(')', closeBracket + 2)
-        if (closeParen > closeBracket + 2) {
-          out += raw.slice(i + 1, closeBracket)
-          i = closeParen + 1
-          continue
-        }
-      }
-    }
-    out += raw[i]
-    i += 1
-  }
-  return out
-}
-
-function stripTrailingAtxHashesLinear(raw: string): string {
-  const trimmed = raw.trimEnd()
-  let end = trimmed.length
-  while (end > 0 && trimmed[end - 1] === '#') {
-    end -= 1
-  }
-  if (end < trimmed.length && end > 0 && /\s/.test(trimmed[end - 1]!)) {
-    return trimmed.slice(0, end).trimEnd()
-  }
-  return trimmed
-}
-
-function cleanInlineMarkdown(raw: string): string {
-  const bounded = raw.slice(0, MAX_SMART_TITLE_LINE_CHARS)
-  const withoutLinks = stripMarkdownLinksLinear(bounded)
-  const withoutMarks = withoutLinks.replace(/[*_`~]+/g, '')
-  const withoutTrailingHashes = stripTrailingAtxHashesLinear(withoutMarks)
-  return withoutTrailingHashes.replace(/\s+/g, ' ').trim()
-}
-
-function stripLeadingFillersLinear(raw: string): string {
-  let current = raw
-  for (let pass = 0; pass < 6; pass += 1) {
-    const match = SINGLE_FILLER_PREFIX_RE.exec(current)
-    if (!match) break
-    let nextIdx = match[0].length
-    while (nextIdx < current.length && /[,!:\s—-]/.test(current[nextIdx]!)) {
-      nextIdx += 1
-    }
-    if (nextIdx === match[0].length && nextIdx < current.length) break
-    current = current.slice(nextIdx)
-  }
-  return current.trim()
-}
-
-function extractBoundedNonFencedLines(assistantReply: string): string[] {
-  const bounded = assistantReply.slice(0, MAX_SMART_TITLE_REPLY_CHARS).replace(/\r\n?/g, '\n')
-  const rawLines = bounded.split('\n')
-  const lines: string[] = []
-  let inFence = false
-  for (const rawLine of rawLines) {
-    const trimmed = rawLine.trim()
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      inFence = !inFence
-      continue
-    }
-    if (inFence || trimmed.length === 0) continue
-    lines.push(trimmed.slice(0, MAX_SMART_TITLE_LINE_CHARS))
-    if (lines.length >= MAX_SMART_TITLE_LINES) break
-  }
-  return lines
-}
-
-/**
- * Refine a conversation's auto-generated title using both the opening user
- * prompt and the first assistant reply's leading heading or topic sentence,
- * with zero outbound network calls and strictly linear-time parsing.
- *
- * Returns null when neither input yields a clean title. Skips test/mock echo
- * and apology boilerplate so automated fixtures keep deterministic titles.
- */
-export function deriveSmartConversationTitle(
-  userPrompt: string,
-  assistantReply: string,
-  fallbackFilename?: string,
-): string | null {
-  const promptTitle = deriveConversationTitleFromPrompt(userPrompt, fallbackFilename)
-  const lines = extractBoundedNonFencedLines(assistantReply)
-  if (lines.length === 0) {
-    return promptTitle
-  }
-  const leadingSample = lines.slice(0, 4).join('\n').slice(0, MAX_SMART_TITLE_LINE_CHARS)
-  if (ECHO_OR_BOILERPLATE_REPLY_RE.test(leadingSample)) {
-    return promptTitle
-  }
-
-  // 1. Prefer a crisp leading Markdown heading (H1–H3) in the first few lines.
-  let headingCandidate: string | null = null
-  for (const line of lines.slice(0, 6)) {
-    const match = /^#{1,3}\s+(.+)$/.exec(line)
-    if (!match) continue
-    const cleaned = cleanInlineMarkdown(match[1] ?? '')
-    if (cleaned.length < 6 || GENERIC_HEADING_RE.test(cleaned)) continue
-    headingCandidate = truncateConversationTitle(cleaned)
-    if (headingCandidate) break
-  }
-  if (headingCandidate) return headingCandidate
-
-  // 2. Otherwise extract the first non-filler topic sentence and use it when
-  //    the prompt title is missing, generic, or very short.
-  const firstProseLine = lines.find((line) => !/^#{1,6}\s/.test(line) && !/^[-=_*]{3,}$/.test(line))
-  let topicCandidate: string | null = null
-  if (firstProseLine) {
-    const strippedBullet = firstProseLine.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '')
-    const cleaned = stripLeadingFillersLinear(cleanInlineMarkdown(strippedBullet))
-    const sentenceMatch = /^(.+?)(?:[.!?](?:\s|$)|$)/.exec(cleaned)
-    const sentence = (sentenceMatch?.[1] ?? cleaned).trim()
-    if (sentence.length >= 8 && !ECHO_OR_BOILERPLATE_REPLY_RE.test(sentence)) {
-      const capitalized = sentence.charAt(0).toUpperCase() + sentence.slice(1)
-      topicCandidate = truncateConversationTitle(capitalized)
-    }
-  }
-
-  if (!promptTitle) return topicCandidate
-  const promptLooksWeak =
-    promptTitle.length < 18 ||
-    GENERIC_PROMPT_TITLE_RE.test(promptTitle)
-  if (promptLooksWeak && topicCandidate) return topicCandidate
-  return promptTitle
 }
 
 const MAX_BRANCH_CONTEXT_CHARS = 24_000
@@ -1068,6 +921,7 @@ export function registerChatRoutes(
 
   async function finishRun(state: RunState): Promise<void> {
     if (state.finished) return
+    flushTitleFilter(state)
     // Revoking first, before `finished` flips, is what lets a waiting
     // computer-use card resolve into the run's stream: `emitInto` drops
     // everything after the finish, so the other order would leave the
@@ -1136,36 +990,18 @@ export function registerChatRoutes(
           [state.activeLeafMessageId, nowIso(), state.conversationId, state.orgId, state.userId],
         )
       }
-      // Refine auto-generated conversation title after the first assistant reply
-      // using an atomic compare-and-set on the initial auto-title so a manual
-      // rename by the user (before or during the run) is never overwritten.
-      if (
-        state.autoTitleInitial !== null &&
-        state.outcome !== 'cancelled' &&
-        state.outcome !== 'failed' &&
-        state.assistantText.trim().length > 0
-      ) {
-        const refinedTitle = deriveSmartConversationTitle(
-          state.userPromptText,
-          state.assistantText,
-          state.firstAttachmentFilename,
+      // Take the model's title after the first reply, with a compare-and-set on
+      // the automatic one so a rename by the user (before or during the run) is
+      // never overwritten. Without a title, the one from the first message stays.
+      if (state.autoTitleInitial !== null && state.modelTitle !== null) {
+        const title = `${state.titlePrefix}${state.modelTitle}`
+        const renamed = await db.run(
+          'UPDATE conversations SET title = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5 AND title = $6',
+          [title, nowIso(), state.conversationId, state.orgId, state.userId, state.autoTitleInitial],
         )
-        if (refinedTitle && refinedTitle !== state.autoTitleInitial) {
-          const renamed = await db.run(
-            'UPDATE conversations SET title = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5 AND title = $6',
-            [
-              refinedTitle,
-              nowIso(),
-              state.conversationId,
-              state.orgId,
-              state.userId,
-              state.autoTitleInitial,
-            ],
-          )
-          if (renamed > 0) {
-            state.conversationTitle = refinedTitle
-            if (state.registryEntry) state.registryEntry.conversationTitle = refinedTitle
-          }
+        if (renamed > 0) {
+          state.conversationTitle = title
+          if (state.registryEntry) state.registryEntry.conversationTitle = title
         }
       }
     } catch (err) {
@@ -1402,8 +1238,26 @@ export function registerChatRoutes(
       })
   }
 
+  /** Text the title filter still holds goes out before the reply ends. */
+  function flushTitleFilter(state: RunState): void {
+    const text = state.titleFilter.flush()
+    if (!text) return
+    const event: StreamEvent = { type: 'message.delta', text }
+    state.events.push(event)
+    recordInTimeline(state, event)
+    state.assistantText += text
+    broadcast(state.conversationId, event)
+  }
+
   function emitInto(state: RunState, event: StreamEvent): void {
     if (state.finished) return
+    if (event.type === 'message.delta') {
+      const text = state.titleFilter(event.text)
+      if (!text) return
+      event = { ...event, text }
+    } else if (event.type === 'done' || event.type === 'error') {
+      flushTitleFilter(state)
+    }
     let eventToEmit: StreamEvent = event
     if (event.type === 'permission.request') {
       // A permission request also precedes execution (the agent waits
@@ -2651,6 +2505,9 @@ export function registerChatRoutes(
         responseStyle: input.responseStyle,
       })
 
+      // Only a chat that nobody has named yet gets a title from the model.
+      const wantsTitle =
+        conversation.title === DEFAULT_CONVERSATION_TITLE || input.titlePrefix !== undefined
       // Single source of truth for prompt assembly and the context inspector (Slices 35 & 36).
       const contextInputs: ContextBlockInput[] = [
         {
@@ -2711,6 +2568,16 @@ export function registerChatRoutes(
               placement: 'preamble' as const,
               order: 45,
               content: MEMORY_AUTO_EXTRACT_GUIDANCE,
+            }]
+          : []),
+        ...(wantsTitle
+          ? [{
+              id: 'chat-title-guidance',
+              label: 'Chat title guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 47,
+              content: CHAT_TITLE_GUIDANCE,
             }]
           : []),
         ...(computerUseEnabled
@@ -2983,7 +2850,9 @@ export function registerChatRoutes(
       }
       const now = nowIso()
       const wasDefaultTitle = conversation.title === DEFAULT_CONVERSATION_TITLE
-      let autoTitleInitial: string | null = null
+      // A title the hub built itself (research) may be replaced by the model's.
+      let autoTitleInitial: string | null =
+        input.titlePrefix !== undefined ? conversation.title : null
       let storedParentMessageId: string | null = null
       const storeUserMessage = async (handle: Db) => {
         let parentId: string | null
@@ -3144,9 +3013,12 @@ export function registerChatRoutes(
         browserBridgeApprovalIds: new Set(),
         planMode: conversation.plan_mode === 1,
         activeLeafMessageId: userMessage.id,
-        userPromptText: text,
-        firstAttachmentFilename: attachmentRows[0]?.filename,
         autoTitleInitial,
+        titleFilter: createChatTitleFilter((body) => {
+          state.modelTitle ??= sanitizeModelTitle(body)
+        }),
+        modelTitle: null,
+        titlePrefix: input.titlePrefix ?? '',
         finished: false,
         userId: actor.userId,
         userName: actor.userName,

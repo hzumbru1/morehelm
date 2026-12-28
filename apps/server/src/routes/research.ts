@@ -184,6 +184,7 @@ export function registerResearchRoutes(
           scheduledTaskName: `Research (${depth}): ${truncateToUtf16Length(topic, 60)}`,
           ip: clientIp(request),
           runId,
+          titlePrefix: 'Research: ',
           timeZone: body.timeZone,
         })
       } catch (err) {

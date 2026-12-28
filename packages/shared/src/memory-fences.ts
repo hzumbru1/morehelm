@@ -28,12 +28,33 @@ export function isPendingMemory(memory: UserMemory): boolean {
 export function createMemoryFenceFilter(
   onFence: (lines: string[]) => void = () => {},
 ): (chunk: string) => string {
+  return createFenceFilter('memory', onFence)
+}
+
+/**
+ * The same for the ```chat-title block that names a chat. `flush` returns what
+ * is still held when the reply ends. A title is one line, so a block that runs
+ * past two is given back as text instead of swallowing the reply.
+ */
+export function createChatTitleFilter(
+  onFence: (lines: string[]) => void = () => {},
+): ((chunk: string) => string) & { flush: () => string } {
+  return createFenceFilter('chat-title', onFence, 2)
+}
+
+function createFenceFilter(
+  language: string,
+  onFence: (lines: string[]) => void,
+  maxBodyLines = Infinity,
+): ((chunk: string) => string) & { flush: () => string } {
   let open: MarkdownFence | null = null
+  /** The hidden block so far, as written, in case it has to be given back. */
+  let held = ''
   let body: string[] | null = null
   let line = ''
   /** How much of `line` was already returned. */
   let sent = 0
-  return (chunk) => {
+  const filter = (chunk: string) => {
     let text = ''
     for (const piece of chunk.split(/(?<=\n)/)) {
       line += piece
@@ -45,23 +66,44 @@ export function createMemoryFenceFilter(
         continue
       }
       const bare = line.replace(/\r?\n$/, '')
-      const inMemory = body !== null
+      const hidden = body !== null
       if (open) {
         if (isMarkdownFenceClose(bare, open.char, open.length)) {
           if (body) onFence(body)
           open = null
           body = null
-        } else body?.push(bare)
+        } else if (body) {
+          body.push(bare)
+          held += line
+          if (body.length > maxBodyLines) {
+            text += held
+            body = null
+          }
+        }
       } else {
         open = matchMarkdownFence(bare)
-        if (open?.char === '`' && open.info.toLowerCase() === 'memory') body = []
+        if (open?.char === '`' && open.info.toLowerCase() === language) {
+          body = []
+          held = line
+        }
       }
-      if (!inMemory && !body) text += line.slice(sent)
+      if (!hidden && !body) text += line.slice(sent)
       line = ''
       sent = 0
     }
     return text
   }
+  return Object.assign(filter, {
+    flush: () => {
+      // The added line end lets the filter judge the last line.
+      let text = line ? filter('\n').slice(0, -1) : ''
+      if (body && body.length > 1 && maxBodyLines !== Infinity) {
+        text += held.replace(/\n$/, '')
+        body = null
+      }
+      return text
+    },
+  })
 }
 
 /** A reply as people should read it: without its memory fences. */

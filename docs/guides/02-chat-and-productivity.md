@@ -62,6 +62,9 @@ Opening MoreHelm or clicking **+ New conversation** lands directly on a calm, ce
 - **On a phone:** one button opens Computer, Model and Mode together.
 - **Dictate & Send / Stop:** Click the compact microphone icon for local Whisper (`LOCAL_TRANSCRIBE_URL/CMD`) or browser Web Speech dictation, and press **Enter** or click **↑** to send (**■** to stop).
 
+### Chat Titles
+A new chat is first named after your first message. The model that answers then writes a short title of a few words, which replaces it after the first reply. If the model gives none, the first-message name stays. A title you set yourself with **Rename** is never changed. Research chats keep `Research:` in front, and scheduled tasks use the task name.
+
 ### Visual Folder Picker, Attachments & Turn Controls
 - **Visual Folder Picker:** Click **Computer → Change…** (or **Browse…** in the right Workspace Panel's **Overview** tab) to browse remote directories visually instead of typing paths by hand.
 

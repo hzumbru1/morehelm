@@ -41,7 +41,6 @@ import type { Db } from '../src/db.js'
 import { newId, nowIso } from '../src/db.js'
 import { offboardLiveMemberWork } from '../src/member-cleanup.js'
 import {
-  deriveSmartConversationTitle,
   isChatAllowlistEligibleTool,
   pickAllowOnceOptionId,
 } from '../src/routes/chat.js'
@@ -989,71 +988,8 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     expect(backBody.messages[0]!.branchCount).toBe(2)
   })
 
-  it('refines auto-generated conversation titles intelligently without overwriting manual user renames', async () => {
-    // Unit cases for deriveSmartConversationTitle.
-    expect(
-      deriveSmartConversationTitle(
-        'can you help with this?',
-        '# PostgreSQL Partition Pruning Guide\n\nHere is how partition pruning works.',
-      ),
-    ).toBe('PostgreSQL Partition Pruning Guide')
-
-    expect(
-      deriveSmartConversationTitle(
-        'help',
-        '## Overview\n\nSure! Rotating TLS certificates requires reloading the proxy cleanly. Next step is verification.',
-      ),
-    ).toBe('Rotating TLS certificates requires reloading the proxy…')
-
-    expect(
-      deriveSmartConversationTitle(
-        'help',
-        '## Summary\n\nHere is how Redis cache invalidation avoids stale keys.',
-      ),
-    ).toBe('How Redis cache invalidation avoids stale keys')
-
-    expect(
-      deriveSmartConversationTitle(
-        'Investigate flaky checkout integration test',
-        'I checked the logs and found a race condition.',
-      ),
-    ).toBe('Investigate flaky checkout integration test')
-
-    // A long prompt is shortened, not weak: the reply's opening line must not replace it.
-    expect(
-      deriveSmartConversationTitle(
-        'Requests one over the rate limit are getting through. Find out why and fix it.',
-        "I'll start by finding where the limit is enforced.",
-      ),
-    ).toBe('Requests one over the rate limit are getting through. Find…')
-
-    // Echo/mock boilerplate must not override prompt title.
-    expect(
-      deriveSmartConversationTitle(
-        'Debug auth cookie expiry',
-        'You said: "Debug auth cookie expiry". (mock harness)',
-      ),
-    ).toBe('Debug auth cookie expiry')
-
-    // Markdown links & trailing ATX hashes clean accurately.
-    expect(
-      deriveSmartConversationTitle(
-        'help',
-        '# [Partitioning](https://example.test/docs) Guide ##\n\nDetails follow.',
-      ),
-    ).toBe('Partitioning Guide')
-
-    // ReDoS protection: 200KB pathological single-line replies finish in linear time (<200ms).
-    const redosStart = Date.now()
-    deriveSmartConversationTitle('help', '['.repeat(200_000))
-    deriveSmartConversationTitle('help', `${' '.repeat(200_000)}a`)
-    deriveSmartConversationTitle('help', `# ${' '.repeat(200_000)}###`)
-    deriveSmartConversationTitle('help', `${'ok '.repeat(50_000)}!`)
-    deriveSmartConversationTitle('help', '[link](https://example.test) '.repeat(10_000))
-    expect(Date.now() - redosStart).toBeLessThan(200)
-
-    // End-to-end test using opencode + a fake agent script that returns a heading reply.
-    // Use an inline node script for deterministic heading output without external fixtures.
+  it('takes the chat title from the model, hides its title block, and never overwrites a manual rename', async () => {
+    // A fake agent that opens with a heading and ends with a title block only when asked to.
     const headingAgentScript = `
       const sessions = new Map();
       let buf = '';
@@ -1073,8 +1009,11 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
             sessions.set('s1', true);
             send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1', configOptions: [] } });
           } else if (msg.method === 'session/prompt') {
+            const asked = JSON.stringify(msg.params.prompt);
+            const block = asked.includes('chat-title') && !asked.includes('no title please') ? '\\n\\n\`\`\`chat-title\\n"\u{1F512} Capacity forecast plan."\\n\`\`\`' : '';
             setTimeout(() => {
-              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '# Quarterly Capacity Forecast\\n\\nProjected cluster load increases 18% next quarter.' } } } });
+              const text = '# Quarterly Capacity Forecast\\n\\nLoad increases 18%.' + block;
+              for (const piece of text.match(/[\\s\\S]{1,5}/g)) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: piece } } } });
               send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
             }, 120);
           } else if (msg.method === 'session/close') {
@@ -1088,7 +1027,7 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     const alice = await registerUser(app, 'alice-titles@example.test', 'Alice')
     const device = await addLocalDevice(app, alice, 'title-box')
 
-    // Case 1: Default title -> refined automatically to heading after first reply.
+    // Case 1: default title -> the model's title, cleaned, with the block gone everywhere.
     const convAuto = await createConv(app, alice, device.id, { harness: 'opencode' })
     expect(convAuto.title).toBe('New conversation')
     const sseAuto = await openSse(baseUrl, alice, convAuto.id)
@@ -1101,7 +1040,29 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     expect(p1.statusCode).toBe(202)
     await sseAuto.done
     const updatedAuto = await getConversation(app, alice, convAuto.id)
-    expect(updatedAuto.title).toBe('Quarterly Capacity Forecast')
+    expect(updatedAuto.title).toBe('Capacity forecast plan')
+    const stored = await app.inject({
+      method: 'GET',
+      url: `/api/conversations/${convAuto.id}/messages`,
+      headers: { cookie: alice.cookie },
+    })
+    expect(stored.body).toContain('Load increases 18%.')
+    expect(stored.body).not.toContain('chat-title')
+    const streamed = await openSse(baseUrl, alice, convAuto.id)
+    await streamed.done
+    expect(JSON.stringify(streamed.events)).not.toContain('chat-title')
+
+    // A model that gives no title leaves the title from the first message, not its heading.
+    const convNone = await createConv(app, alice, device.id, { harness: 'opencode' })
+    const sseNone = await openSse(baseUrl, alice, convNone.id)
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convNone.id}/prompt`,
+      headers: { cookie: alice.cookie },
+      payload: { text: 'no title please, just plan' },
+    })
+    await sseNone.done
+    expect((await getConversation(app, alice, convNone.id)).title).toBe('no title please, just plan')
 
     // Case 2: User manually renames conversation MID-RUN -> atomic CAS preserves manual title!
     const convManual = await createConv(app, alice, device.id, { harness: 'opencode' })
@@ -1123,6 +1084,19 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     await sseManual.done
     const afterManual = await getConversation(app, alice, convManual.id)
     expect(afterManual.title).toBe('My Custom Title')
+
+    // Research names its chat from the topic; the model's title replaces that, prefix kept.
+    const research = await app.inject({
+      method: 'POST',
+      url: '/api/research',
+      headers: { cookie: alice.cookie },
+      payload: { topic: 'how much load next quarter', deviceId: device.id, harness: 'opencode' },
+    })
+    expect(research.statusCode).toBe(202)
+    const researchId = (research.json() as { conversationId: string }).conversationId
+    const sseResearch = await openSse(baseUrl, alice, researchId)
+    await sseResearch.done
+    expect((await getConversation(app, alice, researchId)).title).toBe('Research: Capacity forecast plan')
   })
 
   it('enforces fail-closed chat-scoped "Allow for this chat" permission allowlist with strict scoping and teardown', async () => {
