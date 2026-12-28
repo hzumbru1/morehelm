@@ -15,9 +15,9 @@ import {
   getDeviceGitStatus,
   getDeviceGitDiff,
 } from '../api.js'
-import { getGitCompare, getGitRefs, switchGitBranch } from '../code-api.js'
+import { getGitCompare, getGitRefs, switchGitBranch, writeCommitMessage } from '../code-api.js'
 import { parseUnifiedDiff, splitDiff, type DiffComment, type DiffRow } from '../diff-comments.js'
-import { Banner, Button, EmptyState, Input, Select, Tag } from '../ui/index.js'
+import { Banner, Button, EmptyState, Input, Select, Tag, Textarea } from '../ui/index.js'
 import { CommentableDiff } from './CommentableDiff.js'
 
 interface GitDiffPaneProps {
@@ -29,6 +29,8 @@ interface GitDiffPaneProps {
   onClose: () => void
   /** Absent when the chat cannot be written to. */
   onComment?: (comment: DiffComment) => void
+  /** Lets the chat's model write the commit message. */
+  conversationId?: string
 }
 
 const LINE_CLASS = { add: 'git-diff-line-add', del: 'git-diff-line-del', ctx: '', meta: '' }
@@ -41,7 +43,15 @@ const lineClass = (row: DiffRow) => (row.text.startsWith('@@') ? 'git-diff-line-
  * directly alongside the conversation so code work does not require switching
  * to the terminal.
  */
-export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }: GitDiffPaneProps) {
+export function GitDiffPane({
+  device,
+  rootPath,
+  refreshKey,
+  onClose,
+  onComment,
+  conversationId,
+}: GitDiffPaneProps) {
+  const [writing, setWriting] = useState(false)
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [selectedFile, setSelectedFile] = useState<GitFileStatus | null>(null)
@@ -231,6 +241,20 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
       setError(errorMessage(err))
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function handleWriteMessage() {
+    if (!conversationId || writing) return
+    setWriting(true)
+    setError('')
+    try {
+      const { message } = await writeCommitMessage(conversationId, stageAll)
+      setCommitMessage(message)
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setWriting(false)
     }
   }
 
@@ -503,14 +527,19 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
               <label className="small" htmlFor="git-commit-message">
                 <strong>Commit changes</strong>
               </label>
-              <input
+              <Textarea
                 id="git-commit-message"
-                type="text"
+                rows={commitMessage.includes('\n') ? 5 : 2}
                 value={commitMessage}
                 placeholder="Commit message…"
-                disabled={busy}
+                disabled={busy || writing}
                 onChange={(e) => setCommitMessage(e.target.value)}
               />
+              {conversationId ? (
+                <Button size="sm" variant="ghost" disabled={busy || writing} onClick={() => void handleWriteMessage()}>
+                  {writing ? 'Writing…' : 'Write commit message'}
+                </Button>
+              ) : null}
               <label className="checkbox-row small">
                 <input
                   type="checkbox"
@@ -523,7 +552,7 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
               <button
                 type="submit"
                 className="primary small"
-                disabled={busy || !commitMessage.trim()}
+                disabled={busy || writing || !commitMessage.trim()}
               >
                 {busy ? 'Committing…' : 'Commit'}
               </button>

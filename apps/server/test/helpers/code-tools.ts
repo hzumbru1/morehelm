@@ -1,6 +1,6 @@
 /** A hub with one user, and a fake Open Terminal device that really reads, writes and runs in a temp folder. */
 import { exec, execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -31,6 +31,14 @@ export async function codeToolsHub(options: BuildAppOptions = {}) {
         res.end(JSON.stringify(body))
       }
       try {
+        if (url.pathname === '/agents') {
+          return send(200, { agents: [{ id: 'opencode', name: 'OpenCode', available: true, models: [{ id: 'local/some-model' }] }] })
+        }
+        if (url.pathname === '/files/list') {
+          const directory = resolve(dir, url.searchParams.get('directory') ?? '.')
+          await readdir(directory)
+          return send(200, { dir: directory, entries: [] })
+        }
         if (url.pathname === '/files/read') {
           const content = await readFile(resolve(dir, url.searchParams.get('path')!), 'utf8')
           return send(200, { content })

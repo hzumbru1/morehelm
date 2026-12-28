@@ -31,3 +31,10 @@ export function switchGitBranch(
 ): Promise<{ ok: true }> {
   return request(`${device(deviceId)}/git/branch`, { method: 'POST', body: JSON.stringify(input) })
 }
+
+export function writeCommitMessage(conversationId: string, stageAll: boolean): Promise<{ message: string }> {
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/commit-message`, {
+    method: 'POST',
+    body: JSON.stringify({ stageAll }),
+  })
+}

@@ -53,6 +53,7 @@ import { registerAuthRoutes } from './routes/auth.js'
 import { registerAccountRoutes } from './routes/account.js'
 import { registerAuditRoutes } from './routes/audit.js'
 import { registerCodeToolRoutes } from './routes/code-tools.js'
+import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/commit-message.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
 import {
@@ -267,6 +268,8 @@ export interface BuildAppOptions {
   githubFetchFn?: typeof fetch
   /** Optional real-time collaborative artifact hub override (tests). */
   artifactCollab?: ArtifactCollabHub
+  /** Stands in for the agent that writes commit messages (tests). */
+  commitMessageRunner?: CommitMessageRunner
   /** Optional injectable `@ai` patch runner for collaborative artifact comment tests. */
   artifactAskAiRunner?: ArtifactAskAiRunner
   /** Optional WebSocket re-authorization cadence override for artifact collab tests (ms). */
@@ -523,6 +526,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerScreenshotHandoffRoutes(instance, db)
     registerTranscribeRoutes(instance, db)
     registerArtifactRoutes(instance, db, { collabHub: artifactCollab, cadRunner })
+    registerCommitMessageRoute(instance, db, {
+      activeOrgRuns,
+      activeUserRuns,
+      sharedModelProxy,
+      isRestoring: isRestoringBackup,
+      ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
+      ...(options.commitMessageRunner ? { runner: options.commitMessageRunner } : {}),
+    })
     registerArtifactCollabRoutes(instance, db, {
       collabHub: artifactCollab,
       activeOrgRuns,

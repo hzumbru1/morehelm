@@ -62,6 +62,7 @@ export const AUDIT_ACTIONS = {
   deviceFileWrite: 'device.file_write',
   deviceGitCommit: 'device.git_commit',
   deviceGitBranch: 'device.git_branch',
+  chatCommitMessage: 'chat.commit_message',
   deviceGitPrCreate: 'device.git_pr_create',
   deviceBrowserStart: 'device.browser_start',
   deviceDesktopAccess: 'device.desktop_access',

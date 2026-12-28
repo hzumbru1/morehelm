@@ -4804,6 +4804,7 @@ export function Chat({
             ) : workspaceTab === 'diff' && device && canShowDiffTab ? (
               <GitDiffPane
                 device={device}
+                conversationId={canComment && !conversation.ephemeral ? conversation.id : undefined}
                 rootPath={conversation.cwd}
                 refreshKey={filesRefreshKey}
                 onClose={() => setWorkspaceOpen(false)}
