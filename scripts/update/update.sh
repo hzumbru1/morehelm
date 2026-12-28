@@ -308,6 +308,13 @@ stop_service() {
   if [ "$OS" = "macos" ]; then
     launchctl print "gui/$(id -u)/$HUB_LABEL" >/dev/null 2>&1 || { warn "launchd service $HUB_LABEL is not loaded"; return 1; }
     launchctl bootout "gui/$(id -u)/$HUB_LABEL" >/dev/null 2>&1 || { warn "could not stop launchd service $HUB_LABEL"; return 1; }
+    # bootout returns before the server has exited, and launchd refuses to load it again until it has.
+    local waited=0
+    while launchctl print "gui/$(id -u)/$HUB_LABEL" >/dev/null 2>&1; do
+      if [ "$waited" -ge 60 ]; then warn "launchd service $HUB_LABEL did not finish stopping"; return 1; fi
+      sleep 1
+      waited=$((waited + 1))
+    done
   else
     systemctl --user stop "$HUB_UNIT" || { warn "could not stop systemd user unit $HUB_UNIT"; return 1; }
   fi
