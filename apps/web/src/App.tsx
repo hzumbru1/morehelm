@@ -19,6 +19,7 @@ import {
   archiveConversation,
   closeEphemeralConversation,
   createConversation,
+  createWorktree,
   createDevice,
   createEphemeralConversation,
   deleteConversation,
@@ -56,6 +57,7 @@ import { Devices } from './components/Devices.js'
 import { ProjectWorkspace } from './components/Projects.js'
 import { ConversationList } from './components/ConversationList.js'
 import { Chat } from './components/Chat.js'
+import { queueWorktreeSetup } from './components/ProjectCommands.js'
 import type { InitialChatDraft } from './components/Chat.js'
 import { NewChatCanvas } from './components/NewChatCanvas.js'
 import type { StartChatPayload } from './components/NewChatCanvas.js'
@@ -997,7 +999,16 @@ export function App() {
       ...(payload.enabledMcpServers ? { enabledMcpServers: payload.enabledMcpServers } : {}),
       ...(payload.enabledConnectors ? { enabledConnectors: payload.enabledConnectors } : {}),
     })
-    setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
+    let chat = created
+    if (payload.worktree) {
+      // No worktree, no chat: it must not start in the shared folder instead.
+      chat = await createWorktree(created.id).catch(async (err: unknown) => {
+        await deleteConversation(created.id).catch(() => {})
+        throw err
+      })
+      queueWorktreeSetup(chat.id)
+    }
+    setConversations((current) => sortConversationsPinnedFirst([chat, ...current]))
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setNewChatProjectId(null)

@@ -14,12 +14,14 @@ interface TerminalPanelProps {
   device: Device
   /** Tab buttons rendered by the shell at the start of the pane header. */
   tabs?: ReactNode
+  /** A line to type once the shell opens; returns it only the first time. */
+  takeInput?: () => string
   onClose: () => void
 }
 
 type Status = 'connecting' | 'open' | 'closed' | 'error'
 
-export function TerminalPanel({ device, tabs, onClose }: TerminalPanelProps) {
+export function TerminalPanel({ device, tabs, takeInput, onClose }: TerminalPanelProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -136,6 +138,8 @@ export function TerminalPanel({ device, tabs, onClose }: TerminalPanelProps) {
         }
         const term = termRef.current
         if (term) send({ type: 'resize', cols: term.cols, rows: term.rows })
+        const line = takeInput?.()
+        if (line) send({ type: 'input', data: line })
       }
 
       created.onmessage = (message: MessageEvent) => {

@@ -300,8 +300,24 @@ export interface Project {
   shared: boolean
   /** Absent when the project has no owner; workspace admins manage it then. */
   ownerUserId?: string
+  /** Saved commands; absent when there are none. */
+  commands?: ProjectCommand[]
   createdAt: string
   updatedAt: string
+}
+
+/** A named command an editor saved for a project's chats. */
+export interface ProjectCommand {
+  id: string
+  name: string
+  /** One line, run in the chat's folder. */
+  command: string
+  /** Where its dev server answers, for the in-app browser. */
+  previewUrl?: string
+  /** Run after a chat gets its own worktree. At most one per project. */
+  setup?: boolean
+  /** Who last wrote `command`; set by the hub. Others must approve it to run it. */
+  updatedBy?: string
 }
 
 /** `use`: see it and chat with it. `edit`: also change it. `manage`: also share and delete it. */

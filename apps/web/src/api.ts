@@ -85,6 +85,7 @@ import type {
   OrgPlugin,
   OrgSkill,
   Project,
+  ProjectCommand,
   ProjectSearchResponse,
   ProjectSharing,
   ProjectSharingInput,
@@ -134,9 +135,12 @@ import type {
 /** Error thrown for non-2xx responses (and network failures, with status 0). */
 export class ApiError extends Error {
   readonly status: number
+  /** The parsed error body, for errors that carry more than a message. */
+  readonly data?: unknown
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, data?: unknown) {
     super(message)
+    this.data = data
     this.name = 'ApiError'
     this.status = status
   }
@@ -302,7 +306,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const fallback = `request failed (${response.status})`
     const message =
       isRecord(data) && typeof data.error === 'string' && data.error.length > 0 ? data.error : fallback
-    throw new ApiError(response.status, message)
+    throw new ApiError(response.status, message, data)
   }
 
   return data as T
@@ -1650,6 +1654,34 @@ export function createConversation(input: CreateConversationInput): Promise<Conv
   )
 }
 
+/** The line that runs a saved command; `approved` is the exact text the person accepted. */
+export function prepareProjectCommand(
+  conversationId: string,
+  commandId: string,
+  approved?: string,
+): Promise<{ input: string }> {
+  return post(
+    `/api/conversations/${encodeURIComponent(conversationId)}/commands/${encodeURIComponent(commandId)}`,
+    approved === undefined ? {} : { approved },
+  )
+}
+
+/** Move a chat into its own git worktree and branch. */
+export function createWorktree(conversationId: string): Promise<Conversation> {
+  return post<Conversation>(`/api/conversations/${encodeURIComponent(conversationId)}/worktree`)
+}
+
+/** Remove a chat's worktree; refused when work would be lost. */
+export function removeWorktree(
+  conversationId: string,
+  discardIgnored: boolean,
+): Promise<{ conversation: Conversation; keptBranch?: string }> {
+  const query = discardIgnored ? '?discardIgnored=1' : ''
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/worktree${query}`, {
+    method: 'DELETE',
+  })
+}
+
 export interface UpdateConversationInput {
   title?: string
   model?: string | null
@@ -1929,7 +1961,12 @@ export function getProject(id: string): Promise<Project> {
  */
 export function updateProject(
   id: string,
-  input: { name?: string; description?: string | null; instructions?: string | null },
+  input: {
+    name?: string
+    description?: string | null
+    instructions?: string | null
+    commands?: Array<Partial<ProjectCommand>>
+  },
 ): Promise<Project> {
   return request<Project>(`/api/projects/${encodeURIComponent(id)}`, {
     method: 'PATCH',

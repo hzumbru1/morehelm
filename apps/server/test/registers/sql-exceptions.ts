@@ -428,6 +428,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/computer-use.ts', functionName: 'checkConversation', table: 'conversations', fingerprint: 'b902b40eac', category: 'post-check', reason: 'A computer-use grant names the conversation, and the very next check refuses unless the row still belongs to the grant\'s user and device.', mustContain: 'conversation.user_id !== grant.userId' },
 
   // routes/conversations.ts
+  { file: 'routes/conversations.ts', functionName: 'DELETE /api/conversations/:id/worktree', table: 'conversations', fingerprint: '02de19aef6', category: 'org-wide-by-design', reason: 'Anyone\'s chat on the same computer can be working in the folder about to be removed; only a count of them is returned.', mustContain: 'isInside(other.cwd, tree)' },
   { file: 'routes/conversations.ts', functionName: 'findConversationRow', table: 'conversations', fingerprint: 'ad09a14d22', category: 'post-check', reason: 'Post-check helper: every non-gated caller is verified by POST_CHECK_CALLERS to check creator, visibility, or queue entry ownership.' },
   { file: 'routes/conversations.ts', functionName: 'GET /api/conversations', table: 'conversation_shares', fingerprint: 'bf528ff971', category: 'derived-row', reason: 'Shares for conversations the previous query already proved are the caller\'s own, by id list.' },
   { file: 'routes/conversations.ts', functionName: 'DELETE /api/conversations/:id', table: 'research_runs', fingerprint: '19881b7b1b', category: 'post-check', reason: 'Deletion first proves creator-or-admin on the loaded row; these are the live-work and lock checks for that one conversation.', mustContain: 'row.user_id === session.user.id' },
@@ -504,8 +505,8 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/org-skills.ts', functionName: 'DELETE /api/org/skills/:slug', table: 'device_org_skills', fingerprint: '537926a6f4', category: 'maintenance', reason: 'Org-admin skill deletion prunes tracking rows for non-open-terminal devices in that org.', mustContain: 'requireAdminRole' },
 
   // routes/projects.ts
-  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: 'da8af17320', category: 'org-wide-by-design', reason: 'File count of one project, read only after findProjectAccess allowed it.', mustContain: 'if (!access) return null' },
-  { file: 'routes/projects.ts', functionName: 'GET /api/projects', table: 'chat_attachments', fingerprint: '7d7f1b0f83', category: 'org-wide-by-design', reason: 'File counts of the projects loadProjectAccess returned for the caller.', mustContain: 'loadProjectAccess(db, session.user.id)' },
+  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: '2649ca6b5a', category: 'org-wide-by-design', reason: 'File count of one project, read only after findProjectAccess allowed it.', mustContain: 'if (!access) return null' },
+  { file: 'routes/projects.ts', functionName: 'GET /api/projects', table: 'chat_attachments', fingerprint: 'de46875e27', category: 'org-wide-by-design', reason: 'File counts of the projects loadProjectAccess returned for the caller.', mustContain: 'loadProjectAccess(db, session.user.id)' },
   { file: 'routes/projects.ts', functionName: 'DELETE /api/projects/:id', table: 'conversations', fingerprint: '5e2e7d0139', category: 'org-wide-by-design', reason: 'Deleting an org project unassigns project_id on all conversations in that org project without exposing chat content.' },
 
   // routes/provision.ts

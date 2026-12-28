@@ -123,6 +123,8 @@ import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
+import { ChatWorktree } from './ChatWorktree.js'
+import { ChatCommands } from './ProjectCommands.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ReplyChangesCard } from './ReplyChangesCard.js'
 import { QuestionCard, type QuestionRequest } from './QuestionCard.js'
@@ -760,6 +762,17 @@ export function Chat({
   const [renameBusy, setRenameBusy] = useState(false)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
+  // Saved commands each get their own shell, which stays while the panel is open.
+  const [commandTerms, setCommandTerms] = useState<
+    Array<{ id: string; name: string; run: number; input: string }>
+  >([])
+  const [activeTerm, setActiveTerm] = useState<string | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+  useEffect(() => {
+    if (workspaceOpen) return
+    setCommandTerms([])
+    setActiveTerm(null)
+  }, [workspaceOpen])
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
   const userClosedArtifactsRef = useRef(false)
@@ -2978,6 +2991,23 @@ export function Chat({
     document.body.removeChild(anchor)
   }
 
+  const terminalSwitch =
+    commandTerms.length > 0 ? (
+      <span className="command-terminal-switch">
+        {[{ id: null, name: 'Shell' }, ...commandTerms].map((term) => (
+          <Button
+            key={term.id ?? 'shell'}
+            variant={activeTerm === term.id ? 'secondary' : 'ghost'}
+            size="sm"
+            aria-pressed={activeTerm === term.id}
+            onClick={() => setActiveTerm(term.id)}
+          >
+            {term.name}
+          </Button>
+        ))}
+      </span>
+    ) : undefined
+
   return (
     <div
       className={
@@ -3033,6 +3063,27 @@ export function Chat({
           {conversation.ephemeral ? <Tag tone="accent">Temporary</Tag> : null}
           {conversation.sharedWithMe ? <Tag tone="neutral">Shared</Tag> : null}
           {conversation.archivedAt ? <Tag tone="warn">Archived</Tag> : null}
+          <ChatWorktree conversation={conversation} running={running} onCwdChanged={onCwdChanged} onError={setError} />
+          {terminalAvailable && !conversation.sharedWithMe && !conversation.ephemeral ? (
+            <ChatCommands
+              conversation={conversation}
+              project={projects.find((project) => project.id === conversation.projectId)}
+              canPreview={browserAvailable}
+              onRun={(command, input) => {
+                setCommandTerms((terms) => [
+                  ...terms.filter((term) => term.id !== command.id),
+                  { id: command.id, name: command.name, run: Date.now(), input },
+                ])
+                setActiveTerm(command.id)
+                openWorkspaceTab('terminal')
+              }}
+              onPreview={(url) => {
+                setPreviewUrl(url)
+                openWorkspaceTab('browser')
+              }}
+              onError={setError}
+            />
+          ) : null}
         </div>
 
         <div className="chat-topbar-right">
@@ -4470,6 +4521,26 @@ export function Chat({
           </div>
 
           <div className="workspace-sidepanel-body">
+            {device && terminalAvailable
+              ? commandTerms.map((term) => (
+                  <div
+                    key={`${term.id}-${term.run}`}
+                    className="command-terminal"
+                    hidden={workspaceTab !== 'terminal' || activeTerm !== term.id}
+                  >
+                    <TerminalPanel
+                      device={device}
+                      tabs={terminalSwitch}
+                      takeInput={() => {
+                        const line = term.input
+                        term.input = ''
+                        return line
+                      }}
+                      onClose={() => setWorkspaceOpen(false)}
+                    />
+                  </div>
+                ))
+              : null}
             {workspaceTab === 'overview' ? (
               <div className="workspace-overview">
                 {conversation.harness === 'opencode' ? (
@@ -4606,7 +4677,9 @@ export function Chat({
                 </div>
               </div>
             ) : workspaceTab === 'terminal' && device && terminalAvailable ? (
-              <TerminalPanel device={device} onClose={() => setWorkspaceOpen(false)} />
+              activeTerm === null ? (
+                <TerminalPanel device={device} tabs={terminalSwitch} onClose={() => setWorkspaceOpen(false)} />
+              ) : null
             ) : workspaceTab === 'files' && device && canShowFilesTab ? (
               workspaceExpanded ? (
                 <FilesPanel device={device} onClose={() => setWorkspaceOpen(false)} />
@@ -4628,8 +4701,9 @@ export function Chat({
               />
             ) : workspaceTab === 'browser' && device && browserAvailable ? (
               <BrowserPanel
-                key={`browser-${device.id}`}
+                key={`browser-${device.id}-${previewUrl}`}
                 device={device}
+                initialUrl={previewUrl}
                 onClose={() => setWorkspaceOpen(false)}
               />
             ) : workspaceTab === 'desktop' && device && desktopAvailable ? (

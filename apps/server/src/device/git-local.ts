@@ -6,7 +6,7 @@
  */
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { lstat, open, realpath, stat } from 'node:fs/promises'
+import { lstat, open, realpath, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type {
@@ -172,7 +172,7 @@ async function discoverLocalGitFilterOverrides(
   }
 }
 
-async function runBin(
+export async function runBin(
   bin: string,
   args: string[],
   cwd: string,
@@ -553,4 +553,13 @@ export async function createLocalGitPr(
     number: numMatch ? Number(numMatch[1]) : undefined,
     output,
   }
+}
+
+/** git for chat worktrees on the hub itself (see git-worktree.ts). */
+export const localGitHost = {
+  async git(dir: string, args: string[]): Promise<{ ok: boolean; output: string }> {
+    const res = await runBin('git', ['-c', 'core.quotePath=false', ...args], dir)
+    return { ok: res.exitCode === 0, output: res.exitCode === 0 ? res.stdout : res.stderr }
+  },
+  write: (path: string, content: string) => writeFile(path, content, 'utf8'),
 }

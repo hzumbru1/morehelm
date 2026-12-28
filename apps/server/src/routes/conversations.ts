@@ -42,7 +42,11 @@ import {
   type OpenTerminalConfig,
   OpenTerminalRequestError,
 } from '../device/open-terminal.js'
+import { addWorktree, listing, openTerminalGitHost, removeWorktree } from '../device/git-worktree.js'
+import { localGitHost } from '../device/git-local.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
+import { parseCommands, terminalInput } from '../project-commands.js'
+import { requireProjectRow } from './projects.js'
 import {
   ensureDeviceWorkspaceDir,
   ensureLocalWorkspaceDir,
@@ -83,7 +87,11 @@ import {
 import { decodeMessageParts, encodeMessageParts, redactReplyForSharee } from '../message-parts.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
-import { parseConversationApprovalMode, storedApprovalMode } from '../sandbox-policy.js'
+import {
+  effectiveDeviceSandboxMode,
+  parseConversationApprovalMode,
+  storedApprovalMode,
+} from '../sandbox-policy.js'
 
 export const CONVERSATION_HARNESSES: readonly HarnessId[] = ['mock', 'opencode']
 
@@ -1271,6 +1279,173 @@ export function registerConversationRoutes(
     acpSessionPool?: Pick<AcpSessionPool, 'disposeForConversation'>
   } = {},
 ): void {
+  /**
+   * The owner's chat in a state where its folder may be swapped: not archived,
+   * no run, and a computer the caller may change files on.
+   */
+  async function worktreeTarget(request: FastifyRequest) {
+    const session = await requireSession(db, request)
+    const row = await requireCreatorConversationRow(
+      db,
+      session.org.id,
+      session.user.id,
+      conversationIdParam(request),
+    )
+    if (row.archived_at) throw new ConflictError('this conversation is archived; restore it first')
+    if (deps.runs?.get(row.id) || deps.runs?.isStartReserved(row.id)) {
+      throw new ConflictError('a run is active for this conversation; wait for it to finish')
+    }
+    const device = await loadDeviceForUse(db, session.org.id, session.user.id, row.device_id, 'full')
+    const mode = effectiveDeviceSandboxMode(device)
+    if (mode === 'read-only') {
+      throw new ForbiddenError('worktrees are disabled on read-only sandboxed devices')
+    }
+    const config = device.kind === 'open-terminal' ? parseOpenTerminalConfig(device.config_json) : null
+    if (device.kind !== 'local' && !config) {
+      throw new BadRequestError('worktrees need a local or open-terminal device')
+    }
+    if (!row.cwd) throw new BadRequestError('pick a folder for this chat first')
+    const sandbox =
+      mode === 'workspace'
+        ? await db.get<{ sandbox_workspace_root: string | null }>(
+            'SELECT sandbox_workspace_root FROM devices WHERE id = $1 AND org_id = $2',
+            [device.id, session.org.id],
+          )
+        : undefined
+    /** The folder rules that bind a chat's `cwd`, applied to the whole repository. */
+    const assertAllowed = async (repoRoot: string): Promise<void> => {
+      if (!config) await resolveLocalConversationCwd(repoRoot)
+      const root = sandbox?.sandbox_workspace_root
+      if (root && !isInside(repoRoot, root)) {
+        throw new ForbiddenError("the repository reaches outside this computer's sandbox folder")
+      }
+    }
+    /** Point the chat at another folder; its next run starts there. */
+    const move = async (cwd: string): Promise<Conversation> => {
+      await db.run(
+        'UPDATE conversations SET cwd = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
+        [cwd, nowIso(), row.id, session.org.id, session.user.id],
+      )
+      await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
+      await writeAudit(db, {
+        orgId: session.org.id,
+        actorUserId: session.user.id,
+        action: AUDIT_ACTIONS.conversationUpdate,
+        targetType: 'conversation',
+        targetId: row.id,
+        metadata: { cwd },
+        ip: clientIp(request),
+      })
+      return rowToConversation(
+        await requireCreatorConversationRow(db, session.org.id, session.user.id, row.id),
+      )
+    }
+    return {
+      move,
+      session,
+      row,
+      cwd: row.cwd,
+      assertAllowed,
+      host: config ? openTerminalGitHost(config) : localGitHost,
+      resolve: (path: string) =>
+        config ? resolveConversationCwd(config, path) : resolveLocalConversationCwd(path),
+    }
+  }
+
+  /**
+   * The line that runs a saved project command in this chat's folder, for the
+   * owner to type into their terminal. Someone else's text is returned for
+   * approval first, and only that exact text is accepted back.
+   */
+  app.post('/api/conversations/:id/commands/:commandId', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const row = await requireCreatorConversationRow(
+        db,
+        session.org.id,
+        session.user.id,
+        conversationIdParam(request),
+      )
+      if (row.archived_at) throw new ConflictError('this conversation is archived; restore it first')
+      if (!row.project_id) throw new NotFoundError('command not found')
+      const project = await requireProjectRow(db, session.org.id, row.project_id, session.user.id)
+      const { commandId } = request.params as { commandId: string }
+      const command = parseCommands(project.commands_json).find((c) => c.id === commandId)
+      if (!command) throw new NotFoundError('command not found')
+
+      const device = await loadDeviceForUse(db, session.org.id, session.user.id, row.device_id, 'full')
+      const mode = effectiveDeviceSandboxMode(device)
+      if (mode === 'read-only') {
+        throw new ForbiddenError('commands are disabled on read-only sandboxed devices')
+      }
+      if (!row.cwd) throw new BadRequestError('pick a folder for this chat first')
+      if (device.kind === 'local') await resolveLocalConversationCwd(row.cwd)
+      if (mode === 'workspace') {
+        const sandbox = await db.get<{ sandbox_workspace_root: string | null }>(
+          'SELECT sandbox_workspace_root FROM devices WHERE id = $1 AND org_id = $2',
+          [device.id, session.org.id],
+        )
+        const root = sandbox?.sandbox_workspace_root
+        if (root && !isInside(row.cwd, root)) {
+          throw new ForbiddenError("this chat's folder is outside this computer's sandbox folder")
+        }
+      }
+      if (command.updatedBy !== session.user.id && asRecord(request.body).approved !== command.command) {
+        return reply.code(409).send({
+          error: 'someone else wrote this command; read it before running it',
+          approve: command.command,
+        })
+      }
+      return reply.send({ input: terminalInput(row.cwd, command.command) })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post('/api/conversations/:id/worktree', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const target = await worktreeTarget(request)
+      const made = await addWorktree(target.host, target.cwd, newId().slice(0, 8), target.assertAllowed)
+      return reply.send(await target.move(await target.resolve(made.path)))
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.delete('/api/conversations/:id/worktree', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const target = await worktreeTarget(request)
+      const { session, row } = target
+      const result = await removeWorktree(target.host, target.cwd, {
+        discardIgnored: asRecord(request.query).discardIgnored === '1',
+        assertUnused: async (tree) => {
+          const others = await db.all<{ cwd: string }>(
+            'SELECT cwd FROM conversations WHERE org_id = $1 AND device_id = $2 AND id <> $3 AND cwd IS NOT NULL',
+            [session.org.id, row.device_id, row.id],
+          )
+          const using = others.filter((other) => isInside(other.cwd, tree)).length
+          if (using > 0) {
+            throw new ConflictError(
+              `not removed: ${using} other chat(s) work in this folder. Move or delete them first.`,
+            )
+          }
+          // A warm agent holds the folder open, which Windows will not delete.
+          await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
+        },
+      })
+      if ('ignored' in result) {
+        return reply.code(409).send({
+          error: `not removed: these ignored files would be deleted: ${listing(result.ignored)}`,
+          ignored: result.ignored,
+        })
+      }
+      const conversation = await target.move(await target.resolve(result.path))
+      return reply.send({ conversation, keptBranch: result.keptBranch })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
   app.get('/api/conversations', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -2708,6 +2883,15 @@ async function resolveConversationCwd(
  */
 async function resolveLocalConversationCwd(cwd: string): Promise<string> {
   return resolveAndAssertLocalWorkspaceCwd(cwd)
+}
+
+/** Lexical containment; either slash, and Windows paths ignore case. */
+function isInside(path: string, root: string): boolean {
+  const norm = (value: string) => {
+    const slashed = value.replace(/\\/g, '/').replace(/\/+$/, '')
+    return /^[A-Za-z]:/.test(slashed) ? slashed.toLowerCase() : slashed
+  }
+  return `${norm(path)}/`.startsWith(`${norm(root)}/`)
 }
 
 function deviceIdFilter(query: unknown): string | null {
