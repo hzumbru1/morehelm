@@ -387,6 +387,30 @@ non-`data:` URI, and provides:
   with dimensions, parts list, preview PNG (when available), and export buttons
   instead of crashing.
 
+### Full-screen 3D workspace
+
+A model in a chat shows as a card (name, version, size, number of parts).
+**Open 3D** on the card, **Full screen** in the Artifacts panel, or **Open
+full screen** in the library shows the model full screen with the chat beside
+it. From the library this opens the chat the model was made in; a model with no
+chat of yours gets a new one, with the same starting message as **Edit with
+AI** (this needs a connected computer). On a phone, **Chat** and **Model**
+switch between the two.
+
+- **Parts:** show, hide and highlight each part. Tap a part in the view to
+  select it and see its size. Parts that have no colour of their own get one
+  each, in the view only; exported files are not changed.
+- **Measure:** tap two points to get the straight distance and the difference
+  along X, Y and Z, in millimetres. The points are picked on the surface; they
+  do not snap to corners or edges. Exploding the view does not change the
+  result.
+- **Compare:** draws an earlier version see-through over the current one and
+  lists what changed in overall size, part sizes, parts added or removed, and
+  parameter values. A change that keeps every size the same is visible only in
+  the drawing.
+- **Rebuild:** a new version keeps the camera and the hidden parts as you
+  left them.
+
 ### Hardened `--network=none` parametric `build123d` runner
 
 Parametric CAD generation and `.step`/`.stp`/`.stl`/`.3mf`/`.glb` normalization

@@ -104,6 +104,7 @@ import { CopyButton } from './CopyButton.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
+import { Model3dCard, Model3dWorkspace } from './Model3dWorkspace.js'
 import { BrowserPanel } from './Browser.js'
 import {
   ComposerControls,
@@ -215,6 +216,10 @@ interface ChatProps {
   onInitialDraftConsumed?: () => void
   /** Optional right-side workspace tab to open automatically when mounting (e.g. 'artifacts'). */
   initialWorkspaceTab?: WorkspaceRightTab | null
+  /** A 3D model to open full screen beside this chat. */
+  initialModelId?: string | null
+  /** Called once initialModelId has been applied. */
+  onInitialModelConsumed?: () => void
   /** Called once initialWorkspaceTab has been applied. */
   onInitialWorkspaceTabConsumed?: () => void
   /** True when the desktop left sidebar is collapsed. */
@@ -409,6 +414,8 @@ export function Chat({
   initialDraft = null,
   onInitialDraftConsumed,
   initialWorkspaceTab = null,
+  initialModelId = null,
+  onInitialModelConsumed,
   onInitialWorkspaceTabConsumed,
   sidebarCollapsed = false,
   onOpenSidebar,
@@ -816,6 +823,9 @@ export function Chat({
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
   /** Bump mid-run when a CAD tool result arrives so stored 3D models refresh immediately. */
   const [stored3dRefreshKey, setStored3dRefreshKey] = useState(0)
+  /** The 3D model open full screen, if any. */
+  const [modelFocusId, setModelFocusId] = useState<string | null>(null)
+  const [modelChatOpen, setModelChatOpen] = useState(false)
   /** Stored 3D CAD artifacts linked to this conversation (synced with ArtifactsPanel & counts). */
   const [stored3dItems, setStored3dItems] = useState<RichArtifactSummary[]>([])
   const stored3dListSeqRef = useRef(0)
@@ -981,6 +991,8 @@ export function Chat({
     if (brandNew.length === 0) return
     if (userClosedArtifactsRef.current) return
     const newest = brandNew[0]!
+    // Already full screen: show the new model there.
+    setModelFocusId((current) => (current ? newest.id : current))
     setSelectedArtifactId(`stored3d:${newest.id}`)
     setWorkspaceTab('artifacts')
     setWorkspaceOpen(true)
@@ -1477,6 +1489,19 @@ export function Chat({
     onInitialWorkspaceTabConsumed?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialWorkspaceTab])
+
+  useEffect(() => {
+    if (!initialModelId) return
+    setModelFocusId(initialModelId)
+    setModelChatOpen(false)
+    onInitialModelConsumed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialModelId])
+
+  function openModel(id: string) {
+    setModelFocusId(id)
+    setModelChatOpen(false)
+  }
 
   useEffect(() => {
     let active = true
@@ -2899,7 +2924,15 @@ export function Chat({
   }
 
   return (
-    <div className="chat">
+    <div
+      className={
+        modelFocusId
+          ? modelChatOpen
+            ? 'chat chat-model-focus chat-model-focus-chat'
+            : 'chat chat-model-focus'
+          : 'chat'
+      }
+    >
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           {onOpenSidebar ? (
@@ -3169,6 +3202,19 @@ export function Chat({
         }
         style={{ '--chat-side-width': `${sidePane.width}px` } as CSSProperties}
       >
+      {modelFocusId ? (
+        <Model3dWorkspace
+          key={modelFocusId}
+          artifactId={modelFocusId}
+          refreshKey={filesRefreshKey + stored3dRefreshKey}
+          currentUserId={currentUserId}
+          chatOpen={modelChatOpen}
+          chatNeedsYou={Boolean(permission || computerApproval)}
+          onToggleChat={() => setModelChatOpen((open) => !open)}
+          onClose={() => setModelFocusId(null)}
+          onRebuilt={() => setStored3dRefreshKey((key) => key + 1)}
+        />
+      ) : null}
       <div className="chat-column">
       <div
         ref={scrollRef}
@@ -3694,6 +3740,10 @@ export function Chat({
           <p className="muted small computer-approval-notice">{computerApprovalNotice}</p>
         ) : null}
 
+        {stored3dItems.map((item) => (
+          <Model3dCard key={item.id} summary={item} onOpen={() => openModel(item.id)} />
+        ))}
+
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
 
         {error ? <div className="error">{error}</div> : null}
@@ -4191,7 +4241,8 @@ export function Chat({
         />
       ) : null}
 
-      {workspaceOpen ? (
+      {/* Full screen already shows the model, so the panel does not draw it a second time. */}
+      {workspaceOpen && !(modelFocusId && workspaceTab === 'artifacts') ? (
         <aside
           className="workspace-sidepanel"
           aria-label="Workspace panel"
@@ -4528,6 +4579,7 @@ export function Chat({
                   )
                 }}
                 onClose={handleCloseWorkspacePanel}
+                onOpenFullScreen={openModel}
               />
             )}
           </div>

@@ -19,6 +19,9 @@ import {
   getAvailableModel3dExports,
   initParameterValues,
   isAllowedGltfResourceUri,
+  isUncolouredGltfMaterial,
+  measureModel3dLabel,
+  model3dPartColor,
   parseModel3dPointAnchor,
   resolveViewportThemePalette,
   sanitizeModel3dPartName,
@@ -73,6 +76,24 @@ export interface Model3dViewerProps {
   onRebuild?: (params: Record<string, number>) => Promise<void>
   onRequestComment?: (anchor: Model3dPointAnchor) => void
   onExportFormat?: (format: Model3dExportFormat) => void
+  /** Full-screen workspace: the model fills the space and the controls open on demand. */
+  immersive?: boolean
+  /** The same key across rebuilds keeps the camera and part choices. */
+  viewKey?: string
+  /** Another version drawn see-through over this one. */
+  compare?: { glbUrl: string; label: string; changes: string[] } | null
+}
+
+interface LoadedPart {
+  name: string
+  label: string
+  color: string
+  boundsLabel: string | null
+}
+
+interface PickedPoint {
+  point: THREE.Vector3
+  mesh: THREE.Mesh | null
 }
 
 interface OriginalMaterialSnapshot {
@@ -82,6 +103,7 @@ interface OriginalMaterialSnapshot {
   opacity: number
   depthWrite: boolean
   side: THREE.Side
+  emissive: number
 }
 
 interface MeshRecord {
@@ -132,6 +154,13 @@ interface SceneController {
   modelRadius: number
   explodeTargetCount: number
   activePin: ActivePinState | null
+  selectedPart: string | null
+  highlightColor: THREE.Color
+  measurePoints: PickedPoint[]
+  measureGroup: THREE.Group
+  compareRoot: THREE.Group | null
+  ghostMaterial: THREE.MeshBasicMaterial
+  framedKey: string | null
   rafId: number
   disposed: boolean
 }
@@ -268,6 +297,8 @@ function clearLoadedModel(sceneCtrl: SceneController): void {
   }
   sceneCtrl.activePin = null
   sceneCtrl.pinGroup.visible = false
+  sceneCtrl.measurePoints = []
+  drawMeasure(sceneCtrl)
 }
 
 function countGeometryTriangles(geom: THREE.BufferGeometry): number {
@@ -302,6 +333,72 @@ function readViewportTheme(container: HTMLElement | null) {
   return {
     isLight,
     palette: resolveViewportThemePalette({ bg, border, borderStrong, accent, isLight }),
+  }
+}
+
+/** Fetch a GLB with the session cookie and parse it without any further network access. */
+async function fetchGltf(url: string, signal: AbortSignal): Promise<GLTF> {
+  const res = await fetch(url, { credentials: 'same-origin', signal })
+  if (!res.ok) {
+    throw new Error(`Failed to fetch 3D model (HTTP ${res.status}).`)
+  }
+  const buffer = await res.arrayBuffer()
+  signal.throwIfAborted()
+  if (buffer.byteLength < 12) {
+    throw new Error('3D model payload is empty or corrupt.')
+  }
+
+  // Enforce 100% offline parsing: reject any external or same-origin URI referenced inside a GLB.
+  const loadingManager = new THREE.LoadingManager()
+  loadingManager.setURLModifier((uri) => {
+    if (!isAllowedGltfResourceUri(uri)) {
+      throw new Error('Blocked external or same-origin URI inside 3D GLB asset.')
+    }
+    return uri
+  })
+  const loader = new GLTFLoader(loadingManager)
+  return new Promise<GLTF>((resolve, reject) => {
+    loader.parse(buffer, '', resolve, (err) => {
+      const message =
+        err instanceof Error
+          ? err.message
+          : err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+            ? err.message
+            : 'Failed to parse 3D GLB model.'
+      reject(new Error(message))
+    })
+  })
+}
+
+/** Where a picked point sits now, following its part when the model is exploded. */
+function explodedPosition(ctrl: SceneController, picked: PickedPoint): THREE.Vector3 {
+  const rec = picked.mesh ? ctrl.meshRecords.find((r) => r.mesh === picked.mesh) : undefined
+  const out = picked.point.clone()
+  if (rec) out.add((rec.explodeCarrier ?? rec).currentWorldDelta)
+  return out
+}
+
+/** Redraw the measuring dots and line over the model. */
+function drawMeasure(ctrl: SceneController): void {
+  disposeObjectSubtree(ctrl.measureGroup)
+  ctrl.measureGroup.clear()
+  const color = ctrl.highlightColor
+  const overlay = { color, depthTest: false }
+  const points = ctrl.measurePoints.map((picked) => explodedPosition(ctrl, picked))
+  for (const point of points) {
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial(overlay))
+    dot.position.copy(point)
+    dot.scale.setScalar(Math.max(ctrl.modelRadius * 0.016, 0.25))
+    dot.renderOrder = 10
+    ctrl.measureGroup.add(dot)
+  }
+  if (points.length === 2) {
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial(overlay),
+    )
+    line.renderOrder = 10
+    ctrl.measureGroup.add(line)
   }
 }
 
@@ -346,6 +443,9 @@ export function Model3dViewer({
   onRebuild,
   onRequestComment,
   onExportFormat,
+  immersive = false,
+  viewKey,
+  compare = null,
 }: Model3dViewerProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const upAxis = model3dUpAxis(manifest)
@@ -359,6 +459,14 @@ export function Model3dViewer({
   const [explodePercent, setExplodePercent] = useState<number>(0)
   const [pinMode, setPinMode] = useState<boolean>(false)
   const [pinnedAnchor, setPinnedAnchor] = useState<Model3dPointAnchor | null>(null)
+
+  const [measureMode, setMeasureMode] = useState(false)
+  const [measureLabel, setMeasureLabel] = useState('')
+  const [loadedParts, setLoadedParts] = useState<LoadedPart[]>([])
+  const [hiddenParts, setHiddenParts] = useState<ReadonlySet<string>>(new Set())
+  const [selectedPart, setSelectedPart] = useState<string | null>(null)
+  const [panel, setPanel] = useState<'parts' | 'view' | null>(null)
+  const [compareError, setCompareError] = useState('')
 
   const [loadingModel, setLoadingModel] = useState<boolean>(false)
   const [loadError, setLoadError] = useState<string>('')
@@ -391,6 +499,16 @@ export function Model3dViewer({
   explodePercentRef.current = explodePercent
   const manifestRef = useRef(manifest)
   manifestRef.current = manifest
+  const measureModeRef = useRef(measureMode)
+  measureModeRef.current = measureMode
+  const viewKeyRef = useRef(viewKey)
+  viewKeyRef.current = viewKey
+
+  // Part choices belong to one model; they carry over to its next version by part name.
+  useEffect(() => {
+    setHiddenParts(new Set())
+    setSelectedPart(null)
+  }, [viewKey])
 
   // Reset parameter slider state when the manifest's parameter definitions change (e.g. new version).
   const parameterSignature = useMemo(
@@ -477,11 +595,15 @@ export function Model3dViewer({
       ctrl.xrayMaterial.needsUpdate = true
       ctrl.wireMaterial.clippingPlanes = activePlanes
       ctrl.wireMaterial.needsUpdate = true
+      ctrl.ghostMaterial.clippingPlanes = activePlanes
+      ctrl.ghostMaterial.needsUpdate = true
 
       for (const rec of ctrl.meshRecords) {
-        if (mode === 'xray') {
+        const selected = rec.partName === ctrl.selectedPart
+        // The selected part stays solid, so it also stands out in wireframe and X-ray.
+        if (mode === 'xray' && !selected) {
           rec.mesh.material = ctrl.xrayMaterial
-        } else if (mode === 'wireframe') {
+        } else if (mode === 'wireframe' && !selected) {
           // Lit model materials draw near-black lines on a mesh without normals.
           rec.mesh.material = ctrl.wireMaterial
         } else {
@@ -492,6 +614,10 @@ export function Model3dViewer({
             mat.depthWrite = snap.depthWrite
             mat.side = clipActive ? THREE.DoubleSide : snap.side
             mat.clippingPlanes = activePlanes
+            if (mat instanceof THREE.MeshStandardMaterial) {
+              if (selected) mat.emissive.copy(ctrl.highlightColor).multiplyScalar(0.45)
+              else mat.emissive.setHex(snap.emissive)
+            }
             mat.needsUpdate = true
           }
           rec.mesh.material = rec.isArrayMaterial
@@ -532,6 +658,8 @@ export function Model3dViewer({
       }
       rec.mesh.updateMatrixWorld(true)
     }
+    if (ctrl.compareRoot) ctrl.compareRoot.visible = ratio === 0
+    drawMeasure(ctrl)
 
     // Keep 3D pin glued to its pinned part when exploding/collapsing.
     if (ctrl.activePin) {
@@ -696,6 +824,19 @@ export function Model3dViewer({
     pinGroup.add(pinMarker, pinHalo)
     scene.add(pinGroup)
 
+    const measureGroup = new THREE.Group()
+    scene.add(measureGroup)
+    const ghostMaterial = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      // Faces both versions share would otherwise flicker in stripes.
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+
     const gridHelper = createThemedGrid(100, new THREE.Vector3(0, 0, 0), 0, palette, isLight, upAxis)
     scene.add(gridHelper)
 
@@ -727,6 +868,13 @@ export function Model3dViewer({
       modelRadius: 86.6,
       explodeTargetCount: 0,
       activePin: null,
+      selectedPart: null,
+      highlightColor: pinColor.clone(),
+      measurePoints: [],
+      measureGroup,
+      compareRoot: null,
+      ghostMaterial,
+      framedKey: null,
       rafId: 0,
       disposed: false,
     }
@@ -741,7 +889,7 @@ export function Model3dViewer({
     let pointerActive = false
 
     const handlePointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 || !pinModeRef.current) return
+      if (event.button !== 0) return
       pointerActive = true
       downX = event.clientX
       downY = event.clientY
@@ -750,7 +898,7 @@ export function Model3dViewer({
     const handlePointerUp = (event: PointerEvent) => {
       if (!pointerActive || event.button !== 0) return
       pointerActive = false
-      if (!pinModeRef.current || ctrl.meshRecords.length === 0) return
+      if (ctrl.meshRecords.length === 0) return
 
       const moved = Math.hypot(event.clientX - downX, event.clientY - downY)
       const moveThreshold = event.pointerType === 'touch' ? 10 : 5
@@ -770,13 +918,26 @@ export function Model3dViewer({
         if (!isClipping) return true
         return ctrl.clipPlane.distanceToPoint(hit.point) >= -1e-4
       })
+      const matched = validHit ? ctrl.meshRecords.find((r) => r.mesh === validHit.object) : undefined
+      if (!pinModeRef.current && !measureModeRef.current) {
+        setSelectedPart(matched?.partName ?? null)
+        return
+      }
       if (!validHit) return
-
-      const matched = ctrl.meshRecords.find((r) => r.mesh === validHit.object)
       const partName = matched?.partName ?? 'model'
       const unexplodedPoint = validHit.point.clone()
       if (matched) {
         unexplodedPoint.sub((matched.explodeCarrier ?? matched).currentWorldDelta)
+      }
+
+      if (measureModeRef.current) {
+        const picked = { point: unexplodedPoint, mesh: matched?.mesh ?? null }
+        // A third tap starts a new measurement.
+        ctrl.measurePoints = ctrl.measurePoints.length === 1 ? [ctrl.measurePoints[0]!, picked] : [picked]
+        drawMeasure(ctrl)
+        const [a, b] = ctrl.measurePoints
+        setMeasureLabel(a && b ? measureModel3dLabel(a.point, b.point) : '')
+        return
       }
 
       const anchor = formatModel3dPointAnchor({
@@ -855,6 +1016,8 @@ export function Model3dViewer({
       }
       scene.remove(ctrl.pinGroup)
       disposeObjectSubtree(ctrl.pinGroup)
+      disposeObjectSubtree(ctrl.measureGroup)
+      ctrl.ghostMaterial.dispose()
       ctrl.xrayMaterial.dispose()
       ctrl.wireMaterial.dispose()
 
@@ -887,48 +1050,12 @@ export function Model3dViewer({
     const abortController = new AbortController()
     setLoadingModel(true)
     setLoadError('')
+    setMeasureLabel('')
     clearPin()
 
     async function loadGlb(sceneCtrl: SceneController) {
       try {
-        const res = await fetch(glbUrl, {
-          credentials: 'same-origin',
-          signal: abortController.signal,
-        })
-        if (!res.ok) {
-          throw new Error(`Failed to fetch 3D model (HTTP ${res.status}).`)
-        }
-        const buffer = await res.arrayBuffer()
-        if (abortController.signal.aborted) return
-        if (buffer.byteLength < 12) {
-          throw new Error('3D model payload is empty or corrupt.')
-        }
-
-        // Enforce 100% offline parsing: reject any external or same-origin URI referenced inside a GLB.
-        const loadingManager = new THREE.LoadingManager()
-        loadingManager.setURLModifier((url) => {
-          if (!isAllowedGltfResourceUri(url)) {
-            throw new Error('Blocked external or same-origin URI inside 3D GLB asset.')
-          }
-          return url
-        })
-        const loader = new GLTFLoader(loadingManager)
-        const gltf = await new Promise<GLTF>((resolve, reject) => {
-          loader.parse(
-            buffer,
-            '',
-            resolve,
-            (err) => {
-              const message =
-                err instanceof Error
-                  ? err.message
-                  : err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
-                    ? err.message
-                    : 'Failed to parse 3D GLB model.'
-              reject(new Error(message))
-            },
-          )
-        })
+        const gltf = await fetchGltf(glbUrl, abortController.signal)
 
         if (abortController.signal.aborted || sceneCtrl.disposed) {
           disposeObjectSubtree(gltf.scene)
@@ -963,6 +1090,7 @@ export function Model3dViewer({
         const recordByMesh = new Map<THREE.Mesh, MeshRecord>()
         let totalTriangles = 0
         let explodeIndexCounter = 0
+        const parts = new Map<string, { color: string; box: THREE.Box3 }>()
 
         gltf.scene.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return
@@ -975,8 +1103,26 @@ export function Model3dViewer({
               ? [obj.material]
               : [new THREE.MeshStandardMaterial({ color: 0xb4b8c4, roughness: 0.45, metalness: 0.15 })]
 
+          const partName = resolveMeshPartName(
+            obj,
+            gltf.scene,
+            records.length,
+            manifestRef.current.geometry.parts,
+          )
+          const known = parts.get(partName)
+          const partIndex = known ? [...parts.keys()].indexOf(partName) : parts.size
+          let swatch = ''
+
           const shadedMaterials: OriginalMaterialSnapshot[] = rawMats.map((orig) => {
             const cloned = orig.clone()
+            if (cloned instanceof THREE.MeshStandardMaterial) {
+              if (isUncolouredGltfMaterial(cloned)) {
+                cloned.color.setHex(model3dPartColor(partIndex))
+                cloned.metalness = 0.1
+                cloned.roughness = 0.6
+              }
+              swatch ||= `#${cloned.color.getHexString()}`
+            }
             const wireframe = 'wireframe' in cloned ? Boolean((cloned as THREE.MeshStandardMaterial).wireframe) : false
             return {
               material: cloned,
@@ -985,6 +1131,7 @@ export function Model3dViewer({
               opacity: cloned.opacity,
               depthWrite: cloned.depthWrite,
               side: cloned.side,
+              emissive: cloned instanceof THREE.MeshStandardMaterial ? cloned.emissive.getHex() : 0,
             }
           })
 
@@ -1009,14 +1156,13 @@ export function Model3dViewer({
             ? undefined
             : findExplodeCarrier(obj, gltf.scene, recordByMesh)
 
+          const part = known ?? { color: swatch, box: new THREE.Box3() }
+          part.box.union(meshBox)
+          parts.set(partName, part)
+
           const record: MeshRecord = {
             mesh: obj,
-            partName: resolveMeshPartName(
-              obj,
-              gltf.scene,
-              records.length,
-              manifestRef.current.geometry.parts,
-            ),
+            partName,
             isArrayMaterial: isArrayMat,
             shadedMaterials,
             initialLocalPosition: obj.position.clone(),
@@ -1059,8 +1205,39 @@ export function Model3dViewer({
         // Apply active view controls and frame camera cleanly
         applyExplode(sceneCtrl, explodePercentRef.current)
         applyRenderAndClipping(sceneCtrl, renderModeRef.current, clipAxisRef.current, clipPercentRef.current)
-        applyCameraPreset(sceneCtrl, 'iso')
-        setActivePreset('iso')
+        const key = viewKeyRef.current
+        if (key && sceneCtrl.framedKey === key) {
+          // A new version of the same model: keep the view, only widen the depth and zoom limits.
+          const pose = computeCameraPresetPose({
+            preset: 'iso',
+            center,
+            size,
+            fovDeg: sceneCtrl.camera.fov,
+            aspect: sceneCtrl.camera.aspect,
+          })
+          sceneCtrl.camera.near = pose.near
+          sceneCtrl.camera.far = pose.far
+          sceneCtrl.camera.updateProjectionMatrix()
+          sceneCtrl.controls.minDistance = pose.minDistance
+          sceneCtrl.controls.maxDistance = pose.maxDistance
+        } else {
+          applyCameraPreset(sceneCtrl, 'iso')
+          setActivePreset('iso')
+          sceneCtrl.framedKey = key ?? null
+        }
+
+        const declared = new Map((manifestRef.current.geometry.parts ?? []).map((p) => [p.id, p.name]))
+        setLoadedParts(
+          [...parts].map(([name, part]) => {
+            const extent = part.box.getSize(new THREE.Vector3())
+            return {
+              name,
+              label: declared.get(name) ?? name,
+              color: part.color,
+              boundsLabel: formatModel3dBoundsMm({ x: extent.x, y: extent.y, z: extent.z }),
+            }
+          }),
+        )
 
         setComputedBounds({ x: size.x, y: size.y, z: size.z })
         setComputedTriangles(totalTriangles)
@@ -1072,6 +1249,7 @@ export function Model3dViewer({
         setComputedBounds(null)
         setComputedTriangles(null)
         setLoadedPartCount(0)
+        setLoadedParts([])
         setPinnedAnchor(null)
         setLoadError(err instanceof Error ? err.message : 'Failed to load 3D model.')
         setLoadingModel(false)
@@ -1100,6 +1278,59 @@ export function Model3dViewer({
     if (!ctrl || ctrl.disposed) return
     applyRenderAndClipping(ctrl, renderMode, clipAxis, clipPercent)
   }, [renderMode, clipAxis, clipPercent, applyRenderAndClipping])
+
+  // Highlight the selected part and leave hidden parts out of drawing and picking.
+  useEffect(() => {
+    const ctrl = controllerRef.current
+    if (!ctrl || ctrl.disposed) return
+    ctrl.selectedPart = selectedPart
+    // Layers, unlike `visible`, do not take child meshes with them and are skipped by the raycaster.
+    for (const rec of ctrl.meshRecords) rec.mesh.layers.set(hiddenParts.has(rec.partName) ? 1 : 0)
+    applyRenderAndClipping(ctrl, renderModeRef.current, clipAxisRef.current, clipPercentRef.current)
+  }, [selectedPart, hiddenParts, loadedParts, applyRenderAndClipping])
+
+  // Draw the compared version see-through over the current one.
+  const compareUrl = compare?.glbUrl ?? ''
+  useEffect(() => {
+    const ctrl = controllerRef.current
+    setCompareError('')
+    if (!ctrl || !compareUrl) return
+    const abort = new AbortController()
+    let added: THREE.Group | null = null
+    fetchGltf(compareUrl, abort.signal)
+      .then((gltf) => {
+        if (abort.signal.aborted || ctrl.disposed) {
+          disposeObjectSubtree(gltf.scene)
+          return
+        }
+        setThreeColorSafe(
+          ctrl.ghostMaterial.color,
+          getComputedStyle(document.documentElement).getPropertyValue('--warn').trim(),
+          0xf5c14d,
+        )
+        gltf.scene.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return
+          for (const mat of [obj.material].flat()) mat.dispose()
+          obj.material = ctrl.ghostMaterial
+        })
+        added = gltf.scene
+        added.visible = explodePercentRef.current === 0
+        ctrl.compareRoot = added
+        ctrl.scene.add(added)
+      })
+      .catch((err: unknown) => {
+        if (!abort.signal.aborted) {
+          setCompareError(err instanceof Error ? err.message : 'Failed to load the other version.')
+        }
+      })
+    return () => {
+      abort.abort()
+      if (!added) return
+      ctrl.scene.remove(added)
+      disposeObjectSubtree(added, new Set([ctrl.ghostMaterial]))
+      if (ctrl.compareRoot === added) ctrl.compareRoot = null
+    }
+  }, [compareUrl, upAxis, webglRetryNonce, isWebglFallback])
 
   // Synchronize exploded assembly slider immediately
   useEffect(() => {
@@ -1226,33 +1457,65 @@ export function Model3dViewer({
   const partsList = manifest.geometry.parts ?? []
   const displayPartCount = Math.max(partsList.length, loadedPartCount)
 
-  return (
-    <div className="interactive-app-view" aria-label={`3D model viewer: ${manifest.title}`}>
-      {/* Primary metadata & action toolbar */}
-      <div className="interactive-app-toolbar">
-        <Tag tone="accent">{engineLabel}</Tag>
-        {boundsLabel ? <Tag tone="neutral" title="Bounding box dimensions (X × Y × Z)">{boundsLabel}</Tag> : null}
-        {trianglesLabel ? <Tag tone="neutral">{trianglesLabel}</Tag> : null}
-        {displayPartCount > 1 ? <Tag tone="neutral">{displayPartCount} parts</Tag> : null}
+  const partRows = loadedParts.length
+    ? loadedParts
+    : (manifest.geometry.parts ?? []).map((part) => ({
+        name: part.id,
+        label: part.name,
+        color: '',
+        boundsLabel: formatModel3dBoundsMm(part.boundsMm),
+      }))
+  const selectedRow = loadedParts.find((part) => part.name === selectedPart)
 
-        <ButtonGroup align="end" style={{ marginLeft: 'auto' }}>
-          {!webglFallbackReason && onRequestComment ? (
-            <Button
-              variant={pinMode ? 'tonal' : 'secondary'}
-              size="sm"
-              aria-pressed={pinMode}
-              onClick={() => setPinMode((prev) => !prev)}
-              title="Click any surface on the 3D model to pin a coordinate for comments"
-            >
-              {pinMode ? 'Pin comment (Active)' : 'Pin comment'}
-            </Button>
-          ) : null}
-          {exportDropdown}
-        </ButtonGroup>
-      </div>
+  function toggleHidden(name: string) {
+    setHiddenParts((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(name)) next.add(name)
+      return next
+    })
+  }
 
-      {/* Camera presets & render mode toolbar (hidden in WebGL fallback) */}
+  function clearMeasure() {
+    const ctrl = controllerRef.current
+    if (ctrl) {
+      ctrl.measurePoints = []
+      drawMeasure(ctrl)
+    }
+    setMeasureLabel('')
+  }
+
+  function toggleMeasure() {
+    if (measureMode) clearMeasure()
+    setMeasureMode((prev) => !prev)
+    setPinMode(false)
+  }
+
+  const toolButtons = (
+    <>
       {!webglFallbackReason ? (
+        <Button variant={measureMode ? 'tonal' : 'secondary'} size="sm" aria-pressed={measureMode} onClick={toggleMeasure}>
+          Measure
+        </Button>
+      ) : null}
+      {!webglFallbackReason && onRequestComment ? (
+          <Button
+            variant={pinMode ? 'tonal' : 'secondary'}
+            size="sm"
+            aria-pressed={pinMode}
+            onClick={() => {
+              setPinMode((prev) => !prev)
+              setMeasureMode(false)
+            }}
+            title="Click any surface on the 3D model to pin a coordinate for comments"
+          >
+            {pinMode ? 'Pin comment (Active)' : 'Pin comment'}
+          </Button>
+        ) : null}
+      {exportDropdown}
+    </>
+  )
+
+  const cameraRow = !webglFallbackReason ? (
         <div className="interactive-app-toolbar">
           <ButtonGroup aria-label="Camera presets">
             {CAMERA_PRESETS.map((preset) => (
@@ -1281,10 +1544,8 @@ export function Model3dViewer({
             ))}
           </ButtonGroup>
         </div>
-      ) : null}
-
-      {/* Cross-section & exploded assembly sliders */}
-      {!webglFallbackReason ? (
+      ) : null
+  const sliderStrip = !webglFallbackReason ? (
         <div className="model3d-controls-strip">
           <div className="model3d-control-group">
             <label htmlFor={`${instanceId}-clip-axis`} className="muted small" style={{ flex: 'none' }}>
@@ -1343,7 +1604,240 @@ export function Model3dViewer({
             <Tag tone="neutral">{explodePercent}%</Tag>
           </div>
         </div>
+      ) : null
+  const parameterCard = parameters && parameters.length > 0 ? (
+        <SectionCard
+          title="Parameters"
+          description={
+            editable
+              ? 'Adjust dimensions and click Rebuild to generate an updated 3D version.'
+              : 'Read-only parameter values for this model version.'
+          }
+          layer="02"
+          actions={
+            <ButtonGroup>
+              {paramsDirty && editable ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={isRebuilding}
+                  onClick={() => {
+                    setParamValues(initParameterValues(parameters))
+                    setRebuildError('')
+                  }}
+                >
+                  Reset
+                </Button>
+              ) : null}
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!editable || isRebuilding || !onRebuild}
+                onClick={() => void handleRebuildSubmit()}
+              >
+                {isRebuilding ? 'Rebuilding…' : 'Rebuild'}
+              </Button>
+            </ButtonGroup>
+          }
+        >
+          {rebuildError ? <Banner tone="danger">{rebuildError}</Banner> : null}
+
+          <FieldGrid minColWidth={220}>
+            {parameters.map((param) => {
+              const currentValue = paramValues[param.name] ?? param.value
+              const inputId = `${instanceId}-param-${param.name}`
+              const unitSuffix = param.unit ? ` ${param.unit}` : ''
+              return (
+                <Field
+                  key={param.name}
+                  htmlFor={inputId}
+                  label={`${param.label} (${param.min}–${param.max}${unitSuffix})`}
+                >
+                  <div className="row" style={{ alignItems: 'center' }}>
+                    <input
+                      id={inputId}
+                      type="range"
+                      className="model3d-range"
+                      min={param.min}
+                      max={param.max}
+                      step={param.step > 0 ? param.step : 1}
+                      value={currentValue}
+                      disabled={!editable || isRebuilding}
+                      onChange={(e) => updateParameter(param, Number(e.target.value))}
+                      style={editable && !isRebuilding ? undefined : { cursor: 'not-allowed' }}
+                    />
+                    <Input
+                      type="number"
+                      className="model3d-param-number"
+                      aria-label={`${param.label} value`}
+                      min={param.min}
+                      max={param.max}
+                      step={param.step > 0 ? param.step : 1}
+                      value={drafts[param.name] ?? currentValue}
+                      disabled={!editable || isRebuilding}
+                      onChange={(e) => setDrafts((all) => ({ ...all, [param.name]: e.target.value }))}
+                      onBlur={() => commitDraft(param, currentValue)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitDraft(param, currentValue)
+                      }}
+                    />
+                    {param.unit ? (
+                      <span className="muted small" style={{ flex: 'none' }}>
+                        {param.unit}
+                      </span>
+                    ) : null}
+                  </div>
+                </Field>
+              )
+            })}
+          </FieldGrid>
+        </SectionCard>
+      ) : null
+
+  const partsPanel =
+    !webglFallbackReason && partRows.length > 0 ? (
+      <div className="model3d-parts" role="group" aria-label="Parts">
+        <div className="model3d-parts-head">
+          <span className="muted small">
+            Parts ({partRows.length}){hiddenParts.size > 0 ? `, ${hiddenParts.size} hidden` : ''}
+          </span>
+          {hiddenParts.size > 0 ? (
+            <Button variant="ghost" size="sm" onClick={() => setHiddenParts(new Set())}>
+              Show all
+            </Button>
+          ) : null}
+        </div>
+        {partRows.map((part) => {
+          const hidden = hiddenParts.has(part.name)
+          return (
+            <ListRow
+              key={part.name}
+              active={selectedPart === part.name}
+              ariaCurrent={selectedPart === part.name ? 'true' : undefined}
+              onClick={() => setSelectedPart((prev) => (prev === part.name ? null : part.name))}
+              trailing={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`${hidden ? 'Show' : 'Hide'} ${part.label}`}
+                  onClick={() => toggleHidden(part.name)}
+                >
+                  {hidden ? 'Show' : 'Hide'}
+                </Button>
+              }
+            >
+              <span className="model3d-part">
+                {part.color ? (
+                  <span className="model3d-swatch" style={{ background: part.color }} aria-hidden="true" />
+                ) : null}
+                <span className="model3d-part-text">
+                  <span className={hidden ? 'muted' : undefined}>{part.label}</span>
+                  {part.boundsLabel ? <span className="muted small">{part.boundsLabel}</span> : null}
+                </span>
+              </span>
+            </ListRow>
+          )
+        })}
+      </div>
+    ) : null
+
+  const controls = immersive ? null : (
+    <>
+      {partsPanel}
+      {parameterCard}
+    </>
+  )
+
+  const readouts = webglFallbackReason ? null : (
+    <>
+      {measureMode ? (
+        <Banner
+          tone="accent"
+          role="status"
+          action={
+            measureLabel ? (
+              <Button variant="ghost" size="sm" onClick={clearMeasure}>
+                Clear
+              </Button>
+            ) : undefined
+          }
+        >
+          {measureLabel ? `Distance ${measureLabel}` : 'Tap two points on the model to measure between them.'}
+        </Banner>
       ) : null}
+      {selectedRow ? (
+        <div className="document-selection-bar" role="status">
+          <Tag tone="accent">{selectedRow.label}</Tag>
+          {selectedRow.boundsLabel ? <span className="muted small">{selectedRow.boundsLabel}</span> : null}
+          <ButtonGroup align="end" style={{ marginLeft: 'auto' }}>
+            <Button variant="ghost" size="sm" onClick={() => toggleHidden(selectedRow.name)}>
+              {hiddenParts.has(selectedRow.name) ? 'Show' : 'Hide'}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedPart(null)}>
+              Clear
+            </Button>
+          </ButtonGroup>
+        </div>
+      ) : null}
+      {compare ? (
+        <div className="model3d-compare" role="region" aria-label={`Compared with ${compare.label}`}>
+          <span className="small">The see-through shape is {compare.label}.</span>
+          {compare.changes.length > 0 ? (
+            <ul className="small">
+              {compare.changes.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="muted small">No change in size, parts or settings.</span>
+          )}
+          {compareError ? <Banner tone="danger">{compareError}</Banner> : null}
+        </div>
+      ) : null}
+    </>
+  )
+
+  return (
+    <div className={immersive ? 'interactive-app-view model3d-immersive' : 'interactive-app-view'} aria-label={`3D model viewer: ${manifest.title}`}>
+      {immersive ? (
+        <div className="interactive-app-toolbar">
+          {!webglFallbackReason && partRows.length > 0 ? (
+            <Button
+              variant={panel === 'parts' ? 'tonal' : 'secondary'}
+              size="sm"
+              aria-expanded={panel === 'parts'}
+              onClick={() => setPanel((prev) => (prev === 'parts' ? null : 'parts'))}
+            >
+              Parts ({partRows.length})
+            </Button>
+          ) : null}
+          {!webglFallbackReason ? (
+            <Button
+              variant={panel === 'view' ? 'tonal' : 'secondary'}
+              size="sm"
+              aria-expanded={panel === 'view'}
+              onClick={() => setPanel((prev) => (prev === 'view' ? null : 'view'))}
+            >
+              {parameters?.length ? 'View and sizes' : 'View'}
+            </Button>
+          ) : null}
+          {toolButtons}
+        </div>
+      ) : (
+        <>
+          <div className="interactive-app-toolbar">
+            <Tag tone="accent">{engineLabel}</Tag>
+            {boundsLabel ? <Tag tone="neutral" title="Bounding box dimensions (X × Y × Z)">{boundsLabel}</Tag> : null}
+            {trianglesLabel ? <Tag tone="neutral">{trianglesLabel}</Tag> : null}
+            {displayPartCount > 1 ? <Tag tone="neutral">{displayPartCount} parts</Tag> : null}
+            <ButtonGroup align="end" style={{ marginLeft: 'auto' }}>
+              {toolButtons}
+            </ButtonGroup>
+          </div>
+          {cameraRow}
+          {sliderStrip}
+        </>
+      )}
 
       {/* Active 3D pin anchor bar (same pattern as DocumentView) */}
       {pinnedAnchor ? (
@@ -1372,6 +1866,8 @@ export function Model3dViewer({
           Click any face on the 3D model to place a coordinate pin for a comment. Drag to orbit normally.
         </Banner>
       ) : null}
+
+      {readouts}
 
       {/* Load error callout */}
       {loadError && !webglFallbackReason ? (
@@ -1459,10 +1955,11 @@ export function Model3dViewer({
           ) : null}
         </SectionCard>
       ) : (
+        <div className="model3d-stage">
         <div
           className="model3d-viewport"
           style={{
-            cursor: pinMode ? 'crosshair' : 'grab',
+            cursor: pinMode || measureMode ? 'crosshair' : 'grab',
             touchAction: 'none',
           }}
         >
@@ -1490,97 +1987,28 @@ export function Model3dViewer({
             </div>
           ) : null}
         </div>
+        {immersive && panel ? (
+          <div className="model3d-drawer">
+            {panel === 'parts' ? (
+              partsPanel
+            ) : (
+              <>
+                <div className="interactive-app-toolbar">
+                  <Tag tone="accent">{engineLabel}</Tag>
+                  {boundsLabel ? <Tag tone="neutral">{boundsLabel}</Tag> : null}
+                  {trianglesLabel ? <Tag tone="neutral">{trianglesLabel}</Tag> : null}
+                </div>
+                {cameraRow}
+                {sliderStrip}
+                {parameterCard}
+              </>
+            )}
+          </div>
+        ) : null}
+        </div>
       )}
 
-      {/* Parametric controls drawer / section */}
-      {parameters && parameters.length > 0 ? (
-        <SectionCard
-          title="Parameters"
-          description={
-            editable
-              ? 'Adjust dimensions and click Rebuild to generate an updated 3D version.'
-              : 'Read-only parameter values for this model version.'
-          }
-          layer="02"
-          actions={
-            <ButtonGroup>
-              {paramsDirty && editable ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={isRebuilding}
-                  onClick={() => {
-                    setParamValues(initParameterValues(parameters))
-                    setRebuildError('')
-                  }}
-                >
-                  Reset
-                </Button>
-              ) : null}
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!editable || isRebuilding || !onRebuild}
-                onClick={() => void handleRebuildSubmit()}
-              >
-                {isRebuilding ? 'Rebuilding…' : 'Rebuild'}
-              </Button>
-            </ButtonGroup>
-          }
-        >
-          {rebuildError ? <Banner tone="danger">{rebuildError}</Banner> : null}
-
-          <FieldGrid minColWidth={220}>
-            {parameters.map((param) => {
-              const currentValue = paramValues[param.name] ?? param.value
-              const inputId = `${instanceId}-param-${param.name}`
-              const unitSuffix = param.unit ? ` ${param.unit}` : ''
-              return (
-                <Field
-                  key={param.name}
-                  htmlFor={inputId}
-                  label={`${param.label} (${param.min}–${param.max}${unitSuffix})`}
-                >
-                  <div className="row" style={{ alignItems: 'center' }}>
-                    <input
-                      id={inputId}
-                      type="range"
-                      className="model3d-range"
-                      min={param.min}
-                      max={param.max}
-                      step={param.step > 0 ? param.step : 1}
-                      value={currentValue}
-                      disabled={!editable || isRebuilding}
-                      onChange={(e) => updateParameter(param, Number(e.target.value))}
-                      style={editable && !isRebuilding ? undefined : { cursor: 'not-allowed' }}
-                    />
-                    <Input
-                      type="number"
-                      className="model3d-param-number"
-                      aria-label={`${param.label} value`}
-                      min={param.min}
-                      max={param.max}
-                      step={param.step > 0 ? param.step : 1}
-                      value={drafts[param.name] ?? currentValue}
-                      disabled={!editable || isRebuilding}
-                      onChange={(e) => setDrafts((all) => ({ ...all, [param.name]: e.target.value }))}
-                      onBlur={() => commitDraft(param, currentValue)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitDraft(param, currentValue)
-                      }}
-                    />
-                    {param.unit ? (
-                      <span className="muted small" style={{ flex: 'none' }}>
-                        {param.unit}
-                      </span>
-                    ) : null}
-                  </div>
-                </Field>
-              )
-            })}
-          </FieldGrid>
-        </SectionCard>
-      ) : null}
+      {controls}
     </div>
   )
 }

@@ -983,6 +983,8 @@ export interface Model3dViewProps {
   onRebuild?: (params: Record<string, number>) => Promise<void>
   onRequestComment?: (anchor: Model3dPointAnchor) => void
   onExportFormat?: (fmt: Model3dExportFormat) => void
+  immersive?: boolean
+  compare?: { glbUrl: string; label: string; changes: string[] } | null
 }
 
 /**
@@ -1002,6 +1004,8 @@ export function Model3dView({
   onRebuild,
   onRequestComment,
   onExportFormat,
+  immersive,
+  compare,
 }: Model3dViewProps) {
   const manifest = useMemo(() => parseModel3dManifest(content), [content])
 
@@ -1098,6 +1102,9 @@ export function Model3dView({
       <LazyModel3dViewer
         manifest={manifest}
         glbUrl={glbUrl}
+        immersive={immersive}
+        compare={compare}
+        viewKey={artifactId ?? shareToken}
         previewImageUrl={previewImageUrl}
         editable={editable}
         rebuilding={rebuilding}
