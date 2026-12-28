@@ -124,6 +124,15 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:id/git/pr', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
 
+  // routes/code-tools.ts
+  session('PUT', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/git/refs', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/git/compare', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:id/git/branch', 'Files and git on the caller\'s own device through the device-use gate.'),
+
+  // routes/commit-message.ts
+  session('POST', '/api/conversations/:id/commit-message', 'The caller\'s own conversation and device; the diff goes to that chat\'s model.'),
+
   // routes/workspaces.ts
   session('GET', '/api/workspaces', 'Workspaces the caller may see — their own plus org-shared rows, with admins seeing the org; registering one needs an admin.'),
   session('POST', '/api/workspaces/:id/open-token', 'A workspace the caller may open, with the one-click handoff bound to that caller.'),

@@ -25,31 +25,6 @@ const MAX_DIFF_CHARS = 512 * 1024
 const MAX_COMMITS = 100
 
 export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
-  /** A read of the repository in `?path=`, gated and audited like the diff it sits beside. */
-  const gitRead = <T>(route: string, read: (git: DeviceGit, query: Record<string, string>) => Promise<T>) =>
-    app.get<{ Params: { id: string }; Querystring: Record<string, string> }>(route, async (request, reply) => {
-      try {
-        const session = await requireSession(db, request)
-        const device = await loadDeviceForUse(db, session.org.id, session.user.id, request.params.id, 'read')
-        const query = request.query
-        const path = query.path?.trim() || undefined
-        const result = await read(deviceGit(device, path, session.instanceAdmin), query)
-        await writeCoalescedDeviceReadAudit(db, {
-          orgId: device.org_id,
-          actorUserId: session.user.id,
-          action: AUDIT_ACTIONS.deviceGitDiff,
-          deviceId: device.id,
-          ownerUserId: device.owner_user_id,
-          request,
-          coalesceKey: JSON.stringify(query),
-          metadata: { ...query },
-        })
-        return reply.send(result)
-      } catch (err) {
-        return sendDeviceProxyError(reply, err, 'git')
-      }
-    })
-
   app.post('/api/devices/:id/git/branch', async (request, reply) => {
     try {
       const { session, device } = await requireWritableDevice(db, request)
@@ -79,8 +54,23 @@ export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
     }
   })
 
-  gitRead('/api/devices/:id/git/refs', readRefs)
-  gitRead('/api/devices/:id/git/compare', readCompare)
+  app.get('/api/devices/:id/git/refs', async (request, reply) => {
+    try {
+      const session = await requireSession(db, request)
+      return reply.send(await gitRead(db, session, request, readRefs))
+    } catch (err) {
+      return sendDeviceProxyError(reply, err, 'git')
+    }
+  })
+
+  app.get('/api/devices/:id/git/compare', async (request, reply) => {
+    try {
+      const session = await requireSession(db, request)
+      return reply.send(await gitRead(db, session, request, readCompare))
+    } catch (err) {
+      return sendDeviceProxyError(reply, err, 'git')
+    }
+  })
 
   app.put<{ Params: { id: string } }>(
     '/api/devices/:id/files/content',
@@ -100,7 +90,7 @@ export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
         if (Buffer.byteLength(content) > MAX_FILE_CONTENT_BYTES) throw new BadRequestError('file is too large to save')
         let target = paths.normalize(path)
         if (effectiveDeviceSandboxMode(device) === 'workspace') {
-          target = await insideWorkspace(db, config, device.id, target)
+          target = await insideWorkspace(db, config, device, target)
         }
         if (target.split(/[\\/]/).some((part) => part.toLowerCase() === '.git')) {
           throw new ForbiddenError("files inside .git can't be edited here")
@@ -133,6 +123,31 @@ export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
   )
 }
 
+/** A read of the repository in `?path=`, gated and audited like the diff it sits beside. */
+async function gitRead<T>(
+  db: Db,
+  session: Awaited<ReturnType<typeof requireSession>>,
+  request: FastifyRequest,
+  read: (git: DeviceGit, query: Record<string, string>) => Promise<T>,
+): Promise<T> {
+  const { id } = request.params as { id: string }
+  const device = await loadDeviceForUse(db, session.org.id, session.user.id, id, 'read')
+  const query = request.query as Record<string, string>
+  const path = query.path?.trim() || undefined
+  const result = await read(deviceGit(device, path, session.instanceAdmin), query)
+  await writeCoalescedDeviceReadAudit(db, {
+    orgId: device.org_id,
+    actorUserId: session.user.id,
+    action: AUDIT_ACTIONS.deviceGitDiff,
+    deviceId: device.id,
+    ownerUserId: device.owner_user_id,
+    request,
+    coalesceKey: JSON.stringify(query),
+    metadata: { ...query },
+  })
+  return result
+}
+
 /** The gate every change made by hand goes through: full access, and not a read-only sandbox. */
 async function requireWritableDevice(db: Db, request: FastifyRequest) {
   const session = await requireSession(db, request)
@@ -145,10 +160,16 @@ async function requireWritableDevice(db: Db, request: FastifyRequest) {
 }
 
 /** The real path of `path`, refused unless it lands inside the sandbox folder once symlinks are followed. */
-async function insideWorkspace(db: Db, config: OpenTerminalConfig, deviceId: string, path: string): Promise<string> {
+async function insideWorkspace(
+  db: Db,
+  config: OpenTerminalConfig,
+  device: { id: string; org_id: string },
+  path: string,
+): Promise<string> {
+  // The caller's right to this device was settled by `requireWritableDevice`; this reads that same row.
   const row = await db.get<{ sandbox_workspace_root: string | null }>(
-    'SELECT sandbox_workspace_root FROM devices WHERE id = $1',
-    [deviceId],
+    'SELECT sandbox_workspace_root FROM devices WHERE id = $1 AND org_id = $2',
+    [device.id, device.org_id],
   )
   const root = row?.sandbox_workspace_root?.trim()
   if (!root) throw new ForbiddenError("this device's sandbox has no folder set, so nothing can be saved")

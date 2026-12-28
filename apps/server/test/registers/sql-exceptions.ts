@@ -634,4 +634,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/browser-bridge.ts', functionName: 'runLiveBrowserBridgeChecks', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies active workspace membership for the verified run-scoped Chrome bridge grant owner on every MCP call.' },
   { file: 'routes/browser-bridge.ts', functionName: 'runLiveBrowserBridgeChecks', table: 'conversations', fingerprint: 'dfc0d3f97e', category: 'post-check', reason: 'Re-verifies conversation ownership, plan_mode, archived state, and live browser_bridge opt-in for the verified Chrome bridge grant.', mustContain: 'conversation.user_id !== grant.userId' },
   { file: 'routes/browser-bridge.ts', functionName: 'POST /api/browser-bridge/extension/heartbeat', table: 'browser_extension_tokens', fingerprint: '50e85292e9', category: 'derived-row', reason: 'Updates last_seen_at only on the exact token row authenticated by authenticateBrowserExtensionBearer.', mustContain: 'authenticateBrowserExtensionBearer' },
+
+  // code tools
+  { file: 'routes/code-tools.ts', functionName: 'insideWorkspace', table: 'devices', fingerprint: '70d81eca21', category: 'post-check', reason: 'Reads the sandbox folder of the device requireWritableDevice just admitted through loadDeviceForUse, by that row\'s own id and org.', mustContain: 'device.org_id' },
 ]
