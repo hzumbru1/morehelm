@@ -328,6 +328,43 @@ describe('org-shared models, workspace groups, and hub proxy (schema v54)', () =
     await app.close()
   })
 
+  it('lists a shared model once when the computer also reports it from an earlier run', async () => {
+    // The hub writes the shared entry into the computer's config for a run, so the agent lists it too.
+    const terminal = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json')
+      const models = ['shared-hub-unsloth/qwen', 'shared-removed/old', 'ollama/llama3'].map((id) => ({ id }))
+      res.end(JSON.stringify({ agents: [{ id: 'opencode', name: 'OpenCode', available: true, models }] }))
+    })
+    await new Promise<void>((resolve) => terminal.listen(0, '127.0.0.1', resolve))
+    const { port } = terminal.address() as { port: number }
+    const app = buildApp(db)
+    const ctx = await seedUsersAndDevices(app)
+    await db.run('UPDATE devices SET config_json = REPLACE(config_json, $1, $2)', ['19991', String(port)])
+    await app.inject({
+      method: 'PUT',
+      url: '/api/shared-models/hub-unsloth',
+      headers: { cookie: ctx.ownerCookie },
+      payload: {
+        name: 'Unsloth',
+        kind: 'unsloth',
+        baseUrl: 'http://127.0.0.1:8888',
+        models: ['qwen'],
+        visibility: 'all',
+      },
+    })
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/devices/${ctx.aliceDeviceId}/providers`,
+      headers: { cookie: ctx.aliceCookie },
+    })
+    const ids = (res.json() as { providers: Array<{ models: Array<{ id: string }> }> }).providers
+      .flatMap((p) => p.models)
+      .map((m) => m.id)
+    expect(ids.sort()).toEqual(['ollama/llama3', 'shared-hub-unsloth/qwen'])
+    await app.close()
+    terminal.close()
+  })
+
   it('proxies OpenAI requests with sealed upstream keys, strips enable_tools, and revokes live on group removal', async () => {
     const registry = createSharedModelProxyRegistry()
     const seenUpstream: Array<{

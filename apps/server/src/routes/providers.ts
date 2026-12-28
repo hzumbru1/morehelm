@@ -102,7 +102,10 @@ import {
   loadDeviceLocalProviders,
   mergeLocalProvidersIntoDiscovery,
 } from '../local-providers.js'
-import { listAuthorizedSharedModelProviders } from '../shared-models.js'
+import {
+  SHARED_MODEL_PROVIDER_PREFIX,
+  listAuthorizedSharedModelProviders,
+} from '../shared-models.js'
 import {
   MAX_CREDENTIAL_SECRET_LENGTH,
   defaultEnvVarForProvider,
@@ -205,13 +208,16 @@ async function withSharedModelProviders(
   userId: string,
   providers: DeviceProvider[],
 ): Promise<DeviceProvider[]> {
+  // A run writes the shared entry into the computer's config, so its agent lists those
+  // models too. Only the hub says which shared models this person gets.
+  const own = providers.map((p) => ({
+    ...p,
+    models: p.models.filter((m) => !m.id.startsWith(SHARED_MODEL_PROVIDER_PREFIX)),
+  }))
   try {
-    const shared = await listAuthorizedSharedModelProviders(db, orgId, userId)
-    if (shared.length === 0) return providers
-    const existingIds = new Set(providers.map((p) => p.id))
-    return [...providers, ...shared.filter((p) => !existingIds.has(p.id))]
+    return [...own, ...(await listAuthorizedSharedModelProviders(db, orgId, userId))]
   } catch {
-    return providers
+    return own
   }
 }
 
