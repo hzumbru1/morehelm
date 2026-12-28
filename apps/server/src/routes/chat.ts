@@ -145,6 +145,15 @@ import {
   issueWebSearchGrant,
 } from './web-search.js'
 import { LOCAL_EXECUTION_DISABLED, isLocalExecutionAllowed } from '../device/local.js'
+import { keepAwake as defaultKeepAwake, type KeepAwake } from '../keep-awake.js'
+import {
+  INTERRUPTED_ERROR,
+  INTERRUPTED_NOTE,
+  INTERRUPTED_TOOL_NAME,
+  OPEN_RUN_SAVE_MS,
+  deleteOpenRun,
+  saveOpenRun,
+} from '../interrupted-runs.js'
 import { isInstanceAdmin } from '../settings.js'
 import {
   MEMORY_AUTO_EXTRACT_GUIDANCE,
@@ -376,6 +385,11 @@ interface RunState {
    * finalizing the checkpoint.
    */
   checkpointWrites: Promise<void>
+  /** Mirrors the unsaved reply into `open_runs` while the run is live. */
+  saveTimer?: NodeJS.Timeout
+  /** Set when the hub closing is what ended this run. */
+  interrupted?: boolean
+  releaseAwake?: () => void
 }
 
 interface Subscriber {
@@ -457,6 +471,8 @@ export interface ChatRouteDeps {
   isRestoring?: () => boolean
   /** Optional periodic SSE re-auth interval override (ms, for tests; default 5000). */
   sseReauthIntervalMs?: number
+  /** Holds off sleep while a run is live (tests inject a recorder). */
+  keepAwake?: KeepAwake
   /** Optional warm ACP session pool shared across turns of the same conversation. */
   acpSessionPool?: AcpSessionPool<AcpSession>
 }
@@ -663,7 +679,10 @@ const MAX_BRANCH_CONTEXT_CHARS = 24_000
  * newly branched turn so the fresh ACP session sees the conversation up to the
  * branch point without altering normal linear prompt assembly.
  */
-function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string | undefined {
+function formatBranchTranscriptContext(
+  ancestors: readonly MessageRow[],
+  about = 'context for the edited message below',
+): string | undefined {
   const usable = ancestors
     .filter((row) => row.rewound !== 1 && Number(row.hidden_from_context) !== 1)
     // An unanswered or refused memory suggestion must not come back as history.
@@ -693,7 +712,7 @@ function formatBranchTranscriptContext(ancestors: readonly MessageRow[]): string
   }
   kept.reverse()
   return (
-    '[Prior conversation history on this branch (context for the edited message below):]\n' +
+    `[Prior conversation history on this branch (${about}):]\n` +
     kept.join('\n\n') +
     '\n[End of prior branch history]'
   )
@@ -935,6 +954,11 @@ export function registerChatRoutes(
     state.revokeCadMcp?.()
     state.revokeSharedModel?.()
     state.finished = true
+    clearInterval(state.saveTimer)
+    state.releaseAwake?.()
+    // A signal can reach the agent process before the hub's own cancel does.
+    if (registry.closing && state.outcome === 'failed') state.interrupted = true
+    if (state.interrupted) state.lastError = INTERRUPTED_ERROR
     runs.delete(state.conversationId)
     savingRuns.set(state.conversationId, state)
     state.pendingPermissions.clear()
@@ -984,12 +1008,25 @@ export function registerChatRoutes(
           leafAdvanced = true
         }
       }
+      if (state.interrupted) {
+        const note = await insertMessage(db, {
+          conversationId: state.conversationId,
+          role: 'system',
+          toolName: INTERRUPTED_TOOL_NAME,
+          content: INTERRUPTED_NOTE,
+          parentMessageId: state.activeLeafMessageId,
+        })
+        state.activeLeafMessageId = note.id
+        leafAdvanced = true
+      }
       if (leafAdvanced) {
         await db.run(
           'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
           [state.activeLeafMessageId, nowIso(), state.conversationId, state.orgId, state.userId],
         )
       }
+      // The reply is saved; a failure above leaves the row to be recovered.
+      await deleteOpenRun(db, state.runId, state.orgId, state.userId)
       // Take the model's title after the first reply, with a compare-and-set on
       // the automatic one so a rename by the user (before or during the run) is
       // never overwritten. Without a title, the one from the first message stays.
@@ -1102,17 +1139,18 @@ export function registerChatRoutes(
       // so their actions disappear, then tell the owner how the run ended.
       // A run the owner cancelled themselves needs no notification.
       await resolveApprovalNotifications(db, state.conversationId)
-      if (outcome !== 'cancelled') {
+      if (outcome !== 'cancelled' || state.interrupted) {
+        const failed = outcome === 'failed' || state.interrupted === true
         await createNotification(db, {
           userId: state.userId,
           orgId: state.orgId,
-          type: outcome === 'failed' ? 'run_failed' : 'run_finished',
+          type: failed ? 'run_failed' : 'run_finished',
           title:
-            outcome === 'failed'
+            failed
               ? `Run failed — ${state.conversationTitle}`
               : `Run finished — ${state.conversationTitle}`,
           body:
-            outcome === 'failed'
+            failed
               ? `${state.deviceName}: ${state.lastError ?? 'the run failed'}`
               : `${state.deviceName}: the run completed.`,
           conversationId: state.conversationId,
@@ -1608,7 +1646,10 @@ export function registerChatRoutes(
     // registry entry now outlives that persistence). Cancelling here
     // could only rewrite the outcome, so it is a no-op.
     if (state.finished) return
-    if (state.outcome === null) state.outcome = 'cancelled'
+    if (state.outcome === null) {
+      state.outcome = 'cancelled'
+      if (registry.closing) state.interrupted = true
+    }
     // Clear pending permissions synchronously before telling the harness to
     // cancel so a cancelled run can never accept permission responses during
     // its shutdown grace window.
@@ -1726,11 +1767,26 @@ export function registerChatRoutes(
         }
       }
 
+      // Continue after an interrupted reply: the agent session died with the
+      // hub, so the new one is told what was said.
+      let history: string | undefined
+      if (body.continueInterrupted === true) {
+        const tree = resolveMessageTree(
+          await listMessageRows(db, conversation.id),
+          conversation.active_leaf_message_id ?? null,
+        )
+        history = formatBranchTranscriptContext(
+          collectAncestorMessages(tree, conversation.active_leaf_message_id ?? null),
+          'earlier messages, the last reply cut off',
+        )
+      }
+
       const started = await startRunInternal({
         actor: { orgId: session.org.id, userId: session.user.id, userName: session.user.name },
         conversation,
         text,
         attachmentIds,
+        ...(history ? { branchTranscriptContext: history, forceColdSession: true } : {}),
         ...(effort ? { effort } : {}),
         ...(responseStyle ? { responseStyle } : {}),
         timeZone: body.timeZone,
@@ -3120,6 +3176,40 @@ export function registerChatRoutes(
       registry.register(registryEntry)
       registry.releaseStart(conversation.id)
       handedOff = true
+
+      const saveReply = () => {
+        state.writes = state.writes
+          .then(() =>
+            saveOpenRun(db, {
+              runId: state.runId,
+              orgId: state.orgId,
+              conversationId: state.conversationId,
+              deviceId: state.deviceId,
+              userId: state.userId,
+              model: state.model,
+              harness: state.harness,
+              startedAt: state.startedAt,
+              scheduledTaskName: state.scheduledTaskName,
+              leafMessageId: state.activeLeafMessageId,
+              content: state.assistantText,
+              partsJson: encodeMessageParts(
+                markOwnerOnlyParts(state.timeline.parts, state.ownerOnlyCalls),
+                state.assistantText,
+              ),
+            }),
+          )
+          .catch((err: unknown) => {
+            app.log.error({ err }, 'failed to save the reply in progress')
+          })
+      }
+      saveReply()
+      state.saveTimer = setInterval(saveReply, OPEN_RUN_SAVE_MS)
+      state.saveTimer.unref()
+      // The device command is hub-fixed and the actor already passed the
+      // full-access gate; a sandboxed device is left alone.
+      state.releaseAwake = (deps.keepAwake ?? defaultKeepAwake)(
+        deviceSandboxMode === 'none' ? (harnessOptions.remote?.config ?? null) : null,
+      )
 
       // A remote run uses the working directory the device resolved for
       // its agent session; a local run roots in the conversation's own

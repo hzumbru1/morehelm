@@ -2129,7 +2129,12 @@ export function Chat({
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string } = {},
+    options: {
+      startedPromptId?: string
+      effort?: ComposerEffort
+      context?: string
+      continueInterrupted?: boolean
+    } = {},
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
     const sent = options.context ? `${options.context}\n\n${text}` : text
@@ -2182,7 +2187,7 @@ export function Chat({
           conversation.id,
           sent,
           attachments.map((attachment) => attachment.id),
-          { effort: options.effort ?? effort, responseStyle },
+          { effort: options.effort ?? effort, responseStyle, continueInterrupted: options.continueInterrupted },
         )
         sendingRef.current = sending
         const result = await sending
@@ -3392,6 +3397,27 @@ export function Chat({
                       </ListRow>
                     ))}
                   </SectionCard>
+                ) : null}
+                {message.toolName === 'interrupted' &&
+                messageIndex === messages.length - 1 &&
+                !running &&
+                !conversation.sharedWithMe &&
+                !conversation.archivedAt ? (
+                  <ButtonGroup>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        void submitPromptText(
+                          'Continue where you left off. Check what already happened before repeating anything that changes files or systems.',
+                          [],
+                          { continueInterrupted: true },
+                        )
+                      }
+                    >
+                      Continue
+                    </Button>
+                  </ButtonGroup>
                 ) : null}
               </div>
             </article>

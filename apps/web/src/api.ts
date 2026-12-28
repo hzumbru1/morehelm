@@ -2524,6 +2524,8 @@ function browserTimeZone(): { timeZone: string } {
 export interface SendPromptOptions {
   effort?: PromptEffort
   responseStyle?: PromptResponseStyle
+  /** Pick up an interrupted reply: the hub passes the transcript to the new agent session. */
+  continueInterrupted?: boolean
 }
 
 export function sendPrompt(
@@ -2537,6 +2539,8 @@ export function sendPrompt(
     ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
     ...(options?.effort ? { effort: options.effort } : {}),
     ...(options?.responseStyle ? { responseStyle: options.responseStyle } : {}),
+    // Not queued when the device is down: a queued prompt would lose the history.
+    ...(options?.continueInterrupted ? { continueInterrupted: true, queueIfOffline: false } : {}),
     ...browserTimeZone(),
   })
 }

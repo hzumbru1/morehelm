@@ -138,6 +138,8 @@ export const TRANSIENT_TABLES = new Set([
   // Live Chrome extension pairing bearer token hashes (schema v55) are
   // credentials and must never travel in backup archives.
   'browser_extension_tokens',
+  // Replies still being written belong to the process writing them.
+  'open_runs',
 ])
 
 /**
