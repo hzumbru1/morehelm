@@ -19,6 +19,7 @@ import {
   archiveConversation,
   closeEphemeralConversation,
   createConversation,
+  createWorktree,
   createDevice,
   createEphemeralConversation,
   deleteConversation,
@@ -995,7 +996,15 @@ export function App() {
       ...(payload.enabledMcpServers ? { enabledMcpServers: payload.enabledMcpServers } : {}),
       ...(payload.enabledConnectors ? { enabledConnectors: payload.enabledConnectors } : {}),
     })
-    setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
+    let chat = created
+    if (payload.worktree) {
+      // No worktree, no chat: it must not start in the shared folder instead.
+      chat = await createWorktree(created.id).catch(async (err: unknown) => {
+        await deleteConversation(created.id).catch(() => {})
+        throw err
+      })
+    }
+    setConversations((current) => sortConversationsPinnedFirst([chat, ...current]))
     setSelectedDeviceId(created.deviceId)
     setSelectedConversationId(created.id)
     setNewChatProjectId(null)

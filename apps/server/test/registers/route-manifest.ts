@@ -190,6 +190,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/conversations/:id/restore', 'The caller\'s own conversation.'),
   session('POST', '/api/conversations/:id/share', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
   session('DELETE', '/api/conversations/:id/share/:userId', 'Shares of the caller\'s own conversation, granted view-only to named org members.'),
+  session('POST', '/api/conversations/:id/worktree', 'The caller\'s own conversation, on a computer they have full access to.'),
+  session('DELETE', '/api/conversations/:id/worktree', 'The caller\'s own conversation, on a computer they have full access to.'),
   session('POST', '/api/conversations/:id/fork', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),
   session('DELETE', '/api/conversations/:id', 'A conversation the caller may see for reading, their own for editing, while deletion is the creator\'s or an org admin\'s.'),
   session('GET', '/api/conversations/:id/messages', 'A conversation the caller created or was shared; continuing a shared one forks it onto their own device.'),

@@ -81,6 +81,13 @@ A new chat is first named after your first message. The model that answers then 
 
 ---
 
+### A git worktree per chat
+When a chat's folder is a git repository, the top bar shows its branch and an **Own worktree** button (the new chat screen has the same choice as a switch; it is off by default). The chat then works in `<repo>/.worktrees/morehelm-<id>` on its own branch `morehelm/<id>`, so chats in the same repository do not overwrite each other. It starts from the last commit: uncommitted changes stay in the main folder.
+
+**Remove worktree** never forces. It refuses while there are uncommitted changes, a commit that is on no branch, or another chat using the folder; it asks before deleting ignored files (such as `.env`); and it keeps the branch if it is not merged. Deleting a chat leaves its worktree and branch in place.
+
+Worktrees are not available on read-only sandboxed computers, or when the repository reaches outside a computer's sandbox folder. A test runner or search tool started in the main folder may also look inside `.worktrees/`.
+
 ## 3. Temporary Chats, Markdown Export & Right Workspace Panel
 
 ### Temporary Chats

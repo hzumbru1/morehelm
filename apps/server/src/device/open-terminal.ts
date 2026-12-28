@@ -609,6 +609,8 @@ export interface OpenTerminalCommandState {
   running: boolean
   output: string
   nextOffset: number
+  /** Null while the command runs. */
+  exitCode: number | null
 }
 
 async function commandState(response: Response, config: OpenTerminalConfig): Promise<OpenTerminalCommandState> {
@@ -623,6 +625,7 @@ async function commandState(response: Response, config: OpenTerminalConfig): Pro
     running: result.status === 'running',
     output: entries.map((e) => (isRecord(e) && typeof e.data === 'string' ? e.data : '')).join(''),
     nextOffset: typeof result.next_offset === 'number' ? result.next_offset : 0,
+    exitCode: typeof result.exit_code === 'number' ? result.exit_code : null,
   }
 }
 

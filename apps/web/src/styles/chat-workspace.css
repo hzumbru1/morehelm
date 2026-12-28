@@ -6815,3 +6815,36 @@ button.search-hit:hover {
   text-anchor: middle;
   dominant-baseline: central;
 }
+
+/* Branch in the chat top bar (ChatWorktree) */
+.chat-topbar-left > button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.chat-branch {
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chat-branch > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .chat-branch {
+    max-width: 12ch;
+  }
+
+  .chat-branch-prefix {
+    display: none;
+  }
+}
+
+.chat-branch-lost {
+  overflow-wrap: anywhere;
+}

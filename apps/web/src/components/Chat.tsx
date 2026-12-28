@@ -119,6 +119,7 @@ import { DesktopPanel } from './Desktop.js'
 import { DictationButton } from './DictationButton.js'
 import { FilesPanel } from './Files.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
+import { ChatWorktree } from './ChatWorktree.js'
 import { GitDiffPane } from './GitDiffPane.js'
 import { ReplyChangesCard } from './ReplyChangesCard.js'
 import { ContextCircle } from './ContextCircle.js'
@@ -2854,6 +2855,7 @@ export function Chat({
           {conversation.ephemeral ? <Tag tone="accent">Temporary</Tag> : null}
           {conversation.sharedWithMe ? <Tag tone="neutral">Shared</Tag> : null}
           {conversation.archivedAt ? <Tag tone="warn">Archived</Tag> : null}
+          <ChatWorktree conversation={conversation} running={running} onCwdChanged={onCwdChanged} onError={setError} />
         </div>
 
         <div className="chat-topbar-right">

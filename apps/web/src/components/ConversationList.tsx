@@ -21,6 +21,7 @@ import {
   EmptyState,
   Tag,
 } from '../ui/index.js'
+import { isWorktreeFolder } from './ChatWorktree.js'
 
 export interface ConversationListProps {
   conversations: Conversation[]
@@ -523,6 +524,12 @@ export function ConversationList({
         }
       >
         {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
+        {isWorktreeFolder(confirmDelete?.cwd) ? (
+          <p className="muted small">
+            This chat’s worktree and branch stay on the computer. To remove them, cancel and use
+            Remove worktree in the chat first.
+          </p>
+        ) : null}
         <p className="small chat-dialog-copy">
           Its messages, checkpoints, run history, attachments, and queued prompts are permanently
           deleted. Stored artifacts stay in the Artifact Library, and any scheduled task bound to

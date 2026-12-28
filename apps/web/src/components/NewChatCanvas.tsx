@@ -47,6 +47,8 @@ import { loadConnectedApps, mcpToolRows, useSkillChoices, type ConnectedHubConne
 import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
+import { useGitBranch } from './ChatWorktree.js'
+import { Switch } from '../ui/index.js'
 import {
   Banner,
   Button,
@@ -70,6 +72,8 @@ export interface StartChatPayload {
   enabledMcpServers?: string[]
   enabledConnectors?: string[]
   ephemeral?: boolean
+  /** Give the new chat its own git worktree and branch. */
+  worktree?: boolean
   prompt: string
   files: File[]
 }
@@ -149,6 +153,7 @@ export function NewChatCanvas({
   const [modelsError, setModelsError] = useState('')
   const [defaultChanges, setDefaultChanges] = useState(0)
   const [folderPickerOpen, setFolderPickerOpen] = useState(false)
+  const [worktree, setWorktree] = useState(false)
   const [projectDialogOpen, setProjectDialogOpen] = useState(false)
   const [assistantDialogOpen, setAssistantDialogOpen] = useState(false)
   const [assistants, setAssistants] = useState<SavedAssistant[]>([])
@@ -513,6 +518,8 @@ export function NewChatCanvas({
   const skippedDefault =
     model || modelsLoading ? '' : skippedDefaultNote(providers?.chatDefault, activeDevice?.name ?? '')
 
+  const branch = useGitBranch(activeDevice?.id, cwd.trim())
+
   async function submitNewChat() {
     if (busy || !activeDevice) return
     const text = input.trim()
@@ -538,6 +545,7 @@ export function NewChatCanvas({
         ...(enabledMcps.length > 0 && opencode && !mcpRemoteDevice ? { enabledMcpServers: enabledMcps } : {}),
         ...(enabledConnectors.length > 0 ? { enabledConnectors } : {}),
         ephemeral,
+        ...(worktree && branch && !ephemeral ? { worktree: true } : {}),
         prompt: text,
         files: ephemeral ? [] : files,
       })
@@ -1059,6 +1067,15 @@ export function NewChatCanvas({
                     </button>
                   </div>
                 </div>
+                {branch && !ephemeral ? (
+                  <Switch
+                    checked={worktree}
+                    onCheckedChange={setWorktree}
+                    disabled={busy}
+                    label="Own worktree"
+                    description={`A separate folder and branch from ${branch}. Uncommitted changes stay where they are.`}
+                  />
+                ) : null}
               </form>
             </div>
           ) : null}

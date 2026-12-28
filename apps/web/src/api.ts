@@ -1649,6 +1649,22 @@ export function createConversation(input: CreateConversationInput): Promise<Conv
   )
 }
 
+/** Move a chat into its own git worktree and branch. */
+export function createWorktree(conversationId: string): Promise<Conversation> {
+  return post<Conversation>(`/api/conversations/${encodeURIComponent(conversationId)}/worktree`)
+}
+
+/** Remove a chat's worktree; refused when work would be lost. */
+export function removeWorktree(
+  conversationId: string,
+  discardIgnored: boolean,
+): Promise<{ conversation: Conversation; keptBranch?: string }> {
+  const query = discardIgnored ? '?discardIgnored=1' : ''
+  return request(`/api/conversations/${encodeURIComponent(conversationId)}/worktree${query}`, {
+    method: 'DELETE',
+  })
+}
+
 export interface UpdateConversationInput {
   title?: string
   model?: string | null
