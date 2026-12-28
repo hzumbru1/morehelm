@@ -25,7 +25,7 @@
 import { execFile } from 'node:child_process'
 import type { Dirent, Stats } from 'node:fs'
 import { mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { TextDecoder, promisify } from 'node:util'
 import type {
   CheckpointFileKind,
@@ -197,7 +197,7 @@ const LOCAL_READ_LIMIT_BYTES = 1024 * 1024
 const LOCAL_JAIL_REASON = 'the path is outside the conversation working directory'
 
 const execFileAsync = promisify(execFile)
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function isWithinRoot(root: string, path: string): boolean {
   if (path === root) return true
@@ -602,6 +602,26 @@ export interface CheckpointSnapshot {
   knownFiles: Set<string>
   /** Directory prefixes the walk deliberately did not enter (`.git`). */
   skippedPrefixes: string[]
+  /** Directories whose listing was read. */
+  listedDirs: Set<string>
+  /** Every entry in those listings, lowercased (the disk may ignore case). */
+  names: Set<string>
+}
+
+/**
+ * Whether the walk proves `path` did not exist at run start: the nearest
+ * listed directory above it has no entry leading to it. A path outside the
+ * root, through a symlink or an unentered directory proves nothing, and
+ * calling it absent would make an undo delete a file that was there.
+ */
+function provenAbsent(snapshot: CheckpointSnapshot, path: string): boolean {
+  if (!snapshot.complete || posix.normalize(path) !== path) return false
+  for (let child = path; ; ) {
+    const parent = posix.dirname(child)
+    if (parent === child) return false
+    if (snapshot.listedDirs.has(parent)) return !snapshot.names.has(child.toLowerCase())
+    child = parent
+  }
 }
 
 /**
@@ -619,6 +639,8 @@ export async function buildCheckpointSnapshot(
   const files = new Map<string, string>()
   const knownFiles = new Set<string>()
   const skippedPrefixes: string[] = []
+  const listedDirs = new Set<string>()
+  const names = new Set<string>()
   let complete = true
   let contentBytes = 0
   let contentFiles = 0
@@ -638,7 +660,12 @@ export async function buildCheckpointSnapshot(
         complete = false
         continue
       }
+      // A device that names entries under another path (a resolved link) would
+      // make every file here look absent, so such a listing proves nothing.
+      const listed = dir.replace(/\/+$/, '')
+      if (entries.every((entry) => entry.path.startsWith(`${listed}/`))) listedDirs.add(listed || '/')
       for (const entry of entries) {
+        names.add(entry.path.toLowerCase())
         entriesScanned += 1
         if (entriesScanned > SNAPSHOT_MAX_ENTRIES) {
           complete = false
@@ -674,7 +701,7 @@ export async function buildCheckpointSnapshot(
   } catch {
     return null
   }
-  return { complete, files, knownFiles, skippedPrefixes }
+  return { complete, files, knownFiles, skippedPrefixes, listedDirs, names }
 }
 
 /**
@@ -716,12 +743,7 @@ export class CheckpointTracker {
     if (snapshot) {
       const content = snapshot.files.get(path)
       if (content !== undefined) return { status: 'ok', content }
-      const underSkipped = snapshot.skippedPrefixes.some(
-        (prefix) => path === prefix || path.startsWith(`${prefix}/`),
-      )
-      if (snapshot.complete && !snapshot.knownFiles.has(path) && !underSkipped) {
-        return { status: 'missing' }
-      }
+      if (provenAbsent(snapshot, path)) return { status: 'missing' }
     }
     return (this.access as CheckpointFileAccess).read(path)
   }
@@ -1326,6 +1348,7 @@ async function loadReplyChanges(db: Db, { orgId, conversation, checkpointId }: R
       [row.id],
     ),
   )
+  const shared = await pathsSharedWithOtherChats(db, conversation.user_id, row)
   const changes: ReplyChange[] = []
   for (const file of files) {
     const result = results.get(file.path)
@@ -1349,8 +1372,53 @@ async function loadReplyChanges(db: Db, { orgId, conversation, checkpointId }: R
     else change.state = result.captured === 1 && now.status !== 'unreadable' ? 'changed' : 'unknown'
     if (result.captured !== 1) change.reason = result.reason ?? undefined
     if (now.status === 'unreadable') change.reason = now.reason
+    // "As the reply left it" may include that other chat's work.
+    if (change.state === 'ready' && shared.has(file.path)) {
+      change.state = 'unknown'
+      change.reason = 'Another chat was changing this file while this reply ran.'
+    }
   }
   return { access, changes }
+}
+
+/** Paths the person's other chats on the device recorded while this run was going. */
+async function pathsSharedWithOtherChats(db: Db, userId: string, row: CheckpointRow): Promise<Set<string>> {
+  const rows = await db.all<{ path: string }>(
+    `SELECT f.path
+       FROM conversations v
+       JOIN checkpoints c ON c.conversation_id = v.id AND c.org_id = v.org_id
+       JOIN checkpoint_files f ON f.checkpoint_id = c.id
+      WHERE v.org_id = $1 AND v.user_id = $2 AND v.id <> $3 AND c.device_id = $4
+        AND c.created_at < $5 AND c.finished_at > $6 AND f.capture IN ('pre', 'posthoc')`,
+    [row.org_id, userId, row.conversation_id, row.device_id, row.finished_at, row.created_at],
+  )
+  return new Set(rows.map((other) => other.path))
+}
+
+/**
+ * Whether another of the person's chats is running in the same (or a
+ * nested) folder of the device. Its files are not recorded until it ends, so an undo must wait.
+ */
+export async function otherChatRunningHere(
+  db: Db,
+  input: ReplyInput,
+  isRunning: (conversationId: string) => boolean,
+): Promise<boolean> {
+  const { orgId, conversation, checkpointId } = input
+  const rows = await db.all<{ conversation_id: string; cwd: string | null; mine: string | null }>(
+    `SELECT c.conversation_id, c.cwd, t.cwd AS mine
+       FROM conversations v
+       JOIN checkpoints c ON c.conversation_id = v.id AND c.org_id = v.org_id
+       JOIN checkpoints t ON t.org_id = c.org_id AND t.device_id = c.device_id
+      WHERE v.org_id = $1 AND v.user_id = $2 AND v.id <> $3 AND c.finished_at IS NULL
+        AND t.id = $4 AND t.conversation_id = $3`,
+    [orgId, conversation.user_id, conversation.id, checkpointId],
+  )
+  const inside = (a: string, b: string) => a === b || a.startsWith(`${b.replace(/\/+$/, '')}/`)
+  return rows.some(
+    ({ conversation_id, cwd, mine }) =>
+      isRunning(conversation_id) && (!cwd || !mine || inside(cwd, mine) || inside(mine, cwd)),
+  )
 }
 
 export async function listReplyChanges(db: Db, input: ReplyInput): Promise<ReplyChange[]> {

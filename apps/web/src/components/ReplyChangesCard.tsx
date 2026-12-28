@@ -6,6 +6,7 @@ import { computeUnifiedDiff, DiffView } from './DiffView.js'
 
 /** Longest file the review diffs line by line before showing it whole. */
 const REVIEW_MAX_LINES = 3000
+const OVERFLOW_PATH = '(additional files)'
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 
@@ -37,7 +38,11 @@ export function ReplyChangesCard({ checkpoint, canAct, running, onUndone }: Repl
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const listed = checkpoint.files.filter((file) => file.changed === true || file.changed === null)
+  // The hub's marker for "more files than it records" is not one file, so it is not counted.
+  const overflow = checkpoint.files.some((file) => file.path === OVERFLOW_PATH)
+  const listed = checkpoint.files.filter(
+    (file) => file.path !== OVERFLOW_PATH && (file.changed === true || file.changed === null),
+  )
   if (listed.length === 0) return null
 
   const changed = listed.filter((file) => file.changed === true)
@@ -54,6 +59,7 @@ export function ReplyChangesCard({ checkpoint, canAct, running, onUndone }: Repl
       : `${plural(unsure, 'file')} may have changed`
   const undoneCount = restorable.filter((file) => file.undone).length
   const description = [
+    overflow ? 'More files changed than the hub records' : '',
     counted.length > 0 ? `+${added} −${removed} lines` : '',
     counted.length < changed.length ? `Lines not counted for ${plural(changed.length - counted.length, 'file')}` : '',
     changed.length > 0 && unsure > 0 ? `${plural(unsure, 'more file')} may have changed` : '',
@@ -202,7 +208,12 @@ export function ReplyChangesCard({ checkpoint, canAct, running, onUndone }: Repl
             )}
             {fileList(
               'Changed after this reply',
-              newer.map((c) => ({ path: c.path, note: c.before === null ? 'overwriting deletes it' : undefined })),
+              newer.map((c) => ({
+                path: c.path,
+                note:
+                  [c.reason, c.before === null ? 'Overwriting deletes it.' : ''].filter(Boolean).join(' ') ||
+                  undefined,
+              })),
             )}
             {fileList('Cannot be undone', blocked.map((c) => ({ path: c.path, note: c.reason })))}
           </>
@@ -217,7 +228,7 @@ export function ReplyChangesCard({ checkpoint, canAct, running, onUndone }: Repl
                 {STATE_NOTE[change.state] ? (
                   <p className="muted small">
                     {STATE_NOTE[change.state]}
-                    {change.state === 'blocked' && change.reason ? ` ${change.reason}` : ''}
+                    {(change.state === 'blocked' || change.state === 'unknown') && change.reason ? ` ${change.reason}` : ''}
                   </p>
                 ) : null}
                 {!diffable ? (

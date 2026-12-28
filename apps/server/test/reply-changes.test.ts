@@ -1,6 +1,6 @@
 import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Conversation, ConversationCheckpoint, Device, RewindResult, ReplyChange, UndoResult } from '@morehelm/shared'
@@ -139,6 +139,8 @@ describe('countLineChanges', () => {
 describe('reply changes and undo', () => {
   let db: Db
   let app: FastifyInstance
+  let runs: RunRegistry
+  let deviceId: string
   let workspace: string
   let user: TestUser
   let conversation: Conversation
@@ -147,10 +149,11 @@ describe('reply changes and undo', () => {
 
   beforeEach(async () => {
     db = await createTestDb()
-    app = (await buildApp(db)).app
+    ;({ app, runs } = await buildApp(db))
     workspace = await mkdtemp(join(process.cwd(), '.morehelm-reply-changes-'))
     user = await registerUser(app, 'alice@example.com', 'Alice')
     const device = await addLocalDevice(app, user)
+    deviceId = device.id
     conversation = await createConversation(app, user, device.id)
     await writeFile(file('edit.txt'), 'one\ntwo\n')
     await writeFile(file('later.txt'), 'before\n')
@@ -246,5 +249,64 @@ describe('reply changes and undo', () => {
     expect(res.statusCode).toBe(401)
     const outsider = await app.inject({ method: 'POST', url: url('undo'), payload: {} })
     expect(outsider.statusCode).toBe(401)
+  })
+
+  const otherChatCheckpoint = async (createdAt: string) => {
+    const other = await createConversation(app, user, deviceId)
+    const id = await createCheckpointRow(db, {
+      orgId: user.orgId,
+      conversationId: other.id,
+      deviceId,
+      userMessageId: null,
+      cwd: workspace,
+      createdAt,
+    })
+    return { other, id }
+  }
+
+  it('does not silently undo a file another chat was changing while this reply ran', async () => {
+    const { id } = await otherChatCheckpoint('2000-01-01T00:00:00.000Z')
+    await saveCheckpointEntries(db, id, [
+      { path: file('edit.txt'), kind: 'modified', existedBefore: true, preimage: 'x', captured: true, capture: 'pre', reason: null },
+    ])
+    const change = (await changes()).find((c) => c.path === file('edit.txt'))!
+    expect(change.state).toBe('unknown')
+    expect(change.reason).toContain('Another chat')
+    expect((await undo()).notRestored.map((m) => m.path)).toEqual([file('edit.txt')])
+    expect(await readFile(file('edit.txt'), 'utf8')).toBe('one\n2\nthree\n')
+  })
+
+  it('refuses to undo while another chat is running in the same folder', async () => {
+    const { other } = await otherChatCheckpoint(new Date().toISOString())
+    runs.register({ conversationId: other.id, isFinished: () => false } as never)
+    const res = await app.inject({ method: 'POST', url: url('undo'), headers: { cookie: user.cookie }, payload: {} })
+    expect(res.statusCode).toBe(409)
+    expect(await readFile(file('edit.txt'), 'utf8')).toBe('one\n2\nthree\n')
+  })
+
+  it('does not call a file new just because the run-start walk did not reach it', async () => {
+    await mkdir(file('real'))
+    await writeFile(file('real/x.txt'), 'mine\n')
+    await writeFile(file('Case.txt'), 'mine\n')
+    await symlink(file('real'), file('link'))
+    const access = await buildCheckpointAccess(db, user.orgId, deviceId, user.id, workspace)
+    const snapshot = await buildCheckpointSnapshot(access!, workspace)
+    const tracker = new CheckpointTracker(access, workspace, undefined, Promise.resolve(snapshot))
+    for (const path of ['link/x.txt', 'case.txt', 'sub/../Case.txt', 'sub/new.txt']) {
+      await tracker.observe('write', { path })
+    }
+    const existed = new Map(tracker.finalEntries().map((e) => [e.path, e.existedBefore]))
+    expect(existed.get(file('link/x.txt'))).toBe(true)
+    expect(existed.get(file('sub/../Case.txt'))).not.toBe(false)
+    expect(existed.get(file('sub/new.txt'))).toBe(false)
+    // On a case-insensitive disk this is Case.txt, which was there before.
+    expect(existed.get(file('case.txt')) === false).toBe(!(await readFile(file('case.txt')).then(() => true, () => false)))
+  })
+
+  it('keeps a byte order mark through a read and a write', async () => {
+    await writeFile(file('bom.txt'), '\uFEFFhello\n')
+    const access = (await buildCheckpointAccess(db, user.orgId, deviceId, user.id, workspace))!
+    const read = await access.read(file('bom.txt'))
+    expect(read).toEqual({ status: 'ok', content: '\uFEFFhello\n' })
   })
 })

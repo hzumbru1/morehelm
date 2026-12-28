@@ -19,6 +19,7 @@ import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import {
   listConversationCheckpoints,
   listReplyChanges,
+  otherChatRunningHere,
   performRewind,
   undoReply,
 } from '../checkpoints.js'
@@ -143,6 +144,10 @@ export function registerCheckpointRoutes(
           throw new BadRequestError('overwrite must be a list of file paths')
         }
         refuseWhileRunning(conversation.id, 'stop it before undoing')
+        const target = { orgId: session.org.id, conversation, checkpointId }
+        if (await otherChatRunningHere(db, target, (id) => deps.runs?.get(id) !== undefined)) {
+          throw new ConflictError('another chat is working in this folder; wait for it to finish, then undo')
+        }
         const result = await undoReply(db, {
           orgId: session.org.id,
           conversation,
