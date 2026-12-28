@@ -42,6 +42,8 @@
  *   late-args    mirrors OpenCode's real wire shape: the initial tool_call
  *                carries an empty rawInput and the arguments only arrive
  *                in the first tool_call_update (no permission request)
+ *   question     asks an ACP form elicitation shaped like OpenCode 2's
+ *                `question` tool, then replies with the client's answer
  *   script       plays the JSON array in `--script-file=`: each entry is a
  *                `session/update` payload, `{ "waitForCancel": true }`, or
  *                `{ "fail": "message" }` to answer the prompt with an error
@@ -281,6 +283,31 @@ async function handlePrompt(id, params) {
         -32603,
         'Internal error: turn failed: llm-fake: no API key for provider route "fake"; store FAKE_API_KEY or export it in the launching environment',
       )
+      return
+    }
+
+    if (scenario === 'question') {
+      const choice = (value) => ({ const: value, title: value, description: `${value} paint` })
+      const answer = clientCapabilities.elicitation?.form
+        ? await request('elicitation/create', {
+            sessionId,
+            mode: 'form',
+            message: 'Questions',
+            requestedSchema: {
+              type: 'object',
+              properties: {
+                q0: { type: 'string', title: 'Colour', description: 'Which colour?', oneOf: [choice('Red'), choice('Blue')] },
+                q0_custom: { type: 'string', title: 'Colour (other)', description: 'Type your own answer' },
+                q1: { type: 'array', title: 'Sizes', description: 'Which sizes?', items: { anyOf: [choice('S'), choice('L')] } },
+                q2: { type: 'string', title: 'Notes', description: 'Anything else?', oneOf: [] },
+                q2_custom: { type: 'string', title: 'Notes (other)' },
+              },
+              required: [],
+            },
+          })
+        : 'unsupported'
+      textChunk(sessionId, `answer ${JSON.stringify(answer)}`)
+      respond(id, { stopReason: 'end_turn' })
       return
     }
 

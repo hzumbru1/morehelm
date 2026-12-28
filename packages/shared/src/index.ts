@@ -1018,6 +1018,21 @@ export type ComputerUseApprovalReason =
   | 'transport_disconnect'
   | 'revoked'
 
+export interface AgentQuestion {
+  key: string
+  header: string
+  prompt: string
+  options: { value: string; label: string; description?: string }[]
+  multiple: boolean
+  /** A typed answer is accepted, instead of (or with several choices, besides) the options. */
+  freeText: boolean
+}
+
+/** Per question key: the chosen option values and/or the typed answer. */
+export type QuestionAnswers = Record<string, { picked: string[]; text: string }>
+
+export type QuestionOutcome = 'answered' | 'skipped' | 'expired' | 'cancelled'
+
 export type StreamEvent =
   | { type: 'message.delta'; text: string }
   | { type: 'thinking.delta'; text: string }
@@ -1050,6 +1065,15 @@ export type StreamEvent =
        */
       allowForChatEligible?: boolean
     }
+  | {
+      /** The agent is waiting for the run's owner to answer (ACP form elicitation). */
+      type: 'question.request'
+      id: string
+      questions: AgentQuestion[]
+      /** ISO-8601: when the hub gives up and lets the agent carry on without an answer. */
+      expiresAt: string
+    }
+  | { type: 'question.resolved'; id: string; outcome: QuestionOutcome }
   | {
       type: 'permission.auto_approved'
       tool: string

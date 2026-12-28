@@ -65,6 +65,8 @@ export interface ActiveRun {
   startedAt: string
   /** Unanswered permission requests, in arrival order. */
   pendingApprovals(): PendingApproval[]
+  /** The agent asked its owner something and is waiting. */
+  hasPendingQuestion?(): boolean
   /** True once the run's terminal event arrived and finishing began. */
   isFinished(): boolean
   /** Outcome once known (set by the error/cancel paths before finishing). */
@@ -102,7 +104,7 @@ export interface ActiveRun {
 
 /** Mission Control status of a live run. */
 export function runStatus(run: ActiveRun): RunStatus {
-  if (run.pendingApprovals().length > 0) return 'waiting_approval'
+  if (run.pendingApprovals().length > 0 || run.hasPendingQuestion?.()) return 'waiting_approval'
   if (run.isFinished()) return 'finishing'
   return 'running'
 }

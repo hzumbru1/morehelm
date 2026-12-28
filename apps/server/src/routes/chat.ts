@@ -20,6 +20,7 @@ import type {
   PromptResponseStyle,
   RunOutcome,
   StreamEvent,
+  QuestionAnswers,
   Usage,
 } from '@morehelm/shared'
 import {
@@ -261,6 +262,8 @@ interface RunState {
   /** Last assistant segment this run persisted, when a compaction split the reply. */
   lastAssistantMessageId: string | null
   pendingPermissions: Set<string>
+  /** Agent questions waiting for the owner; apart from permissions, so neither route answers the other. */
+  pendingQuestions: Set<string>
   /** Details of the pending permissions, keyed by request id (Mission Control / notifications). */
   pendingDetails: Map<string, PendingApproval>
   /** Pending permission metadata for fail-closed chat-scoped allowlist checks. */
@@ -388,6 +391,9 @@ interface Subscriber {
   /** Immediate forced teardown (unshare, delete, offboarding, logout, expiry, restore). */
   revoke(): void
 }
+
+/** How long a question waits for its owner before the agent carries on without an answer. */
+const QUESTION_TIMEOUT_MS = 10 * 60_000
 
 /** How many finished-run event buffers to keep for late subscribers. */
 const RECENT_BUFFER_LIMIT = 50
@@ -1341,6 +1347,29 @@ export function registerChatRoutes(
       }
     }
 
+    if (event.type === 'question.request') {
+      state.pendingQuestions.add(event.id)
+      state.writes = state.writes
+        .then(async () => {
+          await createNotification(db, {
+            userId: state.userId,
+            orgId: state.orgId,
+            type: 'approval_needed',
+            title: `Question for you — ${state.conversationTitle}`,
+            // The question itself stays in the chat: notifications reach lock screens.
+            body: `${state.deviceName}: the agent is waiting for an answer.`,
+            conversationId: state.conversationId,
+            conversationTitle: state.conversationTitle,
+            deviceName: state.deviceName,
+          })
+        })
+        .catch((err: unknown) => {
+          app.log.error({ err }, 'failed to create the question notification')
+        })
+    } else if (event.type === 'question.resolved') {
+      state.pendingQuestions.delete(event.id)
+    }
+
     state.events.push(eventToEmit)
     recordInTimeline(state, event)
     if (event.type === 'message.delta') {
@@ -2175,6 +2204,7 @@ export function registerChatRoutes(
         ...harnessOptions,
         ...(allowedModels && allowedModels.length > 0 ? { allowedModels } : {}),
         approvalMode: conversationApprovalMode,
+        questionTimeoutMs: QUESTION_TIMEOUT_MS,
         deviceSandboxMode,
         allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
         isAutoApproveUnsandboxedAllowed: async () => {
@@ -3008,6 +3038,7 @@ export function registerChatRoutes(
         deferredCompactionNotes: [],
         lastAssistantMessageId: null,
         pendingPermissions: new Set(),
+        pendingQuestions: new Set(),
         pendingDetails: new Map(),
         pendingMeta: new Map(),
         connectorApprovalIds: new Set(),
@@ -3108,6 +3139,7 @@ export function registerChatRoutes(
         scheduledTaskName: state.scheduledTaskName,
         startedAt: now,
         pendingApprovals: () => [...state.pendingDetails.values()],
+        hasPendingQuestion: () => state.pendingQuestions.size > 0,
         isFinished: () => state.finished,
         outcome: () => state.outcome,
         answerPermission: (requestId, optionId) =>
@@ -3555,6 +3587,7 @@ export function registerChatRoutes(
         const visible = forThisViewer(event)
         // An answered question must not be asked again.
         if (active && event.type === 'permission.request' && !waiting.has(event.id)) continue
+        if (active && event.type === 'question.request' && !active.pendingQuestions.has(event.id)) continue
         raw.write(`data: ${JSON.stringify(visible)}\n\n`)
       }
 
@@ -3620,6 +3653,39 @@ export function registerChatRoutes(
           throw new NotFoundError('permission request is not pending')
         }
         return reply.send({ ok: true, requestId, optionId, ...(allowForChat ? { allowForChat: true } : {}) })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  app.post(
+    '/api/conversations/:id/questions/:requestId',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        const requestId = paramValue(request.params, 'requestId') ?? ''
+        const body = asRecord(request.body)
+        const skip = body.skip === true
+        if (!skip && (typeof body.answers !== 'object' || body.answers === null || Array.isArray(body.answers))) {
+          throw new BadRequestError('answers or skip is required')
+        }
+        await loadDeviceForUse(db, session.org.id, session.user.id, conversation.device_id, 'full')
+
+        const state = runs.get(conversation.id)
+        if (!state || state.finished || state.outcome === 'cancelled' || !state.pendingQuestions.has(requestId)) {
+          throw new NotFoundError('that question is no longer waiting')
+        }
+        const result = state.run.respondQuestion?.(requestId, skip ? null : (body.answers as QuestionAnswers))
+        if (result === 'invalid') throw new BadRequestError('the answers do not match the question')
+        if (result !== 'ok') throw new NotFoundError('that question is no longer waiting')
+        return reply.send({ ok: true, requestId })
       } catch (err) {
         return sendError(reply, err)
       }
