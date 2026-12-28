@@ -1289,7 +1289,7 @@ async function assertAgentSwitch(
   row: ConversationRow,
   harness: HarnessId,
 ): Promise<void> {
-  if (!Object.hasOwn(AGENT_NAMES, harness) || !Object.hasOwn(AGENT_NAMES, row.harness)) {
+  if (typeof harness !== 'string' || !Object.hasOwn(AGENT_NAMES, harness) || !Object.hasOwn(AGENT_NAMES, row.harness)) {
     throw new BadRequestError('harness must be opencode, claude or codex')
   }
   const device = await loadDeviceForUse(db, session.org.id, session.user.id, row.device_id, 'full')

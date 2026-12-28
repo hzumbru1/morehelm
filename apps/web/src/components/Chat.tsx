@@ -3435,7 +3435,7 @@ export function Chat({
               <div className="msg-body">
                 <div className="msg-head">
                   <span className="msg-role">{message.role}</span>
-                  {message.toolName && message.role !== 'system' ? <Tag tone="neutral">{message.toolName}</Tag> : null}
+                  {message.toolName && message.toolName !== 'switch_agent' ? <Tag tone="neutral">{message.toolName}</Tag> : null}
                   {message.rewound ? (
                     <Tag
                       tone="neutral"

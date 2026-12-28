@@ -1697,6 +1697,7 @@ describe('Claude and Codex', () => {
       expect((await patch(guest, theirs, { harness })).statusCode).toBe(403)
     }
     expect((await patch(owner, id, { harness: 'mock' })).statusCode).toBe(400)
+    expect((await patch(owner, id, { harness: ['claude'] })).statusCode).toBe(400)
   })
 
   it('shows the plan the agent reports to the owner of the computer only', async () => {
