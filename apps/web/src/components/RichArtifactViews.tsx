@@ -985,6 +985,7 @@ export interface Model3dViewProps {
   onExportFormat?: (fmt: Model3dExportFormat) => void
   immersive?: boolean
   compare?: { glbUrl: string; label: string; changes: string[] } | null
+  onSelectPart?: (part: { label: string; size: string | null } | null) => void
 }
 
 /**
@@ -1006,6 +1007,7 @@ export function Model3dView({
   onExportFormat,
   immersive,
   compare,
+  onSelectPart,
 }: Model3dViewProps) {
   const manifest = useMemo(() => parseModel3dManifest(content), [content])
 
@@ -1104,6 +1106,7 @@ export function Model3dView({
         glbUrl={glbUrl}
         immersive={immersive}
         compare={compare}
+        onSelectPart={onSelectPart}
         viewKey={artifactId ?? shareToken}
         previewImageUrl={previewImageUrl}
         editable={editable}

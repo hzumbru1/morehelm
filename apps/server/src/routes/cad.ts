@@ -15,6 +15,7 @@ import {
   MAX_MODEL3D_SCRIPT_LENGTH,
   MAX_RICH_ARTIFACT_TITLE_LENGTH,
   isValidModel3dParamName,
+  parseModel3dManifest,
   type Model3dParameter,
   type Model3dSourceEngine,
 } from '@morehelm/shared'
@@ -27,6 +28,7 @@ import { enforceRateLimit, enforceUserRateLimit } from '../rate-limit.js'
 import {
   appendRichArtifactVersion,
   createRichArtifact,
+  getRichArtifactDetail,
 } from '../rich-artifacts.js'
 import { loadDeviceForUse, writeDeviceUseAudit } from '../device-access.js'
 import {
@@ -57,6 +59,7 @@ import {
   defaultTitleFromCadFilename,
   isArtifactEditable,
   persistModel3dOutputs,
+  type PersistedModel3dManifest,
   requireVisibleArtifactRow,
   glbInMillimetres,
 } from './artifacts.js'
@@ -265,6 +268,44 @@ function parseOptionalArtifactId(rawArtifactId: unknown): string | null {
   return artifactId || null
 }
 
+/** What the agent gets back: what was made, what was measured, and a picture when there is one. */
+function modelResult(
+  artifact: { id: string; currentVersion: number; title: string },
+  persisted: PersistedModel3dManifest,
+  output: CadRunOutput,
+  extra: Record<string, unknown> = {},
+) {
+  const { geometry } = persisted.manifest
+  const review = output.review
+  const report = {
+    artifactId: artifact.id,
+    version: artifact.currentVersion,
+    title: artifact.title,
+    ...extra,
+    boundsMm: geometry.boundsMm ?? null,
+    parts: geometry.parts ?? [],
+    triangleCount: geometry.triangleCount ?? null,
+    exports: persisted.exports,
+    ...(review?.parts ? { partPositionsMm: review.parts } : {}),
+    overlaps: review?.overlaps ?? 'not checked',
+    ...(review?.overlapPairsSkipped ? { overlapPairsNotChecked: review.overlapPairsSkipped } : {}),
+    picture: output.preview
+      ? {
+          views: 'top-left isometric, top-right front, bottom-left top, bottom-right right side',
+          colours: review?.colours ?? [],
+        }
+      : 'none',
+  }
+  return {
+    content: [
+      { type: 'text', text: JSON.stringify(report) },
+      ...(output.preview
+        ? [{ type: 'image', mimeType: 'image/png', data: output.preview.toString('base64') }]
+        : []),
+    ],
+  }
+}
+
 export function registerCadRoutes(
   app: FastifyInstance,
   db: Db,
@@ -459,22 +500,7 @@ export function registerCadRoutes(
               })
             }
 
-            return rpcOk(reply, id, {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({
-                    artifactId: artifact.id,
-                    version: artifact.currentVersion,
-                    title: artifact.title,
-                    boundsMm: persisted.manifest.geometry.boundsMm ?? null,
-                    parts: persisted.manifest.geometry.parts ?? [],
-                    triangleCount: persisted.manifest.geometry.triangleCount ?? null,
-                    exports: persisted.exports,
-                  }),
-                },
-              ],
-            })
+            return rpcOk(reply, id, modelResult(artifact, persisted, output))
           } catch (err) {
             const msg =
               err instanceof CadRunnerError || err instanceof Error
@@ -677,29 +703,50 @@ export function registerCadRoutes(
               })
             }
 
-            return rpcOk(reply, id, {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({
-                    artifactId: artifact.id,
-                    version: artifact.currentVersion,
-                    title: artifact.title,
-                    engine,
-                    boundsMm: persisted.manifest.geometry.boundsMm ?? null,
-                    parts: persisted.manifest.geometry.parts ?? [],
-                    triangleCount: persisted.manifest.geometry.triangleCount ?? null,
-                    exports: persisted.exports,
-                  }),
-                },
-              ],
-            })
+            return rpcOk(reply, id, modelResult(artifact, persisted, output, { engine }))
           } catch (err) {
             const msg =
               err instanceof OpenTerminalRequestError || err instanceof CadRunnerError || err instanceof Error
                 ? err.message
                 : 'Failed to ingest 3D model from device'
             return rpcOk(reply, id, toolError(msg))
+          }
+        }
+
+        if (toolName === 'cad_get_model') {
+          try {
+            const artifactId = parseOptionalArtifactId(args.artifactId)
+            if (!artifactId) return rpcOk(reply, id, toolError('artifactId is required'))
+            const row = await requireVisibleArtifactRow(
+              db,
+              { org: { id: grant.orgId }, user: { id: grant.userId } },
+              artifactId,
+            )
+            const detail =
+              row.kind === 'model3d' ? await getRichArtifactDetail(db, grant.orgId, row.id) : null
+            const manifest = detail ? parseModel3dManifest(detail.content) : null
+            if (!manifest) return rpcOk(reply, id, toolError('That artifact is not a 3D model'))
+            const { source, geometry } = manifest
+            return rpcOk(reply, id, {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    artifactId: row.id,
+                    version: detail!.currentVersion,
+                    title: row.title,
+                    editable: isArtifactEditable(row, grant.userId),
+                    engine: source.engine,
+                    parameters: source.parameters ?? [],
+                    boundsMm: geometry.boundsMm ?? null,
+                    parts: geometry.parts ?? [],
+                    script: source.script ?? null,
+                  }),
+                },
+              ],
+            })
+          } catch (err) {
+            return rpcOk(reply, id, toolError(err instanceof Error ? err.message : 'Failed to read the model'))
           }
         }
 

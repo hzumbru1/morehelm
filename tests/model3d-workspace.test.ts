@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   compareModel3dManifests,
+  describeModel3dSelection,
   isUncolouredGltfMaterial,
   measureModel3dLabel,
   model3dPartColor,
@@ -57,4 +58,15 @@ test('comparing two versions lists only what changed', () => {
       'old: removed',
     ],
   )
+})
+
+test('a selected part is described so "make this thicker" names it', () => {
+  const line = describeModel3dSelection({
+    artifactId: 'abc',
+    title: 'Box',
+    version: 2,
+    part: 'Lid',
+    size: '60 × 40 × 3 mm',
+  })
+  assert.equal(line, 'About the part "Lid" (60 × 40 × 3 mm) of the 3D model "Box" (artifactId abc, version 2):')
 })

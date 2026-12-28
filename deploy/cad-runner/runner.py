@@ -15,6 +15,7 @@ container. Supports two subcommands, each runnable either directly against
         /work/out/model.3mf
         /work/out/model.glb
         /work/out/meta.json
+        /work/out/preview.png  (four views; left out if it cannot be drawn)
 
   convert [--stdio] <input_filename>
       Imports `.step`/`.stp` (via `build123d.import_step`) or
@@ -37,10 +38,13 @@ import math
 import os
 import re
 import stat
+import struct
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, BinaryIO
 import xml.etree.ElementTree as ET
@@ -509,17 +513,192 @@ def _validate_3mf_zip(path: Path) -> None:
         raise CadCliError("Invalid 3MF ZIP archive.", exit_code=2) from exc
 
 
+# Same order as the viewer's part colours, so the agent and the person name them alike.
+_PART_COLOURS = [
+    ("blue", (0x6F, 0x9C, 0xEB)), ("orange", (0xE8, 0xA0, 0x4C)), ("green", (0x5C, 0xBF, 0x8A)),
+    ("red", (0xD9, 0x74, 0x7C)), ("purple", (0xA9, 0x8B, 0xE0)), ("teal", (0x4F, 0xB8, 0xC4)),
+    ("yellow", (0xC9, 0xB4, 0x58)), ("brown", (0xB3, 0x88, 0x6A)),
+]
+# Where the eye is for each quarter of the picture (Z is up).
+_PREVIEW_VIEWS = [(1.0, -1.0, 0.8), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)]
+_PREVIEW_PANE_PX = 400
+MAX_PREVIEW_TRIANGLES = 1_000_000
+MAX_OVERLAP_PAIRS = 300
+OVERLAP_BUDGET_S = 10.0
+
+
+def _find_overlaps(named_shapes: list[tuple[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Exact shared volume between parts whose boxes meet, and how many pairs went unchecked."""
+    boxes = [shape.bounding_box() for _, shape in named_shapes]
+    started = time.monotonic()
+    overlaps: list[dict[str, Any]] = []
+    checked = skipped = 0
+    for i, (first, shape_a) in enumerate(named_shapes):
+        for j in range(i + 1, len(named_shapes)):
+            a, b = boxes[i], boxes[j]
+            if (
+                a.max.X <= b.min.X or b.max.X <= a.min.X
+                or a.max.Y <= b.min.Y or b.max.Y <= a.min.Y
+                or a.max.Z <= b.min.Z or b.max.Z <= a.min.Z
+            ):
+                continue
+            if checked >= MAX_OVERLAP_PAIRS or time.monotonic() - started > OVERLAP_BUDGET_S:
+                skipped += 1
+                continue
+            checked += 1
+            second, shape_b = named_shapes[j]
+            try:
+                common = shape_a.intersect(shape_b)
+                pieces = [] if common is None else common if isinstance(common, list) else [common]
+                volume = sum(float(solid.volume) for piece in pieces for solid in piece.solids())
+            except Exception:
+                skipped += 1
+                continue
+            if volume > 0.001:
+                overlaps.append({"a": first, "b": second, "volumeMm3": round(volume, 3)})
+    return overlaps, skipped
+
+
+def _draw_view(tris: Any, colours: Any, eye: tuple[float, float, float]) -> Any:
+    """Flat-shaded orthographic z-buffer drawing of triangles (n, 3, 3) as seen from `eye`."""
+    import numpy as np
+
+    size = _PREVIEW_PANE_PX
+    forward = np.asarray(eye) / np.linalg.norm(eye)
+    up = np.array([0.0, 1.0, 0.0]) if abs(forward[2]) > 0.99 else np.array([0.0, 0.0, 1.0])
+    right = np.cross(up, forward)
+    right /= np.linalg.norm(right)
+    up = np.cross(forward, right)
+    view = tris @ np.stack([right, up, forward], axis=1)
+
+    low = view.reshape(-1, 3).min(axis=0)
+    high = view.reshape(-1, 3).max(axis=0)
+    scale = (size * 0.9) / max(float((high - low)[:2].max()), 1e-9)
+    mid = (low + high) / 2
+    px = (view[:, :, 0] - mid[0]) * scale + size / 2
+    py = size / 2 - (view[:, :, 1] - mid[1]) * scale
+    depth = view[:, :, 2]
+
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    light = forward + 0.5 * up - 0.3 * right
+    light /= np.linalg.norm(light)
+    shade = 0.45 + 0.55 * np.abs(normals @ light)
+
+    x0, y0 = np.floor(px.min(axis=1)).astype(int), np.floor(py.min(axis=1)).astype(int)
+    span = np.maximum(np.ceil(px.max(axis=1)) - x0, np.ceil(py.max(axis=1)) - y0).astype(int) + 1
+    bucket = 2 ** np.ceil(np.log2(span)).astype(int)
+    area = (px[:, 1] - px[:, 0]) * (py[:, 2] - py[:, 0]) - (px[:, 2] - px[:, 0]) * (py[:, 1] - py[:, 0])
+
+    zbuffer = np.full(size * size, -np.inf)
+    image = np.full((size * size, 3), 255, dtype=np.uint8)
+    # Triangles of a like size are drawn together so numpy does the pixel loop.
+    for width in np.unique(bucket):
+        members = np.nonzero((bucket == width) & (np.abs(area) > 1e-9))[0]
+        step = max(1, 2_000_000 // int(width * width))
+        ox, oy = [o.ravel() for o in np.meshgrid(np.arange(width), np.arange(width))]
+        for start in range(0, len(members), step):
+            ids = members[start : start + step]
+            x = x0[ids, None] + ox[None, :]
+            y = y0[ids, None] + oy[None, :]
+            cx, cy = x + 0.5, y + 0.5
+            ax, ay = px[ids], py[ids]
+            w = [
+                ((ax[:, j, None] - cx) * (ay[:, k, None] - cy) - (ax[:, k, None] - cx) * (ay[:, j, None] - cy))
+                / area[ids, None]
+                for j, k in ((1, 2), (2, 0), (0, 1))
+            ]
+            inside = (w[0] >= -1e-6) & (w[1] >= -1e-6) & (w[2] >= -1e-6)
+            inside &= (x >= 0) & (x < size) & (y >= 0) & (y < size)
+            z = sum(w[c] * depth[ids, c, None] for c in range(3))
+            pixel = (y * size + x)[inside]
+            found = z[inside]
+            colour = np.broadcast_to((colours[ids] * shade[ids, None])[:, None, :], x.shape + (3,))[inside]
+            np.maximum.at(zbuffer, pixel, found)
+            front = found >= zbuffer[pixel]
+            image[pixel[front]] = colour[front].astype(np.uint8)
+    return image.reshape(size, size, 3)
+
+
+def _write_preview_png(scene: Any, path: Path) -> list[dict[str, str]]:
+    """Four views of the model in one PNG; returns which colour each part was drawn in."""
+    import numpy as np
+
+    tris, colours, legend = [], [], []
+    for index, (name, geom) in enumerate(scene.geometry.items()):
+        part = np.asarray(geom.triangles, dtype=np.float64)
+        colour_name, rgb = _PART_COLOURS[index % len(_PART_COLOURS)]
+        tris.append(part)
+        colours.append(np.tile(np.asarray(rgb, dtype=np.float64), (len(part), 1)))
+        legend.append({"id": str(name), "colour": colour_name})
+    all_tris = np.concatenate(tris)
+    if not 0 < len(all_tris) <= MAX_PREVIEW_TRIANGLES:
+        return []
+    all_colours = np.concatenate(colours)
+    panes = [_draw_view(all_tris, all_colours, eye) for eye in _PREVIEW_VIEWS]
+    image = np.vstack([np.hstack(panes[:2]), np.hstack(panes[2:])])
+    image[_PREVIEW_PANE_PX - 1 : _PREVIEW_PANE_PX + 1, :] = 160
+    image[:, _PREVIEW_PANE_PX - 1 : _PREVIEW_PANE_PX + 1] = 160
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    height, width = image.shape[:2]
+    rows = b"".join(b"\x00" + row.tobytes() for row in image)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows, 6))
+        + chunk(b"IEND", b"")
+    )
+    return legend
+
+
+def _review_model(
+    out_dir: Path, scene: Any, named_shapes: list[tuple[str, Any]] | None
+) -> dict[str, Any]:
+    """Extra facts for the agent. Never fails the build: whatever cannot be worked out is left out."""
+    review: dict[str, Any] = {}
+    try:
+        if named_shapes is not None:
+            parts = []
+            for part_id, shape in named_shapes:
+                box = shape.bounding_box()
+                parts.append(
+                    {
+                        "id": part_id,
+                        "minMm": [round(box.min.X, 3), round(box.min.Y, 3), round(box.min.Z, 3)],
+                        "maxMm": [round(box.max.X, 3), round(box.max.Y, 3), round(box.max.Z, 3)],
+                        "volumeMm3": round(float(shape.volume), 3),
+                    }
+                )
+            review["parts"] = parts
+            review["overlaps"], review["overlapPairsSkipped"] = _find_overlaps(named_shapes)
+    except Exception as exc:
+        print(f"cad-runner: part check failed ({type(exc).__name__}): {exc}", file=sys.stderr)
+    try:
+        legend = _write_preview_png(scene, out_dir / "preview.png")
+        if legend:
+            review["colours"] = legend
+    except Exception as exc:
+        print(f"cad-runner: picture failed ({type(exc).__name__}): {exc}", file=sys.stderr)
+    return review
+
+
 def _write_meta_json(
     out_dir: Path,
     bounds_mm: dict[str, float] | None,
     parts: list[dict[str, Any]],
     triangle_count: int,
+    review: dict[str, Any] | None = None,
 ) -> None:
     meta: dict[str, Any] = {
         "boundsMm": bounds_mm if bounds_mm is not None else {"x": 0.0, "y": 0.0, "z": 0.0},
         "parts": parts,
         "triangleCount": max(0, int(triangle_count)),
     }
+    if review:
+        meta["review"] = review
     meta_path = out_dir / "meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
@@ -785,7 +964,8 @@ def cmd_build(work_dir: Path = WORK_DIR) -> None:
         except Exception:
             pass
 
-    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count)
+    review = _review_model(out_dir, scene, named_shapes)
+    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review)
 
 
 def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
@@ -825,7 +1005,8 @@ def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
                 triangle_count = _count_scene_triangles(loaded_glb)
             except Exception:
                 pass
-        _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count)
+        review = _review_model(out_dir, scene, named_shapes)
+        _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review)
         return
 
     if ext == ".3mf":
@@ -852,7 +1033,8 @@ def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:
     if len(glb_bytes) > MAX_OUTPUT_FILE_BYTES:
         raise CadCliError(f"Exported GLB exceeds {MAX_OUTPUT_FILE_BYTES} byte limit.")
     glb_path.write_bytes(bytes(glb_bytes))
-    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count)
+    review = _review_model(out_dir, scene, None)
+    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

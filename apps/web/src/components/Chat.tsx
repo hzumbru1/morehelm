@@ -105,6 +105,7 @@ import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
 import { Model3dCard, Model3dWorkspace } from './Model3dWorkspace.js'
+import { describeModel3dSelection, type Model3dSelection } from '../model3d-helpers.js'
 import { BrowserPanel } from './Browser.js'
 import {
   ComposerControls,
@@ -826,6 +827,8 @@ export function Chat({
   /** The 3D model open full screen, if any. */
   const [modelFocusId, setModelFocusId] = useState<string | null>(null)
   const [modelChatOpen, setModelChatOpen] = useState(false)
+  /** The part selected in that view; the next message is about it. */
+  const [modelSelection, setModelSelection] = useState<Model3dSelection | null>(null)
   /** Stored 3D CAD artifacts linked to this conversation (synced with ArtifactsPanel & counts). */
   const [stored3dItems, setStored3dItems] = useState<RichArtifactSummary[]>([])
   const stored3dListSeqRef = useRef(0)
@@ -2207,15 +2210,18 @@ export function Chat({
     if (action !== 'send') return
     setInput('')
     setPendingAttachments([])
-    await submitPromptText(text, attachments)
+    // A slash command must stay at the start of the message.
+    const about = modelSelection && !text.startsWith('/') ? describeModel3dSelection(modelSelection) : undefined
+    await submitPromptText(text, attachments, { context: about })
   }
 
   async function submitPromptText(
     text: string,
     attachments: ChatAttachment[],
-    options: { startedPromptId?: string; effort?: ComposerEffort } = {},
+    options: { startedPromptId?: string; effort?: ComposerEffort; context?: string } = {},
   ) {
     if ((!text && attachments.length === 0) || runningRef.current) return
+    const sent = options.context ? `${options.context}\n\n${text}` : text
 
     // A follow that is still opening would show this run twice.
     closeStreamRef.current?.()
@@ -2242,7 +2248,7 @@ export function Chat({
         id: optimisticId,
         conversationId: conversation.id,
         role: 'user',
-        content: text,
+        content: sent,
         ...(attachments.length > 0 ? { attachments } : {}),
         createdAt: new Date().toISOString(),
       },
@@ -2257,13 +2263,13 @@ export function Chat({
         // Regenerate already started the run on the server (#57); the
         // stream replays whatever it buffered in the meantime.
       } else if (conversation.ephemeral) {
-        const sending = sendEphemeralPrompt(conversation.id, text)
+        const sending = sendEphemeralPrompt(conversation.id, sent)
         sendingRef.current = sending
         await sending
       } else {
         const sending = sendPrompt(
           conversation.id,
-          text,
+          sent,
           attachments.map((attachment) => attachment.id),
           { effort: options.effort ?? effort, responseStyle },
         )
@@ -3213,6 +3219,7 @@ export function Chat({
           onToggleChat={() => setModelChatOpen((open) => !open)}
           onClose={() => setModelFocusId(null)}
           onRebuilt={() => setStored3dRefreshKey((key) => key + 1)}
+          onSelect={setModelSelection}
         />
       ) : null}
       <div className="chat-column">
@@ -4033,6 +4040,16 @@ export function Chat({
               </li>
             ))}
           </ul>
+        ) : null}
+
+        {modelSelection ? (
+          <div className="document-selection-bar" role="status">
+            <span className="muted small">Your message is about</span>
+            <Tag tone="accent">{modelSelection.part}</Tag>
+            <Button variant="ghost" size="sm" style={{ marginLeft: 'auto' }} onClick={() => setModelSelection(null)}>
+              Remove
+            </Button>
+          </div>
         ) : null}
 
         <textarea

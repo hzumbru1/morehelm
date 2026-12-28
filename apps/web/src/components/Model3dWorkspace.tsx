@@ -9,7 +9,11 @@ import {
   getRichArtifactVersion,
   rebuildModel3dArtifact,
 } from '../api.js'
-import { compareModel3dManifests, formatModel3dBoundsMm } from '../model3d-helpers.js'
+import {
+  compareModel3dManifests,
+  formatModel3dBoundsMm,
+  type Model3dSelection,
+} from '../model3d-helpers.js'
 import { Model3dView } from './RichArtifactViews.js'
 import { Banner, Button, Select, Tag } from '../ui/index.js'
 
@@ -46,6 +50,8 @@ interface Model3dWorkspaceProps {
   onClose: () => void
   /** The model got a new version here, so the chat's own list of models is out of date. */
   onRebuilt: () => void
+  /** The selected part, for the chat message being written. */
+  onSelect: (selection: Model3dSelection | null) => void
 }
 
 /** A model filling the screen; the chat sits beside it (docs/artifacts.md). */
@@ -58,12 +64,25 @@ export function Model3dWorkspace({
   onToggleChat,
   onClose,
   onRebuilt,
+  onSelect,
 }: Model3dWorkspaceProps) {
   const { detail, setDetail, error, setError } = useModel(artifactId, refreshKey)
   const [compareVersion, setCompareVersion] = useState(0)
   const [older, setOlder] = useState<{ version: number; content: string } | null>(null)
   const [rebuilding, setRebuilding] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
+  const [part, setPart] = useState<{ label: string; size: string | null } | null>(null)
+
+  const title = detail?.title
+  const version = detail?.currentVersion
+  useEffect(() => {
+    onSelect(
+      part && title !== undefined && version !== undefined
+        ? { artifactId, title, version, part: part.label, size: part.size }
+        : null,
+    )
+  }, [part, artifactId, title, version, onSelect])
+  useEffect(() => () => onSelect(null), [onSelect])
 
   // The workspace covers the whole app, so keyboard and screen reader must not reach what is under it.
   useEffect(() => {
@@ -160,6 +179,7 @@ export function Model3dWorkspace({
             artifactId={artifactId}
             content={detail.content}
             compare={compare}
+            onSelectPart={setPart}
             editable={editable}
             rebuilding={rebuilding}
             onRebuild={editable ? rebuild : undefined}

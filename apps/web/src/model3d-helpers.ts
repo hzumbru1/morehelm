@@ -531,3 +531,18 @@ export function compareModel3dManifests(before: Model3dManifestLike, after: Mode
   for (const part of oldParts.values()) out.push(`${part.name}: removed`)
   return out
 }
+
+/** The part the person has selected in the full-screen view. */
+export interface Model3dSelection {
+  artifactId: string
+  title: string
+  version: number
+  part: string
+  size: string | null
+}
+
+/** Sent ahead of the person's message, so the agent knows what "this" is. */
+export function describeModel3dSelection(s: Model3dSelection): string {
+  const size = s.size ? ` (${s.size})` : ''
+  return `About the part "${s.part}"${size} of the 3D model "${s.title}" (artifactId ${s.artifactId}, version ${s.version}):`
+}

@@ -82,6 +82,7 @@ export interface Model3dViewerProps {
   viewKey?: string
   /** Another version drawn see-through over this one. */
   compare?: { glbUrl: string; label: string; changes: string[] } | null
+  onSelectPart?: (part: { label: string; size: string | null } | null) => void
 }
 
 interface LoadedPart {
@@ -446,6 +447,7 @@ export function Model3dViewer({
   immersive = false,
   viewKey,
   compare = null,
+  onSelectPart,
 }: Model3dViewerProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const upAxis = model3dUpAxis(manifest)
@@ -1466,6 +1468,12 @@ export function Model3dViewer({
         boundsLabel: formatModel3dBoundsMm(part.boundsMm),
       }))
   const selectedRow = loadedParts.find((part) => part.name === selectedPart)
+
+  const selectedLabel = selectedRow?.label
+  const selectedSize = selectedRow?.boundsLabel ?? null
+  useEffect(() => {
+    onSelectPart?.(selectedLabel ? { label: selectedLabel, size: selectedSize } : null)
+  }, [selectedLabel, selectedSize, onSelectPart])
 
   function toggleHidden(name: string) {
     setHiddenParts((prev) => {

@@ -451,7 +451,7 @@ run strictly inside an isolated container (`deploy/cad-runner/Dockerfile` +
 
 During eligible chat runs, the hub mints a short-lived SHA-256-hashed bearer
 grant for the run-scoped MCP endpoint `POST /api/cad/mcp` (`morehelm-cad`,
-revoked automatically when the run finishes or cancels) exposing two tools:
+revoked automatically when the run finishes or cancels) exposing three tools:
 
 - `cad_run_build123d({ title, script, parameters?, artifactId? })` — runs a
   parametric `build123d` script in the `--network=none` CAD container, stores
@@ -460,6 +460,24 @@ revoked automatically when the run finishes or cancels) exposing two tools:
 - `cad_ingest_model({ devicePath, title?, engine?, artifactId? })` — ingests a
   `.step`, `.stp`, `.stl`, `.3mf`, or `.glb` file exported on the run's paired
   Open Terminal workstation into the unified 3D viewer.
+- `cad_get_model({ artifactId })` — reads a model's current script, settings and
+  part sizes, so the agent changes what you have now, including sizes you moved
+  yourself.
+
+**What the agent gets back after a build.** The size of the model and of each
+part, where each part sits, the parts that share volume (worked out exactly from
+the solids), and one picture with four views (isometric, front, top, right).
+Mesh imports (STL, 3MF) get the picture but no overlap check, and a GLB file
+added as it is gets neither; the agent is told "not checked" or "none". At most
+300 part pairs, or about 10 seconds of checking, are done per build; the rest
+are counted as not checked. Very heavy models (over 1,000,000 triangles) get no
+picture. Both need a CAD runner image built from this version of
+`deploy/cad-runner`; older images still build models and simply report neither.
+
+**Pointing at a part.** Select a part in the full-screen view and the message
+box says your message is about it. The part's name, size, model and version are
+sent with your message, so you can write "make this thicker". Choose **Remove**
+to send a message without it.
 
 **Connecting SolidWorks and Autodesk (Fusion / Inventor / AutoCAD) MCP servers:**
 
