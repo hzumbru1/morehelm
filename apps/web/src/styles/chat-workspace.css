@@ -610,6 +610,12 @@
   flex-wrap: wrap;
 }
 
+/* Follows a text selection in a reply. */
+.quote-selection {
+  position: fixed;
+  z-index: 30;
+}
+
 /* With a mouse, actions wait until the message is pointed at or focused. */
 @media (hover: hover) {
   .chat-msg-actions {

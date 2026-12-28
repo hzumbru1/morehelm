@@ -97,11 +97,12 @@ import {
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
 import { placeMemorySuggestions } from '../memory-suggestions.js'
-import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt } from '../chat-behavior.js'
+import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt, quoteIntoDraft, recallPrompt } from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { CopyButton } from './CopyButton.js'
+import { QuoteSelection, selectedReply } from './QuoteSelection.js'
 import { ReplyTimeline } from './ReplyTimeline.js'
 import { ConversationFiles } from './ConversationFiles.js'
 import { ArtifactsPanel } from './Artifacts.js'
@@ -837,6 +838,7 @@ export function Chat({
   /** Draft text for which the user dismissed the slash picker with Escape. */
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
+  const recalledRef = useRef<number | null>(null)
   /** Checkpoint whose Rewind action is in its confirm step, if any. */
   const [confirmRewindId, setConfirmRewindId] = useState<string | null>(null)
   const [rewindBusy, setRewindBusy] = useState(false)
@@ -2611,6 +2613,38 @@ export function Chat({
     requestAnimationFrame(() => composerRef.current?.focus())
   }
 
+  function quoteReply(text: string) {
+    setInput((current) => quoteIntoDraft(current, text))
+    requestAnimationFrame(() => {
+      const box = composerRef.current
+      box?.focus()
+      box?.setSelectionRange(box.value.length, box.value.length)
+    })
+  }
+
+  /** Up and Down bring back this chat's earlier prompts; true when the key was used. */
+  function recallEarlierPrompt(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+    if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false
+    const box = event.currentTarget
+    const step = recallPrompt({
+      history: messages
+        .filter((message) => message.role === 'user' && !message.rewound && message.content.trim())
+        .map((message) => message.content),
+      at: recalledRef.current,
+      draft: input,
+      key: event.key,
+      caretAtEnd: box.selectionStart === input.length && box.selectionEnd === input.length,
+    })
+    if (!step) return false
+    event.preventDefault()
+    recalledRef.current = step.at
+    setInput(step.text)
+    // A recalled "/name" or "@name" must not open a picker that takes the arrows.
+    setSlashDismissedFor(step.text)
+    setAtDismissedFor(step.text)
+    return true
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (slashOpen && slashMatches.length > 0) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -2648,6 +2682,7 @@ export function Chat({
         return
       }
     }
+    if (recallEarlierPrompt(event)) return
     // In an empty box, Cmd/Ctrl+Enter is left to the shortcut that accepts a waiting edit.
     if (permission && input === '' && (event.metaKey || event.ctrlKey)) return
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -3236,6 +3271,22 @@ export function Chat({
                         label={message.role === 'user' ? 'message' : 'reply'}
                       />
                     ) : null}
+                    {message.role === 'assistant' && message.content.trim() && !conversation.sharedWithMe && !conversation.archivedAt ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Quote the selected text, or the whole reply"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          const selected = selectedReply()
+                          quoteReply(
+                            selected?.messageId === message.id ? selected.text : stripMemoryFences(message.content),
+                          )
+                        }}
+                      >
+                        Quote
+                      </Button>
+                    ) : null}
                     {canEditOrRegenerate ? (
                       message.role === 'user' ? (
                         <Button
@@ -3315,7 +3366,7 @@ export function Chat({
                     />
                     <div className="msg-branch-editor-actions">
                       <span className="muted small">
-                        Creates a new branch; earlier turns stay intact.
+                        Creates a new branch; earlier turns stay intact. Files changed by earlier replies are not restored.
                       </span>
                       <ButtonGroup>
                         <Button
@@ -3780,6 +3831,7 @@ export function Chat({
         </div>
       ) : (
       <div className="composer-shell">
+      <QuoteSelection onQuote={quoteReply} />
       {droppedFolderPath ? (
         <Banner
           tone="accent"

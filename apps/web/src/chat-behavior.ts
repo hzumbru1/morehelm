@@ -119,3 +119,33 @@ export function withUnsavedPrompt<T extends { id: string; role: string; content:
   )
   return [...loaded, ...unsaved]
 }
+
+/** The draft with `selected` added as a quote, ending where the answer is typed. */
+export function quoteIntoDraft(draft: string, selected: string): string {
+  const text = selected.trim()
+  if (!text) return draft
+  const quoted = text.split('\n').map((line) => `> ${line}`.trimEnd()).join('\n')
+  return `${[draft.trimEnd(), quoted].filter(Boolean).join('\n\n')}\n\n`
+}
+
+/**
+ * What Up or Down does in the message box: step through earlier prompts
+ * (`history` is oldest first), or null to leave the key alone. Stepping goes on
+ * only while the box still holds the recalled prompt with the caret at its end.
+ */
+export function recallPrompt(state: {
+  history: readonly string[]
+  /** Index of the prompt recalled last. */
+  at: number | null
+  draft: string
+  key: string
+  caretAtEnd: boolean
+}): { at: number | null; text: string } | null {
+  const { history, at, draft, key } = state
+  if (key !== 'ArrowUp' && key !== 'ArrowDown') return null
+  const recalled = at !== null && history[at] === draft ? at : null
+  if (recalled === null ? draft !== '' || key !== 'ArrowUp' : !state.caretAtEnd) return null
+  const next = key === 'ArrowUp' ? Math.max((recalled ?? history.length) - 1, 0) : recalled! + 1
+  if (next === history.length) return recalled === null ? null : { at: null, text: '' }
+  return { at: next, text: history[next]! }
+}

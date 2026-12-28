@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   composerSubmitAction,
+  quoteIntoDraft,
+  recallPrompt,
   isNearBottom,
   shouldFollowOutput,
   restoredDraft,
@@ -130,4 +132,35 @@ test('history that loads after the first message was sent does not hide it', () 
   // The hub already saved it: show it once.
   assert.deepEqual(withUnsavedPrompt([older], [sent]), [older])
   assert.deepEqual(withUnsavedPrompt([older, answer], []), [older, answer])
+})
+
+test('a quoted selection is added to the draft as a markdown quote with room to answer', () => {
+  assert.equal(quoteIntoDraft('', ' one\n\ntwo '), '> one\n>\n> two\n\n')
+  assert.equal(quoteIntoDraft('About this:\n', 'one'), 'About this:\n\n> one\n\n')
+  assert.equal(quoteIntoDraft('typed', '  '), 'typed')
+})
+
+test('Up and Down in an empty box walk back through earlier prompts', () => {
+  const history = ['first', 'second']
+  const press = (at: number | null, draft: string, key: string, caretAtEnd = true) =>
+    recallPrompt({ history, at, draft, key, caretAtEnd })
+
+  assert.deepEqual(press(null, '', 'ArrowUp'), { at: 1, text: 'second' })
+  assert.deepEqual(press(1, 'second', 'ArrowUp'), { at: 0, text: 'first' })
+  assert.deepEqual(press(0, 'first', 'ArrowUp'), { at: 0, text: 'first' })
+  assert.deepEqual(press(0, 'first', 'ArrowDown'), { at: 1, text: 'second' })
+  assert.deepEqual(press(1, 'second', 'ArrowDown'), { at: null, text: '' })
+  // An emptied box starts again from the newest prompt.
+  assert.deepEqual(press(0, '', 'ArrowUp'), { at: 1, text: 'second' })
+  // Typed text, an edited recall and a moved caret keep the normal arrow keys.
+  assert.equal(press(null, 'typed', 'ArrowUp'), null)
+  assert.equal(press(1, 'second, edited', 'ArrowUp'), null)
+  assert.equal(press(1, 'second', 'ArrowUp', false), null)
+  assert.equal(press(null, '', 'ArrowDown'), null)
+  assert.equal(recallPrompt({ history: [], at: null, draft: '', key: 'ArrowUp', caretAtEnd: true }), null)
+})
+
+test('editing an earlier message says that files are not restored', () => {
+  const chat = readFileSync(join(REPO_ROOT, 'apps/web/src/components/Chat.tsx'), 'utf8')
+  assert.match(chat, /Files changed by earlier replies are not restored/)
 })
