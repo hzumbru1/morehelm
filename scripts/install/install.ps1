@@ -356,6 +356,33 @@ function Add-UserPathEntry([string]$Directory) {
 }
 
 # ---------------------------------------------------------------------------
+# git
+# ---------------------------------------------------------------------------
+
+function Find-GitExe {
+    $fromPath = Get-CommandPath 'git.exe'
+    if ($fromPath) { return $fromPath }
+    $candidates = @()
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Git\cmd\git.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe') }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+# The source checkout needs git. winget's installer asks for administrator
+# permission itself when it needs it.
+function Install-Git {
+    $winget = Get-CommandPath 'winget.exe'
+    if (-not $winget) { return $null }
+    Write-Detail 'git not found; installing it (Windows may ask for permission)'
+    Invoke-NativeCommand $winget @('install', '--id', 'Git.Git', '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements') | Out-Host
+    Update-ProcessPath
+    return Find-GitExe
+}
+
+# ---------------------------------------------------------------------------
 # Node.js
 # ---------------------------------------------------------------------------
 
@@ -1071,7 +1098,13 @@ function Stop-OrphanedService {
             $listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
             foreach ($listener in $listeners) {
                 $owner = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
-                if ($owner -and ($ProcessNames -contains $owner.ProcessName)) {
+                $ours = $owner -and ($ProcessNames -contains $owner.ProcessName)
+                # uv's open-terminal.exe starts python.exe, and python is what listens.
+                if (-not $ours -and $owner -and ($ProcessNames -contains 'open-terminal') -and $owner.ProcessName -match '^python') {
+                    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($owner.Id)" -ErrorAction SilentlyContinue
+                    $ours = [bool]($process -and $process.CommandLine -match 'open-terminal')
+                }
+                if ($ours) {
                     Stop-Process -Id $owner.Id -Force -ErrorAction SilentlyContinue
                     Write-Detail ("stopped orphaned {0} (pid {1}) still listening on port {2}" -f $owner.ProcessName, $owner.Id, $Port)
                     $stoppedAny = $true
@@ -1777,13 +1810,16 @@ function Invoke-Install {
     #    cloned themselves.
     # ------------------------------------------------------------------
     Write-Step 'Checking git'
-    $git = Get-CommandPath 'git.exe'
+    $git = Find-GitExe
     if ($localSource) {
         Write-Detail "local source: $sourceDir (skipping git clone/fetch)"
-    } elseif (-not $git) {
-        $message = 'git not found. Install it with "winget install --id Git.Git --exact", open a new terminal, then re-run this installer.'
-        if ($DryRun) { Write-Warn $message } else { throw $message }
+    } elseif (-not $git -and $DryRun) {
+        Write-Plan 'winget install --id Git.Git (git not found)'
     } else {
+        if (-not $git) { $git = Install-Git }
+        if (-not $git) {
+            throw 'git could not be installed. Install it from https://git-scm.com/download/win, then run this installer again.'
+        }
         Write-Detail "git: $git"
     }
 

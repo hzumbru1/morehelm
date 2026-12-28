@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { deviceState, modelListNote, onlyThisComputer } from '../apps/web/src/device-state.ts'
+import { deviceState, missingPrograms, modelListNote, onlyThisComputer } from '../apps/web/src/device-state.ts'
 
 const device = { kind: 'open-terminal', status: 'online' } as const
 const failed = (error: string, reachable?: boolean) =>
@@ -23,7 +23,7 @@ test('a computer that answers but cannot run the agent says what it needs', () =
   const cases: [string, boolean, RegExp, string | undefined][] = [
     // The hub reports a refused token as unreachable, though the computer answered.
     ['open-terminal rejected the device token (HTTP 401)', false, /new token/, 'token'],
-    ['agent "opencode" is not installed on this device', true, /not installed/, undefined],
+    ['agent "opencode" is not installed on this device', true, /not installed/, 'setup'],
     ['No models are available', true, /no AI models.*Admins can also share/, 'models'],
     ['this device does not support agent discovery (older Open Terminal?)', true, /too old/, undefined],
     ['spawn EACCES', true, /not working.*Details/, undefined],
@@ -121,4 +121,21 @@ test('addresses only the hub computer can open are recognised', () => {
   for (const url of ['http://100.64.0.1:8787', 'https://hub.example.com', 'https://localhost.example.com', 'https://hub.example.com/localhost', '']) {
     assert.equal(onlyThisComputer(url), false, url)
   }
+})
+
+test('the setup command is offered only to the person who owns the computer', () => {
+  const error = 'OpenCode is not installed in this environment'
+  assert.equal(deviceState({ ...device, accessLevel: 'full' }, { agentAvailable: false, error }).action, undefined)
+})
+
+test('setup does not claim success while a program is missing', () => {
+  const tool = (installed: boolean) => ({ installed })
+  const status = { openTerminal: tool(true), opencode: tool(false) }
+  assert.deepEqual(missingPrograms(status, true), ['OpenCode'])
+  // A container brings its own agent.
+  assert.deepEqual(missingPrograms(status, false), [])
+  assert.deepEqual(missingPrograms({ openTerminal: tool(false), opencode: tool(false) }, true), [
+    'Open Terminal',
+    'OpenCode',
+  ])
 })

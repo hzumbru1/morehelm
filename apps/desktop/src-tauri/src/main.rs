@@ -12,6 +12,7 @@
 
 mod config;
 mod deep_link;
+mod installer;
 mod local_agent;
 mod menu;
 mod notify;
@@ -70,6 +71,7 @@ fn main() {
             updater::install_desktop_update,
             local_agent::check_local_agent_status,
             local_agent::start_local_agent,
+            installer::install_local_agent,
             local_agent::detect_local_model_servers,
             config::get_autostart_enabled,
             config::set_autostart_enabled,

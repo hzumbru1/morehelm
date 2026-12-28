@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-local-agent"
+description = "Enables the install_local_agent command without any pre-configured scope."
+commands.allow = ["install_local_agent"]
+
+[[permission]]
+identifier = "deny-install-local-agent"
+description = "Denies the install_local_agent command without any pre-configured scope."
+commands.deny = ["install_local_agent"]

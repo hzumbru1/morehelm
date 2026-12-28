@@ -899,6 +899,16 @@ export function Devices({
                       <Button size="sm" onClick={() => startEdit(device)}>
                         Add new token
                       </Button>
+                    ) : state.action === 'setup' ? (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setAddMode('pair')
+                          setAdding(true)
+                        }}
+                      >
+                        Get setup command
+                      </Button>
                     ) : state.action === 'models' && onOpenModels ? (
                       <Button size="sm" onClick={onOpenModels}>
                         Open Settings
