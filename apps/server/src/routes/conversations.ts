@@ -220,7 +220,8 @@ export function sanitizeModelTitle(lines: readonly string[]): string | null {
     .slice(0, 500)
     .replace(/\p{RI}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*/gu, '')
     // The two joiners stay: Persian and Indic words need them.
-    .replace(/(?![\u200C\u200D])[\p{Cf}\p{Cc}]/gu, ' ')
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/(?![\u200C\u200D])[\p{DI}\p{Cf}]/gu, '')
     .replace(/[*`~"“”„«»「」『』]+/g, '')
     .replace(/\s+/g, ' ')
     .replace(/^[#>_'‘’\- ]+/, '')

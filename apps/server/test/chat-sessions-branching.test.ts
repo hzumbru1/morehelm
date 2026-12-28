@@ -15,7 +15,7 @@
  */
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
   type BranchPromptResult,
@@ -1084,6 +1084,26 @@ describe('Pillar 2 end-to-end: pooling disposal, branching, smart titles, and ch
     await sseManual.done
     const afterManual = await getConversation(app, alice, convManual.id)
     expect(afterManual.title).toBe('My Custom Title')
+
+    // A rename that lands while the run is still starting wins over both automatic titles.
+    const convEarly = await createConv(app, alice, device.id, { harness: 'opencode' })
+    const run = db.run.bind(db)
+    const spy = vi.spyOn(db, 'run').mockImplementation(async (sql, params) => {
+      if (sql.startsWith('UPDATE conversations SET title') && params?.[0] === 'plan early') {
+        await run('UPDATE conversations SET title = $1 WHERE id = $2', ['Early Name', convEarly.id])
+      }
+      return run(sql, params)
+    })
+    const sseEarly = await openSse(baseUrl, alice, convEarly.id)
+    await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${convEarly.id}/prompt`,
+      headers: { cookie: alice.cookie },
+      payload: { text: 'plan early' },
+    })
+    await sseEarly.done
+    spy.mockRestore()
+    expect((await getConversation(app, alice, convEarly.id)).title).toBe('Early Name')
 
     // Research names its chat from the topic; the model's title replaces that, prefix kept.
     const research = await app.inject({

@@ -2885,9 +2885,10 @@ export function registerChatRoutes(
           ? deriveConversationTitleFromPrompt(text, attachmentRows[0]?.filename)
           : null
         if (autoTitle) {
+          // The CASE keeps a rename that landed while the run was starting.
           await handle.run(
-            'UPDATE conversations SET title = $1, active_leaf_message_id = $2, updated_at = $3 WHERE id = $4 AND org_id = $5 AND user_id = $6',
-            [autoTitle, stored.id, now, conversation.id, actor.orgId, actor.userId],
+            'UPDATE conversations SET title = CASE WHEN title = $7 THEN $1 ELSE title END, active_leaf_message_id = $2, updated_at = $3 WHERE id = $4 AND org_id = $5 AND user_id = $6',
+            [autoTitle, stored.id, now, conversation.id, actor.orgId, actor.userId, DEFAULT_CONVERSATION_TITLE],
           )
           conversation.title = autoTitle
           autoTitleInitial = autoTitle
@@ -3015,7 +3016,7 @@ export function registerChatRoutes(
         activeLeafMessageId: userMessage.id,
         autoTitleInitial,
         titleFilter: createChatTitleFilter((body) => {
-          state.modelTitle ??= sanitizeModelTitle(body)
+          state.modelTitle = sanitizeModelTitle(body)
         }),
         modelTitle: null,
         titlePrefix: input.titlePrefix ?? '',
