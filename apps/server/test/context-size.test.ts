@@ -176,6 +176,7 @@ describe('context size in a delivered model entry', () => {
   let files: Map<string, string>
   let commands: string[]
   let loadedSize: number | null
+  let downloaded: string[]
   let modelServerUp: boolean
   let duringCheck: () => Promise<void> | void
   let writeAnswer: number
@@ -202,6 +203,7 @@ describe('context size in a delivered model entry', () => {
     files = new Map()
     commands = []
     loadedSize = 549_120
+    downloaded = []
     modelServerUp = true
     duringCheck = () => {}
     writeAnswer = 200
@@ -220,7 +222,8 @@ describe('context size in a delivered model entry', () => {
                 ...(loadedSize !== null ? { context_length: loadedSize } : {}),
                 native_context_length: 1_048_576,
               },
-            ],
+              ...downloaded.map((id) => ({ id })),
+            ].filter((model) => !downloaded.length || downloaded.includes(model.id)),
           }),
         )
       }),
@@ -310,6 +313,24 @@ describe('context size in a delivered model entry', () => {
     loadedSize = null
     expect(await refresh()).toEqual({})
     expect(entry().models['example/sample-35b-gguf']).toEqual({})
+  })
+
+  it('follows the models Unsloth has, so none has to be typed in', async () => {
+    // One model was downloaded and the one that was sent is gone.
+    downloaded = ['example/newer-gguf']
+    await refresh(null)
+    expect(Object.keys(entry().models)).toEqual(['example/newer-gguf'])
+    const list = await call('GET', `/api/devices/${deviceId}/local-providers`)
+    expect((list.json() as DeviceLocalProviders).providers[0]).toMatchObject({
+      models: ['example/newer-gguf'],
+      delivered: true,
+      deliveredStale: false,
+    })
+
+    // Opening the model picker is enough; no chat has to run first.
+    downloaded = ['example/newer-gguf', 'example/another-gguf']
+    expect((await call('GET', `/api/devices/${deviceId}/providers`)).statusCode).toBe(200)
+    expect(Object.keys(entry().models).sort()).toEqual(['example/another-gguf', 'example/newer-gguf'])
   })
 
   it('still counts as sent and up to date, and can be sent again', async () => {

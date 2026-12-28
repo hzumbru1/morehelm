@@ -942,6 +942,11 @@ the equivalent `?auth_token=` query).
 
 ## Unsloth Studio
 
+On a remote computer, the models in a sent Unsloth entry follow what Studio
+lists: the hub asks through the computer when its owner opens the model
+picker, and before a chat. A model downloaded later needs no typing and no
+second send. A custom endpoint keeps the models that were typed in.
+
 Unsloth Studio is a first-class local provider kind (`unsloth`, default
 `http://127.0.0.1:8888`) with Bearer API key support (`sk-unsloth-...`, stored
 sealed under `INSTANCE_SECRET_KEY`).

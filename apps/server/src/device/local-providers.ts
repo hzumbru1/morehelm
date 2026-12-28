@@ -338,8 +338,9 @@ export async function removeDeliveredLocalProviderFromDevice(
 }
 
 /**
- * Bring the context sizes in the delivered model entries up to date, and
- * return them by model value (`<provider>/<model>`).
+ * Bring the delivered model entries up to date, and return the context sizes
+ * by model value (`<provider>/<model>`). An Unsloth entry also takes the
+ * models Unsloth has now; a custom endpoint keeps the ones that were typed in.
  *
  * OpenCode takes a model's size from its config entry and assumes 200,000
  * when there is none, and it compacts by that number. Only the device can
@@ -388,7 +389,7 @@ export async function refreshDeliveredContextSizes(
           return
         }
         const { baseURL, apiKey } = entry.settings
-        const { servedContextLengths } = readOpenAiModels(
+        const { models: served, servedContextLengths } = readOpenAiModels(
           await fetchJsonOnDevice(
             config,
             `${String(baseURL)}/models`,
@@ -399,7 +400,11 @@ export async function refreshDeliveredContextSizes(
         )
         const models: Record<string, unknown> = {}
         const found: Record<string, number> = {}
-        for (const id of Object.keys(entry.models)) {
+        const listed =
+          kind === 'unsloth' && served.length > 0
+            ? served.map((model) => model.id.slice(provider.length + 1))
+            : Object.keys(entry.models)
+        for (const id of listed) {
           const context = servedContextLengths.get(`${provider}/${id}`)
           models[id] = context === undefined ? {} : { limit: { context } }
           if (context !== undefined) found[`${provider}/${id}`] = context
@@ -421,7 +426,16 @@ export async function refreshDeliveredContextSizes(
             WHERE org_id = $2 AND device_id = $3 AND provider = $4`,
           [
             [
-              deliveredSettingsFingerprint(row.delivered_sha256),
+              // A changed model list is part of what was sent, so it counts as sent.
+              // Built from the computer's entry: an unsent change in the hub stays out of date.
+              listed.join('\n') === Object.keys(entry.models).join('\n')
+                ? deliveredSettingsFingerprint(row.delivered_sha256)
+                : deliveryFingerprint(
+                    canonicalLocalProviderJson({
+                      ...next,
+                      models: Object.fromEntries(listed.map((id) => [id, {}])),
+                    }),
+                  ),
               deliveryFingerprint(entryText),
               deliveryFingerprint(nextText),
             ].join('+'),
@@ -431,6 +445,13 @@ export async function refreshDeliveredContextSizes(
           ],
         )
         await writeOpenTerminalFile(config, configPath, `${JSON.stringify(file, null, 2)}\n`)
+        if (kind === 'unsloth') {
+          await db.run(
+            `UPDATE device_local_providers SET models_json = $1
+              WHERE org_id = $2 AND device_id = $3 AND provider = $4`,
+            [JSON.stringify(listed), input.orgId, input.deviceId, provider],
+          )
+        }
         Object.assign(sizes, found)
       })
     } catch (err) {

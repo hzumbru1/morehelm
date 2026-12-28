@@ -88,6 +88,7 @@ import {
   deliverProviderCredentialToDevice,
   removeDeliveredProviderCredentialFromDevice,
 } from '../device/credentials.js'
+import { refreshDeliveredContextSizes } from '../device/local-providers.js'
 import { deliveryFingerprint } from '../device/delivery-fingerprint.js'
 import {
   BadRequestError,
@@ -336,6 +337,10 @@ export async function discoverDeviceProviders(
     const config = parseOpenTerminalConfig(device.config_json)
     if (!config) throw new HttpError(400, 'device has no baseUrl configured')
     try {
+      // So a model downloaded since the server was sent shows up. Only the owner writes there.
+      if (device.owner_user_id === actor.userId) {
+        await refreshDeliveredContextSizes(db, config, { orgId: actor.orgId, deviceId: device.id, model: null })
+      }
       const agents = await listOpenTerminalAgents(config, {
         provider: 'opencode',
         owner: actor.orgId,
