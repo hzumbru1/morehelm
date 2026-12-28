@@ -88,6 +88,9 @@ When a chat's folder is a git repository, the top bar shows its branch and an **
 
 Worktrees are not available on read-only sandboxed computers, or when the repository reaches outside a computer's sandbox folder. A test runner or search tool started in the main folder may also look inside `.worktrees/`.
 
+### Saved project commands
+On a project's page, editors can save commands such as "Run tests" or "Start dev server", optionally with the dev server's URL. In a chat in that project, **Run** in the top bar types the command into its own terminal in the chat's folder. A command someone else wrote is shown to you in full first. One command can be set to run when a chat gets its own worktree. See [projects](../projects.md#saved-commands).
+
 ## 3. Temporary Chats, Markdown Export & Right Workspace Panel
 
 ### Temporary Chats

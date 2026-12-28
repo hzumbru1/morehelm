@@ -25,6 +25,7 @@ import {
 } from '../api.js'
 import { SavedPromptManager } from './SavedPrompts.js'
 import { ProjectSharingDialog } from './ProjectSharing.js'
+import { ProjectCommandsCard } from './ProjectCommands.js'
 import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 
 /** The heading of a sidebar section, which opens and closes it. */
@@ -809,6 +810,8 @@ export function ProjectWorkspace({
                 ) : null}
               </form>
             </SectionCard>
+
+            <ProjectCommandsCard project={project} onSaved={onProjectsChanged} />
 
             <SectionCard title="Project prompts" description="Reusable /slash prompts scoped to this project.">
               {promptsError ? <Banner tone="danger">{promptsError}</Banner> : null}

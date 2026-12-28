@@ -68,6 +68,8 @@ project route for each kind of person.
 
 - `projects(id, org_id, owner_user_id, name, description, instructions, created_at, updated_at)`.
   `owner_user_id` is NULL for a project without an owner (schema 63).
+- `projects.commands_json` (schema 68): the saved commands, a JSON list of
+  `{id, name, command, previewUrl?, setup?, updatedBy}`.
 - `project_shares(id, org_id, project_id, user_id, group_id, level, created_by, created_at)`
   (schema 63): one row per person or group; both NULL means the whole
   workspace. `level` is `use` or `edit`. Both are part of backups. Restoring a
@@ -89,8 +91,8 @@ project route for each kind of person.
   `manage`), `shared` and `ownerUserId`; `POST /api/projects {name, description?, instructions?}`
   (name ≤ 200 chars, description ≤ 2,000, instructions ≤ 20,000);
 - `GET /api/projects/:id`, `PATCH /api/projects/:id` (any of
-  `name`/`description`/`instructions`; `null` or `''` clears a
-  description/instructions value), `DELETE /api/projects/:id`;
+  `name`/`description`/`instructions`/`commands`; `null` or `''` clears a
+  description/instructions value; `commands` replaces the whole list), `DELETE /api/projects/:id`;
 - `GET /api/projects/:id/conversations` → the project's conversations;
 - `POST /api/projects/:id/attachments`, `GET …/attachments`,
   `GET …/attachments/:attachmentId`, `DELETE …/attachments/:attachmentId` —
@@ -113,6 +115,27 @@ Conversations: `POST /api/conversations` accepts an optional `projectId`
 (unknown, foreign or not shared with the caller = 404); `PATCH /api/conversations/:id` accepts
 `projectId` (an id to assign/move, `null` to remove) alongside
 `model`/`cwd`/`planMode`.
+
+## Saved commands
+
+Editors save named one-line commands on the project page, each with an optional
+dev server URL. In a chat in the project, **Run** types one into a terminal of
+its own, in the chat's folder, on the chat's computer. One command may be
+marked to run when a chat gets its own worktree. **Open preview** fills the
+address of the in-app browser; you press **Open**.
+
+- Only people with `edit` can change commands. Text with line breaks, control,
+  bidirectional or zero-width characters is refused.
+- `updatedBy` is set by the hub to whoever last changed the command text. A
+  command someone else wrote is shown in full and runs only when you accept
+  that exact text, every time.
+- `POST /api/conversations/:id/commands/:commandId {approved?}` → `{input}`,
+  or 409 `{approve}`. Only the chat's owner, with full access to its computer;
+  refused on read-only computers and outside a sandbox folder. The hub runs
+  nothing itself, and nothing is ever read from files in the repository.
+- A command's terminal lives as long as the workspace panel: closing the panel
+  or leaving the chat ends it, like the plain terminal. On a computer that is
+  the hub itself there is no in-app browser, so no preview.
 
 ## How project context reaches the agent
 

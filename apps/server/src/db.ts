@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '63'
+export const SCHEMA_VERSION = '68'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2089,6 +2089,10 @@ CREATE TABLE IF NOT EXISTS project_shares (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_shares_target
   ON project_shares (project_id, COALESCE(user_id, ''), COALESCE(group_id, ''));
 -- END schema v63.
+
+-- BEGIN schema v68: saved project commands (project-commands.ts).
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS commands_json TEXT;
+-- END schema v68.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

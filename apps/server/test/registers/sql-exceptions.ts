@@ -504,8 +504,8 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/org-skills.ts', functionName: 'DELETE /api/org/skills/:slug', table: 'device_org_skills', fingerprint: '537926a6f4', category: 'maintenance', reason: 'Org-admin skill deletion prunes tracking rows for non-open-terminal devices in that org.', mustContain: 'requireAdminRole' },
 
   // routes/projects.ts
-  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: 'da8af17320', category: 'org-wide-by-design', reason: 'File count of one project, read only after findProjectAccess allowed it.', mustContain: 'if (!access) return null' },
-  { file: 'routes/projects.ts', functionName: 'GET /api/projects', table: 'chat_attachments', fingerprint: '7d7f1b0f83', category: 'org-wide-by-design', reason: 'File counts of the projects loadProjectAccess returned for the caller.', mustContain: 'loadProjectAccess(db, session.user.id)' },
+  { file: 'routes/projects.ts', functionName: 'findProjectRow', table: 'chat_attachments', fingerprint: '2649ca6b5a', category: 'org-wide-by-design', reason: 'File count of one project, read only after findProjectAccess allowed it.', mustContain: 'if (!access) return null' },
+  { file: 'routes/projects.ts', functionName: 'GET /api/projects', table: 'chat_attachments', fingerprint: 'de46875e27', category: 'org-wide-by-design', reason: 'File counts of the projects loadProjectAccess returned for the caller.', mustContain: 'loadProjectAccess(db, session.user.id)' },
   { file: 'routes/projects.ts', functionName: 'DELETE /api/projects/:id', table: 'conversations', fingerprint: '5e2e7d0139', category: 'org-wide-by-design', reason: 'Deleting an org project unassigns project_id on all conversations in that org project without exposing chat content.' },
 
   // routes/provision.ts

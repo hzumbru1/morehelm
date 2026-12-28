@@ -56,6 +56,7 @@ import { Devices } from './components/Devices.js'
 import { ProjectWorkspace } from './components/Projects.js'
 import { ConversationList } from './components/ConversationList.js'
 import { Chat } from './components/Chat.js'
+import { queueWorktreeSetup } from './components/ProjectCommands.js'
 import type { InitialChatDraft } from './components/Chat.js'
 import { NewChatCanvas } from './components/NewChatCanvas.js'
 import type { StartChatPayload } from './components/NewChatCanvas.js'
@@ -1003,6 +1004,7 @@ export function App() {
         await deleteConversation(created.id).catch(() => {})
         throw err
       })
+      queueWorktreeSetup(chat.id)
     }
     setConversations((current) => sortConversationsPinnedFirst([chat, ...current]))
     setSelectedDeviceId(created.deviceId)

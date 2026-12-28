@@ -150,8 +150,8 @@ describe('persistent pglite storage', () => {
     expect((await stat(dataDir)).isDirectory()).toBe(true)
     const initialMigrations = await migrationRows(first)
     // The v42 legacy-repair marker rides beside the current version.
-    expect(initialMigrations.map((row) => row.version)).toEqual(['42', SCHEMA_VERSION])
-    expect(initialMigrations[1]).toMatchObject({
+    expect(initialMigrations.map((row) => row.version)).toEqual(['42', '63', SCHEMA_VERSION])
+    expect(initialMigrations[2]).toMatchObject({
       version: SCHEMA_VERSION,
       applied_at: expect.any(String),
     })

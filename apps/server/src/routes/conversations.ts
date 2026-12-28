@@ -45,6 +45,8 @@ import {
 import { addWorktree, listing, openTerminalGitHost, removeWorktree } from '../device/git-worktree.js'
 import { localGitHost } from '../device/git-local.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
+import { parseCommands, terminalInput } from '../project-commands.js'
+import { requireProjectRow } from './projects.js'
 import {
   ensureDeviceWorkspaceDir,
   ensureLocalWorkspaceDir,
@@ -1349,6 +1351,56 @@ export function registerConversationRoutes(
         config ? resolveConversationCwd(config, path) : resolveLocalConversationCwd(path),
     }
   }
+
+  /**
+   * The line that runs a saved project command in this chat's folder, for the
+   * owner to type into their terminal. Someone else's text is returned for
+   * approval first, and only that exact text is accepted back.
+   */
+  app.post('/api/conversations/:id/commands/:commandId', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const row = await requireCreatorConversationRow(
+        db,
+        session.org.id,
+        session.user.id,
+        conversationIdParam(request),
+      )
+      if (row.archived_at) throw new ConflictError('this conversation is archived; restore it first')
+      if (!row.project_id) throw new NotFoundError('command not found')
+      const project = await requireProjectRow(db, session.org.id, row.project_id, session.user.id)
+      const { commandId } = request.params as { commandId: string }
+      const command = parseCommands(project.commands_json).find((c) => c.id === commandId)
+      if (!command) throw new NotFoundError('command not found')
+
+      const device = await loadDeviceForUse(db, session.org.id, session.user.id, row.device_id, 'full')
+      const mode = effectiveDeviceSandboxMode(device)
+      if (mode === 'read-only') {
+        throw new ForbiddenError('commands are disabled on read-only sandboxed devices')
+      }
+      if (!row.cwd) throw new BadRequestError('pick a folder for this chat first')
+      if (device.kind === 'local') await resolveLocalConversationCwd(row.cwd)
+      if (mode === 'workspace') {
+        const sandbox = await db.get<{ sandbox_workspace_root: string | null }>(
+          'SELECT sandbox_workspace_root FROM devices WHERE id = $1 AND org_id = $2',
+          [device.id, session.org.id],
+        )
+        const root = sandbox?.sandbox_workspace_root
+        if (root && !isInside(row.cwd, root)) {
+          throw new ForbiddenError("this chat's folder is outside this computer's sandbox folder")
+        }
+      }
+      if (command.updatedBy !== session.user.id && asRecord(request.body).approved !== command.command) {
+        return reply.code(409).send({
+          error: 'someone else wrote this command; read it before running it',
+          approve: command.command,
+        })
+      }
+      return reply.send({ input: terminalInput(row.cwd, command.command) })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
 
   app.post('/api/conversations/:id/worktree', async (request: FastifyRequest, reply: FastifyReply) => {
     try {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Conversation } from '@morehelm/shared'
 import { createWorktree, errorMessage, getDeviceGitStatus, removeWorktree } from '../api.js'
 import { Button, Dialog, Tag } from '../ui/index.js'
+import { queueWorktreeSetup } from './ProjectCommands.js'
 
 export const isWorktreeFolder = (cwd: string | null | undefined): boolean =>
   /[\\/]\.worktrees[\\/]morehelm-/.test(cwd ?? '')
@@ -98,7 +99,11 @@ export function ChatWorktree({
           onClick={() =>
             void (own
               ? remove(false)
-              : act(async () => onCwdChanged?.((await createWorktree(conversation.id)).cwd ?? null)))
+              : act(async () => {
+                  const { cwd } = await createWorktree(conversation.id)
+                  queueWorktreeSetup(conversation.id)
+                  onCwdChanged?.(cwd ?? null)
+                }))
           }
         >
           {own ? 'Remove worktree' : 'Own worktree'}
