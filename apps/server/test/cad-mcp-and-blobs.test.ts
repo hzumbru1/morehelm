@@ -426,6 +426,47 @@ describe('CAD MCP bridge, artifact blobs, parametric rebuilds, and import-3d', (
     expect(v1ViaPinned.rawPayload.equals(makeFakeGlb(1))).toBe(true)
   })
 
+  it('POST /api/artifacts/:id/rebuild adds hand edits to the script and saves a new version', async () => {
+    const alice = await registerUser(app, 'alice-edits@example.com', 'Alice')
+    const blob = await storeArtifactBlob(db, {
+      orgId: alice.orgId,
+      mimeType: 'model/gltf-binary',
+      filename: 'box.glb',
+      data: makeFakeGlb(1),
+      createdBy: alice.id,
+    })
+    const art = (await createRichArtifact(db, {
+      orgId: alice.orgId,
+      kind: 'model3d',
+      title: 'Box',
+      content: JSON.stringify({
+        schema: 'morehelm.model3d.v1',
+        title: 'Box',
+        source: { engine: 'build123d', script: 'result = Box(1, 2, 3)' },
+        geometry: { glbBlobId: blob.id, parts: [{ id: 'body', name: 'body' }] },
+      }),
+      origin: 'user',
+      createdBy: alice.id,
+    }))!
+    const save = (edits: unknown) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${art.id}/rebuild`,
+        headers: { cookie: alice.cookie },
+        payload: { parameters: {}, edits, baseVersion: 1 },
+      })
+
+    const bad = await save([{ op: 'move', part: 'nope', by: [1, 0, 0] }])
+    expect(bad.statusCode).toBe(400)
+    expect(buildCalls).toHaveLength(0)
+
+    const ok = await save([{ op: 'move', part: 'body', by: [1, 0, 0] }])
+    expect(ok.statusCode).toBe(200)
+    const manifest = parseModel3dManifest((ok.json() as RichArtifact).content)!
+    expect(manifest.source.script).toContain('{"op":"move","part":"body","by":[1,0,0]}')
+    expect(buildCalls[0]!.script).toBe(manifest.source.script)
+  })
+
   it('POST /api/artifacts/import-3d validates magic bytes, converts STEP, stores direct GLB, and exports formats cleanly', async () => {
     const alice = await registerUser(app, 'alice-import@example.com', 'Alice')
 

@@ -14,6 +14,7 @@
  * compatible with `openchamber-provisioner.ts`'s {@link CommandRunner}, so full
  * unit tests run hermetically without Docker installed.
  */
+import { parseModel3dJoints, type Model3dJoint } from '@morehelm/shared'
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -115,6 +116,8 @@ export interface CadRunOutput {
   boundsMm?: CadBoundsMm
   parts: CadModelPart[]
   triangleCount?: number
+  /** Movements the script declared. Absent from runner images before this. */
+  joints?: Model3dJoint[]
   stderr?: string
 }
 
@@ -1280,6 +1283,7 @@ function parseMetaJson(buf: Buffer | undefined): {
   boundsMm?: CadBoundsMm
   parts: CadModelPart[]
   triangleCount?: number
+  joints?: Model3dJoint[]
 } {
   if (!buf) return { parts: [] }
 
@@ -1321,9 +1325,13 @@ function parseMetaJson(buf: Buffer | undefined): {
   }
 
   const review = parseReview(record.review)
+  const joints = Array.isArray(record.joints)
+    ? parseModel3dJoints(record.joints, parts.map((p) => p.id))
+    : undefined
 
   return {
     ...(review ? { review } : {}),
+    ...(joints ? { joints } : {}),
     ...(boundsMm ? { boundsMm } : {}),
     parts,
     ...(triangleCount !== undefined ? { triangleCount } : {}),
@@ -1568,6 +1576,7 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
         ...(meta.boundsMm ? { boundsMm: meta.boundsMm } : {}),
         parts: meta.parts,
         ...(meta.review ? { review: meta.review } : {}),
+        ...(meta.joints ? { joints: meta.joints } : {}),
         ...(preview ? { preview } : {}),
         ...(meta.triangleCount !== undefined ? { triangleCount: meta.triangleCount } : {}),
         ...(run.stderr ? { stderr: run.stderr } : {}),
@@ -1603,6 +1612,7 @@ export function createCadRunner(opts: CreateCadRunnerOptions = {}): CadRunner {
         ...(meta.boundsMm ? { boundsMm: meta.boundsMm } : {}),
         parts: meta.parts,
         ...(meta.review ? { review: meta.review } : {}),
+        ...(meta.joints ? { joints: meta.joints } : {}),
         ...(preview ? { preview } : {}),
         ...(meta.triangleCount !== undefined ? { triangleCount: meta.triangleCount } : {}),
         ...(run.stderr ? { stderr: run.stderr } : {}),

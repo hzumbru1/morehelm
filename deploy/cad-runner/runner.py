@@ -249,6 +249,43 @@ def _extract_parts_from_shape(shape: Any) -> tuple[list[dict[str, Any]], list[tu
     return parts_meta, named_shapes
 
 
+def _read_joints(raw: Any, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Check the script's optional `JOINTS` list and name its parts by id."""
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)) or len(raw) > 100:
+        raise CadCliError("JOINTS must be a list of at most 100 movements.")
+    ids = {p["id"]: p["id"] for p in parts}
+    ids.update({p["name"]: p["id"] for p in parts if p["name"] not in ids})
+    out: list[dict[str, Any]] = []
+    for n, joint in enumerate(raw):
+        where = f"JOINTS[{n}]"
+        try:
+            kind = joint["type"]
+            names = [joint["parts"]] if isinstance(joint["parts"], str) else list(joint["parts"])
+            origin = [float(v) for v in tuple(joint.get("origin", (0, 0, 0)))]
+            axis = [float(v) for v in tuple(joint["axis"])]
+            low, high = float(joint.get("min", 0)), float(joint["max"])
+            label = str(joint.get("name") or names[0])[:200]
+        except Exception as exc:
+            raise CadCliError(f"{where} needs type, parts, axis and max ({type(exc).__name__}: {exc}).") from exc
+        if kind not in ("hinge", "slide"):
+            raise CadCliError(f"{where} type must be 'hinge' or 'slide'.")
+        missing = [name for name in names if name not in ids]
+        if not names or missing:
+            raise CadCliError(f"{where} names parts the model does not have: {missing}. Parts: {sorted(ids)}")
+        numbers = [*origin, *axis, low, high]
+        if len(origin) != 3 or len(axis) != 3 or not all(math.isfinite(v) for v in numbers) or not any(axis):
+            raise CadCliError(f"{where} origin and axis must be three finite numbers, and axis not zero.")
+        if not (low <= 0 <= high and low < high):
+            raise CadCliError(f"{where} needs min <= 0 <= max: 0 is the pose you modelled.")
+        out.append(
+            {"name": label, "type": kind, "parts": [ids[name] for name in names],
+             "origin": origin, "axis": axis, "min": low, "max": high}
+        )
+    return out
+
+
 def _tessellate_shape_to_trimesh(shape: Any, tolerance: float = 0.1) -> Any:
     """Convert a build123d Shape into a trimesh.Trimesh."""
     import numpy as np
@@ -691,6 +728,7 @@ def _write_meta_json(
     parts: list[dict[str, Any]],
     triangle_count: int,
     review: dict[str, Any] | None = None,
+    joints: list[dict[str, Any]] | None = None,
 ) -> None:
     meta: dict[str, Any] = {
         "boundsMm": bounds_mm if bounds_mm is not None else {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -699,6 +737,8 @@ def _write_meta_json(
     }
     if review:
         meta["review"] = review
+    if joints is not None:
+        meta["joints"] = joints
     meta_path = out_dir / "meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
@@ -965,7 +1005,8 @@ def cmd_build(work_dir: Path = WORK_DIR) -> None:
             pass
 
     review = _review_model(out_dir, scene, named_shapes)
-    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review)
+    joints = _read_joints(namespace.get("JOINTS"), parts_meta)
+    _write_meta_json(out_dir, bounds_mm, parts_meta, triangle_count, review, joints)
 
 
 def cmd_convert(input_filename: str, work_dir: Path = WORK_DIR) -> None:

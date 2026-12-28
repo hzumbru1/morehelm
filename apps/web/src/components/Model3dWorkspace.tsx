@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { parseModel3dManifest, type RichArtifact, type RichArtifactSummary } from '@morehelm/shared'
+import { parseModel3dManifest, type Model3dEdit, type RichArtifact, type RichArtifactSummary } from '@morehelm/shared'
 import {
   artifactBlobUrl,
   downloadRichArtifactExport,
@@ -15,7 +15,7 @@ import {
   type Model3dSelection,
 } from '../model3d-helpers.js'
 import { Model3dView } from './RichArtifactViews.js'
-import { Banner, Button, Select, Tag } from '../ui/index.js'
+import { Banner, Button, Dialog, Select, Tag } from '../ui/index.js'
 
 /** The stored model, loaded again whenever `refreshKey` says it may have a new version. */
 function useModel(artifactId: string, refreshKey: unknown) {
@@ -70,6 +70,8 @@ export function Model3dWorkspace({
   const [compareVersion, setCompareVersion] = useState(0)
   const [older, setOlder] = useState<{ version: number; content: string } | null>(null)
   const [rebuilding, setRebuilding] = useState(false)
+  const [unsaved, setUnsaved] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
   const [part, setPart] = useState<{ label: string; size: string | null } | null>(null)
 
@@ -144,10 +146,17 @@ export function Model3dWorkspace({
     }
   }
 
+  async function saveEdits(edits: Model3dEdit[]) {
+    if (!detail) return
+    // No new setting values: the rebuild keeps the ones the model has.
+    setDetail(await rebuildModel3dArtifact(artifactId, {}, detail.currentVersion, edits))
+    onRebuilt()
+  }
+
   return (
     <section ref={rootRef} className="model3d-workspace" aria-label="3D model">
       <header className="model3d-workspace-head">
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" onClick={unsaved ? () => setConfirmClose(true) : onClose}>
           Close
         </Button>
         <strong className="model3d-workspace-title">{detail?.title ?? '3D model'}</strong>
@@ -183,6 +192,8 @@ export function Model3dWorkspace({
             editable={editable}
             rebuilding={rebuilding}
             onRebuild={editable ? rebuild : undefined}
+            onSaveEdits={editable ? saveEdits : undefined}
+            onUnsavedChange={setUnsaved}
             onExportFormat={(format) =>
               void exportRichArtifact(artifactId, format)
                 .then(downloadRichArtifactExport)
@@ -195,6 +206,24 @@ export function Model3dWorkspace({
           </p>
         )}
       </div>
+      <Dialog
+        open={confirmClose}
+        onOpenChange={setConfirmClose}
+        title="Close without saving?"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmClose(false)}>
+              Keep editing
+            </Button>
+            <Button variant="danger" onClick={onClose}>
+              Discard changes
+            </Button>
+          </>
+        }
+      >
+        <p>Your changes to this model are not saved yet.</p>
+      </Dialog>
     </section>
   )
 }

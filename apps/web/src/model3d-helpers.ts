@@ -28,6 +28,8 @@ export interface Model3dParameterDef {
   unit?: string
 }
 
+import type { Model3dJoint } from '@morehelm/shared'
+
 export interface Model3dPartDef {
   id: string
   name: string
@@ -53,6 +55,7 @@ export interface Model3dManifestLike {
     boundsMm?: Model3dBoundsMm
     parts?: Model3dPartDef[]
     triangleCount?: number
+    joints?: Model3dJoint[]
   }
   previewPngBlobIds?: string[]
 }

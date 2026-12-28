@@ -6679,4 +6679,61 @@ button.search-hit:hover {
     max-height: 60%;
     z-index: var(--z-sticky);
   }
+
+  /* Editing needs the model in view, so it sits above the fields instead of behind them. */
+  .model3d-stage:has(.model3d-edit) {
+    flex-direction: column;
+  }
+
+  .model3d-stage:has(.model3d-edit) > .model3d-viewport {
+    flex: 1 1 45%;
+  }
+
+  .model3d-stage > .model3d-drawer:has(.model3d-edit) {
+    position: static;
+    flex: 0 1 55%;
+    max-height: none;
+  }
+}
+
+.model3d-edit,
+.model3d-joint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.model3d-edit > *,
+.model3d-joint > * {
+  flex: none;
+}
+
+.model3d-edit-list {
+  margin: 0;
+  padding-left: var(--space-5);
+  overflow-wrap: anywhere;
+}
+
+.model3d-numbers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.model3d-numbers > span {
+  grid-column: 1 / -1;
+}
+
+.model3d-number {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.model3d-joint-value {
+  flex: none;
+  min-width: 56px;
+  text-align: right;
 }

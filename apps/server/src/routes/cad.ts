@@ -287,6 +287,7 @@ function modelResult(
     triangleCount: geometry.triangleCount ?? null,
     exports: persisted.exports,
     ...(review?.parts ? { partPositionsMm: review.parts } : {}),
+    movement: output.joints ?? 'not read',
     overlaps: review?.overlaps ?? 'not checked',
     ...(review?.overlapPairsSkipped ? { overlapPairsNotChecked: review.overlapPairsSkipped } : {}),
     picture: output.preview
@@ -740,6 +741,7 @@ export function registerCadRoutes(
                     parameters: source.parameters ?? [],
                     boundsMm: geometry.boundsMm ?? null,
                     parts: geometry.parts ?? [],
+                    movement: geometry.joints ?? [],
                     script: source.script ?? null,
                   }),
                 },

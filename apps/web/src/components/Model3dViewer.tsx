@@ -35,6 +35,9 @@ import {
   type Model3dPointAnchor,
   type Model3dRenderMode,
 } from '../model3d-helpers.js'
+import type { Model3dEdit } from '@morehelm/shared'
+import { editPose, jointMatrix, poseBox, type PoseMesh } from '../model3d-pose.js'
+import { Model3dEditPanel, Model3dMovementPanel, type EditTarget } from './Model3dEditPanel.js'
 import { subscribeThemeChange } from '../theme/themeEngine.js'
 import {
   Banner,
@@ -83,6 +86,9 @@ export interface Model3dViewerProps {
   /** Another version drawn see-through over this one. */
   compare?: { glbUrl: string; label: string; changes: string[] } | null
   onSelectPart?: (part: { label: string; size: string | null } | null) => void
+  /** Saves hand edits as a new version. Left out when the model has no script to add them to. */
+  onSaveEdits?: (edits: Model3dEdit[]) => Promise<void>
+  onUnsavedChange?: (unsaved: boolean) => void
 }
 
 interface LoadedPart {
@@ -120,6 +126,7 @@ interface MeshRecord {
   explodeIndex: number
   explodeCarrier?: MeshRecord
   currentWorldDelta: THREE.Vector3
+  home: THREE.Matrix4
 }
 
 interface ActivePinState {
@@ -160,6 +167,9 @@ interface SceneController {
   measurePoints: PickedPoint[]
   measureGroup: THREE.Group
   compareRoot: THREE.Group | null
+  /** Unsaved edits and movement: a matrix per part, and drawings of new shapes and holes. */
+  pose: Map<string, THREE.Matrix4>
+  editGroup: THREE.Group
   ghostMaterial: THREE.MeshBasicMaterial
   framedKey: string | null
   rafId: number
@@ -403,6 +413,29 @@ function drawMeasure(ctrl: SceneController): void {
   }
 }
 
+/** Put each part where the unsaved edits or the played movement have it. */
+function applyPose(ctrl: SceneController): void {
+  for (const rec of ctrl.meshRecords) {
+    const pose = ctrl.pose.get(rec.partName)
+    if (!pose) {
+      if (!rec.mesh.matrixAutoUpdate) {
+        rec.mesh.matrixAutoUpdate = true
+        rec.mesh.updateMatrixWorld(true)
+      }
+      continue
+    }
+    const delta = (rec.explodeCarrier ?? rec).currentWorldDelta
+    rec.mesh.matrixAutoUpdate = false
+    rec.mesh.matrix
+      .copy(rec.parentWorldMatrixInv)
+      .multiply(new THREE.Matrix4().makeTranslation(delta.x, delta.y, delta.z))
+      .multiply(pose)
+      .multiply(rec.home)
+    rec.mesh.matrixWorldNeedsUpdate = true
+    rec.mesh.updateMatrixWorld(true)
+  }
+}
+
 function createThemedGrid(
   size: number,
   center: THREE.Vector3,
@@ -448,6 +481,8 @@ export function Model3dViewer({
   viewKey,
   compare = null,
   onSelectPart,
+  onSaveEdits,
+  onUnsavedChange,
 }: Model3dViewerProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const upAxis = model3dUpAxis(manifest)
@@ -467,7 +502,15 @@ export function Model3dViewer({
   const [loadedParts, setLoadedParts] = useState<LoadedPart[]>([])
   const [hiddenParts, setHiddenParts] = useState<ReadonlySet<string>>(new Set())
   const [selectedPart, setSelectedPart] = useState<string | null>(null)
-  const [panel, setPanel] = useState<'parts' | 'view' | null>(null)
+  const [panel, setPanel] = useState<'parts' | 'view' | 'edit' | 'move' | null>(null)
+  const [edits, setEdits] = useState<Model3dEdit[]>([])
+  const [addedTarget, setAddedTarget] = useState('')
+  const [editTargets, setEditTargets] = useState<EditTarget[]>([])
+  const [editBase, setEditBase] = useState('')
+  const [savingEdits, setSavingEdits] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [jointValues, setJointValues] = useState<Record<string, number>>({})
+  const [playing, setPlaying] = useState('')
   const [compareError, setCompareError] = useState('')
 
   const [loadingModel, setLoadingModel] = useState<boolean>(false)
@@ -510,7 +553,15 @@ export function Model3dViewer({
   useEffect(() => {
     setHiddenParts(new Set())
     setSelectedPart(null)
+    setEdits([])
   }, [viewKey])
+
+  // A new version has its own movements.
+  useEffect(() => {
+    setJointValues({})
+    setPlaying('')
+    setEditError('')
+  }, [glbUrl])
 
   // Reset parameter slider state when the manifest's parameter definitions change (e.g. new version).
   const parameterSignature = useMemo(
@@ -661,6 +712,7 @@ export function Model3dViewer({
       rec.mesh.updateMatrixWorld(true)
     }
     if (ctrl.compareRoot) ctrl.compareRoot.visible = ratio === 0
+    applyPose(ctrl)
     drawMeasure(ctrl)
 
     // Keep 3D pin glued to its pinned part when exploding/collapsing.
@@ -875,11 +927,14 @@ export function Model3dViewer({
       measurePoints: [],
       measureGroup,
       compareRoot: null,
+      pose: new Map(),
+      editGroup: new THREE.Group(),
       ghostMaterial,
       framedKey: null,
       rafId: 0,
       disposed: false,
     }
+    scene.add(ctrl.editGroup)
     controllerRef.current = ctrl
     applyThemeToScene(ctrl)
 
@@ -1019,6 +1074,7 @@ export function Model3dViewer({
       scene.remove(ctrl.pinGroup)
       disposeObjectSubtree(ctrl.pinGroup)
       disposeObjectSubtree(ctrl.measureGroup)
+      disposeObjectSubtree(ctrl.editGroup)
       ctrl.ghostMaterial.dispose()
       ctrl.xrayMaterial.dispose()
       ctrl.wireMaterial.dispose()
@@ -1175,6 +1231,7 @@ export function Model3dViewer({
             explodeIndex: explodeIdx,
             explodeCarrier,
             currentWorldDelta: new THREE.Vector3(),
+            home: obj.matrixWorld.clone(),
           }
           records.push(record)
           recordByMesh.set(obj, record)
@@ -1341,6 +1398,134 @@ export function Model3dViewer({
     applyExplode(ctrl, explodePercent)
   }, [explodePercent, applyExplode])
 
+  const joints = manifest.geometry.joints
+  // Unsaved edits can move a joint, so movement waits until they are saved or dropped.
+  const playable = edits.length === 0 ? joints : undefined
+
+  // Preview the unsaved edits, or the movement being played.
+  useEffect(() => {
+    const ctrl = controllerRef.current
+    if (!ctrl || ctrl.disposed) return
+    const declared = manifestRef.current.geometry.parts ?? []
+    const viewerName = (id: string) =>
+      ctrl.meshRecords.find((r) => r.partName === id || r.partName === THREE.PropertyBinding.sanitizeNodeName(id))?.partName
+    const meshes = new Map<string, PoseMesh[]>()
+    for (const part of declared) {
+      const name = viewerName(part.id)
+      const found = ctrl.meshRecords.filter((r) => r.partName === name).map((r) => ({ geometry: r.mesh.geometry, world: r.home }))
+      if (found.length > 0) meshes.set(part.id, found)
+    }
+    const { matrices, added } = editPose(edits, meshes)
+
+    ctrl.pose = new Map()
+    for (const [id, matrix] of matrices) {
+      const name = viewerName(id)
+      if (name && !added.has(id)) ctrl.pose.set(name, matrix)
+    }
+    playable?.forEach((joint, i) => {
+      const value = jointValues[String(i)]
+      if (!value) return
+      const moved = jointMatrix(joint, value)
+      for (const id of joint.parts) {
+        const name = viewerName(id)
+        if (name) ctrl.pose.set(name, moved.clone().multiply(ctrl.pose.get(name) ?? new THREE.Matrix4()))
+      }
+    })
+    applyPose(ctrl)
+
+    disposeObjectSubtree(ctrl.editGroup)
+    ctrl.editGroup.clear()
+    const draw = (geometry: THREE.BufferGeometry, matrix: THREE.Matrix4, color: THREE.ColorRepresentation, opacity: number) => {
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, transparent: opacity < 1, opacity, depthTest: opacity === 1 }))
+      mesh.matrixAutoUpdate = false
+      mesh.matrix.copy(matrix)
+      ctrl.editGroup.add(mesh)
+    }
+    for (const [id, made] of added) {
+      for (const { geometry, world } of made) {
+        draw(geometry, (matrices.get(id) ?? new THREE.Matrix4()).clone().multiply(world), ctrl.highlightColor, 1)
+      }
+    }
+    const all = new Map([...meshes, ...added])
+    const targets: EditTarget[] = [...all].map(([id, found]) => {
+      const box = poseBox(found, matrices.get(id) ?? new THREE.Matrix4())
+      return {
+        id,
+        label: declared.find((p) => p.id === id)?.name ?? id,
+        size: box.getSize(new THREE.Vector3()).toArray(),
+        centre: box.getCenter(new THREE.Vector3()).toArray(),
+      }
+    })
+    setEditTargets(targets)
+    for (const edit of edits) {
+      if (edit.op !== 'hole') continue
+      const size = targets.find((t) => t.id === edit.part)?.size
+      if (!size) continue
+      const i = 'xyz'.indexOf(edit.axis)
+      const at = new THREE.Vector3(...edit.at)
+      const length = edit.depth || Math.hypot(...size) * 1.2
+      if (edit.depth) {
+        const part = targets.find((t) => t.id === edit.part)!
+        at.setComponent(i, part.centre[i]! + size[i]! / 2 - edit.depth / 2)
+      }
+      // A cylinder is made along Y.
+      const geometry = new THREE.CylinderGeometry(edit.diameter / 2, edit.diameter / 2, length, 32)
+      if (edit.axis === 'x') geometry.rotateZ(Math.PI / 2)
+      if (edit.axis === 'z') geometry.rotateX(Math.PI / 2)
+      const danger = getComputedStyle(document.documentElement).getPropertyValue('--warn').trim()
+      draw(geometry, new THREE.Matrix4().setPosition(at), danger || 0xf5c14d, 0.55)
+    }
+  }, [edits, jointValues, playable, loadedParts])
+
+  // Sweep the played movement from one end to the other and back.
+  useEffect(() => {
+    const joint = playing ? playable?.[Number(playing)] : undefined
+    if (!joint) return
+    const span = joint.max - joint.min
+    let frame = 0
+    let start: number | null = null
+    const tick = (now: number) => {
+      start ??= now
+      // 0 is the modelled pose, so start there.
+      const phase = ((now - start) / 2500 + -joint.min / span) % 2
+      setJointValues({ [playing]: joint.min + span * (phase > 1 ? 2 - phase : phase) })
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [playing, playable])
+
+  const unsaved = edits.length > 0
+  useEffect(() => {
+    onUnsavedChange?.(unsaved)
+  }, [unsaved, onUnsavedChange])
+  useEffect(() => () => onUnsavedChange?.(false), [onUnsavedChange])
+
+  function changeEdits(next: Model3dEdit[]) {
+    if (edits.length === 0) setEditBase(glbUrl)
+    setEdits(next)
+    setEditError('')
+    setJointValues({})
+    setPlaying('')
+    setExplodePercent(0)
+    clearMeasure()
+  }
+
+  async function saveEdits() {
+    if (!onSaveEdits || savingEdits) return
+    setSavingEdits(true)
+    setEditError('')
+    try {
+      await onSaveEdits(edits)
+      setEdits([])
+      setAddedTarget('')
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Could not save the changes.')
+    } finally {
+      setSavingEdits(false)
+    }
+  }
+
   // Clear pin mode if commenting is disabled (e.g. read-only share link)
   useEffect(() => {
     if (!onRequestComment && pinMode) {
@@ -1471,6 +1656,9 @@ export function Model3dViewer({
 
   const selectedLabel = selectedRow?.label
   const selectedSize = selectedRow?.boundsLabel ?? null
+  useEffect(() => {
+    if (selectedPart) setAddedTarget('')
+  }, [selectedPart])
   useEffect(() => {
     onSelectPart?.(selectedLabel ? { label: selectedLabel, size: selectedSize } : null)
   }, [selectedLabel, selectedSize, onSelectPart])
@@ -1749,6 +1937,17 @@ export function Model3dViewer({
       </div>
     ) : null
 
+  const selectedId = (manifest.geometry.parts ?? []).find(
+    (p) => selectedPart !== null && (p.id === selectedPart || THREE.PropertyBinding.sanitizeNodeName(p.id) === selectedPart),
+  )?.id
+  const editTarget = addedTarget || selectedId || ''
+
+  function chooseTarget(id: string) {
+    const isNew = !(manifest.geometry.parts ?? []).some((p) => p.id === id)
+    setAddedTarget(id && isNew ? id : '')
+    setSelectedPart(!id || isNew ? null : THREE.PropertyBinding.sanitizeNodeName(id))
+  }
+
   const controls = immersive ? null : (
     <>
       {partsPanel}
@@ -1829,6 +2028,26 @@ export function Model3dViewer({
               {parameters?.length ? 'View and sizes' : 'View'}
             </Button>
           ) : null}
+          {!webglFallbackReason && onSaveEdits ? (
+            <Button
+              variant={panel === 'edit' ? 'tonal' : 'secondary'}
+              size="sm"
+              aria-expanded={panel === 'edit'}
+              onClick={() => setPanel((prev) => (prev === 'edit' ? null : 'edit'))}
+            >
+              {unsaved ? `Edit (${edits.length} unsaved)` : 'Edit'}
+            </Button>
+          ) : null}
+          {!webglFallbackReason && joints?.length ? (
+            <Button
+              variant={panel === 'move' ? 'tonal' : 'secondary'}
+              size="sm"
+              aria-expanded={panel === 'move'}
+              onClick={() => setPanel((prev) => (prev === 'move' ? null : 'move'))}
+            >
+              Movement ({joints.length})
+            </Button>
+          ) : null}
           {toolButtons}
         </div>
       ) : (
@@ -1876,6 +2095,9 @@ export function Model3dViewer({
       ) : null}
 
       {readouts}
+      {unsaved && editBase !== glbUrl ? (
+        <Banner tone="warn">The model changed while you were editing. Check your changes before saving.</Banner>
+      ) : null}
 
       {/* Load error callout */}
       {loadError && !webglFallbackReason ? (
@@ -1999,6 +2221,36 @@ export function Model3dViewer({
           <div className="model3d-drawer">
             {panel === 'parts' ? (
               partsPanel
+            ) : panel === 'edit' && onSaveEdits ? (
+              <Model3dEditPanel
+                targets={editTargets}
+                target={editTarget}
+                onTarget={chooseTarget}
+                edits={edits}
+                onChange={changeEdits}
+                onSave={() => void saveEdits()}
+                saving={savingEdits}
+                error={editError}
+              />
+            ) : panel === 'move' ? (
+              playable ? (
+                <Model3dMovementPanel
+                  joints={playable}
+                  values={jointValues}
+                  playing={playing}
+                  onValue={(name, value) => {
+                    setPlaying('')
+                    setJointValues((prev) => ({ ...prev, [name]: value }))
+                  }}
+                  onPlay={(name) => {
+                    // Stop leaves the part where it is; Play starts from the modelled pose.
+                    if (playing !== name) setJointValues({})
+                    setPlaying(playing === name ? '' : name)
+                  }}
+                />
+              ) : (
+                <span className="muted small">Save or discard your changes to play the movement.</span>
+              )
             ) : (
               <>
                 <div className="interactive-app-toolbar">
