@@ -6,6 +6,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { Device, TerminalClientFrame, TerminalServerFrame } from '@morehelm/shared'
 import { ensureCsrfToken, errorMessage, terminalSocketUrl } from '../api.js'
 import { getXtermTheme, subscribeThemeChange } from '../theme/themeEngine.js'
+import { addTerminal, closeTerminal, MAX_TERMINALS, type TerminalTabList } from '../terminal-tabs.js'
 import { Banner, Tag } from '../ui/index.js'
 
 const MAX_RETRIES = 8
@@ -19,9 +20,71 @@ interface TerminalPanelProps {
   onClose: () => void
 }
 
+interface ShellProps extends TerminalPanelProps {
+  /** The strip that picks between shells, shown under the header. */
+  strip: ReactNode
+  hidden: boolean
+}
+
 type Status = 'connecting' | 'open' | 'closed' | 'error'
 
-export function TerminalPanel({ device, tabs, takeInput, onClose }: TerminalPanelProps) {
+/**
+ * Several shells on one device. All stay mounted, so switching tabs keeps each
+ * one running; closing a tab or the pane ends its shell.
+ */
+export function TerminalPanel(props: TerminalPanelProps) {
+  return <Shells key={props.device.id} {...props} />
+}
+
+function Shells(props: TerminalPanelProps) {
+  const [list, setList] = useState<TerminalTabList>({ ids: [1], active: 1 })
+  const strip = (
+    <div className="terminal-tabs" role="group" aria-label="Terminals">
+      {list.ids.map((id) => (
+        <span key={id} className="terminal-tab">
+          <button
+            type="button"
+            className={id === list.active ? 'primary small' : 'ghost small'}
+            aria-pressed={id === list.active}
+            onClick={() => setList({ ...list, active: id })}
+          >
+            Terminal {id}
+          </button>
+          {list.ids.length > 1 ? (
+            <button
+              type="button"
+              className="ghost small"
+              aria-label={`Close terminal ${id}`}
+              title={`Close terminal ${id}`}
+              onClick={() => setList(closeTerminal(list, id))}
+            >
+              ×
+            </button>
+          ) : null}
+        </span>
+      ))}
+      <button
+        type="button"
+        className="ghost small"
+        aria-label="New terminal"
+        title="New terminal"
+        disabled={list.ids.length >= MAX_TERMINALS}
+        onClick={() => setList(addTerminal(list))}
+      >
+        +
+      </button>
+    </div>
+  )
+  return (
+    <>
+      {list.ids.map((id) => (
+        <Shell key={id} {...props} strip={strip} hidden={id !== list.active} />
+      ))}
+    </>
+  )
+}
+
+function Shell({ device, tabs, takeInput, onClose, strip, hidden }: ShellProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -212,7 +275,7 @@ export function TerminalPanel({ device, tabs, takeInput, onClose }: TerminalPane
     status === 'open' ? 'ok' : status === 'connecting' ? 'warn' : 'danger'
 
   return (
-    <div className="drawer terminal-drawer">
+    <div className="drawer terminal-drawer" hidden={hidden}>
       <div className="drawer-header">
         {tabs}
         <strong>Terminal</strong>
@@ -226,6 +289,7 @@ export function TerminalPanel({ device, tabs, takeInput, onClose }: TerminalPane
           Close
         </button>
       </div>
+      {strip}
       {error ? (
         <Banner tone="danger" className="pane-banner">
           {error}

@@ -1891,6 +1891,24 @@
   min-width: 0;
 }
 
+/* `.drawer` sets a display, which would otherwise beat the attribute. */
+.terminal-drawer[hidden] {
+  display: none;
+}
+
+.terminal-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  gap: 2px;
+}
+
 .terminal-host {
   flex: 1;
   min-height: 0;
