@@ -3292,6 +3292,7 @@ export function registerChatRoutes(
         deviceId: conversation.device_id,
         deviceName: state.deviceName,
         conversationTitle: conversation.title,
+        cwd: conversation.cwd ?? null,
         model: effectiveModel,
         harness: conversation.harness,
         scheduledTaskName: state.scheduledTaskName,

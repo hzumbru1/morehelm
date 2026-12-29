@@ -205,7 +205,7 @@ export async function runBin(
 }
 
 /** Run git at the top of the repository holding `rawDir`, with the same environment rules as above. */
-export async function runLocalRepoGit(rawDir: string, args: string[], purpose: 'local' | 'read') {
+export async function runLocalRepoGit(rawDir: string, args: string[], purpose: 'local' | 'network' | 'read') {
   const root = await resolveGitRepoRoot(await assertExistingDir(rawDir))
   if (!root) throw new BadRequestError('directory is not a git repository')
   return runBin('git', args, root, purpose)
@@ -569,4 +569,14 @@ export const localGitHost = {
     return { ok: res.exitCode === 0, output: res.exitCode === 0 ? res.stdout : res.stderr }
   },
   write: (path: string, content: string) => writeFile(path, content, 'utf8'),
+}
+
+/**
+ * Resolve a local directory (including symlinks or subdirectories) to its
+ * canonical git worktree/repository root, enforcing `MOREHELM_WORKSPACE_ROOT`.
+ */
+export async function resolveLocalGitCheckoutRoot(rawDir: string): Promise<string> {
+  const dir = await assertExistingDir(rawDir)
+  const root = await resolveGitRepoRoot(dir)
+  return root ?? dir
 }

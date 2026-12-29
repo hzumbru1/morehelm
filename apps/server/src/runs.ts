@@ -56,6 +56,8 @@ export interface ActiveRun {
   deviceId: string
   deviceName: string
   conversationTitle: string
+  /** Active working directory of the conversation, used by the shared-checkout git guard. */
+  cwd?: string | null
   /** ACP model value, or null for the device default. */
   model: string | null
   harness: HarnessId | string

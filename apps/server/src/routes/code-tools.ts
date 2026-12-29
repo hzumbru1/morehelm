@@ -15,6 +15,12 @@ import {
   type OpenTerminalConfig,
 } from '../device/open-terminal.js'
 import { fileVersion } from '../file-version.js'
+import {
+  assertCheckoutIdle,
+  createGitCheckoutLock,
+  type GitCheckoutLock,
+} from '../git/shared-checkout-guard.js'
+import type { RunRegistry } from '../runs.js'
 import { effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import { BadRequestError, ConflictError, ForbiddenError, requireSession } from '../tenancy.js'
 import { sendDeviceProxyError } from './devices.js'
@@ -24,21 +30,72 @@ const SAVE_BODY_LIMIT = MAX_FILE_CONTENT_BYTES * 6 + 64 * 1024
 const MAX_DIFF_CHARS = 512 * 1024
 const MAX_COMMITS = 100
 
-export function registerCodeToolRoutes(app: FastifyInstance, db: Db): void {
+export interface CodeToolRouteDeps {
+  runs?: RunRegistry
+  gitLock?: GitCheckoutLock
+}
+
+export function registerCodeToolRoutes(
+  app: FastifyInstance,
+  db: Db,
+  deps: CodeToolRouteDeps = {},
+): void {
+  const gitLock = deps.gitLock ?? createGitCheckoutLock()
+
   app.post('/api/devices/:id/git/branch', async (request, reply) => {
     try {
       const { session, device } = await requireWritableDevice(db, request)
-      const body = (request.body ?? {}) as { path?: unknown; name?: unknown; create?: unknown }
+      const body = (request.body ?? {}) as {
+        path?: unknown
+        name?: unknown
+        create?: unknown
+        conversationId?: unknown
+      }
       const path = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : undefined
       const name = typeof body.name === 'string' ? body.name.trim() : ''
       const create = body.create === true
+      const excludeConversationId =
+        typeof body.conversationId === 'string' && body.conversationId.trim()
+          ? body.conversationId.trim()
+          : undefined
       const git = deviceGit(device, path, session.instanceAdmin)
       // `check-ref-format` turns away names git can't hold; a leading dash would be read as an option.
       const valid = name && !name.startsWith('-') && (await git(['check-ref-format', `refs/heads/${name}`])).exitCode === 0
       if (!valid) throw new BadRequestError('that is not a usable branch name')
+
+      const checkoutKind = device.kind === 'local' ? 'local' : 'open-terminal'
+      const { canonicalRoot } = await assertCheckoutIdle({
+        runs: deps.runs,
+        orgId: session.org.id,
+        actorUserId: session.user.id,
+        deviceId: device.id,
+        kind: checkoutKind,
+        path: path ?? '.',
+        git,
+        gitForPath: (runPath) => deviceGit(device, runPath, session.instanceAdmin),
+        excludeConversationId,
+        operation: 'switch branches',
+      })
+
       // Plain `switch` keeps uncommitted work or refuses. Never add --force, --discard-changes or --merge.
-      const run = await git(['switch', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name], { write: true })
-      if (run.exitCode !== 0) throw new BadRequestError(run.stderr.trim() || 'git could not switch branches')
+      await gitLock.run(device.id, canonicalRoot ?? path, async () => {
+        // Re-check inside the lock so a run starting between pre-check and lock acquisition is still caught.
+        await assertCheckoutIdle({
+          runs: deps.runs,
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          deviceId: device.id,
+          kind: checkoutKind,
+          path: path ?? '.',
+          git,
+          gitForPath: (runPath) => deviceGit(device, runPath, session.instanceAdmin),
+          excludeConversationId,
+          operation: 'switch branches',
+        })
+        const run = await git(['switch', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name], { write: true })
+        if (run.exitCode !== 0) throw new BadRequestError(run.stderr.trim() || 'git could not switch branches')
+      })
+
       await writeDeviceUseAudit(db, {
         orgId: device.org_id,
         actorUserId: session.user.id,

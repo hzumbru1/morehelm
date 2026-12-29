@@ -20,6 +20,11 @@ import { resolveAppVersion } from '../app-version.js'
 import { isLocalTerminalEnabled } from '../device/local.js'
 import { getOrgGovernancePolicy } from '../org-governance.js'
 import { loadInstanceSettings, resolveInstanceSecretKey } from '../settings.js'
+import {
+  probeTailscaleHttps,
+  tailscaleDiagnosticCheckItem,
+  type TailscaleCommandRunner,
+} from '../tailscale-diagnostics.js'
 import { resolveTlsConfig } from '../tls.js'
 import { ForbiddenError, requireSession, sendError } from '../tenancy.js'
 
@@ -68,7 +73,15 @@ function buildAiAdvisorPrompt(report: DiagnosticsBase): string {
   ].join('\n')
 }
 
-export function registerDiagnosticsRoutes(app: FastifyInstance, db: Db): void {
+export interface DiagnosticsRouteDeps {
+  tailscaleRunner?: TailscaleCommandRunner
+}
+
+export function registerDiagnosticsRoutes(
+  app: FastifyInstance,
+  db: Db,
+  deps: DiagnosticsRouteDeps = {},
+): void {
   app.get('/api/org/diagnostics', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -231,6 +244,12 @@ export function registerDiagnosticsRoutes(app: FastifyInstance, db: Db): void {
             detail: 'MOREHELM_ALLOW_LOCAL_TERMINAL is disabled.',
           })
         }
+
+        const tailscaleDiag = await probeTailscaleHttps({
+          env: process.env,
+          runner: deps.tailscaleRunner,
+        })
+        checks.push(tailscaleDiagnosticCheckItem(tailscaleDiag, publicUrlProtocol))
       }
 
       if (isInstanceAdmin) {

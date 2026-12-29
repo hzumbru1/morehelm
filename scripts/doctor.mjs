@@ -14,11 +14,188 @@
  *   0 — all required checks passed (warnings allowed)
  *   1 — one or more error checks failed
  */
+import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
+const execFileAsync = promisify(execFile)
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const SAFE_DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
+
+function trimTrailingChars(value, chars) {
+  let end = value.length
+  while (end > 0 && chars.includes(value[end - 1])) end -= 1
+  return end === value.length ? value : value.slice(0, end)
+}
+
+function resolveTailscaleCandidates(platform, env) {
+  const raw = []
+  if (platform === 'darwin') {
+    raw.push(
+      '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+      '/opt/homebrew/bin/tailscale',
+      '/usr/local/bin/tailscale',
+      'tailscale',
+    )
+  } else if (platform === 'win32') {
+    for (const root of [env.ProgramFiles, env.ProgramW6432, env['ProgramFiles(x86)'], env.LOCALAPPDATA]) {
+      if (typeof root === 'string' && root.trim()) {
+        raw.push(`${trimTrailingChars(root, '/\\')}\\Tailscale\\tailscale.exe`)
+      }
+    }
+    raw.push('tailscale.exe', 'tailscale')
+  } else {
+    raw.push('/usr/bin/tailscale', '/usr/local/bin/tailscale', 'tailscale')
+  }
+  return [...new Set(raw)]
+}
+
+async function defaultTailscaleRunner(bin, args) {
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, args, {
+      timeout: 2500,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+    })
+    return { code: 0, stdout, stderr }
+  } catch (err) {
+    const missing = err?.code === 'ENOENT' || err?.code === 127
+    return {
+      code: missing ? 127 : typeof err?.code === 'number' ? err.code : 1,
+      stdout: typeof err?.stdout === 'string' ? err.stdout : '',
+      stderr: typeof err?.stderr === 'string' ? err.stderr : '',
+    }
+  }
+}
+
+async function inspectTailscaleHttps(env, deps = {}) {
+  const platform = deps.platform ?? process.platform
+  const runner = deps.tailscaleRunner ?? defaultTailscaleRunner
+  const exists = deps.existsFn ?? existsSync
+  const portRaw = env.PORT?.trim()
+  const port = portRaw && /^\d{1,5}$/.test(portRaw) && Number(portRaw) >= 1 && Number(portRaw) <= 65535
+    ? Number(portRaw)
+    : 8787
+  const serveCmd = `tailscale serve --bg --https=443 http://127.0.0.1:${port}`
+
+  const candidates = resolveTailscaleCandidates(platform, env)
+  const ordered = candidates.filter((c) => {
+    const isAbs = c.startsWith('/') || /^[A-Za-z]:[\\/]/.test(c)
+    return !isAbs || exists(c)
+  })
+
+  let outcome = null
+  for (const bin of ordered) {
+    const res = await runner(bin, ['status', '--json'])
+    if (res.code === 127) continue
+    outcome = res
+    break
+  }
+
+  if (!outcome) {
+    return {
+      state: 'not_installed',
+      serveCmd,
+      dnsName: null,
+      message: 'Tailscale CLI is not installed (status: not_installed)',
+      hint: `Optional: install Tailscale for zero-config private HTTPS via \`${serveCmd}\`.`,
+    }
+  }
+  if (outcome.code !== 0) {
+    const lower = (outcome.stderr || '').toLowerCase()
+    const loggedOut =
+      lower.includes('logged out') ||
+      lower.includes('needs login') ||
+      lower.includes('tailscale login') ||
+      lower.includes('tailscale up') ||
+      lower.includes('authenticate')
+    return loggedOut
+      ? {
+          state: 'not_logged_in',
+          serveCmd,
+          dnsName: null,
+          message: 'Tailscale is installed but not signed in (status: not_logged_in)',
+          hint: `Run \`tailscale up\`, enable HTTPS Certificates in the Tailscale Admin Console, then run \`${serveCmd}\`.`,
+        }
+      : {
+          state: 'not_running',
+          serveCmd,
+          dnsName: null,
+          message: 'Tailscale daemon is not running (status: not_running)',
+          hint: `Start Tailscale, then run \`${serveCmd}\`.`,
+        }
+  }
+
+  let parsed = null
+  try {
+    parsed = JSON.parse(outcome.stdout)
+  } catch {
+    return {
+      state: 'not_running',
+      serveCmd,
+      dnsName: null,
+      message: 'Tailscale status could not be read (status: not_running)',
+      hint: `Ensure the Tailscale daemon is running, then run \`${serveCmd}\`.`,
+    }
+  }
+
+  const backendState = typeof parsed?.BackendState === 'string' ? parsed.BackendState.trim() : ''
+  if (backendState === 'NeedsLogin' || backendState === 'NeedsMachineAuth' || backendState === 'NoState') {
+    return {
+      state: 'not_logged_in',
+      serveCmd,
+      dnsName: null,
+      message: 'Tailscale is installed but not signed in (status: not_logged_in)',
+      hint: `Run \`tailscale up\`, enable HTTPS Certificates in the Tailscale Admin Console, then run \`${serveCmd}\`.`,
+    }
+  }
+  if (backendState !== 'Running') {
+    return {
+      state: 'not_running',
+      serveCmd,
+      dnsName: null,
+      message: 'Tailscale daemon is not running (status: not_running)',
+      hint: `Start Tailscale, then run \`${serveCmd}\`.`,
+    }
+  }
+
+  const selfObj = parsed?.Self && typeof parsed.Self === 'object' ? parsed.Self : {}
+  const rawDns = typeof selfObj.DNSName === 'string' ? trimTrailingChars(selfObj.DNSName.trim(), '.').toLowerCase() : ''
+  const dnsName = rawDns && SAFE_DNS_NAME_RE.test(rawDns) ? rawDns : null
+  const capMap = selfObj.CapMap && typeof selfObj.CapMap === 'object' ? selfObj.CapMap : {}
+  const hasCap =
+    (Object.prototype.hasOwnProperty.call(capMap, 'https') && capMap.https !== false && capMap.https !== null) ||
+    (Object.prototype.hasOwnProperty.call(capMap, 'https://tailscale.com/cap/https') &&
+      capMap['https://tailscale.com/cap/https'] !== false &&
+      capMap['https://tailscale.com/cap/https'] !== null) ||
+    (Array.isArray(parsed?.CertDomains) && parsed.CertDomains.some((d) => typeof d === 'string' && d.trim()))
+
+  if (!hasCap) {
+    return {
+      state: 'https_disabled',
+      serveCmd,
+      dnsName,
+      message: dnsName
+        ? `Tailscale connected (${dnsName}), but HTTPS certificates are disabled (status: https_disabled)`
+        : 'Tailscale connected, but HTTPS certificates are disabled (status: https_disabled)',
+      hint: `Enable MagicDNS and HTTPS Certificates in the Tailscale Admin Console (DNS tab), then run \`${serveCmd}\`.`,
+    }
+  }
+
+  return {
+    state: 'ready',
+    serveCmd,
+    dnsName,
+    message: dnsName
+      ? `Tailscale HTTPS Serve ready (${dnsName})`
+      : 'Tailscale HTTPS Serve ready',
+    hint: dnsName
+      ? `Run \`${serveCmd}\` and set PUBLIC_URL=https://${dnsName}.`
+      : `Run \`${serveCmd}\`.`,
+  }
+}
 
 function parseArgs(argv) {
   const opts = { envFile: null, url: null, json: false }
@@ -66,7 +243,7 @@ function isValid32ByteKey(raw) {
   }
 }
 
-export async function runDoctor(argv = process.argv.slice(2), baseEnv = process.env) {
+export async function runDoctor(argv = process.argv.slice(2), baseEnv = process.env, deps = {}) {
   const opts = parseArgs(argv)
   const checks = []
   const add = (id, status, message, hint) => {
@@ -255,6 +432,21 @@ export async function runDoctor(argv = process.argv.slice(2), baseEnv = process.
   } else {
     add('legal_files', 'warn', `Missing legal file(s): ${missingLegal.join(', ')}`)
   }
+
+  // 8b. Tailscale HTTPS `serve` diagnostics (secret-safe, non-fatal when not installed)
+  const ts = await inspectTailscaleHttps(env, deps)
+  const publicUsesHttps = publicUrl.toLowerCase().startsWith('https://')
+  const tsStatus =
+    ts.state === 'ready'
+      ? 'ok'
+      : ts.state === 'https_disabled'
+        ? 'warn'
+        : ts.state === 'not_installed'
+          ? 'info'
+          : publicUsesHttps
+            ? 'info'
+            : 'warn'
+  add('tailscale_https', tsStatus, ts.message, ts.hint)
 
   // 9. Optional live hub probe
   if (opts.url) {

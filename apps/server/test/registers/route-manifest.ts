@@ -130,6 +130,17 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/devices/:id/git/compare', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('POST', '/api/devices/:id/git/branch', 'Files and git on the caller\'s own device through the device-use gate.'),
 
+  // routes/git.ts
+  session('POST', '/api/devices/:id/git/pull', 'Git pull on the caller\'s own device through the full device-use gate, blocked when another live chat uses the same checkout.'),
+  session('GET', '/api/devices/:id/git/pr-status', 'Current branch Pull/Merge Request link and CI checks summary on the caller\'s own device through the read device-use gate.'),
+  session('POST', '/api/devices/:id/git/stacked-pr', 'Commit, push, and open a Pull/Merge Request in one locked action on the caller\'s own device through the full device-use gate.'),
+  session('GET', '/api/conversations/:id/worktree/setup', 'Worktree setup command status for a conversation the caller may see.'),
+  session('PUT', '/api/conversations/:id/worktree/setup', 'Update worktree setup command status for the caller\'s own conversation (creator-only).'),
+
+  // routes/preview.ts
+  session('GET', '/api/devices/:id/preview/ports', 'Listening localhost dev-server ports on the caller\'s own device through the read device-use gate.'),
+  session('POST', '/api/devices/:id/preview/ports/stop', 'Safely stop a verified listening dev server on the caller\'s own device through the full device-use gate.'),
+
   // routes/commit-message.ts
   session('POST', '/api/conversations/:id/commit-message', 'The caller\'s own conversation and device; the diff goes to that chat\'s model.'),
 
