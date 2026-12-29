@@ -3143,3 +3143,146 @@
   gap: var(--space-2);
   margin-top: auto;
 }
+
+
+/* ------------------------------- One-click MCP OAuth 2.1 DCR & Setup Links -- */
+
+.subscription-cmd-pre {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.dcr-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  min-width: 0;
+}
+
+.dcr-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.dcr-section-lead {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.dcr-custom-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  min-width: 0;
+}
+
+.dcr-custom-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.dcr-custom-fields .ui-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.dcr-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr));
+  gap: var(--space-3);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.dcr-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--layer-02);
+  color: var(--text);
+  min-width: 0;
+}
+
+.dcr-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.dcr-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.dcr-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dcr-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  margin-top: auto;
+}
+
+.oauth-setup-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: var(--btn-sm-pad-y) var(--btn-sm-pad-x);
+  min-height: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+
+.oauth-setup-link:hover {
+  background: var(--layer-hover);
+  border-color: var(--border-strong);
+}
+
+.oauth-setup-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

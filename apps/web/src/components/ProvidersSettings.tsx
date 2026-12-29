@@ -61,6 +61,7 @@ import {
   type ProviderPreset,
   type ProviderPresetCategory,
 } from '../provider-presets.js'
+import { buildSubscriptionSetupCommand } from '../oauth-setup-links.js'
 import { AddModelsDialog, providerActionError, type AddModelsStep } from './AddModelsDialog.js'
 import { BrandIcon } from './BrandIcon.js'
 import { DefaultModelCard } from './DefaultModelCard.js'
@@ -702,9 +703,13 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
             const usage = activeSubDeviceUsage[card.id]
             const primaryMeter = usage?.meters?.[0]
             const commandToCopy =
-              card.status === 'needs_signin'
-                ? card.signInCommand
-                : `${card.installHint} && ${card.signInCommand}`
+              card.status === 'ready'
+                ? ''
+                : buildSubscriptionSetupCommand({
+                    status: card.status,
+                    installHint: card.installHint,
+                    signInCommand: card.signInCommand,
+                  })
 
             return (
               <article
@@ -756,7 +761,14 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
                         ? `Run on ${activeSubDevice?.name ?? 'your computer'}, then click Check again:`
                         : `Install & sign in on ${activeSubDevice?.name ?? 'your computer'}, then click Check again:`}
                     </span>
-                    <code className="subscription-cmd-code">{commandToCopy}</code>
+                    <pre className="subscription-cmd-pre">
+                      <code className="subscription-cmd-code">{commandToCopy}</code>
+                    </pre>
+                    {card.status === 'not_set_up' ? (
+                      <span className="muted small">
+                        After signing in, re-run Connect this computer if it doesn&apos;t show up yet.
+                      </span>
+                    ) : null}
                     <ButtonGroup>
                       <Button
                         variant="secondary"

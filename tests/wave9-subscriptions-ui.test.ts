@@ -99,6 +99,18 @@ describe('Wave 9B ProvidersSettings Your subscriptions card contract', () => {
     assert.match(src, /@anthropic-ai\/claude-code/)
     assert.match(src, /codex login/)
 
+    // PowerShell 5.1 regression guard: NEVER join install + sign-in with `&&`
+    assert.doesNotMatch(
+      src,
+      /\$\{card\.installHint\}\s*&&\s*\$\{card\.signInCommand\}/,
+      'ProvidersSettings must not use && separator (breaks Windows PowerShell 5.1)',
+    )
+    assert.match(src, /buildSubscriptionSetupCommand/)
+    assert.match(
+      src,
+      /After signing in, re-run Connect this computer if it doesn(?:'|&apos;)t show up yet\./,
+    )
+
     // Privacy Hint (no prose walls)
     assert.match(
       src,
