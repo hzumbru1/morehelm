@@ -35,9 +35,17 @@ interface ConversationFilesProps {
   /** Bump to reload the tree and git status (e.g. after a run finishes). */
   refreshKey: number
   onClose: () => void
+  /** Omit duplicate pane title and Close button when hosted inside the right workspace panel. */
+  embedded?: boolean
 }
 
-export function ConversationFiles({ device, rootPath, refreshKey, onClose }: ConversationFilesProps) {
+export function ConversationFiles({
+  device,
+  rootPath,
+  refreshKey,
+  onClose,
+  embedded = false,
+}: ConversationFilesProps) {
   const [root, setRoot] = useState<string>(rootPath ?? '')
   const [rootError, setRootError] = useState('')
   const [rootLoading, setRootLoading] = useState(false)
@@ -105,13 +113,15 @@ export function ConversationFiles({ device, rootPath, refreshKey, onClose }: Con
   if (!canBrowse) {
     return (
       <aside className="cowork-pane" aria-label="Workspace files">
-        <div className="cowork-header">
-          <strong>Files</strong>
-          <span className="spacer" />
-          <button type="button" className="ghost" onClick={onClose}>
-            Close
-          </button>
-        </div>
+        {!embedded ? (
+          <div className="cowork-header">
+            <strong>Files</strong>
+            <span className="spacer" />
+            <button type="button" className="ghost" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        ) : null}
         <div className="cowork-pane-empty">
           <EmptyState
             title="Files unavailable"
@@ -125,19 +135,27 @@ export function ConversationFiles({ device, rootPath, refreshKey, onClose }: Con
 
   return (
     <aside className="cowork-pane" aria-label="Workspace files">
-      <div className="cowork-header">
-        <strong>Files</strong>
-        <span className="muted small" title={root}>
-          {rootLoading ? 'Loading…' : root || 'Device home'}
-        </span>
-        <span className="spacer" />
-        <button type="button" className="ghost" onClick={handleRefresh} disabled={rootLoading}>
-          Refresh
-        </button>
-        <button type="button" className="ghost" onClick={onClose}>
-          Close
-        </button>
-      </div>
+      {!embedded ? (
+        <div className="cowork-header">
+          <strong>Files</strong>
+          <span className="muted small" title={root}>
+            {rootLoading ? 'Loading…' : root || 'Device home'}
+          </span>
+          <span className="spacer" />
+          <button type="button" className="ghost" onClick={handleRefresh} disabled={rootLoading}>
+            Refresh
+          </button>
+          <button type="button" className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      ) : root ? (
+        <div className="cowork-path-strip">
+          <span className="muted small" title={root}>
+            {rootLoading ? 'Loading…' : root}
+          </span>
+        </div>
+      ) : null}
 
       <GitStatusBar
         device={device}

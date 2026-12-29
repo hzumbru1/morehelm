@@ -11,6 +11,7 @@ import {
   sendEphemeralPrompt,
   subscribeEphemeralEvents,
 } from '../api.js'
+import { quoteIntoDraft } from '../chat-behavior.js'
 import { buildSideChatSessionInput, createSideChatLifecycle } from '../side-chat.js'
 import { CopyButton } from './CopyButton.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -19,6 +20,7 @@ import {
   Button,
   ButtonGroup,
   EmptyState,
+  Icon,
   SectionCard,
   Tag,
   Textarea,
@@ -42,6 +44,11 @@ export interface SideChatPaneProps {
   ephemeralAllowed: boolean
   onInsertIntoComposer: (replyText: string) => void
   onClose: () => void
+  /** Omit duplicate pane title and Close button when hosted inside the right workspace panel. */
+  embedded?: boolean
+  /** Optional quoted snippet handed off from "Ask in side chat" text selection. */
+  pendingQuote?: { text: string; nonce: number } | null
+  onPendingQuoteConsumed?: () => void
 }
 
 function folderBasename(cwd: string | undefined): string | null {
@@ -58,6 +65,9 @@ export function SideChatPane({
   ephemeralAllowed,
   onInsertIntoComposer,
   onClose,
+  embedded = false,
+  pendingQuote = null,
+  onPendingQuoteConsumed,
 }: SideChatPaneProps) {
   const [messages, setMessages] = useState<SideChatMessage[]>([])
   const [streamText, setStreamText] = useState('')
@@ -98,6 +108,20 @@ export function SideChatPane({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [messages, streamText, permission])
+
+  const lastQuoteNonceRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!pendingQuote || lastQuoteNonceRef.current === pendingQuote.nonce) return
+    lastQuoteNonceRef.current = pendingQuote.nonce
+    setDraft((current) => quoteIntoDraft(current, pendingQuote.text))
+    onPendingQuoteConsumed?.()
+    requestAnimationFrame(() => {
+      const box = composerRef.current
+      if (!box) return
+      box.focus()
+      box.setSelectionRange(box.value.length, box.value.length)
+    })
+  }, [pendingQuote, onPendingQuoteConsumed])
 
   function finishSideRun(gen: number) {
     if (generationRef.current !== gen || !runningRef.current) return
@@ -259,46 +283,70 @@ export function SideChatPane({
 
   return (
     <section className="side-chat-pane" aria-label="Side chat">
-      <div className="side-chat-head">
-        <div className="side-chat-head-left">
-          <h2 className="side-chat-title">Side chat</h2>
-          <Tag tone="accent">Temporary</Tag>
-          <Tag tone="neutral">{planMode ? 'Plan' : 'Ask'}</Tag>
+      {!embedded ? (
+        <div className="side-chat-head">
+          <div className="side-chat-head-left">
+            <h2 className="side-chat-title">Side chat</h2>
+            <Tag tone="accent">Private</Tag>
+            <Tag tone="neutral">{planMode ? 'Plan' : 'Ask'}</Tag>
+          </div>
+          <ButtonGroup>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={messages.length === 0 && !running && !sessionStarted}
+              onClick={() => void handleNewSideChat()}
+            >
+              New side chat
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void handleClose()}>
+              Close
+            </Button>
+          </ButtonGroup>
         </div>
-        <ButtonGroup>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={messages.length === 0 && !running && !sessionStarted}
-            onClick={() => void handleNewSideChat()}
-          >
-            New side chat
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => void handleClose()}>
-            Close
-          </Button>
-        </ButtonGroup>
-      </div>
+      ) : null}
 
       <div className="side-chat-meta">
-        <span className="side-chat-meta-text" title={targetMeta}>
-          {targetMeta}
-        </span>
-        {!sessionStarted ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={running}
-            title={
-              planMode
-                ? 'Read-only Plan mode is active. Switch to Ask mode to allow tool approvals.'
-                : 'Ask mode is active. Switch to read-only Plan mode.'
-            }
-            onClick={() => setPlanMode((current) => !current)}
-          >
-            {planMode ? 'Switch to Ask' : 'Switch to Plan'}
-          </Button>
-        ) : null}
+        <div className="side-chat-meta-lead">
+          {embedded ? (
+            <>
+              <Tag tone="accent">Private</Tag>
+              <Tag tone="neutral">{planMode ? 'Plan' : 'Ask'}</Tag>
+            </>
+          ) : null}
+          <span className="side-chat-meta-text" title={targetMeta}>
+            {targetMeta}
+          </span>
+        </div>
+        <div className="side-chat-meta-actions">
+          {!sessionStarted ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={running}
+              title={
+                planMode
+                  ? 'Read-only Plan mode is active. Switch to Ask mode to allow tool approvals.'
+                  : 'Ask mode is active. Switch to read-only Plan mode.'
+              }
+              onClick={() => setPlanMode((current) => !current)}
+            >
+              {planMode ? 'Ask mode' : 'Plan mode'}
+            </Button>
+          ) : null}
+          {embedded ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={messages.length === 0 && !running && !sessionStarted}
+              title="Reset side chat"
+              onClick={() => void handleNewSideChat()}
+            >
+              <Icon name="plus" size={13} />
+              <span>New</span>
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {!ephemeralAllowed ? (

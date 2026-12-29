@@ -6,6 +6,7 @@ import type {
   BrowserBridgeStatus,
   ConversationApprovalMode,
   Device,
+  DeviceAgentHealth,
   DeviceProviders,
   DeviceSandboxMode,
   HarnessId,
@@ -44,21 +45,25 @@ import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
 import { listingFor, skippedDefaultNote } from '../default-models.js'
 import { BrandMark } from './BrandMark'
+import { AtAutocompleteMenu, SlashAutocompleteMenu } from './ComposerAutocomplete.js'
 import { ComposerControls, type ComposerConnectorItem, type ComposerEffort } from './ComposerControls.js'
 import { loadConnectedApps, mcpToolRows, useSkillChoices, type ConnectedHubConnector } from './composerTools.js'
 import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
 import { useGitBranch } from './ChatWorktree.js'
-import { Switch } from '../ui/index.js'
 import {
   Banner,
   Button,
   Dialog,
+  Icon,
+  StatusDot,
+  Switch,
   Tag,
   Tooltip,
 } from '../ui/index.js'
-import { modelListNote } from '../device-state.js'
+import { deviceStatusDotState, dotToStatusDotState, modelListNote } from '../device-state.js'
+import { NEW_CHAT_STARTERS } from '../ux-wave2.js'
 import { loadDraft, saveDraft } from '../drafts.js'
 import { attachmentContextWarning, isPastedText, pastedTextFile } from '../large-paste.js'
 
@@ -84,6 +89,7 @@ export interface StartChatPayload {
 
 export interface NewChatCanvasProps {
   devices: Device[]
+  deviceHealth?: Record<string, DeviceAgentHealth>
   selectedDeviceId: string | null
   onSelectDevice: (deviceId: string) => void
   projects: Project[]
@@ -119,6 +125,7 @@ const ASK_FIRST = composerModeSettings('ask', 'none')
 
 export function NewChatCanvas({
   devices,
+  deviceHealth = {},
   selectedDeviceId,
   onSelectDevice,
   projects,
@@ -731,6 +738,12 @@ export function NewChatCanvas({
     },
   ]
 
+  const activeDeviceDotState = activeDevice
+    ? providers?.deviceId === activeDevice.id && !modelsLoading && modelNote
+      ? dotToStatusDotState(modelNote.dot)
+      : deviceStatusDotState(activeDevice, deviceHealth[activeDevice.id])
+    : 'idle'
+
   return (
     <div className="chat">
       <header className="chat-topbar">
@@ -747,35 +760,23 @@ export function NewChatCanvas({
                 aria-label="Open workspace menu"
                 onClick={onOpenSidebar}
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="18"
-                  height="18"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="4" width="18" height="16" />
-                  <path d="M9 4v16" />
-                </svg>
+                <Icon name="panel-left" size={18} />
               </button>
             </Tooltip>
           ) : null}
           <span className="chat-topbar-breadcrumb">
             {activeDevice ? (
               <>
+                <StatusDot state={activeDeviceDotState} size="sm" />
                 <span className="chat-topbar-device">{activeDevice.name}</span>
                 <span className="chat-topbar-sep" aria-hidden="true">/</span>
               </>
             ) : null}
             <h1 className="chat-topbar-title">
-              {ephemeral ? 'Temporary chat' : 'New conversation'}
+              {ephemeral ? 'Private chat' : 'New conversation'}
             </h1>
           </span>
-          {ephemeral ? <Tag tone="accent">Temporary</Tag> : null}
+          {ephemeral ? <Tag tone="accent">Private</Tag> : null}
         </div>
       </header>
 
@@ -785,12 +786,11 @@ export function NewChatCanvas({
             <span className="new-chat-mark" aria-hidden="true">
               <BrandMark size={26} />
             </span>
-            <Tag tone="warn">Early Alpha</Tag>
             {devices.length === 0 ? (
               <>
                 <h2>Welcome to MoreHelm</h2>
                 <p className="muted">
-                  Connect a computer to start chatting with agents, browsing files, and running
+                  Connect a device to start chatting with agents, browsing files, and running
                   commands in {orgName}.
                 </p>
                 <div className="new-chat-empty-actions">
@@ -812,15 +812,40 @@ export function NewChatCanvas({
               </>
             ) : (
               <>
-                <h2>{ephemeral ? 'Temporary chat' : 'What are we working on?'}</h2>
+                <h2>{ephemeral ? 'Private chat' : 'What are we working on?'}</h2>
                 <p className="muted small">
                   {ephemeral
-                    ? 'Not saved or searchable — discarded when closed. Only token usage counts persist.'
-                    : `Pick a computer and model below, then type your prompt.`}
+                    ? 'Not saved or searchable. Discarded when closed.'
+                    : 'Pick a starter below or write a prompt.'}
                 </p>
               </>
             )}
           </div>
+
+          {devices.length > 0 && activeDevice && !ephemeral && !input.trim() ? (
+            <div className="new-chat-starters" role="group" aria-label="Starter prompts">
+              {NEW_CHAT_STARTERS.map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  className="new-chat-starter-card"
+                  onClick={() => {
+                    setInput(starter.prompt)
+                    requestAnimationFrame(() => textareaRef.current?.focus())
+                  }}
+                >
+                  <span className="new-chat-starter-head">
+                    <span className="new-chat-starter-icon" aria-hidden="true">
+                      <Icon name={starter.icon} size={15} />
+                    </span>
+                    <span className="new-chat-starter-title">{starter.title}</span>
+                    <Icon name="arrow-right" size={14} className="new-chat-starter-arrow" />
+                  </span>
+                  <span className="muted small new-chat-starter-summary">{starter.summary}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {devices.length > 0 && activeDevice ? (
             <div className="composer-shell new-chat-composer-shell">
@@ -948,53 +973,17 @@ export function NewChatCanvas({
                 />
 
                 {slashOpen ? (
-                  <ul className="slash-menu" role="listbox" aria-label="Slash commands, prompts, skills, and plugins">
-                    {slashMatches.map((item, index) => (
-                      <li key={item.key}>
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={index === Math.min(slashIndex, slashMatches.length - 1)}
-                          className={
-                            index === Math.min(slashIndex, slashMatches.length - 1)
-                              ? 'slash-item active'
-                              : 'slash-item'
-                          }
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectSlashItem(item)}
-                        >
-                          <span className="slash-name">/{item.trigger}</span>
-                          {item.description ? (
-                            <span className="muted small">{item.description}</span>
-                          ) : null}
-                          <span className="slash-scope">{item.badge}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <SlashAutocompleteMenu
+                    items={slashMatches}
+                    activeIndex={slashIndex}
+                    onSelect={selectSlashItem}
+                  />
                 ) : atOpen ? (
-                  <ul className="slash-menu" role="listbox" aria-label="Mention skills, plugins, and MCP servers">
-                    {atMatches.map((item, index) => (
-                      <li key={item.key}>
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={index === Math.min(atIndex, atMatches.length - 1)}
-                          className={
-                            index === Math.min(atIndex, atMatches.length - 1)
-                              ? 'slash-item active'
-                              : 'slash-item'
-                          }
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectAtMention(item)}
-                        >
-                          <span className="slash-name">@{item.slug}</span>
-                          <span className="muted small">{item.label}</span>
-                          <span className="slash-scope">{item.badge}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <AtAutocompleteMenu
+                    items={atMatches}
+                    activeIndex={atIndex}
+                    onSelect={selectAtMention}
+                  />
                 ) : null}
 
                 <textarea
@@ -1003,8 +992,8 @@ export function NewChatCanvas({
                   aria-label="Message"
                   placeholder={
                     modeSettings.planMode
-                      ? 'Plan with the agent… (no file edits or terminal commands)'
-                      : 'Ask anything… (Enter sends, Shift+Enter adds a line)'
+                      ? 'Plan with the agent… (read-only)'
+                      : 'Ask anything…'
                   }
                   value={input}
                   rows={2}
@@ -1051,15 +1040,12 @@ export function NewChatCanvas({
                       disabled={busy}
                       where={{
                         name: activeDevice.name,
-                        status:
-                          providers?.deviceId === activeDevice.id && !modelsLoading
-                            ? (modelNote?.dot ?? 'online')
-                            : activeDevice.status,
+                        status: activeDeviceDotState,
                         sandbox: deviceSandbox,
                         computers: devices.map((device) => ({
                           id: device.id,
                           name: device.name,
-                          status: device.status,
+                          status: deviceStatusDotState(device, deviceHealth[device.id]),
                           current: device.id === activeDevice.id,
                           hint: '',
                         })),
@@ -1068,9 +1054,9 @@ export function NewChatCanvas({
                         onPickFolder: canPickFolder ? () => setFolderPickerOpen(true) : undefined,
                         actions: [
                           ...(onOpenFirstRunWizard
-                            ? [{ label: 'Set up this computer', onSelect: onOpenFirstRunWizard }]
+                            ? [{ label: 'Set up this device', onSelect: onOpenFirstRunWizard }]
                             : []),
-                          { label: 'Manage computers…', onSelect: onOpenDevices },
+                          { label: 'Manage devices…', onSelect: onOpenDevices },
                         ],
                       }}
                       model={{

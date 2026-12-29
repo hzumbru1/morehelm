@@ -17,7 +17,8 @@ import {
 } from '../api.js'
 import { getGitCompare, getGitRefs, switchGitBranch, writeCommitMessage } from '../code-api.js'
 import { parseUnifiedDiff, splitDiff, type DiffComment, type DiffRow } from '../diff-comments.js'
-import { Banner, Button, EmptyState, Input, Select, Tag, Textarea } from '../ui/index.js'
+import { translateDeviceOfflineError } from '../ux-wave2.js'
+import { Banner, Button, EmptyState, Icon, Input, Select, Tag, Textarea } from '../ui/index.js'
 import { CommentableDiff } from './CommentableDiff.js'
 
 interface GitDiffPaneProps {
@@ -31,6 +32,12 @@ interface GitDiffPaneProps {
   onComment?: (comment: DiffComment) => void
   /** Lets the chat's model write the commit message. */
   conversationId?: string
+  /** Omit duplicate sub-header when hosted inside the right workspace panel. */
+  embedded?: boolean
+  /** Report changed-file count to the right workspace panel tab badge. */
+  onChangedCountChange?: (count: number) => void
+  /** Open Devices view when an offline error banner is shown. */
+  onOpenDevices?: () => void
 }
 
 const LINE_CLASS = { add: 'git-diff-line-add', del: 'git-diff-line-del', ctx: '', meta: '' }
@@ -50,6 +57,9 @@ export function GitDiffPane({
   onClose,
   onComment,
   conversationId,
+  embedded = false,
+  onChangedCountChange,
+  onOpenDevices,
 }: GitDiffPaneProps) {
   const [writing, setWriting] = useState(false)
   const [status, setStatus] = useState<GitStatus | null>(null)
@@ -139,6 +149,7 @@ export function GitDiffPane({
     try {
       const res = await getDeviceGitStatus(device.id, rootPath)
       setStatus(res)
+      onChangedCountChange?.(res.isRepo ? res.files.length : 0)
       if (!res.isRepo || res.files.length === 0) {
         setSelectedFile(null)
         setDiffs([])
@@ -148,7 +159,7 @@ export function GitDiffPane({
     } finally {
       setLoading(false)
     }
-  }, [device.id, needsLocalPath, rootPath])
+  }, [device.id, needsLocalPath, onChangedCountChange, rootPath])
 
   useEffect(() => {
     void loadStatus()
@@ -301,21 +312,23 @@ export function GitDiffPane({
         }
       }}
     >
-      <div className="conv-files-head">
-        <strong>Diff / PR</strong>
-        <span className="spacer" />
-        <button
-          type="button"
-          className="ghost small"
-          disabled={loading || busy}
-          onClick={() => void loadStatus()}
-        >
-          Refresh
-        </button>
-        <button type="button" className="ghost small" onClick={onClose}>
-          Close
-        </button>
-      </div>
+      {!embedded ? (
+        <div className="conv-files-head">
+          <strong>Diff / PR</strong>
+          <span className="spacer" />
+          <button
+            type="button"
+            className="ghost small"
+            disabled={loading || busy}
+            onClick={() => void loadStatus()}
+          >
+            Refresh
+          </button>
+          <button type="button" className="ghost small" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      ) : null}
 
       {needsLocalPath ? (
         <div className="git-diff-pad">
@@ -340,26 +353,39 @@ export function GitDiffPane({
           <div className="small git-diff-summary">
             {refs && refs.branches.length > 0 ? (
               <>
-                <Select
-                  className="git-branch-select"
-                  aria-label="Branch"
-                  value={refs.current}
+                <span className="git-branch-wrap">
+                  <Icon name="git-branch" size={14} className="git-branch-icon" />
+                  <Select
+                    className="git-branch-select"
+                    aria-label="Branch"
+                    value={refs.current}
+                    disabled={busy}
+                    onChange={(event) => void goToBranch(event.target.value)}
+                  >
+                    {refs.current ? null : <option value="">Detached HEAD</option>}
+                    {refs.branches.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </Select>
+                </span>
+                <Button
+                  size="sm"
+                  variant="secondary"
                   disabled={busy}
-                  onChange={(event) => void goToBranch(event.target.value)}
+                  aria-expanded={newBranch !== null}
+                  onClick={() => setNewBranch(newBranch === null ? '' : null)}
                 >
-                  {refs.current ? null : <option value="">Detached HEAD</option>}
-                  {refs.branches.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </Select>
-                <Button size="sm" variant="ghost" disabled={busy} aria-expanded={newBranch !== null} onClick={() => setNewBranch(newBranch === null ? '' : null)}>
-                  New branch
+                  <Icon name="plus" size={13} />
+                  <span>New branch</span>
                 </Button>
               </>
             ) : (
-              <Tag tone="neutral">{status.branch || 'HEAD'}</Tag>
+              <Tag tone="neutral">
+                <Icon name="git-branch" size={12} />
+                <span>{status.branch || 'HEAD'}</span>
+              </Tag>
             )}
             {status.ahead > 0 ? <span className="muted">↑{status.ahead}</span> : null}
             {status.behind > 0 ? <span className="muted">↓{status.behind}</span> : null}
@@ -441,17 +467,32 @@ export function GitDiffPane({
             <ul className="list" aria-label="Changed files">
               {status.files.map((file) => {
                 const active = selectedFile?.path === file.path
+                const code = file.status === 'untracked' ? '?' : file.status.slice(0, 1).toUpperCase()
+                const statusTone =
+                  file.status === 'deleted'
+                    ? 'del'
+                    : file.status === 'added' || file.status === 'untracked'
+                      ? 'add'
+                      : 'mod'
                 return (
                   <li key={file.path}>
                     <button
                       type="button"
-                      className={active ? 'primary small git-diff-file-btn' : 'ghost small git-diff-file-btn'}
+                      className={
+                        active
+                          ? 'ghost small git-diff-file-btn git-diff-file-btn-selected'
+                          : 'ghost small git-diff-file-btn'
+                      }
+                      aria-current={active || undefined}
                       onClick={() => void handleSelectFile(file)}
                     >
                       <span className="git-diff-file-name">
-                        [{file.status.slice(0, 1).toUpperCase()}] {file.path}
+                        <span className={`git-diff-code git-diff-code-${statusTone}`} aria-hidden="true">
+                          {code}
+                        </span>
+                        <span className="git-diff-file-path">{file.path}</span>
                       </span>
-                      <span className="muted git-diff-file-meta">
+                      <span className="git-diff-file-meta">
                         {file.staged && file.unstaged ? (
                           <Tag tone="neutral" title="Has both staged and unstaged changes">
                             S+U
@@ -461,8 +502,12 @@ export function GitDiffPane({
                             S
                           </Tag>
                         ) : null}
-                        {file.additions > 0 ? `+${file.additions}` : ''}
-                        {file.deletions > 0 ? ` -${file.deletions}` : ''}
+                        {file.additions > 0 ? (
+                          <span className="git-diff-stat git-diff-stat-add">+{file.additions}</span>
+                        ) : null}
+                        {file.deletions > 0 ? (
+                          <span className="git-diff-stat git-diff-stat-del">-{file.deletions}</span>
+                        ) : null}
                       </span>
                     </button>
                   </li>
@@ -524,9 +569,22 @@ export function GitDiffPane({
 
           {!source && status.files.length > 0 ? (
             <form onSubmit={handleCommit} className="git-diff-form">
-              <label className="small" htmlFor="git-commit-message">
-                <strong>Commit changes</strong>
-              </label>
+              <div className="git-diff-commit-head">
+                <label className="small" htmlFor="git-commit-message">
+                  <strong>Commit changes</strong>
+                </label>
+                {conversationId ? (
+                  <Button
+                    size="sm"
+                    variant="tonal"
+                    disabled={busy || writing}
+                    onClick={() => void handleWriteMessage()}
+                  >
+                    <Icon name="sparkles" size={13} />
+                    <span>{writing ? 'Writing…' : 'Write message'}</span>
+                  </Button>
+                ) : null}
+              </div>
               <Textarea
                 id="git-commit-message"
                 rows={commitMessage.includes('\n') ? 5 : 2}
@@ -535,11 +593,6 @@ export function GitDiffPane({
                 disabled={busy || writing}
                 onChange={(e) => setCommitMessage(e.target.value)}
               />
-              {conversationId ? (
-                <Button size="sm" variant="ghost" disabled={busy || writing} onClick={() => void handleWriteMessage()}>
-                  {writing ? 'Writing…' : 'Write commit message'}
-                </Button>
-              ) : null}
               <label className="checkbox-row small">
                 <input
                   type="checkbox"
@@ -646,13 +699,26 @@ export function GitDiffPane({
           </Banner>
         </div>
       ) : null}
-      {error ? (
-        <div className="git-diff-pad">
-          <Banner tone="danger" role="alert">
-            {error}
-          </Banner>
-        </div>
-      ) : null}
+      {error ? (() => {
+        const offline = translateDeviceOfflineError(error, device.name)
+        return (
+          <div className="git-diff-pad">
+            <Banner
+              tone={offline ? 'warn' : 'danger'}
+              role="alert"
+              action={
+                offline && onOpenDevices ? (
+                  <Button variant="secondary" size="sm" onClick={onOpenDevices}>
+                    Open Devices
+                  </Button>
+                ) : undefined
+              }
+            >
+              {offline ? offline.friendly : error}
+            </Banner>
+          </div>
+        )
+      })() : null}
     </aside>
   )
 }

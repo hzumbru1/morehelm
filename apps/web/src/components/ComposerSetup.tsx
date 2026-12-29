@@ -1,6 +1,13 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ChatDefault, ConversationApprovalMode, DeviceProviders, DeviceSandboxMode, HarnessId, PlanUsage } from '@morehelm/shared'
+import type {
+  ChatDefault,
+  ConversationApprovalMode,
+  DeviceProviders,
+  DeviceSandboxMode,
+  HarnessId,
+  PlanUsage,
+} from '@morehelm/shared'
 import { OWNER_AGENTS, isOwnerAgent, modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
   autoNeedsConfirm,
@@ -10,16 +17,19 @@ import {
   type ComposerModeState,
 } from '../composer-mode.js'
 import { chatDefaultSource } from '../default-models.js'
-import { Button, ButtonGroup, Input, Popover } from '../ui/index.js'
+import { dotToStatusDotState } from '../device-state.js'
+import { readFavoriteModels, toggleFavoriteModel } from '../ux-wave2.js'
+import { BrandIcon } from './BrandIcon.js'
+import { Button, ButtonGroup, Icon, Input, MeterBar, Popover, StatusDot, type IconName } from '../ui/index.js'
 import { EFFORT_OPTIONS, Segmented, type ComposerEffort } from './ComposerControls.js'
 
 export interface ComposerWhere {
   name: string
-  /** Class of the status dot. */
+  /** Canonical status or legacy dot class. */
   status: string
   sandbox: DeviceSandboxMode
   computers: readonly { id: string; name: string; status: string; current: boolean; hint: string }[]
-  /** Shown above the list, e.g. that another computer means a new chat. */
+  /** Shown above the list, e.g. that another device means a new chat. */
   note?: ReactNode
   onPick: (id: string) => void
   folder: string
@@ -45,7 +55,7 @@ export interface ComposerModel {
   /** New chats only: what sending without a choice uses. */
   chatDefault?: ChatDefault
   loading: boolean
-  /** Chosen model id, or null for the computer's default. */
+  /** Chosen model id, or null for the device's default. */
   value: string | null
   disabled: boolean
   onChange: (id: string | null) => void
@@ -68,22 +78,45 @@ export interface ComposerSetupProps {
   disabled?: boolean
 }
 
-/** More models than this get a filter box. */
-const FILTER_FROM = 8
+const FILTER_FROM = 4
+
+const MODE_ICON: Record<ComposerMode, IconName> = {
+  ask: 'shield',
+  edits: 'edit',
+  plan: 'book-open',
+  auto: 'sparkles',
+}
 
 /** The end of a path, which tells folders apart better than its start. */
 function shortFolder(path: string, parts = 1): string {
   const names = path.split(/[\\/]/).filter(Boolean)
-  return names.length > parts && parts > 1 ? `…/${names.slice(-parts).join('/')}` : names.slice(-parts).join('/') || path
+  return names.length > parts && parts > 1
+    ? `…/${names.slice(-parts).join('/')}`
+    : names.slice(-parts).join('/') || path
+}
+
+function activeModelId(model: ComposerModel): string | null {
+  return model.value ?? model.chatDefault?.model ?? model.providers?.defaultModel ?? null
 }
 
 function modelName(model: ComposerModel): string {
-  const id = model.value ?? model.chatDefault?.model ?? model.providers?.defaultModel
+  const id = activeModelId(model)
   if (!id) return model.loading ? 'Loading models…' : 'Default model'
   const known = model.providers?.providers.flatMap((p) => p.models).find((m) => m.id === id)
   // Agents often name models "Provider / Model"; the menu shows the provider.
   const name = known?.name ?? id
   return name.slice(name.lastIndexOf('/') + 1).trim() || name
+}
+
+function activeModelBrand(model: ComposerModel): string {
+  const id = activeModelId(model)
+  if (id) {
+    const provider = model.providers?.providers.find((p) => p.models.some((m) => m.id === id))
+    if (provider) return provider.id || provider.name
+    return id
+  }
+  if (model.agent && model.agent.value !== 'opencode') return model.agent.value
+  return 'model'
 }
 
 function agentLabel(id: HarnessId): string {
@@ -101,10 +134,20 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
 
   const whereLabel = where.folder ? `${where.name} / ${shortFolder(where.folder)}` : where.name
   const agentName = model?.agent && model.agent.value !== 'opencode' ? `${agentLabel(model.agent.value)} · ` : ''
-  const modelLabel = model && `${agentName}${modelName(model)}${model.effort ? ` · ${EFFORT_OPTIONS.find((e) => e.value === model.effort!.value)!.label}` : ''}`
+  const effortShort = model?.effort
+    ? EFFORT_OPTIONS.find((e) => e.value === model.effort!.value)?.label ?? ''
+    : ''
+  const modelLabel =
+    model && `${agentName}${modelName(model)}${effortShort ? ` · ${effortShort}` : ''}`
   const modeLabel = mode && COMPOSER_MODES.find((m) => m.id === mode.state.mode)!.label
   const unguarded = mode?.state.mode === 'auto' && mode.sandbox === 'none'
-  const dot = <span className={`dot ${where.status}`} aria-hidden="true" />
+  const dotState = dotToStatusDotState(where.status)
+  const dot = <StatusDot state={dotState} size="sm" />
+  const modeIconName: IconName = unguarded
+    ? 'alert-circle'
+    : mode
+      ? MODE_ICON[mode.state.mode]
+      : 'shield'
 
   return (
     <div className="composer-setup">
@@ -116,7 +159,13 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
           ariaLabel="Choose computer"
           className="composer-popover"
           trigger={
-            <ChipButton label={`Computer: ${where.name}`} title={where.folder || where.name} disabled={disabled} lead={dot}>
+            <ChipButton
+              label={`Computer: ${where.name}`}
+              title={where.folder || where.name}
+              disabled={disabled}
+              lead={dot}
+              extraClass="composer-device-chip"
+            >
               {whereLabel}
             </ChipButton>
           }
@@ -129,9 +178,14 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
             onOpenChange={toggle('model')}
             side="top"
             ariaLabel="Choose model"
-            className="composer-popover"
+            className="composer-popover composer-model-popover"
             trigger={
-              <ChipButton label={`Model: ${modelLabel}`} disabled={disabled}>
+              <ChipButton
+                label={`Model: ${modelLabel}`}
+                disabled={disabled}
+                lead={<BrandIcon name={activeModelBrand(model)} fallback="model" size={14} />}
+                extraClass="composer-model-chip"
+              >
                 {modelLabel}
               </ChipButton>
             }
@@ -145,13 +199,19 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
             onOpenChange={toggle('mode')}
             side="top"
             ariaLabel="Choose mode"
-            className="composer-popover"
+            className="composer-popover composer-mode-popover"
             trigger={
               <ChipButton
                 label={`Mode: ${modeLabel}`}
-                title={unguarded ? 'Runs anything without asking. This computer has no sandbox.' : undefined}
+                title={
+                  unguarded
+                    ? 'Runs anything without asking. This device has no sandbox.'
+                    : undefined
+                }
                 disabled={disabled}
                 tone={unguarded ? 'warn' : mode.state.mode === 'ask' ? undefined : 'active'}
+                lead={<Icon name={modeIconName} size={14} />}
+                extraClass="composer-mode-chip"
               >
                 {modeLabel}
               </ChipButton>
@@ -166,16 +226,22 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
           open={open === 'all'}
           onOpenChange={toggle('all')}
           side="top"
-          ariaLabel="Computer, model and mode"
-          className="composer-popover"
+          ariaLabel="Device, model and mode"
+          className="composer-popover composer-model-popover"
           trigger={
             <ChipButton
               label={`Setup: ${[whereLabel, modelLabel, modeLabel].filter(Boolean).join(', ')}`}
               disabled={disabled}
-              lead={dot}
+              lead={
+                <span className="composer-compact-lead">
+                  {dot}
+                  {mode ? <Icon name={modeIconName} size={13} /> : null}
+                </span>
+              }
               tone={unguarded ? 'warn' : undefined}
+              extraClass="composer-compact-chip"
             >
-              {/* The mode goes first: it is the part that must not be cut off. */}
+              {/* Mode goes first so safety posture is never cut off on mobile. */}
               {[modeLabel, whereLabel, modelLabel].filter(Boolean).join(' · ')}
             </ChipButton>
           }
@@ -197,6 +263,7 @@ function ChipButton({
   disabled,
   tone,
   lead,
+  extraClass,
   children,
   ...trigger
 }: {
@@ -205,13 +272,15 @@ function ChipButton({
   disabled?: boolean
   tone?: 'active' | 'warn'
   lead?: ReactNode
+  extraClass?: string
   children: ReactNode
 }) {
+  const cls = ['composer-chip-btn', tone ?? '', extraClass ?? ''].filter(Boolean).join(' ')
   return (
     // Radix passes the popover's ref and handlers through `trigger`.
     <button
       type="button"
-      className={tone ? `composer-chip-btn ${tone}` : 'composer-chip-btn'}
+      className={cls}
       aria-label={label}
       title={title}
       disabled={disabled}
@@ -229,7 +298,7 @@ function ChipButton({
 function WhereSection({ where, close }: { where: ComposerWhere; close: () => void }) {
   return (
     <div className="composer-controls-section">
-      <div className="composer-popover-title">Computer</div>
+      <div className="composer-popover-title">Device</div>
       {where.note ? <p className="muted small composer-popover-note">{where.note}</p> : null}
       <ul className="composer-popover-list">
         {where.computers.map((computer) => (
@@ -243,19 +312,19 @@ function WhereSection({ where, close }: { where: ComposerWhere; close: () => voi
                 if (!computer.current) where.onPick(computer.id)
               }}
             >
-              <span className={`dot ${computer.status}`} aria-hidden="true" />
+              <StatusDot state={dotToStatusDotState(computer.status)} size="sm" />
               <span className="composer-popover-item-name">{computer.name}</span>
-              <span className="muted small">{computer.hint}</span>
+              {computer.hint ? <span className="muted small">{computer.hint}</span> : null}
             </button>
           </li>
         ))}
       </ul>
       <p className="muted small composer-popover-note">
         {where.sandbox === 'workspace'
-          ? 'Sandbox: the agent can only change files in one folder.'
+          ? 'Sandboxed to one folder.'
           : where.sandbox === 'read-only'
-            ? 'Sandbox: the agent can read files but not change them.'
-            : 'No sandbox: the agent can reach everything your account can on this computer.'}
+            ? 'Read-only sandbox.'
+            : 'No sandbox: full account access on this device.'}
       </p>
       <div className="composer-folder-row">
         <span className="composer-folder-path" title={where.folder || undefined}>
@@ -296,94 +365,278 @@ function WhereSection({ where, close }: { where: ComposerWhere; close: () => voi
 
 function ModelSection({ model, close }: { model: ComposerModel; close: () => void }) {
   const [filter, setFilter] = useState('')
-  const groups = (model.providers?.providers ?? []).filter((provider) => provider.models.length > 0)
-  const all = groups.flatMap((provider) => provider.models)
+  const [selectedProvider, setSelectedProvider] = useState<string>('all')
+  const [favorites, setFavorites] = useState<string[]>(() => readFavoriteModels())
+
+  const groups = useMemo(
+    () => (model.providers?.providers ?? []).filter((provider) => provider.models.length > 0),
+    [model.providers],
+  )
+  const all = useMemo(() => groups.flatMap((provider) => provider.models), [groups])
+  const favoriteModels = useMemo(() => {
+    const favSet = new Set(favorites)
+    return groups.flatMap((provider) =>
+      provider.models
+        .filter((m) => favSet.has(m.id))
+        .map((m) => ({ model: m, providerId: provider.id, providerName: provider.name })),
+    )
+  }, [groups, favorites])
+
   const wanted = filter.trim().toLowerCase()
   const defaultId = model.chatDefault?.model ?? model.providers?.defaultModel ?? null
   const defaultName = all.find((m) => m.id === defaultId)?.name ?? defaultId
+
   const choose = (id: string | null) => {
     close()
     if (id !== model.value) model.onChange(id)
   }
-  const option = (id: string | null, name: string, hint: string, title?: string) => (
-    <li key={id ?? 'default'}>
-      <button
-        type="button"
-        className={model.value === id ? 'composer-popover-item selected' : 'composer-popover-item'}
-        aria-current={model.value === id || undefined}
-        title={title}
-        disabled={model.disabled}
-        onClick={() => choose(id)}
-      >
-        <span className="composer-popover-item-name">{name}</span>
-        {hint ? <span className="muted small">{hint}</span> : null}
-      </button>
-    </li>
-  )
+
+  const handleToggleFav = (id: string) => {
+    setFavorites((current) => toggleFavoriteModel(id, current))
+  }
+
+  const renderModelRow = (
+    id: string | null,
+    name: string,
+    hint: string,
+    options: { title?: string; brandKey?: string; allowFavorite?: boolean } = {},
+  ) => {
+    const isFav = id !== null && favorites.includes(id)
+    return (
+      <li key={id ?? 'default'} className="composer-model-row">
+        <button
+          type="button"
+          className={model.value === id ? 'composer-popover-item selected' : 'composer-popover-item'}
+          aria-current={model.value === id || undefined}
+          title={options.title}
+          disabled={model.disabled}
+          onClick={() => choose(id)}
+        >
+          {options.brandKey ? (
+            <BrandIcon name={options.brandKey} fallback="model" size={14} />
+          ) : null}
+          <span className="composer-popover-item-name">{name}</span>
+          {hint ? <span className="muted small composer-model-hint">{hint}</span> : null}
+        </button>
+        {options.allowFavorite && id !== null ? (
+          <button
+            type="button"
+            className={isFav ? 'composer-model-fav-btn active' : 'composer-model-fav-btn'}
+            aria-label={isFav ? `Remove ${name} from favorites` : `Star ${name} as favorite`}
+            aria-pressed={isFav}
+            title={isFav ? 'Remove from favorites' : 'Add to favorites'}
+            onClick={() => handleToggleFav(id)}
+          >
+            <Icon name="star" size={13} />
+          </button>
+        ) : null}
+      </li>
+    )
+  }
+
+  const showProviderRail = groups.length > 1 || favoriteModels.length > 0
 
   return (
-    <div className="composer-controls-section">
+    <div className="composer-controls-section composer-model-section">
       {model.agent?.choose ? (
         <Segmented
           label="Agent"
           options={model.agent.choose.options.map((id) => ({
             value: id,
             label: agentLabel(id),
-            hint: isOwnerAgent(id) ? `${agentLabel(id)} on your own sign-in on this computer` : 'OpenCode, with the models set up here',
+            hint: isOwnerAgent(id)
+              ? `${agentLabel(id)} on your local sign-in`
+              : 'OpenCode with configured providers',
           }))}
           value={model.agent.value}
           disabled={model.disabled}
           onChange={model.agent.choose.onChange}
         />
       ) : null}
-      {model.agent?.choose?.note ? <div className="muted small">{model.agent.choose.note}</div> : null}
-      {model.plan ? (
-        <div className="muted small" role="group" aria-label="Plan left">
-          {model.plan.meters.map((meter) => (
-            <div key={meter.label}>
-              {meter.label}: {Math.floor(100 - meter.usedPercent)}% left
-              {meter.resetsAt ? `, resets ${new Date(meter.resetsAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : ''}
-            </div>
-          ))}
-          <div>As reported {new Date(model.plan.at).toLocaleTimeString([], { timeStyle: 'short' })}.</div>
+      {model.plan && model.plan.meters.length > 0 ? (
+        <div className="composer-plan-meters" role="group" aria-label="Plan usage limits">
+          {model.plan.meters.map((meter) => {
+            const remaining = Math.max(0, Math.min(100, Math.floor(100 - meter.usedPercent)))
+            const resetDetail = meter.resetsAt
+              ? `Resets ${new Date(meter.resetsAt).toLocaleString([], {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}`
+              : undefined
+            return (
+              <MeterBar
+                key={meter.label}
+                mode="remaining"
+                value={remaining}
+                label={meter.label}
+                valueText={`${remaining}% left`}
+                detail={resetDetail}
+              />
+            )
+          })}
+          <span className="muted small">
+            Updated {new Date(model.plan.at).toLocaleTimeString([], { timeStyle: 'short' })}
+          </span>
         </div>
       ) : null}
-      <div className="composer-popover-title">Model</div>
-      {all.length > FILTER_FROM ? (
-        <Input
-          type="search"
-          aria-label="Filter models"
-          placeholder="Filter models"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-        />
+
+      <div className="composer-model-head">
+        <span className="composer-popover-title">Model</span>
+        {all.length > FILTER_FROM || groups.length > 1 ? (
+          <Input
+            type="search"
+            aria-label="Filter models"
+            placeholder="Search models…"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            className="composer-model-search"
+          />
+        ) : null}
+      </div>
+
+      {showProviderRail ? (
+        <div className="composer-provider-pills" role="tablist" aria-label="Filter by provider">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedProvider === 'all'}
+            className={
+              selectedProvider === 'all' ? 'composer-provider-pill active' : 'composer-provider-pill'
+            }
+            onClick={() => setSelectedProvider('all')}
+          >
+            All
+          </button>
+          {favoriteModels.length > 0 ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedProvider === 'favorites'}
+              className={
+                selectedProvider === 'favorites'
+                  ? 'composer-provider-pill active'
+                  : 'composer-provider-pill'
+              }
+              onClick={() => setSelectedProvider('favorites')}
+            >
+              <Icon name="star" size={12} />
+              <span>Favorites</span>
+              <span className="composer-provider-pill-count">{favoriteModels.length}</span>
+            </button>
+          ) : null}
+          {groups.map((provider) => (
+            <button
+              key={provider.id}
+              type="button"
+              role="tab"
+              aria-selected={selectedProvider === provider.id}
+              className={
+                selectedProvider === provider.id
+                  ? 'composer-provider-pill active'
+                  : 'composer-provider-pill'
+              }
+              onClick={() => setSelectedProvider(provider.id)}
+            >
+              <BrandIcon name={provider.id || provider.name} fallback="model" size={13} />
+              <span>{provider.name}</span>
+            </button>
+          ))}
+        </div>
       ) : null}
+
       <div className="composer-model-list">
-        {wanted ? null : (
+        {!wanted && selectedProvider === 'all' ? (
           <ul className="composer-popover-list">
-            {option(null, defaultName ? `Default (${defaultName})` : 'Default', model.loading ? 'Loading…' : chatDefaultSource(model.chatDefault))}
+            {renderModelRow(
+              null,
+              defaultName ? `Default (${defaultName})` : 'Default',
+              model.loading ? 'Loading…' : chatDefaultSource(model.chatDefault),
+            )}
             {model.value !== null && !all.some((m) => m.id === model.value)
-              ? option(model.value, model.value, 'No longer offered')
+              ? renderModelRow(model.value, model.value, 'No longer offered')
               : null}
           </ul>
+        ) : null}
+
+        {selectedProvider === 'favorites' ? (
+          favoriteModels.length > 0 ? (
+            <ul className="composer-popover-list">
+              {favoriteModels
+                .filter(
+                  ({ model: m, providerName }) =>
+                    !wanted || `${m.name} ${m.id} ${providerName}`.toLowerCase().includes(wanted),
+                )
+                .map(({ model: m, providerId, providerName }) =>
+                  renderModelRow(m.id, m.name, modelOptionSuffix(m).trim(), {
+                    title: modelFactsLine(m) || undefined,
+                    brandKey: providerId || providerName,
+                    allowFavorite: true,
+                  }),
+                )}
+            </ul>
+          ) : (
+            <p className="muted small composer-popover-note">Star any model to pin it here.</p>
+          )
+        ) : (
+          <>
+            {selectedProvider === 'all' && !wanted && favoriteModels.length > 0 ? (
+              <div role="group" aria-label="Favorites">
+                <div className="muted small composer-model-provider">
+                  <Icon name="star" size={12} />
+                  <span>Favorites</span>
+                </div>
+                <ul className="composer-popover-list">
+                  {favoriteModels.map(({ model: m, providerId, providerName }) =>
+                    renderModelRow(m.id, m.name, modelOptionSuffix(m).trim(), {
+                      title: modelFactsLine(m) || undefined,
+                      brandKey: providerId || providerName,
+                      allowFavorite: true,
+                    }),
+                  )}
+                </ul>
+              </div>
+            ) : null}
+            {groups
+              .filter((provider) => selectedProvider === 'all' || provider.id === selectedProvider)
+              .map((provider) => {
+                const shown = provider.models.filter(
+                  (m) =>
+                    !wanted ||
+                    `${m.name} ${m.id} ${provider.name}`.toLowerCase().includes(wanted),
+                )
+                if (shown.length === 0) return null
+                return (
+                  <div key={provider.id} role="group" aria-label={provider.name}>
+                    <div className="muted small composer-model-provider">
+                      <BrandIcon name={provider.id || provider.name} fallback="model" size={13} />
+                      <span>{provider.name}</span>
+                    </div>
+                    <ul className="composer-popover-list">
+                      {shown.map((m) =>
+                        renderModelRow(m.id, m.name, modelOptionSuffix(m).trim(), {
+                          title: modelFactsLine(m) || undefined,
+                          allowFavorite: true,
+                        }),
+                      )}
+                    </ul>
+                  </div>
+                )
+              })}
+          </>
         )}
-        {groups.map((provider) => {
-          const shown = provider.models.filter(
-            (m) => !wanted || `${m.name} ${m.id} ${provider.name}`.toLowerCase().includes(wanted),
-          )
-          if (shown.length === 0) return null
-          return (
-            <div key={provider.id} role="group" aria-label={provider.name}>
-              <div className="muted small composer-model-provider">{provider.name}</div>
-              <ul className="composer-popover-list">
-                {shown.map((m) => option(m.id, m.name, modelOptionSuffix(m).trim(), modelFactsLine(m) || undefined))}
-              </ul>
-            </div>
-          )
-        })}
       </div>
+
       {model.effort ? (
-        <Segmented label="Thinking effort" options={EFFORT_OPTIONS} value={model.effort.value} onChange={model.effort.onChange} />
+        <div className="composer-model-effort">
+          <Segmented
+            label="Reasoning effort"
+            options={EFFORT_OPTIONS}
+            value={model.effort.value}
+            onChange={model.effort.onChange}
+          />
+        </div>
       ) : null}
     </div>
   )
@@ -391,39 +644,61 @@ function ModelSection({ model, close }: { model: ComposerModel; close: () => voi
 
 function ModeSection({ mode, close }: { mode: ComposerModeChoice; close: () => void }) {
   const [confirming, setConfirming] = useState(false)
+  const [hoveredMode, setHoveredMode] = useState<ComposerMode | null>(null)
+  const previewId = hoveredMode ?? mode.state.mode
+  const previewMeta = COMPOSER_MODES.find((item) => item.id === previewId)!
+  const previewBlocked =
+    previewId === 'edits' || previewId === 'auto' ? mode.state.autoBlocked : null
+
   const apply = (id: ComposerMode) => {
     close()
     mode.onChange(composerModeSettings(id, mode.sandbox))
   }
+
   return (
     <div className="composer-controls-section">
-      <div className="composer-popover-title">Mode</div>
-      <ul className="composer-popover-list">
-        {COMPOSER_MODES.map(({ id, label, description }) => {
+      <div className="composer-popover-title">Approval mode</div>
+      <div
+        className="composer-mode-segmented"
+        role="radiogroup"
+        aria-label="Approval mode"
+        onMouseLeave={() => setHoveredMode(null)}
+      >
+        {COMPOSER_MODES.map(({ id, label }) => {
           const blocked = id === 'edits' || id === 'auto' ? mode.state.autoBlocked : null
           const current = mode.state.mode === id
+          const warnAuto = id === 'auto' && autoNeedsConfirm(mode.sandbox)
           return (
-            <li key={id}>
-              <button
-                type="button"
-                className={current ? 'composer-popover-item selected' : 'composer-popover-item'}
-                aria-current={current || undefined}
-                disabled={mode.disabled || blocked !== null}
-                onClick={() => {
-                  if (current) close()
-                  else if (id === 'auto' && autoNeedsConfirm(mode.sandbox)) setConfirming(true)
-                  else apply(id)
-                }}
-              >
-                <span className="composer-mode-copy">
-                  <span>{label}</span>
-                  <span className="muted small">{blocked ?? description}</span>
-                </span>
-              </button>
-            </li>
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={current}
+              disabled={mode.disabled || blocked !== null}
+              className={[
+                'composer-mode-seg-btn',
+                current ? 'selected' : '',
+                warnAuto ? 'warn' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              onMouseEnter={() => setHoveredMode(id)}
+              onFocus={() => setHoveredMode(id)}
+              onClick={() => {
+                if (current) close()
+                else if (id === 'auto' && autoNeedsConfirm(mode.sandbox)) setConfirming(true)
+                else apply(id)
+              }}
+            >
+              <Icon name={warnAuto ? 'alert-circle' : MODE_ICON[id]} size={13} />
+              <span>{label}</span>
+            </button>
           )
         })}
-      </ul>
+      </div>
+      <p className="muted small composer-mode-preview" aria-live="polite">
+        <strong>{previewMeta.label}:</strong> {previewBlocked ?? previewMeta.description}
+      </p>
       {confirming ? (
         <div className="composer-mode-confirm" role="alert">
           <p className="small">
