@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button } from '../ui/index.js'
+import { Button, Icon } from '../ui/index.js'
 
 /** The text selected inside one assistant reply, and where the selection ends. */
 export function selectedReply(): { text: string; messageId: string; rect: DOMRect } | null {
@@ -17,10 +17,16 @@ export function selectedReply(): { text: string; messageId: string; rect: DOMRec
 }
 
 /**
- * The Quote button that follows a selection in a reply. Keyboard users have the
- * same action among each reply's buttons.
+ * Floating selection toolbar over assistant replies: Quote into the main
+ * composer or Ask in side chat without derailing the main thread.
  */
-export function QuoteSelection({ onQuote }: { onQuote: (text: string) => void }) {
+export function QuoteSelection({
+  onQuote,
+  onAskSideChat,
+}: {
+  onQuote: (text: string) => void
+  onAskSideChat?: (text: string) => void
+}) {
   const [found, setFound] = useState(selectedReply)
 
   useEffect(() => {
@@ -34,22 +40,44 @@ export function QuoteSelection({ onQuote }: { onQuote: (text: string) => void })
   }, [])
 
   if (!found || found.rect.bottom < 0 || found.rect.top > window.innerHeight) return null
+  const barWidth = onAskSideChat ? 228 : 96
   return (
-    <Button
-      size="sm"
+    <div
       className="quote-selection"
+      role="toolbar"
+      aria-label="Selection actions"
       style={{
-        top: Math.min(found.rect.bottom + 6, window.innerHeight - 40),
-        left: Math.max(8, Math.min(found.rect.right - 32, window.innerWidth - 80)),
-      }}
-      // Pressing the button must not drop the selection it quotes.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        onQuote(found.text)
-        window.getSelection()?.removeAllRanges()
+        top: Math.min(found.rect.bottom + 6, window.innerHeight - 44),
+        left: Math.max(8, Math.min(found.rect.right - 40, window.innerWidth - barWidth)),
       }}
     >
-      Quote
-    </Button>
+      <Button
+        size="sm"
+        variant="secondary"
+        // Pressing the button must not drop the selection it quotes.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          onQuote(found.text)
+          window.getSelection()?.removeAllRanges()
+        }}
+      >
+        <Icon name="message" size={13} />
+        <span>Quote</span>
+      </Button>
+      {onAskSideChat ? (
+        <Button
+          size="sm"
+          variant="primary"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onAskSideChat(found.text)
+            window.getSelection()?.removeAllRanges()
+          }}
+        >
+          <Icon name="sparkles" size={13} />
+          <span>Ask in side chat</span>
+        </Button>
+      ) : null}
+    </div>
   )
 }

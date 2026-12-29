@@ -209,13 +209,7 @@ export type WorkspacePanelTab =
 
 /** Views tucked into the condensed right workspace panel's "More" menu. */
 export function isWorkspaceMoreTab(tab: WorkspacePanelTab): boolean {
-  return (
-    tab === 'overview' ||
-    tab === 'side-chat' ||
-    tab === 'browser' ||
-    tab === 'desktop' ||
-    tab === 'artifacts'
-  )
+  return tab === 'overview' || tab === 'side-chat' || tab === 'desktop' || tab === 'artifacts'
 }
 
 /** Label shown on the right workspace panel's More menu trigger. */
@@ -225,8 +219,6 @@ export function workspaceMoreLabel(tab: WorkspacePanelTab, artifactsCount = 0): 
       return 'Overview'
     case 'side-chat':
       return 'Side chat'
-    case 'browser':
-      return 'Browser'
     case 'desktop':
       return 'Desktop'
     case 'artifacts':

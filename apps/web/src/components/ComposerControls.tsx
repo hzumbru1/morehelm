@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { Banner, Button, Popover, Switch, Tag } from '../ui/index.js'
+import { Banner, Button, Icon, Popover, Switch, Tag } from '../ui/index.js'
 
 export type ComposerEffort = 'low' | 'medium' | 'high'
 export type ComposerResponseStyle = 'concise' | 'normal' | 'detailed'
@@ -234,18 +234,7 @@ export function ComposerControls({
           title="Add files and options"
           disabled={disabled}
         >
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <Icon name="plus" size={16} />
         </button>
       }
     >
@@ -302,8 +291,20 @@ export function ComposerControls({
         ariaLabel="Tools for this chat"
         className="composer-controls-popover"
         trigger={
-          <button type="button" className="composer-chip-btn composer-tools-btn" disabled={disabled}>
-            {enabledConnectorsCount > 0 ? `Tools · ${enabledConnectorsCount}` : 'Tools'}
+          <button
+            type="button"
+            className={
+              enabledConnectorsCount > 0
+                ? 'composer-chip-btn composer-tools-btn active'
+                : 'composer-chip-btn composer-tools-btn'
+            }
+            disabled={disabled}
+          >
+            <Icon name="wrench" size={14} />
+            <span>Tools</span>
+            {enabledConnectorsCount > 0 ? (
+              <span className="composer-tools-count">{enabledConnectorsCount}</span>
+            ) : null}
             <span className="composer-caret" aria-hidden="true">
               ▾
             </span>

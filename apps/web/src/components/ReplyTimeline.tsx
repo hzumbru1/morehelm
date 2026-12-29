@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { MessagePart, MessageThinkingPart, MessageToolPart } from '@morehelm/shared'
 import { extractArtifacts, timelineText } from '@morehelm/shared'
@@ -12,6 +12,8 @@ import {
   stepKind,
 } from '../chat-activity.js'
 import type { ActivityGroup } from '../chat-activity.js'
+import { formatElapsedMs, shouldAutoExpandWorkGroup } from '../ux-wave2.js'
+import { StatusDot } from '../ui/index.js'
 import { computeUnifiedDiff, DiffView, editTargetPath } from './DiffView.js'
 
 type Live = 'running' | 'waiting'
@@ -56,18 +58,53 @@ export function ReplyTimeline({ parts, live, renderText }: ReplyTimelineProps) {
 }
 
 function Activity({ group, live }: { group: Pick<ActivityGroup, 'steps'>; live?: Live }) {
+  const autoExpand = shouldAutoExpandWorkGroup(group, live)
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const isOpen = userOpen ?? autoExpand
   // Build the body on first open: a reloaded chat can hold hundreds of closed lines.
-  const [opened, setOpened] = useState(false)
+  const [opened, setOpened] = useState(isOpen)
+  const startedAtRef = useRef<number | null>(live ? Date.now() : null)
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (autoExpand && userOpen === null) setOpened(true)
+  }, [autoExpand, userOpen])
+
+  useEffect(() => {
+    if (!live) {
+      if (startedAtRef.current !== null && elapsedMs === null) {
+        setElapsedMs(Date.now() - startedAtRef.current)
+      }
+      return
+    }
+    if (startedAtRef.current === null) startedAtRef.current = Date.now()
+    setElapsedMs(Date.now() - startedAtRef.current)
+    const timer = window.setInterval(() => {
+      if (startedAtRef.current !== null) {
+        setElapsedMs(Date.now() - startedAtRef.current)
+      }
+    }, 200)
+    return () => window.clearInterval(timer)
+  }, [live, elapsedMs])
+
   const line = describeGroup(group, live)
   const [only] = group.steps
   return (
     <details
       className={`step-line ${line.tone}`}
+      open={isOpen}
       onToggle={(event) => {
-        if (event.currentTarget.open) setOpened(true)
+        const nextOpen = event.currentTarget.open
+        setUserOpen(nextOpen)
+        if (nextOpen) setOpened(true)
       }}
     >
       <summary>
+        {line.tone === 'active' ? (
+          <StatusDot state={live === 'waiting' ? 'waiting' : 'working'} size="sm" />
+        ) : line.tone === 'failed' ? (
+          <StatusDot state="offline" size="sm" />
+        ) : null}
         <span className="step-line-label">{line.label}</span>
         {line.changes ? (
           <span className="step-line-changes">
@@ -76,6 +113,9 @@ function Activity({ group, live }: { group: Pick<ActivityGroup, 'steps'>; live?:
           </span>
         ) : null}
         {line.note ? <span className="step-line-outcome">{line.note}</span> : null}
+        {elapsedMs !== null && elapsedMs >= 100 ? (
+          <span className="step-line-elapsed">{formatElapsedMs(elapsedMs)}</span>
+        ) : null}
       </summary>
       {opened ? (
         <div className="step-line-body">

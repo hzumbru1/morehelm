@@ -26,7 +26,9 @@ import {
 import { SavedPromptManager } from './SavedPrompts.js'
 import { ProjectSharingDialog } from './ProjectSharing.js'
 import { ProjectCommandsCard } from './ProjectCommands.js'
-import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import type { ChatStatus } from '../chat-status.js'
+import { resolveProjectStatusDot } from '../ux-wave2.js'
+import { Banner, Button, ButtonGroup, EmptyState, Icon, SectionCard, StatusDot, Tag } from '../ui/index.js'
 
 /** The heading of a sidebar section, which opens and closes it. */
 export function SidebarSectionToggle({
@@ -59,11 +61,13 @@ export function SidebarSectionToggle({
 interface ProjectsPanelProps {
   projects: Project[]
   chatsByProject: Map<string, Conversation[]>
+  statuses?: Record<string, ChatStatus>
   renderChat: (conversation: Conversation) => ReactNode
   /** The open chat. Its project opens so the chat is in view. */
   selectedChat: Conversation | undefined
   activeProjectId: string | null
   onOpenProject: (id: string) => void
+  onNewChatInProject?: (projectId: string) => void
   /** Re-fetch the project list (after create). */
   onProjectsChanged: () => void
 }
@@ -71,10 +75,12 @@ interface ProjectsPanelProps {
 export function ProjectsPanel({
   projects,
   chatsByProject,
+  statuses = {},
   renderChat,
   selectedChat,
   activeProjectId,
   onOpenProject,
+  onNewChatInProject,
   onProjectsChanged,
 }: ProjectsPanelProps) {
   // Until someone opens or closes it, the section is open when there are projects.
@@ -185,9 +191,10 @@ export function ProjectsPanel({
               {projects.map((project) => {
                 const chats = chatsByProject.get(project.id) ?? []
                 const open = openProjects[project.id] ?? false
+                const rollupDot = !open ? resolveProjectStatusDot(chats, statuses) : null
                 return (
                   <li key={project.id}>
-                    <div className="sidebar-conv-row">
+                    <div className="sidebar-conv-row sidebar-project-row">
                       <button
                         type="button"
                         className={
@@ -204,7 +211,16 @@ export function ProjectsPanel({
                           <span className="sidebar-project-caret" aria-hidden="true">
                             {open ? '▾' : '▸'}
                           </span>
+                          <Icon name="folder" size={13} className="sidebar-project-icon" />
                           <span className="sidebar-conv-title">{project.name}</span>
+                          {rollupDot ? (
+                            <StatusDot
+                              state={rollupDot}
+                              size="sm"
+                              ariaLabel={`Activity in ${project.name}`}
+                              className="sidebar-project-dot"
+                            />
+                          ) : null}
                         </span>
                         <span className="sidebar-conv-sub sidebar-project-sub">
                           {chats.length} {chats.length === 1 ? 'chat' : 'chats'} ·{' '}
@@ -212,6 +228,22 @@ export function ProjectsPanel({
                           {project.attachmentCount === 1 ? 'file' : 'files'} · {project.shared ? 'Shared' : 'Private'}
                         </span>
                       </button>
+                      {onNewChatInProject ? (
+                        <span className="sidebar-project-count-slot">
+                          <span className="sidebar-project-count-num" aria-hidden="true">
+                            {chats.length}
+                          </span>
+                          <button
+                            type="button"
+                            className="sidebar-project-add-btn"
+                            aria-label={`New chat in ${project.name}`}
+                            title={`New chat in ${project.name}`}
+                            onClick={() => onNewChatInProject(project.id)}
+                          >
+                            <Icon name="plus" size={13} />
+                          </button>
+                        </span>
+                      ) : null}
                       <button
                         type="button"
                         className="sidebar-filter-btn"

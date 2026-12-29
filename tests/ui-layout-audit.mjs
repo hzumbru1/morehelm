@@ -1508,14 +1508,14 @@ async function main() {
 
     await page.send('Page.navigate', { url: baseUrl })
     await page.waitFor(
-      `document.body.textContent.includes('New conversation') || document.body.textContent.includes('Accept & continue')`,
+      `document.body.textContent.includes('New chat') || document.body.textContent.includes('Accept & continue')`,
       'authenticated workspace or legal gate',
     )
     const needsLegalGate = await page.eval(`document.body.textContent.includes('Accept & continue')`)
     if (needsLegalGate) {
       await page.eval(`document.querySelector('[role="dialog"] input[type="checkbox"]')?.click()`)
       await page.clickText('[role="dialog"] button', 'Accept & continue')
-      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('New conversation')`, 'legal gate dismissed')
+      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('New chat')`, 'legal gate dismissed')
     }
 
     // --- Desktop (1440x900) full sweep ---
@@ -1675,7 +1675,7 @@ async function main() {
     await page.clickText('[aria-label="Choose working directory"] button', 'Cancel')
     await page.sleep(150)
 
-    // Right Workspace Panel tabs: primary (Changes, Terminal, Files) + More menu (Overview, Browser, Desktop, Artifacts)
+    // Right Workspace Panel tabs: primary (Changes, Terminal, Files, Browser) + More menu (Overview, Side chat, Desktop, Artifacts)
     await page.clickText('.workspace-sidepanel [role="tab"]', 'Files')
     await page.sleep(250)
     await auditView(page, '05c2-workspace-files-desktop', results)
@@ -1684,9 +1684,7 @@ async function main() {
     await page.sleep(200)
     await auditView(page, '05c2b-workspace-diff-desktop', results)
 
-    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
-    await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open')
-    await page.clickText('[role="menuitem"]', 'Browser')
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Browser')
     await page.sleep(200)
     await auditView(page, '05l-workspace-browser-desktop', results)
 

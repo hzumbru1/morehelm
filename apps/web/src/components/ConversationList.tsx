@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Conversation, Device, Project } from '@morehelm/shared'
 import {
   conversationExportUrl,
@@ -11,6 +11,13 @@ import {
 import type { Member } from '../api.js'
 import { chatStatuses, type ChatStatus } from '../chat-status.js'
 import { getPinnedAt, groupSidebarChats } from '../sidebar-chats.js'
+import {
+  chatStatusToDot,
+  conversationBrandKey,
+  listDraftChatIds,
+  shouldRecedeThreadRow,
+} from '../ux-wave2.js'
+import { BrandIcon } from './BrandIcon.js'
 import { formatRelativeTime } from './MissionControl.js'
 import { ProjectsPanel, SidebarSectionToggle } from './Projects.js'
 import {
@@ -21,19 +28,14 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   EmptyState,
+  Icon,
+  StatusDot,
   Tag,
-  type TagTone,
+  Tooltip,
 } from '../ui/index.js'
 import { isWorktreeFolder } from './ChatWorktree.js'
 
 const STATUS_POLL_MS = 5_000
-
-const STATUS_TAGS: Record<ChatStatus, { label: string; tone: TagTone }> = {
-  working: { label: 'Working', tone: 'accent' },
-  waiting: { label: 'Waiting for you', tone: 'warn' },
-  unread: { label: 'New reply', tone: 'ok' },
-  failed: { label: 'Failed', tone: 'danger' },
-}
 
 /** Status per chat from the activity feed; what has been seen is kept in this browser. */
 function useChatStatuses(userId: string, viewingId: string | null, refreshKey: number) {
@@ -86,6 +88,7 @@ export interface ConversationListProps {
   /** The project whose page is open, or null. */
   activeProjectId: string | null
   onOpenProject: (id: string) => void
+  onNewChatInProject?: (projectId: string) => void
   onProjectsChanged: () => void
   selectedId: string | null
   onSelect: (id: string) => void
@@ -118,6 +121,7 @@ export function ConversationList({
   projects,
   activeProjectId,
   onOpenProject,
+  onNewChatInProject,
   onProjectsChanged,
   selectedId,
   onSelect,
@@ -138,6 +142,12 @@ export function ConversationList({
   const [shareTarget, setShareTarget] = useState<Conversation | null>(null)
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [inlineRenameId, setInlineRenameId] = useState<string | null>(null)
+  const [inlineRenameDraft, setInlineRenameDraft] = useState('')
+  const inlineCommitGuardRef = useRef(false)
+  const [draftChatIds, setDraftChatIds] = useState<Set<string>>(() =>
+    listDraftChatIds(currentUserId),
+  )
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const [members, setMembers] = useState<Member[] | null>(null)
@@ -146,6 +156,17 @@ export function ConversationList({
   const [needsYouOpen, setNeedsYouOpen] = useState(true)
   const [starredOpen, setStarredOpen] = useState(true)
   const [chatsOpen, setChatsOpen] = useState(true)
+
+  useEffect(() => {
+    const refreshDrafts = () => setDraftChatIds(listDraftChatIds(currentUserId))
+    refreshDrafts()
+    window.addEventListener('storage', refreshDrafts)
+    window.addEventListener('morehelm:draft-changed', refreshDrafts)
+    return () => {
+      window.removeEventListener('storage', refreshDrafts)
+      window.removeEventListener('morehelm:draft-changed', refreshDrafts)
+    }
+  }, [currentUserId, selectedId, statusKey])
 
   useEffect(() => {
     if (shareTarget === null || members !== null) return
@@ -233,7 +254,38 @@ export function ConversationList({
     document.body.removeChild(anchor)
   }
 
-  function renderConversationRow(conversation: Conversation, showProject = true) {
+  function beginInlineRename(conversation: Conversation) {
+    if (!onRename || actionBusy || conversation.userId !== currentUserId) return
+    inlineCommitGuardRef.current = false
+    setActionError('')
+    setInlineRenameId(conversation.id)
+    setInlineRenameDraft(conversation.title)
+  }
+
+  function cancelInlineRename() {
+    inlineCommitGuardRef.current = true
+    setInlineRenameId(null)
+    setInlineRenameDraft('')
+  }
+
+  async function commitInlineRename(conversation: Conversation) {
+    if (inlineCommitGuardRef.current || !onRename) return
+    inlineCommitGuardRef.current = true
+    const trimmed = inlineRenameDraft.trim()
+    setInlineRenameId(null)
+    if (!trimmed || trimmed === conversation.title) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await onRename(conversation.id, trimmed)
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  function renderConversationRow(conversation: Conversation, showProject = true, inNeedsYou = false) {
     const mayDelete = canDeleteAny || conversation.userId === currentUserId
     const isCreator = conversation.userId === currentUserId
     const isPinned = getPinnedAt(conversation) !== null
@@ -246,58 +298,144 @@ export function ConversationList({
     ).length
     const timeLabel = formatRelativeTime(conversation.updatedAt || conversation.createdAt)
     const status = statuses[conversation.id]
+    const statusMeta = status ? chatStatusToDot(status) : null
+    const isSelected = conversation.id === selectedId
+    const hasDraft = !isSelected && draftChatIds.has(conversation.id)
+    const receded = shouldRecedeThreadRow({ selected: isSelected, status, hasDraft })
+    const isInlineEditing = inlineRenameId === conversation.id
+
+    const folderShort = conversation.cwd
+      ? conversation.cwd.split(/[\\/]/).filter(Boolean).pop() ?? conversation.cwd
+      : null
+    const tooltipParts = [
+      dev,
+      proj,
+      folderShort ? `folder: ${folderShort}` : null,
+      conversation.model ? conversation.model.split('/').pop() : null,
+    ].filter(Boolean)
+    const tooltipText = tooltipParts.join(' · ')
+
+    const btnClass = [
+      'sidebar-conv-btn',
+      isSelected ? 'selected' : '',
+      receded ? 'receded' : '',
+      hasDraft ? 'has-draft' : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+
+    const rowButton = (
+      <button
+        type="button"
+        className={btnClass}
+        onClick={() => onSelect(conversation.id)}
+        onDoubleClick={() => {
+          if (isCreator && onRename) beginInlineRename(conversation)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'F2' && isCreator && onRename) {
+            event.preventDefault()
+            beginInlineRename(conversation)
+          }
+        }}
+      >
+        <span className="sidebar-conv-top">
+          {isPinned ? (
+            <Icon name="star" size={12} className="sidebar-conv-star" label="Starred" />
+          ) : (
+            <BrandIcon
+              name={conversationBrandKey(conversation)}
+              fallback="model"
+              size={12}
+              className="sidebar-conv-brand"
+            />
+          )}
+          <span className="sidebar-conv-title">{conversation.title}</span>
+          {timeLabel ? <span className="sidebar-conv-time">{timeLabel}</span> : null}
+        </span>
+        <span className="sidebar-conv-sub">
+          {inNeedsYou && statusMeta ? (
+            <>
+              <StatusDot state={statusMeta.state} size="sm" />
+              <span className={`sidebar-conv-status-text sidebar-conv-status-${statusMeta.tone}`}>
+                {statusMeta.label}
+              </span>
+              <span className="sidebar-conv-sep" aria-hidden="true">·</span>
+              <span className="sidebar-conv-device">{proj ?? dev}</span>
+            </>
+          ) : (
+            <>
+              {statusMeta ? (
+                <>
+                  <StatusDot state={statusMeta.state} size="sm" />
+                  <span className={`sidebar-conv-status-text sidebar-conv-status-${statusMeta.tone}`}>
+                    {statusMeta.label}
+                  </span>
+                  <span className="sidebar-conv-sep" aria-hidden="true">·</span>
+                </>
+              ) : null}
+              <span className="sidebar-conv-device">{dev}</span>
+              {hasDraft ? (
+                <Tag tone="accent" className="sidebar-conv-draft">
+                  Draft
+                </Tag>
+              ) : null}
+              {proj && !statusMeta && !hasDraft ? <Tag tone="neutral">{proj}</Tag> : null}
+              {conversation.sharedWithMe ? (
+                <Tag tone="accent" title="Shared with you — view only; fork to continue">
+                  Shared
+                </Tag>
+              ) : sharedCount > 0 ? (
+                <Tag tone="neutral" title="Shared with teammates (view only)">
+                  Shared
+                </Tag>
+              ) : null}
+              {conversation.coldArchivedAt ? (
+                <Tag
+                  tone="neutral"
+                  title="Compressed by retention; opening restores everything"
+                >
+                  Compressed
+                </Tag>
+              ) : null}
+            </>
+          )}
+        </span>
+      </button>
+    )
 
     return (
       <li key={conversation.id} className="sidebar-conv-row">
-        <button
-          type="button"
-          className={
-            conversation.id === selectedId
-              ? 'sidebar-conv-btn selected'
-              : 'sidebar-conv-btn'
-          }
-          onClick={() => onSelect(conversation.id)}
-        >
-          <span className="sidebar-conv-top">
-            {isPinned ? (
-              <svg
-                className="sidebar-conv-star"
-                viewBox="0 0 24 24"
-                width="12"
-                height="12"
-                fill="currentColor"
-                role="img"
-                aria-label="Starred"
-              >
-                <path d="M12 2.5l2.92 5.91 6.53.95-4.72 4.6 1.11 6.5L12 17.39 6.16 20.46l1.11-6.5-4.72-4.6 6.53-.95L12 2.5z" />
-              </svg>
-            ) : null}
-            <span className="sidebar-conv-title">{conversation.title}</span>
-            {timeLabel ? <span className="sidebar-conv-time">{timeLabel}</span> : null}
-          </span>
-          <span className="sidebar-conv-sub">
-            {status ? <Tag className="sidebar-conv-status" tone={STATUS_TAGS[status].tone}>{STATUS_TAGS[status].label}</Tag> : null}
-            <span className="sidebar-conv-device">{dev}</span>
-            {proj ? <Tag tone="neutral">{proj}</Tag> : null}
-            {conversation.sharedWithMe ? (
-              <Tag tone="accent" title="Shared with you — view only; fork to continue">
-                Shared
-              </Tag>
-            ) : sharedCount > 0 ? (
-              <Tag tone="neutral" title="Shared with teammates (view only)">
-                Shared
-              </Tag>
-            ) : null}
-            {conversation.coldArchivedAt ? (
-              <Tag
-                tone="neutral"
-                title="Compressed by retention; opening restores everything"
-              >
-                Compressed
-              </Tag>
-            ) : null}
-          </span>
-        </button>
+        {isInlineEditing ? (
+          <div className="sidebar-conv-rename-wrap">
+            <input
+              type="text"
+              className="sidebar-conv-rename-input"
+              aria-label={`Rename ${conversation.title}`}
+              maxLength={200}
+              value={inlineRenameDraft}
+              autoFocus
+              onFocus={(event) => event.currentTarget.select()}
+              onChange={(event) => setInlineRenameDraft(event.target.value)}
+              onBlur={() => void commitInlineRename(conversation)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitInlineRename(conversation)
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  cancelInlineRename()
+                }
+              }}
+            />
+          </div>
+        ) : tooltipText ? (
+          <Tooltip content={tooltipText} side="right">
+            {rowButton}
+          </Tooltip>
+        ) : (
+          rowButton
+        )}
         <DropdownMenu
           align="end"
           side="bottom"
@@ -324,13 +462,9 @@ export function ConversationList({
           {isCreator && onRename ? (
             <DropdownMenuItem
               disabled={actionBusy}
-              onSelect={() => {
-                setActionError('')
-                setRenameTarget(conversation)
-                setRenameDraft(conversation.title)
-              }}
+              onSelect={() => beginInlineRename(conversation)}
             >
-              Rename…
+              Rename
             </DropdownMenuItem>
           ) : null}
           {isCreator ? (
@@ -426,7 +560,7 @@ export function ConversationList({
           </div>
           {needsYouOpen ? (
             <ul className="sidebar-conv-list">
-              {groups.needsYou.map((c) => renderConversationRow(c, true))}
+              {groups.needsYou.map((c) => renderConversationRow(c, true, true))}
             </ul>
           ) : null}
         </section>
@@ -455,6 +589,7 @@ export function ConversationList({
         <ProjectsPanel
           projects={projects}
           chatsByProject={groups.byProject}
+          statuses={statuses}
           renderChat={(c) => renderConversationRow(c, false)}
           // A chat already visible in Needs you or Starred does not need its project expanded.
           selectedChat={
@@ -468,6 +603,7 @@ export function ConversationList({
           }
           activeProjectId={activeProjectId}
           onOpenProject={onOpenProject}
+          onNewChatInProject={onNewChatInProject}
           onProjectsChanged={onProjectsChanged}
         />
       </div>

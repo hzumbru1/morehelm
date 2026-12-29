@@ -17,6 +17,7 @@ import type {
   ComputerUseFirstAction,
   ConversationCheckpoint,
   Device,
+  DeviceAgentHealth,
   DeviceProviders,
   DeviceSandboxMode,
   DeviceSandboxNetwork,
@@ -56,6 +57,7 @@ import {
   createMemory,
   deleteAttachment,
   deleteMemory,
+  ensureCsrfToken,
   errorMessage,
   forkConversation,
   getActivepiecesStatus,
@@ -63,6 +65,7 @@ import {
   getBrowserBridgeStatus,
   getConversationContext,
   getDeviceAgents,
+  getDeviceGitStatus,
   getDeviceProviders,
   getPlanUsage,
   getMemories,
@@ -118,8 +121,18 @@ import {
   type WorkspacePanelTab,
 } from '../chat-behavior.js'
 import { appendSideChatToComposer } from '../side-chat.js'
-import { modelListNote } from '../device-state.js'
+import { deviceStatusDotState, modelListNote } from '../device-state.js'
+import {
+  STOP_LANDED_CLICK_GUARD_MS,
+  extractAutoSavedMemoriesFromEvent,
+  isStopClickGuarded,
+  reorderQueueItems,
+  translateDeviceOfflineError,
+  type AutoSavedMemoryChipItem,
+} from '../ux-wave2.js'
+import { AtAutocompleteMenu, SlashAutocompleteMenu } from './ComposerAutocomplete.js'
 import { BrandMark } from './BrandMark'
+import { QueuedPromptsTray } from './QueuedPromptsTray.js'
 import { DiffPreview, isDiffTool } from './DiffView.js'
 import { CopyButton } from './CopyButton.js'
 import { QuoteSelection, selectedReply } from './QuoteSelection.js'
@@ -172,7 +185,9 @@ import {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  Icon,
   ResizeHandle,
+  StatusDot,
   Tag,
   Textarea,
   Tooltip,
@@ -192,6 +207,11 @@ export interface InitialChatDraft {
 interface ChatProps {
   conversation: Conversation
   device: Device | null
+  deviceHealth?: Record<string, DeviceAgentHealth>
+  /** Signed-in user's initials for the user avatar tile (avoids duplicate "You" + "User"). */
+  userInitials?: string
+  /** Open Settings -> Account / Browser & memory from auto-saved memory chips. */
+  onOpenMemorySettings?: () => void
   /** Projects for the conversation assignment picker. */
   projects: Project[]
   onRunFinished: () => void
@@ -384,9 +404,9 @@ interface PermissionState {
 }
 
 
-/** Avatar tile for a message row: the MoreHelm mark for the assistant, a label tile
- *  for everyone else. System messages render without one (centred notice). */
-function MessageAvatar({ role }: { role: string }) {
+/** Avatar tile for a message row: the MoreHelm mark for the assistant, user initials
+ *  for user messages (avoiding duplicate "You" + "User"), and a label tile for tools. */
+function MessageAvatar({ role, initials }: { role: string; initials?: string }) {
   if (role === 'assistant') {
     return (
       <span className="msg-avatar assistant" aria-hidden="true">
@@ -402,9 +422,29 @@ function MessageAvatar({ role }: { role: string }) {
         : 'msg-avatar'
   return (
     <span className={avatarClass} aria-hidden="true">
-      {role === 'user' ? 'You' : role === 'tool' ? '{}' : role.slice(0, 1).toUpperCase()}
+      {role === 'user' ? (
+        initials ? initials : <Icon name="user" size={14} />
+      ) : role === 'tool' ? (
+        '{}'
+      ) : (
+        role.slice(0, 1).toUpperCase()
+      )}
     </span>
   )
+}
+
+function messageRoleLabel(role: string): string {
+  if (role === 'user') return 'You'
+  if (role === 'assistant') return 'MoreHelm'
+  if (role === 'system') return 'System'
+  return role
+}
+
+function formatMessageTime(iso: string | undefined): string {
+  if (!iso) return ''
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return parsed.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 
 /** After a run ends: how often, and how many times, to look for its saved reply. */
@@ -417,6 +457,9 @@ const RECONNECT_NOTICE_ATTEMPT = 6
 export function Chat({
   conversation,
   device,
+  deviceHealth = {},
+  userInitials,
+  onOpenMemorySettings,
   projects,
   onRunFinished,
   onModelChanged,
@@ -565,6 +608,9 @@ export function Chat({
   const [editingBusy, setEditingBusy] = useState(false)
   const [branchSwitchingId, setBranchSwitchingId] = useState<string | null>(null)
   const [pendingMemories, setPendingMemories] = useState<UserMemory[]>([])
+  const [autoSavedByMsgId, setAutoSavedByMsgId] = useState<Record<string, AutoSavedMemoryChipItem[]>>({})
+  const pendingAutoSavedRef = useRef<AutoSavedMemoryChipItem[]>([])
+  const [undoneMemoryIds, setUndoneMemoryIds] = useState<Set<string>>(() => new Set())
   const [memoryActionBusyId, setMemoryActionBusyId] = useState<string | null>(null)
   const [rememberDialogOpen, setRememberDialogOpen] = useState(false)
   const [rememberDraft, setRememberDraft] = useState('')
@@ -634,6 +680,24 @@ export function Chat({
     } catch (err) {
       setError(errorMessage(err))
       void refreshPendingMemories()
+    } finally {
+      setMemoryActionBusyId(null)
+    }
+  }
+
+  async function handleUndoAutoSavedMemories(items: readonly AutoSavedMemoryChipItem[]) {
+    if (memoryActionBusyId || items.length === 0) return
+    setMemoryActionBusyId(items[0]!.id)
+    try {
+      await Promise.all(items.map((item) => deleteMemory(item.id)))
+      setUndoneMemoryIds((prev) => {
+        const next = new Set(prev)
+        for (const item of items) next.add(item.id)
+        return next
+      })
+      setMemoryNotice(items.length === 1 ? 'Removed saved memory.' : `Removed ${items.length} saved memories.`)
+    } catch (err) {
+      setError(errorMessage(err))
     } finally {
       setMemoryActionBusyId(null)
     }
@@ -791,9 +855,16 @@ export function Chat({
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
   const [sideChatMounted, setSideChatMounted] = useState(false)
+  const [pendingSideChatQuote, setPendingSideChatQuote] = useState<{ text: string; nonce: number } | null>(null)
+  const [terminalActivated, setTerminalActivated] = useState(false)
+  const [browserActivated, setBrowserActivated] = useState(false)
+  const [gitChangedCount, setGitChangedCount] = useState(0)
   const [liveSuggestedPrompts, setLiveSuggestedPrompts] = useState<string[]>([])
   const [dismissedSuggestionsForId, setDismissedSuggestionsForId] = useState<string | null>(null)
   const pendingSuggestedPromptsRef = useRef<string[]>([])
+  const stopLandedAtRef = useRef<number | null>(null)
+  const stopGuardTimerRef = useRef<number | null>(null)
+  const [stopGuardActive, setStopGuardActive] = useState(false)
   // Saved commands each get their own shell, which stays while the panel is open.
   const [commandTerms, setCommandTerms] = useState<
     Array<{ id: string; name: string; run: number; input: string }>
@@ -840,6 +911,8 @@ export function Chat({
   function openWorkspaceTab(tab: WorkspaceRightTab) {
     if (tab === 'artifacts') userClosedArtifactsRef.current = false
     if (tab === 'side-chat') setSideChatMounted(true)
+    if (tab === 'terminal') setTerminalActivated(true)
+    if (tab === 'browser') setBrowserActivated(true)
     setWorkspaceTab(tab)
     setWorkspaceOpen(true)
   }
@@ -891,6 +964,13 @@ export function Chat({
       box?.setSelectionRange(box.value.length, box.value.length)
     })
   }
+  function handleAskInSideChat(selectedText: string) {
+    if (!canUseSideChat || !sideChatEphemeralAllowed) return
+    setPendingSideChatQuote({ text: selectedText, nonce: Date.now() })
+    setSideChatMounted(true)
+    setWorkspaceTab('side-chat')
+    setWorkspaceOpen(true)
+  }
   function handleSelectSuggestedPrompt(promptText: string, messageId: string) {
     setDismissedSuggestionsForId(messageId)
     setLiveSuggestedPrompts([])
@@ -924,8 +1004,17 @@ export function Chat({
   const [attachError, setAttachError] = useState('')
   const [attaching, setAttaching] = useState(false)
   useEffect(() => {
-    if (draftOwner) saveDraft(draftOwner, conversation.id, { text: input, attachments: pendingAttachments, comments: diffComments })
+    if (draftOwner) {
+      saveDraft(draftOwner, conversation.id, { text: input, attachments: pendingAttachments, comments: diffComments })
+      window.dispatchEvent(new Event('morehelm:draft-changed'))
+    }
   }, [draftOwner, conversation.id, input, pendingAttachments, diffComments])
+
+  useEffect(() => {
+    return () => {
+      if (stopGuardTimerRef.current !== null) window.clearTimeout(stopGuardTimerRef.current)
+    }
+  }, [])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   /** Bump to reload the file tree and git status after a run finishes. */
   const [filesRefreshKey, setFilesRefreshKey] = useState(0)
@@ -1830,17 +1919,102 @@ export function Chat({
     }
   }
 
-  /** Cancel one queued prompt; the server removes it and we drop it locally. */
+  /** Promote/steer one queued prompt: tries Wave 4A steer endpoint when running, falling back to sendQueuedPrompt. */
   async function handleSendQueued(item: QueuedPrompt) {
     if (queueBusyId) return
     setQueueBusyId(item.id)
     setError('')
     try {
+      if (running) {
+        const csrf = await ensureCsrfToken().catch(() => '')
+        const steerRes = await fetch(
+          `/api/conversations/${encodeURIComponent(conversation.id)}/queue/${encodeURIComponent(item.id)}/steer`,
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              ...(csrf ? { 'x-csrf-token': csrf } : {}),
+            },
+            body: '{}',
+          },
+        ).catch(() => null)
+        if (steerRes && steerRes.ok) {
+          const payload = (await steerRes.json().catch(() => null)) as
+            | { queuedPrompts?: QueuedPrompt[] }
+            | null
+          if (payload && Array.isArray(payload.queuedPrompts)) {
+            setQueuedPrompts(payload.queuedPrompts)
+          } else {
+            void reloadQueuedPrompts()
+          }
+          return
+        }
+        // Gracefully fall back to existing sendQueuedPrompt when Wave 4A steer endpoint is absent (404/405).
+        if (steerRes && steerRes.status !== 404 && steerRes.status !== 405) {
+          const data = (await steerRes.json().catch(() => null)) as { error?: string } | null
+          throw new Error(data?.error || `Could not steer queued prompt (HTTP ${steerRes.status})`)
+        }
+      }
       const result = await sendQueuedPrompt(conversation.id, item.id)
       setQueuedPrompts(result.queuedPrompts)
     } catch (err) {
       setError(errorMessage(err))
       void reloadQueuedPrompts()
+    } finally {
+      setQueueBusyId(null)
+    }
+  }
+
+  /** Reorder queued prompts locally and persist via Wave 4A reorder endpoint when available. */
+  async function handleReorderQueued(item: QueuedPrompt, direction: 'up' | 'down') {
+    if (queueBusyId) return
+    const nextOrder = reorderQueueItems(queuedPrompts, item.id, direction)
+    setQueuedPrompts(nextOrder)
+    const activeIds = nextOrder
+      .filter((entry) => entry.status === 'queued' || entry.status === 'paused')
+      .map((entry) => entry.id)
+    try {
+      const csrf = await ensureCsrfToken().catch(() => '')
+      const res = await fetch(
+        `/api/conversations/${encodeURIComponent(conversation.id)}/queue/reorder`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'content-type': 'application/json',
+            ...(csrf ? { 'x-csrf-token': csrf } : {}),
+          },
+          body: JSON.stringify({ itemIds: activeIds }),
+        },
+      ).catch(() => null)
+      if (res && res.ok) {
+        const data = (await res.json().catch(() => null)) as { queuedPrompts?: QueuedPrompt[] } | null
+        if (data && Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts)
+      }
+    } catch {
+      /* keep local order if endpoint is unavailable */
+    }
+  }
+
+  /** Pull a queued prompt back into the main composer so the user can edit and resend/requeue it. */
+  async function handleEditQueued(item: QueuedPrompt) {
+    if (queueBusyId) return
+    setQueueBusyId(item.id)
+    setError('')
+    try {
+      await cancelQueuedPrompt(conversation.id, item.id)
+      waitingIdsRef.current = waitingIdsRef.current.filter((id) => id !== item.id)
+      setQueuedPrompts((current) => current.filter((entry) => entry.id !== item.id))
+      setInput((current) => restoredDraft(item.text, current))
+      requestAnimationFrame(() => {
+        const box = composerRef.current
+        if (!box) return
+        box.focus()
+        box.setSelectionRange(box.value.length, box.value.length)
+      })
+    } catch (err) {
+      setError(errorMessage(err))
     } finally {
       setQueueBusyId(null)
     }
@@ -1970,11 +2144,14 @@ export function Chat({
     const content = timelineText(parts)
     const suggestedPrompts = pendingSuggestedPromptsRef.current
     pendingSuggestedPromptsRef.current = []
+    const autoSavedForTurn = pendingAutoSavedRef.current
+    pendingAutoSavedRef.current = []
     replyRef.current = EMPTY_REPLY_TIMELINE
     setLiveParts([])
     if (content.trim().length > 0 || timelineHasSteps(parts)) {
+      const localId = `local-assistant-${Date.now()}`
       const message: ChatMessage = {
-        id: `local-assistant-${Date.now()}`,
+        id: localId,
         conversationId: conversation.id,
         role: 'assistant',
         content,
@@ -1984,6 +2161,9 @@ export function Chat({
       }
       setMessages((current) => [...current, message])
       pendingReplyRef.current = { message, attempts: 0 }
+      if (autoSavedForTurn.length > 0) {
+        setAutoSavedByMsgId((prev) => ({ ...prev, [localId]: autoSavedForTurn }))
+      }
     }
     setCompacting(false)
     void reloadMessages()
@@ -2077,6 +2257,10 @@ export function Chat({
         pendingSuggestedPromptsRef.current = nextPrompts
         setLiveSuggestedPrompts(nextPrompts)
         setDismissedSuggestionsForId(null)
+        const doneMemories = extractAutoSavedMemoriesFromEvent(event)
+        if (doneMemories.length > 0) {
+          pendingAutoSavedRef.current = [...pendingAutoSavedRef.current, ...doneMemories]
+        }
         finishRun()
         break
       }
@@ -2086,6 +2270,20 @@ export function Chat({
         setError(event.message)
         finishRun()
         break
+      default: {
+        // Wave 4A live `{ type: 'memory.saved', memories: SavedMemoryNotice[] }` event.
+        const raw = event as { type?: string; memories?: unknown[] }
+        if (raw.type === 'memory.saved') {
+          const saved = extractAutoSavedMemoriesFromEvent(raw)
+          if (saved.length > 0) {
+            pendingAutoSavedRef.current = [...pendingAutoSavedRef.current, ...saved]
+          }
+          if (Array.isArray(raw.memories) && raw.memories.some((m) => (m as { enabled?: boolean })?.enabled === false)) {
+            void refreshPendingMemories()
+          }
+        }
+        break
+      }
     }
   }
 
@@ -2419,6 +2617,7 @@ export function Chat({
 
   async function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isStopClickGuarded(stopLandedAtRef.current, Date.now())) return
     const text = input.trim()
     const attachments = pendingAttachments
     const action = composerSubmitAction({
@@ -2649,7 +2848,16 @@ export function Chat({
       }
     }
     // The next prompt, or another chat, may already be running here.
-    if (turnSeqRef.current === turn && streamGenerationRef.current === generation) finishRun()
+    if (turnSeqRef.current === turn && streamGenerationRef.current === generation) {
+      stopLandedAtRef.current = Date.now()
+      setStopGuardActive(true)
+      if (stopGuardTimerRef.current !== null) window.clearTimeout(stopGuardTimerRef.current)
+      stopGuardTimerRef.current = window.setTimeout(() => {
+        stopGuardTimerRef.current = null
+        setStopGuardActive(false)
+      }, STOP_LANDED_CLICK_GUARD_MS)
+      finishRun()
+    }
   }
 
   async function handlePermission(optionId: string, options?: { allowForChat?: boolean }) {
@@ -3187,6 +3395,28 @@ export function Chat({
       </span>
     ) : undefined
 
+  const activeDeviceDotState = device
+    ? deviceStatusDotState(device, deviceHealth[device.id])
+    : 'idle'
+  const terminalIsActive = terminalActivated || commandTerms.length > 0
+  const browserIsActive = browserActivated || Boolean(previewUrl)
+
+  useEffect(() => {
+    if (!workspaceOpen || !canShowDiffTab || !device) return
+    if (device.kind === 'local' && !conversation.cwd?.trim()) return
+    let cancelled = false
+    getDeviceGitStatus(device.id, conversation.cwd)
+      .then((res) => {
+        if (!cancelled) setGitChangedCount(res.isRepo ? res.files.length : 0)
+      })
+      .catch(() => {
+        /* keep previous count */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceOpen, canShowDiffTab, device, conversation.cwd, filesRefreshKey])
+
   return (
     <div
       className={
@@ -3211,35 +3441,28 @@ export function Chat({
                 aria-label="Open workspace menu"
                 onClick={onOpenSidebar}
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="18"
-                  height="18"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="4" width="18" height="16" />
-                  <path d="M9 4v16" />
-                </svg>
+                <Icon name="panel-left" size={18} />
               </button>
             </Tooltip>
           ) : null}
           <span className="chat-topbar-breadcrumb">
+            <StatusDot state={activeDeviceDotState} size="sm" />
             <span className="chat-topbar-device">{device?.name ?? 'Unknown device'}</span>
             <span className="chat-topbar-sep" aria-hidden="true">/</span>
             <h1 className="chat-topbar-title">{conversation.title}</h1>
           </span>
+          {deviceSandbox !== 'none' ? (
+            <Tag tone="ok" className="chat-topbar-sandbox">
+              <Icon name="shield" size={12} />
+              <span>{deviceSandbox === 'read-only' ? 'Read-only' : 'Sandboxed'}</span>
+            </Tag>
+          ) : null}
           {running ? (
             <span className="chat-status" title="Agent run in progress">
-              <span className="dot online" aria-hidden="true" />
-              <span className="muted small">running</span>
+              <StatusDot state="working" size="sm" label="Running" />
             </span>
           ) : null}
-          {conversation.ephemeral ? <Tag tone="accent">Temporary</Tag> : null}
+          {conversation.ephemeral ? <Tag tone="accent">Private</Tag> : null}
           {conversation.sharedWithMe ? <Tag tone="neutral">Shared</Tag> : null}
           {conversation.archivedAt ? <Tag tone="warn">Archived</Tag> : null}
           <ChatWorktree conversation={conversation} running={running} onCwdChanged={onCwdChanged} onError={setError} />
@@ -3273,7 +3496,7 @@ export function Chat({
           ) : null}
 
           {canUseSideChat ? (
-            <Tooltip content="Open side chat scratchpad (temporary aside thread)" side="bottom">
+            <Tooltip content="Open side chat scratchpad (private aside thread)" side="bottom">
               <button
                 type="button"
                 className={
@@ -3285,20 +3508,7 @@ export function Chat({
                 aria-pressed={workspaceOpen && workspaceTab === 'side-chat'}
                 onClick={handleToggleSideChat}
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="17"
-                  height="17"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                  <path d="M9 10h6" />
-                </svg>
+                <Icon name="message" size={16} />
                 <span className="chat-topbar-label">Side chat</span>
               </button>
             </Tooltip>
@@ -3315,17 +3525,7 @@ export function Chat({
                 aria-label="Conversation options"
                 title="Conversation options (context, folder, project, export)"
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="18"
-                  height="18"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <circle cx="5" cy="12" r="1.7" />
-                  <circle cx="12" cy="12" r="1.7" />
-                  <circle cx="19" cy="12" r="1.7" />
-                </svg>
+                <Icon name="more-horizontal" size={18} />
               </button>
             }
           >
@@ -3401,20 +3601,7 @@ export function Chat({
                 }
               }}
             >
-              <svg
-                viewBox="0 0 24 24"
-                width="18"
-                height="18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="3" y="4" width="18" height="16" />
-                <path d="M15 4v16" />
-              </svg>
+              <Icon name="panel-right" size={18} />
               {totalArtifactsCount > 0 ? (
                 <span className="chat-topbar-count" aria-hidden="true">
                   {totalArtifactsCount}
@@ -3438,8 +3625,7 @@ export function Chat({
             ) : null
           }
         >
-          <strong>Temporary chat</strong> — the transcript isn&apos;t saved, searchable, or in
-          Mission Control, and it&apos;s gone when closed. Only token usage counts persist.
+          <strong>Private chat</strong> · Not saved or searchable.
         </Banner>
       ) : null}
       {conversation.archivedAt ? (
@@ -3576,13 +3762,25 @@ export function Chat({
           ]
             .filter(Boolean)
             .join(' ')
+          const persistedSavedMemories = extractAutoSavedMemoriesFromEvent(message)
+          const liveSavedMemories = autoSavedByMsgId[message.id] ?? []
+          const savedMemoriesForMessage = [
+            ...persistedSavedMemories,
+            ...liveSavedMemories.filter(
+              (item) => !persistedSavedMemories.some((existing) => existing.id === item.id),
+            ),
+          ].filter((item) => !undoneMemoryIds.has(item.id))
+          const msgTime = formatMessageTime(message.createdAt)
           return (
           <Fragment key={message.id}>
             <article id={`message-${message.id}`} className={articleClass}>
-              {message.role !== 'system' ? <MessageAvatar role={message.role} /> : null}
+              {message.role !== 'system' ? (
+                <MessageAvatar role={message.role} initials={userInitials} />
+              ) : null}
               <div className="msg-body">
                 <div className="msg-head">
-                  <span className="msg-role">{message.role}</span>
+                  <span className="msg-role">{messageRoleLabel(message.role)}</span>
+                  {msgTime ? <span className="msg-time">{msgTime}</span> : null}
                   {message.toolName && message.toolName !== 'switch_agent' ? <Tag tone="neutral">{message.toolName}</Tag> : null}
                   {message.rewound ? (
                     <Tag
@@ -3837,7 +4035,10 @@ export function Chat({
                       role="group"
                       aria-label="Suggested follow-up prompts"
                     >
-                      <span className="msg-suggested-label">Suggested next</span>
+                      <span className="msg-suggested-label">
+                        <Icon name="sparkles" size={13} />
+                        <span>Suggested next</span>
+                      </span>
                       <div className="msg-suggested-list">
                         {suggestions.slice(0, 3).map((promptText) => (
                           <button
@@ -3846,13 +4047,44 @@ export function Chat({
                             className="msg-suggested-chip"
                             onClick={() => handleSelectSuggestedPrompt(promptText, message.id)}
                           >
-                            {promptText}
+                            <span>{promptText}</span>
+                            <Icon name="arrow-right" size={13} className="msg-suggested-arrow" />
                           </button>
                         ))}
                       </div>
                     </div>
                   )
                 })()}
+                {message.role === 'assistant' && savedMemoriesForMessage.length > 0 && ownsSavedChat ? (
+                  <div className="msg-memory-saved" role="status">
+                    <Icon name="sparkles" size={13} className="msg-memory-saved-icon" />
+                    <span
+                      className="msg-memory-saved-text"
+                      title={savedMemoriesForMessage.map((item) => item.content).join(' · ')}
+                    >
+                      {savedMemoriesForMessage.length === 1
+                        ? `Saved to memory: ${savedMemoriesForMessage[0]!.content}`
+                        : `Saved ${savedMemoriesForMessage.length} items to memory`}
+                    </span>
+                    <button
+                      type="button"
+                      className="msg-memory-saved-action"
+                      disabled={memoryActionBusyId !== null}
+                      onClick={() => void handleUndoAutoSavedMemories(savedMemoriesForMessage)}
+                    >
+                      Undo
+                    </button>
+                    {onOpenMemorySettings ? (
+                      <button
+                        type="button"
+                        className="msg-memory-saved-action"
+                        onClick={onOpenMemorySettings}
+                      >
+                        Manage
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {(changesUnder.get(message.id) ?? []).map((checkpoint) => (
                   <ReplyChangesCard
                     key={checkpoint.id}
@@ -3961,7 +4193,7 @@ export function Chat({
             <MessageAvatar role="assistant" />
             <div className="msg-body">
               <div className="msg-head">
-                <span className="msg-role">assistant</span>
+                <span className="msg-role">MoreHelm</span>
               </div>
               <ReplyTimeline
                 parts={liveParts}
@@ -4125,64 +4357,27 @@ export function Chat({
 
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
 
-        {queuedPrompts.map((item) => {
-          const waiting = item.status === 'queued' || item.status === 'paused'
-          return (
-            <article key={item.id} className="message user queued">
-              <MessageAvatar role="user" />
-              <div className="msg-body">
-                <div className="msg-head">
-                  <span className="msg-role">user</span>
-                  <span
-                    className="badge"
-                    title={
-                      waiting
-                        ? `Queued at ${new Date(item.createdAt).toLocaleString()}; expires ${new Date(item.expiresAt).toLocaleString()}`
-                        : (item.error ?? undefined)
-                    }
-                  >
-                    {item.status === 'paused'
-                      ? 'Paused, because the reply was stopped'
-                      : item.status === 'expired'
-                        ? 'Expired, not sent'
-                        : item.status === 'failed'
-                          ? `Could not send${item.error ? `: ${item.error}` : ''}`
-                          : running
-                            ? 'Queued, sends when this reply finishes'
-                            : `Queued, waiting for ${device?.name ?? 'the device'}`}
-                  </span>
-                </div>
-                <div className="msg-content">{item.text}</div>
-                {waiting && !conversation.sharedWithMe ? (
-                  <div className="queued-actions">
-                    <Button
-                      size="sm"
-                      disabled={queueBusyId !== null}
-                      title={
-                        running
-                          ? 'The agent cannot take a message mid-reply, so this stops the reply and sends now'
-                          : undefined
-                      }
-                      onClick={() => void handleSendQueued(item)}
-                    >
-                      {running ? 'Stop and send now' : 'Send now'}
+        {error ? (() => {
+          const offline = translateDeviceOfflineError(error, device?.name)
+          if (offline) {
+            return (
+              <Banner
+                tone="warn"
+                role="alert"
+                action={
+                  onOpenDevices ? (
+                    <Button variant="secondary" size="sm" onClick={onOpenDevices}>
+                      Open Devices
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={queueBusyId !== null}
-                      onClick={() => void handleCancelQueued(item)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </article>
-          )
-        })}
-
-        {error ? <div className="error">{error}</div> : null}
+                  ) : undefined
+                }
+              >
+                {offline.friendly}
+              </Banner>
+            )
+          }
+          return <div className="error">{error}</div>
+        })() : null}
 
         <div ref={bottomRef} />
         </div>
@@ -4241,7 +4436,23 @@ export function Chat({
         </div>
       ) : (
       <div className="composer-shell">
-      <QuoteSelection onQuote={quoteReply} />
+      <QuoteSelection
+        onQuote={quoteReply}
+        onAskSideChat={
+          canUseSideChat && sideChatEphemeralAllowed ? handleAskInSideChat : undefined
+        }
+      />
+      <QueuedPromptsTray
+        items={queuedPrompts}
+        running={running}
+        readOnly={Boolean(conversation.sharedWithMe)}
+        busyId={queueBusyId}
+        deviceName={device?.name}
+        onSteer={(item) => void handleSendQueued(item)}
+        onReorder={(item, dir) => void handleReorderQueued(item, dir)}
+        onEdit={(item) => void handleEditQueued(item)}
+        onCancel={(item) => void handleCancelQueued(item)}
+      />
       {droppedFolderPath ? (
         <Banner
           tone="accent"
@@ -4444,43 +4655,17 @@ export function Chat({
         />
 
         {slashOpen ? (
-          <ul className="slash-menu" role="listbox" aria-label="Slash commands, prompts, skills, and plugins">
-            {slashMatches.map((item, index) => (
-              <li key={item.key}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={index === Math.min(slashIndex, slashMatches.length - 1)}
-                  className={index === Math.min(slashIndex, slashMatches.length - 1) ? 'slash-item active' : 'slash-item'}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectSlashItem(item)}
-                >
-                  <span className="slash-name">/{item.trigger}</span>
-                  {item.description ? <span className="muted small">{item.description}</span> : null}
-                  <span className="slash-scope">{item.badge}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <SlashAutocompleteMenu
+            items={slashMatches}
+            activeIndex={slashIndex}
+            onSelect={selectSlashItem}
+          />
         ) : atOpen ? (
-          <ul className="slash-menu" role="listbox" aria-label="Mention skills, plugins, and MCP servers">
-            {atMatches.map((item, index) => (
-              <li key={item.key}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={index === Math.min(atIndex, atMatches.length - 1)}
-                  className={index === Math.min(atIndex, atMatches.length - 1) ? 'slash-item active' : 'slash-item'}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => selectAtMention(item)}
-                >
-                  <span className="slash-name">@{item.slug}</span>
-                  <span className="muted small">{item.label}</span>
-                  <span className="slash-scope">{item.badge}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <AtAutocompleteMenu
+            items={atMatches}
+            activeIndex={atIndex}
+            onSelect={selectAtMention}
+          />
         ) : null}
 
         {modelSelection ? (
@@ -4501,10 +4686,10 @@ export function Chat({
             conversation.archivedAt
               ? 'Restore this conversation to send new messages'
               : planMode
-                ? 'Plan with the agent… (plan mode: no file edits or terminal commands)'
+                ? 'Plan with the agent… (read-only)'
                 : running && !conversation.ephemeral
-                  ? 'Add a follow-up… (Enter queues it behind this reply)'
-                  : 'Message MoreHelm… (Enter sends, Shift+Enter adds a line)'
+                  ? 'Queue a follow-up…'
+                  : 'Ask anything…'
           }
           disabled={Boolean(conversation.archivedAt)}
           value={input}
@@ -4580,23 +4765,23 @@ export function Chat({
               disabled={Boolean(conversation.archivedAt)}
               where={{
                 name: device?.name ?? 'Unknown device',
-                status: device?.status ?? 'unknown',
+                status: activeDeviceDotState,
                 sandbox: deviceSandbox,
                 computers: runnableForkDevices.map((candidate) => ({
                   id: candidate.id,
                   name: candidate.name,
-                  status: candidate.status,
+                  status: deviceStatusDotState(candidate, deviceHealth[candidate.id]),
                   current: candidate.id === conversation.deviceId,
                   hint: candidate.id === conversation.deviceId ? 'This chat' : 'New chat',
                 })),
-                note: 'A chat stays on one computer. Choosing another starts a new chat there.',
+                note: 'A chat stays on one device. Choosing another starts a new chat there.',
                 onPick: (id) => onStartNewChatOnDevice?.(id),
                 folder: cwd.trim(),
                 onPickFolder:
                   canPickFolder && device && !conversation.ephemeral && !cwdBusy && !running
                     ? () => setFolderPickerOpen(true)
                     : undefined,
-                actions: onOpenDevices ? [{ label: 'Manage computers…', onSelect: onOpenDevices }] : [],
+                actions: onOpenDevices ? [{ label: 'Manage devices…', onSelect: onOpenDevices }] : [],
               }}
               model={
                 conversation.harness !== 'mock'
@@ -4680,6 +4865,7 @@ export function Chat({
                 aria-label={running ? 'Queue message' : 'Send'}
                 title={running ? 'Queue behind this reply' : 'Send message'}
                 disabled={
+                  stopGuardActive ||
                   Boolean(conversation.archivedAt) ||
                   (!input.trim() && pendingAttachments.length === 0 && diffComments.length === 0)
                 }
@@ -4728,9 +4914,13 @@ export function Chat({
                     role="tab"
                     aria-selected={workspaceTab === 'diff'}
                     className={workspaceTab === 'diff' ? 'workspace-tab active' : 'workspace-tab'}
-                    onClick={() => setWorkspaceTab('diff')}
+                    onClick={() => openWorkspaceTab('diff')}
                   >
-                    Changes
+                    <Icon name="diff" size={14} />
+                    <span>Changes</span>
+                    {gitChangedCount > 0 ? (
+                      <span className="workspace-tab-count">{gitChangedCount}</span>
+                    ) : null}
                   </button>
                 ) : null}
                 {terminalAvailable && device ? (
@@ -4739,9 +4929,11 @@ export function Chat({
                     role="tab"
                     aria-selected={workspaceTab === 'terminal'}
                     className={workspaceTab === 'terminal' ? 'workspace-tab active' : 'workspace-tab'}
-                    onClick={() => setWorkspaceTab('terminal')}
+                    onClick={() => openWorkspaceTab('terminal')}
                   >
-                    Terminal
+                    <Icon name="terminal" size={14} />
+                    <span>Terminal</span>
+                    {terminalIsActive ? <StatusDot state="ready" size="sm" /> : null}
                   </button>
                 ) : null}
                 {canShowFilesTab ? (
@@ -4750,9 +4942,23 @@ export function Chat({
                     role="tab"
                     aria-selected={workspaceTab === 'files'}
                     className={workspaceTab === 'files' ? 'workspace-tab active' : 'workspace-tab'}
-                    onClick={() => setWorkspaceTab('files')}
+                    onClick={() => openWorkspaceTab('files')}
                   >
-                    Files
+                    <Icon name="file-text" size={14} />
+                    <span>Files</span>
+                  </button>
+                ) : null}
+                {browserAvailable && device ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'browser'}
+                    className={workspaceTab === 'browser' ? 'workspace-tab active' : 'workspace-tab'}
+                    onClick={() => openWorkspaceTab('browser')}
+                  >
+                    <Icon name="globe" size={14} />
+                    <span>Browser</span>
+                    {browserIsActive ? <StatusDot state="ready" size="sm" /> : null}
                   </button>
                 ) : null}
               </div>
@@ -4775,6 +4981,9 @@ export function Chat({
                     }
                   >
                     <span>{workspaceMoreLabel(workspaceTab, totalArtifactsCount)}</span>
+                    {sideChatMounted && workspaceTab !== 'side-chat' ? (
+                      <StatusDot state="ready" size="sm" />
+                    ) : null}
                     <span className="workspace-more-caret" aria-hidden="true">
                       ▾
                     </span>
@@ -4785,7 +4994,10 @@ export function Chat({
                   className={workspaceTab === 'overview' ? 'workspace-more-item active' : 'workspace-more-item'}
                   onSelect={() => openWorkspaceTab('overview')}
                 >
-                  <span>Overview</span>
+                  <span className="workspace-more-item-lead">
+                    <Icon name="sliders" size={14} />
+                    <span>Overview</span>
+                  </span>
                   {workspaceTab === 'overview' ? (
                     <span className="workspace-more-check" aria-hidden="true">
                       ✓
@@ -4797,21 +5009,12 @@ export function Chat({
                     className={workspaceTab === 'side-chat' ? 'workspace-more-item active' : 'workspace-more-item'}
                     onSelect={() => openWorkspaceTab('side-chat')}
                   >
-                    <span>Side chat</span>
+                    <span className="workspace-more-item-lead">
+                      <Icon name="message" size={14} />
+                      <span>Side chat</span>
+                      {sideChatMounted ? <StatusDot state="ready" size="sm" /> : null}
+                    </span>
                     {workspaceTab === 'side-chat' ? (
-                      <span className="workspace-more-check" aria-hidden="true">
-                        ✓
-                      </span>
-                    ) : null}
-                  </DropdownMenuItem>
-                ) : null}
-                {browserAvailable && device ? (
-                  <DropdownMenuItem
-                    className={workspaceTab === 'browser' ? 'workspace-more-item active' : 'workspace-more-item'}
-                    onSelect={() => openWorkspaceTab('browser')}
-                  >
-                    <span>Browser</span>
-                    {workspaceTab === 'browser' ? (
                       <span className="workspace-more-check" aria-hidden="true">
                         ✓
                       </span>
@@ -4823,7 +5026,10 @@ export function Chat({
                     className={workspaceTab === 'desktop' ? 'workspace-more-item active' : 'workspace-more-item'}
                     onSelect={() => openWorkspaceTab('desktop')}
                   >
-                    <span>Desktop</span>
+                    <span className="workspace-more-item-lead">
+                      <Icon name="laptop" size={14} />
+                      <span>Desktop</span>
+                    </span>
                     {workspaceTab === 'desktop' ? (
                       <span className="workspace-more-check" aria-hidden="true">
                         ✓
@@ -4835,8 +5041,11 @@ export function Chat({
                   className={workspaceTab === 'artifacts' ? 'workspace-more-item active' : 'workspace-more-item'}
                   onSelect={() => openWorkspaceTab('artifacts')}
                 >
-                  <span>
-                    Artifacts{totalArtifactsCount > 0 ? ` (${totalArtifactsCount})` : ''}
+                  <span className="workspace-more-item-lead">
+                    <Icon name="layers" size={14} />
+                    <span>
+                      Artifacts{totalArtifactsCount > 0 ? ` (${totalArtifactsCount})` : ''}
+                    </span>
                   </span>
                   {workspaceTab === 'artifacts' ? (
                     <span className="workspace-more-check" aria-hidden="true">
@@ -4847,6 +5056,18 @@ export function Chat({
               </DropdownMenu>
             </div>
             <div className="workspace-sidepanel-controls">
+              {workspaceTab === 'diff' || workspaceTab === 'files' ? (
+                <Tooltip content="Refresh" side="bottom">
+                  <button
+                    type="button"
+                    className="chat-topbar-btn"
+                    aria-label="Refresh workspace view"
+                    onClick={() => setFilesRefreshKey((key) => key + 1)}
+                  >
+                    <Icon name="refresh" size={15} />
+                  </button>
+                </Tooltip>
+              ) : null}
               <Tooltip
                 content={workspaceExpanded ? 'Restore split view' : 'Expand workspace panel'}
                 side="bottom"
@@ -4857,7 +5078,7 @@ export function Chat({
                   aria-label={workspaceExpanded ? 'Restore split view' : 'Expand workspace panel'}
                   onClick={() => setWorkspaceExpanded((v) => !v)}
                 >
-                  {workspaceExpanded ? '⇥' : '⇤'}
+                  <Icon name={workspaceExpanded ? 'panel-right' : 'external-link'} size={15} />
                 </button>
               </Tooltip>
               <button
@@ -4867,7 +5088,7 @@ export function Chat({
                 title="Close workspace panel"
                 onClick={handleCloseWorkspacePanel}
               >
-                ×
+                <Icon name="x" size={15} />
               </button>
             </div>
           </div>
@@ -4882,6 +5103,9 @@ export function Chat({
                   ephemeralAllowed={sideChatEphemeralAllowed}
                   onInsertIntoComposer={handleInsertFromSideChat}
                   onClose={handleCloseSideChat}
+                  embedded
+                  pendingQuote={pendingSideChatQuote}
+                  onPendingQuoteConsumed={() => setPendingSideChatQuote(null)}
                 />
               </div>
             ) : null}
@@ -5053,6 +5277,7 @@ export function Chat({
                   rootPath={conversation.cwd}
                   refreshKey={filesRefreshKey}
                   onClose={() => setWorkspaceOpen(false)}
+                  embedded
                 />
               )
             ) : workspaceTab === 'diff' && device && canShowDiffTab ? (
@@ -5063,6 +5288,9 @@ export function Chat({
                 refreshKey={filesRefreshKey}
                 onClose={() => setWorkspaceOpen(false)}
                 onComment={canComment ? addDiffComment : undefined}
+                embedded
+                onChangedCountChange={setGitChangedCount}
+                onOpenDevices={onOpenDevices}
               />
             ) : workspaceTab === 'browser' && device && browserAvailable ? (
               <BrowserPanel
@@ -5552,46 +5780,59 @@ function CheckpointEntry({
 }: CheckpointEntryProps) {
   const { summary } = checkpoint
   const total = summary.modified + summary.created + summary.deleted + summary.uncheckpointed
-  // Entries are persisted only when the run finishes; without a
-  // finishedAt the checkpoint has nothing captured yet (its run is
-  // still going, or the hub stopped mid-run), so say so instead of
-  // presenting it as an empty-but-rewindable checkpoint.
   const unfinished = !checkpoint.finishedAt
+  const timeShort = formatMessageTime(checkpoint.createdAt)
+  const fileSummary = unfinished
+    ? 'Incomplete'
+    : total === 0
+      ? 'No file changes'
+      : [
+          summary.modified > 0 ? `${summary.modified} edited` : null,
+          summary.created > 0 ? `${summary.created} created` : null,
+          summary.deleted > 0 ? `${summary.deleted} deleted` : null,
+          summary.uncheckpointed > 0 ? `${summary.uncheckpointed} uncaptured` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+
   return (
-    <div className="checkpoint-entry">
+    <div className={total === 0 && !confirming ? 'checkpoint-entry checkpoint-slim' : 'checkpoint-entry'}>
       <div className="checkpoint-head">
-        <span className="checkpoint-title">Checkpoint</span>
-        <span className="muted small">{new Date(checkpoint.createdAt).toLocaleString()}</span>
+        <span className="checkpoint-lead">
+          <Icon name="git-branch" size={13} className="checkpoint-icon" />
+          <span className="checkpoint-title">Checkpoint</span>
+          {timeShort ? <span className="muted small checkpoint-time">{timeShort}</span> : null}
+          <span className="muted small checkpoint-sep" aria-hidden="true">·</span>
+          <span className="muted small">{fileSummary}</span>
+        </span>
         {unfinished ? (
-          <span
-            className="badge"
+          <Tag
+            tone="warn"
             title="This checkpoint's run has not finished, so no file changes have been captured for it yet"
           >
-            incomplete
-          </span>
+            Incomplete
+          </Tag>
         ) : null}
         {checkpoint.rewoundAt ? (
-          <span className="badge" title="The conversation was rewound to this checkpoint">
-            rewound to here
-          </span>
+          <Tag tone="neutral" title="The conversation was rewound to this checkpoint">
+            Rewound
+          </Tag>
         ) : null}
         <span className="spacer" />
         {confirming ? (
-          <>
-            <span className="muted small">
-              Undo this run and every later run's file changes?
-            </span>
-            <button type="button" className="danger" disabled={busy} onClick={onConfirm}>
+          <span className="checkpoint-confirm-group">
+            <span className="muted small">Undo this and later file changes?</span>
+            <Button variant="danger" size="sm" disabled={busy} onClick={onConfirm}>
               {busy ? 'Rewinding…' : 'Confirm rewind'}
-            </button>
-            <button type="button" className="ghost" disabled={busy} onClick={onCancel}>
+            </Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
               Cancel
-            </button>
-          </>
+            </Button>
+          </span>
         ) : (
-          <button
-            type="button"
-            className="ghost"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={running || busy || unfinished}
             title={
               running
@@ -5602,23 +5843,14 @@ function CheckpointEntry({
             }
             onClick={onAsk}
           >
-            Rewind
-          </button>
+            <Icon name="rewind" size={13} />
+            <span>Rewind</span>
+          </Button>
         )}
-      </div>
-      <div className="muted small">
-        {unfinished
-          ? 'Checkpoint incomplete — this run has not finished, so no file changes have been captured yet.'
-          : total === 0
-            ? 'No file changes were captured for this run.'
-            : `${summary.modified} modified · ${summary.created} created · ${summary.deleted} deleted` +
-              (summary.uncheckpointed > 0
-                ? ` · ${summary.uncheckpointed} not checkpointed (cannot be restored)`
-                : '')}
       </div>
       {checkpoint.files.length > 0 ? (
         <details className="checkpoint-files">
-          <summary>Files</summary>
+          <summary>Files ({checkpoint.files.length})</summary>
           <ul>
             {checkpoint.files.map((file) => (
               <li key={file.path}>

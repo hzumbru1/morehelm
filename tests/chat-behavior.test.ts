@@ -172,20 +172,18 @@ test('editing an earlier message says that files are not restored', () => {
   assert.match(chat, /Files changed by earlier replies are not restored/)
 })
 
-test('condensed right workspace panel keeps Changes, Terminal, Files primary and labels More accurately', () => {
-  for (const primary of ['diff', 'terminal', 'files'] as const) {
+test('condensed right workspace panel keeps Changes, Terminal, Files, Browser primary and labels More accurately', () => {
+  for (const primary of ['diff', 'terminal', 'files', 'browser'] as const) {
     assert.equal(isWorkspaceMoreTab(primary), false)
     assert.equal(workspaceMoreLabel(primary, 0), 'More')
     assert.equal(workspaceMoreLabel(primary, 3), 'More')
   }
   assert.equal(isWorkspaceMoreTab('overview'), true)
   assert.equal(isWorkspaceMoreTab('side-chat'), true)
-  assert.equal(isWorkspaceMoreTab('browser'), true)
   assert.equal(isWorkspaceMoreTab('desktop'), true)
   assert.equal(isWorkspaceMoreTab('artifacts'), true)
   assert.equal(workspaceMoreLabel('overview', 0), 'Overview')
   assert.equal(workspaceMoreLabel('side-chat', 0), 'Side chat')
-  assert.equal(workspaceMoreLabel('browser', 0), 'Browser')
   assert.equal(workspaceMoreLabel('desktop', 0), 'Desktop')
   assert.equal(workspaceMoreLabel('artifacts', 0), 'Artifacts')
   assert.equal(workspaceMoreLabel('artifacts', 2), 'Artifacts (2)')

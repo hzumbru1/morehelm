@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ContextMeterReading, ContextSnapshot } from '@morehelm/shared'
 import { autoCompactionTokens, contextBreakdown, formatContextLength } from '@morehelm/shared'
 import { errorMessage, getContextInspector } from '../api.js'
-import { Button, Popover } from '../ui/index.js'
+import { Button, MeterBar, Popover } from '../ui/index.js'
 
 interface ContextCircleProps {
   conversationId: string
@@ -25,6 +25,7 @@ export function ContextCircle(props: ContextCircleProps) {
   const [open, setOpen] = useState(false)
   const { meter, onOpenInspector } = props
   const title = headline(meter)
+  const pct = meter.percent !== null ? Math.min(100, Math.max(0, meter.percent)) : null
   return (
     <Popover
       open={open}
@@ -32,30 +33,36 @@ export function ContextCircle(props: ContextCircleProps) {
       side="top"
       align="end"
       ariaLabel="Context used"
-      tooltip="Context used"
+      tooltip={`Context: ${title}`}
       className="composer-popover"
       trigger={
-        <button type="button" className="composer-icon-btn ghost" aria-label={`Context used: ${title}`}>
-          <svg className="context-ring" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.5" />
-            {meter.percent ? (
-              <circle
-                className="context-ring-fill"
-                cx="10"
-                cy="10"
-                r="7.5"
-                pathLength="100"
-                strokeDasharray={`${Math.min(100, meter.percent)} 100`}
-                transform="rotate(-90 10 10)"
-              />
-            ) : null}
-          </svg>
+        <button
+          type="button"
+          className="composer-context-btn ghost"
+          aria-label={`Context used: ${title}`}
+        >
+          {pct !== null ? (
+            <>
+              <MeterBar compact value={pct} ariaLabel={`Context used: ${pct}%`} />
+              <span className="context-pct">{pct}%</span>
+            </>
+          ) : (
+            <svg className="context-ring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.5" />
+            </svg>
+          )}
         </button>
       }
     >
       <div className="composer-popover-body">
-        <span className="composer-popover-title">Context used</span>
-        <strong>{title}</strong>
+        {pct !== null ? (
+          <MeterBar value={pct} label="Context used" valueText={`${pct}%`} detail={title} />
+        ) : (
+          <>
+            <span className="composer-popover-title">Context used</span>
+            <strong>{title}</strong>
+          </>
+        )}
         {meter.used === null ? (
           <p className="muted small composer-popover-note">
             This fills in when the agent reports how much of the model&apos;s context a reply used.

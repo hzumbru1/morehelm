@@ -1,4 +1,5 @@
 import type { Device, DeviceAgentHealth } from '@morehelm/shared'
+import type { StatusDotState } from './ui/StatusDot.js'
 
 export interface DeviceState {
   /** Class of the status dot. */
@@ -168,4 +169,49 @@ export function sidebarComputerSummary(
     label,
     clickAction: runnable && state.dot === 'online' ? 'chat' : 'devices',
   }
+}
+
+/** Map legacy dot strings or device states to the canonical `<StatusDot>` state. */
+export function dotToStatusDotState(dot: string | undefined): StatusDotState {
+  switch (dot) {
+    case 'online':
+    case 'ready':
+      return 'ready'
+    case 'offline':
+    case 'error':
+      return 'offline'
+    case 'working':
+      return 'working'
+    case 'unknown':
+    case 'waiting':
+      return 'waiting'
+    default:
+      return 'idle'
+  }
+}
+
+/**
+ * Single canonical device-to-`<StatusDot>` truth shared across Sidebar, Chat topbar,
+ * and Composer device chips so one computer never shows conflicting dot colors.
+ */
+export function deviceStatusDotState(
+  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>,
+  health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,
+): StatusDotState {
+  return dotToStatusDotState(deviceState(device, health).dot)
+}
+
+/** Live ready/total count and issue flag for the sidebar Devices nav & Settings warning dot. */
+export function countReadyDevices(
+  devices: readonly Pick<Device, 'id' | 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>[],
+  healthById: Readonly<Record<string, Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'> | undefined>>,
+): { ready: number; total: number; hasIssues: boolean } {
+  let ready = 0
+  let hasIssues = false
+  for (const device of devices) {
+    const state = deviceStatusDotState(device, healthById[device.id])
+    if (state === 'ready') ready += 1
+    else if (state === 'offline' || state === 'waiting') hasIssues = true
+  }
+  return { ready, total: devices.length, hasIssues }
 }

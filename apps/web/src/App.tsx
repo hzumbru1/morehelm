@@ -60,7 +60,7 @@ import {
   withConversationParam,
   withoutPopoutParam,
 } from './chat-behavior.js'
-import { sidebarComputerSummary } from './device-state.js'
+import { countReadyDevices, dotToStatusDotState, sidebarComputerSummary } from './device-state.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
 import { Login } from './components/Login.js'
@@ -104,8 +104,10 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   EmptyState,
+  Icon,
   Popover,
   ResizeHandle,
+  StatusDot,
   Tooltip,
   TooltipProvider,
   useResizablePane,
@@ -572,6 +574,16 @@ export function App() {
   }, [session?.user.id, termsAccepted, devices])
 
   const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
+  const deviceCounts = countReadyDevices(devices, deviceHealth)
+  const userInitials = session
+    ? session.user.name
+        .split(/\s+/)
+        .map((word) => word[0])
+        .filter(Boolean)
+        .slice(0, 2)
+        .join('')
+        .toUpperCase()
+    : 'You'
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
   const selectedConversation =
     ephemeralConversation ??
@@ -1692,23 +1704,25 @@ export function App() {
                 type="button"
                 className={
                   pane === null && selectedConversation === null
-                    ? 'sidebar-nav-btn primary-nav active'
-                    : 'sidebar-nav-btn primary-nav'
+                    ? 'sidebar-nav-btn primary-nav sidebar-new-chat-btn active'
+                    : 'sidebar-nav-btn primary-nav sidebar-new-chat-btn'
                 }
+                title="New conversation (⌘⇧N)"
                 onClick={() => handleOpenNewChat()}
               >
-                <NavIcon paths={ICON.plus} />
-                <span>New conversation</span>
+                <Icon name="plus" size={15} />
+                <span>New chat</span>
               </button>
-              <Tooltip content="Start temporary chat (not saved)" side="right">
+              <Tooltip content="Not saved" side="right">
                 <button
                   type="button"
                   className="sidebar-temp-btn"
                   aria-label="Temporary chat"
-                  title="Start a temporary chat whose transcript is never saved"
+                  title="Private chat (not saved)"
                   onClick={() => void handleStartEphemeralChat()}
                 >
-                  Temp
+                  <Icon name="eye-off" size={14} />
+                  <span>Private</span>
                 </button>
               </Tooltip>
             </div>
@@ -1719,10 +1733,24 @@ export function App() {
               aria-pressed={pane === 'devices'}
               onClick={() => togglePane('devices')}
             >
-              <NavIcon paths={ICON.devices} />
+              <Icon name="laptop" size={16} />
               <span>Devices</span>
-              {devices.length > 0 ? (
-                <span className="sidebar-nav-count">{devices.length}</span>
+              {deviceCounts.total > 0 ? (
+                <span className="sidebar-nav-status" aria-label={`${deviceCounts.ready} of ${deviceCounts.total} ready`}>
+                  <StatusDot
+                    state={
+                      deviceCounts.ready > 0
+                        ? 'ready'
+                        : deviceCounts.hasIssues
+                          ? 'offline'
+                          : 'idle'
+                    }
+                    size="sm"
+                  />
+                  <span className="sidebar-nav-count">
+                    {deviceCounts.ready} / {deviceCounts.total}
+                  </span>
+                </span>
               ) : null}
             </button>
 
@@ -1815,6 +1843,7 @@ export function App() {
               projects={projects}
               activeProjectId={pane === 'project' ? selectedProjectId : null}
               onOpenProject={handleOpenProject}
+              onNewChatInProject={(projId) => handleOpenNewChat(undefined, false, projId)}
               onProjectsChanged={() => void refreshProjects()}
               selectedId={pane === null ? selectedConversationId : null}
               onSelect={handleSelectConversation}
@@ -1833,9 +1862,9 @@ export function App() {
           </div>
 
           {termsAccepted && devicesLoaded ? (
-            <section className="sidebar-computers" aria-label="Computers">
+            <section className="sidebar-computers" aria-label="Devices">
               <div className="sidebar-computers-head">
-                <span className="sidebar-section-title">Computers</span>
+                <span className="sidebar-section-title">Devices</span>
                 <button
                   type="button"
                   className="sidebar-filter-btn"
@@ -1850,9 +1879,10 @@ export function App() {
                   className="sidebar-computer-row"
                   onClick={handleShowDevices}
                 >
-                  <span className="dot unknown" aria-hidden="true" />
-                  <span className="sidebar-computer-name">No computers paired</span>
-                  <span className="sidebar-computer-state">Setup needed</span>
+                  <StatusDot state="waiting" size="sm" />
+                  <Icon name="laptop" size={14} className="sidebar-computer-icon" />
+                  <span className="sidebar-computer-name">No devices paired</span>
+                  <span className="sidebar-computer-state sidebar-computer-state-waiting">Setup needed</span>
                 </button>
               ) : (
                 <ul className="sidebar-computers-list">
@@ -1863,6 +1893,7 @@ export function App() {
                       deviceHealth[device.id],
                       runnable,
                     )
+                    const dotState = dotToStatusDotState(summary.dot)
                     return (
                       <li key={device.id} className="sidebar-computer-item">
                         <button
@@ -1883,9 +1914,16 @@ export function App() {
                             }
                           }}
                         >
-                          <span className={`dot ${summary.dot}`} aria-hidden="true" />
+                          <StatusDot state={dotState} size="sm" />
+                          <Icon
+                            name={device.kind === 'local' ? 'server' : 'laptop'}
+                            size={14}
+                            className="sidebar-computer-icon"
+                          />
                           <span className="sidebar-computer-name">{device.name}</span>
-                          <span className="sidebar-computer-state">{summary.label}</span>
+                          <span className={`sidebar-computer-state sidebar-computer-state-${dotState}`}>
+                            {summary.label}
+                          </span>
                         </button>
                       </li>
                     )
@@ -1917,11 +1955,23 @@ export function App() {
                 }
                 aria-label="Settings"
                 aria-pressed={pane === 'settings' && settingsInitialTab !== 'account'}
-                title="Settings (⌘,)"
+                title={
+                  devicesLoaded && deviceCounts.hasIssues
+                    ? 'Settings (⌘,) — one or more devices need attention'
+                    : 'Settings (⌘,)'
+                }
                 onClick={handleToggleSettings}
               >
                 <SettingsIcon />
                 <span>Settings</span>
+                {devicesLoaded && deviceCounts.hasIssues ? (
+                  <StatusDot
+                    state="waiting"
+                    size="sm"
+                    ariaLabel="Attention needed in Settings"
+                    className="sidebar-settings-dot"
+                  />
+                ) : null}
               </button>
 
               <Popover
@@ -2059,6 +2109,9 @@ export function App() {
                 device={
                   devices.find((device) => device.id === selectedConversation.deviceId) ?? null
                 }
+                deviceHealth={deviceHealth}
+                userInitials={userInitials}
+                onOpenMemorySettings={() => openSettingsTab('account')}
                 projects={projects}
                 onRunFinished={() => {
                   setUsageKey((key) => key + 1)
@@ -2197,6 +2250,7 @@ export function App() {
                 initialPrompt={newChatPrompt.text}
                 currentUserId={session.user.id}
                 devices={runnableDevices}
+                deviceHealth={deviceHealth}
                 selectedDeviceId={selectedDeviceId}
                 onSelectDevice={handleSelectDevice}
                 projects={projects}

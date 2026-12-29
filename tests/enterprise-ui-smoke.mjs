@@ -331,7 +331,7 @@ async function main() {
     // Reload the app and assert the legal gate does NOT reappear (#26).
     await page.send('Page.navigate', { url: baseUrl })
     const reloadedMain = await page.waitFor(
-      `document.body.textContent.includes('New conversation')`,
+      `document.body.textContent.includes('New chat')`,
       'main workspace after reload',
     )
     const gateGoneAfterReload = await page.eval(`!document.querySelector('[role="dialog"]')`)
@@ -341,11 +341,11 @@ async function main() {
       `dismissed=${gateDismissed} api=${persistedApi} reload=${reloadedMain} noDialog=${gateGoneAfterReload}`,
     )
 
-    // 6. Verify Chat-First sidebar controls (New conversation, Temporary chat, Help & legal -> License & terms)
+    // 6. Verify Chat-First sidebar controls (New chat, Private / Temporary chat, Help & legal -> License & terms)
     check(
-      'Sidebar shows "New conversation" and Temporary chat trigger',
+      'Sidebar shows "New chat" and Private/Temporary chat trigger',
       await page.eval(
-        `document.body.textContent.includes('New conversation') && !!document.querySelector('button[aria-label="Temporary chat"]')`,
+        `document.body.textContent.includes('New chat') && !!document.querySelector('button[aria-label="Temporary chat"]')`,
       ),
     )
     await page.realClick('button[aria-label="Help and legal"]')
