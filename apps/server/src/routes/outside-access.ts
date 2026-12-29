@@ -132,7 +132,6 @@ export function registerOutsideAccessRoutes(
   db: Db,
   deps: OutsideAccessDeps,
 ): void {
-  const perIp = new FixedWindowRateLimiter({ max: 120, windowMs: 60_000 })
   const perToken = new FixedWindowRateLimiter({ max: 60, windowMs: 60_000 })
   const runsPerUser = new FixedWindowRateLimiter({ max: 10, windowMs: 60_000 })
 
@@ -152,27 +151,31 @@ export function registerOutsideAccessRoutes(
     }
   })
 
-  app.post('/api/account/api-tokens', async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const session = await requireSession(db, request)
-      if (enforceAdminReauthRateLimit(request, reply, session.user.id)) return reply
-      const body = asRecord(request.body)
-      const name = typeof body.name === 'string' ? body.name.trim() : ''
-      if (!name || name.length > 80) throw new BadRequestError('name is required (80 characters at most)')
-      const scopes = Array.isArray(body.scopes) ? [...new Set(body.scopes)] : []
-      if (scopes.length === 0 || !scopes.every((s) => API_TOKEN_SCOPES.includes(s as ApiTokenScope))) {
-        throw new BadRequestError(`scopes must be one or more of: ${API_TOKEN_SCOPES.join(', ')}`)
-      }
-      const days = body.expiresInDays ?? DEFAULT_TOKEN_DAYS
-      if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > MAX_API_TOKEN_DAYS) {
-        throw new BadRequestError(`expiresInDays must be a whole number from 1 to ${MAX_API_TOKEN_DAYS}`)
-      }
-      // A token outlives the session, so a cookie alone must not be able to make one.
-      await requireFreshReauthentication(db, request, session.user.id, {
-        password: body.password,
-        totpCode: body.totpCode,
-      })
-      const live = await db.get<{ n: number }>(
+  app.post(
+    '/api/account/api-tokens',
+    { config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        if (enforceAdminReauthRateLimit(request, reply, session.user.id)) return reply
+        const body = asRecord(request.body)
+        // A token outlives the session, so a cookie alone must not be able to make one.
+        // Verify fresh re-authentication before validating body fields.
+        await requireFreshReauthentication(db, request, session.user.id, {
+          password: body.password,
+          totpCode: body.totpCode,
+        })
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        if (!name || name.length > 80) throw new BadRequestError('name is required (80 characters at most)')
+        const scopes = Array.isArray(body.scopes) ? [...new Set(body.scopes)] : []
+        if (scopes.length === 0 || !scopes.every((s) => API_TOKEN_SCOPES.includes(s as ApiTokenScope))) {
+          throw new BadRequestError(`scopes must be one or more of: ${API_TOKEN_SCOPES.join(', ')}`)
+        }
+        const days = body.expiresInDays ?? DEFAULT_TOKEN_DAYS
+        if (!Number.isInteger(days) || (days as number) < 1 || (days as number) > MAX_API_TOKEN_DAYS) {
+          throw new BadRequestError(`expiresInDays must be a whole number from 1 to ${MAX_API_TOKEN_DAYS}`)
+        }
+        const live = await db.get<{ n: number }>(
         'SELECT COUNT(*)::int AS n FROM api_tokens WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > $3',
         [session.org.id, session.user.id, nowIso()],
       )
@@ -210,10 +213,11 @@ export function registerOutsideAccessRoutes(
         ip: clientIp(request),
       })
       return reply.header('cache-control', 'no-store').send({ token: summary(row), secret })
-    } catch (err) {
-      return sendError(reply, err)
-    }
-  })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   app.delete('/api/account/api-tokens/:id', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -240,13 +244,15 @@ export function registerOutsideAccessRoutes(
 
   /* MCP (streamable HTTP, stateless JSON replies) ------------------------- */
 
-  app.post(HUB_MCP_PATH, async (request: FastifyRequest, reply: FastifyReply) => {
-    reply.header('cache-control', 'no-store')
-    try {
-      if (!perIp.check(request.ip).allowed) return reply.code(429).send({ error: RATE_LIMITED_ERROR })
-      const token = await authenticate(db, request.headers.authorization, deps.enforceLegalAcceptance)
-      if (!token) return reply.code(401).send({ error: 'unauthorized' })
-      if (!perToken.check(token.id).allowed) return reply.code(429).send({ error: RATE_LIMITED_ERROR })
+  app.post(
+    HUB_MCP_PATH,
+    { config: { rateLimit: { max: 120, timeWindow: 60_000 } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      reply.header('cache-control', 'no-store')
+      try {
+        const token = await authenticate(db, request.headers.authorization, deps.enforceLegalAcceptance)
+        if (!token) return reply.code(401).send({ error: 'unauthorized' })
+        if (!perToken.check(token.id).allowed) return reply.code(429).send({ error: RATE_LIMITED_ERROR })
 
       const body = asRecord(request.body)
       const method = typeof body.method === 'string' ? body.method : ''
@@ -282,10 +288,11 @@ export function registerOutsideAccessRoutes(
         const message = err instanceof HttpError ? err.message : 'the tool failed'
         return ok({ isError: true, content: [{ type: 'text', text: message }] })
       }
-    } catch (err) {
-      return sendError(reply, err)
-    }
-  })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
 
   async function ownChat(token: TokenRow, chatId: unknown): Promise<ConversationRow> {
     if (typeof chatId !== 'string') throw new NotFoundError('chat not found')

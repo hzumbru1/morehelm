@@ -71,7 +71,6 @@ export function registerTaskWebhookRoutes(
   db: Db,
   deps: ScheduledTaskDeps,
 ): void {
-  const perIp = new FixedWindowRateLimiter({ max: 60, windowMs: 60_000 })
   const perTask = new FixedWindowRateLimiter({ max: 10, windowMs: 60_000 })
   /** Tasks with a delivery being started, so two cannot slip past the overlap guard together. */
   const starting = new Set<string>()
@@ -134,10 +133,9 @@ export function registerTaskWebhookRoutes(
 
     app.post(
       '/api/hooks/tasks/:id',
-      { bodyLimit: MAX_WEBHOOK_BODY_BYTES },
+      { bodyLimit: MAX_WEBHOOK_BODY_BYTES, config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
       async (request: FastifyRequest, reply: FastifyReply) => {
         try {
-          if (!perIp.check(request.ip).allowed) return reply.code(429).send({ error: RATE_LIMITED_ERROR })
           const { id } = request.params as { id: string }
           const body = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0)
           const task = await authenticateDelivery(db, request, id, body)

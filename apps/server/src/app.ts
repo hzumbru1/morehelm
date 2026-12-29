@@ -43,11 +43,13 @@ import Fastify, {
   type FastifyRequest,
 } from 'fastify'
 import cookie from '@fastify/cookie'
+import rateLimit from '@fastify/rate-limit'
 import staticPlugin from '@fastify/static'
 import websocket from '@fastify/websocket'
 import type { ConversationContext, Usage } from '@morehelm/shared'
 import { reportedContextSize } from '@morehelm/shared'
 import type { Db } from './db.js'
+import { RATE_LIMITED_ERROR } from './rate-limit.js'
 import { HttpError, NotFoundError, requireSession, sendError } from './tenancy.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerAccountRoutes } from './routes/account.js'
@@ -409,6 +411,17 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // terminal route is added, so feature routes live in a later-scoped plugin.
   void app.register(cookie)
   void app.register(websocket)
+  void app.register(rateLimit, {
+    global: true,
+    max: 10_000,
+    timeWindow: 60_000,
+    addHeadersOnExceeding: {
+      'x-ratelimit-limit': false,
+      'x-ratelimit-remaining': false,
+      'x-ratelimit-reset': false,
+    },
+    errorResponseBuilder: () => new HttpError(429, RATE_LIMITED_ERROR),
+  })
 
   // Production web surface: when a built SPA bundle is present, serve its files
   // from `/` and fall back to `index.html` for client-side routes (see
