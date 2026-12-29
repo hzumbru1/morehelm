@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Device,
   DeviceLocalProvider,
   DeviceProviders,
   HubOpenTerminalStatus,
+  PlanMeter,
+  PlanUsage,
   ProviderCredential,
 } from '@morehelm/shared'
 import { modelFactsLine } from '@morehelm/shared'
@@ -41,7 +43,9 @@ import {
   ButtonGroup,
   EmptyState,
   Icon,
+  MeterBar,
   SectionCard,
+  Select,
   StatusDot,
   Tabs,
   TabsList,
@@ -85,6 +89,168 @@ const UNKNOWN: ComputerState = {
 const LOCAL_PRESET_COUNT = PROVIDER_PRESETS.filter((p) => p.category === 'local').length
 const CLOUD_PRESET_COUNT = PROVIDER_PRESETS.filter((p) => p.category === 'cloud').length
 
+type SubscriptionAgentId = 'claude' | 'codex' | 'gemini'
+
+interface SubscriptionCatalogEntry {
+  id: SubscriptionAgentId
+  name: string
+  planLabel: string
+  subtitle: string
+  provider: 'acp-claude' | 'acp-codex' | 'acp-gemini'
+  defaultSignInCommand: string
+  defaultInstallHint: string
+}
+
+interface SubscriptionAgentProbe {
+  id: SubscriptionAgentId
+  configured?: boolean
+  available: boolean
+  signedIn?: boolean
+  modelsCount?: number
+  signInCommand?: string
+  installHint?: string
+  error?: string
+}
+
+interface SubscriptionCardModel {
+  id: SubscriptionAgentId
+  name: string
+  planLabel: string
+  subtitle: string
+  provider: 'acp-claude' | 'acp-codex' | 'acp-gemini'
+  status: 'ready' | 'needs_signin' | 'not_set_up'
+  modelsCount: number
+  signInCommand: string
+  installHint: string
+  error?: string
+}
+
+const SUBSCRIPTION_CATALOG: readonly SubscriptionCatalogEntry[] = [
+  {
+    id: 'claude',
+    name: 'Claude',
+    planLabel: 'Pro / Max',
+    subtitle: 'Uses your Claude CLI login',
+    provider: 'acp-claude',
+    defaultSignInCommand: 'claude',
+    defaultInstallHint: 'npm install -g @anthropic-ai/claude-code',
+  },
+  {
+    id: 'codex',
+    name: 'ChatGPT / Codex',
+    planLabel: 'Plus / Pro',
+    subtitle: 'Uses your ChatGPT CLI login',
+    provider: 'acp-codex',
+    defaultSignInCommand: 'codex login',
+    defaultInstallHint: 'npm install -g @openai/codex',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    planLabel: 'Google AI',
+    subtitle: 'Uses your Google account CLI login',
+    provider: 'acp-gemini',
+    defaultSignInCommand: 'gemini',
+    defaultInstallHint: 'npm install -g @google/gemini-cli',
+  },
+] as const
+
+function isSubscriptionAgentId(value: unknown): value is SubscriptionAgentId {
+  return value === 'claude' || value === 'codex' || value === 'gemini'
+}
+
+function sanitizeSafeCount(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 10_000) {
+    return undefined
+  }
+  return Math.trunc(value)
+}
+
+async function fetchDeviceSubscriptionAgents(
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<SubscriptionAgentProbe[]> {
+  const response = await fetch(
+    `/api/devices/${encodeURIComponent(deviceId)}/agents?includeAll=1`,
+    { credentials: 'same-origin', signal },
+  )
+  if (!response.ok) return []
+  const data: unknown = await response.json().catch(() => null)
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return []
+  const rawAgents = (data as { agents?: unknown }).agents
+  if (!Array.isArray(rawAgents)) return []
+
+  const parsed: SubscriptionAgentProbe[] = []
+  for (const item of rawAgents) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const rawId = isSubscriptionAgentId(rec.id)
+      ? rec.id
+      : isSubscriptionAgentId(rec.harness)
+        ? rec.harness
+        : null
+    if (!rawId) continue
+    parsed.push({
+      id: rawId,
+      configured: typeof rec.configured === 'boolean' ? rec.configured : undefined,
+      available: Boolean(rec.available),
+      signedIn: typeof rec.signedIn === 'boolean' ? rec.signedIn : undefined,
+      modelsCount: sanitizeSafeCount(rec.modelsCount),
+      signInCommand: typeof rec.signInCommand === 'string' ? rec.signInCommand : undefined,
+      installHint: typeof rec.installHint === 'string' ? rec.installHint : undefined,
+      error: typeof rec.error === 'string' ? rec.error : undefined,
+    })
+  }
+  return parsed
+}
+
+async function fetchSubscriptionPlanUsage(
+  deviceId: string,
+  harness: SubscriptionAgentId,
+  signal?: AbortSignal,
+): Promise<PlanUsage | null> {
+  if (!isSubscriptionAgentId(harness)) return null
+  const response = await fetch(
+    `/api/devices/${encodeURIComponent(deviceId)}/plan-usage?harness=${encodeURIComponent(harness)}`,
+    { credentials: 'same-origin', signal },
+  )
+  if (!response.ok) return null
+  const data: unknown = await response.json().catch(() => null)
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const rawUsage = (data as { usage?: unknown }).usage
+  if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return null
+  const usageRec = rawUsage as { meters?: unknown; at?: unknown }
+  if (!Array.isArray(usageRec.meters)) return null
+  const meters: PlanMeter[] = []
+  for (const m of usageRec.meters) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) continue
+    const mRec = m as { label?: unknown; usedPercent?: unknown; resetsAt?: unknown }
+    if (typeof mRec.label !== 'string' || typeof mRec.usedPercent !== 'number') continue
+    if (!Number.isFinite(mRec.usedPercent)) continue
+    meters.push({
+      label: mRec.label,
+      usedPercent: Math.max(0, Math.min(100, mRec.usedPercent)),
+      ...(typeof mRec.resetsAt === 'string' ? { resetsAt: mRec.resetsAt } : {}),
+    })
+  }
+  return {
+    meters,
+    at: typeof usageRec.at === 'string' ? usageRec.at : new Date().toISOString(),
+  }
+}
+
+function formatPlanReset(iso?: string): string | undefined {
+  if (!iso) return undefined
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return undefined
+  const diffMin = Math.round((ms - Date.now()) / 60_000)
+  if (diffMin <= 0) return 'Resets soon'
+  if (diffMin < 60) return `Resets in ${diffMin}m`
+  const hours = Math.round(diffMin / 60)
+  if (hours < 48) return `Resets in ${hours}h`
+  return `Resets ${new Date(ms).toLocaleDateString()}`
+}
+
 interface ProvidersSettingsProps {
   /** Bumped by the header Refresh so computers, models and keys reload together. */
   refreshKey: number
@@ -114,11 +280,58 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   const [sharing, setSharing] = useState<SharedModelDraft | null>(null)
   const [presetTab, setPresetTab] = useState<ProviderPresetCategory>('local')
   const [presetQuery, setPresetQuery] = useState('')
+  const [selectedSubDeviceId, setSelectedSubDeviceId] = useState('')
+  const [subProbes, setSubProbes] = useState<Record<string, SubscriptionAgentProbe[]>>({})
+  const [subUsage, setSubUsage] = useState<Record<string, Partial<Record<SubscriptionAgentId, PlanUsage | null>>>>({})
+  const [subsLoading, setSubsLoading] = useState(false)
+  const [expandedSubId, setExpandedSubId] = useState<SubscriptionAgentId | null>(null)
+  const [copiedSubCmd, setCopiedSubCmd] = useState<SubscriptionAgentId | null>(null)
   const leaving = useRef(new AbortController())
 
   useEffect(() => {
     leaving.current = new AbortController()
     return () => leaving.current.abort()
+  }, [])
+
+  const probeSubscriptions = useCallback(async (deviceId: string) => {
+    const { signal } = leaving.current
+    if (signal.aborted) return
+    setSubsLoading(true)
+    try {
+      const agents = await fetchDeviceSubscriptionAgents(deviceId, signal)
+      if (signal.aborted) return
+      setSubProbes((prev) => ({ ...prev, [deviceId]: agents }))
+
+      const readyAgents = agents.filter((a) =>
+        a.signedIn !== undefined ? a.signedIn : a.available,
+      )
+      if (readyAgents.length > 0) {
+        const usageEntries = await Promise.all(
+          readyAgents.map(async (agent) => {
+            const usage = await fetchSubscriptionPlanUsage(deviceId, agent.id, signal).catch(
+              () => null,
+            )
+            return [agent.id, usage] as const
+          }),
+        )
+        if (signal.aborted) return
+        setSubUsage((prev) => {
+          const nextForDevice: Partial<Record<SubscriptionAgentId, PlanUsage | null>> = {
+            ...(prev[deviceId] ?? {}),
+          }
+          for (const [id, usage] of usageEntries) {
+            if (id === 'claude') nextForDevice.claude = usage
+            else if (id === 'codex') nextForDevice.codex = usage
+            else if (id === 'gemini') nextForDevice.gemini = usage
+          }
+          return { ...prev, [deviceId]: nextForDevice }
+        })
+      }
+    } catch {
+      /* offline or unreachable computer stays quiet */
+    } finally {
+      if (!signal.aborted) setSubsLoading(false)
+    }
   }, [])
 
   const [checkComputer] = useState(() =>
@@ -205,6 +418,61 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     }
   }
 
+  const subscriptionDevices = (devices ?? []).filter((d) => d.kind === 'open-terminal')
+  const activeSubDevice =
+    subscriptionDevices.find((d) => d.id === selectedSubDeviceId) ??
+    subscriptionDevices[0] ??
+    null
+  const activeSubDeviceId = activeSubDevice?.id ?? ''
+
+  useEffect(() => {
+    if (!activeSubDeviceId) return
+    void probeSubscriptions(activeSubDeviceId)
+  }, [activeSubDeviceId, refreshKey, changes, probeSubscriptions])
+
+  const activeSubDeviceProbes = activeSubDeviceId ? (subProbes[activeSubDeviceId] ?? []) : []
+  const activeSubDeviceUsage = activeSubDeviceId ? (subUsage[activeSubDeviceId] ?? {}) : {}
+  const activeSubComputer = activeSubDeviceId ? computers[activeSubDeviceId] : undefined
+
+  const subscriptionCards: SubscriptionCardModel[] = SUBSCRIPTION_CATALOG.map((entry) => {
+    const probe = activeSubDeviceProbes.find((p) => p.id === entry.id)
+    const listedProvider = activeSubComputer?.listed?.providers?.find(
+      (p) => p.id === entry.provider,
+    )
+    const listedCount = listedProvider?.models?.length ?? 0
+
+    let status: SubscriptionCardModel['status'] = 'not_set_up'
+    let modelsCount = probe?.modelsCount ?? listedCount
+
+    if (probe) {
+      if (probe.signedIn !== undefined) {
+        if (probe.signedIn) status = 'ready'
+        else if (probe.configured) status = 'needs_signin'
+        else status = 'not_set_up'
+      } else if (probe.available) {
+        status = 'ready'
+      } else {
+        status = 'needs_signin'
+      }
+    } else if (listedProvider?.available && listedCount > 0) {
+      status = 'ready'
+      modelsCount = listedCount
+    }
+
+    return {
+      id: entry.id,
+      name: entry.name,
+      planLabel: entry.planLabel,
+      subtitle: entry.subtitle,
+      provider: entry.provider,
+      status,
+      modelsCount,
+      signInCommand: probe?.signInCommand || entry.defaultSignInCommand,
+      installHint: probe?.installHint || entry.defaultInstallHint,
+      error: probe?.error,
+    }
+  })
+
   const remoteDeviceIds = new Set(
     (devices ?? []).filter((d) => d.kind === 'open-terminal').map((d) => d.id),
   )
@@ -226,7 +494,13 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
       }
     }
     for (const p of comp.listed?.providers ?? []) {
-      if (p.available && p.models.length > 0) activeProviderIds.add(p.id)
+      if (p.available && p.models.length > 0) {
+        activeProviderIds.add(p.id)
+        if (p.id === 'acp-gemini') {
+          activeProviderIds.add('google')
+          activeProviderIds.add('gemini')
+        }
+      }
     }
     if (isRemote && comp.listed && !comp.listed.error) {
       for (const credStatus of comp.listed.credentials ?? []) {
@@ -239,7 +513,47 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
       }
     }
   }
+  for (const card of subscriptionCards) {
+    if (card.status === 'ready') {
+      activeProviderIds.add(card.provider)
+      if (card.provider === 'acp-gemini') {
+        activeProviderIds.add('google')
+        activeProviderIds.add('gemini')
+      }
+    }
+  }
   const savedKeyIds = new Set(credentials.map((c) => c.provider))
+
+  async function handleCopySubscriptionCommand(cardId: SubscriptionAgentId, cmd: string) {
+    try {
+      await navigator.clipboard.writeText(cmd)
+      setCopiedSubCmd(cardId)
+      window.setTimeout(() => {
+        setCopiedSubCmd((cur) => (cur === cardId ? null : cur))
+      }, 2000)
+    } catch {
+      setNotice({ text: `Run this command on your computer: ${cmd}` })
+    }
+  }
+
+  function handleCheckSubscriptionAgain() {
+    if (!activeSubDeviceId) return
+    void probeSubscriptions(activeSubDeviceId)
+    loadComputer(activeSubDeviceId, true)
+  }
+
+  function handleUseSubscriptionInChat(card: SubscriptionCardModel) {
+    if (typeof window !== 'undefined' && activeSubDeviceId) {
+      window.dispatchEvent(
+        new CustomEvent('morehelm:use-subscription', {
+          detail: { harness: card.id, deviceId: activeSubDeviceId },
+        }),
+      )
+    }
+    setNotice({
+      text: `${card.name} is ready on ${activeSubDevice?.name ?? 'your computer'} — pick it from the model switcher in any chat.`,
+    })
+  }
 
   const statusInput = {
     configuredServerKeys,
@@ -283,7 +597,13 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   }
 
   function renderQuickCard(entry: ProviderPreset) {
-    const badge = resolveProviderPresetStatus(entry, statusInput)
+    const baseBadge = resolveProviderPresetStatus(entry, statusInput)
+    const badge =
+      baseBadge ??
+      ((entry.providerId === 'google' || entry.id === 'google' || entry.id === 'gemini') &&
+      activeProviderIds.has('acp-gemini')
+        ? ({ state: 'active', label: 'Active', tone: 'ok' } as const)
+        : null)
     return (
       <button
         key={entry.id}
@@ -307,6 +627,222 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     <>
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice && !notice.deviceId ? <Banner tone="ok">{notice.text}</Banner> : null}
+
+      <SectionCard
+        id="providers-subscriptions"
+        title="Your subscriptions"
+        description="Pair your personal Claude, ChatGPT / Codex, or Google Gemini plan through your computer."
+        actions={
+          <div className="subscriptions-header-actions">
+            <Hint text="Uses your personal sign-in on your own computer. Never shared with other workspace members." />
+            {subscriptionDevices.length > 1 ? (
+              <Select
+                aria-label="Computer for subscriptions"
+                value={activeSubDeviceId}
+                onChange={(event) => setSelectedSubDeviceId(event.target.value)}
+                className="subscriptions-device-select"
+              >
+                {subscriptionDevices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </Select>
+            ) : null}
+            {activeSubDevice ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={subsLoading}
+                onClick={handleCheckSubscriptionAgain}
+              >
+                <Icon name="refresh" size={14} />
+                {subsLoading ? 'Checking…' : 'Check again'}
+              </Button>
+            ) : null}
+          </div>
+        }
+      >
+        {activeSubDevice ? (
+          <div className="subscriptions-device-note">
+            <Icon name="laptop" size={13} />
+            <span className="muted small">
+              Checking personal CLI logins on <strong>{activeSubDevice.name}</strong>
+            </span>
+          </div>
+        ) : devices !== null ? (
+          <p className="muted small settings-zero-margin">
+            Pair one of your computers under Devices to use your personal subscriptions here.
+          </p>
+        ) : null}
+
+        <div className="subscriptions-grid" role="group" aria-label="Personal AI subscriptions">
+          {subscriptionCards.map((card) => {
+            const isExpanded = expandedSubId === card.id
+            const dotState =
+              card.status === 'ready'
+                ? 'ready'
+                : card.status === 'needs_signin'
+                  ? 'waiting'
+                  : 'idle'
+            const tagTone =
+              card.status === 'ready'
+                ? 'ok'
+                : card.status === 'needs_signin'
+                  ? 'warn'
+                  : 'neutral'
+            const tagLabel =
+              card.status === 'ready'
+                ? card.modelsCount > 0
+                  ? `Ready · ${card.modelsCount} ${card.modelsCount === 1 ? 'model' : 'models'}`
+                  : 'Ready'
+                : card.status === 'needs_signin'
+                  ? 'Sign in needed'
+                  : 'Not set up'
+            const usage = activeSubDeviceUsage[card.id]
+            const primaryMeter = usage?.meters?.[0]
+            const commandToCopy =
+              card.status === 'needs_signin'
+                ? card.signInCommand
+                : `${card.installHint} && ${card.signInCommand}`
+
+            return (
+              <article
+                key={card.id}
+                className={
+                  card.status === 'ready'
+                    ? 'subscription-card subscription-card-ready'
+                    : 'subscription-card'
+                }
+              >
+                <div className="subscription-card-head">
+                  <div className="subscription-card-lead">
+                    <BrandIcon name={card.provider} fallback="model" size={18} framed />
+                    <div className="subscription-card-identity">
+                      <div className="subscription-card-title-row">
+                        <strong>{card.name}</strong>
+                        <span className="muted small">{card.planLabel}</span>
+                      </div>
+                      <span className="muted small">{card.subtitle}</span>
+                    </div>
+                  </div>
+                  <div className="subscription-card-status">
+                    <StatusDot state={dotState} size="sm" />
+                    <Tag tone={tagTone}>{tagLabel}</Tag>
+                  </div>
+                </div>
+
+                {primaryMeter ? (
+                  <div className="subscription-card-meter">
+                    <MeterBar
+                      value={primaryMeter.usedPercent}
+                      mode="used"
+                      label={primaryMeter.label}
+                      valueText={`${Math.round(primaryMeter.usedPercent)}% used`}
+                      detail={formatPlanReset(primaryMeter.resetsAt)}
+                      compact
+                    />
+                  </div>
+                ) : null}
+
+                {card.error && card.status !== 'ready' ? (
+                  <span className="muted small subscription-card-note">{card.error}</span>
+                ) : null}
+
+                {isExpanded && card.status !== 'ready' ? (
+                  <div className="subscription-setup-box">
+                    <span className="muted small">
+                      {card.status === 'needs_signin'
+                        ? `Run on ${activeSubDevice?.name ?? 'your computer'}, then click Check again:`
+                        : `Install & sign in on ${activeSubDevice?.name ?? 'your computer'}, then click Check again:`}
+                    </span>
+                    <code className="subscription-cmd-code">{commandToCopy}</code>
+                    <ButtonGroup>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void handleCopySubscriptionCommand(card.id, commandToCopy)}
+                      >
+                        <Icon name={copiedSubCmd === card.id ? 'check' : 'copy'} size={13} />
+                        {copiedSubCmd === card.id ? 'Copied' : 'Copy command'}
+                      </Button>
+                      {activeSubDevice ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={subsLoading}
+                          onClick={handleCheckSubscriptionAgain}
+                        >
+                          <Icon name="refresh" size={13} />
+                          {subsLoading ? 'Checking…' : 'Check again'}
+                        </Button>
+                      ) : null}
+                    </ButtonGroup>
+                  </div>
+                ) : null}
+
+                <div className="subscription-card-actions">
+                  {card.status === 'ready' ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => handleUseSubscriptionInChat(card)}
+                      >
+                        Use in chat
+                      </Button>
+                      {activeSubDevice ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={subsLoading}
+                          onClick={handleCheckSubscriptionAgain}
+                        >
+                          Check again
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : card.status === 'needs_signin' ? (
+                    <>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedSubId((prev) => (prev === card.id ? null : card.id))
+                        }
+                      >
+                        {isExpanded ? 'Hide steps' : 'Sign in'}
+                      </Button>
+                      {activeSubDevice ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={subsLoading}
+                          onClick={handleCheckSubscriptionAgain}
+                        >
+                          Check again
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedSubId((prev) => (prev === card.id ? null : card.id))
+                      }
+                    >
+                      {isExpanded ? 'Hide setup' : 'Set up'}
+                    </Button>
+                  )}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      </SectionCard>
 
       <SectionCard
         id="providers-catalog"

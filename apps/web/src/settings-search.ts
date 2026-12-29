@@ -214,6 +214,33 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
 
   // Providers & models
   {
+    id: 'providers-subscriptions',
+    title: 'Your subscriptions (Claude, ChatGPT / Codex, Gemini)',
+    subtitle: 'Pair your personal Claude, ChatGPT / Codex, or Google Gemini CLI login on your computer',
+    tab: 'providers',
+    tabLabel: 'Providers & models',
+    targetId: 'providers-subscriptions',
+    keywords: [
+      'subscriptions',
+      'your subscriptions',
+      'claude subscription',
+      'chatgpt subscription',
+      'gemini subscription',
+      'claude',
+      'codex',
+      'codex login',
+      'gemini',
+      'gemini cli',
+      'google ai',
+      'pro',
+      'max',
+      'plus',
+      'acp',
+      'cli login',
+    ],
+    requiresManageMembers: true,
+  },
+  {
     id: 'providers-catalog',
     title: 'Connect AI provider or local server',
     subtitle: 'Unsloth, Ollama, LM Studio, Claude, OpenAI, Gemini, and 25+ more',

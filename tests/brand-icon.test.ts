@@ -59,6 +59,7 @@ test('resolveBrandIconKey maps AI providers, local model servers, and agents', (
     ['acp-codex', 'openai'],
     ['ChatGPT', 'openai'],
     ['gemini', 'gemini'],
+    ['acp-gemini', 'gemini'],
     ['Google Gemini', 'gemini'],
     ['google/gemini-2.5-pro', 'gemini'],
     ['ollama', 'ollama'],
