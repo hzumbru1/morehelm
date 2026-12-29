@@ -300,6 +300,28 @@ describe('agent-browser URL SSRF guard and human-blocker detection', () => {
     })
     expect(normal.blockerDetected).toBe(false)
   })
+
+  it('escapes backslashes and quotes cleanly when formatting page snapshot element labels and values', () => {
+    const formatted = formatPageSnapshot({
+      url: 'https://example.com/form',
+      title: 'Form',
+      text: 'Enter path',
+      elements: [
+        {
+          id: 'e1',
+          role: 'input',
+          tag: 'input',
+          type: 'text',
+          label: 'Path\\to\\"file"',
+          value: 'C:\\temp\\"quoted"\\',
+          x: 10,
+          y: 20,
+        },
+      ],
+      blocker: { blockerDetected: false, kind: null, reason: null },
+    })
+    expect(formatted).toContain('[e1] input[text] "Path\\\\to\\\\\\"file\\"" value="C:\\\\temp\\\\\\"quoted\\"\\\\"')
+  })
 })
 
 describe('AgentBrowserService session lifecycle and human takeover / hand-back loop', () => {

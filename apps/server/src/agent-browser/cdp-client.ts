@@ -316,8 +316,8 @@ export function formatPageSnapshot(snapshot: Omit<BrowserPageSnapshot, 'formatte
   } else {
     for (const el of snapshot.elements) {
       const roleDesc = el.type ? `${el.role}[${el.type}]` : el.role
-      const labelPart = el.label ? ` "${el.label.replace(/"/g, '\\"')}"` : ''
-      const valuePart = el.value ? ` value="${el.value.replace(/"/g, '\\"')}"` : ''
+      const labelPart = el.label ? ` ${JSON.stringify(el.label)}` : ''
+      const valuePart = el.value ? ` value=${JSON.stringify(el.value)}` : ''
       const disabledPart = el.disabled ? ' (disabled)' : ''
       const optPart = el.options?.length ? ` options=[${el.options.slice(0, 8).join(', ')}]` : ''
       lines.push(`[${el.id}] ${roleDesc}${labelPart}${valuePart}${disabledPart}${optPart}`)
