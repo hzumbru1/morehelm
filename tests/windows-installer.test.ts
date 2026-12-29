@@ -536,3 +536,112 @@ Out-Line "ts=$foundTs magicDns=$(Test-TailnetAddress '100.100.100.100') imds=$(T
     assert.match(cases['tailscale-detect'] ?? '', /ts=100\.77\.8\.9 magicDns=False imds=False wrapperDetectsAcceptAll=True/)
   },
 )
+
+const WINDOWS_TASK_PS1 = join(REPO_ROOT, 'scripts/install/windows-task.ps1')
+
+test('windows-task.ps1 is ASCII-only (after optional UTF-8 BOM) and exposes a safe interactive Open Terminal tray icon', () => {
+  const raw = readFileSync(WINDOWS_TASK_PS1)
+  const hasBom = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf
+  const body = hasBom ? raw.subarray(3) : raw
+  const nonAscii = [...body].filter((byte) => byte > 0x7f)
+  assert.deepEqual(nonAscii, [], 'windows-task.ps1 body must stay ASCII-only for Windows PowerShell 5.1')
+
+  const source = raw.toString('utf8')
+  assert.match(source, /function Test-WindowsLightTaskbar\b/)
+  assert.match(source, /SystemUsesLightTheme/)
+  assert.match(source, /function New-OpenTerminalTrayIcon\b/)
+  assert.match(source, /function Stop-ProcessTree\b/)
+  assert.match(source, /System\.Windows\.Forms\.NotifyIcon/)
+  assert.match(source, /\[Environment\]::UserInteractive/)
+  assert.match(source, /MoreHelm Open Terminal - Running/)
+  assert.match(source, /View log/)
+  assert.match(source, /Stop Open Terminal/)
+  assert.match(source, /terminal\.stop/)
+  assert.match(source, /\$notifyIcon\.Visible = \$false/)
+  assert.match(source, /\$notifyIcon\.Dispose\(\)/)
+  // Must NOT invoke Add-Type with inline C# (-TypeDefinition) so enterprise WDAC/AppLocker stays happy.
+  assert.doesNotMatch(source, /-TypeDefinition/)
+  // Must pass -EnableTray only for the terminal role, not server role.
+  const serverStart = source.indexOf('function Invoke-ServerRole')
+  const terminalStart = source.indexOf('function Invoke-TerminalRole')
+  assert.ok(serverStart >= 0 && terminalStart > serverStart)
+  assert.doesNotMatch(source.slice(serverStart, terminalStart), /-EnableTray/)
+  assert.match(source.slice(terminalStart), /-EnableTray/)
+})
+
+test('PowerShell parser accepts windows-task.ps1 and builds dark/light tray icons cleanly when on Windows', (t) => {
+  const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh'
+  const env = Object.fromEntries(
+    Object.entries({ ...process.env, MOREHELM_TASK_PS1: WINDOWS_TASK_PS1 }).filter(
+      ([key]) => key.toLowerCase() !== 'psmodulepath',
+    ),
+  )
+  const parserProgram = [
+    '$tokens = $null',
+    '$errors = $null',
+    '[void][System.Management.Automation.Language.Parser]::ParseFile($env:MOREHELM_TASK_PS1, [ref]$tokens, [ref]$errors)',
+    'if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }',
+  ].join('; ')
+  const parseRes = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', parserProgram], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env,
+  })
+  if (parseRes.error && (parseRes.error as NodeJS.ErrnoException).code === 'ENOENT') {
+    t.skip(`${shell} is not available; run the PowerShell parser check on Windows or with pwsh installed`)
+    return
+  }
+  assert.equal(parseRes.status, 0, `${parseRes.stdout}\n${parseRes.stderr}`)
+
+  if (process.platform !== 'win32') return
+
+  const dir = mkdtempSync(join(tmpdir(), 'morehelm-task-tray-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const script = join(dir, 'check.ps1')
+  writeFileSync(
+    script,
+    `param([string]$TaskScript)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$ast = [Management.Automation.Language.Parser]::ParseFile($TaskScript, [ref]$null, [ref]$null)
+foreach ($name in 'Test-WindowsLightTaskbar', 'New-OpenTerminalTrayIcon') {
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    if (-not $fn) { throw "Missing function $name" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$darkIcon = New-OpenTerminalTrayIcon -LightTaskbar $false
+$lightIcon = New-OpenTerminalTrayIcon -LightTaskbar $true
+try {
+    $darkBmp = $darkIcon.ToBitmap()
+    $lightBmp = $lightIcon.ToBitmap()
+    try {
+        $hasWhite = $false
+        $hasDark = $false
+        for ($x = 0; $x -lt $darkBmp.Width; $x++) {
+            for ($y = 0; $y -lt $darkBmp.Height; $y++) {
+                $p1 = $darkBmp.GetPixel($x, $y)
+                if ($p1.A -gt 200 -and $p1.R -ge 240 -and $p1.G -ge 240 -and $p1.B -ge 240) { $hasWhite = $true }
+                $p2 = $lightBmp.GetPixel($x, $y)
+                if ($p2.A -gt 200 -and $p2.R -le 40 -and $p2.G -le 40 -and $p2.B -le 40) { $hasDark = $true }
+            }
+        }
+        $themeBool = Test-WindowsLightTaskbar
+        [Console]::Out.WriteLine("sizes=$($darkIcon.Width)x$($darkIcon.Height),$($lightIcon.Width)x$($lightIcon.Height) white=$hasWhite dark=$hasDark themeType=$($themeBool.GetType().Name)")
+    } finally {
+        $darkBmp.Dispose()
+        $lightBmp.Dispose()
+    }
+} finally {
+    $darkIcon.Dispose()
+    $lightIcon.Dispose()
+}
+`,
+  )
+  const res = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, WINDOWS_TASK_PS1], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env,
+  })
+  assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+  assert.match(res.stdout, /sizes=32x32,32x32 white=True dark=True themeType=Boolean/)
+})

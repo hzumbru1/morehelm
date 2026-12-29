@@ -4,6 +4,8 @@
 //! in the tray menu. Menu actions are handled in Rust — the hub SPA never
 //! sees them.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
@@ -14,26 +16,176 @@ use crate::config::{
     autostart_is_enabled_safe, current_desktop_shortcuts, menu_accelerator_for_current_os,
     resolve_hub_url, toggle_autostart_safe,
 };
+use crate::local_agent::{
+    is_local_open_terminal_running_cached, start_local_open_terminal_from_tray,
+    stop_local_open_terminal_from_tray,
+};
 use crate::updater::{
     check_for_updates_interactive, install_pending_update_interactive, pending_update_version,
 };
 
 const TRAY_ID: &str = "main";
+/// Tracks last applied Windows taskbar theme: 0 = unset, 1 = dark, 2 = light.
+static LAST_WINDOWS_THEME: AtomicU8 = AtomicU8::new(0);
 
-/// Decode the bundled tray PNG into a Tauri image.
-fn load_tray_icon() -> Result<Image<'static>, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayPlatform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayIconVariant {
+    /// macOS monochrome template (OS inverts automatically for light/dark menu bar).
+    MacOsTemplate,
+    /// Crisp white monochrome icon for dark taskbars and panels.
+    LightOnDark,
+    /// Original dark monochrome icon for light taskbars.
+    DarkOnLight,
+}
+
+fn current_tray_platform() -> TrayPlatform {
+    if cfg!(target_os = "macos") {
+        TrayPlatform::MacOs
+    } else if cfg!(windows) {
+        TrayPlatform::Windows
+    } else {
+        TrayPlatform::Linux
+    }
+}
+
+/// Convert a monochrome template RGBA buffer to crisp white (`RGB=255,255,255`)
+/// while preserving every pixel's alpha channel. Transparent pixels are zeroed
+/// so no colored halos appear under DPI scaling.
+pub fn recolor_monochrome_rgba_to_white(rgba: &[u8]) -> Vec<u8> {
+    let mut out = rgba.to_vec();
+    for px in out.chunks_exact_mut(4) {
+        if px[3] > 0 {
+            px[0] = 255;
+            px[1] = 255;
+            px[2] = 255;
+        } else {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        }
+    }
+    out
+}
+
+/// Choose the tray icon rendering variant for the platform and taskbar theme.
+/// On Windows, `system_uses_light_theme == Some(true)` selects the dark icon;
+/// `Some(false)` or unreadable (`None`) defaults to crisp white so the icon
+/// never disappears on Windows' dark taskbar.
+pub fn select_tray_icon_variant(
+    platform: TrayPlatform,
+    system_uses_light_theme: Option<bool>,
+) -> TrayIconVariant {
+    match platform {
+        TrayPlatform::MacOs => TrayIconVariant::MacOsTemplate,
+        TrayPlatform::Windows => match system_uses_light_theme {
+            Some(true) => TrayIconVariant::DarkOnLight,
+            Some(false) | None => TrayIconVariant::LightOnDark,
+        },
+        TrayPlatform::Linux => TrayIconVariant::LightOnDark,
+    }
+}
+
+/// Return `(status_label, action_id, action_label)` for the Open Terminal tray items.
+pub fn open_terminal_tray_labels(running: bool) -> (&'static str, &'static str, &'static str) {
+    if running {
+        (
+            "Open Terminal: Running",
+            "stop-open-terminal",
+            "Stop Open Terminal",
+        )
+    } else {
+        (
+            "Open Terminal: Stopped",
+            "start-open-terminal",
+            "Start Open Terminal",
+        )
+    }
+}
+
+#[cfg(windows)]
+fn windows_system_uses_light_theme() -> Option<bool> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut u8,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    let sub_key: Vec<u16> = OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+    )
+    .encode_wide()
+    .chain(std::iter::once(0))
+    .collect();
+    let value_name: Vec<u16> = OsStr::new("SystemUsesLightTheme")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data: u32 = 0;
+    let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_key.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast::<u8>(),
+            &mut data_len,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Some(data != 0)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_system_uses_light_theme() -> Option<bool> {
+    None
+}
+
+/// Decode the bundled tray PNG into a Tauri image for the requested variant.
+pub fn load_tray_icon_for_variant(variant: TrayIconVariant) -> Result<Image<'static>, String> {
     let bytes = include_bytes!("../icons/tray-icon@2x.png");
     let decoded = image::load_from_memory(bytes)
         .map_err(|e| format!("cannot decode tray icon: {e}"))?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
-    Ok(Image::new_owned(rgba.into_raw(), width, height))
+    let raw = match variant {
+        TrayIconVariant::LightOnDark => recolor_monochrome_rgba_to_white(rgba.as_raw()),
+        TrayIconVariant::MacOsTemplate | TrayIconVariant::DarkOnLight => rgba.into_raw(),
+    };
+    Ok(Image::new_owned(raw, width, height))
 }
 
 fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let shortcuts = current_desktop_shortcuts();
     let autostart_enabled = autostart_is_enabled_safe(app);
     let pending_update = pending_update_version();
+    let ot_running = is_local_open_terminal_running_cached();
+    let (ot_status_label, ot_action_id, ot_action_label) = open_terminal_tray_labels(ot_running);
 
     let show = MenuItemBuilder::with_id("show", "Show MoreHelm")
         .build(app)
@@ -63,6 +215,15 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let screenshot = ss_builder
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
+
+    let ot_status = MenuItemBuilder::with_id("open-terminal-status", ot_status_label)
+        .enabled(false)
+        .build(app)
+        .map_err(|e| format!("cannot build tray menu: {e}"))?;
+    let ot_action = MenuItemBuilder::with_id(ot_action_id, ot_action_label)
+        .build(app)
+        .map_err(|e| format!("cannot build tray menu: {e}"))?;
+
     let launch_at_login = CheckMenuItemBuilder::with_id("launch-at-login", "Launch at Login")
         .checked(autostart_enabled)
         .build(app)
@@ -84,6 +245,9 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
         .item(&show)
         .item(&quick_entry)
         .item(&screenshot)
+        .separator()
+        .item(&ot_status)
+        .item(&ot_action)
         .separator()
         .item(&launch_at_login)
         .item(&open_hub);
@@ -108,7 +272,8 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
 }
 
 /// Rebuild and replace the tray menu so updated shortcut accelerators,
-/// Launch-at-Login state, and pending update actions stay in sync.
+/// Open Terminal running state, Launch-at-Login state, and pending update
+/// actions stay in sync.
 pub fn refresh_tray_menu(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
@@ -123,16 +288,49 @@ pub fn refresh_tray_menu(app: &AppHandle) {
     }
 }
 
+/// On Windows, re-check `SystemUsesLightTheme` and swap the tray icon cleanly
+/// whenever the user toggles between dark and light taskbar themes.
+pub fn refresh_tray_icon_for_theme(app: &AppHandle) {
+    if current_tray_platform() != TrayPlatform::Windows {
+        return;
+    }
+    let light_theme = windows_system_uses_light_theme();
+    let code = if light_theme == Some(true) { 2 } else { 1 };
+    if LAST_WINDOWS_THEME.swap(code, Ordering::Relaxed) == code {
+        return;
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let variant = select_tray_icon_variant(TrayPlatform::Windows, light_theme);
+    match load_tray_icon_for_variant(variant) {
+        Ok(icon) => {
+            if let Err(e) = tray.set_icon(Some(icon)) {
+                eprintln!("[morehelm-desktop] cannot update tray icon: {e}");
+            }
+        }
+        Err(e) => eprintln!("[morehelm-desktop] {e}"),
+    }
+}
+
 pub fn build_tray(app: &AppHandle) -> Result<(), String> {
     let menu = build_tray_menu(app)?;
+    let platform = current_tray_platform();
+    let light_theme = windows_system_uses_light_theme();
+    if platform == TrayPlatform::Windows {
+        LAST_WINDOWS_THEME.store(if light_theme == Some(true) { 2 } else { 1 }, Ordering::Relaxed);
+    }
+    let variant = select_tray_icon_variant(platform, light_theme);
+    let icon = load_tray_icon_for_variant(variant)?;
 
-    // The @2x asset (44px) so the menu-bar icon stays sharp on Retina;
-    // `icon_templated` makes macOS render it as a monochrome template
-    // image that follows light/dark menu-bar appearance.
-    let icon = load_tray_icon()?;
+    let builder = TrayIconBuilder::with_id(TRAY_ID);
+    let builder = match variant {
+        // macOS inverts monochrome template images automatically for light/dark menu bars.
+        TrayIconVariant::MacOsTemplate => builder.icon_templated(icon),
+        TrayIconVariant::LightOnDark | TrayIconVariant::DarkOnLight => builder.icon(icon),
+    };
 
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(icon)
+    builder
         .tooltip("MoreHelm")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -141,6 +339,22 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
             }
             "quick-entry" => crate::quick_entry::toggle(app),
             "screenshot" => crate::screenshot::capture_and_send(app),
+            "stop-open-terminal" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = stop_local_open_terminal_from_tray(handle).await {
+                        eprintln!("[morehelm-desktop] cannot stop Open Terminal: {e}");
+                    }
+                });
+            }
+            "start-open-terminal" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = start_local_open_terminal_from_tray(handle).await {
+                        eprintln!("[morehelm-desktop] cannot start Open Terminal: {e}");
+                    }
+                });
+            }
             "launch-at-login" => {
                 if let Err(e) = toggle_autostart_safe(app) {
                     eprintln!("[morehelm-desktop] cannot toggle launch at login: {e}");
@@ -190,4 +404,80 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
         .build(app)
         .map_err(|e| format!("cannot build tray icon: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recolor_monochrome_rgba_to_white_preserves_alpha_and_zeros_transparent_pixels() {
+        let input = vec![
+            0, 0, 0, 255, // opaque black -> opaque white
+            12, 34, 56, 128, // semi-transparent dark -> semi-transparent white
+            99, 88, 77, 0, // transparent with dirty RGB -> zeroed transparent
+        ];
+        let out = recolor_monochrome_rgba_to_white(&input);
+        assert_eq!(
+            out,
+            vec![
+                255, 255, 255, 255,
+                255, 255, 255, 128,
+                0, 0, 0, 0,
+            ]
+        );
+    }
+
+    #[test]
+    fn bundled_tray_icon_recolors_to_visible_white_pixels() {
+        let icon = load_tray_icon_for_variant(TrayIconVariant::LightOnDark).expect("decode white icon");
+        assert!(icon.width() > 0 && icon.height() > 0);
+        let rgba = icon.rgba();
+        let opaque_pixels: Vec<&[u8]> = rgba.chunks_exact(4).filter(|px| px[3] > 0).collect();
+        assert!(!opaque_pixels.is_empty(), "tray icon must contain visible pixels");
+        assert!(
+            opaque_pixels.iter().all(|px| px[0] == 255 && px[1] == 255 && px[2] == 255),
+            "all visible pixels in LightOnDark tray icon must be crisp white"
+        );
+    }
+
+    #[test]
+    fn select_tray_icon_variant_handles_macos_windows_themes_and_linux() {
+        assert_eq!(
+            select_tray_icon_variant(TrayPlatform::MacOs, Some(true)),
+            TrayIconVariant::MacOsTemplate
+        );
+        assert_eq!(
+            select_tray_icon_variant(TrayPlatform::MacOs, Some(false)),
+            TrayIconVariant::MacOsTemplate
+        );
+        assert_eq!(
+            select_tray_icon_variant(TrayPlatform::Windows, Some(true)),
+            TrayIconVariant::DarkOnLight
+        );
+        assert_eq!(
+            select_tray_icon_variant(TrayPlatform::Windows, Some(false)),
+            TrayIconVariant::LightOnDark
+        );
+        assert_eq!(
+            select_tray_icon_variant(TrayPlatform::Windows, None),
+            TrayIconVariant::LightOnDark
+        );
+        assert_eq!(
+            select_tray_icon_variant(TrayPlatform::Linux, Some(true)),
+            TrayIconVariant::LightOnDark
+        );
+    }
+
+    #[test]
+    fn open_terminal_tray_labels_reflect_running_and_stopped_states() {
+        assert_eq!(
+            open_terminal_tray_labels(true),
+            ("Open Terminal: Running", "stop-open-terminal", "Stop Open Terminal")
+        );
+        assert_eq!(
+            open_terminal_tray_labels(false),
+            ("Open Terminal: Stopped", "start-open-terminal", "Start Open Terminal")
+        );
+    }
 }
