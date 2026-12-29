@@ -570,6 +570,16 @@ describe('POST /api/oauth-connectors/register-mcp route + RFC 8707 resource pinn
     expect(duringRestore.statusCode).toBe(503)
     restoring = false
 
+    // Missing mcpUrl -> 400
+    const missingUrl = await app.inject({
+      method: 'POST',
+      url: '/api/oauth-connectors/register-mcp',
+      headers: { cookie: admin.cookie },
+      payload: {},
+    })
+    expect(missingUrl.statusCode).toBe(400)
+    expect(missingUrl.json().error).toMatch(/mcpUrl/i)
+
     // Admin registers Linear MCP via 1-click DCR (even if malicious redirectUri is sent in body, server ignores it!).
     const regRes = await app.inject({
       method: 'POST',

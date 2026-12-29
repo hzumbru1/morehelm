@@ -54,6 +54,26 @@ import type { AcpSessionPool } from '../acp/session-pool.js'
 import { resolveHubOrigin } from './chat.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
+const ALLOWED_OAUTH_PROVIDERS: ReadonlySet<string> = new Set<OAuthConnectorProvider>([
+  'microsoft',
+  'google',
+  'github',
+  'slack',
+  'notion',
+  'linear',
+  'generic',
+])
+
+function resolveDcrProvider(
+  raw: unknown,
+  fallback: OAuthConnectorProvider,
+): OAuthConnectorProvider {
+  if (typeof raw !== 'string') return fallback
+  const normalized = raw.trim().toLowerCase()
+  return ALLOWED_OAUTH_PROVIDERS.has(normalized)
+    ? (normalized as OAuthConnectorProvider)
+    : fallback
+}
 
 export interface OAuthConnectorRouteOptions {
   fetchFn?: typeof fetch
@@ -259,9 +279,6 @@ export function registerOAuthConnectorRoutes(
 
       const body = asRecord(request.body)
       const rawMcpUrl = typeof body.mcpUrl === 'string' ? body.mcpUrl.trim() : ''
-      if (!rawMcpUrl) {
-        throw new BadRequestError('mcpUrl is required')
-      }
       const explicitScopes = body.scopes !== undefined ? parseScopes(body.scopes) : undefined
 
       // Callback URI is always server-computed; client-supplied redirect_uri values are ignored.
@@ -281,11 +298,7 @@ export function registerOAuthConnectorRoutes(
       }
 
       const inferred = inferMcpConnectorMetadata(registered.mcpUrl)
-      const rawProvider = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : ''
-      const provider: OAuthConnectorProvider =
-        rawProvider === 'generic' || isNativeOAuthConnectorProvider(rawProvider)
-          ? rawProvider
-          : inferred.provider
+      const provider = resolveDcrProvider(body.provider, inferred.provider)
       const name =
         typeof body.name === 'string' && body.name.trim().length > 0
           ? body.name.trim().slice(0, 120)
