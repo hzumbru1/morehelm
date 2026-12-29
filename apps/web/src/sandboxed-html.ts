@@ -911,13 +911,77 @@ function escapeSrcdocAttribute(document: string): string {
  * unchanged. Sizing is the only visible job: the inner frame fills
  * the wrapper, which fills the pane.
  */
-export function buildSandboxedArtifactDocument(content: string): string {
+export interface SandboxedArtifactDocumentOptions {
+  /**
+   * Optional validated per-run nonce token (`[a-zA-Z0-9_-]{8,64}`) enabling
+   * rate-limited runtime error forwarding (`window.onerror`, `unhandledrejection`,
+   * `console.error`) back to the host frame via `postMessage`. Omitting or
+   * supplying an invalid token leaves the wrapped document byte-identical to
+   * the zero-telemetry baseline.
+   */
+  errorChannelToken?: string
+}
+
+const SANDBOX_ERROR_TOKEN_RE = /^[a-zA-Z0-9_-]{8,64}$/
+
+function buildInlineErrorBridge(token: string): string {
+  if (!SANDBOX_ERROR_TOKEN_RE.test(token)) return ''
+  return (
+    `;(() => {` +
+    `'use strict';` +
+    `const TOKEN=${JSON.stringify(token)};` +
+    `let sent=0;const MAX=25;` +
+    `const trim=(v,n)=>{try{const s=typeof v==='string'?v:(v&&typeof v.message==='string'?v.message:String(v));return s.slice(0,n)}catch{return ''}};` +
+    `const emit=(source,message,line,col,stack)=>{` +
+    `if(sent>=MAX)return;` +
+    `const msg=trim(message,400).trim();if(!msg)return;` +
+    `sent+=1;` +
+    `try{` +
+    `const host=(window.parent&&window.parent.parent&&window.parent.parent!==window)?window.parent.parent:window.parent;` +
+    `if(host&&host!==window&&typeof host.postMessage==='function'){` +
+    `host.postMessage({type:'morehelm:artifact-error',token:TOKEN,source,message:msg,line:typeof line==='number'&&line>0?line:undefined,col:typeof col==='number'&&col>0?col:undefined,stack:stack?trim(stack,800):undefined},'*');` +
+    `}` +
+    `}catch{}` +
+    `};` +
+    `window.addEventListener('error',(ev)=>{` +
+    `const err=ev&&ev.error;` +
+    `emit('error',(err&&err.message)||ev.message||'Runtime error',ev.lineno,ev.colno,err&&err.stack);` +
+    `});` +
+    `window.addEventListener('unhandledrejection',(ev)=>{` +
+    `const reason=ev&&ev.reason;` +
+    `emit('unhandledrejection',(reason&&reason.message)||reason||'Unhandled promise rejection',undefined,undefined,reason&&reason.stack);` +
+    `});` +
+    `if(typeof console!=='undefined'&&typeof console.error==='function'){` +
+    `const orig=console.error.bind(console);` +
+    `console.error=(...args)=>{` +
+    `try{` +
+    `const msg=args.map((a)=>{if(a instanceof Error)return a.message;if(typeof a==='string')return a;try{return JSON.stringify(a)}catch{return String(a)}}).join(' ');` +
+    `const firstErr=args.find((a)=>a instanceof Error);` +
+    `emit('console',msg,undefined,undefined,firstErr&&firstErr.stack);` +
+    `}catch{}` +
+    `return orig(...args);` +
+    `};` +
+    `}` +
+    `})();`
+  )
+}
+
+export function buildSandboxedArtifactDocument(
+  content: string,
+  options?: SandboxedArtifactDocumentOptions,
+): string {
   // Strip first, in this page, then put the policy and the guard ahead
   // of everything the artifact controls: the meta has to be parsed
   // before any markup, and the guard has to run before any script.
   const stripped = stripForbiddenArtifactElements(content)
+  const errorBridge = options?.errorChannelToken
+    ? buildInlineErrorBridge(options.errorChannelToken)
+    : ''
+  const guardScript = errorBridge
+    ? `${ARTIFACT_GUARD_SCRIPT}${errorBridge}`
+    : ARTIFACT_GUARD_SCRIPT
   const artifact = escapeSrcdocAttribute(
-    insertAfterPlainDoctype(stripped, `${ARTIFACT_CSP_META}<script>${ARTIFACT_GUARD_SCRIPT}</script>`),
+    insertAfterPlainDoctype(stripped, `${ARTIFACT_CSP_META}<script>${guardScript}</script>`),
   )
   return (
     `<!doctype html><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_WRAPPER_CSP}">` +

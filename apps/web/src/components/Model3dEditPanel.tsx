@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { MAX_MODEL3D_EDITS, type Model3dEdit, type Model3dJoint } from '@morehelm/shared'
+import '../styles/artifacts-studio.css'
 import { Banner, Button, ButtonGroup, Field, Input, Select } from '../ui/index.js'
 
 export interface EditTarget {
@@ -142,6 +143,22 @@ export function Model3dEditPanel({ targets, target, onTarget, edits, onChange, o
       {part ? (
         <>
           <Numbers label="Move by (mm)" values={move} onChange={setMove} />
+          <div className="model3d-edit-nudge" role="group" aria-label="Quick move step">
+            {([-10, -1, 1, 10] as const).map((delta) => (
+              <Button
+                key={delta}
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  const currentZ = Number(move[2]) || 0
+                  setMove([move[0]!, move[1]!, round(currentZ + delta)])
+                }}
+                title={`Adjust Z move by ${delta > 0 ? `+${delta}` : delta} mm`}
+              >
+                Z {delta > 0 ? `+${delta}` : delta}
+              </Button>
+            ))}
+          </div>
           <Button
             variant="secondary"
             size="sm"
@@ -154,6 +171,19 @@ export function Model3dEditPanel({ targets, target, onTarget, edits, onChange, o
             Move
           </Button>
           <Numbers label="Turn (degrees)" values={turn} onChange={setTurn} />
+          <div className="model3d-edit-nudge" role="group" aria-label="Quick rotation presets">
+            {([-90, 45, 90, 180] as const).map((deg) => (
+              <Button
+                key={deg}
+                variant="ghost"
+                size="sm"
+                onClick={() => setTurn(['0', '0', String(deg)])}
+                title={`Set Z rotation to ${deg}°`}
+              >
+                Z {deg}°
+              </Button>
+            ))}
+          </div>
           <Button
             variant="secondary"
             size="sm"
@@ -166,6 +196,21 @@ export function Model3dEditPanel({ targets, target, onTarget, edits, onChange, o
             Turn
           </Button>
           <Numbers label="Size (mm)" values={size} onChange={setSize} />
+          <div className="model3d-edit-nudge" role="group" aria-label="Quick uniform scale">
+            {([0.5, 0.75, 1.25, 1.5, 2] as const).map((factor) => (
+              <Button
+                key={factor}
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  setSize(part.size.map((dim) => round(Math.max(0.1, dim * factor))))
+                }
+                title={`Scale part uniformly by ×${factor}`}
+              >
+                ×{factor}
+              </Button>
+            ))}
+          </div>
           <Button
             variant="secondary"
             size="sm"

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import {
   buildSheetXlsxBytes,
   columnIndexToLabel,
@@ -23,6 +23,21 @@ import {
   type Model3dPointAnchor,
 } from '../model3d-helpers.js'
 import { buildSandboxedArtifactDocument } from '../sandboxed-html.js'
+import {
+  ARTIFACT_VIEWPORT_PRESETS,
+  buildFixArtifactErrorPrompt,
+  buildVisualPinAgentPrompt,
+  dispatchArtifactAskAgent,
+  formatVisualPinAnchor,
+  generateErrorChannelToken,
+  parseArtifactRuntimeErrorMessage,
+  resolveViewportFrameWidth,
+  type ArtifactRuntimeError,
+  type ArtifactViewportPreset,
+  type VisualPinAnchor,
+  type VisualPinMarker,
+} from '../artifact-studio.js'
+import '../styles/artifacts-studio.css'
 import { MarkdownView } from './MarkdownView.js'
 import {
   buildStandaloneAppHtml,
@@ -35,12 +50,14 @@ import {
   ButtonGroup,
   Dialog,
   EmptyState,
+  Icon,
+  Input,
   ListRow,
   SectionCard,
   Tag,
 } from '../ui/index.js'
 
-export type { Model3dExportFormat, Model3dPointAnchor }
+export type { Model3dExportFormat, Model3dPointAnchor, VisualPinAnchor, VisualPinMarker }
 
 const LazyModel3dViewer = lazy(() => import('./Model3dViewer.js'))
 
@@ -806,6 +823,15 @@ export function SlidesView({ content }: { content: string }) {
   )
 }
 
+export interface InteractiveAppViewProps {
+  content: string
+  title?: string
+  onAskAgent?: (prompt: string) => void
+  onRequestComment?: (anchor: VisualPinAnchor) => void
+  externalPins?: readonly VisualPinMarker[]
+  highlightPinRef?: string | null
+}
+
 /**
  * Interactive HTML app artifact: rendered in a sandboxed
  * iframe with `allow-scripts` only (opaque origin — no hub cookies, DOM, or
@@ -814,19 +840,86 @@ export function SlidesView({ content }: { content: string }) {
  * (#61, see sandboxed-html.ts), and an explicit click-to-run gate so
  * untrusted streamed or org-shared HTML never auto-executes on render.
  *
- * Also offers 1-click "Download standalone app (.html)" and an "Install as app"
- * dialog for running the app offline outside the hub's origin.
+ * Wave 7 Studio capabilities:
+ * - Responsive viewport framing (`Desktop | Tablet | Phone`)
+ * - 1-click Pop-out standalone offline window + Install as app dialog
+ * - Nonce-scoped sandbox console/runtime error capture + "Fix error with agent"
+ * - Toggleable click-to-pin visual comments `(x%, y%)` with `@agent` handoff
  */
-export function InteractiveAppView({ content, title }: { content: string; title?: string }) {
+export function InteractiveAppView({
+  content,
+  title,
+  onAskAgent,
+  onRequestComment,
+  externalPins = [],
+  highlightPinRef = null,
+}: InteractiveAppViewProps) {
   const [running, setRunning] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
+  const [errorToken, setErrorToken] = useState(() => generateErrorChannelToken())
+  const [runtimeErrors, setRuntimeErrors] = useState<ArtifactRuntimeError[]>([])
+  const [errorsExpanded, setErrorsExpanded] = useState(false)
+  const [viewport, setViewport] = useState<ArtifactViewportPreset>('desktop')
+  const [pinMode, setPinMode] = useState(false)
+  const [localPins, setLocalPins] = useState<VisualPinMarker[]>([])
+  const [activePin, setActivePin] = useState<VisualPinMarker | null>(null)
+  const [pinNote, setPinNote] = useState('')
+  const [agentNotice, setAgentNotice] = useState('')
   const [installOpen, setInstallOpen] = useState(false)
   const [copiedHtml, setCopiedHtml] = useState(false)
-  const wrappedContent = useMemo(() => buildSandboxedArtifactDocument(content), [content])
+
+  const wrappedContent = useMemo(
+    () => buildSandboxedArtifactDocument(content, { errorChannelToken: errorToken }),
+    [content, errorToken],
+  )
 
   useEffect(() => {
     setRunning(false)
+    setRuntimeErrors([])
+    setErrorsExpanded(false)
+    setLocalPins([])
+    setActivePin(null)
+    setPinNote('')
+    setAgentNotice('')
   }, [content])
+
+  // Listen strictly to opaque-origin (`null`) sandbox messages matching our per-run nonce.
+  useEffect(() => {
+    if (!running || typeof window === 'undefined') return
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== 'null') return
+      const parsed = parseArtifactRuntimeErrorMessage(event.data, errorToken)
+      if (!parsed) return
+      setRuntimeErrors((prev) => {
+        const duplicate =
+          prev.length > 0 &&
+          prev[prev.length - 1]!.message === parsed.message &&
+          prev[prev.length - 1]!.line === parsed.line
+        if (duplicate) return prev
+        return [...prev.slice(-19), parsed]
+      })
+    }
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [running, errorToken])
+
+  const allPins = useMemo(() => {
+    const merged: VisualPinMarker[] = []
+    let counter = 1
+    for (const ext of externalPins) {
+      merged.push({ ...ext, number: counter++ })
+    }
+    for (const local of localPins) {
+      merged.push({ ...local, number: counter++ })
+    }
+    return merged
+  }, [externalPins, localPins])
+
+  useEffect(() => {
+    if (!highlightPinRef) return
+    const match = allPins.find((p) => p.anchorRef === highlightPinRef)
+    if (match) setActivePin(match)
+  }, [highlightPinRef, allPins])
 
   if (!content.trim()) {
     return <EmptyState title="Empty app" description="This interactive app is empty." />
@@ -834,6 +927,29 @@ export function InteractiveAppView({ content, title }: { content: string; title?
 
   const appTitle = title?.trim() || 'Interactive App'
   const filename = slugifyAppFilename(appTitle)
+  const vpFrame = resolveViewportFrameWidth(viewport)
+
+  function startOrReloadPreview() {
+    setErrorToken(generateErrorChannelToken())
+    setRuntimeErrors([])
+    setErrorsExpanded(false)
+    setAgentNotice('')
+    setReloadNonce((n) => n + 1)
+    setRunning(true)
+  }
+
+  function handlePopOut() {
+    if (typeof window === 'undefined' || typeof URL === 'undefined') return
+    // Security: NEVER open raw artifact HTML directly in a same-origin `blob:` tab.
+    // Wrap via `buildSandboxedArtifactDocument` so the outer blob doc runs ZERO
+    // scripts (`frame-src 'none'`) and the inner artifact runs in an opaque `null`
+    // origin (`sandbox="allow-scripts"` + strict CSP + guard).
+    const sandboxed = buildSandboxedArtifactDocument(content)
+    const blob = new Blob([sandboxed], { type: 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    window.open(url, '_blank', 'noopener,noreferrer')
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
 
   async function handleCopyStandalone() {
     try {
@@ -845,80 +961,344 @@ export function InteractiveAppView({ content, title }: { content: string; title?
     }
   }
 
+  async function handleFixErrorWithAgent() {
+    if (runtimeErrors.length === 0) return
+    const prompt = buildFixArtifactErrorPrompt({
+      title: appTitle,
+      kind: 'interactive HTML app',
+      errors: runtimeErrors,
+    })
+    const status = await dispatchArtifactAskAgent(prompt, onAskAgent)
+    setAgentNotice(
+      status === 'sent'
+        ? 'Error details added to chat.'
+        : status === 'copied'
+          ? 'Fix prompt copied — paste into chat.'
+          : 'Fix prompt prepared for chat.',
+    )
+  }
+
+  function handleStageClick(event: ReactMouseEvent<HTMLButtonElement>) {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const xPercent = ((event.clientX - rect.left) / rect.width) * 100
+    const yPercent = ((event.clientY - rect.top) / rect.height) * 100
+    const anchor = formatVisualPinAnchor({
+      xPercent,
+      yPercent,
+      viewport,
+      title: appTitle,
+    })
+    const marker: VisualPinMarker = {
+      id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      number: allPins.length + 1,
+      xPercent: anchor.xPercent,
+      yPercent: anchor.yPercent,
+      anchorRef: anchor.anchorRef,
+      viewport,
+    }
+    setLocalPins((prev) => [...prev, marker])
+    setActivePin(marker)
+    setPinNote('')
+    setAgentNotice('')
+  }
+
+  async function handleAskAgentForPin() {
+    if (!activePin) return
+    const prompt = buildVisualPinAgentPrompt({
+      title: appTitle,
+      anchorRef: activePin.anchorRef,
+      viewport: activePin.viewport ?? viewport,
+      note: pinNote,
+    })
+    const updatedNote = pinNote.trim()
+    if (updatedNote) {
+      setLocalPins((prev) =>
+        prev.map((p) => (p.id === activePin.id ? { ...p, note: updatedNote } : p)),
+      )
+    }
+    const status = await dispatchArtifactAskAgent(prompt, onAskAgent)
+    setAgentNotice(
+      status === 'sent'
+        ? 'Pinned feedback sent to chat.'
+        : status === 'copied'
+          ? 'Pinned prompt copied — paste into chat.'
+          : 'Pinned prompt ready for chat.',
+    )
+    setPinNote('')
+  }
+
+  function handleSendPinToComments() {
+    if (!activePin || !onRequestComment) return
+    const anchor = formatVisualPinAnchor({
+      xPercent: activePin.xPercent,
+      yPercent: activePin.yPercent,
+      viewport: activePin.viewport ?? viewport,
+      title: appTitle,
+    })
+    onRequestComment(anchor)
+    setPinMode(false)
+  }
+
   return (
     <div className="interactive-app-view">
       <div className="small interactive-app-toolbar">
-        <span className="muted">
-          Sandboxed HTML (isolated origin; network loads, navigation and prerender blocked)
-        </span>
+        <div className="studio-segmented" role="group" aria-label="Preview viewport size">
+          {ARTIFACT_VIEWPORT_PRESETS.map((preset) => (
+            <button
+              key={preset.preset}
+              type="button"
+              className={`studio-segmented-btn${viewport === preset.preset ? ' active' : ''}`}
+              aria-pressed={viewport === preset.preset}
+              onClick={() => setViewport(preset.preset)}
+              title={`${preset.label} (${preset.widthLabel})`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <Button
+          variant={pinMode ? 'tonal' : 'ghost'}
+          size="sm"
+          aria-pressed={pinMode}
+          onClick={() => setPinMode((prev) => !prev)}
+          title="Click anywhere on the preview to drop a numbered visual comment pin"
+        >
+          <Icon name="message" size={14} />
+          {pinMode ? 'Pinning' : 'Pin comment'}
+        </Button>
+
         <span className="spacer" />
+
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => downloadStandaloneAppHtml(content, appTitle)}
+          onClick={handlePopOut}
+          title="Open standalone offline copy in a new window"
         >
-          Download standalone app (.html)
+          <Icon name="external-link" size={14} />
+          Pop out
         </Button>
         <Button variant="secondary" size="sm" onClick={() => setInstallOpen(true)}>
           Install as app
         </Button>
         {running ? (
           <>
-            <button
-              type="button"
-              className="ghost small"
-              onClick={() => setReloadNonce((n) => n + 1)}
-            >
-              Reload app
-            </button>
-            <button
-              type="button"
-              className="ghost small"
-              onClick={() => setRunning(false)}
-            >
+            <Button variant="ghost" size="sm" onClick={startOrReloadPreview}>
+              <Icon name="refresh" size={14} />
+              Reload
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setRunning(false)}>
               Stop
-            </button>
+            </Button>
           </>
         ) : (
-          <button
-            type="button"
-            className="primary small"
-            onClick={() => {
-              setReloadNonce((n) => n + 1)
-              setRunning(true)
-            }}
-          >
+          <Button variant="primary" size="sm" onClick={startOrReloadPreview}>
+            <Icon name="play" size={14} />
             Run interactive preview
-          </button>
+          </Button>
         )}
       </div>
+
+      {runtimeErrors.length > 0 ? (
+        <div className="studio-error-strip" role="alert">
+          <div className="studio-error-head">
+            <Icon name="alert-circle" size={15} />
+            <Tag tone="danger">
+              {runtimeErrors.length} {runtimeErrors.length === 1 ? 'runtime error' : 'runtime errors'}
+            </Tag>
+            <span className="studio-error-summary" title={runtimeErrors[runtimeErrors.length - 1]!.message}>
+              {runtimeErrors[runtimeErrors.length - 1]!.message}
+            </span>
+            <ButtonGroup align="end">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setErrorsExpanded((prev) => !prev)}
+                aria-expanded={errorsExpanded}
+              >
+                {errorsExpanded ? 'Hide log' : 'Details'}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setRuntimeErrors([])}>
+                Clear
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => void handleFixErrorWithAgent()}
+              >
+                <Icon name="sparkles" size={14} />
+                Fix error with agent
+              </Button>
+            </ButtonGroup>
+          </div>
+          {errorsExpanded ? (
+            <ul className="studio-error-list" aria-label="Captured preview console errors">
+              {runtimeErrors.map((err, idx) => (
+                <li key={`${err.timestamp}-${idx}`} className="studio-error-item">
+                  <span>
+                    [{err.source}] {err.message}
+                    {err.line !== undefined
+                      ? ` (line ${err.line}${err.col !== undefined ? `, col ${err.col}` : ''})`
+                      : ''}
+                  </span>
+                  {err.stack ? <pre className="studio-error-stack">{err.stack}</pre> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
+      {agentNotice ? (
+        <Banner tone="ok" role="status">
+          {agentNotice}
+        </Banner>
+      ) : null}
+
+      {pinMode ? (
+        <Banner tone="accent" role="status">
+          Click anywhere on the preview to place a numbered pin, then comment or ask the agent to update that area.
+        </Banner>
+      ) : null}
+
+      {activePin ? (
+        <div className="artifact-pin-composer" role="region" aria-label="Visual pin comment">
+          <div className="artifact-pin-composer-head">
+            <Tag tone="accent">
+              Pin #{activePin.number} · {activePin.xPercent.toFixed(1)}%, {activePin.yPercent.toFixed(1)}%
+            </Tag>
+            <Tag tone="neutral">{vpFrame.label} ({vpFrame.widthLabel})</Tag>
+            {activePin.note ? <span className="muted small">“{activePin.note}”</span> : null}
+            <span className="spacer" />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setLocalPins((prev) => prev.filter((p) => p.id !== activePin.id))
+                setActivePin(null)
+              }}
+            >
+              Remove
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setActivePin(null)}>
+              Done
+            </Button>
+          </div>
+          <div className="artifact-pin-composer-row">
+            <Input
+              className="artifact-pin-input"
+              aria-label="Feedback for pinned point"
+              placeholder="Describe what to change here (e.g. tighten spacing or boost contrast)…"
+              value={pinNote}
+              onChange={(e) => setPinNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && pinNote.trim()) {
+                  e.preventDefault()
+                  void handleAskAgentForPin()
+                }
+              }}
+            />
+            {onRequestComment ? (
+              <Button variant="secondary" size="sm" onClick={handleSendPinToComments}>
+                Add to comments
+              </Button>
+            ) : null}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!pinNote.trim()}
+              onClick={() => void handleAskAgentForPin()}
+            >
+              <Icon name="sparkles" size={14} />
+              Ask agent
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {running ? (
-        <iframe
-          key={reloadNonce}
-          className="artifacts-frame interactive-app-iframe"
-          title={title ? `Interactive app: ${title}` : 'Interactive app artifact'}
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          srcDoc={wrappedContent}
-        />
+        <div
+          className={
+            viewport === 'desktop'
+              ? 'studio-viewport-stage studio-viewport-stage-full'
+              : 'studio-viewport-stage'
+          }
+        >
+          <div className="studio-viewport-canvas" style={{ width: vpFrame.width }}>
+            {viewport !== 'desktop' ? (
+              <div className="studio-viewport-ruler">
+                <span>
+                  {vpFrame.label} preview · {vpFrame.widthLabel}
+                </span>
+                <span>Isolated sandbox</span>
+              </div>
+            ) : null}
+            <div className="studio-viewport-frame-wrap">
+              <iframe
+                key={reloadNonce}
+                className="artifacts-frame interactive-app-iframe"
+                title={title ? `Interactive app: ${title}` : 'Interactive app artifact'}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                srcDoc={wrappedContent}
+              />
+              {pinMode ? (
+                <button
+                  type="button"
+                  className="studio-pin-capture"
+                  aria-label="Click preview to place a visual comment pin"
+                  onClick={handleStageClick}
+                />
+              ) : null}
+              {allPins.length > 0 ? (
+                <div className="studio-pin-layer" aria-label="Visual comment pins">
+                  {allPins.map((pin) => {
+                    const isSelected = activePin?.id === pin.id || highlightPinRef === pin.anchorRef
+                    return (
+                      <button
+                        key={pin.id}
+                        type="button"
+                        className={`artifact-pin-badge${isSelected ? ' active' : ''}`}
+                        style={{ left: `${pin.xPercent}%`, top: `${pin.yPercent}%` }}
+                        aria-label={`Pin ${pin.number} at ${pin.xPercent.toFixed(1)}%, ${pin.yPercent.toFixed(1)}%`}
+                        title={pin.note || `Pin #${pin.number} (${pin.xPercent.toFixed(1)}%, ${pin.yPercent.toFixed(1)}%)`}
+                        onClick={() => {
+                          setActivePin(pin)
+                          setPinNote(pin.note ?? '')
+                        }}
+                      >
+                        {pin.number}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
       ) : (
         <div className="interactive-app-paused">
           <p className="muted small interactive-app-paused-copy">
-            Preview is paused until you run it. Scripts run in an isolated sandbox that can&apos;t reach
-            your session, and the hub blocks the known network channels: resource loads, navigation,
-            speculative prerender and WebRTC. That&apos;s enforced in the page, not a browser network
-            boundary, so don&apos;t type secrets into an artifact you don&apos;t trust.
+            Sandboxed preview is paused until you run it. Scripts run in an isolated origin with
+            network loads, navigation, prerender, and WebRTC blocked — avoid typing secrets into
+            untrusted artifacts.
           </p>
-          <button
-            type="button"
-            className="primary small"
-            onClick={() => {
-              setReloadNonce((n) => n + 1)
-              setRunning(true)
-            }}
-          >
-            Run interactive preview
-          </button>
+          <ButtonGroup>
+            <Button variant="primary" size="sm" onClick={startOrReloadPreview}>
+              <Icon name="play" size={14} />
+              Run interactive preview
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => downloadStandaloneAppHtml(content, appTitle)}
+            >
+              <Icon name="download" size={14} />
+              Download offline (.html)
+            </Button>
+          </ButtonGroup>
         </div>
       )}
 

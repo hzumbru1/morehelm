@@ -15,7 +15,8 @@ import {
   type Model3dSelection,
 } from '../model3d-helpers.js'
 import { Model3dView } from './RichArtifactViews.js'
-import { Banner, Button, Dialog, Select, Tag } from '../ui/index.js'
+import '../styles/artifacts-studio.css'
+import { Banner, Button, Dialog, Icon, Select, StatusDot, Tag } from '../ui/index.js'
 
 /** The stored model, loaded again whenever `refreshKey` says it may have a new version. */
 function useModel(artifactId: string, refreshKey: unknown) {
@@ -181,10 +182,18 @@ export function Model3dWorkspace({
     <section ref={rootRef} className="model3d-workspace" aria-label="3D model">
       <header className="model3d-workspace-head">
         <Button variant="ghost" size="sm" onClick={unsaved ? () => setConfirmClose(true) : onClose}>
+          <Icon name="x" size={14} />
           Close
         </Button>
+        <Icon name="package" size={16} />
         <strong className="model3d-workspace-title">{detail?.title ?? '3D model'}</strong>
         {detail ? <Tag tone="accent">v{detail.currentVersion}</Tag> : null}
+        {unsaved ? (
+          <Tag tone="warn" className="studio-inline-status">
+            <StatusDot state="waiting" size="sm" />
+            Unsaved edits
+          </Tag>
+        ) : null}
         {otherVersions.length > 0 ? (
           <Select
             className="model3d-workspace-compare"
@@ -262,17 +271,21 @@ export function Model3dCard({ summary, onOpen }: { summary: RichArtifactSummary;
   const size = formatModel3dBoundsMm(geometry?.boundsMm)
   const parts = geometry?.parts?.length ?? 0
   return (
-    <div className="model3d-card">
+    <div className="model3d-card model3d-card-studio">
+      <span className="model3d-card-icon" aria-hidden="true">
+        <Icon name="package" size={16} />
+      </span>
       <div className="model3d-card-text">
         <strong>{summary.title}</strong>
         <span className="muted small">
-          {['3D model', `version ${summary.currentVersion}`, size, parts > 1 ? `${parts} parts` : null]
+          {['3D model', `v${summary.currentVersion}`, size, parts > 1 ? `${parts} parts` : null]
             .filter(Boolean)
             .join(' · ')}
         </span>
       </div>
       <Button variant="secondary" size="sm" onClick={onOpen}>
         Open 3D
+        <Icon name="arrow-right" size={14} />
       </Button>
     </div>
   )

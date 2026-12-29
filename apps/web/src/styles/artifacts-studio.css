@@ -1,0 +1,448 @@
+/* ============================================================================
+ * Wave 7: Interactive Artifact Studio & 3D Design Studio styles
+ * Imported directly by Artifact & 3D components (zero overlap with main.tsx
+ * or core stylesheets). Uses Wave 1 radius & WCAG AA color tokens exclusively.
+ * ============================================================================ */
+
+/* -- Artifact View Header: Segmented Preview / Code / Diff + Version Picker -- */
+
+.studio-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  flex-shrink: 0;
+}
+
+.studio-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  min-height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+
+.studio-segmented-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--layer-hover);
+}
+
+.studio-segmented-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.studio-segmented-btn.active {
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  font-weight: 600;
+}
+
+.studio-version-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  min-height: 26px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.studio-version-trigger:hover {
+  border-color: var(--accent);
+}
+
+.studio-version-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* -- Version Diff View inside Artifacts Panel -- */
+
+.studio-diff-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--code-bg);
+}
+
+.studio-diff-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--layer-01);
+  font-size: 12px;
+}
+
+.studio-diff-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.studio-diff-row {
+  display: grid;
+  grid-template-columns: 44px 44px 20px minmax(0, 1fr);
+  padding: 0 var(--space-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.studio-diff-row-add {
+  background: var(--ok-bg);
+}
+
+.studio-diff-row-remove {
+  background: var(--danger-bg);
+}
+
+.studio-diff-ln {
+  color: var(--muted);
+  user-select: none;
+  text-align: right;
+  padding-right: 8px;
+}
+
+.studio-diff-marker {
+  user-select: none;
+  font-weight: 700;
+  text-align: center;
+}
+
+.studio-diff-row-add .studio-diff-marker {
+  color: var(--ok);
+}
+
+.studio-diff-row-remove .studio-diff-marker {
+  color: var(--danger);
+}
+
+/* -- Responsive Viewport Stage & Click-to-Pin Visual Comments -- */
+
+.studio-viewport-stage {
+  position: relative;
+  flex: 1;
+  min-height: 360px;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  background: var(--layer-01);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: auto;
+  padding: var(--space-2);
+}
+
+.studio-viewport-stage-full {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.studio-viewport-canvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-height: 360px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--panel);
+  transition: width var(--duration-fast) ease;
+}
+
+.studio-viewport-ruler {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--layer-02);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.studio-viewport-frame-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+}
+
+.studio-pin-capture {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-sticky);
+  cursor: crosshair;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.studio-pin-layer {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-sticky);
+  pointer-events: none;
+}
+
+.artifact-pin-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow-popover);
+  transition: transform var(--duration-fast) ease;
+}
+
+.artifact-pin-badge:hover {
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+.artifact-pin-badge.active {
+  transform: translate(-50%, -50%) scale(1.18);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.artifact-pin-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--layer-02);
+}
+
+.artifact-pin-composer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.artifact-pin-composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.artifact-pin-input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+/* -- Live Sandbox Runtime Error Console Strip -- */
+
+.studio-error-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-bg);
+}
+
+.studio-error-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.studio-error-summary {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-error-list {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  max-height: 150px;
+  overflow: auto;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.studio-error-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.studio-error-stack {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* -- Inline Artifact Card Refinement -- */
+
+.studio-inline-card {
+  border-radius: var(--radius-lg);
+}
+
+.studio-inline-card-icon {
+  border-radius: var(--radius-md);
+}
+
+.studio-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* -- 3D Design Studio HUD, Inspector, & Slider Scrubber Enhancements -- */
+
+.model3d-hud-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.model3d-hud-bottom {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.model3d-hud-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  box-shadow: var(--shadow-popover);
+}
+
+.model3d-hud-chip-accent {
+  border-color: var(--accent-border);
+  background: var(--layer-02);
+}
+
+.model3d-studio-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--code-bg);
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.model3d-edit-nudge {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.model3d-card-studio {
+  border-radius: var(--radius-lg);
+}
+
+.model3d-card-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+}
+
+@media (max-width: 760px) {
+  .studio-viewport-stage {
+    padding: var(--space-1);
+  }
+
+  .studio-diff-row {
+    grid-template-columns: 32px 32px 16px minmax(0, 1fr);
+    font-size: 11.5px;
+  }
+}

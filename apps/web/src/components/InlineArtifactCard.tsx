@@ -1,6 +1,9 @@
 import type { Artifact, ArtifactKind } from '@morehelm/shared'
 import { artifactFilename } from '@morehelm/shared'
-import { Button, Tag, Tooltip } from '../ui/index.js'
+import '../styles/artifacts-studio.css'
+import { Button, Icon, StatusDot, Tag, Tooltip } from '../ui/index.js'
+
+export { shouldAutoOpenArtifact, type AutoOpenArtifactInput } from '../artifact-studio.js'
 
 /**
  * Claude Desktop-style compact inline artifact card rendered inside assistant
@@ -423,6 +426,7 @@ export function InlineArtifactCard({
 
   const cardClasses = [
     'inline-artifact-card',
+    'studio-inline-card',
     active ? 'inline-artifact-card-active' : '',
     streaming ? 'inline-artifact-card-streaming' : '',
   ]
@@ -449,7 +453,7 @@ export function InlineArtifactCard({
         onClick={() => onOpen(artifact)}
         aria-pressed={active || undefined}
       >
-        <span className="inline-artifact-icon" aria-hidden="true">
+        <span className="inline-artifact-icon studio-inline-card-icon" aria-hidden="true">
           <ArtifactTypeIcon kind={artifact.kind} />
         </span>
         <span className="inline-artifact-meta">
@@ -467,8 +471,8 @@ export function InlineArtifactCard({
               </Tag>
             ) : null}
             {streaming ? (
-              <Tag tone="accent">
-                <span className="inline-artifact-pulse" aria-hidden="true" />
+              <Tag tone="accent" className="studio-inline-status">
+                <StatusDot state="working" pulse size="sm" />
                 Generating…
               </Tag>
             ) : null}
@@ -508,6 +512,7 @@ export function InlineArtifactCard({
           onClick={() => onOpen(artifact)}
         >
           Open
+          <Icon name="arrow-right" size={14} />
         </Button>
       </div>
     </div>
