@@ -1845,6 +1845,13 @@ export function App() {
               onOpenProject={handleOpenProject}
               onNewChatInProject={(projId) => handleOpenNewChat(undefined, false, projId)}
               onProjectsChanged={() => void refreshProjects()}
+              onProjectDeleted={(deletedId) => {
+                void refreshConversations()
+                if (selectedProjectId === deletedId) {
+                  setSelectedProjectId(null)
+                  if (pane === 'project') setPane(null)
+                }
+              }}
               selectedId={pane === null ? selectedConversationId : null}
               onSelect={handleSelectConversation}
               archivedView={archivedView}

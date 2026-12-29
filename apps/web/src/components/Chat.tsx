@@ -195,6 +195,7 @@ import {
   ListRow,
   SectionCard,
 } from '../ui/index.js'
+import { clampPaneWidth } from '../ui/resize.js'
 
 export type WorkspaceRightTab = WorkspacePanelTab
 
@@ -908,6 +909,19 @@ export function Chat({
     direction: 'right',
     maxViewportRatio: 0.58,
   })
+  const defaultModel3dChatWidth = clampPaneWidth(
+    Math.round((typeof window !== 'undefined' ? window.innerWidth : 1440) * 0.31),
+    360,
+    480,
+  )
+  const model3dChatPane = useResizablePane({
+    storageKey: 'morehelm-pane-model3d-chat',
+    defaultWidth: defaultModel3dChatWidth,
+    minWidth: 320,
+    maxWidth: 680,
+    direction: 'right',
+    maxViewportRatio: 0.55,
+  })
   function openWorkspaceTab(tab: WorkspaceRightTab) {
     if (tab === 'artifacts') userClosedArtifactsRef.current = false
     if (tab === 'side-chat') setSideChatMounted(true)
@@ -1023,6 +1037,7 @@ export function Chat({
   /** The 3D model open full screen, if any. */
   const [modelFocusId, setModelFocusId] = useState<string | null>(null)
   const [modelChatOpen, setModelChatOpen] = useState(false)
+  const [modelChatDesktopOpen, setModelChatDesktopOpen] = useState(true)
   const modelUnsavedRef = useRef(false)
   const setModelUnsaved = useCallback((unsaved: boolean) => {
     modelUnsavedRef.current = unsaved
@@ -3421,9 +3436,14 @@ export function Chat({
     <div
       className={
         modelFocusId
-          ? modelChatOpen
-            ? 'chat chat-model-focus chat-model-focus-chat'
-            : 'chat chat-model-focus'
+          ? [
+              'chat',
+              'chat-model-focus',
+              modelChatOpen ? 'chat-model-focus-chat' : '',
+              !modelChatDesktopOpen ? 'chat-model-focus-chat-hidden' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
           : 'chat'
       }
     >
@@ -3686,6 +3706,15 @@ export function Chat({
         <p className="small chat-dialog-copy">{pendingSwitch?.warning.message}</p>
       </Dialog>
 
+      {!conversation.sharedWithMe ? (
+        <QuoteSelection
+          onQuote={quoteReply}
+          onAskSideChat={
+            canUseSideChat && sideChatEphemeralAllowed ? handleAskInSideChat : undefined
+          }
+        />
+      ) : null}
+
       <div
         className={
           workspaceOpen && workspaceExpanded
@@ -3694,7 +3723,12 @@ export function Chat({
               ? 'chat-main sidepanel-open'
               : 'chat-main'
         }
-        style={{ '--chat-side-width': `${sidePane.width}px` } as CSSProperties}
+        style={
+          {
+            '--chat-side-width': `${sidePane.width}px`,
+            ...(modelFocusId ? { '--model3d-chat-width': `${model3dChatPane.width}px` } : {}),
+          } as CSSProperties
+        }
       >
       {modelFocusId ? (
         <Model3dWorkspace
@@ -3703,16 +3737,30 @@ export function Chat({
           refreshKey={filesRefreshKey + stored3dRefreshKey}
           currentUserId={currentUserId}
           chatOpen={modelChatOpen}
+          desktopChatOpen={modelChatDesktopOpen}
           chatNeedsYou={Boolean(permission || computerApproval)}
           onToggleChat={() => setModelChatOpen((open) => !open)}
-          onClose={() => setModelFocusId(null)}
+          onToggleDesktopChat={() => setModelChatDesktopOpen((open) => !open)}
+          onClose={() => {
+            setModelFocusId(null)
+            setModelChatOpen(false)
+            setModelChatDesktopOpen(true)
+          }}
           onRebuilt={() => setStored3dRefreshKey((key) => key + 1)}
           onSelect={setModelSelection}
           onUnsaved={setModelUnsaved}
           onAsk={(text) => {
             setInput((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))
             setModelChatOpen(true)
+            setModelChatDesktopOpen(true)
           }}
+        />
+      ) : null}
+      {modelFocusId && modelChatDesktopOpen ? (
+        <ResizeHandle
+          label="Resize 3D studio chat panel"
+          className="model3d-chat-resize-handle"
+          handleProps={model3dChatPane.handleProps}
         />
       ) : null}
       <div className="chat-column">
@@ -4436,12 +4484,6 @@ export function Chat({
         </div>
       ) : (
       <div className="composer-shell">
-      <QuoteSelection
-        onQuote={quoteReply}
-        onAskSideChat={
-          canUseSideChat && sideChatEphemeralAllowed ? handleAskInSideChat : undefined
-        }
-      />
       <QueuedPromptsTray
         items={queuedPrompts}
         running={running}
