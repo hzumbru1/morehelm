@@ -1601,6 +1601,60 @@ pub fn spawn_local_agent_status_poller(app: AppHandle) {
     });
 }
 
+/// Verify a Windows `tasklist.exe /FI "PID eq <pid>" /FO CSV /NH` output line
+/// refers to `expected_pid` and an Open Terminal-related executable image
+/// (`open-terminal`, `python*`, `docker`, or `podman`) so a stale/recycled PID
+/// file can never terminate an unrelated application.
+pub fn is_open_terminal_windows_tasklist_csv(csv: &str, expected_pid: u32) -> bool {
+    let expected = expected_pid.to_string();
+    for line in csv.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('"') {
+            continue;
+        }
+        let mut fields = trimmed.split("\",\"");
+        let Some(raw_image) = fields.next() else {
+            continue;
+        };
+        let Some(raw_pid) = fields.next() else {
+            continue;
+        };
+        let image = raw_image.trim_start_matches('"').trim_end_matches('"');
+        let pid_str = raw_pid.trim_start_matches('"').trim_end_matches('"');
+        if pid_str != expected {
+            continue;
+        }
+        let lower = image.to_ascii_lowercase();
+        let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+        let is_python = base == "python"
+            || (base.starts_with("python")
+                && base.len() > 6
+                && base[6..].bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+        if base == "open-terminal" || base == "docker" || base == "podman" || is_python {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn windows_pid_matches_open_terminal(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+
+    let filter = format!("PID eq {pid}");
+    let mut cmd = Command::new("tasklist.exe");
+    cmd.args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            is_open_terminal_windows_tasklist_csv(&String::from_utf8_lossy(&out.stdout), pid)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(windows)]
 fn stop_windows_scheduled_open_terminal() {
     use std::os::windows::process::CommandExt;
@@ -1616,7 +1670,7 @@ fn stop_windows_scheduled_open_terminal() {
         let pid_path = local_open_terminal_pid_path(&home);
         if let Ok(raw) = std::fs::read_to_string(&pid_path) {
             if let Ok(pid) = raw.trim().parse::<u32>() {
-                if pid > 0 {
+                if pid > 0 && windows_pid_matches_open_terminal(pid) {
                     let mut kill_cmd = Command::new("taskkill.exe");
                     kill_cmd
                         .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -2227,6 +2281,47 @@ mod tests {
         assert!(is_local_open_terminal_running_cached());
         set_local_open_terminal_running_cached(false);
         assert!(!is_local_open_terminal_running_cached());
+    }
+
+    #[test]
+    fn windows_tasklist_csv_parser_only_matches_open_terminal_images_for_expected_pid() {
+        assert!(is_open_terminal_windows_tasklist_csv(
+            "\"open-terminal.exe\",\"4242\",\"Console\",\"1\",\"18,432 K\"\r\n",
+            4242
+        ));
+        assert!(is_open_terminal_windows_tasklist_csv(
+            "\"python.exe\",\"4242\",\"Console\",\"1\",\"42,000 K\"\n",
+            4242
+        ));
+        assert!(is_open_terminal_windows_tasklist_csv(
+            "\"python3.12.exe\",\"4242\",\"Console\",\"1\",\"42,000 K\"",
+            4242
+        ));
+        assert!(is_open_terminal_windows_tasklist_csv(
+            "\"docker.exe\",\"4242\",\"Console\",\"1\",\"12,000 K\"",
+            4242
+        ));
+        assert!(is_open_terminal_windows_tasklist_csv(
+            "\"podman.exe\",\"4242\",\"Console\",\"1\",\"12,000 K\"",
+            4242
+        ));
+        // Wrong PID, unrelated recycled process, or "no tasks" message must be rejected.
+        assert!(!is_open_terminal_windows_tasklist_csv(
+            "\"open-terminal.exe\",\"9999\",\"Console\",\"1\",\"18,432 K\"",
+            4242
+        ));
+        assert!(!is_open_terminal_windows_tasklist_csv(
+            "\"notepad.exe\",\"4242\",\"Console\",\"1\",\"8,000 K\"",
+            4242
+        ));
+        assert!(!is_open_terminal_windows_tasklist_csv(
+            "\"explorer.exe\",\"4242\",\"Console\",\"1\",\"80,000 K\"",
+            4242
+        ));
+        assert!(!is_open_terminal_windows_tasklist_csv(
+            "INFO: No tasks are running which match the specified criteria.\r\n",
+            4242
+        ));
     }
 
     #[test]

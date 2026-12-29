@@ -25,6 +25,9 @@ use crate::updater::{
 };
 
 const TRAY_ID: &str = "main";
+/// Win32 `HKEY_CURRENT_USER` predefined handle (`(HKEY)(ULONG_PTR)((LONG)0x80000001)`),
+/// sign-extended to `0xFFFF_FFFF_8000_0001` on 64-bit Windows.
+pub const WINDOWS_HKEY_CURRENT_USER: isize = (0x8000_0001u32 as i32) as isize;
 /// Tracks last applied Windows taskbar theme: 0 = unset, 1 = dark, 2 = light.
 static LAST_WINDOWS_THEME: AtomicU8 = AtomicU8::new(0);
 
@@ -114,7 +117,6 @@ fn windows_system_uses_light_theme() -> Option<bool> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
-    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
     const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
     const ERROR_SUCCESS: i32 = 0;
 
@@ -145,7 +147,7 @@ fn windows_system_uses_light_theme() -> Option<bool> {
     let mut data_len: u32 = std::mem::size_of::<u32>() as u32;
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            WINDOWS_HKEY_CURRENT_USER,
             sub_key.as_ptr(),
             value_name.as_ptr(),
             RRF_RT_REG_DWORD,
@@ -479,5 +481,12 @@ mod tests {
             open_terminal_tray_labels(false),
             ("Open Terminal: Stopped", "start-open-terminal", "Start Open Terminal")
         );
+    }
+
+    #[test]
+    fn windows_hkey_current_user_handle_is_sign_extended_on_64bit() {
+        assert_eq!(WINDOWS_HKEY_CURRENT_USER as i32, 0x8000_0001u32 as i32);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(WINDOWS_HKEY_CURRENT_USER as u64, 0xFFFF_FFFF_8000_0001u64);
     }
 }
