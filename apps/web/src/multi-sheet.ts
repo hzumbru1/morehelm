@@ -142,14 +142,52 @@ function tryParseJsonWorkbook(content: string): MultiSheetWorkbook | null {
   return { format: 'json', sheets }
 }
 
+const SHEET_STYLE_PREFIX = '<!-- morehelm-sheet-style:'
+const SHEET_STYLE_SUFFIX = '-->'
+
+/** Linear-time strip of an optional trailing `<!-- morehelm-sheet-style: {...} -->` block. */
+function stripTrailingSheetStyleComment(content: string): string {
+  let end = content.length
+  while (
+    end > 0 &&
+    (content[end - 1] === ' ' ||
+      content[end - 1] === '\t' ||
+      content[end - 1] === '\n' ||
+      content[end - 1] === '\r')
+  ) {
+    end -= 1
+  }
+  if (end < SHEET_STYLE_PREFIX.length + SHEET_STYLE_SUFFIX.length) return content
+  if (content.slice(end - SHEET_STYLE_SUFFIX.length, end) !== SHEET_STYLE_SUFFIX) return content
+  const start = content.lastIndexOf(SHEET_STYLE_PREFIX, end - SHEET_STYLE_SUFFIX.length)
+  if (start === -1) return content
+  const inner = content
+    .slice(start + SHEET_STYLE_PREFIX.length, end - SHEET_STYLE_SUFFIX.length)
+    .trim()
+  if (!inner.startsWith('{') || !inner.endsWith('}')) return content
+  try {
+    const parsed = JSON.parse(inner) as { v?: unknown; sheets?: unknown }
+    if (parsed?.v !== 1 || typeof parsed.sheets !== 'object' || parsed.sheets === null) {
+      return content
+    }
+  } catch {
+    return content
+  }
+  let bodyEnd = start
+  if (bodyEnd > 0 && content[bodyEnd - 1] === '\n') bodyEnd -= 1
+  if (bodyEnd > 0 && content[bodyEnd - 1] === '\r') bodyEnd -= 1
+  return content.slice(0, bodyEnd)
+}
+
 /**
  * Parse spreadsheet artifact content into a multi-sheet workbook structure.
  * Plain single-sheet CSV always produces `{ format: 'single', sheets: [{ name, csv }] }`.
  */
 export function parseMultiSheetWorkbook(
-  content: string,
+  rawContent: string,
   fallbackName?: string,
 ): MultiSheetWorkbook {
+  const content = stripTrailingSheetStyleComment(rawContent)
   const jsonWb = tryParseJsonWorkbook(content)
   if (jsonWb) return jsonWb
 
