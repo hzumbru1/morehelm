@@ -53,6 +53,11 @@ import {
   type CommentAnchorDraft,
 } from './ArtifactCommentsPanel.js'
 import {
+  parseVisualPinAnchor,
+  type VisualPinAnchor,
+  type VisualPinMarker,
+} from '../artifact-studio.js'
+import {
   DocumentView,
   InteractiveAppView,
   Model3dView,
@@ -713,6 +718,7 @@ function ArtifactDetail({
   } | null>(null)
   const [highlightModel3dAnchor, setHighlightModel3dAnchor] = useState<string | null>(null)
   const [highlightModel3dNonce, setHighlightModel3dNonce] = useState(0)
+  const [highlightAppPinRef, setHighlightAppPinRef] = useState<string | null>(null)
 
   const wsRef = useRef<WebSocket | null>(null)
   const collabRevisionRef = useRef<number>(initialDetail?.currentVersion ?? 1)
@@ -1270,6 +1276,33 @@ function ArtifactDetail({
     setCommentsOpen(true)
   }
 
+  function handleRequestAppPinComment(anchor: VisualPinAnchor) {
+    setPendingAnchor({
+      anchorKind: anchor.anchorKind,
+      anchorRef: anchor.anchorRef,
+      anchorQuote: anchor.anchorQuote,
+    })
+    setCommentsOpen(true)
+  }
+
+  const externalAppPins = useMemo<VisualPinMarker[]>(() => {
+    const out: VisualPinMarker[] = []
+    for (const c of comments) {
+      if (c.parentId || c.status !== 'open' || !c.anchorRef) continue
+      const parsed = parseVisualPinAnchor(c.anchorRef)
+      if (!parsed) continue
+      out.push({
+        id: c.id,
+        number: out.length + 1,
+        xPercent: parsed.xPercent,
+        yPercent: parsed.yPercent,
+        anchorRef: c.anchorRef,
+        note: c.body,
+      })
+    }
+    return out
+  }, [comments])
+
   async function handleRebuildModel3d(params: Record<string, number>) {
     if (!detail || rebuilding3d) return
     setRebuilding3d(true)
@@ -1311,6 +1344,8 @@ function ArtifactDetail({
     } else if (anchorKind === 'model3d_point' && anchorRef) {
       setHighlightModel3dAnchor(anchorRef)
       setHighlightModel3dNonce((n) => n + 1)
+    } else if (anchorRef && parseVisualPinAnchor(anchorRef)) {
+      setHighlightAppPinRef(anchorRef)
     }
   }
 
@@ -1676,6 +1711,11 @@ function ArtifactDetail({
                 onRequestSheetComment={
                   !viewingOld && !directReadOnlyShare ? handleRequestSheetComment : undefined
                 }
+                onRequestAppPinComment={
+                  !viewingOld && !directReadOnlyShare ? handleRequestAppPinComment : undefined
+                }
+                externalAppPins={externalAppPins}
+                highlightAppPinRef={highlightAppPinRef}
                 onCursorChange={handleCursorChange}
                 remotePeers={remotePeers}
                 highlightSheetRange={highlightSheetRange}
@@ -1788,6 +1828,9 @@ function KindView({
   onCellEdit,
   onRequestDocumentComment,
   onRequestSheetComment,
+  onRequestAppPinComment,
+  externalAppPins = [],
+  highlightAppPinRef = null,
   onRebuildModel3d,
   onRequestModel3dComment,
   onExportModel3d,
@@ -1811,6 +1854,9 @@ function KindView({
   onCellEdit?: (row: number, col: number, value: string) => void
   onRequestDocumentComment?: (anchor: DocumentSelectionAnchor) => void
   onRequestSheetComment?: (anchor: SheetRangeAnchor) => void
+  onRequestAppPinComment?: (anchor: VisualPinAnchor) => void
+  externalAppPins?: readonly VisualPinMarker[]
+  highlightAppPinRef?: string | null
   onRebuildModel3d?: (params: Record<string, number>) => Promise<void>
   onRequestModel3dComment?: (anchor: Model3dPointAnchor) => void
   onExportModel3d?: (fmt: Model3dExportFormat) => void
@@ -1845,7 +1891,17 @@ function KindView({
       />
     )
   }
-  if (kind === 'app') return <InteractiveAppView content={content} title={title} />
+  if (kind === 'app') {
+    return (
+      <InteractiveAppView
+        content={content}
+        title={title}
+        onRequestComment={onRequestAppPinComment}
+        externalPins={externalAppPins}
+        highlightPinRef={highlightAppPinRef}
+      />
+    )
+  }
   if (kind === 'model3d') {
     return (
       <Model3dView

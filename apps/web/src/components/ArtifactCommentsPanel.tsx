@@ -6,6 +6,7 @@ import {
   type Device,
   type RichArtifact,
 } from '@morehelm/shared'
+import { parseVisualPinAnchor } from '../artifact-studio.js'
 import { computeUnifiedDiff, DiffView } from './DiffView.js'
 import { Banner, Button, ButtonGroup, EmptyState, Select, Tag, Textarea } from '../ui/index.js'
 
@@ -46,6 +47,8 @@ function anchorLabel(kind: ArtifactCommentAnchorKind, ref?: string): string {
   if (kind === 'document_lines' && ref) return `Lines ${ref}`
   if (kind === 'sheet_range' && ref) return `Cells ${ref}`
   if (kind === 'model3d_point' && ref) return `3D ${ref}`
+  const pin = parseVisualPinAnchor(ref)
+  if (pin) return `Pin (${pin.xPercent.toFixed(1)}%, ${pin.yPercent.toFixed(1)}%)`
   return 'General'
 }
 
@@ -399,7 +402,8 @@ export function ArtifactCommentsPanel({
                   </Tag>
                 </div>
 
-                {comment.anchorKind !== 'general' && comment.anchorRef ? (
+                {(comment.anchorKind !== 'general' || Boolean(parseVisualPinAnchor(comment.anchorRef))) &&
+                comment.anchorRef ? (
                   <div className="artifact-comment-anchor-row">
                     <button
                       type="button"

@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {
   areParametersDirty,
+  buildModel3dRefinePrompt,
   clampParameterValue,
   commitParameterDraft,
   model3dUpAxis,
@@ -35,6 +36,8 @@ import {
   type Model3dPointAnchor,
   type Model3dRenderMode,
 } from '../model3d-helpers.js'
+import { dispatchArtifactAskAgent } from '../artifact-studio.js'
+import '../styles/artifacts-studio.css'
 import type { Model3dEdit, Model3dPrintReport } from '@morehelm/shared'
 import { editPose, jointMatrix, poseBox, type PoseMesh } from '../model3d-pose.js'
 import { Model3dPrintPanel, Model3dWoodPanel, type Model3dStepView } from './Model3dMakePanel.js'
@@ -50,10 +53,12 @@ import {
   EmptyState,
   Field,
   FieldGrid,
+  Icon,
   Input,
   ListRow,
   SectionCard,
   Select,
+  StatusDot,
   Tag,
 } from '../ui/index.js'
 
@@ -150,6 +155,7 @@ interface SceneController {
   fillLight: THREE.DirectionalLight
   rimLight: THREE.DirectionalLight
   gridHelper: THREE.GridHelper | null
+  boundsHelper: THREE.Box3Helper | null
   modelRoot: THREE.Group | null
   meshRecords: MeshRecord[]
   xrayMaterial: THREE.MeshStandardMaterial
@@ -312,6 +318,11 @@ function clearLoadedModel(sceneCtrl: SceneController): void {
     sceneCtrl.meshRecords = []
     sceneCtrl.explodeTargetCount = 0
     sceneCtrl.modelRoot = null
+  }
+  if (sceneCtrl.boundsHelper) {
+    sceneCtrl.scene.remove(sceneCtrl.boundsHelper)
+    disposeObjectSubtree(sceneCtrl.boundsHelper)
+    sceneCtrl.boundsHelper = null
   }
   sceneCtrl.activePin = null
   sceneCtrl.pinGroup.visible = false
@@ -501,9 +512,12 @@ export function Model3dViewer({
   const [activePreset, setActivePreset] = useState<Model3dCameraPreset>('iso')
   const [clipAxis, setClipAxis] = useState<Model3dClipAxis>('off')
   const [clipPercent, setClipPercent] = useState<number>(50)
+  const [clipInvert, setClipInvert] = useState<boolean>(false)
+  const [showBounds, setShowBounds] = useState<boolean>(false)
   const [explodePercent, setExplodePercent] = useState<number>(0)
   const [pinMode, setPinMode] = useState<boolean>(false)
   const [pinnedAnchor, setPinnedAnchor] = useState<Model3dPointAnchor | null>(null)
+  const [refineNotice, setRefineNotice] = useState<string>('')
 
   const [measureMode, setMeasureMode] = useState(false)
   const [measureLabel, setMeasureLabel] = useState('')
@@ -550,6 +564,10 @@ export function Model3dViewer({
   clipAxisRef.current = clipAxis
   const clipPercentRef = useRef(clipPercent)
   clipPercentRef.current = clipPercent
+  const clipInvertRef = useRef(clipInvert)
+  clipInvertRef.current = clipInvert
+  const showBoundsRef = useRef(showBounds)
+  showBoundsRef.current = showBounds
   const explodePercentRef = useRef(explodePercent)
   explodePercentRef.current = explodePercent
   const manifestRef = useRef(manifest)
@@ -631,15 +649,50 @@ export function Model3dViewer({
       ctrl.gridHelper = createThemedGrid(maxDim, ctrl.modelCenter, ctrl.boundsMin[up], palette, isLight, up)
       ctrl.scene.add(ctrl.gridHelper)
     }
+    if (ctrl.boundsHelper) {
+      ctrl.scene.remove(ctrl.boundsHelper)
+      disposeObjectSubtree(ctrl.boundsHelper)
+      const boxColor = new THREE.Color()
+      setThreeColorSafe(boxColor, palette.accent, isLight ? 0x6b4bad : 0xc6abff)
+      ctrl.boundsHelper = new THREE.Box3Helper(
+        new THREE.Box3(ctrl.boundsMin.clone(), ctrl.boundsMax.clone()),
+        boxColor,
+      )
+      ctrl.scene.add(ctrl.boundsHelper)
+    }
+  }, [])
+
+  const applyBoundsHelper = useCallback((ctrl: SceneController, visible: boolean) => {
+    if (ctrl.boundsHelper) {
+      ctrl.scene.remove(ctrl.boundsHelper)
+      disposeObjectSubtree(ctrl.boundsHelper)
+      ctrl.boundsHelper = null
+    }
+    if (!visible || !ctrl.modelRoot) return
+    const { isLight, palette } = readViewportTheme(viewportRef.current)
+    const boxColor = new THREE.Color()
+    setThreeColorSafe(boxColor, palette.accent, isLight ? 0x6b4bad : 0xc6abff)
+    ctrl.boundsHelper = new THREE.Box3Helper(
+      new THREE.Box3(ctrl.boundsMin.clone(), ctrl.boundsMax.clone()),
+      boxColor,
+    )
+    ctrl.scene.add(ctrl.boundsHelper)
   }, [])
 
   const applyRenderAndClipping = useCallback(
-    (ctrl: SceneController, mode: Model3dRenderMode, axis: Model3dClipAxis, percent: number) => {
+    (
+      ctrl: SceneController,
+      mode: Model3dRenderMode,
+      axis: Model3dClipAxis,
+      percent: number,
+      invert = false,
+    ) => {
       const params = computeClipPlaneParams({
         axis,
         normalizedPosition: percent / 100,
         boundsMin: { x: ctrl.boundsMin.x, y: ctrl.boundsMin.y, z: ctrl.boundsMin.z },
         boundsMax: { x: ctrl.boundsMax.x, y: ctrl.boundsMax.y, z: ctrl.boundsMax.z },
+        invert,
       })
 
       const clipActive = params !== null
@@ -648,7 +701,9 @@ export function Model3dViewer({
           new THREE.Vector3(params.normal.x, params.normal.y, params.normal.z),
           params.constant,
         )
-        setClipCutReadout(`${params.axis.toUpperCase()} ${formatCoordMm(params.cutCoordMm)} mm`)
+        setClipCutReadout(
+          `${params.axis.toUpperCase()} ${formatCoordMm(params.cutCoordMm)} mm${invert ? ' (flipped)' : ''}`,
+        )
       } else {
         setClipCutReadout('')
       }
@@ -917,6 +972,7 @@ export function Model3dViewer({
       fillLight,
       rimLight,
       gridHelper,
+      boundsHelper: null,
       modelRoot: null,
       meshRecords: [],
       xrayMaterial,
@@ -1276,7 +1332,14 @@ export function Model3dViewer({
 
         // Apply active view controls and frame camera cleanly
         applyExplode(sceneCtrl, explodePercentRef.current)
-        applyRenderAndClipping(sceneCtrl, renderModeRef.current, clipAxisRef.current, clipPercentRef.current)
+        applyRenderAndClipping(
+          sceneCtrl,
+          renderModeRef.current,
+          clipAxisRef.current,
+          clipPercentRef.current,
+          clipInvertRef.current,
+        )
+        applyBoundsHelper(sceneCtrl, showBoundsRef.current)
         const key = viewKeyRef.current
         if (key && sceneCtrl.framedKey === key) {
           // A new version of the same model: keep the view, only widen the depth and zoom limits.
@@ -1343,6 +1406,7 @@ export function Model3dViewer({
     applyCameraPreset,
     applyExplode,
     applyRenderAndClipping,
+    applyBoundsHelper,
     applyThemeToScene,
     clearPin,
   ])
@@ -1351,8 +1415,15 @@ export function Model3dViewer({
   useEffect(() => {
     const ctrl = controllerRef.current
     if (!ctrl || ctrl.disposed) return
-    applyRenderAndClipping(ctrl, renderMode, clipAxis, clipPercent)
-  }, [renderMode, clipAxis, clipPercent, applyRenderAndClipping])
+    applyRenderAndClipping(ctrl, renderMode, clipAxis, clipPercent, clipInvert)
+  }, [renderMode, clipAxis, clipPercent, clipInvert, applyRenderAndClipping])
+
+  // Synchronize 3D bounding box wireframe helper immediately
+  useEffect(() => {
+    const ctrl = controllerRef.current
+    if (!ctrl || ctrl.disposed) return
+    applyBoundsHelper(ctrl, showBounds)
+  }, [showBounds, loadedPartCount, applyBoundsHelper])
 
   // Highlight the selected part and leave hidden parts out of drawing and picking.
   useEffect(() => {
@@ -1367,7 +1438,13 @@ export function Model3dViewer({
       const hidden = hiddenParts.has(rec.partName) || (shown ? !shown.has(rec.partName) : false)
       rec.mesh.layers.set(hidden ? 1 : 0)
     }
-    applyRenderAndClipping(ctrl, renderModeRef.current, clipAxisRef.current, clipPercentRef.current)
+    applyRenderAndClipping(
+      ctrl,
+      renderModeRef.current,
+      clipAxisRef.current,
+      clipPercentRef.current,
+      clipInvertRef.current,
+    )
   }, [selectedPart, hiddenParts, stepView, loadedParts, applyRenderAndClipping])
 
   // Draw where the print check found something, over the model as it was modelled.
@@ -1616,12 +1693,14 @@ export function Model3dViewer({
     }
   }
 
-  // Clear pin mode if commenting is disabled (e.g. read-only share link)
+  const canPin3d = Boolean(onRequestComment || onAsk)
+
+  // Clear pin mode if commenting/asking is unavailable (e.g. read-only share link)
   useEffect(() => {
-    if (!onRequestComment && pinMode) {
+    if (!canPin3d && pinMode) {
       setPinMode(false)
     }
-  }, [onRequestComment, pinMode])
+  }, [canPin3d, pinMode])
 
   // Focus & highlight a comment's `part:<name>@x,y,z` pin when requested by parent
   const lastAppliedHighlightRef = useRef<string>('')
@@ -1711,6 +1790,37 @@ export function Model3dViewer({
     }
   }
 
+  async function handleAskRefineModel() {
+    const prompt = buildModel3dRefinePrompt({
+      title: manifest.title || '3D Model',
+      parameters,
+      values: paramValues,
+      selectedPart: selectedRow?.label ?? null,
+      boundsLabel,
+    })
+    const status = await dispatchArtifactAskAgent(prompt, onAsk)
+    setRefineNotice(
+      status === 'sent'
+        ? 'Refinement prompt added to chat.'
+        : status === 'copied'
+          ? 'Refinement prompt copied — paste into chat.'
+          : 'Refinement prompt ready for chat.',
+    )
+  }
+
+  async function handleAskAboutPin() {
+    if (!pinnedAnchor) return
+    const prompt = `Refine the 3D model "${manifest.title || '3D Model'}" at ${pinnedAnchor.anchorRef} (${pinnedAnchor.anchorQuote}): `
+    const status = await dispatchArtifactAskAgent(prompt, onAsk)
+    setRefineNotice(
+      status === 'sent'
+        ? 'Pinned 3D coordinate added to chat.'
+        : status === 'copied'
+          ? 'Pinned 3D coordinate copied — paste into chat.'
+          : 'Pinned 3D coordinate ready.',
+    )
+  }
+
   const exportDropdown =
     onExportFormat && availableExports.length > 0 ? (
       <DropdownMenu
@@ -1718,6 +1828,7 @@ export function Model3dViewer({
         ariaLabel="Export 3D model formats"
         trigger={
           <Button variant="secondary" size="sm">
+            <Icon name="download" size={14} />
             Export ▾
           </Button>
         }
@@ -1779,24 +1890,38 @@ export function Model3dViewer({
   const toolButtons = (
     <>
       {!webglFallbackReason ? (
-        <Button variant={measureMode ? 'tonal' : 'secondary'} size="sm" aria-pressed={measureMode} onClick={toggleMeasure}>
-          Measure
+        <>
+          <Button
+            variant={showBounds ? 'tonal' : 'secondary'}
+            size="sm"
+            aria-pressed={showBounds}
+            onClick={() => setShowBounds((prev) => !prev)}
+            title="Show 3D bounding box wireframe and dimensions"
+          >
+            <Icon name="grid" size={14} />
+            Bounds
+          </Button>
+          <Button variant={measureMode ? 'tonal' : 'secondary'} size="sm" aria-pressed={measureMode} onClick={toggleMeasure}>
+            <Icon name="sliders" size={14} />
+            Measure
+          </Button>
+        </>
+      ) : null}
+      {!webglFallbackReason && canPin3d ? (
+        <Button
+          variant={pinMode ? 'tonal' : 'secondary'}
+          size="sm"
+          aria-pressed={pinMode}
+          onClick={() => {
+            setPinMode((prev) => !prev)
+            setMeasureMode(false)
+          }}
+          title="Click any surface on the 3D model to pin a coordinate for comments or agent refinement"
+        >
+          <Icon name="message" size={14} />
+          {pinMode ? 'Pin comment (Active)' : 'Pin comment'}
         </Button>
       ) : null}
-      {!webglFallbackReason && onRequestComment ? (
-          <Button
-            variant={pinMode ? 'tonal' : 'secondary'}
-            size="sm"
-            aria-pressed={pinMode}
-            onClick={() => {
-              setPinMode((prev) => !prev)
-              setMeasureMode(false)
-            }}
-            title="Click any surface on the 3D model to pin a coordinate for comments"
-          >
-            {pinMode ? 'Pin comment (Active)' : 'Pin comment'}
-          </Button>
-        ) : null}
       {exportDropdown}
     </>
   )
@@ -1867,6 +1992,15 @@ export function Model3dViewer({
                   value={clipPercent}
                   onChange={(e) => setClipPercent(Number(e.target.value))}
                 />
+                <Button
+                  variant={clipInvert ? 'tonal' : 'ghost'}
+                  size="sm"
+                  aria-pressed={clipInvert}
+                  onClick={() => setClipInvert((prev) => !prev)}
+                  title="Flip cutaway side"
+                >
+                  Flip
+                </Button>
                 {clipCutReadout ? <Tag tone="neutral">{clipCutReadout}</Tag> : null}
               </>
             ) : null}
@@ -1915,6 +2049,15 @@ export function Model3dViewer({
                   Reset
                 </Button>
               ) : null}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isRebuilding}
+                onClick={() => void handleAskRefineModel()}
+              >
+                <Icon name="sparkles" size={14} />
+                Ask agent to refine
+              </Button>
               <Button
                 variant="primary"
                 size="sm"
@@ -2183,14 +2326,30 @@ export function Model3dViewer({
                 Comment on pin
               </Button>
             ) : null}
+            {onAsk ? (
+              <Button
+                variant={onRequestComment ? 'secondary' : 'primary'}
+                size="sm"
+                onClick={() => void handleAskAboutPin()}
+              >
+                <Icon name="sparkles" size={14} />
+                Ask agent about pin
+              </Button>
+            ) : null}
             <Button variant="ghost" size="sm" onClick={clearPin}>
               Clear
             </Button>
           </ButtonGroup>
         </div>
-      ) : pinMode && onRequestComment && !webglFallbackReason ? (
+      ) : pinMode && canPin3d && !webglFallbackReason ? (
         <Banner tone="accent">
-          Click any face on the 3D model to place a coordinate pin for a comment. Drag to orbit normally.
+          Click any face on the 3D model to place a coordinate pin. Drag to orbit normally.
+        </Banner>
+      ) : null}
+
+      {refineNotice ? (
+        <Banner tone="ok" role="status">
+          {refineNotice}
         </Banner>
       ) : null}
 
@@ -2298,21 +2457,40 @@ export function Model3dViewer({
             style={{ width: '100%', height: '100%' }}
             aria-label="Interactive 3D canvas"
           />
+          {!loadingModel && !loadError ? (
+            <>
+              <div className="model3d-hud-top" aria-hidden="true">
+                <span className="model3d-hud-chip">
+                  {RENDER_MODES.find((m) => m.id === renderMode)?.label ?? 'Shaded'}
+                </span>
+                {clipCutReadout ? (
+                  <span className="model3d-hud-chip model3d-hud-chip-accent">
+                    Cut {clipCutReadout}
+                  </span>
+                ) : null}
+                {explodePercent > 0 ? (
+                  <span className="model3d-hud-chip model3d-hud-chip-accent">
+                    Explode {explodePercent}%
+                  </span>
+                ) : null}
+              </div>
+              {(showBounds || immersive) && boundsLabel ? (
+                <div className="model3d-hud-bottom" aria-hidden="true">
+                  <span className="model3d-hud-chip model3d-hud-chip-accent">
+                    {boundsLabel}
+                  </span>
+                  {selectedRow?.boundsLabel ? (
+                    <span className="model3d-hud-chip">
+                      {selectedRow.label}: {selectedRow.boundsLabel}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : null}
           {loadingModel ? (
-            <div
-              role="status"
-              style={{
-                position: 'absolute',
-                inset: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'var(--code-bg)',
-                color: 'var(--muted)',
-                fontSize: '13px',
-                pointerEvents: 'none',
-              }}
-            >
+            <div role="status" className="model3d-studio-loading">
+              <StatusDot state="working" pulse size="sm" />
               Loading 3D geometry…
             </div>
           ) : null}

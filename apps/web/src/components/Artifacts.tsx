@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { Artifact, Device, RichArtifact, RichArtifactSummary } from '@morehelm/shared'
 import {
   artifactFromFileContent,
@@ -18,7 +19,19 @@ import {
   rebuildModel3dArtifact,
   type RichArtifactExportFormat,
 } from '../api.js'
+import {
+  ARTIFACT_VIEWPORT_PRESETS,
+  buildVisualPinAgentPrompt,
+  computeVersionDiffLines,
+  dispatchArtifactAskAgent,
+  formatVisualPinAnchor,
+  resolveViewportFrameWidth,
+  type ArtifactViewMode,
+  type ArtifactViewportPreset,
+  type VisualPinMarker,
+} from '../artifact-studio.js'
 import { getAvailableModel3dExports } from '../model3d-helpers.js'
+import '../styles/artifacts-studio.css'
 import {
   ArtifactDownloadIcon,
   computeArtifactVersions,
@@ -41,7 +54,10 @@ import {
   Button,
   DropdownMenu,
   DropdownMenuItem,
+  DropdownMenuLabel,
   EmptyState,
+  Icon,
+  Input,
   Tag,
   Tooltip,
 } from '../ui/index.js'
@@ -97,6 +113,8 @@ export interface ArtifactsPanelProps {
   onClose: () => void
   /** Open a stored 3D model full screen beside the chat. */
   onOpenFullScreen?: (artifactId: string) => void
+  /** Optional callback to insert a generated fix/refinement prompt into the chat composer. */
+  onAskAgent?: (prompt: string) => void
 }
 
 interface FileEntry {
@@ -149,6 +167,7 @@ export function ArtifactsPanel({
   onStored3dUpdated,
   onClose,
   onOpenFullScreen,
+  onAskAgent,
 }: ArtifactsPanelProps) {
   const [selectedId, setSelectedId] = useState<string | null>(selectedArtifactId ?? null)
   const [files, setFiles] = useState<FileEntry[]>([])
@@ -654,6 +673,7 @@ export function ArtifactsPanel({
               rebuilding={stored3dRebuilding}
               onRebuild={canEditStored3d ? handleRebuildStored3d : undefined}
               onExportFormat={(fmt) => void handleExportStored3d(fmt)}
+              onAsk={onAskAgent}
             />
           ) : null}
         </div>
@@ -662,8 +682,16 @@ export function ArtifactsPanel({
           key={selected.id}
           artifact={selected}
           versionInfo={selectedVersionInfo}
+          siblingArtifacts={
+            selectedVersionInfo
+              ? selectedVersionInfo.siblingIds
+                  .map((id) => artifacts.find((item) => item.id === id))
+                  .filter((item): item is Artifact => Boolean(item))
+              : [selected]
+          }
           storedRichArtifact={matchedStoredRich}
           onSelectVersion={handleSelectMessageArtifact}
+          onAskAgent={onAskAgent}
         />
       ) : null}
     </aside>
@@ -673,22 +701,56 @@ export function ArtifactsPanel({
 interface ArtifactViewProps {
   artifact: Artifact
   versionInfo?: ArtifactVersionInfo
+  siblingArtifacts?: readonly Artifact[]
   storedRichArtifact?: RichArtifactSummary | null
   onSelectVersion?: (artifactId: string) => void
+  onAskAgent?: (prompt: string) => void
 }
 
-/** One artifact rendered by kind, with copy, unified 1-click download, and rich format exports. */
+/** One artifact rendered by kind, with Preview/Code/Diff tabs, version switcher, copy, download, and rich exports. */
 function ArtifactView({
   artifact,
   versionInfo,
+  siblingArtifacts = [artifact],
   storedRichArtifact = null,
   onSelectVersion,
+  onAskAgent,
 }: ArtifactViewProps) {
+  const isPureCode = artifact.kind === 'code'
+  const [viewMode, setViewMode] = useState<ArtifactViewMode>(isPureCode ? 'code' : 'preview')
   const [copied, setCopied] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [agentNotice, setAgentNotice] = useState('')
   const [exporting, setExporting] = useState(false)
 
   const downloadMeta = useMemo(() => resolveArtifactDownloadMeta(artifact), [artifact])
+  const hasMultipleVersions = Boolean(versionInfo && versionInfo.totalVersions > 1)
+  const previousSibling = useMemo(() => {
+    if (!versionInfo || versionInfo.version <= 1) return null
+    const prevId = versionInfo.siblingIds[versionInfo.version - 2]
+    return siblingArtifacts.find((item) => item.id === prevId) ?? null
+  }, [versionInfo, siblingArtifacts])
+
+  const defaultCompareId =
+    previousSibling?.id ??
+    siblingArtifacts.find((item) => item.id !== artifact.id)?.id ??
+    null
+  const [compareFromId, setCompareFromId] = useState<string | null>(defaultCompareId)
+
+  const compareFromArtifact = useMemo(() => {
+    if (!hasMultipleVersions) return null
+    return (
+      siblingArtifacts.find((item) => item.id === compareFromId) ??
+      previousSibling ??
+      siblingArtifacts.find((item) => item.id !== artifact.id) ??
+      null
+    )
+  }, [hasMultipleVersions, siblingArtifacts, compareFromId, previousSibling, artifact.id])
+
+  const versionDiff = useMemo(() => {
+    if (viewMode !== 'diff' || !compareFromArtifact) return null
+    return computeVersionDiffLines(compareFromArtifact.content, artifact.content)
+  }, [viewMode, compareFromArtifact, artifact.content])
 
   // A message-derived rich artifact over the storage caps renders
   // here but was never saved to the library (the server rejects it at
@@ -712,6 +774,18 @@ function ArtifactView({
   function handleDownload() {
     setActionError('')
     downloadArtifactFile(artifact)
+  }
+
+  async function handleAskRestoreOrIterate(versionNum: number) {
+    const prompt = `Use version v${versionNum} of artifact "${artifact.title}" as the active base and produce the next refined version.`
+    const status = await dispatchArtifactAskAgent(prompt, onAskAgent)
+    setAgentNotice(
+      status === 'sent'
+        ? `Sent v${versionNum} restore prompt to chat.`
+        : status === 'copied'
+          ? `Copied v${versionNum} prompt — paste into chat.`
+          : `Prepared v${versionNum} prompt for chat.`,
+    )
   }
 
   async function handleServerRichExport(format: RichArtifactExportFormat) {
@@ -758,7 +832,9 @@ function ArtifactView({
     (Boolean(storedRichArtifact) &&
       (artifact.kind === 'document' || artifact.kind === 'slides'))
 
-  const hasMultipleVersions = Boolean(versionInfo && versionInfo.totalVersions > 1)
+  const compareFromVersionNumber = compareFromArtifact && versionInfo
+    ? versionInfo.siblingIds.indexOf(compareFromArtifact.id) + 1
+    : null
 
   return (
     <div className="artifacts-view">
@@ -766,6 +842,43 @@ function ArtifactView({
         <span className="muted small" title={artifact.filePath ?? artifact.title}>
           {artifact.filePath ?? artifact.title}
         </span>
+
+        {!isPureCode || hasMultipleVersions ? (
+          <div className="studio-segmented" role="group" aria-label="Artifact view mode">
+            {!isPureCode ? (
+              <button
+                type="button"
+                className={`studio-segmented-btn${viewMode === 'preview' ? ' active' : ''}`}
+                aria-pressed={viewMode === 'preview'}
+                onClick={() => setViewMode('preview')}
+              >
+                <Icon name="layers" size={13} />
+                Preview
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`studio-segmented-btn${viewMode === 'code' ? ' active' : ''}`}
+              aria-pressed={viewMode === 'code'}
+              onClick={() => setViewMode('code')}
+            >
+              <Icon name="file-text" size={13} />
+              Code
+            </button>
+            {hasMultipleVersions ? (
+              <button
+                type="button"
+                className={`studio-segmented-btn${viewMode === 'diff' ? ' active' : ''}`}
+                aria-pressed={viewMode === 'diff'}
+                onClick={() => setViewMode('diff')}
+              >
+                <Icon name="diff" size={13} />
+                Diff
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {hasMultipleVersions && versionInfo ? (
           <span className="artifacts-version-nav" role="group" aria-label="Artifact versions">
             {onSelectVersion ? (
@@ -785,9 +898,45 @@ function ArtifactView({
                 </Button>
               </Tooltip>
             ) : null}
-            <Tag tone="accent">
-              v{versionInfo.version} of {versionInfo.totalVersions}
-            </Tag>
+            <DropdownMenu
+              align="start"
+              ariaLabel="Switch artifact version"
+              trigger={
+                <button type="button" className="studio-version-trigger">
+                  v{versionInfo.version} of {versionInfo.totalVersions}
+                  <Icon name="chevron-down" size={12} />
+                </button>
+              }
+            >
+              <DropdownMenuLabel>Versions</DropdownMenuLabel>
+              {versionInfo.siblingIds.map((siblingId, idx) => {
+                const verNum = idx + 1
+                const sibling = siblingArtifacts.find((item) => item.id === siblingId)
+                const lines = sibling ? sibling.content.split('\n').length : 0
+                const isCurrent = siblingId === artifact.id
+                return (
+                  <DropdownMenuItem
+                    key={siblingId}
+                    onClick={() => {
+                      if (!isCurrent) onSelectVersion?.(siblingId)
+                    }}
+                  >
+                    {isCurrent ? '✓ ' : ''}v{verNum} · {lines} {lines === 1 ? 'line' : 'lines'}
+                  </DropdownMenuItem>
+                )
+              })}
+              <DropdownMenuLabel>Actions</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => setViewMode('diff')}>
+                Compare versions (Diff)
+              </DropdownMenuItem>
+              {versionInfo.version < versionInfo.totalVersions ? (
+                <DropdownMenuItem
+                  onClick={() => void handleAskRestoreOrIterate(versionInfo.version)}
+                >
+                  Restore v{versionInfo.version} via agent
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenu>
             {onSelectVersion ? (
               <Tooltip
                 content="Next version"
@@ -813,6 +962,7 @@ function ArtifactView({
         <span className="spacer" />
         <div className="artifacts-actions-group">
           <Button variant="ghost" size="sm" onClick={() => void handleCopy()}>
+            <Icon name={copied ? 'check' : 'copy'} size={14} />
             {copied ? 'Copied' : 'Copy'}
           </Button>
           <Tooltip content={`Download ${downloadMeta.filename}`}>
@@ -881,15 +1031,86 @@ function ArtifactView({
         </div>
       </div>
       {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
+      {agentNotice ? (
+        <Banner tone="ok" role="status">
+          {agentNotice}
+        </Banner>
+      ) : null}
       {tooLargeToSave ? (
         <Banner tone="warn" role="status">
           Too large to save to the library — shown in this chat only.
         </Banner>
       ) : null}
-      {artifact.kind === 'html' ? (
-        <InteractiveAppView content={artifact.content} title={artifact.title} />
+      {viewMode === 'code' ? (
+        <pre className="artifacts-code">{artifact.content}</pre>
+      ) : viewMode === 'diff' && versionDiff && compareFromArtifact && versionInfo ? (
+        <div className="studio-diff-view" role="region" aria-label="Artifact version diff">
+          <div className="studio-diff-bar">
+            <strong>
+              v{compareFromVersionNumber ?? '?'} → v{versionInfo.version}
+            </strong>
+            <Tag tone="ok">+{versionDiff.addedCount}</Tag>
+            <Tag tone="danger">-{versionDiff.removedCount}</Tag>
+            {versionDiff.truncated ? <Tag tone="warn">Large diff capped</Tag> : null}
+            <span className="spacer" />
+            {siblingArtifacts.length > 2 ? (
+              <DropdownMenu
+                align="end"
+                ariaLabel="Choose base version for diff"
+                trigger={
+                  <Button variant="ghost" size="sm">
+                    Base: v{compareFromVersionNumber ?? '?'} ▾
+                  </Button>
+                }
+              >
+                {versionInfo.siblingIds.map((siblingId, idx) => {
+                  if (siblingId === artifact.id) return null
+                  return (
+                    <DropdownMenuItem
+                      key={siblingId}
+                      onClick={() => setCompareFromId(siblingId)}
+                    >
+                      Compare from v{idx + 1}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenu>
+            ) : null}
+          </div>
+          <div className="studio-diff-scroll">
+            {versionDiff.lines.map((line, idx) => (
+              <div
+                key={idx}
+                className={
+                  line.kind === 'add'
+                    ? 'studio-diff-row studio-diff-row-add'
+                    : line.kind === 'remove'
+                      ? 'studio-diff-row studio-diff-row-remove'
+                      : 'studio-diff-row'
+                }
+              >
+                <span className="studio-diff-ln">{line.oldLine ?? ''}</span>
+                <span className="studio-diff-ln">{line.newLine ?? ''}</span>
+                <span className="studio-diff-marker">
+                  {line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}
+                </span>
+                <span>{line.text}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : artifact.kind === 'html' ? (
+        <InteractiveAppView
+          content={artifact.content}
+          title={artifact.title}
+          onAskAgent={onAskAgent}
+        />
       ) : artifact.kind === 'svg' ? (
-        <SvgArtifactView content={artifact.content} title={artifact.title} />
+        <SvgArtifactView
+          content={artifact.content}
+          title={artifact.title}
+          onAskAgent={onAskAgent}
+        />
       ) : artifact.kind === 'markdown' ? (
         <div className="artifacts-markdown">
           <MarkdownView source={artifact.content} />
@@ -909,9 +1130,13 @@ function ArtifactView({
       ) : artifact.kind === 'slides' ? (
         <SlidesView content={artifact.content} />
       ) : artifact.kind === 'app' ? (
-        <InteractiveAppView content={artifact.content} title={artifact.title} />
+        <InteractiveAppView
+          content={artifact.content}
+          title={artifact.title}
+          onAskAgent={onAskAgent}
+        />
       ) : artifact.kind === 'model3d' ? (
-        <Model3dView content={artifact.content} />
+        <Model3dView content={artifact.content} onAsk={onAskAgent} />
       ) : (
         <pre className="artifacts-code">{artifact.content}</pre>
       )}
@@ -923,28 +1148,210 @@ function ArtifactView({
  * Render an SVG artifact as a static `<img>` backed by a revocable
  * `image/svg+xml` blob URL so scripts, event handlers, external fetches, and
  * `<meta http-equiv="refresh">` cannot execute or navigate.
+ *
+ * Includes responsive viewport framing, 1-click pop-out, and click-to-pin visual comments.
  */
-function SvgArtifactView({ content, title }: { content: string; title: string }) {
+function SvgArtifactView({
+  content,
+  title,
+  onAskAgent,
+}: {
+  content: string
+  title: string
+  onAskAgent?: (prompt: string) => void
+}) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  const [viewport, setViewport] = useState<ArtifactViewportPreset>('desktop')
+  const [pinMode, setPinMode] = useState(false)
+  const [pins, setPins] = useState<VisualPinMarker[]>([])
+  const [activePin, setActivePin] = useState<VisualPinMarker | null>(null)
+  const [pinNote, setPinNote] = useState('')
+  const [notice, setNotice] = useState('')
 
   useEffect(() => {
     const blob = new Blob([content], { type: 'image/svg+xml;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     setBlobUrl(url)
+    setPins([])
+    setActivePin(null)
+    setPinNote('')
+    setNotice('')
     return () => {
       URL.revokeObjectURL(url)
     }
   }, [content])
 
+  const vpFrame = resolveViewportFrameWidth(viewport)
+
+  function handlePopOut() {
+    if (!blobUrl || typeof window === 'undefined') return
+    window.open(blobUrl, '_blank', 'noopener,noreferrer')
+  }
+
+  function handleCanvasPin(event: ReactMouseEvent<HTMLButtonElement>) {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const xPercent = ((event.clientX - rect.left) / rect.width) * 100
+    const yPercent = ((event.clientY - rect.top) / rect.height) * 100
+    const anchor = formatVisualPinAnchor({ xPercent, yPercent, viewport, title })
+    const marker: VisualPinMarker = {
+      id: `svg-pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      number: pins.length + 1,
+      xPercent: anchor.xPercent,
+      yPercent: anchor.yPercent,
+      anchorRef: anchor.anchorRef,
+      viewport,
+    }
+    setPins((prev) => [...prev, marker])
+    setActivePin(marker)
+    setPinNote('')
+    setNotice('')
+  }
+
+  async function handleAskForPin() {
+    if (!activePin) return
+    const prompt = buildVisualPinAgentPrompt({
+      title,
+      anchorRef: activePin.anchorRef,
+      viewport: activePin.viewport ?? viewport,
+      note: pinNote,
+    })
+    const status = await dispatchArtifactAskAgent(prompt, onAskAgent)
+    setNotice(
+      status === 'sent'
+        ? 'Pinned SVG feedback added to chat.'
+        : status === 'copied'
+          ? 'Pinned SVG prompt copied — paste into chat.'
+          : 'Pinned SVG prompt ready.',
+    )
+    setPinNote('')
+  }
+
   return (
-    <div className="artifacts-frame artifacts-svg">
-      {blobUrl ? (
-        <img
-          src={blobUrl}
-          alt={`SVG artifact: ${title}`}
-          className="artifacts-svg-img"
-        />
+    <div className="interactive-app-view">
+      <div className="small interactive-app-toolbar">
+        <div className="studio-segmented" role="group" aria-label="SVG preview viewport size">
+          {ARTIFACT_VIEWPORT_PRESETS.map((preset) => (
+            <button
+              key={preset.preset}
+              type="button"
+              className={`studio-segmented-btn${viewport === preset.preset ? ' active' : ''}`}
+              aria-pressed={viewport === preset.preset}
+              onClick={() => setViewport(preset.preset)}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+        <Button
+          variant={pinMode ? 'tonal' : 'ghost'}
+          size="sm"
+          aria-pressed={pinMode}
+          onClick={() => setPinMode((prev) => !prev)}
+        >
+          <Icon name="message" size={14} />
+          {pinMode ? 'Pinning' : 'Pin comment'}
+        </Button>
+        <span className="spacer" />
+        <Button variant="ghost" size="sm" disabled={!blobUrl} onClick={handlePopOut}>
+          <Icon name="external-link" size={14} />
+          Pop out
+        </Button>
+      </div>
+
+      {notice ? (
+        <Banner tone="ok" role="status">
+          {notice}
+        </Banner>
       ) : null}
+
+      {activePin ? (
+        <div className="artifact-pin-composer" role="region" aria-label="Visual pin on SVG">
+          <div className="artifact-pin-composer-head">
+            <Tag tone="accent">
+              Pin #{activePin.number} · {activePin.xPercent.toFixed(1)}%, {activePin.yPercent.toFixed(1)}%
+            </Tag>
+            <span className="spacer" />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setPins((prev) => prev.filter((p) => p.id !== activePin.id))
+                setActivePin(null)
+              }}
+            >
+              Remove
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setActivePin(null)}>
+              Done
+            </Button>
+          </div>
+          <div className="artifact-pin-composer-row">
+            <Input
+              className="artifact-pin-input"
+              aria-label="Feedback for pinned SVG point"
+              placeholder="Describe the change for this spot…"
+              value={pinNote}
+              onChange={(e) => setPinNote(e.target.value)}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!pinNote.trim()}
+              onClick={() => void handleAskForPin()}
+            >
+              <Icon name="sparkles" size={14} />
+              Ask agent
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <div
+        className={
+          viewport === 'desktop'
+            ? 'studio-viewport-stage studio-viewport-stage-full'
+            : 'studio-viewport-stage'
+        }
+      >
+        <div className="studio-viewport-canvas" style={{ width: vpFrame.width }}>
+          <div className="studio-viewport-frame-wrap">
+            <div className="artifacts-frame artifacts-svg">
+              {blobUrl ? (
+                <img
+                  src={blobUrl}
+                  alt={`SVG artifact: ${title}`}
+                  className="artifacts-svg-img"
+                />
+              ) : null}
+            </div>
+            {pinMode ? (
+              <button
+                type="button"
+                className="studio-pin-capture"
+                aria-label="Click SVG preview to place a visual comment pin"
+                onClick={handleCanvasPin}
+              />
+            ) : null}
+            {pins.length > 0 ? (
+              <div className="studio-pin-layer" aria-label="SVG visual pins">
+                {pins.map((pin) => (
+                  <button
+                    key={pin.id}
+                    type="button"
+                    className={`artifact-pin-badge${activePin?.id === pin.id ? ' active' : ''}`}
+                    style={{ left: `${pin.xPercent}%`, top: `${pin.yPercent}%` }}
+                    aria-label={`Pin ${pin.number} at ${pin.xPercent.toFixed(1)}%, ${pin.yPercent.toFixed(1)}%`}
+                    onClick={() => setActivePin(pin)}
+                  >
+                    {pin.number}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

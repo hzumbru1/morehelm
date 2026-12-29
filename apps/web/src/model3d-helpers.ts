@@ -296,13 +296,15 @@ export function computeExplodeOffset(input: {
 
 /**
  * Compute Three.js clipping plane parameters (`normal · p + constant >= 0` kept)
- * for a given axis and normalized slider position in `[0, 1]`.
+ * for a given axis, normalized slider position in `[0, 1]`, and optional `invert`
+ * toggle to inspect the opposite cutaway half.
  */
 export function computeClipPlaneParams(input: {
   axis: Model3dClipAxis
   normalizedPosition: number
   boundsMin: Model3dVec3
   boundsMax: Model3dVec3
+  invert?: boolean
 }): Model3dClipPlaneParams | null {
   if (input.axis === 'off') return null
   const t = Math.max(0, Math.min(1, Number.isFinite(input.normalizedPosition) ? input.normalizedPosition : 0.5))
@@ -311,18 +313,19 @@ export function computeClipPlaneParams(input: {
   const span = Math.max(maxVal - minVal, 1e-3)
   const pad = span * 0.02
   const cutCoordMm = minVal - pad + t * (span + pad * 2)
+  const sign = input.invert ? 1 : -1
 
   const normal: Model3dVec3 =
     input.axis === 'x'
-      ? { x: -1, y: 0, z: 0 }
+      ? { x: sign, y: 0, z: 0 }
       : input.axis === 'y'
-        ? { x: 0, y: -1, z: 0 }
-        : { x: 0, y: 0, z: -1 }
+        ? { x: 0, y: sign, z: 0 }
+        : { x: 0, y: 0, z: sign }
 
   return {
     axis: input.axis,
     normal,
-    constant: cutCoordMm,
+    constant: input.invert ? -cutCoordMm : cutCoordMm,
     cutCoordMm,
   }
 }
@@ -549,4 +552,38 @@ export interface Model3dSelection {
 export function describeModel3dSelection(s: Model3dSelection): string {
   const size = s.size ? ` (${s.size})` : ''
   return `About the part "${s.part}"${size} of the 3D model "${s.title}" (artifactId ${s.artifactId}, version ${s.version}):`
+}
+
+/** Build a clear agent prompt summarizing current & edited CAD parameters for refinement. */
+export function buildModel3dRefinePrompt(input: {
+  title: string
+  parameters?: readonly Model3dParameterDef[]
+  values?: Readonly<Record<string, number>>
+  selectedPart?: string | null
+  boundsLabel?: string | null
+}): string {
+  const safeTitle = input.title.trim() || '3D Model'
+  const lines: string[] = [`Refine the 3D model "${safeTitle}":`]
+  if (input.boundsLabel?.trim()) {
+    lines.push(`- Current bounds: ${input.boundsLabel.trim()}`)
+  }
+  if (input.selectedPart?.trim()) {
+    lines.push(`- Focus part: ${input.selectedPart.trim()}`)
+  }
+  const params = input.parameters ?? []
+  if (params.length > 0) {
+    lines.push('- Parameters:')
+    for (const p of params) {
+      const current = input.values?.[p.name] ?? p.value
+      const unit = p.unit ? ` ${p.unit}` : ''
+      const changed = Math.abs(current - p.value) > 1e-6
+      lines.push(
+        changed
+          ? `  - ${p.label}: ${current}${unit} (was ${p.value}${unit})`
+          : `  - ${p.label}: ${current}${unit}`,
+      )
+    }
+  }
+  lines.push('Update the CAD script cleanly and regenerate the model.')
+  return lines.join('\n')
 }
