@@ -54,6 +54,7 @@ import {
 } from '../chat-artifact-collab.js'
 import '../styles/artifacts-studio.css'
 import { MarkdownView } from './MarkdownView.js'
+import { RichDocumentEditor } from './RichDocumentEditor.js'
 import {
   buildStandaloneAppHtml,
   downloadStandaloneAppHtml,
@@ -100,206 +101,43 @@ export interface DocumentSelectionAnchor {
   endLine: number
 }
 
-/** Map a selected text substring back to 1-based line numbers in Markdown source. */
-function resolveSelectionLines(
-  content: string,
-  selectedText: string,
-): { startLine: number; endLine: number } {
-  const lines = content.split('\n')
-  const trimmed = selectedText.trim()
-  if (!trimmed || lines.length === 0) return { startLine: 1, endLine: Math.max(1, lines.length) }
-
-  // Direct substring search first (handles code blocks & exact prose).
-  const directIdx = content.indexOf(trimmed)
-  if (directIdx >= 0) {
-    const startLine = content.slice(0, directIdx).split('\n').length
-    const spanLines = trimmed.split('\n').length
-    const endLine = Math.min(lines.length, startLine + spanLines - 1)
-    return { startLine, endLine }
-  }
-
-  // Fallback: match the first/last non-empty tokens of the selection against raw markdown lines
-  // (handles stripped markdown syntax like `# `, `**`, `` ` ``).
-  const parts = trimmed
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length >= 2)
-  const firstNeedle = (parts.slice(0, 4).join(' ') || trimmed.slice(0, 40)).toLowerCase()
-  const lastNeedle = (parts.slice(-3).join(' ') || firstNeedle).toLowerCase()
-
-  let startLine = 1
-  for (let i = 0; i < lines.length; i += 1) {
-    const plain = lines[i]!.replace(/[*_`#>[\]()]/g, '').toLowerCase()
-    if (plain.includes(firstNeedle) || (parts[0] && plain.includes(parts[0].toLowerCase()))) {
-      startLine = i + 1
-      break
-    }
-  }
-  let endLine = startLine
-  for (let i = startLine - 1; i < lines.length; i += 1) {
-    const plain = lines[i]!.replace(/[*_`#>[\]()]/g, '').toLowerCase()
-    if (plain.includes(lastNeedle)) {
-      endLine = i + 1
-      break
-    }
-  }
-  return { startLine, endLine: Math.max(startLine, endLine) }
-}
-
 export interface DocumentViewProps {
   content: string
+  editable?: boolean
+  compact?: boolean
+  onSave?: (nextMarkdown: string) => Promise<void>
+  onLivePatch?: (nextMarkdown: string) => void
   onRequestComment?: (anchor: DocumentSelectionAnchor) => void
   onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
   remotePeers?: LiveArtifactCollabPeer[]
 }
 
-/** Document: markdown in a reading column with document typography and inline selection commenting. */
+/** Document: rich Google-Docs-style reading & live-editing view with inline selection commenting. */
 export function DocumentView({
   content,
+  editable = false,
+  compact = false,
+  onSave,
+  onLivePatch,
   onRequestComment,
   onCursorChange,
   remotePeers = [],
 }: DocumentViewProps) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [selectionAnchor, setSelectionAnchor] = useState<DocumentSelectionAnchor | null>(null)
-
-  useEffect(() => {
-    setSelectionAnchor(null)
-  }, [content])
-
-  const activePeers = useMemo(
-    () =>
-      remotePeers.filter(
-        (peer) => Boolean(peer.isAi) || peer.cursor?.kind === 'document' || peer.status === 'editing',
-      ),
-    [remotePeers],
-  )
-
-  if (!content.trim()) return <EmptyState title="Empty document" description="This document is empty." />
-
-  function captureSelection() {
-    if (!onRequestComment && !onCursorChange) return
-    const sel = window.getSelection()
-    const root = containerRef.current
-    if (!sel || !root || sel.isCollapsed || sel.rangeCount === 0) {
-      setSelectionAnchor(null)
-      return
-    }
-    const anchorNode = sel.anchorNode
-    const focusNode = sel.focusNode
-    if (!anchorNode || !focusNode || !root.contains(anchorNode) || !root.contains(focusNode)) {
-      return
-    }
-    const quote = sel.toString().trim()
-    if (!quote) {
-      setSelectionAnchor(null)
-      return
-    }
-    const { startLine, endLine } = resolveSelectionLines(content, quote)
-    const anchorRef = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
-    const next: DocumentSelectionAnchor = {
-      anchorKind: 'document_lines',
-      anchorRef,
-      anchorQuote: quote.slice(0, 400),
-      startLine,
-      endLine,
-    }
-    setSelectionAnchor(next)
-    onCursorChange?.({
-      kind: 'document',
-      startLine,
-      endLine,
-      quote: quote.slice(0, 120),
-    })
-  }
-
-  function handleDocumentClick(event: ReactMouseEvent<HTMLDivElement>) {
-    if (!onRequestComment && !onCursorChange) return
-    const sel = window.getSelection()
-    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return
-    const target = event.target as HTMLElement | null
-    if (!target) return
-    if (target.closest('a, button, input, textarea, select, summary')) return
-    const block = target.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th')
-    const root = containerRef.current
-    if (!block || !root || !root.contains(block)) return
-    const quote = (block.textContent ?? '').trim()
-    if (!quote) return
-    const { startLine, endLine } = resolveSelectionLines(content, quote)
-    const anchorRef = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
-    const next: DocumentSelectionAnchor = {
-      anchorKind: 'document_lines',
-      anchorRef,
-      anchorQuote: quote.slice(0, 400),
-      startLine,
-      endLine,
-    }
-    setSelectionAnchor(next)
-    onCursorChange?.({
-      kind: 'document',
-      startLine,
-      endLine,
-      quote: quote.slice(0, 120),
-    })
-  }
+  const handleDocumentClick = onRequestComment
+    ? (anchor: DocumentSelectionAnchor) => onRequestComment(anchor)
+    : undefined
 
   return (
-    <div className="document-shell">
-      {activePeers.length > 0 ? (
-        <div className="artifact-view-peer-strip" role="status" aria-label="Active document collaborators">
-          {activePeers.map((peer) => {
-            if (peer.isAi) {
-              return (
-                <span key={peer.clientId} className="artifact-collab-ai-peer">
-                  <Icon name="sparkles" size={13} />
-                  <StatusDot state="working" size="sm" pulse />
-                  <span className="artifact-collab-ai-activity">{formatAiPeerActivity(peer)}</span>
-                </span>
-              )
-            }
-            const loc = formatPeerCursorBadge(peer.cursor)
-            return (
-              <Tag key={peer.clientId} tone={peer.status === 'editing' ? 'accent' : 'neutral'}>
-                {peer.name}
-                {loc ? ` · ${loc}` : ` · ${peer.status}`}
-              </Tag>
-            )
-          })}
-        </div>
-      ) : null}
-      {onRequestComment && selectionAnchor ? (
-        <div className="document-selection-bar" role="region" aria-label="Selected document lines">
-          <Tag tone="accent">{selectionAnchor.anchorRef}</Tag>
-          <span className="muted small document-selection-quote">
-            “{selectionAnchor.anchorQuote.slice(0, 90)}
-            {selectionAnchor.anchorQuote.length > 90 ? '…' : ''}”
-          </span>
-          <span className="spacer" />
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              onRequestComment(selectionAnchor)
-              setSelectionAnchor(null)
-            }}
-          >
-            Comment / @ai
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setSelectionAnchor(null)}>
-            Clear
-          </Button>
-        </div>
-      ) : null}
-      <div
-        ref={containerRef}
-        className="document-view"
-        onMouseUp={captureSelection}
-        onKeyUp={captureSelection}
-        onClick={handleDocumentClick}
-      >
-        <MarkdownView source={content} />
-      </div>
-    </div>
+    <RichDocumentEditor
+      content={content}
+      editable={editable}
+      compact={compact}
+      onSave={onSave}
+      onLivePatch={onLivePatch}
+      onRequestComment={handleDocumentClick}
+      onCursorChange={onCursorChange}
+      remotePeers={remotePeers}
+    />
   )
 }
 

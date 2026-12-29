@@ -1252,6 +1252,36 @@ function ArtifactDetail({
     }
   }
 
+  function handleLiveDocumentPatch(nextMarkdown: string) {
+    if (connectionState !== 'connected' || !canEdit) return
+    sendCollabFrame({ type: 'presence', status: 'editing' })
+    if (docPatchTimerRef.current) clearTimeout(docPatchTimerRef.current)
+    docPatchTimerRef.current = setTimeout(() => {
+      docPatchTimerRef.current = null
+      if (!nextMarkdown.trim()) return
+      sendCollabFrame({
+        type: 'doc.patch',
+        baseRevision: collabRevisionRef.current,
+        content: nextMarkdown,
+        clientId: collabClientIdRef.current || undefined,
+      })
+    }, 450)
+  }
+
+  async function handleSaveDocument(nextMarkdown: string) {
+    if (!detail) return
+    if (docPatchTimerRef.current) {
+      clearTimeout(docPatchTimerRef.current)
+      docPatchTimerRef.current = null
+    }
+    const updated = await addRichArtifactVersion(artifactId, nextMarkdown, detail.currentVersion)
+    setDetail(updated)
+    setViewVersion(null)
+    setViewContent(updated.content)
+    collabRevisionRef.current = Math.max(collabRevisionRef.current, updated.currentVersion)
+    onChanged()
+  }
+
   async function handleSaveEdit() {
     setBusy(true)
     setError('')
@@ -1906,6 +1936,17 @@ function ArtifactDetail({
                 version={viewingOld ? shownVersion : undefined}
                 title={detail.title}
                 content={viewContent}
+                editableDocument={detail.kind === 'document' && canEdit && !viewingOld}
+                onSaveDocument={
+                  detail.kind === 'document' && canEdit && !viewingOld
+                    ? handleSaveDocument
+                    : undefined
+                }
+                onLiveDocPatch={
+                  detail.kind === 'document' && canEdit && !viewingOld
+                    ? handleLiveDocumentPatch
+                    : undefined
+                }
                 editableSheet={detail.kind === 'sheet' && canEdit && !viewingOld}
                 editableModel3d={detail.kind === 'model3d' && canEdit && !viewingOld}
                 rebuildingModel3d={rebuilding3d}
@@ -2092,6 +2133,9 @@ function KindView({
   version,
   title,
   content,
+  editableDocument = false,
+  onSaveDocument,
+  onLiveDocPatch,
   editableSheet = false,
   editableModel3d = false,
   rebuildingModel3d = false,
@@ -2118,6 +2162,9 @@ function KindView({
   version?: number
   title?: string
   content: string
+  editableDocument?: boolean
+  onSaveDocument?: (nextMarkdown: string) => Promise<void>
+  onLiveDocPatch?: (nextMarkdown: string) => void
   editableSheet?: boolean
   editableModel3d?: boolean
   rebuildingModel3d?: boolean
@@ -2142,6 +2189,9 @@ function KindView({
     return (
       <DocumentView
         content={content}
+        editable={editableDocument}
+        onSave={onSaveDocument}
+        onLivePatch={onLiveDocPatch}
         onRequestComment={onRequestDocumentComment}
         onCursorChange={onCursorChange}
         remotePeers={remotePeers}
