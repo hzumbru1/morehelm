@@ -940,13 +940,14 @@ export function InteractiveAppView({
 
   function handlePopOut() {
     if (typeof window === 'undefined' || typeof URL === 'undefined') return
-    const standalone = buildStandaloneAppHtml(content, appTitle)
-    const blob = new Blob([standalone], { type: 'text/html;charset=utf-8' })
+    // Security: NEVER open raw artifact HTML directly in a same-origin `blob:` tab.
+    // Wrap via `buildSandboxedArtifactDocument` so the outer blob doc runs ZERO
+    // scripts (`frame-src 'none'`) and the inner artifact runs in an opaque `null`
+    // origin (`sandbox="allow-scripts"` + strict CSP + guard).
+    const sandboxed = buildSandboxedArtifactDocument(content)
+    const blob = new Blob([sandboxed], { type: 'text/html;charset=utf-8' })
     const url = URL.createObjectURL(blob)
-    const win = window.open(url, '_blank', 'noopener,noreferrer')
-    if (!win) {
-      downloadStandaloneAppHtml(content, appTitle)
-    }
+    window.open(url, '_blank', 'noopener,noreferrer')
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
   }
 

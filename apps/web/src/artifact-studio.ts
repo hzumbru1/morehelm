@@ -450,6 +450,46 @@ export function buildVisualPinAgentPrompt(input: {
 }
 
 /**
+ * Build a strictly script-free, CSP-locked HTML wrapper for opening an SVG
+ * artifact in a new tab via a `blob:` URL without ever executing top-level
+ * `image/svg+xml` scripts on the hub's origin.
+ *
+ * The SVG bytes are Base64-encoded into an `<img src="data:image/svg+xml;base64,...">`
+ * data URL so browsers disable all scripts, event handlers, and external loads,
+ * reinforced by `default-src 'none'; script-src 'none'; img-src data:;`.
+ */
+export function buildSandboxedSvgPopoutDocument(svgContent: string, title?: string): string {
+  const safeTitle = (title?.trim() || 'SVG Preview')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+
+  const utf8Bytes = new TextEncoder().encode(svgContent)
+  let binary = ''
+  for (let i = 0; i < utf8Bytes.length; i += 1) {
+    binary += String.fromCharCode(utf8Bytes[i]!)
+  }
+  const b64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(utf8Bytes).toString('base64')
+
+  const csp =
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-src 'none'; form-action 'none'; base-uri 'none';"
+
+  return (
+    `<!doctype html>` +
+    `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
+    `<meta charset="utf-8">` +
+    `<title>${safeTitle}</title>` +
+    `<style>html,body{margin:0;padding:16px;min-height:100vh;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#161616;}img{max-width:100%;max-height:calc(100vh - 32px);object-fit:contain;display:block;}</style>` +
+    `<img alt="${safeTitle}" src="data:image/svg+xml;base64,${b64}">`
+  )
+}
+
+/**
  * Hand off a prompt to the active chat composer when `onAskAgent` is provided,
  * otherwise dispatch a clean window event and copy to clipboard as an immediate fallback.
  */

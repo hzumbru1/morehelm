@@ -21,6 +21,7 @@ import {
 } from '../api.js'
 import {
   ARTIFACT_VIEWPORT_PRESETS,
+  buildSandboxedSvgPopoutDocument,
   buildVisualPinAgentPrompt,
   computeVersionDiffLines,
   dispatchArtifactAskAgent,
@@ -1184,8 +1185,15 @@ function SvgArtifactView({
   const vpFrame = resolveViewportFrameWidth(viewport)
 
   function handlePopOut() {
-    if (!blobUrl || typeof window === 'undefined') return
-    window.open(blobUrl, '_blank', 'noopener,noreferrer')
+    if (!content.trim() || typeof window === 'undefined' || typeof URL === 'undefined') return
+    // Security: NEVER call `window.open` directly on a raw `image/svg+xml` blob URL,
+    // which would execute inline `<svg onload=...>` scripts on the hub's origin.
+    // Open a script-free CSP-locked HTML wrapper embedding the SVG strictly via `<img>`.
+    const safeDoc = buildSandboxedSvgPopoutDocument(content, title)
+    const wrapperBlob = new Blob([safeDoc], { type: 'text/html;charset=utf-8' })
+    const wrapperUrl = URL.createObjectURL(wrapperBlob)
+    window.open(wrapperUrl, '_blank', 'noopener,noreferrer')
+    window.setTimeout(() => URL.revokeObjectURL(wrapperUrl), 60_000)
   }
 
   function handleCanvasPin(event: ReactMouseEvent<HTMLButtonElement>) {

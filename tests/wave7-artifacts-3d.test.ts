@@ -1,8 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   buildFixArtifactErrorPrompt,
   buildSandboxErrorBridgeScript,
+  buildSandboxedSvgPopoutDocument,
   buildVisualPinAgentPrompt,
   computeVersionDiffLines,
   formatVisualPinAnchor,
@@ -12,6 +16,8 @@ import {
   resolveViewportFrameWidth,
   shouldAutoOpenArtifact,
 } from '../apps/web/src/artifact-studio.ts'
+
+const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url))
 import {
   ARTIFACT_SANDBOX_CSP,
   ARTIFACT_WRAPPER_CSP,
@@ -283,4 +289,37 @@ test('buildModel3dRefinePrompt formats changed CAD parameters and selected part 
   assert.match(prompt, /Wall thickness: 2\.5 mm/)
   assert.match(prompt, /tray_base/)
   assert.match(prompt, /120 × 80 × 45 mm/)
+})
+
+test('pop-out previews enforce strict sandboxing and never open raw HTML or SVG on hub blob origin', () => {
+  const maliciousSvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="fetch(\'/api/me\')"><circle r="5"/></svg>'
+  const svgDoc = buildSandboxedSvgPopoutDocument(maliciousSvg, '<img src=x onerror=alert(1)>')
+  assert.ok(svgDoc.includes("default-src 'none'; script-src 'none';"), 'SVG pop-out must enforce script-src none CSP')
+  assert.ok(svgDoc.includes('img-src data:;'), 'SVG pop-out must allow only data: images')
+  assert.ok(svgDoc.includes('src="data:image/svg+xml;base64,'), 'SVG pop-out must embed base64 image inside <img>')
+  assert.ok(!svgDoc.includes('<svg'), 'raw SVG markup must never appear inline in the pop-out HTML document')
+  assert.ok(!svgDoc.includes('<img src=x'), 'title must be HTML-escaped')
+
+  // Static regression guards on InteractiveAppView and SvgArtifactView handlePopOut
+  const richViewsSrc = readFileSync(
+    join(REPO_ROOT, 'apps/web/src/components/RichArtifactViews.tsx'),
+    'utf8',
+  )
+  const appPopoutBlock = richViewsSrc.slice(
+    richViewsSrc.indexOf('function handlePopOut()'),
+    richViewsSrc.indexOf('async function handleCopyStandalone()'),
+  )
+  assert.ok(appPopoutBlock.includes('buildSandboxedArtifactDocument(content)'), 'InteractiveAppView pop-out must wrap via buildSandboxedArtifactDocument')
+  assert.ok(!appPopoutBlock.includes('buildStandaloneAppHtml'), 'InteractiveAppView pop-out must NOT open unsandboxed buildStandaloneAppHtml on a blob: URL')
+
+  const artifactsSrc = readFileSync(
+    join(REPO_ROOT, 'apps/web/src/components/Artifacts.tsx'),
+    'utf8',
+  )
+  const svgPopoutBlock = artifactsSrc.slice(
+    artifactsSrc.indexOf('function handlePopOut()'),
+    artifactsSrc.indexOf('function handleCanvasPin('),
+  )
+  assert.ok(svgPopoutBlock.includes('buildSandboxedSvgPopoutDocument(content, title)'), 'SvgArtifactView pop-out must wrap via buildSandboxedSvgPopoutDocument')
+  assert.ok(!svgPopoutBlock.includes('window.open(blobUrl'), 'SvgArtifactView pop-out must NEVER call window.open directly on raw image/svg+xml blobUrl')
 })
