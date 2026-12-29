@@ -146,6 +146,8 @@ export function DictationButton({
   const [preparingModel, setPreparingModel] = useState(false)
   const [interim, setInterim] = useState('')
   const [inlineNote, setInlineNote] = useState('')
+  const [localFailed, setLocalFailed] = useState(false)
+  const [useBrowserFallback, setUseBrowserFallback] = useState(false)
   const [bars, setBars] = useState<readonly number[]>(IDLE_BARS)
 
   const mountedRef = useRef(true)
@@ -244,8 +246,10 @@ export function DictationButton({
   const desktopSpeechReady = desktopCap.ready
   const desktopNeedsModel = desktopCap.needsModel
   const desktopDownloading = desktopCap.downloading
-  const hubLocalReady = Boolean(localStatus?.localAvailable && canRecord)
+  const hubLocalReady = Boolean(localStatus?.localAvailable && canRecord && !useBrowserFallback)
   const canUseWebSpeech = Boolean(!desktop && SpeechCtor)
+  const showBrowserFallbackAction =
+    localFailed && !useBrowserFallback && canUseWebSpeech && !desktop && !listening && !transcribing
   const hasOfflineBackend =
     desktopSpeechReady || hubLocalReady || desktopNeedsModel || desktopDownloading
   const supported = hasOfflineBackend || canUseWebSpeech
@@ -337,14 +341,21 @@ export function DictationButton({
             if (!mountedRef.current) return
             const text = res.text.trim()
             if (text) {
+              setLocalFailed(false)
               setInlineNote('')
               onTranscript(text)
             } else {
-              reportIssue('No speech detected — try speaking closer to your mic.')
+              setLocalFailed(true)
+              reportIssue(
+                canUseWebSpeech && !desktop
+                  ? 'No speech recognized locally — try again, or use browser dictation.'
+                  : 'No speech detected — try speaking closer to your mic.',
+              )
             }
           })
           .catch((err: unknown) => {
             if (!mountedRef.current) return
+            setLocalFailed(true)
             reportIssue(classifyDictationError(errorMessage(err), { desktop, isMac: mac }))
           })
           .finally(() => {
@@ -424,6 +435,14 @@ export function DictationButton({
     activeModeRef.current = null
     setListening(false)
     setInterim('')
+  }
+
+  function handleEnableBrowserFallback() {
+    if (desktop || transcribing || listening || !canUseWebSpeech) return
+    setUseBrowserFallback(true)
+    setLocalFailed(false)
+    setInlineNote('')
+    startWebSpeech()
   }
 
   function handleClick() {
@@ -506,11 +525,24 @@ export function DictationButton({
           ) : inlineNote ? (
             <>
               <span className="dictation-capsule-note-text">{inlineNote}</span>
+              {showBrowserFallbackAction ? (
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={disabled}
+                  onClick={handleEnableBrowserFallback}
+                >
+                  Use browser dictation
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="dictation-capsule-dismiss"
                 aria-label="Dismiss dictation notice"
-                onClick={() => setInlineNote('')}
+                onClick={() => {
+                  setInlineNote('')
+                  setLocalFailed(false)
+                }}
               >
                 <Icon name="x" size={12} />
               </button>
