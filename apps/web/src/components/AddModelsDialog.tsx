@@ -34,14 +34,21 @@ import {
   Tag,
   Textarea,
 } from '../ui/index.js'
+import { BrandIcon } from './BrandIcon.js'
 import type { ComputerState } from './ProvidersSettings.js'
 import type { SharedModelDraft } from './SharedModelsPanel.js'
 
 export type AddModelsStep =
   | { step: 'choose' }
   /** `server` is set to change a saved one, `models` to fill in what a search found. */
-  | { step: 'server'; deviceId?: string; server?: DeviceLocalProvider; models?: string[] }
-  | { step: 'key' }
+  | {
+      step: 'server'
+      deviceId?: string
+      kind?: LocalProviderKind
+      server?: DeviceLocalProvider
+      models?: string[]
+    }
+  | { step: 'key'; provider?: string }
   | { step: 'chatgpt'; deviceId?: string }
 
 /** Human message for a failed change to a model server or API key. */
@@ -96,38 +103,58 @@ export function AddModelsDialog(props: AddModelsDialogProps) {
       {step.step === 'choose' ? (
         <div>
           <ListRow disabled={noComputer} onClick={() => onStep({ step: 'server' })}>
-            <strong>A model server on a computer</strong>
-            <span className="providers-choice-note">
-              {noComputer
-                ? 'Add a computer in Devices first.'
-                : 'Ollama, LM Studio, Unsloth Studio, vLLM or similar. MoreHelm can look for it.'}
+            <span className="brand-choice-row">
+              <BrandIcon name="unsloth" fallback="model" size={18} framed />
+              <span className="brand-choice-copy">
+                <strong>A model server on a computer</strong>
+                <span className="providers-choice-note">
+                  {noComputer
+                    ? 'Add a computer in Devices first.'
+                    : 'Ollama, LM Studio, Unsloth Studio, vLLM or similar. MoreHelm can look for it.'}
+                </span>
+              </span>
             </span>
           </ListRow>
           <ListRow onClick={() => onShare()}>
-            <strong>A model for the whole workspace</strong>
-            <span className="providers-choice-note">
-              Set up one model server that everyone can use from any computer.
+            <span className="brand-choice-row">
+              <BrandIcon name="model" fallback="model" size={18} framed />
+              <span className="brand-choice-copy">
+                <strong>A model for the whole workspace</strong>
+                <span className="providers-choice-note">
+                  Set up one model server that everyone can use from any computer.
+                </span>
+              </span>
             </span>
           </ListRow>
           <ListRow onClick={() => onStep({ step: 'key' })}>
-            <strong>An API key</strong>
-            <span className="providers-choice-note">
-              From a provider such as OpenAI or Anthropic.
+            <span className="brand-choice-row">
+              <BrandIcon name="claude" fallback="model" size={18} framed />
+              <span className="brand-choice-copy">
+                <strong>An API key</strong>
+                <span className="providers-choice-note">
+                  From a provider such as OpenAI or Anthropic.
+                </span>
+              </span>
             </span>
           </ListRow>
           <ListRow disabled={noComputer} onClick={() => onStep({ step: 'chatgpt' })}>
-            <strong>A ChatGPT sign-in</strong>
-            <span className="providers-choice-note">
-              {noComputer
-                ? 'Add a computer in Devices first.'
-                : 'Use your ChatGPT Plus or Pro plan on one of your computers.'}
+            <span className="brand-choice-row">
+              <BrandIcon name="openai" fallback="model" size={18} framed />
+              <span className="brand-choice-copy">
+                <strong>A ChatGPT sign-in</strong>
+                <span className="providers-choice-note">
+                  {noComputer
+                    ? 'Add a computer in Devices first.'
+                    : 'Use your ChatGPT Plus or Pro plan on one of your computers.'}
+                </span>
+              </span>
             </span>
           </ListRow>
         </div>
       ) : step.step === 'server' ? (
         <ServerForm {...props} step={step} />
       ) : step.step === 'key' ? (
-        <KeyForm {...props} />
+        <KeyForm {...props} step={step} />
       ) : (
         <ChatGptSteps {...props} deviceId={step.deviceId} />
       )}
@@ -179,7 +206,7 @@ function ServerForm({
 }: AddModelsDialogProps & { step: Extract<AddModelsStep, { step: 'server' }> }) {
   const { server } = step
   const [deviceId, setDeviceId] = useState(step.deviceId ?? firstComputer(devices))
-  const [kind, setKind] = useState<LocalProviderKind>(server?.kind ?? 'ollama')
+  const [kind, setKind] = useState<LocalProviderKind>(server?.kind ?? step.kind ?? 'ollama')
   const [id, setId] = useState(server?.kind === 'custom' ? server.provider : '')
   const [address, setAddress] = useState(server?.baseUrl ?? '')
   const [modelsText, setModelsText] = useState((step.models ?? server?.models ?? []).join('\n'))
@@ -305,23 +332,31 @@ function ServerForm({
             const key = `${row.provider}:${row.baseUrl}`
             return (
               <div key={key} className="settings-item-row">
-                <div className="settings-item-main">
-                  <div className="settings-item-title-row">
-                    <strong>{row.label}</strong>
-                    {row.hostLabel ? <Tag>{row.hostLabel}</Tag> : null}
-                  </div>
-                  <span className="muted small settings-break-all">
-                    {row.baseUrl} · {countModels(row.models.length)}
-                  </span>
-                  {row.models.slice(0, 3).map((model) => (
-                    <span key={model.id} className="muted small settings-break-all">
-                      <code>{model.id}</code>
-                      {modelFactsLine(model) ? ` · ${modelFactsLine(model)}` : ''}
+                <div className="brand-row-lead">
+                  <BrandIcon
+                    name={row.kind}
+                    fallback="model"
+                    size={18}
+                    framed
+                  />
+                  <div className="settings-item-main">
+                    <div className="settings-item-title-row">
+                      <strong>{row.label}</strong>
+                      {row.hostLabel ? <Tag>{row.hostLabel}</Tag> : null}
+                    </div>
+                    <span className="muted small settings-break-all">
+                      {row.baseUrl} · {countModels(row.models.length)}
                     </span>
-                  ))}
-                  {row.models.length > 3 ? (
-                    <span className="muted small">and {row.models.length - 3} more</span>
-                  ) : null}
+                    {row.models.slice(0, 3).map((model) => (
+                      <span key={model.id} className="muted small settings-break-all">
+                        <code>{model.id}</code>
+                        {modelFactsLine(model) ? ` · ${modelFactsLine(model)}` : ''}
+                      </span>
+                    ))}
+                    {row.models.length > 3 ? (
+                      <span className="muted small">and {row.models.length - 3} more</span>
+                    ) : null}
+                  </div>
                 </div>
                 <ButtonGroup>
                   <Button
@@ -366,20 +401,37 @@ function ServerForm({
 
       <form className="settings-stack" onSubmit={handleSave} aria-label="Model server">
         {!server ? <strong>Or enter it yourself</strong> : null}
-        <Field label="Type of server" htmlFor="lp-kind">
-          <Select
-            id="lp-kind"
-            value={kind}
-            disabled={server !== undefined}
-            onChange={(event) => setKind(event.target.value as LocalProviderKind)}
-          >
-            {Object.entries(SERVER_KINDS).map(([value, option]) => (
-              <option key={value} value={value}>
-                {option.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div className="settings-stack-sm">
+          <span className="brand-section-label">Type of server</span>
+          <div className="brand-picker-grid-compact" role="group" aria-label="Type of server">
+            {(Object.entries(SERVER_KINDS) as Array<[LocalProviderKind, { name: string; address: string }]>).map(
+              ([value, option]) => {
+                const selected = kind === value
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    className={[
+                      'brand-picker-card',
+                      'brand-picker-card-compact',
+                      selected ? 'brand-picker-card-active' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    disabled={server !== undefined}
+                    aria-pressed={selected}
+                    onClick={() => setKind(value)}
+                  >
+                    <BrandIcon name={value} fallback="model" size={16} framed />
+                    <span className="brand-picker-card-body">
+                      <strong className="brand-picker-card-title">{option.name}</strong>
+                    </span>
+                  </button>
+                )
+              },
+            )}
+          </div>
+        </div>
         {kind === 'custom' ? (
           <Field
             label="Short name"
@@ -486,8 +538,14 @@ function ServerForm({
   )
 }
 
-function KeyForm({ devices, computers, onStep, onSaved }: AddModelsDialogProps) {
-  const [choice, setChoice] = useState('openai')
+function KeyForm({
+  step,
+  devices,
+  computers,
+  onStep,
+  onSaved,
+}: AddModelsDialogProps & { step: Extract<AddModelsStep, { step: 'key' }> }) {
+  const [choice, setChoice] = useState(step.provider ?? 'openai')
   const [otherId, setOtherId] = useState('')
   const [secret, setSecret] = useState('')
   const [envVar, setEnvVar] = useState('')
@@ -534,20 +592,51 @@ function KeyForm({ devices, computers, onStep, onSaved }: AddModelsDialogProps) 
       onSubmit={(event) => void handleSave(event)}
       aria-label="API key"
     >
-      <Field label="Provider" htmlFor="providers-provider">
-        <Select
-          id="providers-provider"
-          value={choice}
-          onChange={(event) => setChoice(event.target.value)}
-        >
-          {Object.entries(KEY_PROVIDERS).map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-          <option value="">Another provider</option>
-        </Select>
-      </Field>
+      <div className="settings-stack-sm">
+        <span className="brand-section-label">Provider</span>
+        <div className="brand-picker-grid-compact" role="group" aria-label="Provider">
+          {Object.entries(KEY_PROVIDERS).map(([id, name]) => {
+            const selected = choice === id
+            return (
+              <button
+                key={id}
+                type="button"
+                className={[
+                  'brand-picker-card',
+                  'brand-picker-card-compact',
+                  selected ? 'brand-picker-card-active' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                aria-pressed={selected}
+                onClick={() => setChoice(id)}
+              >
+                <BrandIcon name={id === 'google' ? 'gemini' : id} fallback="model" size={16} framed />
+                <span className="brand-picker-card-body">
+                  <strong className="brand-picker-card-title">{name}</strong>
+                </span>
+              </button>
+            )
+          })}
+          <button
+            type="button"
+            className={[
+              'brand-picker-card',
+              'brand-picker-card-compact',
+              choice === '' ? 'brand-picker-card-active' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            aria-pressed={choice === ''}
+            onClick={() => setChoice('')}
+          >
+            <BrandIcon name="model" fallback="model" size={16} framed />
+            <span className="brand-picker-card-body">
+              <strong className="brand-picker-card-title">Another provider</strong>
+            </span>
+          </button>
+        </div>
+      </div>
       {choice === '' ? (
         <Field
           label="Provider's short name"

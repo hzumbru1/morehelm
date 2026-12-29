@@ -8,6 +8,7 @@ import {
   type OAuthConnectorProvider,
 } from '@morehelm/shared'
 import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import { BrandIcon } from './BrandIcon.js'
 import { CopyButton } from './CopyButton.js'
 
 function readCsrfCookie(): string {
@@ -205,6 +206,48 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
 
   const activePreset = findOAuthConnectorPreset(provider)
 
+  const presetStatus = (presetProvider: OAuthConnectorProvider): 'connected' | 'configured' | null => {
+    const matches = (data?.apps ?? []).filter((app) => app.provider === presetProvider)
+    if (matches.length === 0) return null
+    return matches.some((app) => app.connection.connected) ? 'connected' : 'configured'
+  }
+
+  const renderPresetGrid = (mode: 'launch' | 'select') => (
+    <div className="brand-picker-grid" role="group" aria-label="Supported apps">
+      {OAUTH_CONNECTOR_PRESETS.map((preset) => {
+        const status = presetStatus(preset.provider)
+        const selected = mode === 'select' && provider === preset.provider
+        return (
+          <button
+            key={preset.provider}
+            type="button"
+            className={['brand-picker-card', selected ? 'brand-picker-card-active' : '']
+              .filter(Boolean)
+              .join(' ')}
+            aria-pressed={mode === 'select' ? selected : undefined}
+            onClick={() => {
+              applyPreset(preset)
+              if (mode === 'launch') setAdding(true)
+            }}
+          >
+            <BrandIcon name={preset.provider} fallback="app" size={18} framed />
+            <span className="brand-picker-card-body">
+              <span className="brand-picker-card-head">
+                <strong className="brand-picker-card-title">{preset.shortLabel}</strong>
+                {status === 'connected' ? (
+                  <Tag tone="ok">Connected</Tag>
+                ) : status === 'configured' ? (
+                  <Tag tone="accent">Added</Tag>
+                ) : null}
+              </span>
+              <span className="brand-picker-card-desc">{preset.builtInToolsSummary}</span>
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
   return (
       <SectionCard
         title="Apps"
@@ -225,26 +268,34 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
               const preset = findOAuthConnectorPreset(app.provider)
               return (
                 <li key={app.id} className="settings-item-row">
-                  <div className="settings-item-main">
-                    <div className="settings-item-title-row">
-                      <strong>{app.name}</strong>
-                      <Tag tone={app.connection.connected ? 'ok' : 'neutral'}>
-                        {app.connection.connected ? 'Connected' : 'Not connected'}
-                      </Tag>
+                  <div className="brand-row-lead">
+                    <BrandIcon
+                      name={app.provider === 'generic' ? app.name : app.provider}
+                      fallback="app"
+                      size={18}
+                      framed
+                    />
+                    <div className="settings-item-main">
+                      <div className="settings-item-title-row">
+                        <strong>{app.name}</strong>
+                        <Tag tone={app.connection.connected ? 'ok' : 'neutral'}>
+                          {app.connection.connected ? 'Connected' : 'Not connected'}
+                        </Tag>
+                      </div>
+                      <div className="muted small">
+                        {app.connection.connected
+                          ? [
+                              app.connection.accountLabel ? `Signed in as ${app.connection.accountLabel}` : 'Signed in',
+                              app.connection.connectedAt ? `on ${new Date(app.connection.connectedAt).toLocaleDateString()}` : '',
+                            ].filter(Boolean).join(' ') +
+                            // Only apps with tools appear under Tools (see loadConnectedApps).
+                            (app.enabled && (app.mcpUrl || isNative) ? '. Switch it on under Tools in a chat.' : '.')
+                          : `Sign in opens ${preset?.shortLabel ?? app.name}, then brings you back here.`}
+                      </div>
+                      {isNative && preset ? (
+                        <div className="muted small">{preset.builtInToolsSummary}</div>
+                      ) : null}
                     </div>
-                    <div className="muted small">
-                      {app.connection.connected
-                        ? [
-                            app.connection.accountLabel ? `Signed in as ${app.connection.accountLabel}` : 'Signed in',
-                            app.connection.connectedAt ? `on ${new Date(app.connection.connectedAt).toLocaleDateString()}` : '',
-                          ].filter(Boolean).join(' ') +
-                          // Only apps with tools appear under Tools (see loadConnectedApps).
-                          (app.enabled && (app.mcpUrl || isNative) ? '. Switch it on under Tools in a chat.' : '.')
-                        : `Sign in opens ${preset?.shortLabel ?? app.name}, then brings you back here.`}
-                    </div>
-                    {isNative && preset ? (
-                      <div className="muted small">{preset.builtInToolsSummary}</div>
-                    ) : null}
                   </div>
                   <ButtonGroup>
                     <button
@@ -280,11 +331,20 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
               )
             })}
           </ul>
-        ) : data ? (
+        ) : data && !canManageOrg ? (
           <EmptyState
             title="No apps yet"
-            description={canManageOrg ? 'Add one, and everyone can connect their own account to it.' : 'An owner or admin adds them, and then you can connect your account here.'}
+            description="An owner or admin adds them, and then you can connect your account here."
           />
+        ) : null}
+
+        {canManageOrg && !adding ? (
+          <div className="settings-stack-sm">
+            <span className="brand-section-label">
+              {data && data.apps.length > 0 ? 'Available app connectors' : 'Choose an app to connect'}
+            </span>
+            {renderPresetGrid('launch')}
+          </div>
         ) : null}
 
         {canManageOrg && adding ? (
@@ -297,21 +357,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
             <div className="field field-wide">
               <div className="settings-stack-sm">
                 <span className="small">1. Choose the app</span>
-                <ButtonGroup>
-                  {OAUTH_CONNECTOR_PRESETS.map((preset) => (
-                    <button
-                      key={preset.provider}
-                      type="button"
-                      className={provider === preset.provider ? 'secondary small' : 'ghost small'}
-                      onClick={() => applyPreset(preset)}
-                    >
-                      {preset.shortLabel}
-                    </button>
-                  ))}
-                </ButtonGroup>
-                {activePreset ? (
-                  <span className="muted small">{activePreset.builtInToolsSummary}.</span>
-                ) : null}
+                {renderPresetGrid('select')}
               </div>
             </div>
 

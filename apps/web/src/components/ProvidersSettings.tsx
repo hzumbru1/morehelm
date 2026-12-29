@@ -4,6 +4,7 @@ import type {
   DeviceLocalProvider,
   DeviceProviders,
   HubOpenTerminalStatus,
+  LocalProviderKind,
   ProviderCredential,
 } from '@morehelm/shared'
 import { modelFactsLine } from '@morehelm/shared'
@@ -26,6 +27,7 @@ import {
   removeDeliveredProviderCredential,
 } from '../api.js'
 import {
+  SERVER_KINDS,
   checkQueue,
   computerProblem,
   countModels,
@@ -36,6 +38,7 @@ import {
 } from '../computer-models.js'
 import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
 import { AddModelsDialog, providerActionError, type AddModelsStep } from './AddModelsDialog.js'
+import { BrandIcon } from './BrandIcon.js'
 import { DefaultModelCard } from './DefaultModelCard.js'
 import { ConfirmButton } from './ConfirmButton.js'
 import { Hint } from './Hint.js'
@@ -58,6 +61,102 @@ const UNKNOWN: ComputerState = {
   error: '',
   serversError: '',
 }
+
+type QuickProviderCard =
+  | {
+      id: string
+      icon: string
+      name: string
+      summary: string
+      kind: 'server'
+      serverKind: LocalProviderKind
+    }
+  | {
+      id: string
+      icon: string
+      name: string
+      summary: string
+      kind: 'key'
+      providerId: string
+    }
+
+const QUICK_LOCAL_SERVERS: readonly QuickProviderCard[] = [
+  {
+    id: 'unsloth',
+    icon: 'unsloth',
+    name: 'Unsloth Studio',
+    summary: 'Local GPU server (port 8888)',
+    kind: 'server',
+    serverKind: 'unsloth',
+  },
+  {
+    id: 'ollama',
+    icon: 'ollama',
+    name: 'Ollama',
+    summary: 'Local models (port 11434)',
+    kind: 'server',
+    serverKind: 'ollama',
+  },
+  {
+    id: 'lmstudio',
+    icon: 'lmstudio',
+    name: 'LM Studio',
+    summary: 'Desktop model server (port 1234)',
+    kind: 'server',
+    serverKind: 'lmstudio',
+  },
+  {
+    id: 'vllm',
+    icon: 'vllm',
+    name: 'vLLM',
+    summary: 'High-throughput serving (port 8000)',
+    kind: 'server',
+    serverKind: 'vllm',
+  },
+  {
+    id: 'custom',
+    icon: 'model',
+    name: 'Custom server',
+    summary: 'Any OpenAI-compatible /v1 API',
+    kind: 'server',
+    serverKind: 'custom',
+  },
+]
+
+const QUICK_CLOUD_PROVIDERS: readonly QuickProviderCard[] = [
+  {
+    id: 'anthropic',
+    icon: 'claude',
+    name: 'Claude (Anthropic)',
+    summary: 'Claude models via API key',
+    kind: 'key',
+    providerId: 'anthropic',
+  },
+  {
+    id: 'openai',
+    icon: 'openai',
+    name: 'OpenAI / Codex',
+    summary: 'GPT & Codex models via API key',
+    kind: 'key',
+    providerId: 'openai',
+  },
+  {
+    id: 'google',
+    icon: 'gemini',
+    name: 'Google Gemini',
+    summary: 'Gemini models via API key',
+    kind: 'key',
+    providerId: 'google',
+  },
+  {
+    id: 'openrouter',
+    icon: 'openrouter',
+    name: 'OpenRouter',
+    summary: 'Multi-provider model gateway',
+    kind: 'key',
+    providerId: 'openrouter',
+  },
+]
 
 interface ProvidersSettingsProps {
   /** Bumped by the header Refresh so computers, models and keys reload together. */
@@ -177,10 +276,93 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     }
   }
 
+  const configuredServerKinds = new Set(
+    Object.values(computers).flatMap((c) => c.servers.map((s) => s.kind)),
+  )
+  const activeProviderIds = new Set(
+    Object.values(computers).flatMap(
+      (c) =>
+        c.listed?.providers
+          .filter((p) => p.available && p.models.length > 0)
+          .map((p) => p.id) ?? [],
+    ),
+  )
+  const savedKeyIds = new Set(credentials.map((c) => c.provider))
+
+  function openQuickProvider(entry: QuickProviderCard) {
+    if (entry.kind === 'server') {
+      if ((devices ?? []).length > 0) {
+        setAdding({ step: 'server', kind: entry.serverKind })
+      } else {
+        setSharing({
+          name: entry.serverKind === 'custom' ? '' : SERVER_KINDS[entry.serverKind].name,
+          kind: entry.serverKind,
+          baseUrl: SERVER_KINDS[entry.serverKind].address,
+          models: [],
+        })
+      }
+      return
+    }
+    setAdding({ step: 'key', provider: entry.providerId })
+  }
+
+  function renderQuickCard(entry: QuickProviderCard) {
+    let badge: { label: string; tone: 'ok' | 'accent' } | null = null
+    if (entry.kind === 'server') {
+      if (configuredServerKinds.has(entry.serverKind)) {
+        badge = { label: 'Connected', tone: 'ok' }
+      }
+    } else if (savedKeyIds.has(entry.providerId)) {
+      badge = { label: 'Key saved', tone: 'ok' }
+    } else if (
+      activeProviderIds.has(entry.providerId) ||
+      (entry.providerId === 'anthropic' && activeProviderIds.has('acp-claude')) ||
+      (entry.providerId === 'openai' && activeProviderIds.has('acp-codex'))
+    ) {
+      badge = { label: 'Active', tone: 'ok' }
+    }
+
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        className="brand-picker-card"
+        onClick={() => openQuickProvider(entry)}
+      >
+        <BrandIcon name={entry.icon} fallback="model" size={18} framed />
+        <span className="brand-picker-card-body">
+          <span className="brand-picker-card-head">
+            <strong className="brand-picker-card-title">{entry.name}</strong>
+            {badge ? <Tag tone={badge.tone}>{badge.label}</Tag> : null}
+          </span>
+          <span className="brand-picker-card-desc">{entry.summary}</span>
+        </span>
+      </button>
+    )
+  }
+
   return (
     <>
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice && !notice.deviceId ? <Banner tone="ok">{notice.text}</Banner> : null}
+
+      <SectionCard
+        title="Connect a provider or local server"
+        description="Choose a local model server or cloud provider to configure it right away."
+      >
+        <div className="settings-stack-sm">
+          <span className="brand-section-label">Local model servers</span>
+          <div className="brand-picker-grid" role="group" aria-label="Local model servers">
+            {QUICK_LOCAL_SERVERS.map(renderQuickCard)}
+          </div>
+        </div>
+        <div className="settings-stack-sm">
+          <span className="brand-section-label">Cloud providers &amp; API keys</span>
+          <div className="brand-picker-grid-row" role="group" aria-label="Cloud providers">
+            {QUICK_CLOUD_PROVIDERS.map(renderQuickCard)}
+          </div>
+        </div>
+      </SectionCard>
 
       <SectionCard
         title="Models on your computers"
@@ -265,14 +447,22 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
           <div className="settings-stack-sm">
             {credentials.map((row) => (
               <div key={row.provider} className="settings-item-row">
-                <div className="settings-item-main">
-                  <strong>{keyProviderName(row.provider)}</strong>
-                  <span className="muted small settings-break-all">
-                    <code>{row.envVar}</code>
-                    {row.updatedAt
-                      ? ` · saved ${new Date(row.updatedAt).toLocaleDateString()}`
-                      : ''}
-                  </span>
+                <div className="brand-row-lead">
+                  <BrandIcon
+                    name={row.provider === 'google' ? 'gemini' : row.provider}
+                    fallback="model"
+                    size={18}
+                    framed
+                  />
+                  <div className="settings-item-main">
+                    <strong>{keyProviderName(row.provider)}</strong>
+                    <span className="muted small settings-break-all">
+                      <code>{row.envVar}</code>
+                      {row.updatedAt
+                        ? ` · saved ${new Date(row.updatedAt).toLocaleDateString()}`
+                        : ''}
+                    </span>
+                  </div>
                 </div>
                 <ButtonGroup>
                   <ConfirmButton
@@ -511,52 +701,62 @@ function ComputerModels({
         const canSend = remote && (server ?? source.key)
         const sent = Boolean(server?.delivered || source.key?.delivered)
         const names = source.models.slice(0, 3).map((model) => model.name)
+        const sourceIconName = server
+          ? server.kind === 'custom'
+            ? source.id
+            : server.kind
+          : source.id === 'google'
+            ? 'gemini'
+            : `${source.id} ${source.name}`
         return (
           <div key={`${server ? 'server' : 'source'}:${source.id}`} className="providers-source">
-            <div className="settings-item-main">
-              <div className="settings-item-title-row">
-                <strong>{source.name}</strong>
-                {canSend ? (
-                  !sent ? (
-                    <Tag tone="warn">Not on this computer yet</Tag>
-                  ) : source.stale ? (
-                    <Tag tone="warn">Changed since it was sent</Tag>
-                  ) : null
+            <div className="brand-row-lead">
+              <BrandIcon name={sourceIconName} fallback="model" size={18} framed />
+              <div className="settings-item-main">
+                <div className="settings-item-title-row">
+                  <strong>{source.name}</strong>
+                  {canSend ? (
+                    !sent ? (
+                      <Tag tone="warn">Not on this computer yet</Tag>
+                    ) : source.stale ? (
+                      <Tag tone="warn">Changed since it was sent</Tag>
+                    ) : null
+                  ) : null}
+                </div>
+                <span className="muted small settings-break-all">
+                  {source.from}
+                  {server?.hasApiKey ? ' · API key saved' : ''}
+                </span>
+                {source.key && !sent ? (
+                  <span className="muted small">
+                    Sending saves a copy in this computer&apos;s OpenCode settings. Every chat on it can
+                    use the key until you remove it.
+                  </span>
+                ) : null}
+                {source.problem ? <span className="muted small">{source.problem}</span> : null}
+                {source.models.length > 0 ? (
+                  <details className="providers-models">
+                    <summary>
+                      {countModels(source.models.length)}: {names.join(', ')}
+                      {source.models.length > names.length
+                        ? ` and ${source.models.length - names.length} more`
+                        : ''}
+                    </summary>
+                    <ul>
+                      {source.models.map((model) => (
+                        <li key={model.id}>
+                          <code>{model.id}</code>
+                          <span className="muted small"> {model.name}</span>
+                          {modelFactsLine(model) ? (
+                            <span className="muted small"> · {modelFactsLine(model)}</span>
+                          ) : null}
+                          {listed?.defaultModel === model.id ? <Tag tone="accent">default</Tag> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 ) : null}
               </div>
-              <span className="muted small settings-break-all">
-                {source.from}
-                {server?.hasApiKey ? ' · API key saved' : ''}
-              </span>
-              {source.key && !sent ? (
-                <span className="muted small">
-                  Sending saves a copy in this computer&apos;s OpenCode settings. Every chat on it can
-                  use the key until you remove it.
-                </span>
-              ) : null}
-              {source.problem ? <span className="muted small">{source.problem}</span> : null}
-              {source.models.length > 0 ? (
-                <details className="providers-models">
-                  <summary>
-                    {countModels(source.models.length)}: {names.join(', ')}
-                    {source.models.length > names.length
-                      ? ` and ${source.models.length - names.length} more`
-                      : ''}
-                  </summary>
-                  <ul>
-                    {source.models.map((model) => (
-                      <li key={model.id}>
-                        <code>{model.id}</code>
-                        <span className="muted small"> {model.name}</span>
-                        {modelFactsLine(model) ? (
-                          <span className="muted small"> · {modelFactsLine(model)}</span>
-                        ) : null}
-                        {listed?.defaultModel === model.id ? <Tag tone="accent">default</Tag> : null}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              ) : null}
             </div>
             {server || source.key ? (
               <ButtonGroup>
