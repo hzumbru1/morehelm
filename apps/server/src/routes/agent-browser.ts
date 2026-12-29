@@ -28,7 +28,8 @@ import type { Db } from '../db.js'
 import { hasPendingRecovery } from '../account-recovery.js'
 import { hasAcceptedCurrentTerms, legalAcceptanceEnforcedByDefault } from '../legal-acceptance.js'
 import { enforceUserRateLimit } from '../rate-limit.js'
-import { BadRequestError, requireSession, sendError } from '../tenancy.js'
+import { isLocalExecutionAllowed } from '../device/local-execution.js'
+import { BadRequestError, ForbiddenError, requireSession, sendError } from '../tenancy.js'
 import {
   AGENT_BROWSER_MCP_SERVER_NAME,
   AGENT_BROWSER_TOOLS,
@@ -258,7 +259,16 @@ export function registerAgentBrowserRoutes(
         typeof body.conversationId === 'string' && body.conversationId.trim().length > 0
           ? body.conversationId.trim()
           : null
-      const allowLocalhostPreview = Boolean(body.allowLocalhostPreview)
+      const requestedLocalhostPreview = Boolean(body.allowLocalhostPreview)
+      const localhostPreviewAllowed =
+        process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST === '1' ||
+        isLocalExecutionAllowed({ instanceAdmin: session.instanceAdmin })
+      if (requestedLocalhostPreview && !localhostPreviewAllowed) {
+        throw new ForbiddenError(
+          'Localhost preview is disabled on this hub; set MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST=1 or enable local hub execution as an instance admin.',
+        )
+      }
+      const allowLocalhostPreview = requestedLocalhostPreview
       const viewportRaw = asRecord(body.viewport)
       const viewport =
         viewportRaw.width !== undefined || viewportRaw.height !== undefined

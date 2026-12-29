@@ -14,6 +14,7 @@
  *   `browser_request_takeover(reason)` rather than bypassing.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import type { StreamEvent } from '@morehelm/shared'
 
 export const AGENT_BROWSER_MCP_PATH = '/api/agent-browser/mcp'
 export const AGENT_BROWSER_MCP_SERVER_NAME = 'morehelm-browser'
@@ -67,6 +68,144 @@ const AGENT_BROWSER_INTENT_RE =
 
 export function hasAgentBrowserPromptIntent(text: string): boolean {
   return AGENT_BROWSER_INTENT_RE.test(text)
+}
+
+/**
+ * Ephemeral placeholder stored in persisted `messages.parts_json` and sent to
+ * sharees instead of raw screenshots, DOM snapshots, console logs, or typed text.
+ */
+export const AGENT_BROWSER_EPHEMERAL_PLACEHOLDER = {
+  ephemeral: true,
+  redacted: true,
+  reason: 'ephemeral agent browser output is never persisted or shared',
+} as const
+
+const AGENT_BROWSER_TOOL_NAMES: readonly AgentBrowserToolName[] = [
+  'browser_open_url',
+  'browser_read_page',
+  'browser_click',
+  'browser_type',
+  'browser_scroll',
+  'browser_select',
+  'browser_console_logs',
+  'browser_request_takeover',
+  'browser_screenshot',
+]
+
+/**
+ * Extract the canonical Agent Browser tool name from an ACP / MCP tool name
+ * (e.g. `browser_screenshot`, `morehelm-browser_browser_type`,
+ * `mcp__morehelm-browser__browser_read_page`), or `null` if unrelated.
+ */
+export function agentBrowserToolName(name: string): AgentBrowserToolName | null {
+  const lower = name.trim().toLowerCase()
+  if (!lower) return null
+  for (const tool of AGENT_BROWSER_TOOL_NAMES) {
+    if (lower === tool) return tool
+    const idx = lower.indexOf(tool)
+    if (idx > 0) {
+      const prev = lower[idx - 1]
+      const after = lower[idx + tool.length]
+      const validBefore = prev === '_' || prev === '-' || prev === '/' || prev === ':' || prev === '.' || prev === ' '
+      const validAfter =
+        after === undefined ||
+        after === ' ' ||
+        after === ':' ||
+        after === '(' ||
+        after === '/' ||
+        after === '-'
+      if (validBefore && validAfter) return tool
+    }
+  }
+  return null
+}
+
+function scrubTimelineArgs(tool: AgentBrowserToolName, args: unknown): unknown {
+  if (tool === 'browser_type' || tool === 'browser_select') {
+    const obj = args && typeof args === 'object' && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : {}
+    return {
+      ephemeral: true,
+      redacted: true,
+      ...(typeof obj.elementId === 'string' ? { elementId: obj.elementId } : {}),
+    }
+  }
+  if (tool === 'browser_open_url') {
+    const obj = args && typeof args === 'object' && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : {}
+    if (typeof obj.url === 'string') {
+      try {
+        const parsed = new URL(obj.url)
+        return { url: `${parsed.origin}${parsed.pathname}` }
+      } catch {
+        return { redacted: true }
+      }
+    }
+  }
+  return args
+}
+
+/**
+ * Stateful stream-event scrubber enforcing two invariants for `morehelm-browser`
+ * MCP tool calls:
+ * - `'timeline'` mode (persisted to `messages.parts_json`): strips typed text,
+ *   URL query tokens, base64 JPEG screenshots, DOM snapshots, and console logs
+ *   so nothing sensitive or bulky ever lands in the database.
+ * - `'sharee'` mode (live SSE / replay to non-creators): redacts both inputs
+ *   and outputs completely so sharees cannot observe the owner's live browser.
+ */
+export function createAgentBrowserEventScrubber(
+  mode: 'timeline' | 'sharee',
+): (event: StreamEvent) => StreamEvent {
+  const browserCallIds = new Set<string>()
+  return (event) => {
+    switch (event.type) {
+      case 'tool.call': {
+        const tool = agentBrowserToolName(event.name)
+        if (!tool) {
+          browserCallIds.delete(event.id)
+          return event
+        }
+        browserCallIds.add(event.id)
+        return {
+          type: 'tool.call',
+          id: event.id,
+          name: tool,
+          args:
+            mode === 'sharee'
+              ? AGENT_BROWSER_EPHEMERAL_PLACEHOLDER
+              : scrubTimelineArgs(tool, event.args),
+        }
+      }
+      case 'permission.request': {
+        const tool = agentBrowserToolName(event.tool)
+        if (!tool) return event
+        if (event.toolCallId) browserCallIds.add(event.toolCallId)
+        if (mode === 'sharee') {
+          return {
+            ...event,
+            tool,
+            args: AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
+            options: event.options.map((o, i) => ({ id: o.id, label: `Option ${i + 1}` })),
+          }
+        }
+        return event
+      }
+      case 'tool.result': {
+        if (!browserCallIds.has(event.id)) return event
+        return {
+          type: 'tool.result',
+          id: event.id,
+          ok: event.ok,
+          result: AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
+        }
+      }
+      default:
+        return event
+    }
+  }
 }
 
 export const AGENT_BROWSER_TOOLS: readonly AgentBrowserToolDefinition[] = [

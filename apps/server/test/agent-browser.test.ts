@@ -6,9 +6,12 @@ import { createDb, newId, nowIso, type Db } from '../src/db.js'
 import { createSession, hashPassword } from '../src/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import {
+  AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
   AGENT_BROWSER_MCP_PATH,
   AGENT_BROWSER_TOOLS,
   AGENT_BROWSER_UNTRUSTED_NOTE,
+  agentBrowserToolName,
+  createAgentBrowserEventScrubber,
   createAgentBrowserMcpRegistry,
   createAgentBrowserService,
   detectChromiumBinary,
@@ -404,24 +407,25 @@ describe('AgentBrowserService session lifecycle and human takeover / hand-back l
 })
 
 describe('Agent Browser REST + MCP routes and ephemeral privacy invariants', () => {
-  let db: Db
-  let app: FastifyInstance
+  let db: Db | undefined
+  let app: FastifyInstance | undefined
   let agentBrowser: ReturnType<typeof createAgentBrowserService>
   let agentBrowserMcp: ReturnType<typeof createAgentBrowserMcpRegistry>
   const drivers: FakeAgentBrowserDriver[] = []
 
   async function seedUser(orgId: string, role: 'owner' | 'member', label: string) {
+    const currentDb = db!
     const userId = `u_${newId()}`
-    await db.run(
+    await currentDb.run(
       `INSERT INTO users (id, email, name, password_hash, created_at) VALUES ($1, $2, $3, $4, $5)`,
       [userId, `${label}-${userId.slice(-4)}@example.test`, label, hashPassword(TEST_PASSWORD), nowIso()],
     )
-    await db.run(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)`, [
+    await currentDb.run(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)`, [
       orgId,
       userId,
       role,
     ])
-    const token = await createSession(db, userId, 'password')
+    const token = await createSession(currentDb, userId, 'password')
     const csrf = randomBytes(32).toString('base64url')
     return { userId, cookie: `wb_session=${token}; morehelm_csrf=${csrf}`, csrf }
   }
@@ -432,7 +436,7 @@ describe('Agent Browser REST + MCP routes and ephemeral privacy invariants', () 
     url: string,
     payload?: Record<string, unknown>,
   ) {
-    return app.inject({
+    return app!.inject({
       method,
       url,
       headers: {
@@ -448,8 +452,12 @@ describe('Agent Browser REST + MCP routes and ephemeral privacy invariants', () 
   afterEach(async () => {
     resetRateLimits()
     drivers.length = 0
-    if (app) await app.close()
-    if (db) await db.close()
+    const closingApp = app
+    const closingDb = db
+    app = undefined
+    db = undefined
+    if (closingApp) await closingApp.close()
+    if (closingDb) await closingDb.close()
   })
 
   it('serves authenticated REST + all 9 MCP tools with Plan-mode guard and zero DB/audit persistence of frames or typed inputs', async () => {
@@ -530,7 +538,7 @@ describe('Agent Browser REST + MCP routes and ephemeral privacy invariants', () 
     })
 
     const mcpCall = (token: string, body: Record<string, unknown>) =>
-      app.inject({
+      app!.inject({
         method: 'POST',
         url: AGENT_BROWSER_MCP_PATH,
         headers: { authorization: `Bearer ${token}` },
@@ -639,5 +647,154 @@ describe('Agent Browser REST + MCP routes and ephemeral privacy invariants', () 
     // Prompt intent helper detects browser requests cleanly.
     expect(hasAgentBrowserPromptIntent('Open https://example.com in the browser')).toBe(true)
     expect(hasAgentBrowserPromptIntent('Refactor the SQLite query helper')).toBe(false)
+  })
+
+  it('blocks allowLocalhostPreview for non-admin multi-user callers when hub local execution is disabled (403)', async () => {
+    const prevLocal = process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+    const prevPreview = process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST
+    process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = '0'
+    delete process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST
+    try {
+      db = await createDb(':memory:')
+      const orgId = `org_${newId()}`
+      await db.run(`INSERT INTO orgs (id, name, slug, created_at) VALUES ($1, $2, $3, $4)`, [
+        orgId,
+        'MultiUser',
+        `mu-${orgId.slice(-6)}`,
+        nowIso(),
+      ])
+      const member = await seedUser(orgId, 'member', 'bob')
+
+      agentBrowser = createAgentBrowserService({
+        lookup: publicLookup,
+        driverFactory: async (viewport, callbacks) => {
+          const d = new FakeAgentBrowserDriver(viewport, callbacks)
+          drivers.push(d)
+          return d
+        },
+      })
+      agentBrowserMcp = createAgentBrowserMcpRegistry()
+      app = buildApp(db, {
+        agentBrowser,
+        agentBrowserMcp,
+        enforceLegalAcceptance: false,
+      })
+      await app.ready()
+
+      // Non-admin member cannot smuggle allowLocalhostPreview: true to reach 127.0.0.1:8787.
+      const forbidden = await authedInject(member, 'POST', '/api/agent-browser/sessions', {
+        url: 'http://127.0.0.1:8787/health',
+        allowLocalhostPreview: true,
+      })
+      expect(forbidden.statusCode).toBe(403)
+      expect(drivers).toHaveLength(0)
+
+      // When operator explicitly enables MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST=1, localhost preview works.
+      process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST = '1'
+      const allowed = await authedInject(member, 'POST', '/api/agent-browser/sessions', {
+        url: 'http://127.0.0.1:5173/app',
+        allowLocalhostPreview: true,
+      })
+      expect(allowed.statusCode).toBe(201)
+      expect(allowed.json().allowLocalhostPreview).toBe(true)
+    } finally {
+      if (prevLocal === undefined) delete process.env.MOREHELM_ALLOW_LOCAL_TERMINAL
+      else process.env.MOREHELM_ALLOW_LOCAL_TERMINAL = prevLocal
+      if (prevPreview === undefined) delete process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST
+      else process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST = prevPreview
+    }
+  })
+
+  it('scrubs Agent Browser frames, DOM snapshots, console logs, and typed text for persisted timeline and sharees', () => {
+    expect(agentBrowserToolName('browser_screenshot')).toBe('browser_screenshot')
+    expect(agentBrowserToolName('mcp__morehelm-browser__browser_type')).toBe('browser_type')
+    expect(agentBrowserToolName('morehelm-browser:browser_read_page')).toBe('browser_read_page')
+    expect(agentBrowserToolName('read_file')).toBeNull()
+
+    const timelineScrub = createAgentBrowserEventScrubber('timeline')
+    const shareeScrub = createAgentBrowserEventScrubber('sharee')
+
+    const typeCall = {
+      type: 'tool.call' as const,
+      id: 'call-1',
+      name: 'mcp__morehelm-browser__browser_type',
+      args: { elementId: 'e2', text: 'super-secret-typed-input' },
+    }
+    const typeResult = {
+      type: 'tool.result' as const,
+      id: 'call-1',
+      ok: true,
+      result: { text: 'typed super-secret-typed-input' },
+    }
+    const shotCall = {
+      type: 'tool.call' as const,
+      id: 'call-2',
+      name: 'morehelm-browser_browser_screenshot',
+      args: {},
+    }
+    const shotResult = {
+      type: 'tool.result' as const,
+      id: 'call-2',
+      ok: true,
+      result: { image: TINY_JPEG_BASE64 },
+    }
+    const openCall = {
+      type: 'tool.call' as const,
+      id: 'call-3',
+      name: 'browser_open_url',
+      args: { url: 'https://example.com/reset?token=secret123' },
+    }
+    const normalCall = {
+      type: 'tool.call' as const,
+      id: 'call-4',
+      name: 'bash',
+      args: { command: 'ls' },
+    }
+
+    // Timeline scrubbing strips typed text, query tokens, and screenshot/DOM results while keeping normal tools untouched.
+    const tTypeCall = timelineScrub(typeCall)
+    const tTypeRes = timelineScrub(typeResult)
+    const tShotCall = timelineScrub(shotCall)
+    const tShotRes = timelineScrub(shotResult)
+    const tOpenCall = timelineScrub(openCall)
+    const tNormalCall = timelineScrub(normalCall)
+
+    expect(JSON.stringify(tTypeCall)).not.toContain('super-secret-typed-input')
+    expect(tTypeRes).toEqual({
+      type: 'tool.result',
+      id: 'call-1',
+      ok: true,
+      result: AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
+    })
+    expect(tShotCall.type === 'tool.call' && tShotCall.name).toBe('browser_screenshot')
+    expect(JSON.stringify(tShotRes)).not.toContain(TINY_JPEG_BASE64)
+    expect(JSON.stringify(tOpenCall)).not.toContain('secret123')
+    expect(JSON.stringify(tOpenCall)).toContain('https://example.com/reset')
+    expect(tNormalCall).toEqual(normalCall)
+
+    // Sharee scrubbing redacts both args and results for all Agent Browser tools.
+    const sTypeCall = shareeScrub(typeCall)
+    const sTypeRes = shareeScrub(typeResult)
+    const sShotCall = shareeScrub(shotCall)
+    const sShotRes = shareeScrub(shotResult)
+    expect(sTypeCall).toEqual({
+      type: 'tool.call',
+      id: 'call-1',
+      name: 'browser_type',
+      args: AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
+    })
+    expect(sTypeRes).toEqual({
+      type: 'tool.result',
+      id: 'call-1',
+      ok: true,
+      result: AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
+    })
+    expect(sShotCall).toEqual({
+      type: 'tool.call',
+      id: 'call-2',
+      name: 'browser_screenshot',
+      args: AGENT_BROWSER_EPHEMERAL_PLACEHOLDER,
+    })
+    expect(JSON.stringify(sShotRes)).not.toContain(TINY_JPEG_BASE64)
   })
 })

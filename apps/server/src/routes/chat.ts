@@ -219,6 +219,8 @@ import {
   AGENT_BROWSER_MCP_PATH,
   AGENT_BROWSER_MCP_SERVER_NAME,
   AGENT_BROWSER_PROMPT_GUIDANCE,
+  agentBrowserToolName,
+  createAgentBrowserEventScrubber,
   hasAgentBrowserPromptIntent,
   type AgentBrowserMcpRegistry,
   type AgentBrowserService,
@@ -398,6 +400,8 @@ interface RunState {
   revokeCadMcp?: () => void
   /** Revokes the run-scoped built-in Agent Browser MCP grant when active. */
   revokeAgentBrowser?: () => void
+  /** Scrubs ephemeral Agent Browser frames/DOM/typed input before persisting into parts_json. */
+  scrubAgentBrowserForTimeline: (event: StreamEvent) => StreamEvent
   /** Revokes the run-scoped org-shared model proxy grant when active. */
   revokeSharedModel?: () => void
   /**
@@ -1266,29 +1270,35 @@ export function registerChatRoutes(
   /** Fold an event into the segment it belongs to (see {@link FlushedSegment}). */
   function recordInTimeline(state: RunState, event: StreamEvent): void {
     if (event.type === 'permission.request') {
-      const tool = computerUseToolName(event.tool)
+      const tool = computerUseToolName(event.tool) ?? agentBrowserToolName(event.tool)
       if (tool && event.toolCallId) state.ownerOnlyCalls.set(event.toolCallId, tool)
+      state.scrubAgentBrowserForTimeline(event)
       return
     }
+    if (event.type === 'tool.call') {
+      const abTool = agentBrowserToolName(event.name)
+      if (abTool) state.ownerOnlyCalls.set(event.id, abTool)
+    }
+    const safeEvent = state.scrubAgentBrowserForTimeline(event)
     const callId =
-      event.type === 'tool.result' || event.type === 'tool.call'
-        ? event.id
-        : event.type === 'permission.auto_approved'
-          ? event.toolCallId
+      safeEvent.type === 'tool.result' || safeEvent.type === 'tool.call'
+        ? safeEvent.id
+        : safeEvent.type === 'permission.auto_approved'
+          ? safeEvent.toolCallId
           : ''
     if (callId && !hasToolPart(state.timeline, callId)) {
       const earlier = [...state.flushedSegments].reverse().find((segment) =>
-        event.type === 'tool.call'
+        safeEvent.type === 'tool.call'
           ? segment.timeline.awaitingCall.includes(callId)
           : hasToolPart(segment.timeline, callId),
       )
       if (earlier) {
-        earlier.timeline = reduceReplyTimeline(earlier.timeline, event)
+        earlier.timeline = reduceReplyTimeline(earlier.timeline, safeEvent)
         earlier.stale = true
         return
       }
     }
-    state.timeline = reduceReplyTimeline(state.timeline, event)
+    state.timeline = reduceReplyTimeline(state.timeline, safeEvent)
   }
 
   /** Rewrite the steps of segments whose calls finished after they were stored. */
@@ -2646,7 +2656,10 @@ export function registerChatRoutes(
         })
       }
 
-      const agentBrowserOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+      let agentBrowserOrigin = input.hubOrigin ?? resolveHubOrigin()
+      while (agentBrowserOrigin.endsWith('/')) {
+        agentBrowserOrigin = agentBrowserOrigin.slice(0, -1)
+      }
       const agentBrowserUnreachableFromRemote =
         Boolean(harnessOptions.remote) &&
         isLoopbackOrUnspecifiedOrigin(agentBrowserOrigin) &&
@@ -3427,6 +3440,7 @@ export function registerChatRoutes(
         revokeBrowserBridge,
         revokeCadMcp,
         revokeAgentBrowser,
+        scrubAgentBrowserForTimeline: createAgentBrowserEventScrubber('timeline'),
         revokeSharedModel,
         checkpointId,
         tracker,
@@ -3848,10 +3862,12 @@ export function registerChatRoutes(
       // boundary (#72). One redactor instance covers the replay and
       // the live stream in order, because a tool result names only
       // its call id.
+      const shareeRedactor = createShareeEventRedactor()
+      const agentBrowserShareeScrubber = createAgentBrowserEventScrubber('sharee')
       const forThisViewer =
         conversation.user_id === session.user.id
           ? (event: StreamEvent) => event
-          : createShareeEventRedactor()
+          : (event: StreamEvent) => agentBrowserShareeScrubber(shareeRedactor(event))
 
       let closed = false
       let inFlightPeriodicCheck: Promise<boolean> | null = null

@@ -146,7 +146,7 @@ const TWO_FACTOR_TEXT_PATTERNS: readonly RegExp[] = [
   /\b2-step verification\b/i,
   /\benter (?:the )?(?:\d-digit )?(?:verification|security|one-time|authenticator) code\b/i,
   /\bapprove (?:the )?sign-?in (?:request|on your)\b/i,
-  /\bpasskey\b.*\bverify\b/i,
+  /\bpasskey\b[^\n]{0,80}\bverify\b/i,
 ]
 
 /**

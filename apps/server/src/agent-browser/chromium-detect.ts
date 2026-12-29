@@ -37,7 +37,11 @@ function hasControlChar(value: string): boolean {
 }
 
 function joinWin(base: string, ...parts: string[]): string {
-  const cleanBase = base.replace(/[\\/]+$/, '')
+  let end = base.length
+  while (end > 0 && (base[end - 1] === '/' || base[end - 1] === '\\')) {
+    end -= 1
+  }
+  const cleanBase = base.slice(0, end)
   return [cleanBase, ...parts].join('\\')
 }
 
