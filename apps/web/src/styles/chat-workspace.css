@@ -7330,6 +7330,22 @@ button.search-hit:hover {
     display: flex;
   }
 
+  .composer-bar,
+  .composer-bar-left,
+  .composer-bar-right {
+    gap: 4px;
+  }
+
+  .composer-chip-btn {
+    padding: 0 7px;
+    gap: 4px;
+  }
+
+  .composer-icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+
   .composer-setup-compact .composer-chip-btn {
     max-width: 100%;
   }

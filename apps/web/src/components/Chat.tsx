@@ -1928,7 +1928,7 @@ export function Chat({
       if (running) {
         const csrf = await ensureCsrfToken().catch(() => '')
         const steerRes = await fetch(
-          `/api/conversations/${encodeURIComponent(conversation.id)}/queued-prompts/${encodeURIComponent(item.id)}/steer`,
+          `/api/conversations/${encodeURIComponent(conversation.id)}/queue/${encodeURIComponent(item.id)}/steer`,
           {
             method: 'POST',
             credentials: 'same-origin',
@@ -1977,7 +1977,7 @@ export function Chat({
     try {
       const csrf = await ensureCsrfToken().catch(() => '')
       const res = await fetch(
-        `/api/conversations/${encodeURIComponent(conversation.id)}/queued-prompts/reorder`,
+        `/api/conversations/${encodeURIComponent(conversation.id)}/queue/reorder`,
         {
           method: 'POST',
           credentials: 'same-origin',
@@ -1985,7 +1985,7 @@ export function Chat({
             'content-type': 'application/json',
             ...(csrf ? { 'x-csrf-token': csrf } : {}),
           },
-          body: JSON.stringify({ order: activeIds, ids: activeIds }),
+          body: JSON.stringify({ itemIds: activeIds }),
         },
       ).catch(() => null)
       if (res && res.ok) {

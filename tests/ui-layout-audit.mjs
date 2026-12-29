@@ -1508,14 +1508,14 @@ async function main() {
 
     await page.send('Page.navigate', { url: baseUrl })
     await page.waitFor(
-      `document.body.textContent.includes('New conversation') || document.body.textContent.includes('Accept & continue')`,
+      `document.body.textContent.includes('New chat') || document.body.textContent.includes('Accept & continue')`,
       'authenticated workspace or legal gate',
     )
     const needsLegalGate = await page.eval(`document.body.textContent.includes('Accept & continue')`)
     if (needsLegalGate) {
       await page.eval(`document.querySelector('[role="dialog"] input[type="checkbox"]')?.click()`)
       await page.clickText('[role="dialog"] button', 'Accept & continue')
-      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('New conversation')`, 'legal gate dismissed')
+      await page.waitFor(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('New chat')`, 'legal gate dismissed')
     }
 
     // --- Desktop (1440x900) full sweep ---

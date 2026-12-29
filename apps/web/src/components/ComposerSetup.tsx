@@ -226,18 +226,13 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
           open={open === 'all'}
           onOpenChange={toggle('all')}
           side="top"
-          ariaLabel="Device, model and mode"
+          ariaLabel="Computer, model and mode"
           className="composer-popover composer-model-popover"
           trigger={
             <ChipButton
               label={`Setup: ${[whereLabel, modelLabel, modeLabel].filter(Boolean).join(', ')}`}
               disabled={disabled}
-              lead={
-                <span className="composer-compact-lead">
-                  {dot}
-                  {mode ? <Icon name={modeIconName} size={13} /> : null}
-                </span>
-              }
+              lead={dot}
               tone={unguarded ? 'warn' : undefined}
               extraClass="composer-compact-chip"
             >
