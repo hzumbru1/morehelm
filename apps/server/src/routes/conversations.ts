@@ -55,6 +55,7 @@ import {
   resolveAndAssertLocalWorkspaceCwd,
 } from '../default-workspace.js'
 import type { RunRegistry } from '../runs.js'
+import type { WorktreeSetupStore } from '../git/worktree-setup-status.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
 import { parseModelRef } from '../providers.js'
 import { withDefaultModel } from './default-models.js'
@@ -1358,6 +1359,7 @@ export function registerConversationRoutes(
     runs?: RunRegistry
     chatSubscribers?: ConversationChatSubscribers
     acpSessionPool?: Pick<AcpSessionPool, 'disposeForConversation'>
+    worktreeSetup?: WorktreeSetupStore
   } = {},
 ): void {
   /**
@@ -1487,6 +1489,7 @@ export function registerConversationRoutes(
     try {
       const target = await worktreeTarget(request)
       const made = await addWorktree(target.host, target.cwd, newId().slice(0, 8), target.assertAllowed)
+      deps.worktreeSetup?.clear(target.session.org.id, target.row.id)
       return reply.send(await target.move(await target.resolve(made.path)))
     } catch (err) {
       return sendError(reply, err)
@@ -1525,6 +1528,7 @@ export function registerConversationRoutes(
           ignored: result.ignored,
         })
       }
+      deps.worktreeSetup?.clear(session.org.id, row.id)
       return reply.send({ conversation, keptBranch: result.keptBranch })
     } catch (err) {
       return sendError(reply, err)

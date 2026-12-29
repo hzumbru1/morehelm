@@ -141,6 +141,11 @@ import {
   parseDeviceSandboxPolicy,
   sandboxPoliciesEqual,
 } from '../sandbox-policy.js'
+import {
+  createGitCheckoutLock,
+  resolveCanonicalCheckoutRoot,
+  type GitCheckoutLock,
+} from '../git/shared-checkout-guard.js'
 
 export interface DeviceRow {
   id: string
@@ -410,10 +415,15 @@ export async function connectHubOpenTerminalDevice(
 export function registerDeviceRoutes(
   app: FastifyInstance,
   db: Db,
-  options: McpRouteDeps & { enforceLegalAcceptance?: boolean; grantDeps?: DeviceGrantDeps } = {},
+  options: McpRouteDeps & {
+    enforceLegalAcceptance?: boolean
+    grantDeps?: DeviceGrantDeps
+    gitLock?: GitCheckoutLock
+  } = {},
 ): void {
   const deps = options
   const grantDeps: DeviceGrantDeps = options.grantDeps ?? {}
+  const gitLock: GitCheckoutLock = options.gitLock ?? createGitCheckoutLock()
   const enforceLegalAcceptance =
     options.enforceLegalAcceptance ?? legalAcceptanceEnforcedByDefault()
   app.get('/api/devices', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -1596,11 +1606,20 @@ export function registerDeviceRoutes(
           throw new ForbiddenError(LOCAL_EXECUTION_DISABLED)
         }
         if (!path) throw new HttpError(400, 'path is required for git commit on a local device')
-        result = await commitLocalGit(path, { message, files, stageAll })
+        const canonicalRoot = await resolveCanonicalCheckoutRoot({ kind: 'local', path })
+        result = await gitLock.run(device.id, canonicalRoot, () =>
+          commitLocalGit(path, { message, files, stageAll }),
+        )
       } else if (device.kind === 'open-terminal') {
         const config = parseOpenTerminalConfig(device.config_json)
         if (!config) throw new HttpError(400, 'open-terminal device is missing baseUrl or token')
-        result = await commitOpenTerminalGit(config, { root: path, message, files, stageAll })
+        const canonicalRoot = await resolveCanonicalCheckoutRoot({
+          kind: 'open-terminal',
+          path: path ?? '.',
+        })
+        result = await gitLock.run(device.id, canonicalRoot, () =>
+          commitOpenTerminalGit(config, { root: path, message, files, stageAll }),
+        )
       } else {
         throw new HttpError(400, 'git commit is only available for local and open-terminal devices')
       }
@@ -1643,18 +1662,27 @@ export function registerDeviceRoutes(
           throw new ForbiddenError(LOCAL_EXECUTION_DISABLED)
         }
         if (!path) throw new HttpError(400, 'path is required for opening a PR on a local device')
-        result = await createLocalGitPr(path, { title, body: prBody, base, draft, push })
+        const canonicalRoot = await resolveCanonicalCheckoutRoot({ kind: 'local', path })
+        result = await gitLock.run(device.id, canonicalRoot, () =>
+          createLocalGitPr(path, { title, body: prBody, base, draft, push }),
+        )
       } else if (device.kind === 'open-terminal') {
         const config = parseOpenTerminalConfig(device.config_json)
         if (!config) throw new HttpError(400, 'open-terminal device is missing baseUrl or token')
-        result = await createOpenTerminalGitPr(config, {
-          root: path,
-          title,
-          body: prBody,
-          base,
-          draft,
-          push,
+        const canonicalRoot = await resolveCanonicalCheckoutRoot({
+          kind: 'open-terminal',
+          path: path ?? '.',
         })
+        result = await gitLock.run(device.id, canonicalRoot, () =>
+          createOpenTerminalGitPr(config, {
+            root: path,
+            title,
+            body: prBody,
+            base,
+            draft,
+            push,
+          }),
+        )
       } else {
         throw new HttpError(400, 'opening a PR is only available for local and open-terminal devices')
       }

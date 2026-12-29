@@ -55,6 +55,12 @@ import { registerAuthRoutes } from './routes/auth.js'
 import { registerAccountRoutes } from './routes/account.js'
 import { registerAuditRoutes } from './routes/audit.js'
 import { registerCodeToolRoutes } from './routes/code-tools.js'
+import { registerGitRoutes } from './routes/git.js'
+import { registerPreviewRoutes } from './routes/preview.js'
+import { createGitCheckoutLock } from './git/shared-checkout-guard.js'
+import { createWorktreeSetupStore, type WorktreeSetupStore } from './git/worktree-setup-status.js'
+import type { PortScannerOptions } from './preview/port-scanner.js'
+import type { SourceControlHttpClient } from './source-control/index.js'
 import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/commit-message.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
@@ -113,7 +119,7 @@ import { registerSearchRoutes } from './routes/search.js'
 import { startScheduledTaskScheduler } from './scheduled-tasks.js'
 import { registerOfflineQueueRoutes } from './routes/offline-queue.js'
 import { startOfflineQueueScheduler } from './offline-queue.js'
-import type { CancelAllResult } from './runs.js'
+import type { CancelAllResult, RunRegistry } from './runs.js'
 import { createRunRegistry } from './runs.js'
 import { OPEN_RUN_STALE_MS, recoverInterruptedRuns } from './interrupted-runs.js'
 import type { KeepAwake } from './keep-awake.js'
@@ -137,6 +143,7 @@ import { resumeSiemDelivery, startConversationRetentionScheduler, stopSiemDelive
 import { registerScimRoutes } from './routes/scim.js'
 import { registerTotpRoutes } from './routes/totp.js'
 import { registerDiagnosticsRoutes } from './routes/diagnostics.js'
+import type { TailscaleCommandRunner } from './tailscale-diagnostics.js'
 import { registerTerminalRoutes } from './routes/terminal.js'
 import { registerBrowserRoutes } from './routes/browser.js'
 import { registerDesktopRoutes } from './routes/desktop.js'
@@ -242,6 +249,19 @@ export interface BuildAppOptions {
   interruptedRunStaleMs?: number
   /** Holds off sleep while a run is live (tests inject a recorder). */
   keepAwake?: KeepAwake
+  /**
+   * Optional live run registry override (tests inject a pre-populated or
+   * inspectable registry; production leaves it unset).
+   */
+  runs?: RunRegistry
+  /** Optional in-memory worktree setup status store override. */
+  worktreeSetup?: WorktreeSetupStore
+  /** Optional port-scanner runner/killer override (tests). */
+  portScanner?: PortScannerOptions
+  /** Optional injectable HTTP client for GitHub/GitLab SourceControlProvider (tests). */
+  sourceControlHttp?: SourceControlHttpClient
+  /** Optional injectable Tailscale CLI command runner for `/api/org/diagnostics` (tests). */
+  tailscaleRunner?: TailscaleCommandRunner
   /**
    * Optional run-scoped computer-use capability registry override (tests).
    */
@@ -470,14 +490,28 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerAuthRoutes(instance, db)
     registerAccountRoutes(instance, db)
     registerAuditRoutes(instance, db)
+    // One run registry per hub process: chat registers live runs into it,
+    // Mission Control reads it, notification approval actions answer
+    // through it, and git routes consult it before mutating a shared checkout.
+    const runs = options.runs ?? createRunRegistry()
+    const gitLock = createGitCheckoutLock()
+    const worktreeSetup = options.worktreeSetup ?? createWorktreeSetupStore()
     // Shared live-work teardown deps populated once `runs` and `ephemeral` exist below.
     const grantDeps: DeviceGrantDeps = {
       ...(options.closeBrowserTab ? { closeBrowserTab: options.closeBrowserTab } : {}),
     }
-    registerCodeToolRoutes(instance, db)
+    registerCodeToolRoutes(instance, db, { runs, gitLock })
+    registerGitRoutes(instance, db, {
+      runs,
+      gitLock,
+      worktreeSetup,
+      sourceControlHttp: options.sourceControlHttp,
+    })
+    registerPreviewRoutes(instance, db, { portScanner: options.portScanner })
     registerDeviceRoutes(instance, db, {
       enforceLegalAcceptance,
       grantDeps,
+      gitLock,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
     registerDeviceGrantRoutes(instance, db, grantDeps)
@@ -500,12 +534,6 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // Instance-admin system status (version, host docker/tailscale availability,
     // effective provisioning image) and the on-demand `docker pull`.
     registerSystemRoutes(instance, db, options.system)
-    // One run registry per hub process: chat registers live runs into it,
-    // Mission Control reads it, and notification approval actions answer
-    // through it (the same closure the chat permission route uses).
-    // Created before the conversation routes because a hard delete
-    // refuses while a run is live on the conversation.
-    const runs = createRunRegistry()
     const computerUse = options.computerUse ?? createComputerUseRegistry()
     const browserBridge = options.browserBridge ?? createBrowserBridgeRegistry()
     stopBrowserBridge = () => {
@@ -533,7 +561,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // ephemeral runs in this process (#12, #20, NEW-21).
     const activeOrgRuns = new Map<string, number>()
     const activeUserRuns = new Map<string, number>()
-    registerConversationRoutes(instance, db, { runs, chatSubscribers, acpSessionPool })
+    registerConversationRoutes(instance, db, { runs, chatSubscribers, acpSessionPool, worktreeSetup })
     registerProjectRoutes(instance, db)
     registerPromptRoutes(instance, db)
     registerMemoryRoutes(instance, db)
@@ -735,7 +763,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerLegalRoutes(instance, db)
     registerScimRoutes(instance, db, memberOffboarding)
     registerTotpRoutes(instance, db)
-    registerDiagnosticsRoutes(instance, db)
+    registerDiagnosticsRoutes(instance, db, { tailscaleRunner: options.tailscaleRunner })
     registerTerminalRoutes(instance, db)
     registerBrowserRoutes(instance, db)
     registerDesktopRoutes(instance, db)
