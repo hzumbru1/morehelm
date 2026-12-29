@@ -1684,19 +1684,19 @@ async function main() {
     await page.sleep(200)
     await auditView(page, '05c2b-workspace-diff-desktop', results)
 
-    await page.realClickAriaOrSelector('.workspace-more-trigger')
+    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
     await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open')
     await page.clickText('[role="menuitem"]', 'Browser')
     await page.sleep(200)
     await auditView(page, '05l-workspace-browser-desktop', results)
 
-    await page.realClickAriaOrSelector('.workspace-more-trigger')
+    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
     await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open for desktop')
     await page.clickText('[role="menuitem"]', 'Desktop')
     await page.sleep(300)
     await auditView(page, '05m-workspace-desktop-desktop', results)
 
-    await page.realClickAriaOrSelector('.workspace-more-trigger')
+    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
     await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open for artifacts')
     await page.clickText('[role="menuitem"]', 'Artifacts')
     await page.sleep(200)
