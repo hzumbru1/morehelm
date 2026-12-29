@@ -2,16 +2,32 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode, SyntheticEvent } from 'react'
 import type { Device } from '@morehelm/shared'
 import {
-  ApiError,
   desktopErrorMessage,
-  errorMessage,
   getDesktopScreenshot,
   getDesktopStatus,
   postDesktopActions,
 } from '../api.js'
 import type { DesktopAction, DesktopImage, DesktopStatus } from '../api.js'
 import { DesktopLive } from './DesktopLive.js'
-import { Banner, EmptyState, Tag } from '../ui/index.js'
+import { Banner, Button, ButtonGroup, EmptyState, Tag } from '../ui/index.js'
+
+type ExtendedDesktopStatus = DesktopStatus & {
+  liveStream?: boolean
+}
+
+function desktopPlatformGuidance(status: ExtendedDesktopStatus | null): string {
+  const platform = (status?.platform ?? '').toLowerCase()
+  if (platform.includes('darwin') || platform.includes('mac')) {
+    return 'Check macOS Screen Recording and Accessibility permissions for Open Terminal.'
+  }
+  if (platform.includes('win')) {
+    return 'Ensure Open Terminal is running in your interactive desktop session with desktop capture enabled.'
+  }
+  if (platform.includes('linux')) {
+    return 'Ensure Open Terminal has a working X11/VNC desktop capture stack (Xtigervnc/xdotool/scrot).'
+  }
+  return 'Check Open Terminal desktop capture permissions (macOS Screen Recording or Windows interactive desktop session).'
+}
 
 interface DesktopPanelProps {
   device: Device
@@ -43,7 +59,7 @@ const CLICK_DELAY_MS = 220
  *   stream.
  */
 export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
-  const [status, setStatus] = useState<DesktopStatus | null>(null)
+  const [status, setStatus] = useState<ExtendedDesktopStatus | null>(null)
   const [shot, setShot] = useState<DesktopImage | null>(null)
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null)
   const [loading, setLoading] = useState(false)
@@ -70,22 +86,37 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
     }
   }, [])
 
-  // Load status + first screenshot (and on Refresh).
+  // Load status + first screenshot (and on Refresh). Using allSettled ensures
+  // status metadata (including `available: false`, `liveStream: false`, and
+  // platform/reason) is always captured even when screenshot capture fails.
   useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError('')
-    Promise.all([getDesktopStatus(device.id), getDesktopScreenshot(device.id)])
-      .then(([nextStatus, nextImage]) => {
+    Promise.allSettled([getDesktopStatus(device.id), getDesktopScreenshot(device.id)])
+      .then(([statusResult, shotResult]) => {
         if (cancelled) {
-          if (nextImage.revocable) URL.revokeObjectURL(nextImage.url)
+          if (shotResult.status === 'fulfilled' && shotResult.value.revocable) {
+            URL.revokeObjectURL(shotResult.value.url)
+          }
           return
         }
-        setStatus(nextStatus)
-        applyShot(nextImage)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(desktopErrorMessage(err))
+        const resolvedStatus =
+          statusResult.status === 'fulfilled'
+            ? (statusResult.value as ExtendedDesktopStatus)
+            : null
+        if (resolvedStatus) setStatus(resolvedStatus)
+        if (shotResult.status === 'fulfilled') {
+          applyShot(shotResult.value)
+        }
+        if (statusResult.status === 'rejected' && shotResult.status === 'rejected') {
+          setError(desktopErrorMessage(shotResult.reason))
+        } else if (shotResult.status === 'rejected') {
+          const isAlreadyUnavailable = resolvedStatus?.available === false
+          if (!isAlreadyUnavailable) {
+            setError(desktopErrorMessage(shotResult.reason))
+          }
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -173,9 +204,9 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
     if (await runActions([{ action: 'key', key }])) setKeyCombo('')
   }
 
-  /** Refresh the screenshot, or reopen the live stream when live mode is on. */
+  /** Refresh the screenshot, re-check blocked status, or reopen the live stream. */
   function handleRefresh() {
-    if (live) {
+    if (live && !liveBlockedReason) {
       setLiveKey((key) => key + 1)
       return
     }
@@ -184,8 +215,14 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
 
   const width = status?.width ?? naturalSize?.width
   const height = status?.height ?? naturalSize?.height
-  const dimensions = width && height ? `${width} × ${height}` : 'unknown size'
+  const dimensions = width && height ? `${width} × ${height}` : null
   const unavailable = status?.available === false
+  const liveStreamUnsupported = status?.liveStream === false
+  const liveBlockedReason = unavailable
+    ? `${status?.reason ? `${status.reason}. ` : 'This computer reports no usable desktop right now. '}${desktopPlatformGuidance(status)}`
+    : liveStreamUnsupported
+      ? `${status?.reason ? `${status.reason}. ` : 'Live streaming is not enabled on this computer. '}${desktopPlatformGuidance(status)}`
+      : ''
 
   return (
     <div className="drawer desktop-drawer">
@@ -193,7 +230,7 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
         {tabs}
         <strong>Desktop</strong>
         <span className="muted small">{device.name}</span>
-        <span className="desktop-meta">{dimensions}</span>
+        {dimensions ? <span className="desktop-meta">{dimensions}</span> : null}
         {status?.transport ? <Tag tone="neutral">{status.transport}</Tag> : null}
         {!live && busy ? <Tag tone="warn">sending…</Tag> : null}
         <span className="spacer" />
@@ -204,7 +241,7 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
           title={
             live
               ? 'Switch back to the screenshot + action desktop'
-              : 'Stream the desktop live over a WebSocket (JPEG regions)'
+              : liveBlockedReason || 'Stream the desktop live over a WebSocket (JPEG regions)'
           }
           onClick={() => setLive((value) => !value)}
         >
@@ -219,11 +256,32 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
       </div>
 
       {live ? (
-        <DesktopLive
-          key={`live-${device.id}-${liveKey}`}
-          device={device}
-          onUseScreenshots={() => setLive(false)}
-        />
+        liveBlockedReason ? (
+          <div className="desktop-body">
+            <Banner
+              tone="warn"
+              className="pane-banner"
+              action={
+                <ButtonGroup>
+                  <Button variant="secondary" size="sm" onClick={() => setReloadKey((k) => k + 1)}>
+                    Check again
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={() => setLive(false)}>
+                    Switch to Screenshots
+                  </Button>
+                </ButtonGroup>
+              }
+            >
+              {liveBlockedReason}
+            </Banner>
+          </div>
+        ) : (
+          <DesktopLive
+            key={`live-${device.id}-${liveKey}`}
+            device={device}
+            onUseScreenshots={() => setLive(false)}
+          />
+        )
       ) : (
         <>
           <div className="desktop-controls">
@@ -274,7 +332,10 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
           ) : null}
           {unavailable ? (
             <Banner tone="warn" className="pane-banner">
-              The device reports no usable desktop{status?.reason ? `: ${status.reason}` : '.'}
+              {status?.reason
+                ? `Desktop unavailable: ${status.reason}. `
+                : 'This computer reports no usable desktop right now. '}
+              {desktopPlatformGuidance(status)}
             </Banner>
           ) : null}
           {actionError ? (
