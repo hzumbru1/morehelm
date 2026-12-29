@@ -836,6 +836,9 @@ export function createShareeEventRedactor(): (event: StreamEvent) => StreamEvent
       case 'message.delta':
         // Memory suggestions are about the owner, and only the owner's.
         return { ...event, text: withoutMemoryFences(event.text) }
+      case 'memory.saved':
+        // Saved-memory notices belong strictly to the conversation creator, never sharees.
+        return { type: 'memory.saved', memories: [] }
       case 'done':
         withoutMemoryFences = createMemoryFenceFilter()
         // Suggested follow-up prompts are for the conversation owner, not read-only sharees.

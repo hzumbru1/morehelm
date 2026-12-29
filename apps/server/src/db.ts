@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '70'
+export const SCHEMA_VERSION = '71'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2145,6 +2145,39 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS run_once INTEGER NOT NULL DEFAULT 0;
 -- END schema v70.
+
+-- BEGIN schema v71: persisted plan usage snapshots, queue ordering/worktree-hold, and delta handoff watermarks.
+CREATE TABLE IF NOT EXISTS plan_usage_snapshots (
+  org_id      TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  device_id   TEXT NOT NULL,
+  harness     TEXT NOT NULL,
+  meters_json TEXT NOT NULL,
+  reported_at TEXT NOT NULL,
+  probed_at   TEXT,
+  source      TEXT NOT NULL DEFAULT 'stream',
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (org_id, user_id, device_id, harness)
+);
+CREATE INDEX IF NOT EXISTS idx_plan_usage_snapshots_owner
+  ON plan_usage_snapshots (org_id, user_id);
+
+CREATE TABLE IF NOT EXISTS conversation_handoff_watermarks (
+  conversation_id TEXT NOT NULL,
+  org_id          TEXT NOT NULL,
+  harness         TEXT NOT NULL,
+  last_message_id TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, harness)
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_handoff_watermarks_org
+  ON conversation_handoff_watermarks (org_id, conversation_id);
+
+ALTER TABLE queued_prompts ADD COLUMN IF NOT EXISTS sort_order INTEGER;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS queue_held INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS queue_held_reason TEXT;
+ALTER TABLE user_memory_settings ADD COLUMN IF NOT EXISTS require_approval INTEGER NOT NULL DEFAULT 0;
+-- END schema v71.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

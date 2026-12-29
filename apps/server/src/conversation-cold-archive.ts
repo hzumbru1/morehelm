@@ -197,8 +197,10 @@ const COLD_TABLES: readonly ColdTable[] = [
       'created_at',
       'expires_at',
       'resolved_at',
+      'sort_order',
     ],
-    select: 'WHERE conversation_id = $1 ORDER BY created_at ASC, ctid ASC',
+    select:
+      'WHERE conversation_id = $1 ORDER BY COALESCE(sort_order, 2147483647) ASC, created_at ASC, ctid ASC',
   },
   {
     name: 'finished_runs',

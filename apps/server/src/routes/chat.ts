@@ -125,8 +125,14 @@ import {
   resolveConfiguredWorkspaceRoot,
 } from '../default-workspace.js'
 import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
-import { buildHistoryHandover, historyBudget } from '../history-handover.js'
-import { notePlanUsage } from '../plan-usage.js'
+import {
+  SWITCH_AGENT_NOTE,
+  buildHistoryHandover,
+  computeHistoryBudgetPlan,
+  readHandoffWatermark,
+  recordHandoffWatermark,
+} from '../history-handover.js'
+import { queuePlanUsageWrite } from '../plan-usage.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
 import {
   checkConversationDeviceHealth,
@@ -264,6 +270,8 @@ interface RunState {
   orgId: string
   run: HarnessRun
   events: StreamEvent[]
+  /** Raw creator prompt text for this run (used for deterministic durable-fact memory extraction). */
+  userPromptText: string
   assistantText: string
   /** Ordered steps of the segment `assistantText` holds the text of. */
   timeline: ReplyTimeline
@@ -1019,8 +1027,29 @@ export function registerChatRoutes(
           parts,
           suggestedPrompts,
           suggestMemories: state.scheduledTaskName === null,
+          ...(state.scheduledTaskName === null && state.userPromptText
+            ? { userPromptText: state.userPromptText }
+            : {}),
           parentMessageId: state.activeLeafMessageId,
         })
+        if (assistantMsg.savedMemories && assistantMsg.savedMemories.length > 0) {
+          const memoryEvent: StreamEvent = {
+            type: 'memory.saved',
+            memories: assistantMsg.savedMemories,
+          }
+          state.events.push(memoryEvent)
+          const set = subscribers.get(state.conversationId)
+          if (set) {
+            for (const subscriber of [...set]) {
+              if (subscriber.userId !== state.userId) continue
+              try {
+                subscriber.send(memoryEvent)
+              } catch {
+                /* a broken subscriber must not break run persistence */
+              }
+            }
+          }
+        }
         // The run history points at the reply's text; steps alone are not one.
         if (state.assistantText.length > 0) assistantMessageId = assistantMsg.id
         state.activeLeafMessageId = assistantMsg.id
@@ -1055,6 +1084,22 @@ export function registerChatRoutes(
           'UPDATE conversations SET active_leaf_message_id = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5',
           [state.activeLeafMessageId, nowIso(), state.conversationId, state.orgId, state.userId],
         )
+      }
+      if (
+        state.harness !== 'mock' &&
+        state.activeLeafMessageId &&
+        state.outcome !== 'failed' &&
+        state.outcome !== 'cancelled'
+      ) {
+        await recordHandoffWatermark(
+          db,
+          state.orgId,
+          state.conversationId,
+          state.harness,
+          state.activeLeafMessageId,
+        ).catch((err: unknown) => {
+          app.log.error({ err }, 'failed to persist handoff watermark')
+        })
       }
       // The reply is saved; a failure above leaves the row to be recovered.
       await deleteOpenRun(db, state.runId, state.orgId, state.userId)
@@ -1820,6 +1865,39 @@ export function registerChatRoutes(
       // `whileBusy: 'queue'` holds the prompt behind a live reply; without it that stays a 409.
       if (body.whileBusy !== undefined && body.whileBusy !== 'queue') {
         throw new BadRequestError("whileBusy must be 'queue'")
+      }
+      const queueHeld = Number(conversation.queue_held) === 1
+      if (queueHeld) {
+        if (!queueIfOffline) {
+          throw new ConflictError(
+            conversation.queue_held_reason ??
+              'conversation queue is held while worktree setup is pending',
+          )
+        }
+        if (!text && attachmentIds.length === 0) {
+          throw new BadRequestError('text is required (or attach a file)')
+        }
+        if (attachmentIds.length > 0) {
+          await loadPromptAttachments(db, session.org.id, conversation.id, attachmentIds)
+        }
+        const queuedPrompt = await enqueuePrompt(db, {
+          orgId: session.org.id,
+          userId: session.user.id,
+          conversation,
+          text,
+          attachmentIds,
+          ip: clientIp(request),
+        })
+        return reply.code(202).send({
+          ok: true,
+          queued: true,
+          queueHeld: true,
+          ...(conversation.queue_held_reason
+            ? { queueHeldReason: conversation.queue_held_reason }
+            : {}),
+          conversationId: conversation.id,
+          queuedPrompt,
+        })
       }
       const busy = runs.has(conversation.id) || registry.isStartReserved(conversation.id)
       const behindRun = busy && body.whileBusy === 'queue'
@@ -2983,13 +3061,28 @@ export function registerChatRoutes(
         const harness = conversation.harness
         effectiveHarnessOptions = {
           ...effectiveHarnessOptions,
-          onPlanUsage: (report) => notePlanUsage(conversation.user_id, conversation.device_id, harness, report),
+          onPlanUsage: (report) =>
+            queuePlanUsageWrite(
+              db,
+              {
+                orgId: actor.orgId,
+                userId: conversation.user_id,
+                deviceId: conversation.device_id,
+                harness,
+                report,
+                source: 'stream',
+              },
+              (err) => app.log.error({ err }, 'failed to persist plan usage snapshot'),
+            ),
         }
       }
       // Any non-mock agent gets the earlier messages back when starting a fresh
-      // session (after idle expiry, restart, or agent switch). A branch brings
-      // its own transcript context.
+      // session (after idle expiry, restart, or agent switch), with a model-window
+      // and attachment-aware budget. When a warm session resumes after another
+      // harness ran turns (A -> B -> A), it receives only the compact delta since
+      // its watermark (`delta_since_target_last_seen`).
       let history: string | undefined
+      let deltaHistory: string | undefined
       if (
         conversation.harness !== 'mock' &&
         !input.branchTranscriptContext &&
@@ -3002,15 +3095,53 @@ export function registerChatRoutes(
           input.parentMessageId !== undefined
             ? collectAncestorMessages(tree, input.parentMessageId)
             : tree.activePath
-        const budget = historyBudget(
-          isOwnerAgent(conversation.harness),
-          effectiveModel ? effectiveHarnessOptions.contextSizes?.[effectiveModel] : undefined,
+        const budgetPlan = computeHistoryBudgetPlan(isOwnerAgent(conversation.harness), {
+          contextTokens: effectiveModel
+            ? effectiveHarnessOptions.contextSizes?.[effectiveModel]
+            : undefined,
+          promptChars: promptText.length,
+          attachments: [
+            ...attachmentRows.map((a) => ({ mimeType: a.mime_type, sizeBytes: a.size_bytes })),
+            ...projectAttachments.map((a) => ({
+              mimeType: a.mimeType,
+              sizeBytes: Math.floor((a.dataBase64.length * 3) / 4),
+            })),
+          ],
+        })
+        const fullHandover = buildHistoryHandover(earlier, budgetPlan.budgetChars, {
+          toolOutputCapChars: budgetPlan.toolOutputCapChars,
+        })
+        history = fullHandover?.block
+        const lastSeenMessageId = await readHandoffWatermark(
+          db,
+          actor.orgId,
+          conversation.id,
+          conversation.harness,
         )
-        history = buildHistoryHandover(earlier, budget)?.block
+        if (lastSeenMessageId) {
+          const watermarkIdx = earlier.findIndex((row) => row.id === lastSeenMessageId)
+          const switchedSinceLastSeen =
+            watermarkIdx >= 0 &&
+            earlier.slice(watermarkIdx + 1).some((row) => row.tool_name === SWITCH_AGENT_NOTE)
+          const delta = buildHistoryHandover(earlier, budgetPlan.budgetChars, {
+            lastSeenMessageId,
+            toolOutputCapChars: budgetPlan.toolOutputCapChars,
+          })
+          if (delta?.mode === 'delta_since_target_last_seen') {
+            deltaHistory = delta.block
+            // On an A -> B -> A agent switch, send the compact delta since this
+            // harness's watermark rather than repeating the full earlier transcript.
+            // Same-harness cold restarts (idle expiry / config change) still get the full handover.
+            if (switchedSinceLastSeen) {
+              history = delta.block
+            }
+          }
+        }
       }
       const harnessInput = {
         conversationId: conversation.id,
         ...(history ? { history } : {}),
+        ...(deltaHistory ? { deltaHistory } : {}),
         text: promptText,
         attachments: runAttachments.length > 0 ? runAttachments : undefined,
         cwd: runCwd,
@@ -3184,6 +3315,7 @@ export function registerChatRoutes(
         orgId: actor.orgId,
         run: preparedRun ?? createHarness(conversation.harness as HarnessId, effectiveHarnessOptions),
         events: [],
+        userPromptText: text,
         assistantText: '',
         timeline: EMPTY_REPLY_TIMELINE,
         flushedSegments: [],
@@ -3922,18 +4054,90 @@ export function registerChatRoutes(
         if (conversation.archived_at) {
           throw new ConflictError('this conversation is archived; restore it before sending new prompts')
         }
+        if (Number(conversation.queue_held) === 1) {
+          throw new ConflictError(
+            conversation.queue_held_reason ??
+              'conversation queue is held while worktree setup is pending',
+          )
+        }
         const { queueId } = request.params as { queueId: string }
         const row = await findQueuedPrompt(db, session.org.id, conversation.id, queueId)
         if (!row) throw new NotFoundError('queued prompt not found')
         if (row.status !== 'queued' && row.status !== 'paused') {
           throw new ConflictError(`queued prompt is already ${row.status}`)
         }
-        await promoteQueuedPrompt(db, conversation.id, row.id)
+        await promoteQueuedPrompt(db, session.org.id, conversation.id, row.id)
         const state = runs.get(conversation.id)
         if (state) cancelRun(state, { pauseQueue: false })
         else await drainQueuedPrompts(db, { startRun, runs: registry }, new Date(), conversation.id)
         return reply.send({
           ok: true,
+          queuedPrompts: await listQueuedPrompts(db, session.org.id, conversation.id),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  /**
+   * Promote a queued prompt to steer/redirect the active run cleanly (or start
+   * immediately when idle). Refuses when the conversation's queue is held.
+   */
+  app.post(
+    '/api/conversations/:id/queue/:itemId/steer',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const conversation = await requireCreatorConversationRow(
+          db,
+          session.org.id,
+          session.user.id,
+          conversationIdParam(request),
+        )
+        if (conversation.archived_at) {
+          throw new ConflictError('this conversation is archived; restore it before steering queued prompts')
+        }
+        if (Number(conversation.queue_held) === 1) {
+          throw new ConflictError(
+            conversation.queue_held_reason ??
+              'conversation queue is held while worktree setup is pending',
+          )
+        }
+        const { itemId } = request.params as { itemId?: string }
+        if (typeof itemId !== 'string' || itemId.length === 0) {
+          throw new BadRequestError('queued prompt item id is required')
+        }
+        const row = await findQueuedPrompt(db, session.org.id, conversation.id, itemId)
+        if (!row || row.user_id !== session.user.id) {
+          throw new NotFoundError('queued prompt not found')
+        }
+        if (row.status !== 'queued' && row.status !== 'paused') {
+          throw new ConflictError(`queued prompt is already ${row.status}`)
+        }
+        await promoteQueuedPrompt(db, session.org.id, conversation.id, row.id)
+        const state = runs.get(conversation.id)
+        const activeRunCancelled = state !== undefined
+        if (state) cancelRun(state, { pauseQueue: false })
+        else await drainQueuedPrompts(db, { startRun, runs: registry }, new Date(), conversation.id)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.chatPromptQueueSteer,
+          targetType: 'conversation',
+          targetId: conversation.id,
+          metadata: {
+            conversationId: conversation.id,
+            queuedPromptId: row.id,
+            activeRunCancelled,
+          },
+          ip: clientIp(request),
+        })
+        return reply.send({
+          ok: true,
+          steered: true,
+          activeRunCancelled,
           queuedPrompts: await listQueuedPrompts(db, session.org.id, conversation.id),
         })
       } catch (err) {

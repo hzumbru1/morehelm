@@ -118,7 +118,11 @@ import { registerResearchRoutes } from './routes/research.js'
 import { registerSearchRoutes } from './routes/search.js'
 import { startScheduledTaskScheduler } from './scheduled-tasks.js'
 import { registerOfflineQueueRoutes } from './routes/offline-queue.js'
-import { startOfflineQueueScheduler } from './offline-queue.js'
+import {
+  drainQueuedPrompts,
+  startOfflineQueueScheduler,
+} from './offline-queue.js'
+import { clearPlanUsageCache } from './plan-usage.js'
 import type { CancelAllResult, RunRegistry } from './runs.js'
 import { createRunRegistry } from './runs.js'
 import { OPEN_RUN_STALE_MS, recoverInterruptedRuns } from './interrupted-runs.js'
@@ -561,7 +565,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // ephemeral runs in this process (#12, #20, NEW-21).
     const activeOrgRuns = new Map<string, number>()
     const activeUserRuns = new Map<string, number>()
-    registerConversationRoutes(instance, db, { runs, chatSubscribers, acpSessionPool, worktreeSetup })
+    let releaseConversationQueue: ((conversationId: string) => void) | undefined
+    registerConversationRoutes(instance, db, {
+      runs,
+      chatSubscribers,
+      acpSessionPool,
+      worktreeSetup,
+      onQueueReleased: (conversationId) => releaseConversationQueue?.(conversationId),
+    })
     registerProjectRoutes(instance, db)
     registerPromptRoutes(instance, db)
     registerMemoryRoutes(instance, db)
@@ -684,6 +695,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         chatHandle.clearAllAllowlists()
         chatHandle.disconnectAllSubscribers()
         chatHandle.clearRecent()
+        clearPlanUsageCache()
         await acpSessionPool.disposeAll().catch(() => 0)
       },
       afterRestore: () => {
@@ -731,11 +743,16 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         runs,
       })
     }
-    // Offline queue: the list/cancel routes are always registered; the
-    // drain loop that starts queued prompts when a device recovers runs
-    // only when enabled (the real entrypoint), through the same chat
-    // run starter + registry the scheduled tasks use.
-    registerOfflineQueueRoutes(instance, db)
+    // Offline queue: the list/edit/reorder/hold/cancel routes are always
+    // registered; the drain loop that starts queued prompts when a device
+    // recovers runs only when enabled (the real entrypoint), through the same
+    // chat run starter + registry the scheduled tasks use.
+    releaseConversationQueue = (conversationId: string) => {
+      void drainQueuedPrompts(db, { startRun: chatHandle.startRun, runs }, new Date(), conversationId).catch(
+        (err: unknown) => instance.log.error({ err }, 'failed to drain released conversation queue'),
+      )
+    }
+    registerOfflineQueueRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     if (options.offlineQueueScheduler) {
       stopOfflineQueue = startOfflineQueueScheduler(db, {
         startRun: chatHandle.startRun,

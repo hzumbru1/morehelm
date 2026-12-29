@@ -1569,8 +1569,11 @@ export class AcpHarness implements HarnessRun {
     // `resource` blocks (or inline text), PDFs as the extracted text in the
     // same two forms, anything else as a reference line in the text — the
     // agent has no other way to read those bytes.
-    // A session that has had no turn knows nothing of the chat before it.
-    const text = input.history && acpSession.turns === 0 ? `${input.history}\n\n${input.text}` : input.text
+    // A cold session (turns === 0) knows nothing of earlier turns, so it gets
+    // the full bounded handover; a warm session returning after another agent
+    // ran gets only the compact delta since its last seen message.
+    const handoverPrefix = acpSession.turns === 0 ? input.history : input.deltaHistory
+    const text = handoverPrefix ? `${handoverPrefix}\n\n${input.text}` : input.text
     const promptText =
       input.planMode && this.diagnostics.planModeMechanism === 'prompt+guard'
         ? `${PLAN_MODE_PROMPT_PREFIX}${text}`

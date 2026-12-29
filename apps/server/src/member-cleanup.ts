@@ -54,6 +54,7 @@ import {
 import type { MemberWorkCancelReason, RunRegistry } from './runs.js'
 import type { AcpSessionPool } from './acp/session-pool.js'
 import { deleteOidcTotpChallenges } from './totp.js'
+import { clearPlanUsageForUser } from './plan-usage.js'
 
 /** An ended active grant on a device owned by a removed member, for post-commit teardown. */
 export interface EndedOwnedDeviceGrantTarget {
@@ -244,6 +245,11 @@ export async function cleanupOrgMemberData(
       WHERE org_id = $2 AND user_id = $3 AND status IN ('queued', 'paused')`,
     [now, orgId, userId],
   )
+  await tx.run('DELETE FROM plan_usage_snapshots WHERE org_id = $1 AND user_id = $2', [
+    orgId,
+    userId,
+  ])
+  clearPlanUsageForUser(orgId, userId)
   // An inactive link, created if there wasn't one (#67). This is the
   // record that this account used to belong to this org, and it's what
   // lets a later SCIM POST reactivate the same person instead of

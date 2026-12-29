@@ -273,8 +273,18 @@ export function registerMemoryRoutes(app: FastifyInstance, db: Db): void {
         }
         patch.autoExtract = body.autoExtract
       }
-      if (patch.enabled === undefined && patch.autoExtract === undefined) {
-        throw new BadRequestError('enabled or autoExtract is required')
+      if (body.requireApproval !== undefined) {
+        if (typeof body.requireApproval !== 'boolean') {
+          throw new BadRequestError('requireApproval must be a boolean')
+        }
+        patch.requireApproval = body.requireApproval
+      }
+      if (
+        patch.enabled === undefined &&
+        patch.autoExtract === undefined &&
+        patch.requireApproval === undefined
+      ) {
+        throw new BadRequestError('enabled, autoExtract, or requireApproval is required')
       }
       const next = await updateMemorySettings(db, session.org.id, session.user.id, patch)
       await writeAudit(db, {
@@ -283,7 +293,11 @@ export function registerMemoryRoutes(app: FastifyInstance, db: Db): void {
         action: AUDIT_ACTIONS.memorySettingsUpdate,
         targetType: 'user',
         targetId: session.user.id,
-        metadata: { enabled: next.enabled, autoExtract: next.autoExtract },
+        metadata: {
+          enabled: next.enabled,
+          autoExtract: next.autoExtract,
+          requireApproval: next.requireApproval ?? false,
+        },
         ip: clientIp(request),
       })
       return reply.send(next)

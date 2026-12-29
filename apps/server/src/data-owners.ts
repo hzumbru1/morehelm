@@ -710,6 +710,21 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       token_hash: 'SHA-256 hash of the ovk_ext_ bearer token; plaintext is shown once on mint, never stored, and excluded from backups.',
     },
   }),
+  userInOrg('plan_usage_snapshots', 'user_id', {
+    access: 'Strictly the owning user of the device in their org; admins and other members cannot read or refresh another user\'s plan usage.',
+    retention: 'Latest sanitized percentage window per (org, user, device, harness); replaced on newer stream or probe ticks and deleted on offboarding.',
+    offboarding: cleaned('deleted', 'Persisted plan usage snapshots for the departed member in this org are deleted on offboarding.'),
+    backup: 'transient',
+    explainedColumns: {
+      device_id: 'Paired device whose owner-agent adapter reported the plan meter; access is gated by the device owner and org.',
+    },
+  }),
+  parent('conversation_handoff_watermarks', 'conversations', 'conversation_id', 'org_id', {
+    access: 'Follows conversation visibility; records only the last message id each agent harness observed so A->B->A switches send compact deltas.',
+    retention: 'With the parent conversation; cleared on rewind/truncation and deleted when the conversation is deleted.',
+    offboarding: kept('Handoff watermarks follow their parent conversation.'),
+    backup: 'transient',
+  }),
   mixed('assistants', { org: 'org_id', user: 'owner_user_id' }, {
     access: 'The owner manages their personal assistants; org owners and admins create/delete org-shared assistants (is_org_shared = 1), which org members may view and apply.',
     retention: 'Until the owner (or an org owner/admin for org-shared rows) deletes the assistant or the owner leaves the org.',

@@ -10,7 +10,8 @@
  * ACP agent fixture), so the full cycle — creation gate, queue, drain,
  * remote run, persisted reply — is exercised without a network.
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { promisify } from 'node:util'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -34,8 +35,10 @@ import {
   drainQueuedPrompts,
   enqueuePrompt,
   expireQueuedPrompts,
+  setConversationQueueHold,
   type OfflineQueueDeps,
 } from '../src/offline-queue.js'
+import { AUDIT_ACTIONS } from '../src/audit.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
@@ -539,10 +542,15 @@ async function buildHarness(db: Db): Promise<Harness> {
   await app.register(cookie)
   registerAuthRoutes(app, db)
   registerDeviceRoutes(app, db)
-  registerConversationRoutes(app, db)
   const runs = createRunRegistry()
   const chat = registerChatRoutes(app, db, { runs })
-  registerOfflineQueueRoutes(app, db)
+  registerConversationRoutes(app, db, {
+    runs,
+    onQueueReleased: (conversationId) => {
+      void drainQueuedPrompts(db, { startRun: chat.startRun, runs }, new Date(), conversationId)
+    },
+  })
+  registerOfflineQueueRoutes(app, db, { startRun: chat.startRun, runs })
   await app.ready()
   return { app, runs, chat }
 }
@@ -1278,6 +1286,312 @@ describe('offline queue', () => {
     } finally {
       await harness.app.close()
       await db.close()
+    }
+  })
+
+  it('edits and reorders queued prompts with strict creator authz and drains in the new order', async () => {
+    const db = await createTestDb()
+    const harness = await buildHarness(db)
+    try {
+      const alice = await registerUser(harness.app, 'edit-reorder-alice@example.com', 'Alice')
+      const bob = await registerMember(
+        harness.app,
+        db,
+        'edit-reorder-bob@example.com',
+        'Bob',
+        alice.orgId,
+        'admin',
+      )
+      const conversation = await healthyConversation(harness, alice)
+      goOffline()
+
+      const q1 = ((await send(harness, alice, conversation.id, 'first draft', false)).json() as {
+        queuedPrompt: QueuedPrompt
+      }).queuedPrompt
+      const q2 = ((await send(harness, alice, conversation.id, 'second draft', false)).json() as {
+        queuedPrompt: QueuedPrompt
+      }).queuedPrompt
+      const q3 = ((await send(harness, alice, conversation.id, 'third draft', false)).json() as {
+        queuedPrompt: QueuedPrompt
+      }).queuedPrompt
+
+      // Non-creator (even org admin) gets 404.
+      expect(
+        (
+          await harness.app.inject({
+            method: 'PATCH',
+            url: `/api/conversations/${conversation.id}/queue/${q1.id}`,
+            headers: { cookie: bob.cookie },
+            payload: { text: 'hijack' },
+          })
+        ).statusCode,
+      ).toBe(404)
+      expect(
+        (
+          await harness.app.inject({
+            method: 'POST',
+            url: `/api/conversations/${conversation.id}/queue/reorder`,
+            headers: { cookie: bob.cookie },
+            payload: { itemIds: [q3.id, q2.id, q1.id] },
+          })
+        ).statusCode,
+      ).toBe(404)
+
+      // Blank edit rejected.
+      expect(
+        (
+          await harness.app.inject({
+            method: 'PATCH',
+            url: `/api/conversations/${conversation.id}/queue/${q2.id}`,
+            headers: { cookie: alice.cookie },
+            payload: { text: '   ' },
+          })
+        ).statusCode,
+      ).toBe(400)
+
+      // Creator edits q2.
+      const edited = await harness.app.inject({
+        method: 'PATCH',
+        url: `/api/conversations/${conversation.id}/queue/${q2.id}`,
+        headers: { cookie: alice.cookie },
+        payload: { text: 'second edited' },
+      })
+      expect(edited.statusCode).toBe(200)
+      expect(edited.json().queuedPrompt.text).toBe('second edited')
+
+      // Missing or duplicate reorder lists rejected.
+      expect(
+        (
+          await harness.app.inject({
+            method: 'POST',
+            url: `/api/conversations/${conversation.id}/queue/reorder`,
+            headers: { cookie: alice.cookie },
+            payload: { itemIds: [q3.id, q1.id] },
+          })
+        ).statusCode,
+      ).toBe(400)
+      expect(
+        (
+          await harness.app.inject({
+            method: 'POST',
+            url: `/api/conversations/${conversation.id}/queue/reorder`,
+            headers: { cookie: alice.cookie },
+            payload: { itemIds: [q3.id, q3.id, q1.id] },
+          })
+        ).statusCode,
+      ).toBe(400)
+
+      // Creator reorders to [q3, q2, q1].
+      const reordered = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/queue/reorder`,
+        headers: { cookie: alice.cookie },
+        payload: { itemIds: [q3.id, q2.id, q1.id] },
+      })
+      expect(reordered.statusCode).toBe(200)
+      expect(reordered.json().queuedPrompts.map((i: QueuedPrompt) => i.text)).toEqual([
+        'third draft',
+        'second edited',
+        'first draft',
+      ])
+
+      const queueView = await harness.app.inject({
+        method: 'GET',
+        url: `/api/conversations/${conversation.id}/queue`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(queueView.statusCode).toBe(200)
+      expect(queueView.json().queueHeld).toBe(false)
+      expect(queueView.json().items.map((i: QueuedPrompt) => i.id)).toEqual([q3.id, q2.id, q1.id])
+
+      // Bring device back online and verify drain runs strictly in the reordered sequence.
+      comeBack()
+      await drainQueuedPrompts(db, { startRun: harness.chat.startRun, runs: harness.runs })
+      await approve(harness, conversation.id)
+      await approve(harness, conversation.id)
+      await approve(harness, conversation.id)
+
+      expect(await userTexts(harness, alice, conversation.id)).toEqual([
+        'third draft',
+        'second edited',
+        'first draft',
+      ])
+
+      const auditRows = await db.all<{ action: string }>(
+        'SELECT action FROM audit_events WHERE org_id = $1',
+        [alice.orgId],
+      )
+      expect(auditRows.map((r) => r.action)).toContain(AUDIT_ACTIONS.chatPromptQueueEdit)
+      expect(auditRows.map((r) => r.action)).toContain(AUDIT_ACTIONS.chatPromptQueueReorder)
+    } finally {
+      await harness.app.close()
+      await db.close()
+    }
+  })
+
+  it('promotes a queued item to steer an active run via POST /api/conversations/:id/queue/:itemId/steer', async () => {
+    const db = await createTestDb()
+    const harness = await buildHarness(db)
+    try {
+      const alice = await registerUser(harness.app, 'steer-v4a@example.com', 'Alice')
+      const bob = await registerMember(
+        harness.app,
+        db,
+        'steer-v4a-bob@example.com',
+        'Bob',
+        alice.orgId,
+        'admin',
+      )
+      const conversation = await healthyConversation(harness, alice)
+      fake.scenario = 'cancel'
+      await send(harness, alice, conversation.id, 'initial task', false)
+      await send(harness, alice, conversation.id, 'later cleanup')
+      const urgent = ((await send(harness, alice, conversation.id, 'urgent redirect')).json() as {
+        queuedPrompt: QueuedPrompt
+      }).queuedPrompt
+
+      // Non-creator refused.
+      expect(
+        (
+          await harness.app.inject({
+            method: 'POST',
+            url: `/api/conversations/${conversation.id}/queue/${urgent.id}/steer`,
+            headers: { cookie: bob.cookie },
+          })
+        ).statusCode,
+      ).toBe(404)
+
+      fake.scenario = 'happy'
+      const steer = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/queue/${urgent.id}/steer`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(steer.statusCode).toBe(200)
+      expect(steer.json()).toMatchObject({
+        ok: true,
+        steered: true,
+        activeRunCancelled: true,
+      })
+
+      await approve(harness, conversation.id)
+      await approve(harness, conversation.id)
+      expect(await userTexts(harness, alice, conversation.id)).toEqual([
+        'initial task',
+        'urgent redirect',
+        'later cleanup',
+      ])
+    } finally {
+      fake.scenario = 'happy'
+      await harness.app.close()
+      await db.close()
+    }
+  })
+
+  it('holds queued prompts while worktree setup is pending/failing and drains once worktree succeeds or hold is released', async () => {
+    const execFileAsync = promisify(execFile)
+    const db = await createTestDb()
+    const harness = await buildHarness(db)
+    const nonGitDir = await mkdtemp(join(tmpdir(), 'morehelm-nogit-'))
+    const gitRepoDir = await mkdtemp(join(tmpdir(), 'morehelm-git-'))
+    try {
+      await execFileAsync('git', ['init'], { cwd: gitRepoDir })
+      await execFileAsync('git', ['config', 'user.email', 'alice@example.com'], { cwd: gitRepoDir })
+      await execFileAsync('git', ['config', 'user.name', 'Alice'], { cwd: gitRepoDir })
+      await execFileAsync('git', ['commit', '--allow-empty', '-m', 'init'], { cwd: gitRepoDir })
+
+      const alice = await registerUser(harness.app, 'wt-hold-alice@example.com', 'Alice')
+      const device = await addDevice(harness.app, alice, { name: 'local-dev', kind: 'local' })
+      const convRes = await harness.app.inject({
+        method: 'POST',
+        url: '/api/conversations',
+        headers: { cookie: alice.cookie },
+        payload: { deviceId: device.id, harness: 'mock', cwd: nonGitDir },
+      })
+      expect(convRes.statusCode).toBe(200)
+      const conversation = convRes.json() as Conversation
+
+      // Worktree creation on a non-git dir fails AND places conversation in queueHeld state.
+      const wtFail = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/worktree`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(wtFail.statusCode).toBeGreaterThanOrEqual(400)
+
+      const convAfterFail = (
+        await harness.app.inject({
+          method: 'GET',
+          url: `/api/conversations/${conversation.id}`,
+          headers: { cookie: alice.cookie },
+        })
+      ).json() as Conversation
+      expect(convAfterFail.queueHeld).toBe(true)
+      expect(convAfterFail.queueHeldReason).toContain('worktree setup failed')
+
+      // Sending a prompt while held queues it instead of running in the wrong folder.
+      const queuedRes = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/prompt`,
+        headers: { cookie: alice.cookie },
+        payload: { text: 'run after worktree ready' },
+      })
+      expect(queuedRes.statusCode).toBe(202)
+      expect(queuedRes.json().queued).toBe(true)
+      const heldItem = queuedRes.json().queuedPrompt as QueuedPrompt
+
+      // Drain must defer while held; steer fails closed with 409.
+      const drained = await drainQueuedPrompts(db, {
+        startRun: harness.chat.startRun,
+        runs: harness.runs,
+      })
+      expect(drained.started).toEqual([])
+      expect(drained.deferred).toContain(heldItem.id)
+
+      const steerWhileHeld = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/queue/${heldItem.id}/steer`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(steerWhileHeld.statusCode).toBe(409)
+
+      // Move to valid git repo and succeed worktree setup -> clears hold & drains automatically!
+      const moved = await harness.app.inject({
+        method: 'PATCH',
+        url: `/api/conversations/${conversation.id}`,
+        headers: { cookie: alice.cookie },
+        payload: { cwd: gitRepoDir },
+      })
+      expect(moved.statusCode).toBe(200)
+
+      const wtOk = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/worktree`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(wtOk.statusCode).toBe(200)
+      expect((wtOk.json() as Conversation).queueHeld).toBeUndefined()
+
+      await waitFor(async () => {
+        const texts = await userTexts(harness, alice, conversation.id)
+        return texts.includes('run after worktree ready') ? true : null
+      })
+
+      // Explicit hold + release endpoint.
+      await setConversationQueueHold(db, alice.orgId, alice.id, conversation.id, true, 'manual hold')
+      const released = await harness.app.inject({
+        method: 'POST',
+        url: `/api/conversations/${conversation.id}/queue/hold`,
+        headers: { cookie: alice.cookie },
+        payload: { held: false },
+      })
+      expect(released.statusCode).toBe(200)
+      expect(released.json().queueHeld).toBe(false)
+    } finally {
+      await harness.app.close()
+      await db.close()
+      await rm(nonGitDir, { recursive: true, force: true })
+      await rm(gitRepoDir, { recursive: true, force: true })
     }
   })
 })

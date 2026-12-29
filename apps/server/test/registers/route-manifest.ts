@@ -375,10 +375,15 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/offline-queue.ts
   session('GET', '/api/conversations/:id/queued-prompts', 'Queued prompts in a conversation the caller may see.'),
+  session('GET', '/api/conversations/:id/queue', 'Queued prompts and worktree-setup hold state for a conversation the caller may see.'),
+  session('PATCH', '/api/conversations/:id/queue/:itemId', 'Creator only: edits the prompt text of one of their queued or paused prompts.'),
+  session('POST', '/api/conversations/:id/queue/reorder', 'Creator only: reorders all active queued/paused prompts in their conversation.'),
+  session('POST', '/api/conversations/:id/queue/hold', 'Creator only: sets or clears a conversation queue hold (e.g. after a failed worktree setup).'),
   session('DELETE', '/api/conversations/:id/queued-prompts/:queueId', 'A queued prompt the caller queued, or a stuck one an org admin cancels without reading the conversation.'),
 
   // routes/chat.ts
   session('POST', '/api/conversations/:id/queued-prompts/:queueId/send', 'Creator only: stops a live reply and sends one of their queued prompts next.'),
+  session('POST', '/api/conversations/:id/queue/:itemId/steer', 'Creator only: promotes a queued prompt to steer/redirect an active run or start next when idle.'),
 
   // routes/attachments.ts
   session('POST', '/api/conversations/:id/attachments', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
@@ -387,10 +392,12 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('DELETE', '/api/conversations/:id/attachments/:attachmentId', 'Attachments of a conversation the caller may see, with writes kept to its creator.'),
 
   // routes/providers.ts
+  session('GET', '/api/providers/presets', 'Curated public provider preset metadata (base URLs, env var hints, capabilities); no secrets.'),
   session('GET', '/api/devices/:deviceId/providers', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/health', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/agents', 'The device-use gate, and only its owner is told of any agent.'),
   session('GET', '/api/devices/:deviceId/plan-usage', 'The device-use gate; only the owner of the computer is answered.'),
+  session('POST', '/api/devices/:deviceId/plan-usage/refresh', 'The device-use gate; only the owner of the computer may probe/refresh plan usage.'),
   session('GET', '/api/providers/credentials', 'Which org provider credentials exist; only admins change them and no secret returns.'),
   session('PUT', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
   session('DELETE', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),

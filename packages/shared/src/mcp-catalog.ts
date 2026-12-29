@@ -251,4 +251,74 @@ export const STARTER_MCP_CATALOG: readonly StarterCatalogItem[] = [
       args: ['-y', '@modelcontextprotocol/server-sequential-thinking'],
     },
   },
+  {
+    id: 'context7',
+    name: 'Context7 Docs',
+    description: 'Look up current library and framework documentation directly in chat.',
+    mcp: {
+      slug: 'context7',
+      type: 'remote',
+      url: 'https://mcp.context7.com/mcp',
+      userConfig: [
+        {
+          key: 'CONTEXT7_API_KEY',
+          targetKey: 'CONTEXT7_API_KEY',
+          label: 'Context7 API key',
+          description: 'Optional API key for higher rate limits at context7.com.',
+          sensitive: true,
+          required: false,
+        },
+      ],
+    },
+  },
+  {
+    id: 'huggingface',
+    name: 'Hugging Face',
+    description: 'Search models, datasets, papers, and Spaces on the Hugging Face Hub.',
+    mcp: {
+      slug: 'huggingface',
+      type: 'remote',
+      url: 'https://huggingface.co/mcp',
+      userConfig: [
+        {
+          key: 'HF_TOKEN',
+          targetKey: 'Authorization',
+          label: 'Hugging Face token',
+          description: 'Optional read token from huggingface.co/settings/tokens for private repos.',
+          sensitive: true,
+          required: false,
+        },
+      ],
+    },
+  },
+  {
+    id: 'unsloth-docs',
+    name: 'Unsloth Docs',
+    description: 'Search Unsloth fine-tuning guides, quantization notes, and recipes.',
+    mcp: {
+      slug: 'unsloth-docs',
+      type: 'remote',
+      url: 'https://unsloth.ai/docs/~gitbook/mcp',
+    },
+  },
+  {
+    id: 'unsloth-studio',
+    name: 'Unsloth Studio',
+    description: 'Connect to a local Unsloth Studio MCP server for local model workflows.',
+    mcp: {
+      slug: 'unsloth-studio',
+      type: 'remote',
+      url: 'http://127.0.0.1:8888/mcp',
+      userConfig: [
+        {
+          key: 'UNSLOTH_STUDIO_TOKEN',
+          targetKey: 'Authorization',
+          label: 'Unsloth Studio token',
+          description: 'Optional bearer token if your Unsloth Studio instance enforces auth.',
+          sensitive: true,
+          required: false,
+        },
+      ],
+    },
+  },
 ]

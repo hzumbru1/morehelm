@@ -14,13 +14,17 @@
  *   stored: those steps keep only their canonical name and outcome.
  */
 import {
+  MAX_MEMORY_CONTENT_LENGTH,
+  MEMORY_CATEGORIES,
   createMemoryFenceFilter,
   sanitizeSuggestedPrompts,
   timelineHasSteps,
   timelineText,
   truncateToUtf16Length,
+  type MemoryCategory,
   type MessagePart,
   type MessageToolPart,
+  type SavedMemoryNotice,
 } from '@morehelm/shared'
 import { SHAREE_REDACTED_VALUE, computerUseToolName } from './computer-use.js'
 
@@ -149,19 +153,51 @@ function capValue(input: unknown, limit: number): { value: unknown; size: number
  * worth storing (no steps), or when the parts do not add up to `content` —
  * the message then simply renders from its content.
  */
+function sanitizeSavedMemories(
+  items: readonly SavedMemoryNotice[] | undefined,
+): SavedMemoryNotice[] {
+  if (!items || items.length === 0) return []
+  const out: SavedMemoryNotice[] = []
+  for (const item of items.slice(0, 10)) {
+    if (!item || typeof item !== 'object') continue
+    if (typeof item.id !== 'string' || !item.id.trim()) continue
+    if (typeof item.content !== 'string' || !item.content.trim()) continue
+    const category: MemoryCategory = (MEMORY_CATEGORIES as readonly string[]).includes(item.category)
+      ? item.category
+      : 'fact'
+    out.push({
+      id: item.id.trim(),
+      content: truncateToUtf16Length(item.content.trim(), MAX_MEMORY_CONTENT_LENGTH),
+      category,
+      enabled: Boolean(item.enabled),
+      ...(item.updated ? { updated: true } : {}),
+    })
+  }
+  return out
+}
+
 export function encodeMessageParts(
   parts: readonly MessagePart[] | undefined,
   content: string,
-  options?: { suggestedPrompts?: readonly string[] },
+  options?: {
+    suggestedPrompts?: readonly string[]
+    savedMemories?: readonly SavedMemoryNotice[]
+  },
 ): string | null {
   const suggestedPrompts =
     options?.suggestedPrompts && options.suggestedPrompts.length > 0
       ? sanitizeSuggestedPrompts(options.suggestedPrompts)
       : []
+  const savedMemories = sanitizeSavedMemories(options?.savedMemories)
   const hasSteps = Boolean(parts && timelineHasSteps(parts) && timelineText(parts) === content)
   if (!hasSteps) {
-    if (suggestedPrompts.length === 0) return null
-    return JSON.stringify({ v: FORMAT_VERSION, parts: [], suggestedPrompts })
+    if (suggestedPrompts.length === 0 && savedMemories.length === 0) return null
+    return JSON.stringify({
+      v: FORMAT_VERSION,
+      parts: [],
+      ...(suggestedPrompts.length > 0 ? { suggestedPrompts } : {}),
+      ...(savedMemories.length > 0 ? { savedMemories } : {}),
+    })
   }
   const stored: Record<string, unknown>[] = []
   let left = MAX_STORED_STEPS_CHARS
@@ -216,6 +252,7 @@ export function encodeMessageParts(
     v: FORMAT_VERSION,
     parts: stored,
     ...(suggestedPrompts.length > 0 ? { suggestedPrompts } : {}),
+    ...(savedMemories.length > 0 ? { savedMemories } : {}),
   })
 }
 
@@ -261,6 +298,21 @@ export function decodeSuggestedPrompts(json: string | null | undefined): string[
     if (stored?.v !== FORMAT_VERSION || !Array.isArray(stored.suggestedPrompts)) return undefined
     const rawStrings = stored.suggestedPrompts.filter((item): item is string => typeof item === 'string')
     const cleaned = sanitizeSuggestedPrompts(rawStrings)
+    return cleaned.length > 0 ? cleaned : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Read creator-only auto-saved memory notices stored in `messages.parts_json`. */
+export function decodeSavedMemories(
+  json: string | null | undefined,
+): SavedMemoryNotice[] | undefined {
+  if (!json) return undefined
+  try {
+    const stored = JSON.parse(json) as { v?: unknown; savedMemories?: unknown }
+    if (stored?.v !== FORMAT_VERSION || !Array.isArray(stored.savedMemories)) return undefined
+    const cleaned = sanitizeSavedMemories(stored.savedMemories as SavedMemoryNotice[])
     return cleaned.length > 0 ? cleaned : undefined
   } catch {
     return undefined
