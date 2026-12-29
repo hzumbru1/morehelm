@@ -440,6 +440,7 @@ a {
 .sidebar-nav-btn:hover:not(:disabled) {
   background: var(--layer-hover);
   border-left-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .sidebar-nav-btn.primary-nav {
@@ -452,7 +453,7 @@ a {
 
 .sidebar-nav-btn.primary-nav:hover:not(:disabled) {
   background: var(--layer-hover);
-  border-color: var(--border-strong);
+  border-color: var(--accent-border);
   border-left-color: var(--accent);
 }
 
@@ -480,7 +481,7 @@ a {
 .sidebar-temp-btn:hover:not(:disabled) {
   background: var(--layer-hover);
   color: var(--text);
-  border-color: var(--border-strong);
+  border-color: var(--accent-border);
 }
 
 .sidebar-nav-count {
@@ -549,7 +550,7 @@ a {
   background: var(--layer-02);
   border: 1px solid var(--border);
   border-left: 3px solid var(--warn);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
 }
 
 .sidebar-needs-you-waiting {
@@ -1152,9 +1153,10 @@ p.sidebar-project-chats {
   background: var(--layer-01);
   border: 1px solid var(--border);
   border-top: 3px solid var(--accent);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   padding: 28px 24px;
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--highlight-inset), var(--shadow-modal);
+  overflow: hidden;
 }
 
 .auth-header {

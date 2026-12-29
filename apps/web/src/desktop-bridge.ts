@@ -43,6 +43,49 @@ export interface DesktopUpdateAvailableDetail {
   notes: string | null
 }
 
+export type OfflineSpeechEngine = 'whisper-cli' | 'windows-speech' | 'none' | (string & {})
+
+export interface OfflineSpeechStatus {
+  available: boolean
+  engine: OfflineSpeechEngine
+  modelInstalled: boolean
+  modelName: string | null
+  downloading: boolean
+  detail: string | null
+}
+
+export interface OfflineTranscriptionResult {
+  text: string
+  engine: string
+  durationMs: number
+}
+
+/**
+ * Normalize Rust (`snake_case`) or JS (`camelCase`) offline speech payloads
+ * into one strict frontend shape.
+ */
+export function normalizeOfflineSpeechStatus(raw: unknown): OfflineSpeechStatus {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      available: false,
+      engine: 'none',
+      modelInstalled: false,
+      modelName: null,
+      downloading: false,
+      detail: null,
+    }
+  }
+  const obj = raw as Record<string, unknown>
+  const available = Boolean(obj.available)
+  const engine = typeof obj.engine === 'string' && obj.engine.trim() ? obj.engine : 'none'
+  const modelInstalled = Boolean(obj.model_installed ?? obj.modelInstalled)
+  const rawName = obj.model_name ?? obj.modelName
+  const modelName = typeof rawName === 'string' && rawName.trim() ? rawName : null
+  const downloading = Boolean(obj.downloading)
+  const detail = typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail : null
+  return { available, engine, modelInstalled, modelName, downloading, detail }
+}
+
 export type PendingDesktopEvent =
   | { type: 'desktop-folder-drop'; path: string }
   | { type: 'mcpb-open'; filename: string; base64: string; sizeBytes: number }
@@ -161,6 +204,69 @@ export async function openPopoutWindow(conversationId: string): Promise<boolean>
   if (!isMoreHelmDesktop()) return false
   await invokeDesktop<void>('open_popout_window', { conversationId })
   return true
+}
+
+/** Query the desktop shell's strictly offline speech backend status. */
+export async function getOfflineSpeechStatus(): Promise<OfflineSpeechStatus> {
+  if (!isMoreHelmDesktop()) return normalizeOfflineSpeechStatus(null)
+  try {
+    const raw = await invokeDesktop<unknown>('get_offline_speech_status')
+    return normalizeOfflineSpeechStatus(raw)
+  } catch {
+    return normalizeOfflineSpeechStatus(null)
+  }
+}
+
+/** Download/verify the offline desktop speech model (atomic SHA-256 verified). */
+export async function prepareOfflineSpeechModel(): Promise<OfflineSpeechStatus> {
+  if (!isMoreHelmDesktop()) return normalizeOfflineSpeechStatus(null)
+  const raw = await invokeDesktop<unknown>('prepare_offline_speech_model')
+  return normalizeOfflineSpeechStatus(raw)
+}
+
+/**
+ * Transcribe a 16 kHz mono 16-bit PCM WAV clip locally on-device via Tauri.
+ * Strictly offline — never contacts any cloud speech provider.
+ */
+export async function transcribeOfflineAudio(input: {
+  wavBase64: string
+  language?: string | null
+}): Promise<OfflineTranscriptionResult> {
+  const raw = await invokeDesktop<Record<string, unknown>>('transcribe_offline_audio', {
+    wavBase64: input.wavBase64,
+    language: input.language ?? null,
+  })
+  return {
+    text: typeof raw?.text === 'string' ? raw.text : '',
+    engine: typeof raw?.engine === 'string' ? raw.engine : 'none',
+    durationMs:
+      typeof raw?.duration_ms === 'number'
+        ? raw.duration_ms
+        : typeof raw?.durationMs === 'number'
+          ? raw.durationMs
+          : 0,
+  }
+}
+
+/** Report active run count so the desktop shell guards against accidental mid-run quits. */
+export async function setActiveRunsCount(count: number): Promise<void> {
+  if (!isMoreHelmDesktop()) return
+  try {
+    await invokeDesktop<void>('set_active_runs_count', { count: Math.max(0, Math.floor(count)) })
+  } catch {
+    /* older desktop shells ignore gracefully */
+  }
+}
+
+/** List installed Windows WSL2 distributions (empty outside Windows desktop). */
+export async function listWslDistros(): Promise<string[]> {
+  if (!isMoreHelmDesktop()) return []
+  try {
+    const list = await invokeDesktop<unknown>('list_wsl_distros')
+    return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
 }
 
 function dispatchBufferedEvent(event: PendingDesktopEvent): void {

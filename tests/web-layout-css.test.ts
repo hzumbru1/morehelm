@@ -339,3 +339,20 @@ test('zero external font or CDN URLs in web source, index.html, desktop setup.ht
     `External font/CDN URL(s) detected (MoreHelm must remain 100% offline-bundled):\n  ${violations.join('\n  ')}`,
   )
 })
+
+test('softened precision radius scale tokens and key surfaces are wired in styles/*.css', () => {
+  const tokens = readFileSync(join(WEB_SRC, 'styles/tokens.css'), 'utf8')
+  assert.match(tokens, /--radius-sm:\s*6px;/, 'tokens.css must define --radius-sm: 6px')
+  assert.match(tokens, /--radius-md:\s*8px;/, 'tokens.css must define --radius-md: 8px')
+  assert.match(tokens, /--radius-lg:\s*12px;/, 'tokens.css must define --radius-lg: 12px')
+  assert.match(tokens, /--radius-pill:\s*9999px;/, 'tokens.css must define --radius-pill: 9999px')
+  assert.match(tokens, /--radius:\s*var\(--radius-sm\);/, 'tokens.css must alias --radius to var(--radius-sm)')
+
+  assert.match(baseRule('.ui-dialog-content'), /border-radius:\s*var\(--radius-lg\)/, '.ui-dialog-content must use --radius-lg')
+  assert.match(baseRule('.ui-dialog-content'), /overflow:\s*hidden/, '.ui-dialog-content must clip the 3px top accent bar cleanly')
+  assert.match(baseRule('.composer'), /border-radius:\s*var\(--radius-lg\)/, '.composer must use --radius-lg')
+  assert.match(baseRule('.ui-card'), /border-radius:\s*var\(--radius-md\)/, '.ui-card must use --radius-md')
+  assert.match(baseRule('.ui-popover-content'), /border-radius:\s*var\(--radius-md\)/, '.ui-popover-content must use --radius-md')
+  assert.match(baseRule('.ui-menu-content'), /border-radius:\s*var\(--radius-md\)/, '.ui-menu-content must use --radius-md')
+  assert.match(STYLES, /@keyframes\s+settings-search-target-pulse\b/, 'settings-search-target-pulse keyframe must exist for Settings search')
+})

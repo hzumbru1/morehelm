@@ -770,6 +770,8 @@
 .code-block {
   min-width: 0;
   border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
 }
 
 .code-block-bar {
@@ -1447,7 +1449,7 @@
 
 .composer {
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--layer-01);
   margin: 0 auto;
   width: 100%;
@@ -1457,10 +1459,14 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
 }
 
 .composer-card:focus-within {
   border-color: var(--focus-ring);
+  box-shadow: var(--composer-focus-shadow);
 }
 
 .composer.drag-over {
@@ -1559,7 +1565,7 @@
 
 .composer-chip-btn:hover:not(:disabled) {
   background: var(--layer-hover);
-  border-color: var(--border-strong);
+  border-color: var(--accent-border);
 }
 
 .composer-chip-btn.active {
@@ -3771,7 +3777,7 @@
   font-family: var(--font-mono);
   font-size: 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   overflow-x: auto;
   background: var(--code-bg);
 }
@@ -4583,7 +4589,7 @@ button.search-hit:hover {
 .checkpoint-entry {
   align-self: stretch;
   border: 1px dashed var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   padding: var(--subcard-pad-y) var(--subcard-pad-x);
   background: var(--layer-01);
   display: flex;
@@ -7290,4 +7296,97 @@ button.search-hit:hover {
   line-height: 1.5;
   white-space: pre;
   resize: vertical;
+}
+
+/* Offline dictation fixed-width trigger + floating 24-bar waveform capsule */
+.dictation-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.dictation-btn-fixed {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  flex: none;
+}
+
+.dictation-capsule {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: var(--z-popover);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 6px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--layer-02);
+  color: var(--text);
+  box-shadow: var(--highlight-inset), var(--shadow-popover);
+  white-space: nowrap;
+}
+
+.dictation-capsule-note {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  white-space: normal;
+}
+
+.dictation-capsule-note-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.dictation-capsule-dismiss {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+}
+
+.dictation-capsule-dismiss:hover:not(:disabled) {
+  background: var(--layer-hover);
+  color: var(--text);
+}
+
+.dictation-rec-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+}
+
+.dictation-waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+}
+
+.dictation-wave-bar {
+  width: 2px;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transform-origin: center center;
+  transition: transform 60ms linear;
+}
+
+.dictation-capsule-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

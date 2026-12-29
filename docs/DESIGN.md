@@ -1,6 +1,6 @@
 ---
 name: MoreHelm
-description: Self-hosted multiuser agent workspace with sharp 0px balanced-spacing geometry, three surface modes (Dark, OLED, Light), and a dynamic HCT single-accent palette engine.
+description: Self-hosted multiuser agent workspace with softened precision radius geometry (6px/8px/12px), crisp HCT active/hover/focus highlights, three surface modes (Dark, OLED, Light), and a dynamic HCT single-accent palette engine.
 colors:
   bg: "#161616"
   layer-01: "#212124"
@@ -63,7 +63,9 @@ typography:
     fontWeight: 400
     lineHeight: 1.45
 rounded:
-  structural: "0px"
+  sm: "6px"
+  md: "8px"
+  lg: "12px"
   pill: "9999px"
 spacing:
   space-1: "4px"
@@ -85,24 +87,24 @@ components:
   button-primary:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.on-accent}"
-    rounded: "{rounded.structural}"
+    rounded: "{rounded.sm}"
     padding: "9px 16px"
   button-secondary:
     backgroundColor: "{colors.layer-02}"
     textColor: "{colors.text}"
-    rounded: "{rounded.structural}"
+    rounded: "{rounded.sm}"
     padding: "9px 16px"
   input-field:
     backgroundColor: "{colors.field-bg}"
     textColor: "{colors.text}"
     borderBottom: "1px solid {colors.border-strong}"
-    rounded: "{rounded.structural}"
+    rounded: "{rounded.sm}"
     padding: "11px 14px"
   dialog:
     backgroundColor: "{colors.layer-01}"
     textColor: "{colors.text}"
     borderTop: "3px solid {colors.accent}"
-    rounded: "{rounded.structural}"
+    rounded: "{rounded.lg}"
     padding: "20px 22px"
 ---
 
@@ -117,10 +119,10 @@ MoreHelm is an Operate-mode workspace where engineers run agents across local an
 Every web, PWA, and desktop first-run surface shares one modular CSS layer stack (`apps/web/src/styles/*.css`), one dynamic HCT accent engine (`apps/web/src/theme/themeEngine.ts`), and one typed primitive kit (`apps/web/src/ui/`).
 
 **Key Characteristics:**
-- **Sharp `0px` balanced-spacing geometry:** All structural containers, panels, cards, buttons, inputs, dialogs, popovers, and tabs use `--radius: 0px` separated by crisp 1px hairlines and generous breathing room (`22px 28px` pane padding, `20px 22px` cards, `8px` minimum button gaps, `11px 14px` row/input rhythm). Pill radius (`--radius-pill: 9999px`) is reserved strictly for `<Tag>` status pills and `<Switch>` toggles.
+- **Softened precision geometry (`6px / 8px / 12px`) with crisp accent highlights:** Structural containers follow a cohesive 4-token radius scale (`--radius-sm: 6px` for buttons, inputs, sidebar rows, composer chips, and list rows; `--radius-md: 8px` for cards, menus, popovers, banners, tables, and code blocks; `--radius-lg: 12px` for dialogs, auth cards, and the floating chat composer; `--radius-pill: 9999px` strictly for `<Tag>`, `<Switch>`, `<StatusDot>`, and `<MeterBar>`), paired with crisp HCT hover/active borders, a focused composer accent halo, and generous breathing room (`22px 28px` pane padding, `20px 22px` cards, `8px` minimum button gaps, `11px 14px` row/input rhythm).
 - **Three first-class surface modes:** `dark` (default neutral charcoal `#161616`), `oled` (true-black `#000000`), and `light` (clean `#ffffff` / `#f4f4f4`).
 - **Single dynamic HCT accent engine:** One user-selectable accent seed (6 curated presets plus custom hex picker) computes WCAG-AA-compliant accent, container, border, selection, and focus tokens for every surface mode. Legacy `--accent-2` aliases directly to `--accent` (no secondary competing accent or multi-color gradients).
-- **100% offline-bundled typography:** `@fontsource-variable/roboto` and `@fontsource-variable/roboto-mono` ship directly inside `apps/web/dist/`; zero external font or CDN URLs are permitted at runtime.
+- **100% offline-bundled typography:** `@fontsource-variable/roboto`, `@fontsource-variable/roboto-mono`, and MIT-licensed `SymbolsNerdFontMono-Regular.woff2` (terminal prompt glyph fallback) ship directly inside `apps/web/dist/`; zero external font or CDN URLs are permitted at runtime.
 - **Strict `apps/web/src/ui/` primitive contract:** All modals, popovers, dropdown menus, tooltips, tabs, switches, cards, banners, tags, tables, and split-pane resize handles compose typed primitives backed by headless Radix UI portals (with collision avoidance and focus trapping) and accessible ARIA separator semantics.
 
 ## Surface Modes & Color Tokens (`apps/web/src/styles/tokens.css`)
@@ -170,7 +172,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 
 ## Geometry, Indicators & Balanced Spacing Scale
 
-- **Corners:** `--radius: 0px` on all cards, panels, buttons, inputs, selects, textareas, tabs, dialogs, popovers, menus, tooltips, banners, and code blocks. `--radius-pill: 9999px` strictly for `<Tag>` pills and `<Switch>` toggles.
+- **Corners:** Cohesive 4-token radius scale: `--radius-sm: 6px` (aliased as `--radius`) for controls, buttons, inputs, selects, textareas, sidebar rows, menu items, and composer chips; `--radius-md: 8px` for cards, sub-cards, popovers, dropdown menus, tooltips, banners, tables, and code/diff blocks; `--radius-lg: 12px` for `<Dialog>`, Auth cards, and the floating Chat Composer; `--radius-pill: 9999px` strictly for `<Tag>`, `<Switch>`, `<StatusDot>`, and `<MeterBar>`.
 - **Active Indicators:**
   - `3px solid var(--accent)` left bar on active sidebar navigation items, active conversation/list rows (`<ListRow active>`), user prompt blocks, and `<Banner>` semantic status bars (`--accent`, `--ok`, `--warn`, `--danger`).
   - `3px solid var(--accent)` top bar on `<Dialog>` surfaces and Auth cards.
@@ -179,7 +181,7 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 - **Balanced Spacing Scale:**
   - Unified collapsible Sidebar: `256px` desktop (`min(86vw, 310px)` mobile slide-over drawer at `<=760px`), calm utility top bar (`44px`), clean navigation rows (`7px 10px`), two-line conversation rows (`7px 8px`), and pinned Settings/Appearance/Account footer.
   - Chat Top Bar: `44px` single slim breadcrumb + overflow menu + right workspace panel toggle.
-  - Chat Stream & Floating Composer: centered `780px` reading column (`20px` message gap) with a sharp `0px` floating composer frame containing an integrated bottom control bar (`+` menu, Tools, Computer, Model, Mode, context circle, Dictation, Send/Stop) that never wraps; at `<=760px` Computer, Model and Mode share one button.
+  - Chat Stream & Floating Composer: centered `780px` reading column (`20px` message gap) with a `12px`-rounded floating composer frame (with a crisp HCT focus accent halo on `:focus-within`) containing an integrated bottom control bar (`+` menu, Tools, Computer, Model, Mode, context circle, Dictation with live offline waveform capsule, Send/Stop) that never wraps; at `<=760px` Computer, Model and Mode share one button.
   - Collapsible Right Workspace Panel: closed by default; `400px` resizable split pane on desktop (with 1-click full-width maximize and full-bleed sheet on `<=1024px`) housing `Overview`, `Terminal`, `Files`, `Diff`, `Browser`, `Desktop`, and `Artifacts`.
   - Pane content padding: `22px 28px` desktop (`16px` tablet `<=1024px`, `14px` mobile `<=760px`).
   - Header bar padding: `14px 24px` desktop (`12px 14px` mobile).
@@ -239,6 +241,12 @@ Semantic custom properties on `:root` / `[data-theme='dark']`, `[data-theme='ole
 | `EmptyState` | `ui/EmptyState.tsx` | Padded block | Standardized empty-state title, muted description, and optional CTA slot |
 | `AppearanceControls` | `ui/AppearanceControls.tsx` | Shared widget | 3-way `Dark` / `OLED` / `Light` selector, 6 accent swatches, native color picker + validated hex input |
 | `ResizeHandle`, `useResizablePane`, `clampPaneWidth` | `ui/ResizeHandle.tsx` + `ui/resize.ts` | ARIA `role="separator"` | Draggable vertical divider (`cursor: col-resize`), double-click reset, keyboard arrow/Home/End/Enter resize, viewport-ratio clamping, and `localStorage` persistence |
+| `Icon`, `ICON_NAMES` | `ui/Icon.tsx` | Inline offline SVG | Uniform 1.8px-stroke monochrome icon registry covering nav, tabs, composer chips, theme toggles, and row actions |
+| `StatusDot` | `ui/StatusDot.tsx` | Semantic indicator | Canonical 5-state dot (`ready`, `working` with reduced-motion-safe pulse, `waiting`, `offline`, `idle`) paired with visible or ARIA label |
+| `MeterBar` | `ui/MeterBar.tsx` | ARIA `role="progressbar"` | Compact pill progress bar (`used` or `remaining` threshold coloring across `--ok`, `--warn`, `--danger`, `--accent`) |
+| `SettingsGroup` | `ui/SettingsGroup.tsx` | `<section>` card group | Icon-led Settings group header with concise subtitle, optional `<Hint>`, actions slot, and search target pulse |
+| `SettingsItemRow` | `ui/SettingsItemRow.tsx` | Uniform setting row | `[Icon] Title + StatusDot/Tag + 1-line detail · Control · Overflow` layout eliminating multi-button row soup |
+| `FoldedSection` | `ui/FoldedSection.tsx` | Collapsible disclosure | Controlled/uncontrolled expandable section with chevron, count badge, summary, and Settings search target pulse |
 
 ## Automated Enforcement & Do's / Don'ts
 
@@ -258,4 +266,4 @@ CI and local test commands (run from the repository root) enforce this design co
 - **Don't** put hardcoded `#hex` color literals, numeric `zIndex`, or inline `borderRadius` overrides inside JSX `style={{ ... }}`.
 - **Don't** add external font or CDN URLs (`fonts.googleapis.com`, `fonts.gstatic.com`, `cdn.jsdelivr.net`, `unpkg.com`).
 - **Don't** apply `opacity < 1` to non-disabled dimmed rows/messages or wrap body text/forms in `text-transform: uppercase`.
-- **Don't** ship rounded corners on structural panels/buttons/inputs or allow mobile drawers to lose their backdrop scrim or scroll containment.
+- **Don't** bypass `--radius-sm`/`--radius-md`/`--radius-lg`/`--radius-pill` with inline `borderRadius` overrides or allow mobile drawers to lose their backdrop scrim or scroll containment.

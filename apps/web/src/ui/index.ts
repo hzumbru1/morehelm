@@ -67,3 +67,21 @@ export type {
   UseResizablePaneResult,
 } from './ResizeHandle.js'
 export { clampPaneWidth, readStoredPaneWidth, writeStoredPaneWidth } from './resize.js'
+
+export { ICON_NAMES, Icon } from './Icon.js'
+export type { IconName, IconProps } from './Icon.js'
+
+export { StatusDot } from './StatusDot.js'
+export type { StatusDotProps, StatusDotSize, StatusDotState } from './StatusDot.js'
+
+export { MeterBar } from './MeterBar.js'
+export type { MeterBarMode, MeterBarProps, MeterBarTone } from './MeterBar.js'
+
+export { SettingsGroup } from './SettingsGroup.js'
+export type { SettingsGroupProps } from './SettingsGroup.js'
+
+export { SettingsItemRow } from './SettingsItemRow.js'
+export type { SettingsItemRowProps, SettingsItemTone } from './SettingsItemRow.js'
+
+export { FoldedSection } from './FoldedSection.js'
+export type { FoldedSectionProps } from './FoldedSection.js'
