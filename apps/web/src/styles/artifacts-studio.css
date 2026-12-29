@@ -709,3 +709,76 @@
 .model3d-collab-strip .artifact-collab-bar {
   border-radius: var(--radius-md);
 }
+
+/* ============================================================================
+ * Chat Right-Panel Artifacts: Live Team + AI Collab, Share & Comments Drawer
+ * ============================================================================ */
+
+.artifact-collab-bar-compact {
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-2);
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+}
+
+.chat-artifact-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chat-artifact-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-artifact-comments-wrap {
+  flex: 0 0 auto;
+  max-height: 48%;
+  min-height: 180px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--border);
+  background: var(--layer-01);
+}
+
+.chat-artifact-comments-wrap .artifact-comments-panel {
+  width: 100%;
+  max-width: 100%;
+  border-left: 0;
+  border-top: 0;
+  height: auto;
+  min-height: 100%;
+}
+
+.chat-artifact-share-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chat-artifact-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 140px;
+}
+
+.chat-artifact-title-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
