@@ -6,6 +6,7 @@
  * (`https://github.com/owner/repo.git`). Strips embedded credentials and
  * rejects traversal segments or unsupported URL schemes.
  */
+import { trimEndChars } from '@morehelm/shared'
 import { BadRequestError } from '../tenancy.js'
 import type { RemoteRepositoryRef, SourceControlKind } from './types.js'
 
@@ -36,10 +37,12 @@ function buildApiBaseUrl(kind: SourceControlKind, host: string, port?: string): 
 }
 
 function cleanRepoSegments(rawPath: string): string[] {
-  const withoutLeading = rawPath.replace(/^\/+/, '').replace(/\/+$/, '')
-  const withoutGit = withoutLeading.endsWith('.git')
-    ? withoutLeading.slice(0, -4)
-    : withoutLeading
+  let start = 0
+  while (start < rawPath.length && rawPath[start] === '/') start += 1
+  const trimmedPath = trimEndChars(rawPath.slice(start), '/')
+  const withoutGit = trimmedPath.endsWith('.git')
+    ? trimmedPath.slice(0, -4)
+    : trimmedPath
   const rawSegments = withoutGit.split('/').filter((s) => s.length > 0)
   if (rawSegments.length < 2) {
     throw new BadRequestError('git remote URL must include an owner/group and repository name')

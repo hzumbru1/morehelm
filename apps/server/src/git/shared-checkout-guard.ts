@@ -11,10 +11,10 @@
  * mutex so overlapping commits, pushes, pulls, or branch switches cannot race
  * on `.git/index.lock`.
  */
-import { realpath } from 'node:fs/promises'
+import { trimEndChars } from '@morehelm/shared'
 import { posix, resolve, win32 } from 'node:path'
 import type { DeviceGit } from '../device/git-exec.js'
-import { runBin } from '../device/git-local.js'
+import { resolveLocalGitCheckoutRoot } from '../device/git-local.js'
 import type { ActiveRun, RunRegistry } from '../runs.js'
 import { ConflictError } from '../tenancy.js'
 
@@ -54,16 +54,26 @@ function isWindowsPath(rawPath: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(rawPath) || rawPath.startsWith('\\\\')
 }
 
+function trimTrailingPathSeparators(value: string, minLength: number): string {
+  let end = value.length
+  while (end > minLength) {
+    const ch = value[end - 1]
+    if (ch === '/' || ch === '\\') end -= 1
+    else break
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
 /** Normalize a remote or local path string without touching the filesystem. */
 export function normalizeCheckoutPath(rawPath: string): string {
   const trimmed = rawPath.trim()
   if (!trimmed) return ''
   if (isWindowsPath(trimmed)) {
     const norm = win32.normalize(trimmed)
-    return norm.length > 3 ? norm.replace(/[\\/]+$/, '') : norm
+    return trimTrailingPathSeparators(norm, 3)
   }
   const norm = posix.normalize(trimmed.replace(/\\/g, '/'))
-  return norm.length > 1 ? norm.replace(/\/+$/, '') : norm
+  return norm.length > 1 ? trimEndChars(norm, '/') || '/' : norm
 }
 
 /** Canonical comparison key (case-folded on Windows drive paths). */
@@ -73,21 +83,14 @@ export function checkoutComparisonKey(canonicalRoot: string): string {
   return isWindowsPath(normalized) ? normalized.toLowerCase() : normalized
 }
 
-async function safeLocalRealpath(targetPath: string): Promise<string> {
-  const abs = resolve(targetPath)
-  try {
-    return await realpath(abs)
-  } catch {
-    return abs
-  }
-}
-
 /**
  * Resolve a directory path to the canonical root of its git checkout/worktree.
  *
  * Uses `git rev-parse --show-toplevel` (NEVER `--git-common-dir`):
  * - Subdirectories inside a repo collapse to the repo's checkout root.
- * - Symlinks pointing to a repo or subdirectory collapse via `realpath`.
+ * - Symlinks pointing to a repo or subdirectory collapse via `realpath`
+ *   inside `resolveLocalGitCheckoutRoot` (which also enforces
+ *   `MOREHELM_WORKSPACE_ROOT`).
  * - Separate `git worktree` checkouts (whether sibling or nested inside
  *   `.worktrees/`) each return their OWN toplevel and therefore NEVER collide
  *   with the main checkout or with each other.
@@ -99,18 +102,22 @@ export async function resolveCanonicalCheckoutRoot(
   if (!raw) return ''
 
   if (input.kind === 'local') {
-    const resolvedDir = await safeLocalRealpath(raw)
-    try {
-      const top = input.git
-        ? await input.git(['rev-parse', '--show-toplevel'])
-        : await runBin('git', ['rev-parse', '--show-toplevel'], resolvedDir, 'read')
-      if (top.exitCode === 0 && top.stdout.trim()) {
-        return await safeLocalRealpath(top.stdout.trim())
+    if (input.git) {
+      try {
+        const top = await input.git(['rev-parse', '--show-toplevel'])
+        if (top.exitCode === 0 && top.stdout.trim()) {
+          const line = top.stdout.trim().split(/\r?\n/)[0]?.trim()
+          if (line) return normalizeCheckoutPath(line)
+        }
+      } catch {
+        // Fall through to workspace-bounded local resolution.
       }
-    } catch {
-      // Not a git repository or unreadable; fall back to the resolved path.
     }
-    return resolvedDir
+    try {
+      return await resolveLocalGitCheckoutRoot(raw)
+    } catch {
+      return normalizeCheckoutPath(resolve(raw))
+    }
   }
 
   // Remote Open Terminal device: ask git on the device for `--show-toplevel`

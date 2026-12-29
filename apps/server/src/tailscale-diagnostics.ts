@@ -10,6 +10,7 @@
  * auth keys (`tskey-*`) or node credentials can never leak into API responses,
  * CLI output, or advisor prompts.
  */
+import { trimEndChars } from '@morehelm/shared'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
@@ -111,7 +112,9 @@ export function resolveTailscaleBinaryCandidates(
       env.LOCALAPPDATA,
     ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     for (const root of roots) {
-      const cleaned = root.replace(/[\\/]+$/, '')
+      let end = root.length
+      while (end > 0 && (root[end - 1] === '/' || root[end - 1] === '\\')) end -= 1
+      const cleaned = root.slice(0, end)
       raw.push(`${cleaned}\\Tailscale\\tailscale.exe`)
     }
     raw.push('tailscale.exe', 'tailscale')
@@ -127,7 +130,7 @@ function isAbsoluteCandidate(candidate: string): boolean {
 
 function sanitizeDnsName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
-  const cleaned = raw.trim().replace(/\.+$/, '').toLowerCase()
+  const cleaned = trimEndChars(raw.trim(), '.').toLowerCase()
   if (!cleaned || !SAFE_DNS_NAME_RE.test(cleaned)) return null
   return cleaned
 }

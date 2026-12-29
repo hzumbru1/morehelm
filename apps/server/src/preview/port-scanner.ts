@@ -7,6 +7,7 @@
  * PID, process name, listening port, optional workspace root, and process group
  * so it NEVER terminates the hub, its supervisor, a shell, or an AI agent/runtime.
  */
+import { trimEndChars } from '@morehelm/shared'
 import { execFile } from 'node:child_process'
 import { readlink } from 'node:fs/promises'
 import { basename, posix, win32 } from 'node:path'
@@ -235,14 +236,24 @@ function parseHostPort(endpoint: string): { host: string; port: number } | null 
   return { host, port }
 }
 
+function trimTrailingSeparators(value: string, minLength: number): string {
+  let end = value.length
+  while (end > minLength) {
+    const ch = value[end - 1]
+    if (ch === '/' || ch === '\\') end -= 1
+    else break
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
 function normalizeDisplayPath(p: string): string {
   const trimmed = p.trim()
   if (!trimmed) return ''
   if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
-    return win32.normalize(trimmed).replace(/[\\/]+$/, '').toLowerCase()
+    return trimTrailingSeparators(win32.normalize(trimmed), 3).toLowerCase()
   }
   const norm = posix.normalize(trimmed.replace(/\\/g, '/'))
-  return norm.length > 1 ? norm.replace(/\/+$/, '') : norm
+  return norm.length > 1 ? trimEndChars(norm, '/') || '/' : norm
 }
 
 function isPathInsideWorkspace(candidateCwd: string, workspacePath: string): boolean {

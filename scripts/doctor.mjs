@@ -24,6 +24,12 @@ const execFileAsync = promisify(execFile)
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SAFE_DNS_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
 
+function trimTrailingChars(value, chars) {
+  let end = value.length
+  while (end > 0 && chars.includes(value[end - 1])) end -= 1
+  return end === value.length ? value : value.slice(0, end)
+}
+
 function resolveTailscaleCandidates(platform, env) {
   const raw = []
   if (platform === 'darwin') {
@@ -36,7 +42,7 @@ function resolveTailscaleCandidates(platform, env) {
   } else if (platform === 'win32') {
     for (const root of [env.ProgramFiles, env.ProgramW6432, env['ProgramFiles(x86)'], env.LOCALAPPDATA]) {
       if (typeof root === 'string' && root.trim()) {
-        raw.push(`${root.replace(/[\\/]+$/, '')}\\Tailscale\\tailscale.exe`)
+        raw.push(`${trimTrailingChars(root, '/\\')}\\Tailscale\\tailscale.exe`)
       }
     }
     raw.push('tailscale.exe', 'tailscale')
@@ -156,7 +162,7 @@ async function inspectTailscaleHttps(env, deps = {}) {
   }
 
   const selfObj = parsed?.Self && typeof parsed.Self === 'object' ? parsed.Self : {}
-  const rawDns = typeof selfObj.DNSName === 'string' ? selfObj.DNSName.trim().replace(/\.+$/, '').toLowerCase() : ''
+  const rawDns = typeof selfObj.DNSName === 'string' ? trimTrailingChars(selfObj.DNSName.trim(), '.').toLowerCase() : ''
   const dnsName = rawDns && SAFE_DNS_NAME_RE.test(rawDns) ? rawDns : null
   const capMap = selfObj.CapMap && typeof selfObj.CapMap === 'object' ? selfObj.CapMap : {}
   const hasCap =
