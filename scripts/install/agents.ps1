@@ -98,10 +98,20 @@ function Install-Agents([string]$RootPath, [string]$Node, [switch]$WithCodex, [s
                 Write-Warning 'The Codex adapter could not be installed; re-run the installer to try again.'
             }
         }
-        # Gemini CLI speaks native ACP (`gemini --acp`). Use the installed CLI when present,
-        # or install pinned @google/gemini-cli under <root>\agents\gemini when -WithGemini is set.
+        # Gemini CLI speaks native ACP (`gemini --acp`). When npm installed a
+        # `.cmd` shim (e.g. %APPDATA%\npm\gemini.cmd), invoke its JS bundle
+        # directly with node.exe so Open Terminal never spawns a cmd.exe wrapper.
         if ($gemini) {
-            $agents['gemini'] = @{ name = 'Gemini'; command = "$(& $quoted $gemini) --acp" }
+            $geminiJs = if ($gemini -like '*.cmd') {
+                Join-Path (Split-Path -Parent $gemini) 'node_modules\@google\gemini-cli\bundle\gemini.js'
+            } else {
+                $null
+            }
+            if ($geminiJs -and (Test-Path -LiteralPath $geminiJs -PathType Leaf)) {
+                $agents['gemini'] = @{ name = 'Gemini'; command = "$(& $quoted $Node) $(& $quoted $geminiJs) --acp" }
+            } else {
+                $agents['gemini'] = @{ name = 'Gemini'; command = "$(& $quoted $gemini) --acp" }
+            }
         } elseif ($WithGemini -or (Test-Path -LiteralPath (Join-Path $RootPath 'agents\gemini'))) {
             $entry = Install-GeminiCli $RootPath $GeminiCliVersion $npm
             if ($entry) {

@@ -668,4 +668,8 @@ test('agents.ps1 and install.ps1 support Gemini CLI (--acp) with -WithGemini and
   assert.match(agentsSource, /\$agents\.Remove\('gemini'\)/)
   assert.match(agentsSource, /@google\/gemini-cli/)
   assert.match(agentsSource, /--acp/)
+  // Windows global npm installs produce a `.cmd` shim; resolve its JS bundle so node.exe runs directly.
+  assert.match(agentsSource, /\$gemini\s+-like\s+'\*\.cmd'/)
+  assert.match(agentsSource, /node_modules\\@google\\gemini-cli\\bundle\\gemini\.js/)
+  assert.match(agentsSource, /\$\(& \$quoted \$Node\) \$\(& \$quoted \$geminiJs\) --acp/)
 })
