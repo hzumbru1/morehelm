@@ -67,8 +67,11 @@ interface Model3dWorkspaceProps {
   currentUserId?: string
   /** Phones show the model or the chat, not both. */
   chatOpen: boolean
+  /** Desktop shows the chat rail beside the model until hidden. */
+  desktopChatOpen: boolean
   chatNeedsYou: boolean
   onToggleChat: () => void
+  onToggleDesktopChat: () => void
   onClose: () => void
   /** The model got a new version here, so the chat's own list of models is out of date. */
   onRebuilt: () => void
@@ -86,8 +89,10 @@ export function Model3dWorkspace({
   refreshKey,
   currentUserId,
   chatOpen,
+  desktopChatOpen,
   chatNeedsYou,
   onToggleChat,
+  onToggleDesktopChat,
   onClose,
   onRebuilt,
   onSelect,
@@ -524,8 +529,25 @@ export function Model3dWorkspace({
             ))}
           </Select>
         ) : null}
-        <Button variant={chatNeedsYou ? 'primary' : 'secondary'} size="sm" className="model3d-workspace-chat" onClick={onToggleChat}>
-          {chatOpen ? 'Model' : chatNeedsYou ? 'Chat needs you' : 'Chat'}
+        <Button
+          variant={!desktopChatOpen && chatNeedsYou ? 'primary' : 'secondary'}
+          size="sm"
+          className="model3d-workspace-chat-desktop"
+          aria-pressed={desktopChatOpen}
+          onClick={onToggleDesktopChat}
+        >
+          <Icon name="panel-right" size={14} />
+          {desktopChatOpen ? 'Hide chat' : chatNeedsYou ? 'Chat needs you' : 'Show chat'}
+        </Button>
+        <Button
+          variant={chatNeedsYou && !chatOpen ? 'primary' : 'secondary'}
+          size="sm"
+          className="model3d-workspace-chat"
+          aria-pressed={chatOpen}
+          onClick={onToggleChat}
+        >
+          <Icon name="message" size={14} />
+          {chatOpen ? 'Model' : chatNeedsYou ? 'Chat needs you' : 'Show chat'}
         </Button>
       </header>
       {detail ? (

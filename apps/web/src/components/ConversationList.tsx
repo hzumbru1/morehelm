@@ -90,6 +90,7 @@ export interface ConversationListProps {
   onOpenProject: (id: string) => void
   onNewChatInProject?: (projectId: string) => void
   onProjectsChanged: () => void
+  onProjectDeleted?: (projectId: string) => void
   selectedId: string | null
   onSelect: (id: string) => void
   /** True when the list shows archived conversations instead of active ones. */
@@ -123,6 +124,7 @@ export function ConversationList({
   onOpenProject,
   onNewChatInProject,
   onProjectsChanged,
+  onProjectDeleted,
   selectedId,
   onSelect,
   archivedView,
@@ -605,6 +607,7 @@ export function ConversationList({
           onOpenProject={onOpenProject}
           onNewChatInProject={onNewChatInProject}
           onProjectsChanged={onProjectsChanged}
+          onProjectDeleted={onProjectDeleted}
         />
       </div>
 

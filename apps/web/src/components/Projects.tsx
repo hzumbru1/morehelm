@@ -28,7 +28,20 @@ import { ProjectSharingDialog } from './ProjectSharing.js'
 import { ProjectCommandsCard } from './ProjectCommands.js'
 import type { ChatStatus } from '../chat-status.js'
 import { resolveProjectStatusDot } from '../ux-wave2.js'
-import { Banner, Button, ButtonGroup, EmptyState, Icon, SectionCard, StatusDot, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  Dialog,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  EmptyState,
+  Icon,
+  SectionCard,
+  StatusDot,
+  Tag,
+} from '../ui/index.js'
 
 /** The heading of a sidebar section, which opens and closes it. */
 export function SidebarSectionToggle({
@@ -68,8 +81,10 @@ interface ProjectsPanelProps {
   activeProjectId: string | null
   onOpenProject: (id: string) => void
   onNewChatInProject?: (projectId: string) => void
-  /** Re-fetch the project list (after create). */
+  /** Re-fetch the project list (after create, rename, or delete). */
   onProjectsChanged: () => void
+  /** Called after deleting a project so chats refresh and any open project pane closes. */
+  onProjectDeleted?: (projectId: string) => void
 }
 
 export function ProjectsPanel({
@@ -82,6 +97,7 @@ export function ProjectsPanel({
   onOpenProject,
   onNewChatInProject,
   onProjectsChanged,
+  onProjectDeleted,
 }: ProjectsPanelProps) {
   // Until someone opens or closes it, the section is open when there are projects.
   const [sectionChoice, setSectionOpen] = useState<boolean | null>(null)
@@ -105,6 +121,48 @@ export function ProjectsPanel({
   const [createDescription, setCreateDescription] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState('')
+  const [renameTarget, setRenameTarget] = useState<Project | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+
+  async function handleSaveProjectRename() {
+    if (!renameTarget || actionBusy) return
+    const trimmed = renameDraft.trim()
+    if (!trimmed) {
+      setActionError('Project name cannot be empty')
+      return
+    }
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await updateProject(renameTarget.id, { name: trimmed })
+      setRenameTarget(null)
+      onProjectsChanged()
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  async function handleConfirmProjectDelete() {
+    if (!deleteTarget || actionBusy) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      const deletedId = deleteTarget.id
+      await deleteProject(deletedId)
+      setDeleteTarget(null)
+      onProjectsChanged()
+      onProjectDeleted?.(deletedId)
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setActionBusy(false)
+    }
+  }
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -228,22 +286,6 @@ export function ProjectsPanel({
                           {project.attachmentCount === 1 ? 'file' : 'files'} · {project.shared ? 'Shared' : 'Private'}
                         </span>
                       </button>
-                      {onNewChatInProject ? (
-                        <span className="sidebar-project-count-slot">
-                          <span className="sidebar-project-count-num" aria-hidden="true">
-                            {chats.length}
-                          </span>
-                          <button
-                            type="button"
-                            className="sidebar-project-add-btn"
-                            aria-label={`New chat in ${project.name}`}
-                            title={`New chat in ${project.name}`}
-                            onClick={() => onNewChatInProject(project.id)}
-                          >
-                            <Icon name="plus" size={13} />
-                          </button>
-                        </span>
-                      ) : null}
                       <button
                         type="button"
                         className="sidebar-filter-btn"
@@ -253,6 +295,58 @@ export function ProjectsPanel({
                       >
                         Open
                       </button>
+                      <DropdownMenu
+                        align="end"
+                        side="bottom"
+                        ariaLabel={`Actions for project ${project.name}`}
+                        trigger={
+                          <button
+                            type="button"
+                            className="sidebar-conv-more"
+                            aria-label={`Actions for project ${project.name}`}
+                            title="Project actions"
+                          >
+                            ⋯
+                          </button>
+                        }
+                      >
+                        <DropdownMenuItem onSelect={() => onOpenProject(project.id)}>
+                          Open project
+                        </DropdownMenuItem>
+                        {onNewChatInProject ? (
+                          <DropdownMenuItem onSelect={() => onNewChatInProject(project.id)}>
+                            New chat in project
+                          </DropdownMenuItem>
+                        ) : null}
+                        {project.access !== 'use' ? (
+                          <DropdownMenuItem
+                            disabled={actionBusy}
+                            onSelect={() => {
+                              setActionError('')
+                              setRenameDraft(project.name)
+                              setRenameTarget(project)
+                            }}
+                          >
+                            Rename…
+                          </DropdownMenuItem>
+                        ) : null}
+                        {project.access === 'manage' ? (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              danger
+                              disabled={actionBusy}
+                              onSelect={() => {
+                                setActionError('')
+                                setDeleteTarget(project)
+                              }}
+                            >
+                              <Icon name="trash" size={14} />
+                              Delete project…
+                            </DropdownMenuItem>
+                          </>
+                        ) : null}
+                      </DropdownMenu>
                     </div>
                     {!open ? null : chats.length > 0 ? (
                       <ul
@@ -273,6 +367,103 @@ export function ProjectsPanel({
           )}
         </div>
       ) : null}
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !actionBusy) {
+            setRenameTarget(null)
+            setActionError('')
+          }
+        }}
+        title="Rename project"
+        ariaLabel="Rename project"
+        size="sm"
+        footer={
+          renameTarget ? (
+            <>
+              <Button
+                variant="ghost"
+                disabled={actionBusy}
+                onClick={() => {
+                  setRenameTarget(null)
+                  setActionError('')
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={actionBusy || !renameDraft.trim()}
+                onClick={() => void handleSaveProjectRename()}
+              >
+                {actionBusy ? 'Saving…' : 'Save'}
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleSaveProjectRename()
+          }}
+        >
+          <div className="field">
+            <label htmlFor="project-rename-input">Name</label>
+            <input
+              id="project-rename-input"
+              type="text"
+              maxLength={120}
+              value={renameDraft}
+              onChange={(event) => setRenameDraft(event.target.value)}
+              autoFocus
+            />
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !actionBusy) {
+            setDeleteTarget(null)
+            setActionError('')
+          }
+        }}
+        title={deleteTarget ? `Delete “${deleteTarget.name}”?` : 'Delete project'}
+        ariaLabel="Confirm project deletion"
+        size="sm"
+        footer={
+          deleteTarget ? (
+            <>
+              <Button
+                variant="ghost"
+                disabled={actionBusy}
+                onClick={() => {
+                  setDeleteTarget(null)
+                  setActionError('')
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                disabled={actionBusy}
+                onClick={() => void handleConfirmProjectDelete()}
+              >
+                {actionBusy ? 'Deleting…' : 'Delete project'}
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
+        <p className="small chat-dialog-copy">
+          Chats inside this project stay in your Chats list; project files will be removed.
+        </p>
+      </Dialog>
     </section>
   )
 }
