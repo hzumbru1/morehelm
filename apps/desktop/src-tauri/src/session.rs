@@ -23,12 +23,13 @@
 //!   only in the webview cookie store (also persistent across restarts).
 
 use cookie::{Cookie, SameSite};
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use url::{Host, Url};
 
 use crate::config::{load_config, normalize_hub_url, resolve_hub_url, save_config};
+pub(crate) use crate::hub_url::hub_client;
 use crate::updater::updater_configured;
 
 /// Name of the hub session cookie (`apps/server/src/auth.ts`).
@@ -79,14 +80,6 @@ fn keychain_entry(hub: &Url) -> Result<keyring::Entry, String> {
 /// validation round-trip happens here.
 pub fn stored_session_token(hub: &Url) -> Option<String> {
     keychain_entry(hub).ok()?.get_password().ok()
-}
-
-pub(crate) fn hub_client() -> Result<Client, String> {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent(concat!("MoreHelm-Desktop/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("cannot build HTTP client: {e}"))
 }
 
 fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {

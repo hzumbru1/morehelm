@@ -15,6 +15,8 @@ use tauri_plugin_autostart::AutoLaunchManager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 use url::Url;
 
+pub use crate::hub_url::normalize_hub_url;
+
 use crate::local_agent::assert_authorized_caller;
 use crate::quick_entry::{quick_entry_shortcut, QUICK_ENTRY_SHORTCUT_LABEL};
 use crate::screenshot::{screenshot_shortcut, SCREENSHOT_SHORTCUT_LABEL};
@@ -104,33 +106,6 @@ pub fn save_config(app: &AppHandle, config: &DesktopConfig) -> Result<(), String
     let text =
         serde_json::to_string_pretty(config).map_err(|e| format!("cannot serialize config: {e}"))?;
     std::fs::write(&path, text).map_err(|e| format!("cannot write config file: {e}"))
-}
-
-/// Validate and normalize a user-supplied hub URL.
-///
-/// Accepts only `http://` / `https://` origins, rejects embedded credentials,
-/// and drops any path/query/fragment — the shell always opens the hub root.
-pub fn normalize_hub_url(raw: &str) -> Result<Url, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("enter a hub URL".to_string());
-    }
-    let mut url = Url::parse(trimmed).map_err(|_| format!("not a valid URL: {trimmed}"))?;
-    match url.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(format!(
-                "hub URL must use http:// or https://, not {other}://"
-            ))
-        }
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("hub URL must not contain credentials".to_string());
-    }
-    url.set_path("/");
-    url.set_query(None);
-    url.set_fragment(None);
-    Ok(url)
 }
 
 /// The hub URL the shell should use, if one is configured.

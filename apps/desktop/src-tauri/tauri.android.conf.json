@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "dev.morehelm.android",
+  "build": {
+    "beforeBuildCommand": null,
+    "beforeDevCommand": null,
+    "devUrl": null
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "fileAssociations": []
+  }
+}

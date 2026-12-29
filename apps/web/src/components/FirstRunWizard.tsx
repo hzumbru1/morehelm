@@ -25,6 +25,7 @@ import {
 import { copyText } from '../clipboard.js'
 import { plainConnectError } from '../connect-error.js'
 import { missingPrograms } from '../device-state.js'
+import { isMoreHelmDesktop } from '../desktop-bridge.js'
 import {
   Banner,
   Button,
@@ -131,9 +132,7 @@ interface TauriWindow {
 
 /** True when the SPA is running inside the MoreHelm Tauri desktop shell. */
 export function isTauriDesktop(): boolean {
-  if (typeof window === 'undefined') return false
-  const w = window as unknown as TauriWindow
-  return Boolean(w.__TAURI_INTERNALS__?.invoke || w.__TAURI__?.core?.invoke)
+  return isMoreHelmDesktop()
 }
 
 function formatTauriBridgeError(err: unknown): { message: string; outdatedShell: boolean } {

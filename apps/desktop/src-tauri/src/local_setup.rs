@@ -11,9 +11,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use url::Url;
 
-use crate::config::normalize_hub_url;
+use crate::hub_url::{hub_answers, normalize_hub_url};
 use crate::local_agent::assert_authorized_caller;
-use crate::session::hub_client;
 
 /// The installer that ships inside the app, so it matches this build.
 const INSTALL_SCRIPT: &str = include_str!("../../../../scripts/install/install.sh");
@@ -30,20 +29,6 @@ pub struct InstalledHub {
     hub_url: String,
     /// The installer prints this once; the first account needs it.
     setup_token: Option<String>,
-}
-
-async fn hub_answers(hub: &Url) -> Result<(), String> {
-    let url = hub.join("health").map_err(|e| format!("bad hub URL: {e}"))?;
-    let response = hub_client()?
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| format!("No answer from {hub}. Check the address, and that the hub is running."))?;
-    let body: serde_json::Value = response.json().await.unwrap_or_default();
-    if body["name"] != "morehelm" {
-        return Err(format!("Something answered at {hub}, but it is not a MoreHelm hub."));
-    }
-    Ok(())
 }
 
 /// Refuse to install over a setup this app did not start: a re-run of the
