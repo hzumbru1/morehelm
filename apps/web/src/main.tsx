@@ -3,6 +3,7 @@ import { App } from './App.js'
 import { QuickEntry } from './components/QuickEntry.js'
 import { isQuickEntrySearch } from './quick-entry.js'
 import './styles.css'
+import './styles/agent-browser.css'
 
 const container = document.getElementById('root')
 if (!container) throw new Error('morehelm web: missing #root element')

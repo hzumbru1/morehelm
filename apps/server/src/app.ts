@@ -150,6 +150,13 @@ import { registerDiagnosticsRoutes } from './routes/diagnostics.js'
 import type { TailscaleCommandRunner } from './tailscale-diagnostics.js'
 import { registerTerminalRoutes } from './routes/terminal.js'
 import { registerBrowserRoutes } from './routes/browser.js'
+import { registerAgentBrowserRoutes } from './routes/agent-browser.js'
+import {
+  createAgentBrowserMcpRegistry,
+  createAgentBrowserService,
+  type AgentBrowserMcpRegistry,
+  type AgentBrowserService,
+} from './agent-browser/index.js'
 import { registerDesktopRoutes } from './routes/desktop.js'
 import { registerDesktopStreamRoutes } from './routes/desktop-stream.js'
 import { registerComputerUseRoutes } from './routes/computer-use.js'
@@ -276,6 +283,10 @@ export interface BuildAppOptions {
   browserBridge?: BrowserBridgeRegistry
   /** Optional command timeout override for Chrome browser-bridge tests (ms). */
   browserBridgeCommandTimeoutMs?: number
+  /** Optional built-in Agent Browser service override (tests). */
+  agentBrowser?: AgentBrowserService
+  /** Optional built-in Agent Browser MCP grant registry override (tests). */
+  agentBrowserMcp?: AgentBrowserMcpRegistry
   /** Optional run-scoped 3D CAD MCP registry override (tests). */
   cadMcp?: CadMcpRegistry
   /** Optional sandboxed 3D CAD runner override (tests). */
@@ -402,6 +413,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   let cancelLiveRuns: (() => Promise<CancelAllResult>) | null = null
   let stopArtifactCollab: (() => void) | null = null
   let stopBrowserBridge: (() => void) | null = null
+  let stopAgentBrowser: (() => Promise<void>) | null = null
   let stopCadMcp: (() => void) | null = null
   const acpSessionPool = options.acpSessionPool ?? createAcpSessionPool<AcpSession>()
   // A backlog persisted before the last shutdown (or crash) resumes
@@ -414,6 +426,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopDeviceGrantSweeper?.()
     stopArtifactCollab?.()
     stopBrowserBridge?.()
+    if (stopAgentBrowser) await stopAgentBrowser().catch(() => undefined)
     stopCadMcp?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
@@ -544,6 +557,16 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       browserBridge.revokeAll()
       revokeAllBrowserBridgeGrants()
     }
+    const agentBrowser =
+      options.agentBrowser ??
+      createAgentBrowserService(
+        options.mcpDnsLookup ? { lookup: options.mcpDnsLookup } : undefined,
+      )
+    const agentBrowserMcp = options.agentBrowserMcp ?? createAgentBrowserMcpRegistry()
+    stopAgentBrowser = async () => {
+      agentBrowserMcp.revokeAll()
+      await agentBrowser.disposeAll()
+    }
     const cadMcp = options.cadMcp ?? createCadMcpRegistry()
     const cadRunner = options.cadRunner ?? createCadRunner()
     stopCadMcp = () => {
@@ -610,6 +633,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       ...(options.keepAwake ? { keepAwake: options.keepAwake } : {}),
       computerUse,
       browserBridge,
+      agentBrowser,
+      agentBrowserMcp,
       cadMcp,
       ...(options.cadRunner ? { cadRunnerAvailable: true } : {}),
       connectorProxy,
@@ -666,6 +691,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         computerUse.revokeAll('revoked')
         browserBridge.revokeAll()
         revokeAllBrowserBridgeGrants()
+        agentBrowserMcp.revokeAll()
+        await agentBrowser.disposeAll().catch(() => undefined)
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -686,6 +713,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         computerUse.revokeAll('revoked')
         browserBridge.revokeAll()
         revokeAllBrowserBridgeGrants()
+        agentBrowserMcp.revokeAll()
+        await agentBrowser.disposeAll().catch(() => undefined)
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -713,6 +742,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         disposeSessionsForUser: async (orgId: string, userId: string) => {
           chatHandle.disconnectOrgUser(orgId, userId)
           artifactCollab.disconnectOrgUser(orgId, userId)
+          await agentBrowser.closeSessionsForUser(orgId, userId).catch(() => 0)
           return ephemeral.disposeSessionsForUser(orgId, userId)
         },
         disposeSessionsForUserOnDevice: ephemeral.disposeSessionsForUserOnDevice,
@@ -783,6 +813,9 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerDiagnosticsRoutes(instance, db, { tailscaleRunner: options.tailscaleRunner })
     registerTerminalRoutes(instance, db)
     registerBrowserRoutes(instance, db)
+    registerAgentBrowserRoutes(instance, db, agentBrowser, agentBrowserMcp, {
+      enforceLegalAcceptance,
+    })
     registerDesktopRoutes(instance, db)
     registerComputerUseRoutes(instance, db, computerUse, { enforceLegalAcceptance })
     registerBrowserBridgeRoutes(instance, db, browserBridge, {

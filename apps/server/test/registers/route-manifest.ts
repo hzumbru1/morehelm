@@ -601,4 +601,20 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/cad.ts
   route('DELETE', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s morehelm-cad MCP handle.'),
   route('POST', '/api/cad/mcp', 'computer-use-grant', 'Run-scoped bearer grant for morehelm-cad MCP tools (cad_run_build123d, cad_ingest_model); live re-checks membership, recovery, terms, conversation ownership, and device access.'),
+
+  // routes/agent-browser.ts
+  session('GET', '/api/agent-browser/availability', 'Report whether a local Chromium/Chrome/Edge/Brave binary is available for the built-in Agent Browser (never exposes binary paths).'),
+  session('GET', '/api/agent-browser/sessions', 'List the signed-in caller\'s own active ephemeral Agent Browser sessions.'),
+  session('POST', '/api/agent-browser/sessions', 'Launch an isolated ephemeral Agent Browser session owned strictly by the signed-in caller (rate-limited, SSRF-guarded).'),
+  session('GET', '/api/agent-browser/sessions/:id', 'Read metadata and takeover state for one of the caller\'s own Agent Browser sessions.'),
+  session('GET', '/api/agent-browser/sessions/:id/stream', 'Authenticated SSE live viewport screencast, cursor, and status stream for one of the caller\'s own Agent Browser sessions.'),
+  session('POST', '/api/agent-browser/sessions/:id/navigate', 'Navigate one of the caller\'s own Agent Browser sessions after SSRF and scheme validation.'),
+  session('POST', '/api/agent-browser/sessions/:id/nav-action', 'Navigate back, forward, or reload inside one of the caller\'s own Agent Browser sessions.'),
+  session('POST', '/api/agent-browser/sessions/:id/takeover', 'Transfer live control of one of the caller\'s own Agent Browser sessions to the human user.'),
+  session('POST', '/api/agent-browser/sessions/:id/handback', 'Hand live control of one of the caller\'s own Agent Browser sessions back to the agent and wake any pending takeover request.'),
+  session('POST', '/api/agent-browser/sessions/:id/input', 'Forward human mouse, wheel, keyboard, or text input into one of the caller\'s own Agent Browser sessions while in human takeover mode.'),
+  session('GET', '/api/agent-browser/sessions/:id/console', 'Read recent ephemeral console messages for one of the caller\'s own Agent Browser sessions.'),
+  session('DELETE', '/api/agent-browser/sessions/:id', 'Close one of the caller\'s own Agent Browser sessions, terminate its browser process, and wipe its temp profile.'),
+  route('DELETE', '/api/agent-browser/mcp', 'computer-use-grant', 'Run-scoped bearer grant revoking the agent\'s morehelm-browser MCP handle.'),
+  route('POST', '/api/agent-browser/mcp', 'computer-use-grant', 'Run-scoped bearer grant for morehelm-browser MCP tools; enforces SSRF guard, Plan mode, password refusal, untrusted framing, and ephemeral-only storage.'),
 ]
