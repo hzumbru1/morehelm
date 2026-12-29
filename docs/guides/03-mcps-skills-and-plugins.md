@@ -1,72 +1,107 @@
-# 03 — Org-Managed MCPs, Skills & Plugin Bundles
+# 03 — Subscriptions, One-Click Apps, Org MCPs, Skills & Plugin Bundles
 
-> **Jump to:** [Org-managed MCPs & per-user credentials](#1-org-managed-mcps--per-user-credentials) · [Org Skills (`SKILL.md`) & Plugin Bundles](#2-org-skills-skillmd--plugin-bundles) · [Member self-sync & per-chat toggles](#3-member-self-sync--per-chat-overrides)
+> **Jump to:** [Your subscriptions (Claude, Codex, Gemini)](#1-your-subscriptions-claude-codex--gemini-cli) · [One-click Remote MCP Connect (OAuth 2.1 DCR) & Apps](#2-one-click-remote-mcp-connect-oauth-21-dcr--app-connectors) · [Org MCPs, `.mcpb` allow-lists & sealed credentials](#3-org-managed-mcps-mcpb-allow-lists--per-user-credentials) · [Org Skills (`SKILL.md`) & Plugin Bundles](#4-org-skills-skillmd--plugin-bundles) · [Member self-sync & per-chat toggles](#5-member-self-sync--per-chat-overrides)
 
 ---
 
-## 1. Org-Managed MCPs & Per-User Credentials
+## 1. Your Subscriptions (Claude, Codex & Gemini CLI)
+
+If you already pay for a personal **Claude** (Pro/Max), **ChatGPT / Codex**, or **Google Gemini** subscription, MoreHelm lets you optionally pair those CLIs directly on your own computer — with **zero** CLI credentials ever uploaded to or stored on the hub.
+
+![Settings Providers and models view showing Your subscriptions for Claude, Codex, and Gemini CLI alongside cloud and local model servers](images/17-subscriptions-providers.png)
+
+### How Personal Subscription Pairing Works
+1. Open **Settings → Providers & models** and look at **Your subscriptions** at the top of the page.
+2. Each subscription shows its live status on your paired computer (`Active`, `Sign in needed`, or `Not set up`):
+   - **Claude** (`claude-agent-acp` using your local `claude` login)
+   - **Codex** (`codex-acp` using your local `codex login`)
+   - **Gemini** (native `gemini --acp` using your local Google account login)
+3. Click the setup command copy box for any card (newline-separated two-line commands safe for **Windows PowerShell 5.1**, PowerShell 7, CMD, macOS zsh, and Linux bash) and run it on your computer. After signing in, re-run **Connect this computer** (or click **Refresh**) if it does not show up immediately.
+4. Once active, switch seamlessly between **OpenCode**, **Claude**, **Codex**, and **Gemini** in the chat composer — even mid-conversation, with compact delta context handoffs!
+
+> **Strict owner-only privacy:** Personal CLI subscriptions belong strictly to the user who paired that computer. Other workspace members — even teammates with access to a shared computer — never see or invoke your personal Claude, Codex, or Gemini CLI logins.
+
+---
+
+## 2. One-Click Remote MCP Connect (OAuth 2.1 DCR) & App Connectors
+
+Connect popular SaaS tools directly into MoreHelm chats from **Settings → Apps & tools → Apps** with hub-terminated OAuth 2.1 tokens sealed at rest (`AES-256-GCM`) so raw access/refresh tokens never reach agent processes.
+
+![Settings Apps and tools Apps tab showing One-click Remote MCP Connect cards and pre-filled OAuth app setup](images/18-one-click-mcp-apps.png)
+
+### One-Click Connect (No Client ID Needed)
+For Remote MCP servers supporting **OAuth 2.1 Dynamic Client Registration (RFC 9728 / RFC 8414 / RFC 7591)** with **PKCE (`S256`)** and **RFC 8707 resource indicators**, workspace owners/admins can connect in one click without manually registering an OAuth developer app:
+- **Built-in 1-click connectors:** **Notion**, **Linear**, **Atlassian (Jira & Confluence)**, **Figma**, **Sentry**, and **Stripe**.
+- **Custom Remote MCP URL…:** Expand the custom form to register any `https://` OAuth 2.1 Remote MCP endpoint (strict SSRF-validated public HTTPS only, zero embedded credentials).
+
+### Pre-Filled Manual OAuth Setup Links
+For providers that still require creating your own OAuth app in their developer console (such as **Slack**, **GitHub**, **Google Workspace**, and **Microsoft 365**):
+1. Click **Add an app** and pick the provider.
+2. In Step 2 (next to MoreHelm's callback URL), click **`Open setup (pre-filled) ↗`**:
+   - **Slack:** Opens a pre-filled Slack App Manifest with MoreHelm's required scopes and your hub's exact callback URL.
+   - **GitHub:** Opens a pre-filled GitHub OAuth App creation form.
+   - **Google Workspace & Microsoft 365:** Opens the provider's developer console directly alongside exact copy-ready callback URLs.
+3. Paste the resulting Client ID and Client Secret (sealed with `AES-256-GCM`) and click **Connect**.
+
+---
+
+## 3. Org-Managed MCPs, `.mcpb` Allow-Lists & Per-User Credentials
 
 MoreHelm lets workspace **Owners** and **Admins** standardize **Model Context Protocol (MCP)** servers across the entire company while keeping every user's personal OAuth/API credentials strictly isolated and encrypted.
 
-### Defining an Org MCP Server (Owner / Admin)
+### Defining an Org MCP Server & `.mcpb` Device Allow-Lists (Owner / Admin)
 1. Open **Settings → Apps & tools → MCP servers** and choose **Add MCP servers**.
-2. Pick a ready-made one, paste the JSON config the server's own guide gives you, choose a `.mcpb` or `.json` file, or enter a command or address.
-3. A pasted config or file is shown for you to check first, with what it will run. You also choose whether every computer or only some may use it. Nothing is added until you choose **Add to workspace**.
-4. Use **Edit** to change it, make it unavailable, or save settings shared by everyone. MoreHelm seals those with **AES-256-GCM** using `INSTANCE_SECRET_KEY`.
+2. Pick a ready-made starter catalog entry (including Context7, Hugging Face, Unsloth Docs, and Unsloth Studio), paste the JSON config from a server's docs, upload a **`.mcpb`** bundle or `.json` file, or enter a command/URL manually.
+3. Pasted configs and `.mcpb` bundles are shown in a dry-run review screen displaying every command and argument they will run. Choose whether **every computer** or only **specific allowed computers** (`.mcpb` device allow-list) may run it. Nothing is saved until you click **Add to workspace**.
+4. Use **Edit** to adjust settings, toggle availability, or store workspace-shared secrets sealed with **AES-256-GCM** using `INSTANCE_SECRET_KEY`.
 
 ### Per-User Sealed Credentials (Every Member)
-- Each member opens **Settings → Apps & tools → MCP servers** and chooses **Your key** on any server that needs one. **Turn on** then puts the server on their computer.
+- Each member opens **Settings → Apps & tools → MCP servers** and chooses **Your key** on any server that requires a personal credential, then clicks **Turn on** to sync it to their paired computer.
 - Credentials are encrypted at rest with **AES-256-GCM** using per-record nonces and are never readable by other members or written to `audit_events`.
 
 ---
 
-## 2. Org Skills (`SKILL.md`) & Plugin Bundles
+## 4. Org Skills (`SKILL.md`) & Plugin Bundles
 
 Beyond raw tools, teams rely on reusable SOPs, coding conventions, and domain prompts packaged as **`SKILL.md`** files and **Plugin Bundles** (grouping skills + MCP presets + instructions into one toggleable unit).
 
-![Settings, Apps & tools page on the Skills tab](images/10-settings-skills-plugins.png)
+![Settings Apps and tools page on the Skills tab](images/10-settings-skills-plugins.png)
 
 ### Creating or Importing Org Skills
 1. Open **Settings → Apps & tools → Skills**.
-2. Paste a GitHub link under **Add from a link** (see below), choose **Make one with AI**, choose **New skill** to write one, or use **Add from files** for `SKILL.md` files you already have, **or** import skills automatically from a Git repository in CI via `POST /api/org/skills/import-bundle` so your team's engineering playbooks stay version-controlled.
-3. Keep a skill switched **on** so it can be injected into runs and synced onto paired workstations with SHA-256 drift protection.
+2. Paste a GitHub link under **Add from a link**, choose **Make one with AI**, choose **New skill** to write one, use **Add from files** for existing `SKILL.md` files, or import skills automatically from a Git repository in CI via `POST /api/org/skills/import-bundle`.
+3. Keep a skill switched **on** so it can be mentioned with `@` in chats and synced onto paired workstations with SHA-256 drift protection.
 
 ### Adding Skills and Plugins from a GitHub Link (Owner / Admin)
-The **Skills** and **Plugins** tabs share one box, **Add from a link**. Paste a public GitHub link to any of these:
+The **Skills** and **Plugins** tabs share **Add from a link**. Paste a public GitHub link to:
 
 | Link to | What you get |
 |---|---|
 | A `SKILL.md` file | That skill |
-| A folder or a whole repository | Every `SKILL.md` in it, up to 50 |
-| A plugin (`.claude-plugin/plugin.json`) | Its skills, its commands as skills, and a plugin that groups them |
+| A folder or repository | Every `SKILL.md` in it, up to 50 |
+| A plugin (`.claude-plugin/plugin.json`) | Its skills, commands as skills, and a plugin grouping them |
 | A plugin list (`.claude-plugin/marketplace.json`) | A choice of its plugins, one at a time |
-| A `.mcpb` file under a release's Assets | The normal review on the **MCP servers** tab |
+| A `.mcpb` release asset | Standard security review on the **MCP servers** tab |
 
-1. Choose **Check link**. You see the full text of every skill, the MCP servers a plugin wants and what they run, what is **not** added, and the exact commit it comes from. It warns you about hidden characters, and about links that name a commit or proposed change that someone outside the repository may have written. Nothing is saved yet.
-2. Choose **Add**. MoreHelm saves that same commit, even if the repository changed in the meantime. The skills and the plugin are saved together or not at all. If a name is taken, you are asked before anything is replaced.
-3. MCP servers a plugin wants are added after that, **turned off**. Open **MCP servers**, choose **Edit** and turn on **Available** to use one. A server you already have under the same name is left as it is.
-4. Later, choose **Check for update** next to the skill or plugin. It says **Up to date**, or shows the new version for you to check. A plugin that came without any skills has no update button; paste its link again.
+1. Click **Check link** to inspect the full text of every skill, any MCP servers a plugin requests, what is **not** added (hooks/scripts are excluded), and the exact pinned commit SHA (with warnings for hidden characters or untrusted PR commits).
+2. Click **Add** to save that exact commit atomically. Any MCP servers requested by a plugin start **turned off** until an admin explicitly turns **Available** on.
+3. Click **Check for update** later to review new commits before updating.
 
-Only text is taken over. Hooks, scripts, agents and other files are listed under **Not added**, so a skill that depends on its own scripts will not fully work. Private repositories do not work, because MoreHelm sends GitHub no sign-in. GitHub limits how many links one server can check in an hour.
+> Agents follow a skill's text for everyone in the workspace. Read it before adding it, as you would review code before running it.
 
-> Agents follow a skill's text for everyone in the workspace. Read it before you add it, as you would read a program before you run it.
-
-### Making a Skill with AI
-Choose **Make one with AI** on the **Skills** tab. A new chat opens with a message ready to send, and the agent asks what the skill should do. When it answers with a finished skill, the chat shows a card. Owners and admins choose **Review and add** to get the same check as for a link. Other members see that an owner or admin can add it.
-
-### Grouping Tools into Plugin Bundles
-1. In **Settings → Apps & tools → Plugins**, choose **New plugin** and bundle related org skills and MCP servers (for example: *Engineering Starter Pack*, *Data & Analytics Pack*, or *Security Incident Pack*).
-2. Assign bundles across the workspace so new hires get an identical, approved AI toolkit on Day 1 instead of hand-editing JSON files on every laptop.
+### Making a Skill with AI & Grouping into Plugin Bundles
+- Click **Make one with AI** on the **Skills** tab to draft a `SKILL.md` interactively in chat, then click **Review and add**.
+- Open **Settings → Apps & tools → Plugins → New plugin** to group related skills and MCP servers (e.g. *Engineering Starter Pack* or *Security Incident Pack*) so new teammates get an approved toolkit on Day 1.
 
 ---
 
-## 3. Member Self-Sync & Per-Chat Overrides
+## 5. Member Self-Sync & Per-Chat Overrides
 
-- **One-Click Member Sync:** Members open **Settings → Apps & tools → MCP servers → On your computers** to choose which approved org MCPs, skills (`~/.config/opencode/skills/<slug>/SKILL.md`), and plugin bundles to sync to each Open Terminal workstation (unchecked or admin-disabled servers are cleanly removed with their secrets; local devices attach MCP servers per conversation without syncing).
-- **Per-Chat MCP Toggle:** In any conversation, or before the first message of a new one, click **Tools** in the message box to toggle individual MCP servers on or off for that specific conversation without changing workspace defaults.
-- **Check:** In **Settings → Apps & tools → MCP servers**, **Check** connects once from the computer chosen there and lists the tools the server offers, or says why it failed. A command server asks first, because the check runs its command. It switches nothing on and saves nothing. It uses your saved key. Limits: servers added from a `.mcpb` file have no Check button yet, a command check on a connected computer needs a macOS or Linux computer, a web server check there needs `curl`, and servers that only speak the older SSE transport report an error. A first `npx` run may take longer than the 60-second limit; run the check again.
-- **Governance Enforcement:** Any tool or MCP pattern blocked by **Settings → Workspace → Governance** takes precedence over individual chat toggles.
+- **One-Click Member Sync:** Open **Settings → Apps & tools → MCP servers → On your computers** to choose which approved org MCPs, skills (`~/.config/opencode/skills/<slug>/SKILL.md`), and plugin bundles sync to each Open Terminal computer (unchecked or admin-disabled servers are cleanly removed along with their delivered secrets).
+- **Per-Chat Tools Toggle:** In any chat or new chat, click **Tools** in the composer bottom bar to turn individual MCP servers and connected Apps on or off for that conversation without changing workspace defaults.
+- **Check:** Click **Check** on a server in **MCP servers** to test connectivity from a chosen computer and inspect its available tools without saving changes.
+- **Governance Enforcement:** Any tool or MCP pattern blocked under **Settings → Workspace → Governance** overrides individual chat toggles.
 
 ---
 
-**Previous:** [← 02 — Chat, Folder Picker, Research & Artifacts](02-chat-and-productivity.md) · **Next:** [04 — Enterprise Security: People, Governance, SSO, SCIM 2.0 & 2FA →](04-enterprise-security-sso-scim-2fa.md)
+**Previous:** [← 02 — Chat-First Workspace, Agent Browser, Rich Office Suite & 3D Studio](02-chat-and-productivity.md) · **Next:** [04 — Enterprise Security: People, Governance, SSO, SCIM 2.0 & 2FA →](04-enterprise-security-sso-scim-2fa.md)

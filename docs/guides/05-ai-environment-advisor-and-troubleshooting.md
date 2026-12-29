@@ -10,7 +10,7 @@ You don't need to leave MoreHelm to look up how a feature works:
 
 1. Click **Help & legal (?)** in the sidebar footer → **Setup & help** (or press `Cmd/Ctrl+K` → **Open Setup & help**).
 2. Use the top jump chips (**Searchable guides**, **AI security advisor**, **Setup checklist**, **Remote computers**, **Linked apps & SSO**, **Troubleshooting**) to navigate straight to any section.
-3. Type any keyword (e.g. `HexOS`, `SCIM`, `TOTP`, `MCP`, `folder picker`, `signing`, `SIEM`) or click a category chip (**Setup**, **Chat & Tools**, **MCP & Skills**, **Enterprise Security**, **AI Troubleshooting**) to filter the built-in step-by-step guides instantly.
+3. Type any keyword (e.g. `HexOS`, `SCIM`, `TOTP`, `MCP`, `DCR`, `subscriptions`, `agent browser`, `folder picker`, `signing`, `SIEM`) or click a category chip (**Setup**, **Chat & Tools**, **MCP & Skills**, **Enterprise Security**, **AI Troubleshooting**) to filter the built-in step-by-step guides instantly.
 
 ![Setup and Help view showing Searchable How-To Guides with keyword search and category filters](images/14-help-guides-ai-advisor.png)
 
@@ -43,14 +43,14 @@ You can analyze and troubleshoot your deployment using **any AI model you choose
 1. Click **AI security advisor** in **Setup & help**.
 2. Click **Copy secret-free AI audit prompt** (accent primary button).
 3. Paste it into:
-   - A **local private model** (even inside a MoreHelm Temporary Chat!)
+   - A **local private model** (even inside a MoreHelm Private Chat!)
    - Any AI coding assistant or LLM (or your company's approved enterprise model).
 4. Ask follow-up questions like *"Generate a hardened `docker-compose.yml` for TrueNAS SCALE that fixes all `[WARN]` items"* or *"Walk me through connecting Okta OIDC + SCIM 2.0 step by step."*
 
 ### Workflow 2 — Point an AI Coding / Ops Agent at the Playbook
 If you use any AI coding assistant or operations agent, give it this single instruction:
 
-> *"Read [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](../AGENT-SETUP-SECURITY-TROUBLESHOOT.md), run `npm run doctor -- --json --url https://your-hub.example.com` from the repository root, and help me fix every warning without printing any secrets."*
+> *"Read [`docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md`](../AGENT-SETUP-SECURITY-TROUBLESHOOT.md), run `npm run doctor -- --json --url https://morehelm.example.com` from the repository root, and help me fix every warning without printing any secrets."*
 
 The playbook enforces strict secret hygiene rules and includes decision trees for Docker/TrueNAS permissions, reverse proxy SSE buffering, OIDC callback mismatches, SCIM 401/409 errors, and workstation pairing.
 
@@ -61,16 +61,19 @@ The playbook enforces strict secret hygiene rules and includes decision trees fo
 Run the offline + live health check from the repository root anytime:
 
 ```sh
-npm run doctor -- --json --url https://morehelm.company.internal
+npm run doctor -- --json --url https://morehelm.example.com
 ```
 
 | Issue | Fast Fix |
 | --- | --- |
 | Container `EACCES` on `/data` (TrueNAS / HexOS) | Run `chown -R 1000:1000 /mnt/<pool>/apps/morehelm/data` |
-| Production boot fails on `PUBLIC_URL` | Set `PUBLIC_URL=https://...` and `TRUST_PROXY=1` behind TLS reverse proxy |
-| OIDC login loops or `redirect_uri_mismatch` | Register `<PUBLIC_URL>/api/auth/oidc/callback` and forward `X-Forwarded-Proto: https` |
+| Production boot fails on `PUBLIC_URL` | Set `PUBLIC_URL=https://morehelm.example.com` and `TRUST_PROXY=1` behind TLS reverse proxy |
+| OIDC login or 1-click Remote MCP DCR fails on callback | Register `<PUBLIC_URL>/api/auth/oidc/callback`, ensure `PUBLIC_URL` uses `https://`, and forward `X-Forwarded-Proto: https` |
 | Chat streaming drops after 60s on Nginx | Set `proxy_buffering off;` and `proxy_read_timeout 3600s;` |
 | SCIM returns `401` | Verify Base URL ends in `/api/scim/v2` and header is `Authorization: Bearer ovk_scim_...` |
+| Windows Claude/Codex/Gemini CLI fails to start or sign in | Re-run the Windows updater (`scripts/update/update.ps1`) so `claude.cmd` shims resolve cleanly to `cli.js`/`.exe`, and run `"claude"`, `"codex login"`, or `"gemini"` on that PC |
+| Live Desktop stream shows timeout / black screen | Confirm Screen Recording permission (macOS) or interactive desktop session (Windows), or click **Switch to Screenshots** in the **Desktop** tab |
+| Offline computer feels slow in Settings | Unreachable computers fail fast (~4.5s) and are cached briefly; click **Refresh** once the computer comes back online |
 | Need internal free desktop code signing | Hand [`AGENT-INTERNAL-SIGNING.md`](../AGENT-INTERNAL-SIGNING.md) to your AI coding agent |
 
 ---
