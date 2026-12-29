@@ -140,6 +140,7 @@ export function ConversationList({
   const [members, setMembers] = useState<Member[] | null>(null)
   const [shareOverrides, setShareOverrides] = useState<Record<string, string[]>>({})
   const [shareBusy, setShareBusy] = useState(false)
+  const [needsYouOpen, setNeedsYouOpen] = useState(true)
   const [starredOpen, setStarredOpen] = useState(true)
   const [chatsOpen, setChatsOpen] = useState(true)
 
@@ -380,7 +381,9 @@ export function ConversationList({
     )
   }
 
-  const groups = groupSidebarChats(conversations, projects)
+  const groups = groupSidebarChats(conversations, projects, statuses)
+  const needsYouIds = new Set(groups.needsYou.map((c) => c.id))
+  const hasWaitingNeedsYou = groups.needsYou.some((c) => statuses[c.id] === 'waiting')
   const listed = archivedView ? conversations : groups.chats
   const selected = conversations.find((c) => c.id === selectedId)
 
@@ -388,6 +391,37 @@ export function ConversationList({
     <>
       {actionError && !shareTarget && !confirmDelete && !renameTarget ? (
         <Banner tone="danger">{actionError}</Banner>
+      ) : null}
+
+      {!archivedView && groups.needsYou.length > 0 ? (
+        <section
+          className={
+            hasWaitingNeedsYou
+              ? 'sidebar-section sidebar-needs-you sidebar-needs-you-waiting'
+              : 'sidebar-section sidebar-needs-you sidebar-needs-you-failed'
+          }
+          aria-label="Needs you"
+        >
+          <div className="sidebar-section-head">
+            <SidebarSectionToggle
+              title="Needs you"
+              count={0}
+              open={needsYouOpen}
+              onOpenChange={setNeedsYouOpen}
+            />
+            <Tag
+              tone={hasWaitingNeedsYou ? 'warn' : 'danger'}
+              className="sidebar-needs-you-badge"
+            >
+              {groups.needsYou.length}
+            </Tag>
+          </div>
+          {needsYouOpen ? (
+            <ul className="sidebar-conv-list">
+              {groups.needsYou.map((c) => renderConversationRow(c, true))}
+            </ul>
+          ) : null}
+        </section>
       ) : null}
 
       {!archivedView && groups.starred.length > 0 ? (
@@ -414,9 +448,15 @@ export function ConversationList({
           projects={projects}
           chatsByProject={groups.byProject}
           renderChat={(c) => renderConversationRow(c, false)}
-          // A starred chat is already in view while Starred is open.
+          // A chat already visible in Needs you or Starred does not need its project expanded.
           selectedChat={
-            selected && !(starredOpen && getPinnedAt(selected) !== null) ? selected : undefined
+            selected &&
+            !(
+              (needsYouOpen && needsYouIds.has(selected.id)) ||
+              (starredOpen && getPinnedAt(selected) !== null)
+            )
+              ? selected
+              : undefined
           }
           activeProjectId={activeProjectId}
           onOpenProject={onOpenProject}

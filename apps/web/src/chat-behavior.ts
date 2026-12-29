@@ -149,3 +149,65 @@ export function recallPrompt(state: {
   if (next === history.length) return recalled === null ? null : { at: null, text: '' }
   return { at: next, text: history[next]! }
 }
+
+export type WorkspacePanelTab =
+  | 'overview'
+  | 'terminal'
+  | 'files'
+  | 'diff'
+  | 'browser'
+  | 'desktop'
+  | 'artifacts'
+
+/** Views tucked into the condensed right workspace panel's "More" menu. */
+export function isWorkspaceMoreTab(tab: WorkspacePanelTab): boolean {
+  return tab === 'overview' || tab === 'browser' || tab === 'desktop' || tab === 'artifacts'
+}
+
+/** Label shown on the right workspace panel's More menu trigger. */
+export function workspaceMoreLabel(tab: WorkspacePanelTab, artifactsCount = 0): string {
+  switch (tab) {
+    case 'overview':
+      return 'Overview'
+    case 'browser':
+      return 'Browser'
+    case 'desktop':
+      return 'Desktop'
+    case 'artifacts':
+      return artifactsCount > 0 ? `Artifacts (${artifactsCount})` : 'Artifacts'
+    default:
+      return 'More'
+  }
+}
+
+export type AppShortcutAction =
+  | 'new-conversation'
+  | 'toggle-sidebar'
+  | 'toggle-workspace'
+  | 'open-settings'
+
+/**
+ * Global shell keyboard shortcuts (Cmd/Ctrl+Shift+N, Cmd/Ctrl+B, Cmd/Ctrl+.,
+ * Cmd/Ctrl+,). Suppressed while typing in inputs/terminals or when a modal,
+ * menu, or popover is open so native editing and terminal sequences stay safe.
+ */
+export function appShortcut(press: {
+  key: string
+  /** Ctrl, or Cmd on a Mac. */
+  mod: boolean
+  shift: boolean
+  alt: boolean
+  repeat: boolean
+  /** Focus is in an input, select, contenteditable, terminal, or non-empty composer. */
+  typing: boolean
+  /** A modal dialog, popover, or menu is open. */
+  overlayOpen: boolean
+}): AppShortcutAction | null {
+  if (press.repeat || !press.mod || press.alt || press.typing || press.overlayOpen) return null
+  const lower = press.key.toLowerCase()
+  if (press.shift && lower === 'n') return 'new-conversation'
+  if (!press.shift && lower === 'b') return 'toggle-sidebar'
+  if (!press.shift && press.key === '.') return 'toggle-workspace'
+  if (!press.shift && press.key === ',') return 'open-settings'
+  return null
+}

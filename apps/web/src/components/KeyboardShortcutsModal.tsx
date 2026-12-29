@@ -7,6 +7,10 @@ interface KeyboardShortcutsModalProps {
 
 const SHORTCUTS: Array<{ keys: string; description: string }> = [
   { keys: 'Cmd/Ctrl + K', description: 'Open command palette' },
+  { keys: 'Cmd/Ctrl + Shift + N', description: 'New conversation' },
+  { keys: 'Cmd/Ctrl + B', description: 'Toggle sidebar' },
+  { keys: 'Cmd/Ctrl + .', description: 'Toggle workspace panel' },
+  { keys: 'Cmd/Ctrl + ,', description: 'Open Settings' },
   { keys: '?', description: 'Toggle keyboard shortcuts' },
   { keys: 'Enter', description: 'Send message' },
   { keys: 'Shift + Enter', description: 'Add newline in composer' },

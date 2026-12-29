@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
   MAKE_SKILL_PROMPT,
@@ -6,6 +6,7 @@ import {
   type Conversation,
   type ConversationApprovalMode,
   type Device,
+  type DeviceAgentHealth,
   type HarnessId,
   type LegalAcceptanceStatus,
   type OrgGovernancePolicy,
@@ -24,6 +25,7 @@ import {
   createEphemeralConversation,
   deleteConversation,
   errorMessage,
+  getDeviceHealth,
   getLegalAcceptance,
   getOrgGovernance,
   getSession,
@@ -49,7 +51,8 @@ import {
   type DesktopMcpbOpenDetail,
   type DesktopUpdateAvailableDetail,
 } from './desktop-bridge.js'
-import { withConversationParam } from './chat-behavior.js'
+import { appShortcut, withConversationParam } from './chat-behavior.js'
+import { sidebarComputerSummary } from './device-state.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
 import { Login } from './components/Login.js'
@@ -73,7 +76,6 @@ import { SearchPanel } from './components/Search.js'
 import { WorkspacePanel } from './components/Workspace.js'
 import { SettingsPanel } from './components/Settings.js'
 import type { SettingsTab, WorkspaceTab } from './components/Settings.js'
-import { AccountPanel } from './components/Account.js'
 import { HelpPanel } from './components/Help.js'
 import { LegalModal } from './components/LegalModal.js'
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal.js'
@@ -116,7 +118,6 @@ type PaneTab =
   | 'research'
   | 'library'
   | 'search'
-  | 'account'
   | 'settings'
   | 'help'
 
@@ -187,6 +188,7 @@ function SettingsIcon() {
 export function App() {
   const [authState, setAuthState] = useState<SessionState>({ status: 'loading' })
   const [devices, setDevices] = useState<Device[]>([])
+  const [deviceHealth, setDeviceHealth] = useState<Record<string, DeviceAgentHealth>>({})
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [ephemeralConversation, setEphemeralConversation] = useState<Conversation | null>(null)
   /** Whether the conversation list shows archived conversations instead of active ones. */
@@ -237,6 +239,7 @@ export function App() {
     useState<WorkspaceTab>('quota')
   const [navOpen, setNavOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [workspaceToggleTick, setWorkspaceToggleTick] = useState(0)
   const [moreNavOpen, setMoreNavOpen] = useState(false)
   const [newChatEphemeral, setNewChatEphemeral] = useState(false)
   const [pendingDraft, setPendingDraft] = useState<
@@ -452,6 +455,7 @@ export function App() {
   useEffect(() => {
     if (!session) {
       setDevices([])
+      setDeviceHealth({})
       setDevicesLoaded(false)
       setOrgGovernance(null)
       setFirstRunWizardOpen(false)
@@ -522,6 +526,37 @@ export function App() {
     pane,
   ])
 
+  // Probe agent health for configured remote devices so the sidebar Computers
+  // strip shows plain-word states ("Ready", "Offline", "Setup needed", etc.).
+  // The server caches each probe for a minute and answers 200 for unreachable devices.
+  useEffect(() => {
+    if (!session || !termsAccepted) return
+    const remote = devices.filter(
+      (device) =>
+        device.kind === 'open-terminal' &&
+        !device.disconnectedAt &&
+        Boolean(device.config?.baseUrl) &&
+        (Boolean(device.accessLevel) || !device.ownerUserId || device.ownerUserId === session.user.id),
+    )
+    if (remote.length === 0) return
+    let cancelled = false
+    void Promise.all(
+      remote.map(async (device) => {
+        try {
+          const result = await getDeviceHealth(device.id)
+          if (!cancelled) {
+            setDeviceHealth((current) => ({ ...current, [device.id]: result }))
+          }
+        } catch {
+          /* saved status stays */
+        }
+      }),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [session?.user.id, termsAccepted, devices])
+
   const runnableDevices = devices.filter((device) => isRunnableDevice(device, session?.user.id))
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) ?? null
   const selectedConversation =
@@ -571,43 +606,125 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && event.target === window) {
-        setPaletteOpen(false)
-        setShortcutsOpen(false)
-        return
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        const target = event.target
-        if (
-          target instanceof HTMLElement &&
-          (target.isContentEditable ||
-            target.closest('.xterm, [data-terminal], input, textarea, select'))
-        ) {
-          const inTerminal = Boolean(target.closest('.xterm, [data-terminal]'))
-          // Ignore Ctrl+K in terminals so readline kill-line works, and do not hijack editable fields.
-          if (!inTerminal || (event.ctrlKey && !event.metaKey)) return
-        }
-        event.preventDefault()
-        setPaletteOpen((open) => !open)
-        return
-      }
-      if (event.key === '?' && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        const target = event.target
-        if (
-          target instanceof HTMLElement &&
-          (target.isContentEditable ||
-            target.closest('.xterm, [data-terminal], input, textarea, select'))
-        ) {
-          return
-        }
-        event.preventDefault()
-        setShortcutsOpen((open) => !open)
-      }
+  const defaultSettingsTab: SettingsTab = canViewAudit
+    ? 'members'
+    : session?.instanceAdmin
+      ? 'instance'
+      : desktopApp
+        ? 'desktop'
+        : 'tools'
+
+  function openSettingsTab(targetTab?: SettingsTab) {
+    setSettingsInitialTab(targetTab ?? defaultSettingsTab)
+    setPane('settings')
+    setNavOpen(false)
+  }
+
+  function handleToggleSettings() {
+    if (pane === 'settings' && settingsInitialTab !== 'account') {
+      setPane(null)
+      setNavOpen(false)
+    } else {
+      openSettingsTab(defaultSettingsTab)
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+  }
+
+  function handleToggleAccount() {
+    if (pane === 'settings' && settingsInitialTab === 'account') {
+      setPane(null)
+      setNavOpen(false)
+    } else {
+      openSettingsTab('account')
+    }
+  }
+
+  function handleToggleSidebar() {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches) {
+      setNavOpen((open) => !open)
+    } else {
+      setSidebarCollapsed((collapsed) => !collapsed)
+    }
+  }
+
+  function handleToggleWorkspacePanel() {
+    if (pane !== null || !selectedConversation) return
+    setWorkspaceToggleTick((n) => n + 1)
+  }
+
+  const handleGlobalKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key === 'Escape' && event.target === window) {
+      setPaletteOpen(false)
+      setShortcutsOpen(false)
+      return
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('.xterm, [data-terminal], input, textarea, select'))
+      ) {
+        const inTerminal = Boolean(target.closest('.xterm, [data-terminal]'))
+        // Ignore Ctrl+K in terminals so readline kill-line works, and do not hijack editable fields.
+        if (!inTerminal || (event.ctrlKey && !event.metaKey)) return
+      }
+      event.preventDefault()
+      setPaletteOpen((open) => !open)
+      return
+    }
+    if (event.key === '?' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('.xterm, [data-terminal], input, textarea, select'))
+      ) {
+        return
+      }
+      event.preventDefault()
+      setShortcutsOpen((open) => !open)
+      return
+    }
+    if (!session || !termsAccepted) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    const inTerminal = Boolean(target?.closest('.xterm, [data-terminal]'))
+    const field = target?.closest('input, textarea, select, [contenteditable]')
+    const emptyComposer =
+      field instanceof HTMLTextAreaElement &&
+      field.value === '' &&
+      Boolean(field.closest('.composer'))
+    const action = appShortcut({
+      key: event.key,
+      mod: event.metaKey || event.ctrlKey,
+      shift: event.shiftKey,
+      alt: event.altKey,
+      repeat: event.repeat,
+      typing: inTerminal || (Boolean(field) && !emptyComposer),
+      overlayOpen:
+        document.querySelector(
+          '[aria-modal="true"], .ui-menu-content, .ui-popover-content, .slash-menu',
+        ) !== null,
+    })
+    if (!action) return
+    if (action === 'toggle-workspace') {
+      if (pane !== null || !selectedConversation) return
+      event.preventDefault()
+      setWorkspaceToggleTick((n) => n + 1)
+      return
+    }
+    event.preventDefault()
+    if (action === 'new-conversation') {
+      handleNewConversationFromPalette()
+    } else if (action === 'toggle-sidebar') {
+      handleToggleSidebar()
+    } else if (action === 'open-settings') {
+      openSettingsTab(defaultSettingsTab)
+    }
+  })
+
+  useEffect(() => {
+    window.addEventListener('keydown', handleGlobalKeyDown)
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown)
   }, [])
 
   function togglePane(tab: PaneTab) {
@@ -1320,7 +1437,8 @@ export function App() {
       }
       case 'settings': {
         if (parsed.section === 'account') {
-          setPane('account')
+          setSettingsInitialTab('account')
+          setPane('settings')
           break
         }
         const section = parsed.section?.toLowerCase()
@@ -1504,7 +1622,7 @@ export function App() {
               {termsAccepted ? (
                 <NotificationsBell compact onOpenConversation={handleOpenConversation} />
               ) : null}
-              <Tooltip content="Collapse sidebar" side="bottom">
+              <Tooltip content="Collapse sidebar (⌘B)" side="bottom">
                 <button
                   type="button"
                   className="sidebar-util-btn"
@@ -1665,14 +1783,93 @@ export function App() {
             />
           </div>
 
+          {termsAccepted && devicesLoaded ? (
+            <section className="sidebar-computers" aria-label="Computers">
+              <div className="sidebar-computers-head">
+                <span className="sidebar-section-title">Computers</span>
+                <button
+                  type="button"
+                  className="sidebar-filter-btn"
+                  onClick={() => togglePane('devices')}
+                >
+                  {devices.length > 0 ? `Manage (${devices.length})` : 'Set up'}
+                </button>
+              </div>
+              {devices.length === 0 ? (
+                <button
+                  type="button"
+                  className="sidebar-computer-row"
+                  onClick={handleShowDevices}
+                >
+                  <span className="dot unknown" aria-hidden="true" />
+                  <span className="sidebar-computer-name">No computers paired</span>
+                  <span className="sidebar-computer-state">Setup needed</span>
+                </button>
+              ) : (
+                <ul className="sidebar-computers-list">
+                  {devices.slice(0, 3).map((device) => {
+                    const runnable = isRunnableDevice(device, session.user.id)
+                    const summary = sidebarComputerSummary(
+                      device,
+                      deviceHealth[device.id],
+                      runnable,
+                    )
+                    return (
+                      <li key={device.id} className="sidebar-computer-item">
+                        <button
+                          type="button"
+                          className="sidebar-computer-row"
+                          title={
+                            summary.clickAction === 'chat'
+                              ? `Start a new chat on ${device.name}`
+                              : `Open Devices to manage ${device.name}`
+                          }
+                          onClick={() => {
+                            if (summary.clickAction === 'chat') {
+                              handleOpenNewChat(device.id)
+                            } else {
+                              setSelectedDeviceId(device.id)
+                              setPane('devices')
+                              setNavOpen(false)
+                            }
+                          }}
+                        >
+                          <span className={`dot ${summary.dot}`} aria-hidden="true" />
+                          <span className="sidebar-computer-name">{device.name}</span>
+                          <span className="sidebar-computer-state">{summary.label}</span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                  {devices.length > 3 ? (
+                    <li className="sidebar-computer-item">
+                      <button
+                        type="button"
+                        className="sidebar-computer-more"
+                        onClick={() => togglePane('devices')}
+                      >
+                        +{devices.length - 3} more
+                      </button>
+                    </li>
+                  ) : null}
+                </ul>
+              )}
+            </section>
+          ) : null}
+
           <div className="sidebar-footer">
             <div className="sidebar-footer-tools">
               <button
                 type="button"
-                className={pane === 'settings' ? 'sidebar-footer-btn active' : 'sidebar-footer-btn'}
+                className={
+                  pane === 'settings' && settingsInitialTab !== 'account'
+                    ? 'sidebar-footer-btn active'
+                    : 'sidebar-footer-btn'
+                }
                 aria-label="Settings"
-                aria-pressed={pane === 'settings'}
-                onClick={() => togglePane('settings')}
+                aria-pressed={pane === 'settings' && settingsInitialTab !== 'account'}
+                title="Settings (⌘,)"
+                onClick={handleToggleSettings}
               >
                 <SettingsIcon />
                 <span>Settings</span>
@@ -1734,9 +1931,14 @@ export function App() {
             <div className="sidebar-account-row">
               <button
                 type="button"
-                className={pane === 'account' ? 'profile-row active' : 'profile-row'}
+                className={
+                  pane === 'settings' && settingsInitialTab === 'account'
+                    ? 'profile-row active'
+                    : 'profile-row'
+                }
                 aria-label="Account"
-                onClick={() => togglePane('account')}
+                aria-pressed={pane === 'settings' && settingsInitialTab === 'account'}
+                onClick={handleToggleAccount}
               >
                 <span className="profile-avatar" aria-hidden="true">
                   {session.user.name
@@ -1895,6 +2097,7 @@ export function App() {
                 filesAvailable={filesAvailable}
                 browserAvailable={browserAvailable}
                 desktopAvailable={desktopAvailable}
+                workspaceToggleTick={workspaceToggleTick}
               />
             ) : (
               <>
@@ -2093,20 +2296,11 @@ export function App() {
             />
           ) : null}
 
-          {pane === 'account' ? (
-            <AccountPanel
-              session={session}
-              onClose={() => setPane(null)}
-              onSignedOut={() => setAuthState({ status: 'anonymous' })}
-              onSessionChanged={(nextSession) =>
-                setAuthState({ status: 'authenticated', session: nextSession })
-              }
-            />
-          ) : null}
-
           {pane === 'settings' ? (
             <SettingsPanel
+              session={session}
               initialTab={settingsInitialTab}
+              onTabChange={setSettingsInitialTab}
               initialWorkspaceTab={settingsInitialWorkspaceTab}
               onClose={() => setPane(null)}
               currentUserId={session.user.id}
@@ -2128,6 +2322,10 @@ export function App() {
                 setDesktopUpdateDismissedVersion(null)
               }}
               onSessionChanged={() => void handleSessionChanged()}
+              onAccountSessionChanged={(nextSession) =>
+                setAuthState({ status: 'authenticated', session: nextSession })
+              }
+              onSignedOut={() => setAuthState({ status: 'anonymous' })}
             />
           ) : null}
 
@@ -2139,6 +2337,8 @@ export function App() {
                   setSettingsInitialTab('workspace')
                   setSettingsInitialWorkspaceTab('audit')
                   setPane('settings')
+                } else if (target === 'settings') {
+                  openSettingsTab(defaultSettingsTab)
                 } else {
                   setPane(target)
                 }
@@ -2197,13 +2397,15 @@ export function App() {
         canViewInstance={session.instanceAdmin === true}
         workspacesEnabled={showWorkspacesNav}
         onNewConversation={() => void handleNewConversationFromPalette()}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleWorkspacePanel={
+          pane === null && selectedConversation ? handleToggleWorkspacePanel : undefined
+        }
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenConversation={handleOpenConversation}
         onSelectDevice={handleSelectDevice}
         onOpenPane={(target) => setPane(target)}
-        onOpenSettings={(tab) => {
-          setSettingsInitialTab(tab)
-          setPane('settings')
-        }}
+        onOpenSettings={(tab) => openSettingsTab(tab)}
       />
       <KeyboardShortcutsModal
         open={shortcutsOpen}

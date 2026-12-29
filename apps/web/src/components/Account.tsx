@@ -66,10 +66,18 @@ interface AccountPanelProps {
   onSessionChanged: (session: SessionUser) => void
   /** The current session was revoked from the sessions list: drop to signed-out. */
   onSignedOut: () => void
+  /** Render directly inside the Settings body without a duplicate drawer header. */
+  embedded?: boolean
 }
 
 /** Self-service account preferences, appearance, security, and prompt settings. */
-export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }: AccountPanelProps) {
+export function AccountPanel({
+  session,
+  onClose,
+  onSessionChanged,
+  onSignedOut,
+  embedded = false,
+}: AccountPanelProps) {
   const [themeState, setThemeState] = useState<{ mode: SurfaceMode; accent: string }>(() => ({
     mode: readStoredSurfaceMode(),
     accent: readStoredAccent(),
@@ -144,6 +152,162 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
     }
   }
 
+  const body = (
+    <>
+      <SectionCard
+        title="Appearance"
+        description="Choose your surface mode and dynamic accent color."
+      >
+        <AppearanceControls
+          mode={themeState.mode}
+          accent={themeState.accent}
+          onChange={(mode, accent) => {
+            applyTheme(mode, accent)
+          }}
+        />
+      </SectionCard>
+
+      <MyDefaultModel />
+
+      <BrowserExtensionSettings />
+
+      <ApiTokens />
+
+      <SectionCard
+        title="Change password"
+        description={`Use ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} characters. SSO-only accounts have no password to change and should continue through their identity provider.`}
+        actions={
+          <Hint text="The server verifies your current password, stores only a new scrypt hash, revokes every old session, and gives this browser a fresh HttpOnly session cookie." />
+        }
+      >
+        <form className="member-form account-form" onSubmit={handleSubmit} aria-label="Change password">
+          <div className="field">
+            <label htmlFor="account-current-password">Current password</label>
+            <input
+              id="account-current-password"
+              type="password"
+              value={currentPassword}
+              autoComplete="current-password"
+              spellCheck={false}
+              disabled={busy}
+              onChange={(event) => {
+                setCurrentPassword(event.target.value)
+                setError('')
+                setNotice('')
+              }}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="account-new-password">New password</label>
+            <input
+              id="account-new-password"
+              type="password"
+              value={newPassword}
+              autoComplete="new-password"
+              spellCheck={false}
+              minLength={MIN_PASSWORD_LENGTH}
+              maxLength={MAX_PASSWORD_LENGTH}
+              disabled={busy}
+              aria-describedby="account-password-hint"
+              onChange={(event) => {
+                setNewPassword(event.target.value)
+                setError('')
+                setNotice('')
+              }}
+            />
+            <span id="account-password-hint" className="muted small">
+              At least {MIN_PASSWORD_LENGTH} characters (maximum {MAX_PASSWORD_LENGTH}).
+            </span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="account-confirm-password">Confirm new password</label>
+            <input
+              id="account-confirm-password"
+              type="password"
+              value={confirmPassword}
+              autoComplete="new-password"
+              spellCheck={false}
+              minLength={MIN_PASSWORD_LENGTH}
+              maxLength={MAX_PASSWORD_LENGTH}
+              disabled={busy}
+              onChange={(event) => {
+                setConfirmPassword(event.target.value)
+                setError('')
+                setNotice('')
+              }}
+            />
+          </div>
+
+          {totpRequired ? (
+            <div className="field">
+              <label htmlFor="account-password-totp">Authenticator or recovery code</label>
+              <input
+                id="account-password-totp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={totpCode}
+                placeholder="6-digit code or recovery code"
+                disabled={busy}
+                onChange={(event) => {
+                  setTotpCode(event.target.value)
+                  setError('')
+                  setNotice('')
+                }}
+              />
+            </div>
+          ) : null}
+
+          {error ? <Banner tone="danger">{error}</Banner> : null}
+          {notice ? <Banner tone="ok">{notice}</Banner> : null}
+
+          <div className="member-form-actions">
+            <button
+              type="submit"
+              className="primary"
+              disabled={
+                busy ||
+                !currentPassword ||
+                !newPassword ||
+                !confirmPassword ||
+                (totpRequired && !totpCode.trim())
+              }
+            >
+              {busy ? 'Changing…' : 'Change password'}
+            </button>
+            <span className="muted small">
+              All existing sessions are signed out; this browser receives a fresh session.
+            </span>
+          </div>
+        </form>
+      </SectionCard>
+
+      <TotpSettings />
+
+      <SsoLinkSettings />
+
+      <SessionsSettings onSignedOut={onSignedOut} />
+
+      <NotificationSettings />
+
+      <InstructionsManager />
+
+      <MemoryManager />
+
+      <UserPromptsSettings />
+    </>
+  )
+
+  if (embedded) {
+    return (
+      <div className="account-embedded" aria-label="Account">
+        {body}
+      </div>
+    )
+  }
+
   return (
     <section className="drawer settings-drawer account-drawer" aria-label="Account">
       <div className="drawer-header view-header">
@@ -157,151 +321,7 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
         </button>
       </div>
 
-      <div className="settings-body">
-        <SectionCard
-          title="Appearance"
-          description="Choose your surface mode and dynamic accent color."
-        >
-          <AppearanceControls
-            mode={themeState.mode}
-            accent={themeState.accent}
-            onChange={(mode, accent) => {
-              applyTheme(mode, accent)
-            }}
-          />
-        </SectionCard>
-
-        <MyDefaultModel />
-
-        <BrowserExtensionSettings />
-
-        <ApiTokens />
-
-        <SectionCard
-          title="Change password"
-          description={`Use ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} characters. SSO-only accounts have no password to change and should continue through their identity provider.`}
-          actions={
-            <Hint text="The server verifies your current password, stores only a new scrypt hash, revokes every old session, and gives this browser a fresh HttpOnly session cookie." />
-          }
-        >
-          <form className="member-form account-form" onSubmit={handleSubmit} aria-label="Change password">
-            <div className="field">
-              <label htmlFor="account-current-password">Current password</label>
-              <input
-                id="account-current-password"
-                type="password"
-                value={currentPassword}
-                autoComplete="current-password"
-                spellCheck={false}
-                disabled={busy}
-                onChange={(event) => {
-                  setCurrentPassword(event.target.value)
-                  setError('')
-                  setNotice('')
-                }}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="account-new-password">New password</label>
-              <input
-                id="account-new-password"
-                type="password"
-                value={newPassword}
-                autoComplete="new-password"
-                spellCheck={false}
-                minLength={MIN_PASSWORD_LENGTH}
-                maxLength={MAX_PASSWORD_LENGTH}
-                disabled={busy}
-                aria-describedby="account-password-hint"
-                onChange={(event) => {
-                  setNewPassword(event.target.value)
-                  setError('')
-                  setNotice('')
-                }}
-              />
-              <span id="account-password-hint" className="muted small">
-                At least {MIN_PASSWORD_LENGTH} characters (maximum {MAX_PASSWORD_LENGTH}).
-              </span>
-            </div>
-
-            <div className="field">
-              <label htmlFor="account-confirm-password">Confirm new password</label>
-              <input
-                id="account-confirm-password"
-                type="password"
-                value={confirmPassword}
-                autoComplete="new-password"
-                spellCheck={false}
-                minLength={MIN_PASSWORD_LENGTH}
-                maxLength={MAX_PASSWORD_LENGTH}
-                disabled={busy}
-                onChange={(event) => {
-                  setConfirmPassword(event.target.value)
-                  setError('')
-                  setNotice('')
-                }}
-              />
-            </div>
-
-            {totpRequired ? (
-              <div className="field">
-                <label htmlFor="account-password-totp">Authenticator or recovery code</label>
-                <input
-                  id="account-password-totp"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={totpCode}
-                  placeholder="6-digit code or recovery code"
-                  disabled={busy}
-                  onChange={(event) => {
-                    setTotpCode(event.target.value)
-                    setError('')
-                    setNotice('')
-                  }}
-                />
-              </div>
-            ) : null}
-
-            {error ? <Banner tone="danger">{error}</Banner> : null}
-            {notice ? <Banner tone="ok">{notice}</Banner> : null}
-
-            <div className="member-form-actions">
-              <button
-                type="submit"
-                className="primary"
-                disabled={
-                  busy ||
-                  !currentPassword ||
-                  !newPassword ||
-                  !confirmPassword ||
-                  (totpRequired && !totpCode.trim())
-                }
-              >
-                {busy ? 'Changing…' : 'Change password'}
-              </button>
-              <span className="muted small">
-                All existing sessions are signed out; this browser receives a fresh session.
-              </span>
-            </div>
-          </form>
-        </SectionCard>
-
-        <TotpSettings />
-
-        <SsoLinkSettings />
-
-        <SessionsSettings onSignedOut={onSignedOut} />
-
-        <NotificationSettings />
-
-        <InstructionsManager />
-
-        <MemoryManager />
-
-        <UserPromptsSettings />
-      </div>
+      <div className="settings-body">{body}</div>
     </section>
   )
 }

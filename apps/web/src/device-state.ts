@@ -137,3 +137,35 @@ export function missingPrograms(
     ...(status.opencode.installed ? [] : ['OpenCode']),
   ]
 }
+
+export interface SidebarComputerSummary {
+  dot: DeviceState['dot']
+  label: string
+  clickAction: 'chat' | 'devices'
+}
+
+/**
+ * Compact plain-word state and click target for the sidebar Computers strip.
+ * Ready/online runnable computers start a chat on click; anything needing
+ * setup, attention, reconnection, or read-only opens Devices.
+ */
+export function sidebarComputerSummary(
+  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>,
+  health: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'> | undefined,
+  runnable: boolean,
+): SidebarComputerSummary {
+  const state = deviceState(device, health)
+  const label =
+    state.action === 'setup'
+      ? 'Setup needed'
+      : state.action === 'token'
+        ? 'Token needed'
+        : state.action === 'models'
+          ? 'No models'
+          : state.label
+  return {
+    dot: state.dot,
+    label,
+    clickAction: runnable && state.dot === 'online' ? 'chat' : 'devices',
+  }
+}

@@ -384,9 +384,15 @@ async function main() {
     await page.waitFor(`document.body.textContent.includes('New bearer token')`, 'SCIM token created banner')
     check('Creating a SCIM bearer token works live in Chrome UI', true)
 
-    // 8. Open Account -> verify TOTP 2FA, Custom instructions, Memory
+    // 8. Open Account -> verify Account tab inside Settings with TOTP 2FA, Custom instructions, Memory
     await page.eval(`document.querySelector('button[aria-label="Account"]')?.click()`)
     await page.waitFor(`document.body.textContent.includes('Two-factor authentication (TOTP)')`, 'Account TOTP section')
+    check(
+      'Account opens inside Settings on the Account tab',
+      await page.eval(
+        `!!document.querySelector('section[aria-label="Settings"]') && document.querySelector('section[aria-label="Settings"] [role="tab"][data-state="active"]')?.textContent?.trim() === 'Account'`,
+      ),
+    )
     check('Account -> TOTP 2FA section renders live', true)
     check('Account -> Custom instructions renders live', await page.eval(`document.body.textContent.includes('Custom instructions')`))
     check('Account -> Memory renders live', await page.eval(`document.querySelector('section[aria-label="Memory"]') !== null`))

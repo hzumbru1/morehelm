@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  appShortcut,
   composerSubmitAction,
+  isWorkspaceMoreTab,
   quoteIntoDraft,
   recallPrompt,
   isNearBottom,
@@ -14,6 +16,7 @@ import {
   withoutLastReply,
   withUnsavedPrompt,
   withConversationParam,
+  workspaceMoreLabel,
 } from '../apps/web/src/chat-behavior.ts'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -163,4 +166,61 @@ test('Up and Down in an empty box walk back through earlier prompts', () => {
 test('editing an earlier message says that files are not restored', () => {
   const chat = readFileSync(join(REPO_ROOT, 'apps/web/src/components/Chat.tsx'), 'utf8')
   assert.match(chat, /Files changed by earlier replies are not restored/)
+})
+
+test('condensed right workspace panel keeps Changes, Terminal, Files primary and labels More accurately', () => {
+  for (const primary of ['diff', 'terminal', 'files'] as const) {
+    assert.equal(isWorkspaceMoreTab(primary), false)
+    assert.equal(workspaceMoreLabel(primary, 0), 'More')
+    assert.equal(workspaceMoreLabel(primary, 3), 'More')
+  }
+  assert.equal(isWorkspaceMoreTab('overview'), true)
+  assert.equal(isWorkspaceMoreTab('browser'), true)
+  assert.equal(isWorkspaceMoreTab('desktop'), true)
+  assert.equal(isWorkspaceMoreTab('artifacts'), true)
+  assert.equal(workspaceMoreLabel('overview', 0), 'Overview')
+  assert.equal(workspaceMoreLabel('browser', 0), 'Browser')
+  assert.equal(workspaceMoreLabel('desktop', 0), 'Desktop')
+  assert.equal(workspaceMoreLabel('artifacts', 0), 'Artifacts')
+  assert.equal(workspaceMoreLabel('artifacts', 2), 'Artifacts (2)')
+})
+
+test('Account is folded into Settings tabs instead of a separate standalone pane', () => {
+  const settings = readFileSync(join(REPO_ROOT, 'apps/web/src/components/Settings.tsx'), 'utf8')
+  const app = readFileSync(join(REPO_ROOT, 'apps/web/src/App.tsx'), 'utf8')
+  assert.match(settings, /export type SettingsTab\s*=[^;\n]*'account'/)
+  assert.match(settings, /<AccountPanel\b/)
+  assert.doesNotMatch(app, /pane === 'account'/)
+})
+
+test('app keyboard shortcuts match Cmd/Ctrl+Shift+N, B, ., and , without hijacking inputs, overlays, or terminals', () => {
+  const base = {
+    mod: true,
+    shift: false,
+    alt: false,
+    repeat: false,
+    typing: false,
+    overlayOpen: false,
+  }
+  assert.equal(appShortcut({ ...base, key: 'N', shift: true }), 'new-conversation')
+  assert.equal(appShortcut({ ...base, key: 'n', shift: true }), 'new-conversation')
+  assert.equal(appShortcut({ ...base, key: 'n', shift: false }), null)
+  assert.equal(appShortcut({ ...base, key: 'b' }), 'toggle-sidebar')
+  assert.equal(appShortcut({ ...base, key: 'B' }), 'toggle-sidebar')
+  assert.equal(appShortcut({ ...base, key: 'B', shift: true }), null)
+  assert.equal(appShortcut({ ...base, key: '.' }), 'toggle-workspace')
+  assert.equal(appShortcut({ ...base, key: '.', shift: true }), null)
+  assert.equal(appShortcut({ ...base, key: ',' }), 'open-settings')
+  assert.equal(appShortcut({ ...base, key: ',', shift: true }), null)
+
+  // Blocked by missing modifier, alt, repeat, typing (input/terminal), or open overlay.
+  assert.equal(appShortcut({ ...base, mod: false, key: 'b' }), null)
+  assert.equal(appShortcut({ ...base, alt: true, key: 'b' }), null)
+  assert.equal(appShortcut({ ...base, repeat: true, key: 'b' }), null)
+  assert.equal(appShortcut({ ...base, typing: true, key: 'b' }), null)
+  assert.equal(appShortcut({ ...base, typing: true, key: 'N', shift: true }), null)
+  assert.equal(appShortcut({ ...base, typing: true, key: '.' }), null)
+  assert.equal(appShortcut({ ...base, typing: true, key: ',' }), null)
+  assert.equal(appShortcut({ ...base, overlayOpen: true, key: 'b' }), null)
+  assert.equal(appShortcut({ ...base, overlayOpen: true, key: ',' }), null)
 })

@@ -530,6 +530,28 @@ a {
   overflow: hidden;
 }
 
+.sidebar-needs-you {
+  padding: 8px 4px;
+  background: var(--layer-02);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+}
+
+.sidebar-needs-you-waiting {
+  border-left-color: var(--warn);
+}
+
+.sidebar-needs-you-failed {
+  border-left-color: var(--danger);
+}
+
+.sidebar-needs-you-badge {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
 .sidebar-section-head {
   width: 100%;
   min-width: 0;
@@ -782,6 +804,98 @@ p.sidebar-project-chats {
   background: var(--layer-02);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+
+.sidebar-computers {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--layer-01);
+  min-width: 0;
+}
+
+.sidebar-computers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 4px;
+  min-width: 0;
+}
+
+.sidebar-computers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-computer-item {
+  flex: none;
+  min-width: 0;
+}
+
+.sidebar-computer-row {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.sidebar-computer-row:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: transparent;
+}
+
+.sidebar-computer-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.sidebar-computer-name {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.sidebar-computer-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sidebar-computer-more {
+  width: 100%;
+  padding: 4px 6px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 11px;
+  text-align: left;
+}
+
+.sidebar-computer-more:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: transparent;
+  color: var(--text);
 }
 
 .sidebar-footer {
