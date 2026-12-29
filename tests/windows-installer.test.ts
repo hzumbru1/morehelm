@@ -271,7 +271,7 @@ test('install.ps1 supports -AcceptAll (-InstallAll) single upfront admin batch w
   const adminBatchCall = invokeInstall.indexOf('Invoke-AdminPrerequisites')
   const gitCheckStep = invokeInstall.indexOf("Write-Step 'Checking git'")
   assert.ok(adminBatchCall >= 0 && gitCheckStep > adminBatchCall, 'Invoke-AdminPrerequisites must run before Checking git')
-  assert.match(invokeInstall, /Invoke-AdminPrerequisites[\s\S]{0,450}-PlanOnly:\$DryRun/)
+  assert.match(invokeInstall, /Invoke-AdminPrerequisites[\s\S]{0,550}-PlanOnly:\$DryRun/)
   assert.match(invokeInstall, /\$gitAttemptedUpfront\s*=\s*\$adminBatch\.Attempted\s*-and\s*\(\$adminBatch\.AttemptedStepIds\s*-contains\s*'git'\)/)
   assert.match(invokeInstall, /if \(-not \$git -and -not \$gitAttemptedUpfront\) \{ \$git = Install-Git \}/)
   assert.match(invokeInstall, /\$nodeAttemptedUpfront\s*=\s*\$adminBatch\.Attempted\s*-and\s*\(\$adminBatch\.AttemptedStepIds\s*-contains\s*'node'\)/)
@@ -366,7 +366,7 @@ function Get-NetFirewallRule { param($DisplayName) $script:fwRules }
 function Get-NetFirewallPortFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Remove-NetFirewallRule { param($DisplayName) $script:inlineCalls += 'fw-remove'; $script:fwRules = @() }
-function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) $script:inlineCalls += "fw-new:$LocalPort:$RemoteAddress" }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) $script:inlineCalls += ("fw-new:{0}:{1}" -f $LocalPort, $RemoteAddress) }
 function Invoke-NativeCommand([string]$Exe, [string[]]$Arguments) { $script:inlineCalls += ("native:" + ($Arguments -join ' ')); $global:LASTEXITCODE = 0 }
 function Install-NodeWithWinget { $script:inlineCalls += 'node-winget' }
 function Install-NodeFromZip([string]$RootPath) { $script:zipNodeCalls++; $script:hasNode = $true }
@@ -438,6 +438,15 @@ $wingetThrew = $false
 try { [void](Install-Node -RootPath 'C:\\Users\\alice\\.morehelm' -Preference 'winget' -SkipWinget) } catch { $wingetThrew = $true }
 $autoRes = Install-Node -RootPath 'C:\\Users\\alice\\.morehelm' -Preference 'auto' -SkipWinget
 Out-Line "wingetThrew=$wingetThrew zipCalls=$($script:zipNodeCalls) wingetCalls=$(@($script:inlineCalls | Where-Object { $_ -eq 'node-winget' }).Count) autoExe=$($null -ne $autoRes)"
+
+# Case 8: Non-interactive session (-CanPrompt:$false) skips UAC without crashing.
+Out-Line 'case non-interactive'
+$script:isAdmin = $false
+$script:hasGit = $false
+$script:declineRunAs = $false
+$script:runAsCount = 0
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787' -CanPrompt $false
+Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded)"
 `,
     )
     const env = Object.fromEntries(
@@ -476,5 +485,6 @@ Out-Line "wingetThrew=$wingetThrew zipCalls=$($script:zipNodeCalls) wingetCalls=
     assert.match(cases.satisfied ?? '', /runas=0 attempted=False steps=0/)
     assert.match(cases.declined ?? '', /runas=1 attempted=True declined=True ok=False ids=git/)
     assert.match(cases['skip-winget'] ?? '', /wingetThrew=True zipCalls=1 wingetCalls=0 autoExe=True/)
+    assert.match(cases['non-interactive'] ?? '', /runas=0 attempted=True declined=True ok=False/)
   },
 )

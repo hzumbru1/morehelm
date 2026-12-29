@@ -521,6 +521,7 @@ function Invoke-AdminPrerequisites {
         [string]$TerminalBindHost,
         [int]$TerminalPort,
         [string]$HubUrl,
+        [bool]$CanPrompt = $true,
         [switch]$PlanOnly
     )
     $plan = @(Get-AdminPrerequisitePlan `
@@ -623,7 +624,7 @@ function Invoke-AdminPrerequisites {
         }
     }
 
-    if (-not [Environment]::UserInteractive) {
+    if (-not $CanPrompt) {
         Write-Warn 'cannot show an administrator UAC prompt in a non-interactive session; skipping elevated prerequisite batch'
         return [pscustomobject]@{
             Attempted = $true
@@ -2260,6 +2261,7 @@ function Invoke-Install {
             -TerminalBindHost $terminalBindHost `
             -TerminalPort $TerminalPort `
             -HubUrl $Hub `
+            -CanPrompt ([Environment]::UserInteractive) `
             -PlanOnly:$DryRun
     }
     $gitAttemptedUpfront = $adminBatch.Attempted -and ($adminBatch.AttemptedStepIds -contains 'git')
