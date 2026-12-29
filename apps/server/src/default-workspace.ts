@@ -179,13 +179,93 @@ export async function ensureLocalWorkspaceDir(env: NodeJS.ProcessEnv = process.e
 }
 
 /**
+ * True when `value` looks like a Windows drive-letter path (`C:\...`, `C:/...`)
+ * or a UNC share path (`\\server\share...`).
+ */
+export function isWindowsPath(value: string): boolean {
+  if (value.startsWith('\\\\')) return true
+  if (value.length >= 3) {
+    const ch = value.charCodeAt(0)
+    const isLetter = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+    if (isLetter && value[1] === ':' && (value[2] === '\\' || value[2] === '/')) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Normalize mixed path separators on Windows drive/UNC paths into pure
+ * backslashes (`C:\Users\alice/.morehelm/workspace` ->
+ * `C:\Users\alice\.morehelm\workspace`), collapsing redundant separators in
+ * linear time while preserving drive roots (`C:\`) and UNC prefixes (`\\`).
+ * POSIX paths are returned unchanged.
+ */
+export function normalizeDevicePath(value: string): string {
+  if (!isWindowsPath(value)) return value
+  const isUnc = value.startsWith('\\\\')
+  let body = (isUnc ? value.slice(2) : value).replaceAll('/', '\\')
+  // Collapse consecutive backslashes linearly (no regex backtracking).
+  let collapsed = ''
+  let prevSlash = false
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!
+    if (ch === '\\') {
+      if (!prevSlash) collapsed += ch
+      prevSlash = true
+    } else {
+      collapsed += ch
+      prevSlash = false
+    }
+  }
+  // Trim trailing backslashes while preserving drive root `C:\` and UNC root.
+  let end = collapsed.length
+  const minEnd = !isUnc && collapsed.length >= 3 && collapsed[1] === ':' && collapsed[2] === '\\' ? 3 : 0
+  while (end > minEnd && collapsed[end - 1] === '\\') {
+    end -= 1
+  }
+  body = collapsed.slice(0, end)
+  return isUnc ? `\\\\${body}` : body
+}
+
+/**
+ * Join path segments onto a device path using `\` for Windows drive/UNC paths
+ * and `/` for POSIX paths, stripping trailing separators linearly.
+ */
+export function joinDevicePath(basePath: string, ...segments: string[]): string {
+  const parts: string[] = []
+  for (const segment of segments) {
+    for (const part of segment.split(/[\\/]/)) {
+      if (part.length > 0) parts.push(part)
+    }
+  }
+  if (isWindowsPath(basePath)) {
+    let normalized = normalizeDevicePath(basePath)
+    while (normalized.length > 2 && normalized.endsWith('\\')) {
+      // Allow `C:\` to trim to `C:` only while joining additional segments so
+      // `joinDevicePath('C:\\', '.morehelm')` produces `C:\.morehelm`.
+      if (normalized.startsWith('\\\\') && normalized.length <= 2) break
+      normalized = normalized.slice(0, -1)
+    }
+    if (parts.length === 0) return normalizeDevicePath(basePath)
+    return `${normalized}\\${parts.join('\\')}`
+  }
+  let end = basePath.length
+  while (end > 0 && basePath[end - 1] === '/') {
+    end -= 1
+  }
+  const trimmed = basePath.slice(0, end)
+  if (parts.length === 0) return basePath
+  return `${trimmed}/${parts.join('/')}`
+}
+
+/**
  * The default workspace directory on an open-terminal device, given
- * the device user's home directory as the file API reports it. Joined
- * with `/` like every other device path the hub constructs (see
- * resolveOpencodeConfigPath in routes/conversations.ts).
+ * the device user's home directory as the file API reports it. Uses
+ * backslashes for Windows drive/UNC homes and `/` for POSIX homes.
  */
 export function deviceWorkspaceDir(homePath: string): string {
-  return `${homePath.replace(/\/+$/, '')}/.morehelm/workspace`
+  return joinDevicePath(homePath, '.morehelm', 'workspace')
 }
 
 /**
@@ -208,9 +288,13 @@ export async function ensureDeviceWorkspaceDir(config: OpenTerminalConfig): Prom
     const dir = deviceWorkspaceDir(home.path)
     if (await isOpenTerminalDirectory(config, dir)) return dir
     // Earlier chats left their files here, so stay with it.
-    const legacy = `${home.path.replace(/\/+$/, '')}/${LEGACY_DEVICE_WORKSPACE}`
+    const legacy = joinDevicePath(home.path, LEGACY_DEVICE_WORKSPACE)
     if (await isOpenTerminalDirectory(config, legacy)) return legacy
-    await writeOpenTerminalFile(config, `${dir}/${DEVICE_WORKSPACE_MARKER}`, DEVICE_WORKSPACE_MARKER_CONTENT)
+    await writeOpenTerminalFile(
+      config,
+      joinDevicePath(dir, DEVICE_WORKSPACE_MARKER),
+      DEVICE_WORKSPACE_MARKER_CONTENT,
+    )
     if (await isOpenTerminalDirectory(config, dir)) return dir
     return null
   } catch {

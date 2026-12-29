@@ -673,3 +673,76 @@ test('agents.ps1 and install.ps1 support Gemini CLI (--acp) with -WithGemini and
   assert.match(agentsSource, /node_modules\\@google\\gemini-cli\\bundle\\gemini\.js/)
   assert.match(agentsSource, /\$\(& \$quoted \$Node\) \$\(& \$quoted \$geminiJs\) --acp/)
 })
+
+test('agents.ps1 and windows-task.ps1 resolve Claude .cmd shims to cli.js/.exe instead of exporting raw .cmd to CLAUDE_CODE_EXECUTABLE', () => {
+  const agentsSource = readFileSync(join(REPO_ROOT, 'scripts/install/agents.ps1'), 'utf8')
+  const taskSource = readFileSync(WINDOWS_TASK_PS1, 'utf8')
+
+  // Both scripts must resolve npm `.cmd`/`.bat` shims so Node.js never hits spawn EINVAL.
+  assert.match(agentsSource, /function Resolve-ClaudeExecutable\b/)
+  assert.match(agentsSource, /@anthropic-ai\\claude-code\\cli\.js/)
+  assert.match(agentsSource, /UTF8Encoding\s+\$false|UTF8Encoding\(\$false\)/)
+  assert.match(taskSource, /function Resolve-ClaudeExecutable\b/)
+  assert.match(taskSource, /@anthropic-ai\\claude-code\\cli\.js/)
+  assert.match(taskSource, /function Find-GitBashExecutable\b/)
+  assert.match(taskSource, /CLAUDE_CODE_GIT_BASH_PATH/)
+
+  // Invoke-TerminalRole must put Node.js on PATH so claude-agent-acp / codex-acp / gemini can spawn node.
+  const terminalStart = taskSource.indexOf('function Invoke-TerminalRole')
+  assert.ok(terminalStart >= 0)
+  assert.match(taskSource.slice(terminalStart), /Find-NodeExecutable \$RootPath/)
+})
+
+test(
+  'Windows: Resolve-ClaudeExecutable resolves npm claude.cmd to cli.js and rejects unresolvable .cmd shims',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-claude-shim-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const script = join(dir, 'check.ps1')
+    const agentsPath = join(REPO_ROOT, 'scripts/install/agents.ps1')
+    writeFileSync(
+      script,
+      `param([string]$AgentsScript, [string]$TaskScript, [string]$Root)
+$ErrorActionPreference = 'Stop'
+$npmDir = Join-Path $Root 'npm'
+$pkgDir = Join-Path $npmDir 'node_modules\\@anthropic-ai\\claude-code'
+$brokenDir = Join-Path $Root 'broken'
+$nativeDir = Join-Path $Root 'native'
+New-Item -ItemType Directory -Force -Path $pkgDir, $brokenDir, $nativeDir | Out-Null
+$cmdPath = Join-Path $npmDir 'claude.cmd'
+$cliJs = Join-Path $pkgDir 'cli.js'
+$brokenCmd = Join-Path $brokenDir 'claude.cmd'
+$nativeExe = Join-Path $nativeDir 'claude.exe'
+Set-Content -LiteralPath $cmdPath -Value '@echo off' -Encoding Ascii
+Set-Content -LiteralPath $cliJs -Value '// fake cli' -Encoding Ascii
+Set-Content -LiteralPath $brokenCmd -Value '@echo off' -Encoding Ascii
+Set-Content -LiteralPath $nativeExe -Value 'exe' -Encoding Ascii
+$env:USERPROFILE = Join-Path $Root 'empty-profile'
+New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
+foreach ($label in @('agents', 'task')) {
+    $src = if ($label -eq 'agents') { $AgentsScript } else { $TaskScript }
+    $ast = [Management.Automation.Language.Parser]::ParseFile($src, [ref]$null, [ref]$null)
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-ClaudeExecutable' }, $true)
+    if (-not $fn) { throw "Missing Resolve-ClaudeExecutable in $label" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $r1 = Resolve-ClaudeExecutable $cmdPath
+    $r2 = Resolve-ClaudeExecutable $brokenCmd
+    $r3 = Resolve-ClaudeExecutable $nativeExe
+    [Console]::Out.WriteLine("$label npm=$r1 broken=$($null -eq $r2) native=$r3")
+}
+`,
+    )
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, agentsPath, WINDOWS_TASK_PS1, dir],
+      { encoding: 'utf8', timeout: 60_000, env },
+    )
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+    assert.match(res.stdout, /agents npm=.*\\@anthropic-ai\\claude-code\\cli\.js broken=True native=.*\\claude\.exe/)
+    assert.match(res.stdout, /task npm=.*\\@anthropic-ai\\claude-code\\cli\.js broken=True native=.*\\claude\.exe/)
+  },
+)

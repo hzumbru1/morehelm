@@ -44,6 +44,7 @@ import {
   deviceWorkspaceDir,
   ensureDeviceWorkspaceDir,
   ensureLocalWorkspaceDir,
+  normalizeDevicePath,
 } from '../src/default-workspace.js'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
@@ -112,6 +113,32 @@ describe('default workspace resolution', () => {
   it('joins the device workspace under the device home', () => {
     expect(deviceWorkspaceDir('/home/alice')).toBe('/home/alice/.morehelm/workspace')
     expect(deviceWorkspaceDir('/home/alice/')).toBe('/home/alice/.morehelm/workspace')
+    expect(deviceWorkspaceDir('/')).toBe('/.morehelm/workspace')
+  })
+
+  it('uses backslashes for Windows drive and UNC device homes and normalizes mixed slashes', () => {
+    expect(deviceWorkspaceDir('C:\\Users\\alice')).toBe('C:\\Users\\alice\\.morehelm\\workspace')
+    expect(deviceWorkspaceDir('C:\\Users\\alice\\')).toBe('C:\\Users\\alice\\.morehelm\\workspace')
+    expect(deviceWorkspaceDir('C:/Users/alice/')).toBe('C:\\Users\\alice\\.morehelm\\workspace')
+    expect(deviceWorkspaceDir('C:\\')).toBe('C:\\.morehelm\\workspace')
+    expect(deviceWorkspaceDir('\\\\fileserver\\users\\alice\\')).toBe(
+      '\\\\fileserver\\users\\alice\\.morehelm\\workspace',
+    )
+
+    expect(normalizeDevicePath('C:\\Users\\alice/.morehelm/workspace')).toBe(
+      'C:\\Users\\alice\\.morehelm\\workspace',
+    )
+    expect(normalizeDevicePath('C:/Users/alice//.morehelm/workspace/')).toBe(
+      'C:\\Users\\alice\\.morehelm\\workspace',
+    )
+    expect(normalizeDevicePath('C:\\')).toBe('C:\\')
+    expect(normalizeDevicePath('C:/')).toBe('C:\\')
+    expect(normalizeDevicePath('\\\\fileserver\\share/alice/.morehelm/workspace/')).toBe(
+      '\\\\fileserver\\share\\alice\\.morehelm\\workspace',
+    )
+    expect(normalizeDevicePath('/home/alice/.morehelm/workspace')).toBe(
+      '/home/alice/.morehelm/workspace',
+    )
   })
 })
 
@@ -363,20 +390,26 @@ interface FakeOt {
   close(): Promise<void>
 }
 
-async function startFakeOt(): Promise<FakeOt> {
+async function startFakeOt(homeDir = FAKE_HOME): Promise<FakeOt> {
   const files = new Map<string, string>()
-  const directories = new Set<string>([FAKE_HOME])
+  const directories = new Set<string>([homeDir])
   const server = createServer((req, res) => {
     void handle(req, res).catch(() => {
       if (!res.headersSent) sendJson(res, 500, { detail: 'fake failure' })
     })
   })
   function parentDirs(path: string): string[] {
-    const parts = path.split('/').filter((part) => part.length > 0)
+    const isWin = /^[A-Za-z]:[\\/]/.test(path)
+    const sep = isWin ? '\\' : '/'
+    const parts = path.split(/[\\/]/).filter((part) => part.length > 0)
     const out: string[] = []
     let current = ''
     for (const part of parts.slice(0, -1)) {
-      current += `/${part}`
+      if (isWin && current === '') {
+        current = part
+      } else {
+        current += `${sep}${part}`
+      }
       out.push(current)
     }
     return out
@@ -389,7 +422,7 @@ async function startFakeOt(): Promise<FakeOt> {
     }
     if (req.method === 'GET' && url.pathname === '/files/list') {
       const directory = url.searchParams.get('directory') ?? '.'
-      const resolved = directory === '.' ? FAKE_HOME : directory
+      const resolved = directory === '.' ? homeDir : directory
       if (!directories.has(resolved)) {
         sendJson(res, 404, { detail: 'Not Found' })
         return
@@ -503,6 +536,22 @@ describe('default workspace on an open-terminal device', () => {
       expect(fake.files.size).toBe(writesBefore)
     } finally {
       await app.close()
+    }
+  })
+
+  it('uses pure Windows backslashes when seeding the workspace on a Windows Open Terminal device', async () => {
+    const winFake = await startFakeOt('C:\\Users\\alice')
+    try {
+      const resolved = await ensureDeviceWorkspaceDir({
+        baseUrl: winFake.baseUrl,
+        token: FAKE_TOKEN,
+      })
+      expect(resolved).toBe('C:\\Users\\alice\\.morehelm\\workspace')
+      expect(
+        winFake.files.has('C:\\Users\\alice\\.morehelm\\workspace\\.morehelm-workspace'),
+      ).toBe(true)
+    } finally {
+      await winFake.close()
     }
   })
 
