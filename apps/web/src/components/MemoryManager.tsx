@@ -6,6 +6,7 @@ import {
   isPendingMemory,
   type MemoryCategory,
   type MemoryListResponse,
+  type MemorySettings,
   type UserMemory,
 } from '@morehelm/shared'
 import {
@@ -26,17 +27,22 @@ const CATEGORY_LABELS: Record<MemoryCategory, string> = {
   context: 'Context',
 }
 
-/** What the two switches add up to, in one plain sentence or two. */
-function memoryStatus(settings: MemoryListResponse): string {
-  if (!settings.enabled) return 'Memory is off. Nothing here is used in your chats, and nothing new is suggested.'
-  return settings.autoExtract
-    ? 'Memory is on. Saved entries are used in your chats, and MoreHelm suggests new ones. A suggestion is used only after you save it.'
-    : 'Memory is on. Saved entries are used in your chats. MoreHelm does not suggest new ones.'
+type MemoryListWithApproval = MemoryListResponse & { requireApproval?: boolean }
+
+/** What the memory switches add up to, in one plain sentence. */
+function memoryStatus(settings: MemoryListWithApproval): string {
+  if (!settings.enabled) return 'Memory is off. Nothing here is used in your chats, and nothing new is saved.'
+  if (!settings.autoExtract) {
+    return 'Memory is on. Saved entries are used in your chats; automatic learning is off.'
+  }
+  return settings.requireApproval
+    ? 'Memory is on. New suggestions wait for your approval before they are used.'
+    : 'Memory is on. Useful facts save automatically in regular chats (never in Temporary chats).'
 }
 
 /** Per-user cross-chat memory settings and editor (Account panel). */
 export function MemoryManager() {
-  const [data, setData] = useState<MemoryListResponse | null>(null)
+  const [data, setData] = useState<MemoryListWithApproval | null>(null)
   const [newContent, setNewContent] = useState('')
   const [newCategory, setNewCategory] = useState<MemoryCategory>('preference')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -51,7 +57,12 @@ export function MemoryManager() {
     let active = true
     void getMemories()
       .then((res) => {
-        if (active) setData(res)
+        if (!active) return
+        const ext = res as MemoryListWithApproval
+        setData({
+          ...ext,
+          requireApproval: Boolean(ext.requireApproval),
+        })
       })
       .catch((err: unknown) => {
         if (active) setError(errorMessage(err))
@@ -61,14 +72,38 @@ export function MemoryManager() {
     }
   }, [])
 
-  async function handleToggleSetting(field: 'enabled' | 'autoExtract', value: boolean) {
+  async function handleToggleSetting(
+    field: 'enabled' | 'autoExtract' | 'requireApproval',
+    value: boolean,
+  ) {
     if (!data || busy) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const updated = await updateMemorySettings({ [field]: value })
-      setData((prev) => (prev ? { ...prev, ...updated } : prev))
+      // Include current autoExtract alongside requireApproval so servers predating
+      // the requireApproval setting still accept PUT /api/memories/settings cleanly.
+      const patch =
+        field === 'requireApproval'
+          ? ({ autoExtract: data.autoExtract, requireApproval: value } as Partial<MemorySettings>)
+          : { [field]: value }
+      const updated = (await updateMemorySettings(patch)) as MemorySettings & {
+        requireApproval?: boolean
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...updated,
+              requireApproval:
+                updated.requireApproval !== undefined
+                  ? Boolean(updated.requireApproval)
+                  : field === 'requireApproval'
+                    ? value
+                    : Boolean(prev.requireApproval),
+            }
+          : prev,
+      )
     } catch (err: unknown) {
       setError(errorMessage(err))
     } finally {
@@ -227,9 +262,10 @@ export function MemoryManager() {
 
   return (
     <SectionCard
+      id="account-memory"
       title="Memory"
       ariaLabel="Memory"
-      description="Facts and preferences MoreHelm remembers about you, so you do not have to repeat them. Only you can see them."
+      description="Facts and preferences remembered across chats. Private to you."
       actions={
         <Hint text="Used in your chats on every computer. Temporary chats neither use nor add to it." />
       }
@@ -252,11 +288,22 @@ export function MemoryManager() {
               checked={data.enabled && data.autoExtract}
               disabled={busy || !data.enabled}
               onCheckedChange={(checked) => void handleToggleSetting('autoExtract', checked)}
-              label="Suggest things to remember"
+              label="Learn from regular chats"
               description={
                 data.enabled
-                  ? 'When you share something worth keeping, a "Remember this?" card appears under the reply. You can also answer it here.'
-                  : 'Turn on memory above to get suggestions.'
+                  ? 'Automatically capture durable preferences and context from your chats.'
+                  : 'Turn on memory above to enable learning.'
+              }
+            />
+            <Switch
+              checked={data.enabled && data.autoExtract && Boolean(data.requireApproval)}
+              disabled={busy || !data.enabled || !data.autoExtract}
+              onCheckedChange={(checked) => void handleToggleSetting('requireApproval', checked)}
+              label="Require approval before saving memories"
+              description={
+                !data.enabled || !data.autoExtract
+                  ? 'Turn on memory and learning above to configure approval.'
+                  : 'Off by default so clean preferences save right away. Turn on to review each item first.'
               }
             />
           </div>

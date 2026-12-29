@@ -33,6 +33,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  Icon,
   Input,
   SectionCard,
   Select,
@@ -970,64 +971,73 @@ export function FirstRunWizard({
               </Banner>
             ) : null}
 
-            <SectionCard
-              layer="02"
-              title="Connect this computer"
-              description={
-                useInstaller
-                  ? isWindowsDesktop
-                    ? 'Installs Open Terminal, OpenCode, and Windows Firewall access in one go with one upfront administrator prompt.'
-                    : 'Installs Open Terminal and OpenCode in one go under your user account — no administrator password needed.'
+            <div className="first-run-card">
+              <p className="muted small settings-zero-margin">
+                {useInstaller
+                  ? 'Installs Open Terminal and OpenCode in one step.'
                   : inTauri
-                    ? 'Pick a folder and MoreHelm does the rest.'
-                    : pairing && pairOsTab === 'windows'
-                      ? 'Pick a folder, then run one command to install Open Terminal, OpenCode, and Windows Firewall access in one go.'
-                      : 'Pick a folder, then run one command to install Open Terminal and OpenCode in one go.'
-              }
-            >
-              <Field
-                label="Which folder can agents use?"
-                htmlFor="first-run-sandbox-root"
-                hint={
-                  wholeComputer
-                    ? 'Agents can read and change anything your account can.'
-                    : appPicksFolder
-                      ? 'You choose the folder after you press the button. Agents can only change files in it.'
-                      : 'Agents can only change files in this folder. They may still be able to read other files on this computer.'
-                }
-              >
-                <Input
-                  id="first-run-sandbox-root"
-                  placeholder={
-                    wholeComputer
-                      ? 'The whole computer'
-                      : appPicksFolder
-                        ? 'You choose it in the next window'
-                        : '/srv/projects or C:\\Projects'
-                  }
-                  value={wholeComputer || appPicksFolder ? '' : sandboxWorkspaceRoot}
-                  disabled={wholeComputer || appPicksFolder}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setSandboxWorkspaceRoot(event.target.value)
-                    handleAccessChanged()
-                  }}
-                />
-              </Field>
-              {!wholeComputer && shownNetwork === 'none' ? (
-                <p className="muted small settings-zero-margin">
-                  Agents cannot use the internet or online models. You can allow it under Advanced.
-                  For Linux, you must allow it.
-                </p>
-              ) : null}
+                    ? 'Pick a folder and connect this computer.'
+                    : 'Choose a workspace folder, then run one setup command.'}
+              </p>
+
+              {wholeComputer ? (
+                <div className="first-run-tags">
+                  <Tag tone="warn">
+                    <Icon name="shield" size={12} />
+                    <span>Whole computer</span>
+                  </Tag>
+                </div>
+              ) : appPicksFolder ? (
+                <div className="first-run-tags">
+                  <Tag tone="accent">
+                    <Icon name="folder" size={12} />
+                    <span>Folder chosen next</span>
+                  </Tag>
+                  <Tag tone={shownNetwork === 'none' ? 'ok' : 'neutral'}>
+                    <Icon name={shownNetwork === 'none' ? 'shield' : 'globe'} size={12} />
+                    <span>{shownNetwork === 'none' ? 'Offline by default' : 'Internet allowed'}</span>
+                  </Tag>
+                </div>
+              ) : (
+                <>
+                  <Field
+                    label="Workspace folder"
+                    htmlFor="first-run-sandbox-root"
+                    hint="Agents can only modify files inside this folder."
+                  >
+                    <Input
+                      id="first-run-sandbox-root"
+                      placeholder="/srv/projects or C:\\Projects"
+                      value={sandboxWorkspaceRoot}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setSandboxWorkspaceRoot(event.target.value)
+                        handleAccessChanged()
+                      }}
+                    />
+                  </Field>
+                  <div className="first-run-tags">
+                    <Tag tone="accent">
+                      <Icon name="folder" size={12} />
+                      <span>Sandboxed to folder</span>
+                    </Tag>
+                    <Tag tone={shownNetwork === 'none' ? 'ok' : 'neutral'}>
+                      <Icon name={shownNetwork === 'none' ? 'shield' : 'globe'} size={12} />
+                      <span>
+                        {shownNetwork === 'none' ? 'Offline by default' : 'Internet allowed'}
+                      </span>
+                    </Tag>
+                  </div>
+                </>
+              )}
 
               <details className="first-run-advanced">
                 <summary>Advanced</summary>
                 <div className="first-run-section">
                   <Switch
                     label="Let agents use the whole computer"
-                    description="Agents can then read and change anything your account can. Some desktop apps, such as SolidWorks and Autodesk, need this."
+                    description="Agents can read and change anything your account can. Required by desktop CAD apps such as SolidWorks and Autodesk."
                     checked={wholeComputer}
                     onCheckedChange={(checked) => {
                       setSandboxChoice(checked ? 'none' : 'workspace')
@@ -1038,7 +1048,7 @@ export function FirstRunWizard({
                     <Field
                       label="Can agents use the internet?"
                       htmlFor="first-run-sandbox-network"
-                      hint="Choose Yes for Linux and Windows. Choosing No also blocks other computers on your network."
+                      hint="Allow internet access for online models, Linux, and Windows. Blocking internet (Mac only) also blocks other devices on your network."
                     >
                       <Select
                         id="first-run-sandbox-network"
@@ -1056,6 +1066,22 @@ export function FirstRunWizard({
                       </Select>
                     </Field>
                   )}
+                  {useInstaller && isWindowsDesktop && !wholeComputer && !hasContainer ? (
+                    <p className="muted small settings-zero-margin">
+                      On Windows, folder sandboxing needs Docker Desktop or Podman. Without one,
+                      enable whole-computer access above.
+                    </p>
+                  ) : null}
+                  {(useInstaller && isWindowsDesktop) || (pairing && pairOsTab === 'windows') ? (
+                    <p className="muted small settings-zero-margin">
+                      Windows setup configures Open Terminal, OpenCode, and Firewall rules with one
+                      upfront administrator prompt.
+                    </p>
+                  ) : useInstaller ? (
+                    <p className="muted small settings-zero-margin">
+                      Installs under your user account with no administrator password required.
+                    </p>
+                  ) : null}
                   {showPairingFlow && !pairing ? (
                     <Field
                       label="MoreHelm address"
@@ -1127,12 +1153,6 @@ export function FirstRunWizard({
                     <Banner tone={autoPairNeedsInstall ? 'warn' : 'danger'} role="alert">
                       {autoPairMessage}
                     </Banner>
-                  ) : null}
-                  {useInstaller && isWindowsDesktop && !wholeComputer && !hasContainer ? (
-                    <p className="muted small settings-zero-margin">
-                      On Windows, a folder limit needs Docker Desktop or Podman. Without one, turn on
-                      the whole computer under Advanced.
-                    </p>
                   ) : null}
                   {installing && pairing ? (
                     <Banner tone="accent" role="status">
@@ -1264,7 +1284,7 @@ export function FirstRunWizard({
                   )}
                 </>
               ) : null}
-            </SectionCard>
+            </div>
           </div>
         ) : step === 2 ? (
           <div className="first-run-section">

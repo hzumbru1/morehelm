@@ -4,7 +4,6 @@ import type {
   DeviceLocalProvider,
   DeviceProviders,
   HubOpenTerminalStatus,
-  LocalProviderKind,
   ProviderCredential,
 } from '@morehelm/shared'
 import { modelFactsLine } from '@morehelm/shared'
@@ -36,7 +35,28 @@ import {
   serverName,
   type ModelSource,
 } from '../computer-models.js'
-import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  EmptyState,
+  Icon,
+  SectionCard,
+  StatusDot,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Tag,
+} from '../ui/index.js'
+import {
+  PROVIDER_PRESETS,
+  filterProviderPresets,
+  resolveDeviceSourceSyncStatus,
+  resolveProviderPresetStatus,
+  serverPresetKey,
+  type ProviderPreset,
+  type ProviderPresetCategory,
+} from '../provider-presets.js'
 import { AddModelsDialog, providerActionError, type AddModelsStep } from './AddModelsDialog.js'
 import { BrandIcon } from './BrandIcon.js'
 import { DefaultModelCard } from './DefaultModelCard.js'
@@ -62,101 +82,8 @@ const UNKNOWN: ComputerState = {
   serversError: '',
 }
 
-type QuickProviderCard =
-  | {
-      id: string
-      icon: string
-      name: string
-      summary: string
-      kind: 'server'
-      serverKind: LocalProviderKind
-    }
-  | {
-      id: string
-      icon: string
-      name: string
-      summary: string
-      kind: 'key'
-      providerId: string
-    }
-
-const QUICK_LOCAL_SERVERS: readonly QuickProviderCard[] = [
-  {
-    id: 'unsloth',
-    icon: 'unsloth',
-    name: 'Unsloth Studio',
-    summary: 'Local GPU server (port 8888)',
-    kind: 'server',
-    serverKind: 'unsloth',
-  },
-  {
-    id: 'ollama',
-    icon: 'ollama',
-    name: 'Ollama',
-    summary: 'Local models (port 11434)',
-    kind: 'server',
-    serverKind: 'ollama',
-  },
-  {
-    id: 'lmstudio',
-    icon: 'lmstudio',
-    name: 'LM Studio',
-    summary: 'Desktop model server (port 1234)',
-    kind: 'server',
-    serverKind: 'lmstudio',
-  },
-  {
-    id: 'vllm',
-    icon: 'vllm',
-    name: 'vLLM',
-    summary: 'High-throughput serving (port 8000)',
-    kind: 'server',
-    serverKind: 'vllm',
-  },
-  {
-    id: 'custom',
-    icon: 'model',
-    name: 'Custom server',
-    summary: 'Any OpenAI-compatible /v1 API',
-    kind: 'server',
-    serverKind: 'custom',
-  },
-]
-
-const QUICK_CLOUD_PROVIDERS: readonly QuickProviderCard[] = [
-  {
-    id: 'anthropic',
-    icon: 'claude',
-    name: 'Claude (Anthropic)',
-    summary: 'Claude models via API key',
-    kind: 'key',
-    providerId: 'anthropic',
-  },
-  {
-    id: 'openai',
-    icon: 'openai',
-    name: 'OpenAI / Codex',
-    summary: 'GPT & Codex models via API key',
-    kind: 'key',
-    providerId: 'openai',
-  },
-  {
-    id: 'google',
-    icon: 'gemini',
-    name: 'Google Gemini',
-    summary: 'Gemini models via API key',
-    kind: 'key',
-    providerId: 'google',
-  },
-  {
-    id: 'openrouter',
-    icon: 'openrouter',
-    name: 'OpenRouter',
-    summary: 'Multi-provider model gateway',
-    kind: 'key',
-    providerId: 'openrouter',
-  },
-]
+const LOCAL_PRESET_COUNT = PROVIDER_PRESETS.filter((p) => p.category === 'local').length
+const CLOUD_PRESET_COUNT = PROVIDER_PRESETS.filter((p) => p.category === 'cloud').length
 
 interface ProvidersSettingsProps {
   /** Bumped by the header Refresh so computers, models and keys reload together. */
@@ -185,6 +112,8 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   const [changes, setChanges] = useState(0)
   const [adding, setAdding] = useState<AddModelsStep | null>(null)
   const [sharing, setSharing] = useState<SharedModelDraft | null>(null)
+  const [presetTab, setPresetTab] = useState<ProviderPresetCategory>('local')
+  const [presetQuery, setPresetQuery] = useState('')
   const leaving = useRef(new AbortController())
 
   useEffect(() => {
@@ -276,52 +205,85 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
     }
   }
 
-  const configuredServerKinds = new Set(
-    Object.values(computers).flatMap((c) => c.servers.map((s) => s.kind)),
+  const remoteDeviceIds = new Set(
+    (devices ?? []).filter((d) => d.kind === 'open-terminal').map((d) => d.id),
   )
-  const activeProviderIds = new Set(
-    Object.values(computers).flatMap(
-      (c) =>
-        c.listed?.providers
-          .filter((p) => p.available && p.models.length > 0)
-          .map((p) => p.id) ?? [],
-    ),
-  )
+  const configuredServerKeys = new Set<string>()
+  const needsSyncServerKeys = new Set<string>()
+  const needsSyncKeyIds = new Set<string>()
+  const activeProviderIds = new Set<string>()
+  const savedKeyByProvider = new Map(credentials.map((c) => [c.provider, c]))
+
+  for (const [deviceId, comp] of Object.entries(computers)) {
+    const isRemote = remoteDeviceIds.has(deviceId)
+    for (const srv of comp.servers) {
+      const sKey = serverPresetKey(srv.kind, srv.provider)
+      configuredServerKeys.add(sKey)
+      if (srv.kind === 'custom') configuredServerKeys.add('custom')
+      if (isRemote && (!srv.delivered || srv.deliveredStale)) {
+        needsSyncServerKeys.add(sKey)
+        if (srv.kind === 'custom') needsSyncServerKeys.add('custom')
+      }
+    }
+    for (const p of comp.listed?.providers ?? []) {
+      if (p.available && p.models.length > 0) activeProviderIds.add(p.id)
+    }
+    if (isRemote && comp.listed && !comp.listed.error) {
+      for (const credStatus of comp.listed.credentials ?? []) {
+        const saved = savedKeyByProvider.get(credStatus.provider)
+        const unsent = !credStatus.delivered && credStatus.hubStored && credStatus.deviceModels === 0
+        const stale = Boolean(
+          credStatus.delivered && credStatus.deliveredAt && saved && saved.updatedAt > credStatus.deliveredAt,
+        )
+        if (unsent || stale) needsSyncKeyIds.add(credStatus.provider)
+      }
+    }
+  }
   const savedKeyIds = new Set(credentials.map((c) => c.provider))
 
-  function openQuickProvider(entry: QuickProviderCard) {
-    if (entry.kind === 'server') {
+  const statusInput = {
+    configuredServerKeys,
+    needsSyncServerKeys,
+    savedKeyIds,
+    needsSyncKeyIds,
+    activeProviderIds,
+  }
+
+  const trimmedPresetQuery = presetQuery.trim()
+  const visiblePresets = filterProviderPresets(
+    PROVIDER_PRESETS,
+    trimmedPresetQuery ? 'all' : presetTab,
+    presetQuery,
+  )
+
+  function openQuickProvider(entry: ProviderPreset) {
+    if (entry.category === 'local' && entry.serverKind) {
       if ((devices ?? []).length > 0) {
-        setAdding({ step: 'server', kind: entry.serverKind })
+        setAdding({
+          step: 'server',
+          kind: entry.serverKind,
+          ...(entry.customSlug ? { presetId: entry.customSlug } : {}),
+          ...(entry.defaultBaseUrl ? { presetAddress: entry.defaultBaseUrl } : {}),
+        })
       } else {
         setSharing({
-          name: entry.serverKind === 'custom' ? '' : SERVER_KINDS[entry.serverKind].name,
+          name: entry.id === 'custom' ? '' : entry.name,
           kind: entry.serverKind,
-          baseUrl: SERVER_KINDS[entry.serverKind].address,
+          baseUrl: entry.defaultBaseUrl || SERVER_KINDS[entry.serverKind].address,
           models: [],
         })
       }
       return
     }
-    setAdding({ step: 'key', provider: entry.providerId })
+    setAdding({
+      step: 'key',
+      provider: entry.providerId ?? entry.id,
+      ...(entry.envVar ? { envVar: entry.envVar } : {}),
+    })
   }
 
-  function renderQuickCard(entry: QuickProviderCard) {
-    let badge: { label: string; tone: 'ok' | 'accent' } | null = null
-    if (entry.kind === 'server') {
-      if (configuredServerKinds.has(entry.serverKind)) {
-        badge = { label: 'Connected', tone: 'ok' }
-      }
-    } else if (savedKeyIds.has(entry.providerId)) {
-      badge = { label: 'Key saved', tone: 'ok' }
-    } else if (
-      activeProviderIds.has(entry.providerId) ||
-      (entry.providerId === 'anthropic' && activeProviderIds.has('acp-claude')) ||
-      (entry.providerId === 'openai' && activeProviderIds.has('acp-codex'))
-    ) {
-      badge = { label: 'Active', tone: 'ok' }
-    }
-
+  function renderQuickCard(entry: ProviderPreset) {
+    const badge = resolveProviderPresetStatus(entry, statusInput)
     return (
       <button
         key={entry.id}
@@ -347,26 +309,80 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
       {notice && !notice.deviceId ? <Banner tone="ok">{notice.text}</Banner> : null}
 
       <SectionCard
+        id="providers-catalog"
         title="Connect a provider or local server"
-        description="Choose a local model server or cloud provider to configure it right away."
+        description="Local GPU servers and cloud OpenAI/Anthropic-compatible APIs."
       >
-        <div className="settings-stack-sm">
-          <span className="brand-section-label">Local model servers</span>
-          <div className="brand-picker-grid" role="group" aria-label="Local model servers">
-            {QUICK_LOCAL_SERVERS.map(renderQuickCard)}
+        <div className="providers-catalog-toolbar">
+          <Tabs
+            value={presetTab}
+            onValueChange={(next) => setPresetTab(next as ProviderPresetCategory)}
+            className="providers-catalog-tabs"
+          >
+            <TabsList aria-label="Provider category">
+              <TabsTrigger value="local" onClick={() => setPresetTab('local')}>
+                <Icon name="server" size={14} />
+                <span>Local</span>
+                <span className="settings-tab-count">{LOCAL_PRESET_COUNT}</span>
+              </TabsTrigger>
+              <TabsTrigger value="cloud" onClick={() => setPresetTab('cloud')}>
+                <Icon name="globe" size={14} />
+                <span>Cloud</span>
+                <span className="settings-tab-count">{CLOUD_PRESET_COUNT}</span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <div className="providers-catalog-search">
+            <Icon name="search" size={14} className="settings-search-icon" />
+            <input
+              type="search"
+              className="providers-catalog-search-input"
+              placeholder={`Filter ${PROVIDER_PRESETS.length} providers…`}
+              aria-label="Filter providers"
+              value={presetQuery}
+              onChange={(event) => setPresetQuery(event.target.value)}
+            />
           </div>
         </div>
-        <div className="settings-stack-sm">
-          <span className="brand-section-label">Cloud providers &amp; API keys</span>
-          <div className="brand-picker-grid-row" role="group" aria-label="Cloud providers">
-            {QUICK_CLOUD_PROVIDERS.map(renderQuickCard)}
+
+        {trimmedPresetQuery ? (
+          <span className="muted small">
+            Showing {visiblePresets.length} matching provider{visiblePresets.length === 1 ? '' : 's'}{' '}
+            across Local &amp; Cloud
+          </span>
+        ) : null}
+
+        {visiblePresets.length === 0 ? (
+          <EmptyState
+            title="No matching providers"
+            description="Try another name, or use Custom server for any OpenAI-compatible /v1 endpoint."
+            action={
+              <Button variant="secondary" size="sm" onClick={() => setPresetQuery('')}>
+                Clear filter
+              </Button>
+            }
+          />
+        ) : (
+          <div
+            className="brand-picker-grid"
+            role="group"
+            aria-label={
+              trimmedPresetQuery
+                ? 'Filtered providers'
+                : presetTab === 'local'
+                  ? 'Local model servers'
+                  : 'Cloud providers'
+            }
+          >
+            {visiblePresets.map(renderQuickCard)}
           </div>
-        </div>
+        )}
       </SectionCard>
 
       <SectionCard
+        id="providers-computers"
         title="Models on your computers"
-        description="What you can choose in a chat on each computer, and where it comes from."
+        description="Discovered models and sync status per computer."
         actions={
           <Button variant="primary" onClick={() => setAdding({ step: 'choose' })}>
             Add models
@@ -420,29 +436,37 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
         )}
       </SectionCard>
 
-      <DefaultModelCard
-        scope="org"
-        refreshKey={refreshKey + changes}
-        listings={Object.values(computers).flatMap(({ listed }) => listed ?? [])}
-        loading={devices === null || devices.some(({ id }) => (computers[id] ?? UNKNOWN).loading)}
-      />
+      <div id="providers-default-model" className="settings-anchor">
+        <DefaultModelCard
+          scope="org"
+          refreshKey={refreshKey + changes}
+          listings={Object.values(computers).flatMap(({ listed }) => listed ?? [])}
+          loading={devices === null || devices.some(({ id }) => (computers[id] ?? UNKNOWN).loading)}
+        />
+      </div>
 
-      <SharedModelsPanel
-        refreshKey={refreshKey}
-        draft={sharing}
-        onDraftClose={() => setSharing(null)}
-        onChanged={() => {
-          setNotice(null)
-          reload()
-        }}
-        onSaved={(text) => setNotice({ text })}
-      />
+      <div id="providers-shared" className="settings-anchor">
+        <SharedModelsPanel
+          refreshKey={refreshKey}
+          draft={sharing}
+          onDraftClose={() => setSharing(null)}
+          onChanged={() => {
+            setNotice(null)
+            reload()
+          }}
+          onSaved={(text) => setNotice({ text })}
+        />
+      </div>
 
       {credentialsError ? <Banner tone="danger">{credentialsError}</Banner> : null}
       {credentials.length > 0 ? (
         <SectionCard
+          id="providers-keys"
           title="Saved API keys"
-          description="Stored encrypted and never shown again. Chats on this hub use them right away. Sending a key to another computer saves a copy in that computer's OpenCode settings, and every chat there can use it until you remove it."
+          description="Encrypted on this hub; sync to computers as needed."
+          actions={
+            <Hint text="Stored encrypted and never shown again. Chats on this hub use them right away. Sending a key to another computer saves a copy in that computer's OpenCode settings until you remove it." />
+          }
         >
           <div className="settings-stack-sm">
             {credentials.map((row) => (
@@ -647,7 +671,9 @@ function ComputerModels({
       <div className="settings-inline-row-between">
         <div className="settings-item-title-row">
           <strong>{device.name}</strong>
-          {waiting ? null : state.error ? (
+          {waiting ? (
+            <StatusDot state="working" label="Checking models…" />
+          ) : state.error ? (
             <Tag tone="warn">Needs attention</Tag>
           ) : (
             <Tag tone={total > 0 ? 'ok' : 'neutral'}>{total > 0 ? countModels(total) : 'No models'}</Tag>
@@ -660,7 +686,9 @@ function ComputerModels({
         ) : null}
       </div>
 
-      {waiting ? <p className="muted small settings-zero-margin">Checking…</p> : null}
+      {state.loading && !waiting ? (
+        <StatusDot state="working" label="Refreshing models…" />
+      ) : null}
       {state.error ? (
         <p className="settings-zero-margin">
           {computerProblem(state.error)} <Hint text={state.error}>Details</Hint>
@@ -698,8 +726,13 @@ function ComputerModels({
 
       {sources.map((source) => {
         const { server } = source
-        const canSend = remote && (server ?? source.key)
+        const canSend = Boolean(remote && (server ?? source.key))
         const sent = Boolean(server?.delivered || source.key?.delivered)
+        const syncBadge = resolveDeviceSourceSyncStatus({
+          canSend,
+          sent,
+          stale: Boolean(source.stale),
+        })
         const names = source.models.slice(0, 3).map((model) => model.name)
         const sourceIconName = server
           ? server.kind === 'custom'
@@ -715,12 +748,10 @@ function ComputerModels({
               <div className="settings-item-main">
                 <div className="settings-item-title-row">
                   <strong>{source.name}</strong>
-                  {canSend ? (
-                    !sent ? (
-                      <Tag tone="warn">Not on this computer yet</Tag>
-                    ) : source.stale ? (
-                      <Tag tone="warn">Changed since it was sent</Tag>
-                    ) : null
+                  {syncBadge ? (
+                    <Tag tone={syncBadge.tone} title={!sent ? 'Not sent to this computer yet' : 'Changed since last sync'}>
+                      {syncBadge.label}
+                    </Tag>
                   ) : null}
                 </div>
                 <span className="muted small settings-break-all">

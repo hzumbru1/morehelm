@@ -3,7 +3,8 @@ import type { DefaultModelSettings, DeviceProviders } from '@morehelm/shared'
 import { errorMessage, getDefaultModels, getDeviceProviders, listDevices, setDefaultModel } from '../api.js'
 import { checkQueue } from '../computer-models.js'
 import { modelChoices } from '../default-models.js'
-import { Banner, Field, SectionCard } from '../ui/index.js'
+import { Banner, Field, SectionCard, StatusDot } from '../ui/index.js'
+import { Hint } from './Hint.js'
 
 interface DefaultModelCardProps {
   /** `org` is for owners and admins; `user` is the signed-in person's own. */
@@ -71,19 +72,23 @@ export function DefaultModelCard({ scope, listings, loading, refreshKey }: Defau
       title="Default model"
       description={
         scope === 'org'
-          ? 'What new chats start with for everyone in this workspace. People can choose their own default, or another model in any chat.'
-          : 'What your new chats start with. You can still pick another model in any chat.'
+          ? 'Starting model for new workspace chats.'
+          : 'Your starting model for new chats.'
+      }
+      actions={
+        <div className="settings-inline-row">
+          {loading ? <StatusDot state="working" label="Checking computers…" /> : null}
+          <Hint
+            text={
+              scope === 'org'
+                ? 'Members can still pick their own default or another model in any chat. On a computer without this model, the next default is used; shared workspace models work everywhere.'
+                : 'You can still switch models inside any chat. On a computer without this model, the next available default is used.'
+            }
+          />
+        </div>
       }
     >
-      <Field
-        label="New chats use"
-        htmlFor={`default-model-${scope}`}
-        hint={
-          loading
-            ? 'Still checking some of your computers for models…'
-            : 'On a computer that does not have this model, the next default is used. Models shared with everyone work on every computer.'
-        }
-      >
+      <Field label="New chats use" htmlFor={`default-model-${scope}`}>
         <select
           id={`default-model-${scope}`}
           value={value}

@@ -34,6 +34,7 @@ import {
 } from '../ui/index.js'
 import { ConfirmButton } from './ConfirmButton.js'
 import { BrandIcon } from './BrandIcon.js'
+import { Hint } from './Hint.js'
 
 /** What the sharing form starts with. */
 export interface SharedModelDraft {
@@ -138,13 +139,16 @@ export function SharedModelsPanel({
       {models.length > 0 || groups.length > 0 || error || notice ? (
         <SectionCard
           title="Shared with the workspace"
-          description="Model servers people can use from any of their computers. MoreHelm passes each request on, so the server's key never leaves this hub."
+          description="Hub-proxied model servers available on any computer."
           actions={
-            canManage ? (
-              <Button variant="ghost" onClick={() => setShowGroups(true)}>
-                Groups ({groups.length})
-              </Button>
-            ) : undefined
+            <div className="settings-inline-row">
+              <Hint text="MoreHelm proxies each request through this hub so the server API key never leaves this hub." />
+              {canManage ? (
+                <Button variant="ghost" onClick={() => setShowGroups(true)}>
+                  Groups ({groups.length})
+                </Button>
+              ) : null}
+            </div>
           }
         >
           {error ? <Banner tone="danger">{error}</Banner> : null}

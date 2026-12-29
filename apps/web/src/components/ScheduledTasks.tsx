@@ -27,7 +27,20 @@ import { copyText } from '../clipboard.js'
 import { listingFor } from '../default-models.js'
 import { Hint } from './Hint.js'
 import { formatElapsed, formatRelativeTime } from './MissionControl.js'
-import { Banner, EmptyState, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  ButtonGroup,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  EmptyState,
+  Icon,
+  SettingsItemRow,
+  StatusDot,
+  Switch,
+  Tag,
+} from '../ui/index.js'
 
 interface ScheduledTasksProps {
   devices: Device[]
@@ -42,13 +55,10 @@ interface ScheduledTasksProps {
 const POLL_MS = 20_000
 
 /**
- * Scheduled tasks (docs/scheduled-tasks.md): the signed-in user's own
- * hub-side scheduled prompts. Each task fires its prompt unattended on a
- * cron schedule (in the task's timezone) through the normal chat
- * machinery — into a fresh conversation, or into one bound conversation.
- * This panel is the CRUD surface plus each task's fire history; live
- * scheduled runs themselves show up in Mission Control, tagged with the
- * task name.
+ * Automations: the signed-in user's hub-side scheduled and webhook-triggered
+ * prompts. Each automation fires its prompt unattended on a cron schedule (in
+ * the chosen timezone) or via webhook through the normal chat machinery — into
+ * a fresh conversation, or into one bound conversation.
  */
 export function ScheduledTasks({
   devices,
@@ -156,20 +166,21 @@ export function ScheduledTasks({
   const formOpen = creating || editing !== null
 
   return (
-    <section className="drawer scheduled-drawer" aria-label="Scheduled tasks">
+    <section className="drawer scheduled-drawer" aria-label="Automations">
       <div className="drawer-header view-header">
         <strong>
-          Scheduled tasks{' '}
-          <Hint text="Prompts the hub runs for you on a schedule, unattended, on the device and setup you choose. A scheduled run uses the normal chat machinery (quota, approvals, notifications): if it needs a permission, it waits and you get the usual approval notification. See docs/scheduled-tasks.md." />
+          Automations{' '}
+          <Hint text="Run prompts on a schedule or via webhook on any paired computer. Runs use your normal quota, approval, and notification settings." />
         </strong>
         <span className="muted small">
-          {tasks === null ? 'loading…' : `${tasks.length} task${tasks.length === 1 ? '' : 's'}`}
+          {tasks === null ? 'loading…' : `${tasks.length} automation${tasks.length === 1 ? '' : 's'}`}
         </span>
         <span className="spacer" />
         {!formOpen ? (
-          <button type="button" className="ghost" onClick={() => setCreating(true)}>
-            New task
-          </button>
+          <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
+            <Icon name="plus" size={14} />
+            <span>New automation</span>
+          </Button>
         ) : null}
         <button type="button" className="ghost" onClick={onClose}>
           Close
@@ -209,8 +220,8 @@ export function ScheduledTasks({
 
         {!formOpen && tasks !== null && tasks.length === 0 ? (
           <EmptyState
-            title="No scheduled tasks yet"
-            description="Create one to have the hub run a prompt for you on a schedule — a morning summary, a nightly check, a weekly report."
+            title="No automations yet"
+            description="Create one to run a prompt on a schedule or trigger it from a webhook."
           />
         ) : null}
 
@@ -229,10 +240,9 @@ export function ScheduledTasks({
                 onRunNow={() => void runNow(task)}
                 onToggleHistory={() => toggleHistory(task.id)}
                 onEdit={() => setEditing(task)}
-                onDelete={() => {
-                  if (confirmDeleteId === task.id) void remove(task)
-                  else setConfirmDeleteId(task.id)
-                }}
+                onRequestDelete={() => setConfirmDeleteId(task.id)}
+                onConfirmDelete={() => void remove(task)}
+                onCancelDelete={() => setConfirmDeleteId(null)}
                 onOpenConversation={onOpenConversation}
                 onChanged={() => void load()}
               />
@@ -255,7 +265,9 @@ function TaskRow({
   onRunNow,
   onToggleHistory,
   onEdit,
-  onDelete,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
   onOpenConversation,
   onChanged,
 }: {
@@ -269,96 +281,144 @@ function TaskRow({
   onRunNow: () => void
   onToggleHistory: () => void
   onEdit: () => void
-  onDelete: () => void
+  onRequestDelete: () => void
+  onConfirmDelete: () => void
+  onCancelDelete: () => void
   onOpenConversation: (conversationId: string) => void
   onChanged: () => void
 }) {
   const [webhookOpen, setWebhookOpen] = useState(false)
+  const scheduleMeta = `${describeSchedule(task.cron, task.timezone, task.runOnce)} · ${task.deviceName ?? 'device'} · ${
+    task.conversationId
+      ? `into “${task.conversationTitle ?? 'a conversation'}”`
+      : task.projectName
+        ? `fresh chat in ${task.projectName}`
+        : 'fresh chat each run'
+  }`
+  const timingMeta = `${
+    task.enabled
+      ? task.nextRunAt
+        ? `next run ${formatCountdown(task.nextRunAt, now)} (${new Date(task.nextRunAt).toLocaleString()})`
+        : task.cron === NEVER_CRON
+          ? task.hasWebhook
+            ? 'runs when its webhook is called'
+            : 'webhook only — create a webhook in the menu'
+          : 'enabled, no upcoming run'
+      : 'paused'
+  }${task.lastRunAt ? ` · last ran ${formatRelativeTime(task.lastRunAt)}` : ' · never ran'}`
+
   return (
     <li className={`scheduled-row${task.enabled ? '' : ' disabled'}`}>
-      <div className="scheduled-main">
-        <div className="scheduled-title-line">
-          <span className="scheduled-title">{task.name}</span>
-          {!task.enabled ? <Tag tone="neutral">Paused</Tag> : null}
-          {task.lastOutcome ? (
-            <Tag
-              tone={
-                task.lastOutcome === 'completed'
-                  ? 'ok'
-                  : task.lastOutcome === 'failed'
-                    ? 'warn'
-                    : 'neutral'
-              }
-              title={task.lastError ?? undefined}
-            >
-              last: {task.lastOutcome}
-            </Tag>
-          ) : null}
-        </div>
-        <span className="muted small">
-          {describeSchedule(task.cron, task.timezone, task.runOnce)} · {task.deviceName ?? 'device'} ·{' '}
-          {task.conversationId
-            ? `into “${task.conversationTitle ?? 'a conversation'}”`
-            : task.projectName
-              ? `fresh conversation in ${task.projectName}`
-              : 'fresh conversation each time'}
-        </span>
-        <span className="muted small">
-          {task.enabled
-            ? task.nextRunAt
-              ? `next run ${formatCountdown(task.nextRunAt, now)} (${new Date(task.nextRunAt).toLocaleString()})`
-              : task.cron === NEVER_CRON
-                ? task.hasWebhook
-                  ? 'runs when its webhook is called'
-                  : 'waiting for a webhook: create one below'
-                : 'enabled, but this schedule has no upcoming run'
-            : 'paused'}
-          {task.lastRunAt
-            ? ` · last ran ${formatRelativeTime(task.lastRunAt)}`
-            : ' · never ran'}
-        </span>
-        {task.lastError ? (
-          <span className="scheduled-error small">Last error: {task.lastError}</span>
-        ) : null}
-      </div>
-      <div className="scheduled-actions">
-        <label className="scheduled-toggle small">
-          <input
-            type="checkbox"
-            checked={task.enabled}
-            disabled={busy}
-            onChange={onToggleEnabled}
-          />{' '}
-          Enabled
-        </label>
-        <button type="button" className="ghost small" disabled={busy} onClick={onRunNow}>
-          Run now
-        </button>
-        <button
-          type="button"
-          className="ghost small"
-          aria-expanded={webhookOpen}
-          onClick={() => setWebhookOpen((open) => !open)}
+      <SettingsItemRow
+        icon="clock"
+        title={task.name}
+        active={task.enabled}
+        tone={task.lastOutcome === 'failed' ? 'warn' : task.enabled ? 'ok' : 'default'}
+        status={
+          <span className="settings-inline-row">
+            <StatusDot
+              state={task.enabled ? 'ready' : 'idle'}
+              label={task.enabled ? 'Active' : 'Paused'}
+            />
+            {task.hasWebhook ? <Tag tone="accent">Webhook</Tag> : null}
+            {task.lastOutcome ? (
+              <Tag
+                tone={
+                  task.lastOutcome === 'completed'
+                    ? 'ok'
+                    : task.lastOutcome === 'failed'
+                      ? 'warn'
+                      : 'neutral'
+                }
+                title={task.lastError ?? undefined}
+              >
+                last: {task.lastOutcome}
+              </Tag>
+            ) : null}
+          </span>
+        }
+        detail={
+          <div className="scheduled-detail-lines">
+            <span>{scheduleMeta}</span>
+            <span>{timingMeta}</span>
+            {task.lastError ? (
+              <span className="scheduled-error">Last error: {task.lastError}</span>
+            ) : null}
+          </div>
+        }
+        control={
+          <>
+            <Switch
+              checked={task.enabled}
+              disabled={busy}
+              ariaLabel={`Enable ${task.name}`}
+              onCheckedChange={() => onToggleEnabled()}
+            />
+            <Button variant="secondary" size="sm" disabled={busy} onClick={onRunNow}>
+              <Icon name="play" size={13} />
+              <span>Run now</span>
+            </Button>
+          </>
+        }
+        overflow={
+          <DropdownMenu
+            align="end"
+            ariaLabel={`Actions for ${task.name}`}
+            trigger={
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                aria-label={`More actions for ${task.name}`}
+              >
+                <Icon name="more-horizontal" size={15} />
+              </Button>
+            }
+          >
+            <DropdownMenuItem onClick={onToggleHistory}>
+              <Icon name="clock" size={14} />
+              <span>{expanded ? 'Hide history' : 'Run history'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setWebhookOpen((open) => !open)}>
+              <Icon name="globe" size={14} />
+              <span>{webhookOpen ? 'Hide webhook' : task.hasWebhook ? 'Webhook (on)…' : 'Webhook…'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onEdit}>
+              <Icon name="edit" size={14} />
+              <span>Edit automation</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem danger onClick={onRequestDelete}>
+              <Icon name="trash" size={14} />
+              <span>Delete automation</span>
+            </DropdownMenuItem>
+          </DropdownMenu>
+        }
+      />
+      {confirmingDelete ? (
+        <Banner
+          tone="danger"
+          action={
+            <ButtonGroup>
+              <Button variant="danger" size="sm" disabled={busy} onClick={onConfirmDelete}>
+                Delete
+              </Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={onCancelDelete}>
+                Cancel
+              </Button>
+            </ButtonGroup>
+          }
         >
-          {task.hasWebhook ? 'Webhook (on)' : 'Webhook'}
-        </button>
-        <button type="button" className="ghost small" onClick={onToggleHistory}>
-          {expanded ? 'Hide history' : 'History'}
-        </button>
-        <button type="button" className="ghost small" disabled={busy} onClick={onEdit}>
-          Edit
-        </button>
-        <button type="button" className="ghost small" disabled={busy} onClick={onDelete}>
-          {confirmingDelete ? 'Confirm delete' : 'Delete'}
-        </button>
-      </div>
+          Delete automation <strong>{task.name}</strong>?
+        </Banner>
+      ) : null}
       {webhookOpen ? <WebhookPanel task={task} onChanged={onChanged} /> : null}
       {expanded ? (
         <div className="scheduled-history">
           {runs === undefined ? (
             <p className="empty-hint">Loading history…</p>
           ) : runs.length === 0 ? (
-            <p className="empty-hint">No fires yet.</p>
+            <p className="empty-hint">No runs yet.</p>
           ) : (
             <ul className="scheduled-runs">
               {runs.map((run) => (
@@ -404,12 +464,14 @@ function TaskRow({
   )
 }
 
-/** Create, replace or remove one task's webhook. The secret shows once. */
+/** Create, replace or remove one automation's webhook. The secret shows once. */
 function WebhookPanel({ task, onChanged }: { task: ScheduledTask; onChanged: () => void }) {
   const [made, setMade] = useState<{ path: string; secret: string } | null>(null)
+  const [copiedField, setCopiedField] = useState<'url' | 'secret' | null>(null)
   const [error, setError] = useState('')
   const act = async (work: () => Promise<{ path: string; secret: string } | null>) => {
     setError('')
+    setCopiedField(null)
     try {
       setMade(await work())
       onChanged()
@@ -417,53 +479,78 @@ function WebhookPanel({ task, onChanged }: { task: ScheduledTask; onChanged: () 
       setError(errorMessage(err))
     }
   }
+  const copyField = async (field: 'url' | 'secret', value: string) => {
+    try {
+      await copyText(value)
+      setCopiedField(field)
+      window.setTimeout(() => setCopiedField((cur) => (cur === field ? null : cur)), 2000)
+    } catch {
+      setError('Could not copy automatically — select and copy manually.')
+    }
+  }
   const url = made ? `${window.location.origin}${made.path}` : ''
   return (
     <div className="scheduled-history settings-stack-sm">
-      <span className="muted small">
-        A webhook lets another service start this task. What it sends is given to the agent as data only;
-        it cannot change the computer, folder, model or approval settings.
-      </span>
+      <div className="muted small settings-inline-row">
+        <span>Trigger this automation from external services.</span>
+        <Hint text="Incoming webhook payloads are given to the agent as data only; they cannot change the device, folder, model, or approval policy." />
+      </div>
       {error ? (
         <Banner tone="danger" role="alert">
           {error}
         </Banner>
       ) : null}
       {made ? (
-        <div className="settings-stack-sm" role="status">
-          <span className="small">Copy the secret now. It is not shown again.</span>
-          <code className="settings-code-block">{url}</code>
-          <code className="settings-code-block">{made.secret}</code>
-          <span className="muted small">
-            Send it as <code>Authorization: Bearer SECRET</code>, or use it as the signing secret of a
-            GitHub webhook.
-          </span>
-        </div>
+        <Banner tone="warn" role="status">
+          <div className="settings-stack-sm">
+            <strong>Copy this secret now — it won&apos;t be shown again.</strong>
+            <div className="code-copy-box">
+              <code className="code-copy-value">{url}</code>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Copy webhook URL"
+                onClick={() => void copyField('url', url)}
+              >
+                <Icon name={copiedField === 'url' ? 'check' : 'copy'} size={14} />
+              </Button>
+            </div>
+            <div className="code-copy-box">
+              <code className="code-copy-value">{made.secret}</code>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Copy webhook secret"
+                onClick={() => void copyField('secret', made.secret)}
+              >
+                <Icon name={copiedField === 'secret' ? 'check' : 'copy'} size={14} />
+              </Button>
+            </div>
+            <span className="muted small">
+              Send as <code>Authorization: Bearer SECRET</code> or use as a GitHub webhook signing
+              secret.
+            </span>
+          </div>
+        </Banner>
       ) : null}
-      <div className="settings-inline-row">
-        {made ? (
-          <>
-            <button type="button" className="ghost small" onClick={() => void copyText(url)}>
-              Copy URL
-            </button>
-            <button type="button" className="ghost small" onClick={() => void copyText(made.secret)}>
-              Copy secret
-            </button>
-          </>
-        ) : null}
-        <button type="button" className="ghost small" onClick={() => void act(() => createTaskWebhook(task.id))}>
+      <ButtonGroup>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => void act(() => createTaskWebhook(task.id))}
+        >
           {task.hasWebhook ? 'Replace secret' : 'Create webhook'}
-        </button>
+        </Button>
         {task.hasWebhook ? (
-          <button
-            type="button"
-            className="ghost small"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => void act(async () => (await deleteTaskWebhook(task.id), null))}
           >
             Remove webhook
-          </button>
+          </Button>
         ) : null}
-      </div>
+      </ButtonGroup>
     </div>
   )
 }
@@ -676,7 +763,7 @@ function TaskForm({
 
   return (
     <form className="scheduled-form" onSubmit={(event) => void handleSubmit(event)}>
-      <h3 className="scheduled-form-title">{initial ? `Edit “${initial.name}”` : 'New scheduled task'}</h3>
+      <h3 className="scheduled-form-title">{initial ? `Edit “${initial.name}”` : 'New automation'}</h3>
       {error ? (
         <div className="error" role="alert">
           {error}
