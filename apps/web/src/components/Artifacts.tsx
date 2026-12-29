@@ -927,6 +927,15 @@ function useChatArtifactCollab({
     onBackedSavedRef.current?.(updated)
   }
 
+  async function handleSaveSlides(nextMarkdown: string) {
+    const target = await ensureBackedArtifact()
+    const updated = await addRichArtifactVersion(target.id, nextMarkdown, target.currentVersion)
+    setBackedDetail(updated)
+    setLiveContent(updated.content)
+    collabRevisionRef.current = Math.max(collabRevisionRef.current, updated.currentVersion)
+    onBackedSavedRef.current?.(updated)
+  }
+
   function handleJumpToAnchor(anchorKind: ArtifactCommentAnchorKind, anchorRef?: string) {
     if (anchorKind === 'sheet_range' && anchorRef) {
       const parsed = parseSheetRangeRef(anchorRef)
@@ -988,6 +997,7 @@ function useChatArtifactCollab({
     handleCursorChange,
     handleLiveSheetCellEdit,
     handleSaveSheet,
+    handleSaveSlides,
     handleJumpToAnchor,
   }
 }
@@ -2395,6 +2405,8 @@ function ArtifactView({
             <SlidesView
               content={displayedContent}
               title={artifact.title}
+              editable={showCollabChrome && collab.canEdit}
+              onSave={showCollabChrome && collab.canEdit ? collab.handleSaveSlides : undefined}
               remotePeers={collab.remotePeers}
               onCursorChange={collab.handleCursorChange}
               onRequestComment={

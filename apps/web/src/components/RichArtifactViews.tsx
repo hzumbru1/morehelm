@@ -54,6 +54,7 @@ import {
 } from '../chat-artifact-collab.js'
 import '../styles/artifacts-studio.css'
 import { MarkdownView } from './MarkdownView.js'
+import { RichSlidesEditor } from './RichSlidesEditor.js'
 import {
   buildStandaloneAppHtml,
   downloadStandaloneAppHtml,
@@ -963,6 +964,8 @@ export function SheetGrid({
 export interface SlidesViewProps {
   content: string
   title?: string
+  editable?: boolean
+  onSave?: (nextMarkdown: string) => Promise<void>
   remotePeers?: LiveArtifactCollabPeer[]
   onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
   onRequestComment?: (anchor: SlideCommentAnchor) => void
@@ -970,151 +973,34 @@ export interface SlidesViewProps {
   jumpToSlideNonce?: number
 }
 
-/** Slides: one slide at a time, prev/next + position, live collaborator presence, inline slide commenting, arrow keys when focused. */
+/**
+ * Slides: delegates to {@link RichSlidesEditor} for filmstrip navigation,
+ * formatting & layout ribbon, direct inline editing, speaker notes, Present
+ * mode, `slides-peer-strip` live collaborator presence, and `Comment / @ai`.
+ */
 export function SlidesView({
   content,
   title,
+  editable = false,
+  onSave,
   remotePeers = [],
   onCursorChange,
   onRequestComment,
   jumpToSlideIndex = null,
   jumpToSlideNonce = 0,
 }: SlidesViewProps) {
-  const slides = useMemo(() => splitSlides(content), [content])
-  const [index, setIndex] = useState(0)
-  const deckRef = useRef<HTMLDivElement>(null)
-  const onCursorChangeRef = useRef(onCursorChange)
-  onCursorChangeRef.current = onCursorChange
-  const current = Math.min(index, Math.max(slides.length - 1, 0))
-
-  useEffect(() => {
-    setIndex(0)
-  }, [content])
-
-  useEffect(() => {
-    if (jumpToSlideIndex === null || jumpToSlideIndex === undefined) return
-    if (jumpToSlideIndex < 0 || jumpToSlideIndex >= slides.length) return
-    setIndex(jumpToSlideIndex)
-  }, [jumpToSlideIndex, jumpToSlideNonce, slides.length])
-
-  useEffect(() => {
-    if (slides.length === 0) return
-    onCursorChangeRef.current?.({ kind: 'slides', slideIndex: current })
-  }, [current, slides.length])
-
-  const activePeers = useMemo(
-    () =>
-      remotePeers.filter(
-        (peer) => Boolean(peer.isAi) || peer.cursor?.kind === 'slides' || peer.status === 'editing',
-      ),
-    [remotePeers],
-  )
-
-  // Arrow keys are scoped to the deck that has focus: the deck root is
-  // focusable and this handler only sees keydowns from inside it, so
-  // with two decks mounted the unfocused one no longer advances in
-  // lockstep (a window-level listener once moved every mounted deck).
-  const onKeyDown = (event: ReactKeyboardEvent) => {
-    // Never steal arrows from text entry (the edit box, chat input…).
-    const target = event.target as HTMLElement | null
-    if (
-      target &&
-      (target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable)
-    ) {
-      return
-    }
-    if (event.key === 'ArrowRight') setIndex((i) => Math.min(i + 1, slides.length - 1))
-    if (event.key === 'ArrowLeft') setIndex((i) => Math.max(i - 1, 0))
-  }
-
-  if (slides.length === 0) return <EmptyState title="No slides" description="This deck has no slides." />
   return (
-    <div className="slides-deck" ref={deckRef} tabIndex={0} onKeyDown={onKeyDown}>
-      {activePeers.length > 0 ? (
-        <div className="slides-peer-strip" role="status" aria-label="Active slide collaborators">
-          {activePeers.map((peer) => {
-            const peerSlide =
-              peer.cursor?.kind === 'slides' ? peer.cursor.slideIndex : undefined
-            if (peer.isAi) {
-              return (
-                <span key={peer.clientId} className="artifact-collab-ai-peer">
-                  <Icon name="sparkles" size={13} />
-                  <StatusDot state="working" size="sm" pulse />
-                  <span className="artifact-collab-ai-activity">{formatAiPeerActivity(peer)}</span>
-                </span>
-              )
-            }
-            if (peerSlide !== undefined && peerSlide >= 0 && peerSlide < slides.length && peerSlide !== current) {
-              return (
-                <button
-                  key={peer.clientId}
-                  type="button"
-                  className="slides-peer-jump"
-                  onClick={() => setIndex(peerSlide)}
-                  title={`Jump to ${peer.name} on Slide ${peerSlide + 1}`}
-                >
-                  <span>{peer.name}</span>
-                  <span>· Slide {peerSlide + 1}</span>
-                </button>
-              )
-            }
-            return (
-              <Tag key={peer.clientId} tone={peer.status === 'editing' ? 'accent' : 'neutral'}>
-                {peer.name}
-                {peerSlide !== undefined ? ` · Slide ${peerSlide + 1}` : ''}
-              </Tag>
-            )
-          })}
-        </div>
-      ) : null}
-      <div className="slides-stage" onClick={() => deckRef.current?.focus()}>
-        <div className="slides-slide">
-          <MarkdownView source={slides[current]!} />
-        </div>
-      </div>
-      <div className="slides-nav">
-        <button
-          type="button"
-          className="ghost small"
-          disabled={current === 0}
-          onClick={() => setIndex(current - 1)}
-        >
-          ← Prev
-        </button>
-        <span className="muted small">
-          Slide {current + 1} of {slides.length}
-        </span>
-        {onRequestComment ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              onRequestComment(
-                formatSlideAnchor({
-                  slideIndex: current,
-                  slideMarkdown: slides[current] ?? '',
-                  title,
-                }),
-              )
-            }
-          >
-            <Icon name="message" size={13} />
-            Comment / @ai
-          </Button>
-        ) : null}
-        <button
-          type="button"
-          className="ghost small"
-          disabled={current >= slides.length - 1}
-          onClick={() => setIndex(current + 1)}
-        >
-          Next →
-        </button>
-      </div>
-    </div>
+    <RichSlidesEditor
+      content={content}
+      title={title}
+      editable={editable}
+      onSave={onSave}
+      remotePeers={remotePeers}
+      onCursorChange={onCursorChange}
+      onRequestComment={onRequestComment}
+      jumpToSlideIndex={jumpToSlideIndex}
+      jumpToSlideNonce={jumpToSlideNonce}
+    />
   )
 }
 
