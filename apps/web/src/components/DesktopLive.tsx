@@ -9,10 +9,12 @@ import {
   parseDesktopStreamPacket,
 } from '../api.js'
 import type { DesktopStreamInputFrame, DesktopStreamPacket } from '../api.js'
-import { Banner, Tag } from '../ui/index.js'
+import { Banner, Button, ButtonGroup, Tag } from '../ui/index.js'
 
 /** How many automatic reconnect attempts before the pane asks for a manual one. */
 const MAX_RETRIES = 5
+/** Max time to wait for the first binary JPEG frame before showing an actionable fallback. */
+const FIRST_FRAME_TIMEOUT_MS = 10_000
 /** Upper bound on undecoded packets; the protocol allows one in flight. */
 const MAX_QUEUED_PACKETS = 8
 /** Window used to compute the displayed frame rate. */
@@ -137,6 +139,8 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
   const socketRef = useRef<WebSocket | null>(null)
   const disposedRef = useRef(false)
   const retriesRef = useRef(0)
+  const receivedFrameRef = useRef(false)
+  const terminalErrorRef = useRef(false)
   const queueRef = useRef<ArrayBuffer[]>([])
   const drainingRef = useRef(false)
   const screenRef = useRef<ScreenSize | null>(null)
@@ -314,15 +318,42 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
   useEffect(() => {
     let cancelled = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let firstFrameTimer: ReturnType<typeof setTimeout> | undefined
     let socket: WebSocket | undefined
 
     setStatus('connecting')
     setError('')
+    receivedFrameRef.current = false
+    terminalErrorRef.current = false
     queueRef.current = []
     screenRef.current = null
     countersRef.current = { frames: 0, windowFrames: 0, windowStart: 0, videos: 0 }
     setScreen(null)
     setStats({ frames: 0, fps: 0, videos: 0 })
+
+    const clearFirstFrameWatchdog = () => {
+      if (firstFrameTimer) {
+        clearTimeout(firstFrameTimer)
+        firstFrameTimer = undefined
+      }
+    }
+
+    const startFirstFrameWatchdog = (target: WebSocket) => {
+      clearFirstFrameWatchdog()
+      firstFrameTimer = setTimeout(() => {
+        if (cancelled || receivedFrameRef.current || terminalErrorRef.current) return
+        terminalErrorRef.current = true
+        setStatus('error')
+        setError(
+          'Live desktop stream timed out waiting for frames from this computer. Check Open Terminal desktop capture / permissions (macOS Screen Recording or Windows interactive desktop session), or switch to Screenshots.',
+        )
+        try {
+          target.close(1000, 'first frame timeout')
+        } catch {
+          // Already closing.
+        }
+      }, FIRST_FRAME_TIMEOUT_MS)
+    }
 
     // The hub requires the CSRF token on browser WebSocket handshakes
     // (`?csrfToken=` — handshakes cannot carry headers). Fetch it first so
@@ -347,6 +378,7 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
       socket = created
       created.binaryType = 'arraybuffer'
       socketRef.current = created
+      startFirstFrameWatchdog(created)
 
       const handleServerFrame = (text: string) => {
         let frame: unknown
@@ -358,17 +390,19 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
         if (typeof frame !== 'object' || frame === null) return
         const record = frame as Record<string, unknown>
         if (record.type === 'error') {
+          clearFirstFrameWatchdog()
+          terminalErrorRef.current = true
           setStatus('error')
           const message = typeof record.message === 'string' ? record.message : ''
-          setError(message || 'the live desktop stream reported an error')
+          setError(message || 'The live desktop stream reported an error.')
         }
       }
 
       created.onopen = () => {
         if (cancelled) return
-        retriesRef.current = 0
         setStatus('open')
         setError('')
+        startFirstFrameWatchdog(created)
       }
 
       created.onmessage = (event: MessageEvent) => {
@@ -378,7 +412,14 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
           handleServerFrame(data)
           return
         }
-        if (data instanceof ArrayBuffer) enqueuePacket(data)
+        if (data instanceof ArrayBuffer) {
+          if (!receivedFrameRef.current) {
+            receivedFrameRef.current = true
+            retriesRef.current = 0
+            clearFirstFrameWatchdog()
+          }
+          enqueuePacket(data)
+        }
       }
 
       created.onerror = () => {
@@ -390,15 +431,20 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
 
       created.onclose = (event: CloseEvent) => {
         if (cancelled) return
+        clearFirstFrameWatchdog()
         socketRef.current = null
+        if (terminalErrorRef.current) {
+          setStatus('error')
+          return
+        }
         const reason = event.reason ? `: ${event.reason}` : ''
         if (retriesRef.current >= MAX_RETRIES) {
           setStatus('error')
           setError(
             (current) =>
               current ||
-              `the live desktop stream could not be opened (close code ${event.code}${reason}). ` +
-                'The device may be offline or unconfigured, or this server does not expose the stream yet — use screenshots instead.',
+              `The live desktop stream could not be opened (close code ${event.code}${reason}). ` +
+                'The device may be offline or missing desktop capture permissions — switch to Screenshots or retry.',
           )
           return
         }
@@ -412,6 +458,7 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
 
     return () => {
       cancelled = true
+      clearFirstFrameWatchdog()
       if (retryTimer) clearTimeout(retryTimer)
       socketRef.current = null
       queueRef.current = []
@@ -625,7 +672,20 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
       </div>
 
       {error ? (
-        <Banner tone="danger" className="pane-banner">
+        <Banner
+          tone="danger"
+          className="pane-banner"
+          action={
+            <ButtonGroup>
+              <Button variant="secondary" size="sm" onClick={reconnect}>
+                Retry live stream
+              </Button>
+              <Button variant="primary" size="sm" onClick={onUseScreenshots}>
+                Switch to Screenshots
+              </Button>
+            </ButtonGroup>
+          }
+        >
           {error}
         </Banner>
       ) : null}

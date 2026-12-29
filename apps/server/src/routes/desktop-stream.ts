@@ -64,12 +64,28 @@ export const DESKTOP_STREAM_MAX_BUFFERED_BYTES = 8 * 1024 * 1024
 /** Error text sent to the viewer when the device cannot be streamed. */
 export const DESKTOP_STREAM_UNAVAILABLE = 'open-terminal desktop stream unavailable'
 
+/** Max wait for the upstream WebSocket to connect and accept the auth frame. */
+export const DESKTOP_STREAM_CONNECT_TIMEOUT_MS = 8_000
+
+/** Max wait after upstream opens before the first binary JPEG frame must arrive. */
+export const DESKTOP_STREAM_FIRST_FRAME_TIMEOUT_MS = 10_000
+
+/** Actionable error sent to the viewer when upstream never sends a first frame. */
+export const DESKTOP_STREAM_FIRST_FRAME_TIMEOUT_MESSAGE =
+  'Live desktop stream timed out waiting for frames from this computer (check Open Terminal desktop capture / permissions or switch to Screenshots).'
+
+const MAX_UPSTREAM_ERROR_LENGTH = 240
 const WS_OPEN = WebSocket.OPEN
 const CLOSE_NORMAL = 1000
 const CLOSE_POLICY_VIOLATION = 1008
 const CLOSE_UPSTREAM_FAILED = 1011
 const REAUTH_CACHE_MS = 5_000
 const AUTH_REVOKED_REASON = 'desktop stream session expired or revoked'
+
+export interface DesktopStreamRouteOptions {
+  connectTimeoutMs?: number
+  firstFrameTimeoutMs?: number
+}
 
 interface DesktopStreamAuthorization {
   config: OpenTerminalConfig
@@ -82,7 +98,14 @@ interface DesktopStreamAuthorization {
 
 type Reauthorize = () => Promise<boolean>
 
-export function registerDesktopStreamRoutes(app: FastifyInstance, db: Db): void {
+export function registerDesktopStreamRoutes(
+  app: FastifyInstance,
+  db: Db,
+  options: DesktopStreamRouteOptions = {},
+): void {
+  const connectTimeoutMs = options.connectTimeoutMs ?? DESKTOP_STREAM_CONNECT_TIMEOUT_MS
+  const firstFrameTimeoutMs = options.firstFrameTimeoutMs ?? DESKTOP_STREAM_FIRST_FRAME_TIMEOUT_MS
+
   app.get<{ Params: { id: string } }>(
     DESKTOP_STREAM_PATH,
     {
@@ -112,7 +135,10 @@ export function registerDesktopStreamRoutes(app: FastifyInstance, db: Db): void 
         request,
         metadata: { surface: 'stream' },
       })
-      attachDesktopStream(socket, db, request, authorization)
+      attachDesktopStream(socket, db, request, authorization, {
+        connectTimeoutMs,
+        firstFrameTimeoutMs,
+      })
     },
   )
 }
@@ -133,15 +159,36 @@ function attachDesktopStream(
   db: Db,
   request: FastifyRequest,
   authorization: DesktopStreamAuthorization,
+  timeouts: { connectTimeoutMs: number; firstFrameTimeoutMs: number },
 ): void {
   let upstream: WebSocket | null = null
   let finished = false
+  let receivedFirstFrame = false
+  let errorSent = false
+  let firstFrameTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearFirstFrameTimer = (): void => {
+    if (firstFrameTimer) {
+      clearTimeout(firstFrameTimer)
+      firstFrameTimer = null
+    }
+  }
 
   const finish = (code: number, reason: string): void => {
     if (finished) return
     finished = true
+    clearFirstFrameTimer()
     closeSocket(upstream, code, reason)
     closeSocket(socket, code, reason)
+  }
+
+  const failWithMessage = (message: string, closeReason: string): void => {
+    if (finished) return
+    if (!errorSent) {
+      errorSent = true
+      sendJson(socket, { type: 'error', message })
+    }
+    finish(CLOSE_UPSTREAM_FAILED, closeReason)
   }
 
   const reauthorize = createReauthorization(
@@ -175,7 +222,9 @@ function attachDesktopStream(
   socket.on('close', () => finish(CLOSE_NORMAL, 'viewer closed'))
   socket.on('error', () => finish(CLOSE_NORMAL, 'viewer closed'))
 
-  connectOpenTerminalDesktopStream(authorization.config)
+  connectOpenTerminalDesktopStream(authorization.config, {
+    timeoutMs: timeouts.connectTimeoutMs,
+  })
     .then((opened) => {
       if (finished) {
         closeSocket(opened, CLOSE_NORMAL, 'viewer closed')
@@ -183,10 +232,31 @@ function attachDesktopStream(
       }
       upstream = opened
 
+      firstFrameTimer = setTimeout(() => {
+        if (finished || receivedFirstFrame) return
+        failWithMessage(
+          DESKTOP_STREAM_FIRST_FRAME_TIMEOUT_MESSAGE,
+          'desktop stream first frame timeout',
+        )
+      }, timeouts.firstFrameTimeoutMs)
+      firstFrameTimer.unref?.()
+
       opened.on('message', (raw, isBinary) => {
-        // Only binary frames carry the picture; text frames are device
-        // protocol replies (auth errors, resize acks) and are not forwarded.
-        if (!isBinary || finished || socket.readyState !== WS_OPEN) return
+        if (finished || socket.readyState !== WS_OPEN) return
+        if (!isBinary) {
+          const upstreamError = extractUpstreamDesktopError(
+            rawToString(raw),
+            authorization.config.token,
+          )
+          if (upstreamError) {
+            failWithMessage(upstreamError, 'upstream desktop error')
+          }
+          return
+        }
+        if (!receivedFirstFrame) {
+          receivedFirstFrame = true
+          clearFirstFrameTimer()
+        }
         if (socket.bufferedAmount > DESKTOP_STREAM_MAX_BUFFERED_BYTES) return
         try {
           socket.send(bufferFromRaw(raw), { binary: true })
@@ -194,21 +264,93 @@ function attachDesktopStream(
           // The viewer socket went away mid-send; its close handler cleans up.
         }
       })
-      opened.on('close', (code) =>
-        finish(
-          code === CLOSE_NORMAL ? CLOSE_NORMAL : CLOSE_UPSTREAM_FAILED,
-          DESKTOP_STREAM_UNAVAILABLE,
-        ),
-      )
+      opened.on('close', (code, reasonRaw) => {
+        if (finished) return
+        if (code === CLOSE_NORMAL) {
+          finish(CLOSE_NORMAL, DESKTOP_STREAM_UNAVAILABLE)
+          return
+        }
+        const reasonText = rawToString(reasonRaw).trim()
+        if (!receivedFirstFrame && reasonText) {
+          const safeReason = sanitizeDesktopStreamError(reasonText, authorization.config.token)
+          if (safeReason) {
+            failWithMessage(safeReason, DESKTOP_STREAM_UNAVAILABLE)
+            return
+          }
+        }
+        finish(CLOSE_UPSTREAM_FAILED, DESKTOP_STREAM_UNAVAILABLE)
+      })
       opened.on('error', () => finish(CLOSE_UPSTREAM_FAILED, DESKTOP_STREAM_UNAVAILABLE))
     })
     .catch(() => {
       if (finished) return
       // After the upgrade only a frame can explain the failure; never include
       // the device token or the upstream URL credentials (there are none).
-      sendJson(socket, { type: 'error', message: DESKTOP_STREAM_UNAVAILABLE })
-      finish(CLOSE_UPSTREAM_FAILED, DESKTOP_STREAM_UNAVAILABLE)
+      failWithMessage(DESKTOP_STREAM_UNAVAILABLE, DESKTOP_STREAM_UNAVAILABLE)
     })
+}
+
+/**
+ * Redact tokens/secrets, strip control characters, and bound length on any
+ * error message relayed from an upstream Open Terminal desktop stream.
+ */
+export function sanitizeDesktopStreamError(raw: string, secretToken?: string): string {
+  let text = typeof raw === 'string' ? raw : ''
+  const maxScan = Math.max(4096, (secretToken?.length ?? 0) + 512)
+  if (text.length > maxScan) {
+    text = text.slice(0, maxScan)
+  }
+  if (secretToken && secretToken.length > 0) {
+    text = text.split(secretToken).join('[redacted]')
+  }
+  text = text
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\bBearer [A-Za-z0-9._~+/=-]{6,256}/gi, 'Bearer [redacted]')
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{10,200}|gh[pousr]_[A-Za-z0-9]{10,200}|xox[baprs]-[A-Za-z0-9-]{10,200})/g,
+      '[redacted]',
+    )
+    .replace(/\b(token|api[_-]?key|password|secret)=[^\s&;,"']{1,256}/gi, '$1=[redacted]')
+    .trim()
+  if (!text) return ''
+  return text.length > MAX_UPSTREAM_ERROR_LENGTH
+    ? `${text.slice(0, MAX_UPSTREAM_ERROR_LENGTH - 1)}…`
+    : text
+}
+
+/**
+ * Parse a JSON text frame sent by an upstream Open Terminal desktop stream and
+ * return a sanitized error string when the frame reports an error (or `null`
+ * for benign protocol replies / malformed JSON).
+ */
+export function extractUpstreamDesktopError(
+  rawText: string,
+  secretToken?: string,
+): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawText)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed)) return null
+
+  let candidate = ''
+  if (parsed.type === 'error') {
+    if (typeof parsed.message === 'string') candidate = parsed.message
+    else if (typeof parsed.detail === 'string') candidate = parsed.detail
+    else if (typeof parsed.error === 'string') candidate = parsed.error
+    else candidate = DESKTOP_STREAM_UNAVAILABLE
+  } else if (typeof parsed.error === 'string' && parsed.error.trim()) {
+    candidate = parsed.error
+  } else if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+    candidate = parsed.detail
+  } else {
+    return null
+  }
+
+  return sanitizeDesktopStreamError(candidate, secretToken) || DESKTOP_STREAM_UNAVAILABLE
 }
 
 /**
