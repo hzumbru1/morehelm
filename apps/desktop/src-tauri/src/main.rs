@@ -134,6 +134,7 @@ fn main() {
             // the tray so menu accelerators reflect saved preferences.
             config::init_global_shortcuts(&handle);
             tray::build_tray(&handle)?;
+            local_agent::spawn_local_agent_status_poller(handle.clone());
             menu::refresh_menu_bar(&handle);
 
             // Handle any cold-start .mcpb file paths or morehelm:// URLs.
