@@ -286,7 +286,11 @@ try {
     [
       '--headless=new',
       '--no-sandbox',
-      '--disable-gpu',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
       '--window-size=1440,900',
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${userDataDir}`,
@@ -419,9 +423,12 @@ try {
   }
   const apiPost = async (path, payload) => {
     return await ev(`(async () => {
+      const csrfRes = await fetch('/api/auth/csrf')
+      const csrfData = await csrfRes.json().catch(() => ({}))
+      const token = csrfData.token || csrfData.csrfToken || ''
       const res = await fetch(${JSON.stringify(path)}, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-csrf-token': token },
         body: JSON.stringify(${JSON.stringify(payload)}),
       })
       const body = await res.json().catch(() => ({}))
@@ -497,7 +504,7 @@ try {
   await waitFor(`document.body.textContent.includes('Workstation Mac')`, 'device added')
 
   // Seed clean demo conversation + rich artifacts (Doc, Sheet, Slides, 3D Model) via authenticated API
-  const devicesRes = await ev(`(await (await fetch('/api/devices')).json())`)
+  const devicesRes = await ev(`(async () => (await fetch('/api/devices')).json())()`)
   const devicesList = Array.isArray(devicesRes) ? devicesRes : (devicesRes.devices || [])
   const deviceId = devicesList[0]?.id
 
@@ -508,22 +515,30 @@ try {
     cwd: '/Users/alice/workspace',
   })
 
+  const runbookMarkdown = [
+    '# Q4 Security & Infrastructure Rollout Runbook',
+    '',
+    'Prepared for the engineering rollout across regional hubs.',
+    '',
+    '## Key Milestones',
+    '- [x] Enable OIDC SSO + SCIM 2.0 deprovisioning across all hubs',
+    '- [x] Configure **One-click Remote MCP** connectors for Notion, Linear, and Sentry',
+    '- [ ] Verify live Team + AI co-editing checkpoints and native `.docx` export',
+    '',
+    '> Keep `MOREHELM_ALLOW_LOCAL_TERMINAL=0` on shared servers and pair individual workstations.',
+  ].join('\n')
+
   await apiPost('/api/artifacts', {
     kind: 'document',
-    title: 'Q4 Security & Rollout Runbook',
+    title: 'Q4 Security & Infrastructure Rollout Runbook',
     conversationId: demoConv.id,
-    content: [
-      '# Q4 Security & Infrastructure Rollout Runbook',
-      '',
-      'Prepared for the engineering rollout across regional hubs.',
-      '',
-      '## Key Milestones',
-      '- [x] Enable OIDC SSO + SCIM 2.0 deprovisioning across all hubs',
-      '- [x] Configure **One-click Remote MCP** connectors for Notion, Linear, and Sentry',
-      '- [ ] Verify live Team + AI co-editing checkpoints and native `.docx` export',
-      '',
-      '> Keep `MOREHELM_ALLOW_LOCAL_TERMINAL=0` on shared servers and pair individual workstations.',
-    ].join('\n'),
+    content: runbookMarkdown,
+  })
+
+  // Seed one mock assistant reply containing the fenced markdown runbook so Chat's
+  // right-panel Artifacts pane renders it with live Team + AI co-editing & Share.
+  await apiPost(`/api/conversations/${demoConv.id}/prompt`, {
+    text: `Draft the Q4 rollout runbook:\n\n\`\`\`markdown\n${runbookMarkdown}\n\`\`\`\n\nPlease review.`,
   })
 
   await apiPost('/api/artifacts', {
@@ -568,8 +583,25 @@ try {
   await apiPost('/api/artifacts/import-3d', {
     filename: 'sensor-enclosure.glb',
     title: 'Sensor Enclosure Prototype',
+    conversationId: demoConv.id,
     dataBase64: buildDemoBoxGlbBase64(),
   })
+
+  // Reload once so the sidebar conversation list & artifacts reflect the seeded fixtures cleanly,
+  // then approve the pending mock tool permission so the assistant reply finishes cleanly.
+  await send('Page.navigate', { url: BASE })
+  await waitFor(
+    `!!document.querySelector('.composer textarea') && document.body.textContent.includes('Q4 Security & Launch Workspace')`,
+    'reloaded with seeded workspace',
+  )
+  await clickText('.sidebar button', 'Q4 Security & Launch Workspace')
+  await waitFor(`document.body.textContent.includes('Allow once')`, 'mock permission card')
+  await clickText('button', 'Allow once')
+  await waitFor(
+    `document.body.textContent.includes('(mock harness)')`,
+    'mock assistant reply completed',
+  )
+  await sleep(400)
 
   // Return to centered Chat-First New Chat canvas
   await clickText('.sidebar button', 'New chat')
@@ -621,7 +653,10 @@ try {
   await realClickAria('.workspace-sidepanel button', 'More workspace views')
   await waitFor(`!!document.querySelector('[role="menuitem"]')`, 'workspace panel more menu')
   await clickText('[role="menuitem"]', 'Artifacts')
-  await waitFor(`document.body.textContent.includes('Q4 Security & Rollout Runbook')`, 'chat artifacts pane')
+  await waitFor(
+    `!!document.querySelector('aside[aria-label="Artifacts"]') && document.body.textContent.includes('Key Milestones')`,
+    'chat artifacts pane',
+  )
   await shot('20-chat-artifacts-collab')
 
   // Research mode (Sidebar -> More -> Research)
@@ -631,8 +666,11 @@ try {
 
   // Artifact Library -> Document (08), Sheet (21), Slides (22), 3D Studio (23)
   await clickText('.sidebar button', 'Artifacts')
-  await waitFor(`!!document.querySelector('section[aria-label="Artifacts library"]')`, 'artifact library')
-  await clickText('.library-list button', 'Q4 Security & Rollout Runbook')
+  await waitFor(
+    `!!document.querySelector('section[aria-label="Artifacts library"]') && document.querySelectorAll('.library-list button').length >= 3`,
+    'artifact library loaded',
+  )
+  await clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
   await waitFor(`document.body.textContent.includes('Key Milestones')`, 'rich document loaded')
   await shot('08-artifact-library')
 
@@ -649,8 +687,26 @@ try {
   )
   if (has3d) {
     await clickText('.library-list button', 'Sensor Enclosure Prototype')
-    await sleep(450)
+    await sleep(800)
+    // Open full-screen 3D Design Studio when available so the screenshot showcases
+    // the interactive 3D viewport, Cutaway/Bounds controls, and resizable Chat rail.
+    const hasOpenFull = await ev(
+      `[...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === 'Open full screen')`,
+    )
+    if (hasOpenFull) {
+      await clickText('button', 'Open full screen')
+      await sleep(900)
+    }
     await shot('23-model3d-studio')
+    if (hasOpenFull) {
+      await ev(`(() => {
+        const btn = [...document.querySelectorAll('button')].find((b) =>
+          (b.textContent || '').trim() === 'Back to library' || (b.textContent || '').trim() === 'Close',
+        )
+        btn?.click()
+      })()`)
+      await sleep(300)
+    }
   }
 
   // Settings -> People (09)
@@ -761,6 +817,31 @@ try {
   await shot('13-account-totp-security')
 
   // Setup & Help -> Searchable Guides (14) & AI Environment Advisor (15)
+  // Scrub any host-specific Tailscale MagicDNS name from /api/org/diagnostics so
+  // screenshots never leak a developer's real machine name or tailnet ID.
+  await ev(`(() => {
+    if (window.__origFetchForGuideShots) return
+    window.__origFetchForGuideShots = window.fetch.bind(window)
+    window.fetch = async (...args) => {
+      const res = await window.__origFetchForGuideShots(...args)
+      const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '')
+      if (url.includes('/api/org/diagnostics') && res.ok) {
+        const data = await res.clone().json().catch(() => null)
+        if (data && Array.isArray(data.checks)) {
+          const scrubbed = JSON.stringify(data).replace(
+            /[a-z0-9-]{1,63}\\.tail[0-9a-f]{4,16}\\.ts\\.net/gi,
+            'alice-hub.example.ts.net',
+          )
+          return new Response(scrubbed, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+      }
+      return res
+    }
+  })()`)
   await realClickAria('.sidebar button', 'Help and legal')
   await waitFor(`!!document.querySelector('[role="menu"]')`, 'help and legal menu')
   await clickText('[role="menuitem"]', 'Setup & help')
@@ -772,10 +853,19 @@ try {
 
   await ev(`document.querySelector('#help-ai-advisor')?.scrollIntoView({ behavior: 'instant', block: 'start' })`)
   await shot('15-ai-security-advisor')
+  await ev(`(() => {
+    if (window.__origFetchForGuideShots) {
+      window.fetch = window.__origFetchForGuideShots
+      delete window.__origFetchForGuideShots
+    }
+  })()`)
 
   // Appearance popover in OLED True Black mode + dynamic HCT Teal accent (16)
-  await clickAria('.sidebar button', 'MoreHelm — back to chat')
-  await waitFor(`!!document.querySelector('.composer textarea')`, 'chat restored for appearance shot')
+  await clickText('.sidebar button', 'New chat')
+  await waitFor(
+    `!!document.querySelector('.composer textarea') && document.body.textContent.includes('What are we working on?')`,
+    'new chat restored for appearance shot',
+  )
   await clickAria('.sidebar button', 'Appearance')
   await waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Appearance"]')`, 'appearance popover open')
   await clickText('.ui-popover-content[aria-label="Appearance"] [role="radio"]', 'OLED')
