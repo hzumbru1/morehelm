@@ -22,10 +22,87 @@ mod quick_entry;
 mod sandbox;
 mod screenshot;
 mod session;
+mod speech;
 mod tray;
 mod updater;
+mod wsl;
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use tauri::{AppHandle, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+static ACTIVE_RUNS_COUNT: AtomicU32 = AtomicU32::new(0);
+static QUIT_CONFIRMED: AtomicBool = AtomicBool::new(false);
+static QUIT_PROMPT_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn store_active_runs_count(count: u32) {
+    ACTIVE_RUNS_COUNT.store(count, Ordering::Release);
+}
+
+pub(crate) fn active_runs_count() -> u32 {
+    ACTIVE_RUNS_COUNT.load(Ordering::Acquire)
+}
+
+/// True when an OS/menu quit request must be paused for user confirmation.
+pub(crate) fn should_hold_exit_request(active_runs: u32, quit_confirmed: bool) -> bool {
+    active_runs > 0 && !quit_confirmed
+}
+
+/// Build the user-facing confirmation message when quitting with active runs.
+pub(crate) fn format_quit_confirm_message(active_runs: u32) -> String {
+    if active_runs == 1 {
+        "1 agent run is still active. Quitting MoreHelm will close the desktop app while it is running. Quit anyway?".to_string()
+    } else {
+        format!(
+            "{active_runs} agent runs are still active. Quitting MoreHelm will close the desktop app while they are running. Quit anyway?"
+        )
+    }
+}
+
+/// Quit immediately when idle, or ask for explicit confirmation if local runs
+/// are active (preventing accidental Cmd/Ctrl+Q or tray quits mid-run).
+pub(crate) fn request_quit_with_active_run_guard(app: &AppHandle) {
+    let active = active_runs_count();
+    if active == 0 {
+        QUIT_CONFIRMED.store(true, Ordering::Release);
+        app.exit(0);
+        return;
+    }
+    if QUIT_PROMPT_OPEN
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(format_quit_confirm_message(active))
+        .title("Active runs in progress")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Quit Anyway".to_string(),
+            "Keep Running".to_string(),
+        ))
+        .show(move |confirmed| {
+            QUIT_PROMPT_OPEN.store(false, Ordering::Release);
+            if confirmed {
+                QUIT_CONFIRMED.store(true, Ordering::Release);
+                handle.exit(0);
+            }
+        });
+}
+
+#[tauri::command]
+fn set_active_runs_count(
+    app: AppHandle,
+    window: WebviewWindow,
+    count: u32,
+) -> Result<(), String> {
+    local_agent::assert_authorized_caller(&app, &window)?;
+    store_active_runs_count(count);
+    Ok(())
+}
 
 pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
@@ -84,6 +161,11 @@ fn main() {
             config::set_desktop_shortcuts,
             config::reset_desktop_shortcuts,
             deep_link::take_pending_desktop_events,
+            speech::get_offline_speech_status,
+            speech::transcribe_offline_audio,
+            speech::prepare_offline_speech_model,
+            set_active_runs_count,
+            wsl::list_wsl_distros,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -101,6 +183,7 @@ fn main() {
                     .title("MoreHelm")
                     .inner_size(1280.0, 800.0)
                     .min_inner_size(900.0, 600.0)
+                    .background_throttling(session::popout_background_throttling_policy())
                     .build()?,
                 None => WebviewWindowBuilder::new(
                     app,
@@ -114,14 +197,24 @@ fn main() {
             };
 
             // Closing the window hides the app to the tray instead of quitting
-            // (Quit lives in the tray menu); native OS folder drops dispatch an
-            // explicit confirmation event to the hub UI.
+            // (Quit lives in the tray menu); if no tray icon is available
+            // (e.g. a tray-less Linux compositor), guard active runs before exit.
+            // Native OS folder drops dispatch an explicit confirmation event.
             let hidden_window = window.clone();
+            let close_app = handle.clone();
             let drag_app = handle.clone();
             window.on_window_event(move |event| match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = hidden_window.hide();
+                    if tray::has_tray_icon(&close_app) {
+                        api.prevent_close();
+                        let _ = hidden_window.hide();
+                    } else if should_hold_exit_request(
+                        active_runs_count(),
+                        QUIT_CONFIRMED.load(Ordering::Acquire),
+                    ) {
+                        api.prevent_close();
+                        request_quit_with_active_run_guard(&close_app);
+                    }
                 }
                 tauri::WindowEvent::DragDrop(drag_event) => {
                     deep_link::handle_drag_drop_event(&drag_app, drag_event);
@@ -133,7 +226,7 @@ fn main() {
             // desktop platforms (macOS, Windows, and Linux) before building
             // the tray so menu accelerators reflect saved preferences.
             config::init_global_shortcuts(&handle);
-            tray::build_tray(&handle)?;
+            tray::build_tray_with_linux_recovery(&handle)?;
             local_agent::spawn_local_agent_status_poller(handle.clone());
             menu::refresh_menu_bar(&handle);
 
@@ -162,9 +255,51 @@ fn main() {
 
     // Reopen (macOS dock-icon / notification activation) focuses the main
     // window and follows the newest notification's conversation deep link;
-    // Opened handles macOS .mcpb file associations and morehelm:// links.
+    // Opened handles macOS .mcpb file associations and morehelm:// links;
+    // ExitRequested guards Cmd/Ctrl+Q when agent runs are active.
     app.run(|handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = &event {
+            if should_hold_exit_request(
+                active_runs_count(),
+                QUIT_CONFIRMED.load(Ordering::Acquire),
+            ) {
+                api.prevent_exit();
+                request_quit_with_active_run_guard(handle);
+                return;
+            }
+        }
         notify::handle_run_event(handle, &event);
         deep_link::handle_run_event(handle, &event);
     });
+}
+
+#[cfg(test)]
+mod quit_guard_tests {
+    use super::*;
+
+    #[test]
+    fn exit_request_is_held_only_when_runs_active_and_unconfirmed() {
+        assert!(!should_hold_exit_request(0, false));
+        assert!(!should_hold_exit_request(0, true));
+        assert!(should_hold_exit_request(1, false));
+        assert!(should_hold_exit_request(4, false));
+        assert!(!should_hold_exit_request(1, true));
+        assert!(!should_hold_exit_request(4, true));
+    }
+
+    #[test]
+    fn quit_confirm_message_uses_singular_and_plural_copy() {
+        let single = format_quit_confirm_message(1);
+        assert!(single.contains("1 agent run is still active"), "got: {single}");
+        let plural = format_quit_confirm_message(3);
+        assert!(plural.contains("3 agent runs are still active"), "got: {plural}");
+    }
+
+    #[test]
+    fn active_runs_counter_updates_and_resets() {
+        store_active_runs_count(2);
+        assert_eq!(active_runs_count(), 2);
+        store_active_runs_count(0);
+        assert_eq!(active_runs_count(), 0);
+    }
 }

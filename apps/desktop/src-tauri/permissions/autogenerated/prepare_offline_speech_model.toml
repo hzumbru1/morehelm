@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prepare-offline-speech-model"
+description = "Enables the prepare_offline_speech_model command without any pre-configured scope."
+commands.allow = ["prepare_offline_speech_model"]
+
+[[permission]]
+identifier = "deny-prepare-offline-speech-model"
+description = "Denies the prepare_offline_speech_model command without any pre-configured scope."
+commands.deny = ["prepare_offline_speech_model"]

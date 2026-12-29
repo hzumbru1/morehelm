@@ -360,6 +360,7 @@ pub async fn sign_out(app: &AppHandle) -> Result<(), String> {
         }
     }
     let _ = clear_session_cookie(&window, &hub);
+    crate::store_active_runs_count(0);
     crate::deep_link::reset_bridge_state(false);
     window
         .navigate(hub.clone())
@@ -401,6 +402,7 @@ pub async fn set_hub_url(app: AppHandle, url: String) -> Result<String, String> 
             if let Ok(entry) = keychain_entry(&old) {
                 let _ = entry.delete_credential();
             }
+            crate::store_active_runs_count(0);
             crate::deep_link::reset_bridge_state(true);
             crate::updater::reset_pending_update_state(&app);
         }
@@ -499,6 +501,12 @@ pub fn build_popout_url(hub: &Url, conversation_id: &str) -> Result<Url, String>
     Ok(url)
 }
 
+/// Pop-out and workspace windows disable OS WebView background throttling so
+/// streaming runs, timers, and SSE updates do not stall when backgrounded.
+pub fn popout_background_throttling_policy() -> tauri::utils::config::BackgroundThrottlingPolicy {
+    tauri::utils::config::BackgroundThrottlingPolicy::Disabled
+}
+
 #[tauri::command]
 pub async fn open_popout_window(
     app: AppHandle,
@@ -521,6 +529,9 @@ pub async fn open_popout_window(
         .title("MoreHelm")
         .inner_size(1280.0, 800.0)
         .min_inner_size(900.0, 600.0)
+        .background_throttling(popout_background_throttling_policy())
+        .focused(true)
+        .visible(true)
         .build()
         .map_err(|e| format!("cannot open pop-out window: {e}"))?;
     configure_hub_window(&popout);
@@ -648,6 +659,14 @@ mod tests {
             assert!(popout_window_label(invalid).is_err());
             assert!(build_popout_url(&hub, invalid).is_err());
         }
+    }
+
+    #[test]
+    fn popout_windows_disable_background_throttling() {
+        assert_eq!(
+            popout_background_throttling_policy(),
+            tauri::utils::config::BackgroundThrottlingPolicy::Disabled
+        );
     }
 
     #[tokio::test]
