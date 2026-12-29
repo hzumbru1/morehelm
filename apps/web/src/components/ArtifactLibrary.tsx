@@ -69,6 +69,7 @@ import {
   type VisualPinAnchor,
   type VisualPinMarker,
 } from '../artifact-studio.js'
+import { type SlideCommentAnchor } from '../chat-artifact-collab.js'
 import {
   DocumentView,
   InteractiveAppView,
@@ -1907,6 +1908,7 @@ function ArtifactDetail({
                 title={detail.title}
                 content={viewContent}
                 editableSheet={detail.kind === 'sheet' && canEdit && !viewingOld}
+                editableSlides={detail.kind === 'slides' && canEdit && !viewingOld}
                 editableModel3d={detail.kind === 'model3d' && canEdit && !viewingOld}
                 rebuildingModel3d={rebuilding3d}
                 onRebuildModel3d={
@@ -1935,6 +1937,33 @@ function ArtifactDetail({
                         setViewVersion(null)
                         setViewContent(updated.content)
                         onChanged()
+                      }
+                    : undefined
+                }
+                onSaveSlides={
+                  detail.kind === 'slides' && canEdit && !viewingOld
+                    ? async (nextMarkdown) => {
+                        const updated = await addRichArtifactVersion(
+                          artifactId,
+                          nextMarkdown,
+                          detail.currentVersion,
+                        )
+                        setDetail(updated)
+                        setViewVersion(null)
+                        setViewContent(updated.content)
+                        onChanged()
+                      }
+                    : undefined
+                }
+                onRequestSlideComment={
+                  detail.kind === 'slides' && !viewingOld && !directReadOnlyShare
+                    ? (anchor: SlideCommentAnchor) => {
+                        setPendingAnchor({
+                          anchorKind: anchor.anchorKind,
+                          anchorRef: anchor.anchorRef,
+                          anchorQuote: anchor.anchorQuote,
+                        })
+                        setCommentsOpen(true)
                       }
                     : undefined
                 }
@@ -2093,9 +2122,12 @@ function KindView({
   title,
   content,
   editableSheet = false,
+  editableSlides = false,
   editableModel3d = false,
   rebuildingModel3d = false,
   onSaveSheet,
+  onSaveSlides,
+  onRequestSlideComment,
   onExportXlsx,
   onCellEdit,
   onRequestDocumentComment,
@@ -2119,9 +2151,12 @@ function KindView({
   title?: string
   content: string
   editableSheet?: boolean
+  editableSlides?: boolean
   editableModel3d?: boolean
   rebuildingModel3d?: boolean
   onSaveSheet?: (nextCsv: string) => Promise<void>
+  onSaveSlides?: (nextMarkdown: string) => Promise<void>
+  onRequestSlideComment?: (anchor: SlideCommentAnchor) => void
   onExportXlsx?: () => Promise<void>
   onCellEdit?: (row: number, col: number, value: string) => void
   onRequestDocumentComment?: (anchor: DocumentSelectionAnchor) => void
@@ -2196,8 +2231,12 @@ function KindView({
   return (
     <SlidesView
       content={content}
+      title={title}
+      editable={editableSlides}
+      onSave={onSaveSlides}
       remotePeers={remotePeers}
       onCursorChange={onCursorChange}
+      onRequestComment={onRequestSlideComment}
     />
   )
 }
