@@ -370,7 +370,10 @@ describe('Wave 8B UI component integration contracts', () => {
   })
 
   it('RichArtifactViews supports multi-sheet tabs, AI peer cell highlighting, and slide/doc live presence', () => {
-    const src = readWeb('components/RichArtifactViews.tsx')
+    const src =
+      readWeb('components/RichArtifactViews.tsx') +
+      '\n' +
+      readWeb('components/RichSheetEditor.tsx')
     assert.match(src, /parseMultiSheetWorkbook/)
     assert.match(src, /studio-sheet-tabs/)
     assert.match(src, /sheet-cell-ai-peer/)
