@@ -981,7 +981,9 @@ export function FirstRunWizard({
                     : 'Installs Open Terminal and OpenCode in one go under your user account — no administrator password needed.'
                   : inTauri
                     ? 'Pick a folder and MoreHelm does the rest.'
-                    : 'Pick a folder, then run one command to install Open Terminal, OpenCode, and Windows Firewall access in one go.'
+                    : pairing && pairOsTab === 'windows'
+                      ? 'Pick a folder, then run one command to install Open Terminal, OpenCode, and Windows Firewall access in one go.'
+                      : 'Pick a folder, then run one command to install Open Terminal and OpenCode in one go.'
               }
             >
               <Field
@@ -1144,7 +1146,7 @@ export function FirstRunWizard({
                     <Banner tone="warn" role="alert">
                       {isWindowsDesktop
                         ? 'Setup did not finish in time. Check the PowerShell window, then try again. What is already installed is kept.'
-                        : 'Setup did not finish in time. Try again, or check the setup log — what is already installed is kept.'}
+                        : 'Setup did not finish in time. Try again, or check ~/Library/Caches/dev.morehelm.desktop/setup/install.log — what is already installed is kept.'}
                     </Banner>
                   ) : null}
                   <ButtonGroup>

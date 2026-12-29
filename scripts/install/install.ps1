@@ -471,7 +471,7 @@ function Build-AdminBatchScript {
                 ("    `$failures += 'winget is not available in the administrator session for {0}'" -f $pkgId),
                 '} else {',
                 '    $global:LASTEXITCODE = 0',
-                ("    & `$wingetExe install --id '{0}' --exact --silent --accept-package-agreements --accept-source-agreements" -f $pkgId),
+                ("    & `$wingetExe install --id '{0}' --exact --scope machine --silent --accept-package-agreements --accept-source-agreements" -f $pkgId),
                 ("    if (`$LASTEXITCODE -ne 0 -and `$LASTEXITCODE -ne -1978335189 -and `$LASTEXITCODE -ne -1978335135) {{ `$failures += 'winget install {0} failed (exit code ' + `$LASTEXITCODE + ')' }}" -f $pkgId),
                 '}'
             )
@@ -536,6 +536,7 @@ function Invoke-AdminPrerequisites {
 
     $warnings = @($plan | Where-Object { $_.Kind -eq 'warning' })
     $actionable = @($plan | Where-Object { $_.Kind -in @('winget', 'firewall') })
+    $actionableIds = @($actionable | ForEach-Object { $_.Id })
 
     if ($PlanOnly) {
         foreach ($w in $warnings) { Write-Plan "warning: $($w.Label)" }
@@ -556,6 +557,7 @@ function Invoke-AdminPrerequisites {
             Attempted = $false
             Declined = $false
             Succeeded = $true
+            AttemptedStepIds = @()
             Steps = $actionable
         }
     }
@@ -567,6 +569,7 @@ function Invoke-AdminPrerequisites {
             Attempted = $false
             Declined = $false
             Succeeded = $true
+            AttemptedStepIds = @()
             Steps = @()
         }
     }
@@ -585,7 +588,7 @@ function Invoke-AdminPrerequisites {
                 try {
                     if ($item.PackageId -eq 'Git.Git') {
                         $winget = Get-CommandPath 'winget.exe'
-                        Invoke-NativeCommand $winget @('install', '--id', 'Git.Git', '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements') | Out-Host
+                        Invoke-NativeCommand $winget @('install', '--id', 'Git.Git', '--exact', '--scope', 'machine', '--silent', '--accept-package-agreements', '--accept-source-agreements') | Out-Host
                         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189 -and $LASTEXITCODE -ne -1978335135) {
                             Write-Warn "winget install Git.Git exited with code $LASTEXITCODE"
                             $allOk = $false
@@ -615,6 +618,7 @@ function Invoke-AdminPrerequisites {
             Attempted = $true
             Declined = $false
             Succeeded = $allOk
+            AttemptedStepIds = $actionableIds
             Steps = $actionable
         }
     }
@@ -625,6 +629,7 @@ function Invoke-AdminPrerequisites {
             Attempted = $true
             Declined = $true
             Succeeded = $false
+            AttemptedStepIds = $actionableIds
             Steps = $actionable
         }
     }
@@ -646,6 +651,7 @@ function Invoke-AdminPrerequisites {
                 Attempted = $true
                 Declined = $false
                 Succeeded = $false
+                AttemptedStepIds = $actionableIds
                 Steps = $actionable
             }
         }
@@ -654,6 +660,7 @@ function Invoke-AdminPrerequisites {
             Attempted = $true
             Declined = $false
             Succeeded = $true
+            AttemptedStepIds = $actionableIds
             Steps = $actionable
         }
     } catch {
@@ -662,6 +669,7 @@ function Invoke-AdminPrerequisites {
             Attempted = $true
             Declined = $true
             Succeeded = $false
+            AttemptedStepIds = $actionableIds
             Steps = $actionable
         }
     }
@@ -796,8 +804,8 @@ function Find-NodeExe([string]$RootPath) {
 function Install-NodeWithWinget {
     $winget = Get-CommandPath 'winget.exe'
     if (-not $winget) { throw 'winget is not available.' }
-    Write-Detail 'winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements'
-    Invoke-NativeCommand $winget @('install', '--id', 'OpenJS.NodeJS.LTS', '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements')
+    Write-Detail 'winget install --id OpenJS.NodeJS.LTS --exact --scope machine --silent --accept-package-agreements --accept-source-agreements'
+    Invoke-NativeCommand $winget @('install', '--id', 'OpenJS.NodeJS.LTS', '--exact', '--scope', 'machine', '--silent', '--accept-package-agreements', '--accept-source-agreements')
     Assert-LastExit 'winget install OpenJS.NodeJS.LTS'
 }
 
@@ -900,30 +908,37 @@ function Install-NodeFromZip([string]$RootPath) {
 }
 
 # Ensure a usable Node: reuse, then winget or zip according to -NodeInstall.
-function Install-Node([string]$RootPath, [string]$Preference) {
+function Install-Node([string]$RootPath, [string]$Preference, [switch]$SkipWinget) {
     $elevated = Test-IsAdministrator
     $winget = Get-CommandPath 'winget.exe'
 
-    $preferWinget = $false
-    if ($Preference -eq 'winget') {
-        $preferWinget = $true
-    } elseif ($Preference -eq 'auto' -and $elevated -and $winget) {
-        $preferWinget = $true
-    }
-
-    if ($preferWinget) {
-        if (-not $winget) {
-            throw 'winget is not available; re-run with -NodeInstall zip or install Node 24.9+ manually from https://nodejs.org.'
+    if ($SkipWinget) {
+        if ($Preference -eq 'winget') {
+            throw 'Node.js could not be installed via winget in the upfront administrator step; install Node 24.9+ manually or re-run with -NodeInstall zip.'
         }
-        try {
-            Install-NodeWithWinget
-            Update-ProcessPath
-            $installed = Find-NodeExe -RootPath $RootPath
-            if ($installed) { return $installed }
-            Write-Warn 'winget finished but Node 24.9+ was not found; using the per-user zip instead.'
-        } catch {
-            if ($Preference -eq 'winget') { throw }
-            Write-Warn "winget could not install Node ($($_.Exception.Message)); using the per-user zip instead."
+        Write-Detail 'skipping second winget Node.js attempt after upfront batch; using the per-user zip instead.'
+    } else {
+        $preferWinget = $false
+        if ($Preference -eq 'winget') {
+            $preferWinget = $true
+        } elseif ($Preference -eq 'auto' -and $elevated -and $winget) {
+            $preferWinget = $true
+        }
+
+        if ($preferWinget) {
+            if (-not $winget) {
+                throw 'winget is not available; re-run with -NodeInstall zip or install Node 24.9+ manually from https://nodejs.org.'
+            }
+            try {
+                Install-NodeWithWinget
+                Update-ProcessPath
+                $installed = Find-NodeExe -RootPath $RootPath
+                if ($installed) { return $installed }
+                Write-Warn 'winget finished but Node 24.9+ was not found; using the per-user zip instead.'
+            } catch {
+                if ($Preference -eq 'winget') { throw }
+                Write-Warn "winget could not install Node ($($_.Exception.Message)); using the per-user zip instead."
+            }
         }
     }
 
@@ -968,14 +983,14 @@ function Find-OpenCodeExe([string]$RootPath) {
 # Install Node.js when needed, then OpenCode, and record the program for the
 # launcher (windows-task.ps1). Never fatal: without the agent the device still
 # pairs, and says what is missing.
-function Install-OpenCode([string]$RootPath, [string]$NodePreference) {
+function Install-OpenCode([string]$RootPath, [string]$NodePreference, [switch]$SkipWingetNode) {
     try {
         $exe = Find-OpenCodeExe $RootPath
         if (-not $exe) {
             $node = Find-NodeExe -RootPath $RootPath
             if (-not $node) {
                 Write-Detail 'no suitable Node.js found; installing it for OpenCode'
-                $node = Install-Node -RootPath $RootPath -Preference $NodePreference
+                $node = Install-Node -RootPath $RootPath -Preference $NodePreference -SkipWinget:$SkipWingetNode
             }
             $nodeDir = Split-Path -Parent $node.Exe
             $npm = Join-Path $nodeDir 'npm.cmd'
@@ -2230,6 +2245,7 @@ function Invoke-Install {
         Attempted = $false
         Declined = $false
         Succeeded = $true
+        AttemptedStepIds = @()
         Steps = @()
     }
     if ($AcceptAll) {
@@ -2246,6 +2262,8 @@ function Invoke-Install {
             -HubUrl $Hub `
             -PlanOnly:$DryRun
     }
+    $gitAttemptedUpfront = $adminBatch.Attempted -and ($adminBatch.AttemptedStepIds -contains 'git')
+    $nodeAttemptedUpfront = $adminBatch.Attempted -and ($adminBatch.AttemptedStepIds -contains 'node')
 
     # ------------------------------------------------------------------
     # 1. Prerequisites: git, unless -Source points at a checkout the user
@@ -2257,13 +2275,16 @@ function Invoke-Install {
         Write-Detail "local source: $sourceDir (skipping git clone/fetch)"
     } elseif (-not $git -and $DryRun) {
         if ($AcceptAll) {
-            Write-Plan 'git will be installed in the upfront administrator batch above (winget install --id Git.Git)'
+            Write-Plan 'git will be installed in the upfront administrator batch above (winget install --id Git.Git --scope machine)'
         } else {
             Write-Plan 'winget install --id Git.Git (git not found)'
         }
     } else {
-        if (-not $git -and -not $adminBatch.Declined) { $git = Install-Git }
+        if (-not $git -and -not $gitAttemptedUpfront) { $git = Install-Git }
         if (-not $git) {
+            if ($adminBatch.Declined) {
+                throw 'Administrator permission was cancelled and git is not installed. Install Git from https://git-scm.com/download/win, then run this installer again.'
+            }
             throw 'git could not be installed. Install it from https://git-scm.com/download/win, then run this installer again.'
         }
         Write-Detail "git: $git"
@@ -2368,7 +2389,7 @@ function Invoke-Install {
                 Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
             } else {
                 Write-Detail 'no suitable Node found; installing Node 24 LTS'
-                $node = Install-Node -RootPath $root -Preference $NodeInstall
+                $node = Install-Node -RootPath $root -Preference $NodeInstall -SkipWinget:$nodeAttemptedUpfront
                 Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
             }
             $env:Path = "$(Split-Path -Parent $node.Exe);$env:Path"
@@ -2621,7 +2642,7 @@ function Invoke-Install {
         if ($DryRun) {
             Write-Plan "reuse OpenCode 2.x, or install Node.js if needed and @opencode/cli@$OpenCodeVersion under $root\opencode"
         } else {
-            $agentReady = Install-OpenCode -RootPath $root -NodePreference $NodeInstall
+            $agentReady = Install-OpenCode -RootPath $root -NodePreference $NodeInstall -SkipWingetNode:$nodeAttemptedUpfront
         }
         $agentsScript = Join-Path $sourceDir 'scripts\install\agents.ps1'
         if (-not $DryRun -and (Test-Path -LiteralPath $agentsScript)) {

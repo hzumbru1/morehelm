@@ -246,32 +246,50 @@ test('install.ps1 supports -AcceptAll (-InstallAll) single upfront admin batch w
   assert.match(source, /function Build-AdminBatchScript\b/)
   assert.match(source, /function Invoke-AdminPrerequisites\b/)
 
-  // Build-AdminBatchScript must strictly scope elevated actions to Git, Node.js, and the Tailscale firewall rule.
+  // Build-AdminBatchScript must strictly scope elevated actions to machine-wide Git, Node.js, and the Tailscale firewall rule.
   const batchStart = source.indexOf('function Build-AdminBatchScript')
   const batchEnd = source.indexOf('function Invoke-AdminPrerequisites')
   assert.ok(batchStart >= 0 && batchEnd > batchStart, 'Build-AdminBatchScript must precede Invoke-AdminPrerequisites')
   const batchFn = source.slice(batchStart, batchEnd)
   assert.match(batchFn, /Git\.Git/)
   assert.match(batchFn, /OpenJS\.NodeJS\.LTS/)
+  assert.match(batchFn, /--scope machine/)
   assert.match(batchFn, /New-NetFirewallRule/)
   assert.doesNotMatch(batchFn, /@opencode\/cli|open-terminal\.exe|Install-Uv|Register-ScheduledTask|USERPROFILE/)
 
-  // Invoke-Install must call Invoke-AdminPrerequisites up front when -AcceptAll is set, respecting -DryRun.
+  // Inline admin winget installs must also pass --scope machine so separate-Admin installs stay machine-wide.
+  const invokeAdminEnd = source.indexOf('function Get-CommandPath')
+  assert.ok(invokeAdminEnd > batchEnd)
+  const invokeAdminFn = source.slice(batchEnd, invokeAdminEnd)
+  assert.match(invokeAdminFn, /'--id', 'Git\.Git', '--exact', '--scope', 'machine'/)
+  assert.match(invokeAdminFn, /AttemptedStepIds\s*=/)
+  assert.match(source, /function Install-NodeWithWinget[\s\S]{0,450}'--scope', 'machine'/)
+
+  // Invoke-Install must call Invoke-AdminPrerequisites up front when -AcceptAll is set, respecting -DryRun,
+  // and must never re-prompt UAC for git or winget Node when the upfront batch already attempted them.
   const invokeInstall = source.slice(source.indexOf('function Invoke-Install'))
   const adminBatchCall = invokeInstall.indexOf('Invoke-AdminPrerequisites')
   const gitCheckStep = invokeInstall.indexOf("Write-Step 'Checking git'")
   assert.ok(adminBatchCall >= 0 && gitCheckStep > adminBatchCall, 'Invoke-AdminPrerequisites must run before Checking git')
   assert.match(invokeInstall, /Invoke-AdminPrerequisites[\s\S]{0,450}-PlanOnly:\$DryRun/)
+  assert.match(invokeInstall, /\$gitAttemptedUpfront\s*=\s*\$adminBatch\.Attempted\s*-and\s*\(\$adminBatch\.AttemptedStepIds\s*-contains\s*'git'\)/)
+  assert.match(invokeInstall, /if \(-not \$git -and -not \$gitAttemptedUpfront\) \{ \$git = Install-Git \}/)
+  assert.match(invokeInstall, /\$nodeAttemptedUpfront\s*=\s*\$adminBatch\.Attempted\s*-and\s*\(\$adminBatch\.AttemptedStepIds\s*-contains\s*'node'\)/)
+  assert.match(invokeInstall, /Install-Node -RootPath \$root -Preference \$NodeInstall -SkipWinget:\$nodeAttemptedUpfront/)
+  assert.match(invokeInstall, /Install-OpenCode -RootPath \$root -NodePreference \$NodeInstall -SkipWingetNode:\$nodeAttemptedUpfront/)
 
   // README must document -AcceptAll / -InstallAll accurately.
   const readme = readFileSync(join(REPO_ROOT, 'scripts/install/README.md'), 'utf8')
   assert.match(readme, /-AcceptAll/)
   assert.match(readme, /-InstallAll/)
 
-  // FirstRunWizard must pass -AcceptAll in the Windows command and handle macOS/Windows installer copy.
+  // FirstRunWizard must pass -AcceptAll in the Windows command, keep browser unix copy OS-neutral,
+  // pass sandboxNetwork, and reference the macOS setup log path on timeout.
   const wizard = readFileSync(join(REPO_ROOT, 'apps/web/src/components/FirstRunWizard.tsx'), 'utf8')
   assert.match(wizard, /-Mode node -Hub \$\{cleanHub\} -PairCode \$\{pairing\.code\} -AcceptAll/)
   assert.match(wizard, /sandboxNetwork:/)
+  assert.match(wizard, /pairing && pairOsTab === 'windows'/)
+  assert.match(wizard, /~\/Library\/Caches\/dev\.morehelm\.desktop\/setup\/install\.log/)
 })
 
 test('PowerShell parser accepts install.ps1 when pwsh or powershell.exe is available', (t) => {
@@ -317,7 +335,8 @@ foreach ($name in @(
     'Get-TerminalFirewallRulePlan',
     'Get-AdminPrerequisitePlan',
     'Build-AdminBatchScript',
-    'Invoke-AdminPrerequisites'
+    'Invoke-AdminPrerequisites',
+    'Install-Node'
 )) {
     $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if (-not $fn) { throw "Missing function $name" }
@@ -337,6 +356,7 @@ $script:fwRules = @()
 $script:runAsCount = 0
 $script:declineRunAs = $false
 $script:inlineCalls = @()
+$script:zipNodeCalls = 0
 function Test-IsAdministrator { $script:isAdmin }
 function Find-GitExe { if ($script:hasGit) { 'C:\\Program Files\\Git\\cmd\\git.exe' } else { $null } }
 function Find-NodeExe([string]$RootPath) { if ($script:hasNode) { [pscustomobject]@{ Exe = 'C:\\Program Files\\nodejs\\node.exe'; Version = [version]'24.11.0' } } else { $null } }
@@ -349,6 +369,7 @@ function Remove-NetFirewallRule { param($DisplayName) $script:inlineCalls += 'fw
 function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) $script:inlineCalls += "fw-new:$LocalPort:$RemoteAddress" }
 function Invoke-NativeCommand([string]$Exe, [string[]]$Arguments) { $script:inlineCalls += ("native:" + ($Arguments -join ' ')); $global:LASTEXITCODE = 0 }
 function Install-NodeWithWinget { $script:inlineCalls += 'node-winget' }
+function Install-NodeFromZip([string]$RootPath) { $script:zipNodeCalls++; $script:hasNode = $true }
 function Start-Process {
     param($FilePath, $Verb, [switch]$Wait, [switch]$PassThru, $ArgumentList)
     $script:runAsCount++
@@ -357,6 +378,7 @@ function Start-Process {
     $decoded = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($ArgumentList[$encIdx + 1]))
     Out-Line ("runas-git=" + ($decoded -match 'Git\.Git'))
     Out-Line ("runas-node=" + ($decoded -match 'OpenJS\.NodeJS\.LTS'))
+    Out-Line ("runas-scope-machine=" + ($decoded -match '--scope machine'))
     Out-Line ("runas-fw=" + ($decoded -match 'New-NetFirewallRule.*100\.64\.0\.9'))
     Out-Line ("runas-no-agent=" + ($decoded -notmatch '@opencode/cli|open-terminal\.exe|Register-ScheduledTask'))
     return [pscustomobject]@{ ExitCode = 0 }
@@ -372,7 +394,7 @@ Out-Line "runas=$($script:runAsCount) steps=$($r.Steps.Count)"
 Out-Line 'case single-uac'
 $script:runAsCount = 0
 $r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
-Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded)"
+Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded) ids=$($r.AttemptedStepIds -join ',')"
 
 # Case 3: NodeInstall=zip excludes Node from the admin batch.
 Out-Line 'case zip-node'
@@ -398,13 +420,24 @@ $script:runAsCount = 0
 $r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
 Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) steps=$($r.Steps.Count)"
 
-# Case 6: Declined UAC -> Declined=$true, no throw.
+# Case 6: Declined UAC -> Declined=$true, AttemptedStepIds recorded, no throw.
 Out-Line 'case declined'
 $script:hasGit = $false
 $script:declineRunAs = $true
 $script:runAsCount = 0
 $r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
-Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded)"
+Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded) ids=$($r.AttemptedStepIds -join ',')"
+
+# Case 7: Install-Node -SkipWinget never re-invokes winget (throws on 'winget', falls back to zip on 'auto').
+Out-Line 'case skip-winget'
+$script:isAdmin = $true
+$script:hasNode = $false
+$script:inlineCalls = @()
+$script:zipNodeCalls = 0
+$wingetThrew = $false
+try { [void](Install-Node -RootPath 'C:\\Users\\alice\\.morehelm' -Preference 'winget' -SkipWinget) } catch { $wingetThrew = $true }
+$autoRes = Install-Node -RootPath 'C:\\Users\\alice\\.morehelm' -Preference 'auto' -SkipWinget
+Out-Line "wingetThrew=$wingetThrew zipCalls=$($script:zipNodeCalls) wingetCalls=$(@($script:inlineCalls | Where-Object { $_ -eq 'node-winget' }).Count) autoExe=$($null -ne $autoRes)"
 `,
     )
     const env = Object.fromEntries(
@@ -431,15 +464,17 @@ Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.De
     assert.match(cases.dryrun ?? '', /MoreHelm Open Terminal/)
     assert.match(cases['single-uac'] ?? '', /runas-git=True/)
     assert.match(cases['single-uac'] ?? '', /runas-node=True/)
+    assert.match(cases['single-uac'] ?? '', /runas-scope-machine=True/)
     assert.match(cases['single-uac'] ?? '', /runas-fw=True/)
     assert.match(cases['single-uac'] ?? '', /runas-no-agent=True/)
-    assert.match(cases['single-uac'] ?? '', /runas=1 attempted=True declined=False ok=True/)
+    assert.match(cases['single-uac'] ?? '', /runas=1 attempted=True declined=False ok=True ids=git,node,firewall/)
     assert.match(cases['zip-node'] ?? '', /runas=1 ids=git,firewall/)
     assert.match(cases['already-admin'] ?? '', /runas=0 ok=True/)
-    assert.match(cases['already-admin'] ?? '', /Git\.Git/)
+    assert.match(cases['already-admin'] ?? '', /Git\.Git --exact --scope machine/)
     assert.match(cases['already-admin'] ?? '', /node-winget/)
     assert.match(cases['already-admin'] ?? '', /fw-new:18080:100\.64\.0\.9/)
     assert.match(cases.satisfied ?? '', /runas=0 attempted=False steps=0/)
-    assert.match(cases.declined ?? '', /runas=1 attempted=True declined=True ok=False/)
+    assert.match(cases.declined ?? '', /runas=1 attempted=True declined=True ok=False ids=git/)
+    assert.match(cases['skip-winget'] ?? '', /wingetThrew=True zipCalls=1 wingetCalls=0 autoExe=True/)
   },
 )
