@@ -229,3 +229,217 @@ test("install.ps1 takes the port over from an Open Terminal that runs as uv's Py
   const source = readFileSync(INSTALL_PS1, 'utf8')
   assert.match(source, /\^python[\s\S]{0,200}Win32_Process[\s\S]{0,200}open-terminal/)
 })
+
+test('install.ps1 is ASCII-only (after optional UTF-8 BOM) for Windows PowerShell 5.1', () => {
+  const raw = readFileSync(INSTALL_PS1)
+  const hasBom = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf
+  const body = hasBom ? raw.subarray(3) : raw
+  const nonAscii = [...body].filter((byte) => byte > 0x7f)
+  assert.deepEqual(nonAscii, [], 'install.ps1 body must stay ASCII-only for Windows PowerShell 5.1')
+})
+
+test('install.ps1 supports -AcceptAll (-InstallAll) single upfront admin batch while keeping runtime user-scoped', () => {
+  const source = readFileSync(INSTALL_PS1, 'utf8')
+  assert.match(source, /\[Alias\('InstallAll'\)\]\s*\r?\n\s*\[switch\]\$AcceptAll/)
+  assert.match(source, /function Get-TerminalFirewallRulePlan\b/)
+  assert.match(source, /function Get-AdminPrerequisitePlan\b/)
+  assert.match(source, /function Build-AdminBatchScript\b/)
+  assert.match(source, /function Invoke-AdminPrerequisites\b/)
+
+  // Build-AdminBatchScript must strictly scope elevated actions to Git, Node.js, and the Tailscale firewall rule.
+  const batchStart = source.indexOf('function Build-AdminBatchScript')
+  const batchEnd = source.indexOf('function Invoke-AdminPrerequisites')
+  assert.ok(batchStart >= 0 && batchEnd > batchStart, 'Build-AdminBatchScript must precede Invoke-AdminPrerequisites')
+  const batchFn = source.slice(batchStart, batchEnd)
+  assert.match(batchFn, /Git\.Git/)
+  assert.match(batchFn, /OpenJS\.NodeJS\.LTS/)
+  assert.match(batchFn, /New-NetFirewallRule/)
+  assert.doesNotMatch(batchFn, /@opencode\/cli|open-terminal\.exe|Install-Uv|Register-ScheduledTask|USERPROFILE/)
+
+  // Invoke-Install must call Invoke-AdminPrerequisites up front when -AcceptAll is set, respecting -DryRun.
+  const invokeInstall = source.slice(source.indexOf('function Invoke-Install'))
+  const adminBatchCall = invokeInstall.indexOf('Invoke-AdminPrerequisites')
+  const gitCheckStep = invokeInstall.indexOf("Write-Step 'Checking git'")
+  assert.ok(adminBatchCall >= 0 && gitCheckStep > adminBatchCall, 'Invoke-AdminPrerequisites must run before Checking git')
+  assert.match(invokeInstall, /Invoke-AdminPrerequisites[\s\S]{0,450}-PlanOnly:\$DryRun/)
+
+  // README must document -AcceptAll / -InstallAll accurately.
+  const readme = readFileSync(join(REPO_ROOT, 'scripts/install/README.md'), 'utf8')
+  assert.match(readme, /-AcceptAll/)
+  assert.match(readme, /-InstallAll/)
+
+  // FirstRunWizard must pass -AcceptAll in the Windows command and handle macOS/Windows installer copy.
+  const wizard = readFileSync(join(REPO_ROOT, 'apps/web/src/components/FirstRunWizard.tsx'), 'utf8')
+  assert.match(wizard, /-Mode node -Hub \$\{cleanHub\} -PairCode \$\{pairing\.code\} -AcceptAll/)
+  assert.match(wizard, /sandboxNetwork:/)
+})
+
+test('PowerShell parser accepts install.ps1 when pwsh or powershell.exe is available', (t) => {
+  const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh'
+  const parserProgram = [
+    '$tokens = $null',
+    '$errors = $null',
+    '[void][System.Management.Automation.Language.Parser]::ParseFile($env:MOREHELM_INSTALL_PS1, [ref]$tokens, [ref]$errors)',
+    'if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }',
+  ].join('; ')
+  const env = Object.fromEntries(
+    Object.entries({ ...process.env, MOREHELM_INSTALL_PS1: INSTALL_PS1 }).filter(
+      ([key]) => key.toLowerCase() !== 'psmodulepath',
+    ),
+  )
+  const res = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', parserProgram], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    env,
+  })
+  if (res.error && (res.error as NodeJS.ErrnoException).code === 'ENOENT') {
+    t.skip(`${shell} is not available; run the PowerShell parser check on Windows or with pwsh installed`)
+    return
+  }
+  assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+})
+
+test(
+  'Windows: Invoke-AdminPrerequisites batches Git, Node, and Firewall into one UAC prompt (or inline when admin, none on dry-run)',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-admin-batch-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const script = join(dir, 'check.ps1')
+    writeFileSync(
+      script,
+      `param([string]$Installer)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+foreach ($name in @(
+    'Test-TailnetAddress',
+    'Get-HubTailnetAddress',
+    'Get-TerminalFirewallRulePlan',
+    'Get-AdminPrerequisitePlan',
+    'Build-AdminBatchScript',
+    'Invoke-AdminPrerequisites'
+)) {
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    if (-not $fn) { throw "Missing function $name" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Out-Line([string]$Text) { [Console]::Out.WriteLine($Text) }
+function Write-Detail([string]$Text) { }
+function Write-Plan([string]$Text) { Out-Line "plan $Text" }
+function Write-Warn([string]$Text) { Out-Line "warn $Text" }
+function Update-ProcessPath { }
+$script:isAdmin = $false
+$script:hasGit = $false
+$script:hasNode = $false
+$script:hasOpenCode = $false
+$script:hasWinget = $true
+$script:fwRules = @()
+$script:runAsCount = 0
+$script:declineRunAs = $false
+$script:inlineCalls = @()
+function Test-IsAdministrator { $script:isAdmin }
+function Find-GitExe { if ($script:hasGit) { 'C:\\Program Files\\Git\\cmd\\git.exe' } else { $null } }
+function Find-NodeExe([string]$RootPath) { if ($script:hasNode) { [pscustomobject]@{ Exe = 'C:\\Program Files\\nodejs\\node.exe'; Version = [version]'24.11.0' } } else { $null } }
+function Find-OpenCodeExe([string]$RootPath) { if ($script:hasOpenCode) { 'C:\\Users\\alice\\.morehelm\\opencode\\opencode.exe' } else { $null } }
+function Get-CommandPath([string]$Name) { if ($Name -eq 'winget.exe' -and $script:hasWinget) { 'C:\\Windows\\winget.exe' } else { $null } }
+function Get-NetFirewallRule { param($DisplayName) $script:fwRules }
+function Get-NetFirewallPortFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
+function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
+function Remove-NetFirewallRule { param($DisplayName) $script:inlineCalls += 'fw-remove'; $script:fwRules = @() }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) $script:inlineCalls += "fw-new:$LocalPort:$RemoteAddress" }
+function Invoke-NativeCommand([string]$Exe, [string[]]$Arguments) { $script:inlineCalls += ("native:" + ($Arguments -join ' ')); $global:LASTEXITCODE = 0 }
+function Install-NodeWithWinget { $script:inlineCalls += 'node-winget' }
+function Start-Process {
+    param($FilePath, $Verb, [switch]$Wait, [switch]$PassThru, $ArgumentList)
+    $script:runAsCount++
+    if ($script:declineRunAs) { throw 'The operation was canceled by the user.' }
+    $encIdx = [Array]::IndexOf($ArgumentList, '-EncodedCommand')
+    $decoded = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($ArgumentList[$encIdx + 1]))
+    Out-Line ("runas-git=" + ($decoded -match 'Git\.Git'))
+    Out-Line ("runas-node=" + ($decoded -match 'OpenJS\.NodeJS\.LTS'))
+    Out-Line ("runas-fw=" + ($decoded -match 'New-NetFirewallRule.*100\.64\.0\.9'))
+    Out-Line ("runas-no-agent=" + ($decoded -notmatch '@opencode/cli|open-terminal\.exe|Register-ScheduledTask'))
+    return [pscustomobject]@{ ExitCode = 0 }
+}
+
+# Case 1: Dry-run with all 3 missing -> plans all 3, 0 UAC prompts.
+Out-Line 'case dryrun'
+$script:runAsCount = 0
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787' -PlanOnly
+Out-Line "runas=$($script:runAsCount) steps=$($r.Steps.Count)"
+
+# Case 2: Non-admin with all 3 missing -> exactly ONE UAC prompt covering Git + Node + Firewall.
+Out-Line 'case single-uac'
+$script:runAsCount = 0
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
+Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded)"
+
+# Case 3: NodeInstall=zip excludes Node from the admin batch.
+Out-Line 'case zip-node'
+$script:runAsCount = 0
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'zip' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
+Out-Line "runas=$($script:runAsCount) ids=$(($r.Steps | ForEach-Object { $_.Id }) -join ',')"
+
+# Case 4: Already Administrator -> runs all 3 inline with 0 UAC prompts.
+Out-Line 'case already-admin'
+$script:isAdmin = $true
+$script:runAsCount = 0
+$script:inlineCalls = @()
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
+Out-Line "runas=$($script:runAsCount) ok=$($r.Succeeded) inline=$($script:inlineCalls -join '|')"
+
+# Case 5: Everything already satisfied -> 0 UAC prompts.
+Out-Line 'case satisfied'
+$script:isAdmin = $false
+$script:hasGit = $true
+$script:hasNode = $true
+$script:fwRules = @([pscustomobject]@{ LocalPort = '18080'; RemoteAddress = '100.64.0.9' })
+$script:runAsCount = 0
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
+Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) steps=$($r.Steps.Count)"
+
+# Case 6: Declined UAC -> Declined=$true, no throw.
+Out-Line 'case declined'
+$script:hasGit = $false
+$script:declineRunAs = $true
+$script:runAsCount = 0
+$r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787'
+Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded)"
+`,
+    )
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, INSTALL_PS1],
+      { encoding: 'utf8', timeout: 60_000, env },
+    )
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+    const cases = Object.fromEntries(
+      res.stdout
+        .split(/^case /m)
+        .slice(1)
+        .map((block) => {
+          const [name, ...lines] = block.trim().split(/\r?\n/)
+          return [name, lines.join('\n')]
+        }),
+    )
+    assert.match(cases.dryrun ?? '', /runas=0 steps=3/)
+    assert.match(cases.dryrun ?? '', /Git\.Git/)
+    assert.match(cases.dryrun ?? '', /OpenJS\.NodeJS\.LTS/)
+    assert.match(cases.dryrun ?? '', /MoreHelm Open Terminal/)
+    assert.match(cases['single-uac'] ?? '', /runas-git=True/)
+    assert.match(cases['single-uac'] ?? '', /runas-node=True/)
+    assert.match(cases['single-uac'] ?? '', /runas-fw=True/)
+    assert.match(cases['single-uac'] ?? '', /runas-no-agent=True/)
+    assert.match(cases['single-uac'] ?? '', /runas=1 attempted=True declined=False ok=True/)
+    assert.match(cases['zip-node'] ?? '', /runas=1 ids=git,firewall/)
+    assert.match(cases['already-admin'] ?? '', /runas=0 ok=True/)
+    assert.match(cases['already-admin'] ?? '', /Git\.Git/)
+    assert.match(cases['already-admin'] ?? '', /node-winget/)
+    assert.match(cases['already-admin'] ?? '', /fw-new:18080:100\.64\.0\.9/)
+    assert.match(cases.satisfied ?? '', /runas=0 attempted=False steps=0/)
+    assert.match(cases.declined ?? '', /runas=1 attempted=True declined=True ok=False/)
+  },
+)

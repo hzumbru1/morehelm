@@ -71,7 +71,13 @@ above is only for the first install; it fails once `<prefix>/src` exists.
   neither installer touches Tailscale or cloudflared.
 - Windows installs need no administrator rights for the source checkout, the
   Node zip, uv, Open Terminal or the per-user Scheduled Tasks; for Node, winget is
-  used only when the shell is already elevated (the Node MSI is machine-wide).
+  used only when the shell is already elevated or `-AcceptAll` is passed (the
+  Node MSI is machine-wide). Pass `-AcceptAll` (alias `-InstallAll`) to check
+  all missing administrator prerequisites (Git, Node.js when winget is used, and
+  the inbound Windows Firewall rule for Tailscale node access) and install them
+  together in **one** single upfront UAC prompt while keeping
+  `%USERPROFILE%\.morehelm`, uv, Open Terminal, OpenCode, keys, and per-user
+  logon tasks strictly under your normal user account.
 
 ## Options
 
@@ -117,6 +123,11 @@ The same values can be set with environment variables:
 -PublicUrl URL              public hub origin; persisted in protected hub.env
 -OpenTerminalApiKey KEY     use this API key instead of the stored/generated one
 -NodeInstall auto|winget|zip  how to install Node when it is missing
+-AcceptAll                  check missing admin prerequisites (Git, Node.js via
+                            winget, and Tailscale firewall rule) and run them in
+                            one upfront UAC prompt (or inline if already admin)
+                            while keeping user state and agents unelevated
+                            (alias: -InstallAll)
 -DryRun                     print every action, change nothing
 ```
 

@@ -943,6 +943,12 @@ async fn probe_vllm(
     })
 }
 
+/// True on platforms where `installer::install_local_agent` can run the node
+/// installer directly from the desktop app (Windows and macOS).
+pub fn supports_local_agent_installer() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
+
 /// Check installed/running status of `uv`, `open-terminal`, and `opencode`
 /// across standard PATHs and whether local Open Terminal is healthy on
 /// `127.0.0.1:18080` (or the selected Tailscale bind address).
@@ -992,7 +998,7 @@ pub async fn check_local_agent_status(
         hostname,
         has_token,
         sandbox_capabilities,
-        installer: cfg!(windows),
+        installer: supports_local_agent_installer(),
     })
 }
 
@@ -1809,6 +1815,16 @@ mod tests {
     #[test]
     fn windows_no_window_flag_matches_win32_constant() {
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn local_agent_installer_is_supported_on_windows_and_macos() {
+        assert_eq!(
+            supports_local_agent_installer(),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        #[cfg(target_os = "macos")]
+        assert!(supports_local_agent_installer());
     }
 
     #[test]
