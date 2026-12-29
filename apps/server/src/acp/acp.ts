@@ -1788,7 +1788,7 @@ export class AcpHarness implements HarnessRun {
   }
 
   /**
-   * Claude and Codex start in whatever permission mode the computer's own
+   * Claude, Codex, and Gemini start in whatever permission mode the computer's own
    * settings name, which can be one that never asks. Put them in the asking one,
    * or their plan mode, before the first prompt, so the hub's approval settings
    * decide. A read-only sandbox plans too. Fails the turn when that is refused.
@@ -1799,6 +1799,46 @@ export class AcpHarness implements HarnessRun {
     planMode: boolean,
   ): Promise<void> {
     const readOnly = planMode || this.options.deviceSandboxMode === 'read-only'
+    if (this.options.harness === 'gemini') {
+      const configOptions = session.newSessionResponse.configOptions ?? []
+      const modeOption = configOptions.find(
+        (candidate) => candidate.category === 'mode' || candidate.id === 'mode',
+      )
+      if (!modeOption || modeOption.type !== 'select') {
+        if (readOnly) await this.applyPlanMode(connection, session)
+        return
+      }
+      const target = readOnly ? 'plan' : 'default'
+      const values = flattenSessionConfigOptionValues(modeOption).map((v) => v.value)
+      if (values.length > 0 && !values.includes(target)) {
+        if (readOnly) await this.applyPlanMode(connection, session)
+        return
+      }
+      if (modeOption.currentValue === target) {
+        if (planMode) this.diagnostics.planModeMechanism = 'config-option'
+        return
+      }
+      const response = await this.handshake(
+        connection.agent.request('session/set_config_option', {
+          sessionId: session.sessionId,
+          configId: modeOption.id,
+          value: target,
+        }),
+        'session/set_config_option',
+      )
+      const updated = (response.configOptions ?? []).find((candidate) => candidate.id === modeOption.id)
+      if (updated?.type !== 'select' || updated.currentValue !== target) {
+        if (readOnly) {
+          this.diagnostics.planModeMechanism = 'prompt+guard'
+          return
+        }
+        throw new Error(
+          `the agent could not be set to ask before acting (${modeOption.id}=${target}), so nothing was sent to it`,
+        )
+      }
+      if (planMode) this.diagnostics.planModeMechanism = 'config-option'
+      return
+    }
     const wanted: [string, string][] =
       this.options.harness === 'claude'
         ? [['mode', readOnly ? 'plan' : 'default']]

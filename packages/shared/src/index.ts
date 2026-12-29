@@ -41,11 +41,50 @@ export type HarnessId = 'mock' | 'opencode' | OwnerAgentId
  * Agents that run on the sign-in of the computer's owner, through that computer's
  * own CLI. Nobody else who uses the computer may run them.
  */
-export type OwnerAgentId = 'claude' | 'codex'
+export type OwnerAgentId = 'claude' | 'codex' | 'gemini'
 
-export const OWNER_AGENTS: Record<OwnerAgentId, { name: string; provider: string; signIn: string }> = {
-  claude: { name: 'Claude', provider: 'acp-claude', signIn: 'claude' },
-  codex: { name: 'Codex', provider: 'acp-codex', signIn: 'codex login' },
+export interface OwnerAgentMeta {
+  name: string
+  provider: string
+  signIn: string
+  installHint: string
+}
+
+export const OWNER_AGENTS: Record<OwnerAgentId, OwnerAgentMeta> = {
+  claude: {
+    name: 'Claude',
+    provider: 'acp-claude',
+    signIn: 'claude',
+    installHint: 'npm install -g @anthropic-ai/claude-code',
+  },
+  codex: {
+    name: 'Codex',
+    provider: 'acp-codex',
+    signIn: 'codex login',
+    installHint: 'npm install -g @openai/codex',
+  },
+  gemini: {
+    name: 'Gemini',
+    provider: 'acp-gemini',
+    signIn: 'gemini',
+    installHint: 'npm install -g @google/gemini-cli',
+  },
+}
+
+/** Rich subscription/agent status returned by `GET /api/devices/:deviceId/agents?includeAll=1`. */
+export interface DeviceAgentStatus {
+  id: OwnerAgentId
+  harness: OwnerAgentId
+  name: string
+  provider: string
+  configured: boolean
+  available: boolean
+  signedIn: boolean
+  modelsCount: number
+  models?: Array<{ id: string; name: string }>
+  signInCommand: string
+  installHint: string
+  error?: string
 }
 
 /** One limit window of a Claude or ChatGPT plan, as its own adapter reports it. */

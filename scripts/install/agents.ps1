@@ -1,11 +1,13 @@
-# Claude and Codex for the Windows installer and updater; dot-sourced by both.
-# Each needs an adapter beside Open Terminal and is set up only when its own
-# program is here (Codex also with -WithCodex, its adapter being ~400 MB).
-# People sign in with those programs, never with MoreHelm. Matches the pins and
-# behaviour of setup_agents in install.sh. ASCII only, for Windows PowerShell.
+# Claude, Codex, and Gemini for the Windows installer and updater; dot-sourced by both.
+# Claude and Codex each use a pinned adapter beside Open Terminal; Gemini CLI
+# speaks native ACP (`gemini --acp`) directly when installed on PATH (or pinned
+# @google/gemini-cli with -WithGemini). People sign in with those programs,
+# never with MoreHelm. Matches the pins and behaviour of setup_agents in
+# install.sh. ASCII only, for Windows PowerShell.
 
 $ClaudeAcpVersion = '0.120.1'
 $CodexAcpVersion = '2.18.0'
+$GeminiCliVersion = '0.74.1'
 
 function Find-AgentCli([string]$Name) {
     $candidates = @()
@@ -35,14 +37,35 @@ function Install-Adapter([string]$RootPath, [string]$Id, [string]$Package, [stri
     return $entry
 }
 
+# Installs pinned @google/gemini-cli under <root>\agents\gemini when -WithGemini is requested.
+function Install-GeminiCli([string]$RootPath, [string]$Version, [string]$Npm) {
+    $directory = Join-Path $RootPath 'agents\gemini'
+    $module = Join-Path $directory 'node_modules\@google\gemini-cli'
+    $entry = Join-Path $module 'bundle\gemini.js'
+    $manifest = Join-Path $module 'package.json'
+    $have = $null
+    if (Test-Path -LiteralPath $manifest) { $have = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version }
+    if ($have -ne $Version) {
+        & $Npm install --prefix $directory --no-audit --no-fund "@google/gemini-cli@$Version" | Out-Host
+        if ($LASTEXITCODE -ne 0) { return $null }
+    }
+    return $entry
+}
+
 # Writes <root>\acp-agents.json and <root>\claude-path.txt, which windows-task.ps1
 # hands to Open Terminal. Other people's entries in the JSON are kept.
-function Install-Agents([string]$RootPath, [string]$Node, [switch]$WithCodex) {
+function Install-Agents([string]$RootPath, [string]$Node, [switch]$WithCodex, [switch]$WithGemini) {
     $listPath = Join-Path $RootPath 'acp-agents.json'
     $claude = Find-AgentCli 'claude'
     $codex = Find-AgentCli 'codex'
-    if (-not ($claude -or $codex -or $WithCodex -or (Test-Path -LiteralPath $listPath))) { return }
-    Write-Host '==> Setting up Claude and Codex'
+    $gemini = Find-AgentCli 'gemini'
+    if (-not (
+        $claude -or $codex -or $gemini -or $WithCodex -or $WithGemini -or
+        (Test-Path -LiteralPath (Join-Path $RootPath 'agents\codex')) -or
+        (Test-Path -LiteralPath (Join-Path $RootPath 'agents\gemini')) -or
+        (Test-Path -LiteralPath $listPath)
+    )) { return }
+    Write-Host '==> Setting up Claude, Codex, and Gemini'
     try {
         $npm = Join-Path (Split-Path -Parent $Node) 'npm.cmd'
         if (-not (Test-Path -LiteralPath $npm)) { throw "npm.cmd was not found next to $Node." }
@@ -53,6 +76,7 @@ function Install-Agents([string]$RootPath, [string]$Node, [switch]$WithCodex) {
         }
         $agents.Remove('claude')
         $agents.Remove('codex')
+        $agents.Remove('gemini')
         # Forward slashes: Open Terminal splits the command the way a POSIX shell does.
         $quoted = { param($path) '"' + $path.Replace('\', '/') + '"' }
         if ($claude) {
@@ -74,8 +98,30 @@ function Install-Agents([string]$RootPath, [string]$Node, [switch]$WithCodex) {
                 Write-Warning 'The Codex adapter could not be installed; re-run the installer to try again.'
             }
         }
+        # Gemini CLI speaks native ACP (`gemini --acp`). When npm installed a
+        # `.cmd` shim (e.g. %APPDATA%\npm\gemini.cmd), invoke its JS bundle
+        # directly with node.exe so Open Terminal never spawns a cmd.exe wrapper.
+        if ($gemini) {
+            $geminiJs = if ($gemini -like '*.cmd') {
+                Join-Path (Split-Path -Parent $gemini) 'node_modules\@google\gemini-cli\bundle\gemini.js'
+            } else {
+                $null
+            }
+            if ($geminiJs -and (Test-Path -LiteralPath $geminiJs -PathType Leaf)) {
+                $agents['gemini'] = @{ name = 'Gemini'; command = "$(& $quoted $Node) $(& $quoted $geminiJs) --acp" }
+            } else {
+                $agents['gemini'] = @{ name = 'Gemini'; command = "$(& $quoted $gemini) --acp" }
+            }
+        } elseif ($WithGemini -or (Test-Path -LiteralPath (Join-Path $RootPath 'agents\gemini'))) {
+            $entry = Install-GeminiCli $RootPath $GeminiCliVersion $npm
+            if ($entry) {
+                $agents['gemini'] = @{ name = 'Gemini'; command = "$(& $quoted $Node) $(& $quoted $entry) --acp" }
+            } else {
+                Write-Warning 'Gemini CLI could not be installed; re-run the installer to try again.'
+            }
+        }
         [IO.File]::WriteAllText($listPath, ($agents | ConvertTo-Json -Compress -Depth 5))
     } catch {
-        Write-Warning "Claude and Codex could not be set up ($($_.Exception.Message))"
+        Write-Warning "Claude, Codex, and Gemini could not be set up ($($_.Exception.Message))"
     }
 }

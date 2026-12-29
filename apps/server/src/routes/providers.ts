@@ -52,6 +52,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   DeviceAgentHealth,
+  DeviceAgentStatus,
   DeviceCredentialDelivery,
   DeviceProvider,
   DeviceProviderCredentialStatus,
@@ -590,7 +591,7 @@ export function registerProviderRoutes(
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceIdParam(request), 'read')
       const { harness } = request.query as { harness?: unknown }
       if (typeof harness !== 'string' || !isOwnerAgent(harness)) {
-        return reply.code(400).send({ error: 'harness must be claude or codex' })
+        return reply.code(400).send({ error: 'harness must be claude, codex, or gemini' })
       }
       assertAgentAllowed(device, session.user.id, harness)
       const usage = await loadPlanUsage(db, session.org.id, session.user.id, device.id, harness)
@@ -615,7 +616,7 @@ export function registerProviderRoutes(
         const query = (request.query ?? {}) as { harness?: unknown }
         const rawHarness = body.harness ?? query.harness
         if (typeof rawHarness !== 'string' || !isOwnerAgent(rawHarness)) {
-          return reply.code(400).send({ error: 'harness must be claude or codex' })
+          return reply.code(400).send({ error: 'harness must be claude, codex, or gemini' })
         }
         assertAgentAllowed(device, session.user.id, rawHarness)
         const probedAt = nowIso()
@@ -677,8 +678,9 @@ export function registerProviderRoutes(
   )
 
   /**
-   * Which of Claude and Codex the signed-in person can use on this computer:
-   * the ones it is configured with, and only when they own it.
+   * Which of Claude, Codex, and Gemini the signed-in person can use on this
+   * computer: only when they own it. Pass `?includeAll=1` to receive rich
+   * subscription status for every owner agent (configured or not).
    */
   app.get('/api/devices/:deviceId/agents', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -688,16 +690,39 @@ export function registerProviderRoutes(
       if (device.kind !== 'open-terminal' || device.owner_user_id !== session.user.id || !config) {
         return reply.send({ agents: [] })
       }
+      const query = (request.query ?? {}) as { includeAll?: unknown }
+      const includeAll = query.includeAll === '1' || query.includeAll === 'true'
       const found = await Promise.all(
         (Object.keys(OWNER_AGENTS) as OwnerAgentId[]).map(async (harness) => {
+          const meta = OWNER_AGENTS[harness]
           // A computer without the agent answers 400; one that is off, nothing at all.
           const [agent] = await listOpenTerminalAgents(config, {
-            provider: OWNER_AGENTS[harness].provider,
+            provider: meta.provider,
             owner: session.org.id,
           }).catch(() => [])
-          return agent
-            ? { harness, available: agent.available, ...(agent.error ? { error: agent.error } : {}) }
-            : null
+          if (!includeAll) {
+            return agent
+              ? { harness, available: agent.available, ...(agent.error ? { error: agent.error } : {}) }
+              : null
+          }
+          const models = (agent?.models ?? []).filter((model) => model.id !== 'default')
+          const configured = agent !== undefined
+          const available = Boolean(agent && agent.available)
+          const status: DeviceAgentStatus = {
+            id: harness,
+            harness,
+            name: meta.name,
+            provider: meta.provider,
+            configured,
+            available,
+            signedIn: configured && available && models.length > 0,
+            modelsCount: models.length,
+            ...(models.length > 0 ? { models } : {}),
+            signInCommand: meta.signIn,
+            installHint: meta.installHint,
+            ...(agent?.error ? { error: agent.error } : {}),
+          }
+          return status
         }),
       )
       return reply.send({ agents: found.filter((agent) => agent !== null) })

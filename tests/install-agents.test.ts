@@ -98,10 +98,47 @@ test('Codex is installed without its program only when asked for', { skip: proce
   assert.deepEqual(Object.keys(agentsOf(setup(dir, []).read('OPEN_TERMINAL_ACP_AGENTS'))), ['codex'])
 })
 
+test('Gemini CLI is registered directly with --acp when present, and installed via --with-gemini when requested', { skip: process.platform === 'win32' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'morehelm-agents-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const mine = `OPEN_TERMINAL_ACP_AGENTS='{"mine":{"name":"Mine","command":"mine-acp"}}'\n`
+
+  // Native CLI on PATH: zero npm install, registered directly with --acp.
+  const native = setup(dir, ['gemini'], { env: mine })
+  const nativeAgents = agentsOf(native.read('OPEN_TERMINAL_ACP_AGENTS'))
+  assert.deepEqual(Object.keys(nativeAgents).sort(), ['gemini', 'mine'])
+  assert.equal(nativeAgents.gemini!.name, 'Gemini')
+  assert.equal(nativeAgents.gemini!.command, `"${join(native.bin, 'gemini')}" --acp`)
+  assert.equal(native.log, '')
+
+  // Removing gemini from PATH drops it while preserving unrelated entries.
+  const dropped = setup(dir, [], { env: `OPEN_TERMINAL_ACP_AGENTS='${native.read('OPEN_TERMINAL_ACP_AGENTS')}'\n` })
+  assert.deepEqual(Object.keys(agentsOf(dropped.read('OPEN_TERMINAL_ACP_AGENTS'))), ['mine'])
+
+  // --with-gemini installs pinned @google/gemini-cli and registers node + bundle/gemini.js --acp.
+  const dir2 = mkdtempSync(join(tmpdir(), 'morehelm-agents-gemini-'))
+  t.after(() => rmSync(dir2, { recursive: true, force: true }))
+  const asked = setup(dir2, [], { flags: 'WITH_GEMINI=1' })
+  const askedAgents = agentsOf(asked.read('OPEN_TERMINAL_ACP_AGENTS'))
+  assert.deepEqual(Object.keys(askedAgents), ['gemini'])
+  assert.match(asked.log, /@google\/gemini-cli@0\.74\.1/)
+  assert.match(
+    askedAgents.gemini!.command,
+    /^".+node[^"]*" ".*pre fix\/agents\/gemini\/node_modules\/@google\/gemini-cli\/bundle\/gemini\.js" --acp$/,
+  )
+  // A later run without the flag keeps it.
+  mkdirSync(join(asked.prefix, 'agents', 'gemini'), { recursive: true })
+  assert.deepEqual(Object.keys(agentsOf(setup(dir2, []).read('OPEN_TERMINAL_ACP_AGENTS'))), ['gemini'])
+})
+
 test('the Windows installer pins the same adapters', () => {
   const sh = readFileSync(INSTALL_SH, 'utf8')
   const ps1 = readFileSync(AGENTS_PS1, 'utf8')
-  for (const [shName, psName] of [['CLAUDE_ACP_VERSION', 'ClaudeAcpVersion'], ['CODEX_ACP_VERSION', 'CodexAcpVersion']]) {
+  for (const [shName, psName] of [
+    ['CLAUDE_ACP_VERSION', 'ClaudeAcpVersion'],
+    ['CODEX_ACP_VERSION', 'CodexAcpVersion'],
+    ['GEMINI_CLI_VERSION', 'GeminiCliVersion'],
+  ]) {
     const pin = new RegExp(`^${shName}="([^"]+)"`, 'm').exec(sh)?.[1]
     assert.ok(pin, shName)
     assert.match(ps1, new RegExp(`\\$${psName} = '${pin!.replaceAll('.', '\\.')}'`))

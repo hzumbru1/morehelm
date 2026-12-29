@@ -70,8 +70,11 @@ export function sanitizePlanMeters(report: unknown): PlanMeter[] {
       const used = meter?.usedPercent
       if (typeof used !== 'number' || !Number.isFinite(used)) continue
       const resetsAt = text(meter.resetsAt)
-      // Codex names a window by its length alone, and a model's own limit by the pool.
-      const own = pool.poolId === 'plan' || pool.poolId === 'codex' ? undefined : text(pool.label)
+      // Codex/Gemini name a window by its length alone, and a model's own limit by the pool.
+      const own =
+        pool.poolId === 'plan' || pool.poolId === 'codex' || pool.poolId === 'gemini'
+          ? undefined
+          : text(pool.label)
       const window = text(meter.label) ?? (meter.meterId === 'secondary' ? 'Longer limit' : 'Limit')
       found.push({
         label: own ? `${own}: ${window}` : window,

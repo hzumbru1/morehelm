@@ -99,6 +99,8 @@ above is only for the first install; it fails once `<prefix>/src` exists.
 --terminal-port PORT  Open Terminal port (default 18080)
 --with-codex          set up Codex although its program is not installed (~400 MB);
                       see docs/claude-codex.md
+--with-gemini         set up Gemini CLI (@google/gemini-cli) although gemini is not
+                      installed; see docs/claude-codex.md
 --bundle-node         always install Node 24.22.3 into <prefix>/node
 --no-services         write files but do not load/start services
 --dry-run             print every action, change nothing
@@ -128,6 +130,9 @@ The same values can be set with environment variables:
                             one upfront UAC prompt (or inline if already admin)
                             while keeping user state and agents unelevated
                             (alias: -InstallAll)
+-WithCodex                  set up Codex although its program is not installed
+-WithGemini                 set up Gemini CLI (@google/gemini-cli) although gemini
+                            is not installed
 -DryRun                     print every action, change nothing
 ```
 
