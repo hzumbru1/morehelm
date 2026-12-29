@@ -7,6 +7,16 @@ import {
   type OAuthConnectorPreset,
   type OAuthConnectorProvider,
 } from '@morehelm/shared'
+import { ensureCsrfToken } from '../api.js'
+import {
+  ONE_CLICK_MCP_PRESETS,
+  buildOAuthSetupLink,
+  extractRegisteredConnectorResult,
+  hasOneClickDcrAlternative,
+  normalizeMcpUrlKey,
+  validateCustomMcpUrl,
+  type OneClickMcpPreset,
+} from '../oauth-setup-links.js'
 import {
   Banner,
   Button,
@@ -15,6 +25,7 @@ import {
   DropdownMenuSeparator,
   EmptyState,
   Icon,
+  Input,
   SectionCard,
   SettingsItemRow,
   StatusDot,
@@ -31,10 +42,18 @@ function readCsrfCookie(): string {
 
 async function apiFetch<T = unknown>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase()
+  let csrf = ''
+  if (method !== 'GET' && method !== 'HEAD') {
+    try {
+      csrf = await ensureCsrfToken()
+    } catch {
+      csrf = readCsrfCookie()
+    }
+  }
   const headers: Record<string, string> = {
     accept: 'application/json',
     ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
-    ...(method !== 'GET' && method !== 'HEAD' ? { 'x-csrf-token': readCsrfCookie() } : {}),
+    ...(csrf ? { 'x-csrf-token': csrf } : {}),
   }
   const res = await fetch(url, { ...init, method, headers, credentials: 'same-origin' })
   const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string }
@@ -104,6 +123,10 @@ export function OAuthConnectorsPanel({
   const [mcpUrl, setMcpUrl] = useState('')
   const [saving, setSaving] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [dcrBusyKey, setDcrBusyKey] = useState<string | null>(null)
+  const [customMcpOpen, setCustomMcpOpen] = useState(false)
+  const [customMcpUrl, setCustomMcpUrl] = useState('')
+  const [customMcpName, setCustomMcpName] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -193,11 +216,83 @@ export function OAuthConnectorsPanel({
         `/api/oauth-connectors/apps/${encodeURIComponent(appId)}/connect`,
         { method: 'POST', body: '{}' },
       )
-      window.location.assign(res.authorizeUrl)
+      const parsed = new URL(res.authorizeUrl)
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Server returned an invalid OAuth authorization URL.')
+      }
+      window.location.assign(parsed.toString())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start OAuth sign-in')
       setBusyId(null)
     }
+  }
+
+  const handleRegisterMcp = async (input: {
+    key: string
+    mcpUrl: string
+    name?: string
+    slug?: string
+    provider?: OAuthConnectorProvider
+  }) => {
+    if (dcrBusyKey) return
+    setDcrBusyKey(input.key)
+    setError('')
+    setNotice('')
+    try {
+      const registered = await apiFetch<unknown>('/api/oauth-connectors/register-mcp', {
+        method: 'POST',
+        body: JSON.stringify({
+          mcpUrl: input.mcpUrl,
+          ...(input.name ? { name: input.name } : {}),
+          ...(input.slug ? { slug: input.slug } : {}),
+          ...(input.provider ? { provider: input.provider } : {}),
+        }),
+      })
+      const { appId } = extractRegisteredConnectorResult(registered)
+      setCustomMcpUrl('')
+      setCustomMcpName('')
+      setCustomMcpOpen(false)
+      await load()
+      onChanged?.()
+      if (appId) {
+        await handleConnect(appId)
+        return
+      }
+      setNotice('Registered. Choose Sign in above to finish connecting your account.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Automatic MCP registration failed')
+    } finally {
+      setDcrBusyKey(null)
+    }
+  }
+
+  const handleOneClickPreset = (preset: OneClickMcpPreset) => {
+    const existing = findRegisteredMcpApp(preset.mcpUrl)
+    if (existing) {
+      void handleConnect(existing.id)
+      return
+    }
+    void handleRegisterMcp({
+      key: preset.id,
+      mcpUrl: preset.mcpUrl,
+      name: preset.name,
+      slug: preset.slug,
+      provider: preset.provider,
+    })
+  }
+
+  const handleCustomMcpSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const checked = validateCustomMcpUrl(customMcpUrl)
+    if (!checked.ok) {
+      setError(checked.error)
+      return
+    }
+    void handleRegisterMcp({
+      key: 'custom',
+      mcpUrl: checked.url,
+      name: customMcpName.trim() || checked.suggestedName,
+    })
   }
 
   const handleDisconnect = async (appId: string) => {
@@ -234,6 +329,15 @@ export function OAuthConnectorsPanel({
   }
 
   const activePreset = findOAuthConnectorPreset(provider)
+  const activeSetupLink = data?.callbackUrl
+    ? buildOAuthSetupLink(provider, data.callbackUrl)
+    : buildOAuthSetupLink(provider, '')
+
+  const findRegisteredMcpApp = (targetUrl: string): OAuthConnectorAppView | undefined => {
+    const targetKey = normalizeMcpUrlKey(targetUrl)
+    if (!targetKey) return undefined
+    return (data?.apps ?? []).find((app) => normalizeMcpUrlKey(app.mcpUrl) === targetKey)
+  }
 
   const presetStatus = (presetProvider: OAuthConnectorProvider): 'connected' | 'configured' | null => {
     const matches = (data?.apps ?? []).filter((app) => app.provider === presetProvider)
@@ -247,6 +351,7 @@ export function OAuthConnectorsPanel({
         const status = presetStatus(preset.provider)
         const selected = mode === 'select' && provider === preset.provider
         const chips = extractCapabilityChips(preset.builtInToolsSummary)
+        const showOneClickHint = !status && hasOneClickDcrAlternative(preset.provider)
         return (
           <button
             key={preset.provider}
@@ -268,6 +373,8 @@ export function OAuthConnectorsPanel({
                   <Tag tone="ok">Connected</Tag>
                 ) : status === 'configured' ? (
                   <Tag tone="accent">Added</Tag>
+                ) : showOneClickHint ? (
+                  <Tag tone="accent">1-click available above</Tag>
                 ) : null}
               </span>
               {chips.length > 0 ? (
@@ -312,6 +419,104 @@ export function OAuthConnectorsPanel({
       >
         {error ? <Banner tone="danger">{error}</Banner> : null}
         {notice ? <Banner tone="ok">{notice}</Banner> : null}
+
+        {canManageOrg ? (
+          <div className="dcr-section" aria-label="One-click Remote MCP connect">
+            <div className="dcr-section-head">
+              <div className="dcr-section-lead">
+                <span className="brand-section-label">One-click connect (no Client ID needed)</span>
+                <Hint text="Uses standard MCP OAuth 2.1 Dynamic Client Registration with PKCE — tokens stay encrypted on your hub." />
+              </div>
+              <Button
+                variant={customMcpOpen ? 'tonal' : 'ghost'}
+                size="sm"
+                aria-expanded={customMcpOpen}
+                onClick={() => {
+                  setCustomMcpOpen((prev) => !prev)
+                  setError('')
+                }}
+              >
+                <Icon name="plus" size={13} />
+                Custom Remote MCP URL…
+              </Button>
+            </div>
+
+            {customMcpOpen ? (
+              <form className="dcr-custom-form" onSubmit={handleCustomMcpSubmit}>
+                <div className="dcr-custom-fields">
+                  <Input
+                    type="url"
+                    aria-label="Custom Remote MCP URL"
+                    placeholder="https://mcp.example.com/mcp"
+                    value={customMcpUrl}
+                    disabled={dcrBusyKey !== null}
+                    onChange={(e) => setCustomMcpUrl(e.target.value)}
+                    required
+                  />
+                  <Input
+                    type="text"
+                    aria-label="Custom MCP display name"
+                    placeholder="Display name (optional)"
+                    value={customMcpName}
+                    disabled={dcrBusyKey !== null}
+                    onChange={(e) => setCustomMcpName(e.target.value)}
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={dcrBusyKey !== null || !customMcpUrl.trim()}
+                >
+                  {dcrBusyKey === 'custom' ? 'Connecting…' : 'Connect'}
+                </Button>
+              </form>
+            ) : null}
+
+            <div className="dcr-picker-grid" role="group" aria-label="One-click MCP servers">
+              {ONE_CLICK_MCP_PRESETS.map((preset) => {
+                const existing = findRegisteredMcpApp(preset.mcpUrl)
+                const isConnected = Boolean(existing?.connection.connected)
+                const isBusy =
+                  dcrBusyKey === preset.id || (existing !== undefined && busyId === existing.id)
+                return (
+                  <div key={preset.id} className="dcr-card">
+                    <div className="dcr-card-top">
+                      <BrandIcon name={preset.icon} fallback="mcp" size={18} framed />
+                      <div className="dcr-card-meta">
+                        <div className="dcr-card-title-row">
+                          <strong className="brand-picker-card-title">{preset.name}</strong>
+                          {isConnected ? (
+                            <Tag tone="ok">Connected</Tag>
+                          ) : existing ? (
+                            <Tag tone="accent">Added</Tag>
+                          ) : null}
+                        </div>
+                        <span className="brand-picker-card-desc">{preset.summary}</span>
+                      </div>
+                    </div>
+                    <div className="dcr-card-actions">
+                      <Button
+                        variant={isConnected ? 'ghost' : 'secondary'}
+                        size="sm"
+                        disabled={dcrBusyKey !== null || isBusy}
+                        onClick={() => handleOneClickPreset(preset)}
+                      >
+                        {isBusy
+                          ? 'Connecting…'
+                          : isConnected
+                            ? 'Reconnect'
+                            : existing
+                              ? 'Sign in'
+                              : 'Connect'}
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
 
         {data && data.apps.length > 0 ? (
           <div className="settings-stack-sm">
@@ -457,10 +662,25 @@ export function OAuthConnectorsPanel({
               <span className="muted small">
                 {activePreset?.setupHint ?? 'Create an OAuth client on the app’s own website.'} When it asks for a redirect or callback address, use this one:
               </span>
-              {data?.callbackUrl ? (
+              {data?.callbackUrl || activeSetupLink ? (
                 <div className="settings-inline-row">
-                  <code className="small settings-break-all">{data.callbackUrl}</code>
-                  <CopyButton text={data.callbackUrl} label="Copy callback address" />
+                  {data?.callbackUrl ? (
+                    <>
+                      <code className="small settings-break-all">{data.callbackUrl}</code>
+                      <CopyButton text={data.callbackUrl} label="Copy callback address" />
+                    </>
+                  ) : null}
+                  {activeSetupLink ? (
+                    <a
+                      className="oauth-setup-link"
+                      href={activeSetupLink.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>{activeSetupLink.label}</span>
+                      <Icon name="external-link" size={13} />
+                    </a>
+                  ) : null}
                 </div>
               ) : null}
             </div>

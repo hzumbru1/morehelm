@@ -17,6 +17,63 @@ export interface BrandIconProps {
 
 const OPENAI_ROTATIONS = [0, 60, 120, 180, 240, 300] as const
 
+type ExtraRemoteMcpIconKey = 'figma' | 'atlassian' | 'sentry' | 'stripe'
+
+function resolveExtraRemoteMcpIconKey(name: string): ExtraRemoteMcpIconKey | null {
+  const raw = name.trim().toLowerCase()
+  if (!raw) return null
+  if (raw.includes('figma')) return 'figma'
+  if (raw.includes('atlassian') || raw.includes('jira') || raw.includes('confluence')) {
+    return 'atlassian'
+  }
+  if (raw.includes('sentry')) return 'sentry'
+  if (raw.includes('stripe')) return 'stripe'
+  return null
+}
+
+function renderExtraRemoteMcpGlyph(icon: ExtraRemoteMcpIconKey) {
+  switch (icon) {
+    case 'figma':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9.5 3.5h3a2.75 2.75 0 0 1 0 5.5h-3a2.75 2.75 0 0 1 0-5.5z" />
+          <path d="M9.5 9h3v5.5h-3a2.75 2.75 0 0 1 0-5.5z" />
+          <path d="M9.5 14.5h3v3a2.75 2.75 0 1 1-3-3z" />
+          <circle cx="15.25" cy="11.75" r="2.75" />
+          <path d="M12.5 3.5h2.75a2.75 2.75 0 0 1 0 5.5H12.5" />
+        </g>
+      )
+    case 'atlassian':
+      return (
+        <>
+          <path
+            fill="currentColor"
+            d="M8.9 11.4c-.4-.5-1-.4-1.3.2L3.5 19.6c-.2.5.1 1 .7 1h5.6c.4 0 .8-.2.9-.6 1.2-2.6.5-6.4-1.8-8.6z"
+          />
+          <path
+            fill="currentColor"
+            d="M12.3 3.7c-1.5 2.4-1.6 5.5-.4 8.5l3.5 7.8c.2.4.5.6.9.6h4.2c.6 0 .9-.6.7-1.1L13.6 3.7c-.3-.6-1-.6-1.3 0z"
+          />
+        </>
+      )
+    case 'sentry':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4.2 20 18.8h-4.4a6.4 6.4 0 0 0-3.6-5.7" />
+          <path d="M12 4.2 8.2 11a8.8 8.8 0 0 1 5.2 7.8h-2.8a6 6 0 0 0-3.8-5.5L4 18.8h4.2" />
+        </g>
+      )
+    case 'stripe':
+      return (
+        <g fill="currentColor">
+          <path d="M5 7.2 19 4.2v3.6L5 10.8z" />
+          <path d="M5 13.2 19 10.2v3.6L5 16.8z" />
+          <path d="M5 18.4 14.5 16.4v3.4L5 21.8z" />
+        </g>
+      )
+  }
+}
+
 function renderBrandGlyph(icon: BrandIconKey) {
   switch (icon) {
     case 'microsoft365':
@@ -438,6 +495,7 @@ export function BrandIcon({
   framed = false,
   className,
 }: BrandIconProps) {
+  const extraKey = resolveExtraRemoteMcpIconKey(name)
   const key = resolveBrandIconKey(name, fallback)
   const svg = (
     <svg
@@ -448,7 +506,7 @@ export function BrandIcon({
       aria-hidden="true"
       focusable="false"
     >
-      {renderBrandGlyph(key)}
+      {extraKey ? renderExtraRemoteMcpGlyph(extraKey) : renderBrandGlyph(key)}
     </svg>
   )
 
