@@ -574,6 +574,63 @@ function Invoke-ServerRole([string]$RootPath, [int]$Port, [string]$LogPath, [str
     return $exitCode
 }
 
+function Resolve-ClaudeExecutable([string]$Candidate) {
+    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $null }
+    $clean = $Candidate.Trim().TrimStart([char]0xFEFF)
+    if (-not $clean -or -not (Test-Path -LiteralPath $clean -PathType Leaf)) { return $null }
+    if ($clean -notlike '*.cmd' -and $clean -notlike '*.bat') { return $clean }
+
+    $shimDir = Split-Path -Parent $clean
+    if ($shimDir) {
+        $npmCli = Join-Path $shimDir 'node_modules\@anthropic-ai\claude-code\cli.js'
+        if (Test-Path -LiteralPath $npmCli -PathType Leaf) { return $npmCli }
+        try {
+            $raw = [IO.File]::ReadAllText($clean)
+            if ($raw.Length -gt 4096) { $raw = $raw.Substring(0, 4096) }
+            $match = [regex]::Match($raw, '(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+?(?:cli\.js|claude\.exe))', 'IgnoreCase')
+            if ($match.Success) {
+                $rel = $match.Groups[1].Value.Replace('/', '\').TrimStart('\')
+                $resolved = Join-Path $shimDir $rel
+                if (Test-Path -LiteralPath $resolved -PathType Leaf) { return $resolved }
+            }
+        } catch {
+            # Ignore unreadable shim and continue to native fallback.
+        }
+    }
+    if ($env:USERPROFILE) {
+        $nativeExe = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+        if (Test-Path -LiteralPath $nativeExe -PathType Leaf) { return $nativeExe }
+    }
+    return $null
+}
+
+function Find-GitBashExecutable {
+    $candidates = @()
+    $gitCmd = Get-Command 'git' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($gitCmd -and $gitCmd.Source) {
+        $gitDir = Split-Path -Parent $gitCmd.Source
+        $gitRoot = if ($gitDir) { Split-Path -Parent $gitDir } else { $null }
+        if ($gitRoot) {
+            $candidates += (Join-Path $gitRoot 'bin\bash.exe')
+            $candidates += (Join-Path $gitRoot 'usr\bin\bash.exe')
+        }
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'Git\bin\bash.exe')
+        $candidates += (Join-Path $env:ProgramFiles 'Git\usr\bin\bash.exe')
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Git\bin\bash.exe')
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin\bash.exe')
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+    }
+    return $null
+}
+
 function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [string]$LogPath, [string]$ErrorLogPath, [string]$PidPath) {
     $keyPath = Join-Path $RootPath 'open-terminal.key'
     $apiKey = ''
@@ -619,17 +676,23 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
     }
     $claudePointer = Join-Path $RootPath 'claude-path.txt'
     if (Test-Path -LiteralPath $claudePointer) {
-        $claudeExe = ("$(Get-Content -LiteralPath $claudePointer -TotalCount 1 -Encoding UTF8)").Trim()
-        if ($claudeExe -and (Test-Path -LiteralPath $claudeExe -PathType Leaf)) {
+        $claudeRaw = ("$(Get-Content -LiteralPath $claudePointer -TotalCount 1 -Encoding UTF8)").Trim()
+        $claudeExe = Resolve-ClaudeExecutable $claudeRaw
+        if ($claudeExe) {
             $env:CLAUDE_CODE_EXECUTABLE = $claudeExe
         }
     }
     # Refresh Machine + User PATH and ensure common user-level CLI locations
-    # (including OpenCode's default ~/.opencode/bin and npm globals) are on PATH
-    # so Open Terminal discovers opencode out of the box.
+    # (including OpenCode's default ~/.opencode/bin, private Node.js, and npm
+    # globals) are on PATH so Open Terminal and ACP adapters discover CLIs.
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $pathParts = @()
+    $nodeExe = Find-NodeExecutable $RootPath
+    if ($nodeExe) {
+        $nodeDirectory = Split-Path -Parent $nodeExe
+        if ($nodeDirectory) { $pathParts += $nodeDirectory }
+    }
     if ($env:USERPROFILE) {
         $pathParts += (Join-Path $env:USERPROFILE '.opencode\bin')
         $pathParts += (Join-Path $env:USERPROFILE '.local\bin')
@@ -652,6 +715,12 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
     }
     if ($dedupedPath.Count -gt 0) {
         $env:Path = ($dedupedPath -join ';')
+    }
+    if ([string]::IsNullOrWhiteSpace($env:CLAUDE_CODE_GIT_BASH_PATH)) {
+        $gitBash = Find-GitBashExecutable
+        if ($gitBash) {
+            $env:CLAUDE_CODE_GIT_BASH_PATH = $gitBash
+        }
     }
 
     $argumentLine = 'run --host {0} --port {1}' -f $BindHost, $Port

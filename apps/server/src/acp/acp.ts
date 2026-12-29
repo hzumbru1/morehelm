@@ -62,6 +62,7 @@ import type {
 } from '@morehelm/shared'
 import { OWNER_AGENTS, isOwnerAgent, reportedContextSize } from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
+import { normalizeDevicePath } from '../default-workspace.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
 import { answerContent, parseQuestions, type ParsedQuestion } from './questions.js'
 import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
@@ -1375,7 +1376,7 @@ export class AcpHarness implements HarnessRun {
       this.diagnostics.command = command
       proc = spawnLocalAcpProcess(
         command,
-        input.cwd ?? this.options.cwd ?? process.cwd(),
+        normalizeDevicePath(input.cwd ?? this.options.cwd ?? process.cwd()),
         this.options.extraEnv ?? {},
       )
     }
@@ -1397,7 +1398,10 @@ export class AcpHarness implements HarnessRun {
 
     // A remote transport resolves the working directory on the device; a
     // local child uses the requested cwd (or the hub's cwd as before).
-    const cwd = proc.resolvedCwd ?? input.cwd ?? this.options.cwd ?? process.cwd()
+    // Normalize mixed slashes on Windows paths before handing cwd to `session/new`.
+    const cwd = normalizeDevicePath(
+      proc.resolvedCwd ?? input.cwd ?? this.options.cwd ?? process.cwd(),
+    )
 
     const clientApp = new ClientApp({ name: 'morehelm' })
     clientApp.onRequest(CLIENT_METHODS.session_request_permission, (context) =>
@@ -1482,10 +1486,11 @@ export class AcpHarness implements HarnessRun {
       await this.applyEffort(connection, session, input.effort)
     }
 
+    const rawSessionCwd = proc.resolvedCwd ?? input.cwd ?? this.options.cwd ?? null
     const acpSession = new AcpSession({
       process: proc,
       // Not the hub's own directory, which nobody chose for this chat.
-      cwd: proc.resolvedCwd ?? input.cwd ?? this.options.cwd ?? null,
+      cwd: rawSessionCwd ? normalizeDevicePath(rawSessionCwd) : null,
       connection,
       activeSession: session,
       bridge,
@@ -2715,32 +2720,177 @@ export class AcpHarness implements HarnessRun {
   }
 
   private describeError(err: unknown): string {
-    const message = err instanceof Error ? err.message : String(err)
-    // A JSON-RPC error from the agent is authoritative and usually already
-    // readable ("no API key ..."); its stderr is just log noise. For synthetic
-    // failures (spawn, exit, timeout, closed connection) stderr is the useful
-    // part, so it is appended there.
-    const fromAgent = err instanceof RequestError
-    const parts = [message]
-    const harness = this.options.harness ?? ''
-    // The sign-in is the CLI's own; MoreHelm neither offers one nor sees it.
-    if (isOwnerAgent(harness) && /auth|log ?in|sign ?in|401/i.test(message)) {
-      parts.push(
-        `sign in by running "${OWNER_AGENTS[harness].signIn}" in a terminal on that computer, then try again`,
-      )
-    }
-    if (!fromAgent) {
-      const stderr = (this.process?.stderrText() ?? '').trim()
-      if (stderr) parts.push(`agent stderr: ${stderr}`)
-      const exit = this.process?.exitInfo() ?? null
-      if (exit && (exit.code !== null || exit.signal !== null)) {
-        parts.push(
-          `agent exit code ${exit.code ?? 'null'}, signal ${exit.signal ?? 'none'}`,
-        )
-      }
-    }
-    return parts.join('; ')
+    return formatAcpError(err, {
+      harness: this.options.harness ?? '',
+      stderr: this.process?.stderrText() ?? '',
+      exit: this.process?.exitInfo() ?? null,
+    })
   }
+}
+
+// -- error formatting & redaction -----------------------------------------
+
+const MAX_ACP_ERROR_DETAIL_CHARS = 400
+
+const ACP_ERROR_SECRET_PATTERNS: readonly { pattern: RegExp; replacement: string }[] = [
+  { pattern: /\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}/gi, replacement: '$1 [redacted]' },
+  { pattern: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replacement: '[redacted]' },
+  { pattern: /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, replacement: '[redacted]' },
+  { pattern: /\bxox[baprs]-[A-Za-z0-9-]{12,}\b/g, replacement: '[redacted]' },
+  { pattern: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replacement: '[redacted]' },
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: '[redacted]' },
+  { pattern: /\b(?:mhp|ovk)_[A-Za-z0-9_-]{12,}\b/g, replacement: '[redacted]' },
+  {
+    pattern:
+      /(api[_-]?key|oauth[_-]?token|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|password)("?[ \t]{0,4}[:=][ \t]{0,4}["']?)([^\s"',;}{]{8,})/gi,
+    replacement: '$1$2[redacted]',
+  },
+]
+
+const ACP_AUTH_ERROR_PATTERN =
+  /\b(?:401|unauthenticated|unauthorized|auth|oauth|authenticate|authentication)\b|log ?in|sign ?in|not logged in|invalid api key|expired token/i
+
+const GENERIC_JSONRPC_MESSAGES = new Set([
+  '',
+  'internal error',
+  'server error',
+  'invalid params',
+  'invalid request',
+  'method not found',
+  'parse error',
+  'request failed',
+  'unknown error',
+])
+
+function collapseInlineWhitespace(value: string): string {
+  return value.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim()
+}
+
+function clipAcpText(value: string, maxChars: number, fromTail = false): string {
+  if (value.length <= maxChars) return value
+  const budget = Math.max(0, maxChars - 3)
+  return fromTail ? `...${value.slice(value.length - budget)}` : `${value.slice(0, budget)}...`
+}
+
+/** Scrub bearer tokens, provider API keys, and credential pairs from ACP error strings. */
+export function redactAcpErrorText(raw: string): string {
+  let out = raw
+  for (const { pattern, replacement } of ACP_ERROR_SECRET_PATTERNS) {
+    out = out.replace(pattern, replacement)
+  }
+  return out
+}
+
+function collectDetailStrings(value: unknown, depth: number, out: string[]): void {
+  if (value === null || value === undefined) return
+  if (typeof value === 'string') {
+    const cleaned = collapseInlineWhitespace(value)
+    if (cleaned) out.push(cleaned)
+    return
+  }
+  if (depth <= 0 || typeof value !== 'object' || Array.isArray(value)) return
+  const record = value as Record<string, unknown>
+  const preferredKeys = ['details', 'detail', 'message', 'error', 'reason', 'description', 'stderr']
+  for (const key of preferredKeys) {
+    if (key in record) collectDetailStrings(record[key], depth - 1, out)
+  }
+}
+
+/**
+ * Safely extract a bounded, secret-redacted human-readable detail string from a
+ * JSON-RPC `RequestError.data` payload (`string`, `{ details, message, error,
+ * stderr }`, nested error object, or compact JSON fallback).
+ */
+export function extractRequestErrorDetail(
+  data: unknown,
+  maxChars = MAX_ACP_ERROR_DETAIL_CHARS,
+): string | null {
+  if (data === null || data === undefined) return null
+  const collected: string[] = []
+  collectDetailStrings(data, 2, collected)
+  const unique: string[] = []
+  for (const piece of collected) {
+    const lower = piece.toLowerCase()
+    if (unique.some((existing) => existing.toLowerCase().includes(lower))) continue
+    unique.push(piece)
+  }
+  let raw = unique.join('; ')
+  if (!raw) {
+    try {
+      const serialized = JSON.stringify(data)
+      if (serialized && serialized !== '{}' && serialized !== '[]' && serialized !== 'null') {
+        raw = collapseInlineWhitespace(serialized)
+      }
+    } catch {
+      raw = collapseInlineWhitespace(String(data))
+    }
+  }
+  if (!raw) return null
+  return clipAcpText(redactAcpErrorText(raw), maxChars)
+}
+
+function isGenericJsonRpcMessage(message: string): boolean {
+  let normalized = message.trim().toLowerCase()
+  while (normalized.endsWith('.') || normalized.endsWith(':')) {
+    normalized = normalized.slice(0, -1).trim()
+  }
+  return GENERIC_JSONRPC_MESSAGES.has(normalized)
+}
+
+export interface FormatAcpErrorContext {
+  harness?: string
+  stderr?: string | null
+  exit?: { code: number | null; signal: NodeJS.Signals | null } | null
+}
+
+/**
+ * Format an ACP run failure into a concise, secret-redacted, actionable user
+ * error string, preserving `RequestError.data`, bounded stderr on generic or
+ * synthetic errors, and owner-agent sign-in guidance.
+ */
+export function formatAcpError(err: unknown, context: FormatAcpErrorContext = {}): string {
+  const rawMessage = err instanceof Error ? err.message : String(err)
+  const message =
+    clipAcpText(redactAcpErrorText(collapseInlineWhitespace(rawMessage)), MAX_ACP_ERROR_DETAIL_CHARS) ||
+    'Unknown agent error'
+  const fromAgent = err instanceof RequestError
+  const detail = fromAgent ? extractRequestErrorDetail(err.data) : null
+
+  const parts: string[] = []
+  if (detail && !message.toLowerCase().includes(detail.toLowerCase())) {
+    parts.push(`${message}: ${detail}`)
+  } else {
+    parts.push(message)
+  }
+
+  const rawStderr = collapseInlineWhitespace(context.stderr ?? '')
+  const stderr = rawStderr ? clipAcpText(redactAcpErrorText(rawStderr), MAX_ACP_ERROR_DETAIL_CHARS, true) : ''
+  const shouldIncludeStderr =
+    Boolean(stderr) && (!fromAgent || !detail || isGenericJsonRpcMessage(message))
+  if (shouldIncludeStderr) {
+    const alreadyShown =
+      message.toLowerCase().includes(stderr.toLowerCase()) ||
+      Boolean(detail && detail.toLowerCase().includes(stderr.toLowerCase()))
+    if (!alreadyShown) {
+      parts.push(`agent stderr: ${stderr}`)
+    }
+  }
+
+  const harness = context.harness ?? ''
+  const combinedForAuth = [message, detail ?? '', stderr].filter(Boolean).join('\n')
+  // The sign-in is the CLI's own; MoreHelm neither offers one nor sees it.
+  if (isOwnerAgent(harness) && ACP_AUTH_ERROR_PATTERN.test(combinedForAuth)) {
+    parts.push(`Run "${OWNER_AGENTS[harness].signIn}" in a terminal on that computer and sign in.`)
+  }
+
+  if (!fromAgent) {
+    const exit = context.exit ?? null
+    if (exit && (exit.code !== null || exit.signal !== null)) {
+      parts.push(`agent exit code ${exit.code ?? 'null'}, signal ${exit.signal ?? 'none'}`)
+    }
+  }
+
+  return parts.join('; ')
 }
 
 // -- helpers --------------------------------------------------------------

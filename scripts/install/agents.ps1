@@ -10,13 +10,55 @@ $CodexAcpVersion = '2.18.0'
 $GeminiCliVersion = '0.74.1'
 
 function Find-AgentCli([string]$Name) {
-    $candidates = @()
-    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($command) { $candidates += $command.Source }
-    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE ".local\bin\$Name.exe") }
-    if ($env:APPDATA) { $candidates += (Join-Path $env:APPDATA "npm\$Name.cmd") }
-    foreach ($candidate in $candidates) {
+    $exeCandidates = @()
+    $otherCandidates = @()
+    $commands = @(Get-Command $Name -CommandType Application -All -ErrorAction SilentlyContinue)
+    foreach ($command in $commands) {
+        if (-not $command -or -not $command.Source) { continue }
+        if ($command.Source -like '*.exe') {
+            $exeCandidates += $command.Source
+        } else {
+            $otherCandidates += $command.Source
+        }
+    }
+    if ($env:USERPROFILE) { $exeCandidates += (Join-Path $env:USERPROFILE ".local\bin\$Name.exe") }
+    if ($env:APPDATA) { $otherCandidates += (Join-Path $env:APPDATA "npm\$Name.cmd") }
+    foreach ($candidate in ($exeCandidates + $otherCandidates)) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+    }
+    return $null
+}
+
+# Resolves a Claude CLI path to a directly spawnable native `.exe` or Node JS
+# entry point (`cli.js`). Node.js >= 18.20 refuses to spawn `.cmd`/`.bat` shims
+# without a shell (CVE-2024-27980 -> EINVAL), which makes claude-agent-acp fail
+# with an opaque JSON-RPC "Internal error". Returns $null rather than a `.cmd`.
+function Resolve-ClaudeExecutable([string]$Candidate) {
+    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $null }
+    $clean = $Candidate.Trim().TrimStart([char]0xFEFF)
+    if (-not $clean -or -not (Test-Path -LiteralPath $clean -PathType Leaf)) { return $null }
+    if ($clean -notlike '*.cmd' -and $clean -notlike '*.bat') { return $clean }
+
+    $shimDir = Split-Path -Parent $clean
+    if ($shimDir) {
+        $npmCli = Join-Path $shimDir 'node_modules\@anthropic-ai\claude-code\cli.js'
+        if (Test-Path -LiteralPath $npmCli -PathType Leaf) { return $npmCli }
+        try {
+            $raw = [IO.File]::ReadAllText($clean)
+            if ($raw.Length -gt 4096) { $raw = $raw.Substring(0, 4096) }
+            $match = [regex]::Match($raw, '(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+?(?:cli\.js|claude\.exe))', 'IgnoreCase')
+            if ($match.Success) {
+                $rel = $match.Groups[1].Value.Replace('/', '\').TrimStart('\')
+                $resolved = Join-Path $shimDir $rel
+                if (Test-Path -LiteralPath $resolved -PathType Leaf) { return $resolved }
+            }
+        } catch {
+            # Ignore unreadable shim and continue to native fallback.
+        }
+    }
+    if ($env:USERPROFILE) {
+        $nativeExe = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+        if (Test-Path -LiteralPath $nativeExe -PathType Leaf) { return $nativeExe }
     }
     return $null
 }
@@ -84,7 +126,13 @@ function Install-Agents([string]$RootPath, [string]$Node, [switch]$WithCodex, [s
             $entry = Install-Adapter $RootPath 'claude' 'claude-agent-acp' $ClaudeAcpVersion $npm @('--omit=optional')
             if ($entry) {
                 $agents['claude'] = @{ name = 'Claude'; command = "$(& $quoted $Node) $(& $quoted $entry)" }
-                Set-Content -LiteralPath (Join-Path $RootPath 'claude-path.txt') -Value $claude -Encoding UTF8
+                $claudePointer = Join-Path $RootPath 'claude-path.txt'
+                $claudeExecutable = Resolve-ClaudeExecutable $claude
+                if ($claudeExecutable) {
+                    [IO.File]::WriteAllText($claudePointer, $claudeExecutable, (New-Object System.Text.UTF8Encoding $false))
+                } elseif (Test-Path -LiteralPath $claudePointer) {
+                    Remove-Item -LiteralPath $claudePointer -Force -ErrorAction SilentlyContinue
+                }
             } else {
                 Write-Warning 'The Claude adapter could not be installed; re-run the installer to try again.'
             }
