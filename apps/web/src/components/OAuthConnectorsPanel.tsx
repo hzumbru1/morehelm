@@ -7,9 +7,22 @@ import {
   type OAuthConnectorPreset,
   type OAuthConnectorProvider,
 } from '@morehelm/shared'
-import { Banner, Button, ButtonGroup, EmptyState, SectionCard, Tag } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  EmptyState,
+  Icon,
+  SectionCard,
+  SettingsItemRow,
+  StatusDot,
+  Tag,
+} from '../ui/index.js'
 import { BrandIcon } from './BrandIcon.js'
 import { CopyButton } from './CopyButton.js'
+import { Hint } from './Hint.js'
 
 function readCsrfCookie(): string {
   const match = /(?:^|;\s*)morehelm_csrf=([^;]+)/.exec(document.cookie)
@@ -59,7 +72,21 @@ interface OAuthConnectorsResponse {
 
 const DEFAULT_PRESET = OAUTH_CONNECTOR_PRESETS[0]!
 
-export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }) {
+function extractCapabilityChips(summary: string): string[] {
+  return summary
+    .split(/[,;&·]+/)
+    .map((part) => part.replace(/^built-in:\s*/i, '').trim())
+    .filter((part) => part.length > 0 && part.length <= 28)
+    .slice(0, 3)
+}
+
+export function OAuthConnectorsPanel({
+  canManageOrg,
+  onChanged,
+}: {
+  canManageOrg: boolean
+  onChanged?: () => void
+}) {
   const [data, setData] = useState<OAuthConnectorsResponse | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -150,6 +177,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       setAdding(false)
       setNotice('Added. Choose Sign in to use your own account.')
       await load()
+      onChanged?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save OAuth connector app')
     } finally {
@@ -197,6 +225,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       })
       setNotice('Removed.')
       await load()
+      onChanged?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove app')
     } finally {
@@ -217,6 +246,7 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
       {OAUTH_CONNECTOR_PRESETS.map((preset) => {
         const status = presetStatus(preset.provider)
         const selected = mode === 'select' && provider === preset.provider
+        const chips = extractCapabilityChips(preset.builtInToolsSummary)
         return (
           <button
             key={preset.provider}
@@ -240,7 +270,24 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
                   <Tag tone="accent">Added</Tag>
                 ) : null}
               </span>
-              <span className="brand-picker-card-desc">{preset.builtInToolsSummary}</span>
+              {chips.length > 0 ? (
+                <span className="connector-cap-chips">
+                  {chips.map((chip) => (
+                    <span key={chip} className="connector-cap-chip">
+                      {chip}
+                    </span>
+                  ))}
+                </span>
+              ) : (
+                <span className="brand-picker-card-desc">{preset.builtInToolsSummary}</span>
+              )}
+              {mode === 'launch' ? (
+                <span className="brand-picker-card-footer">
+                  <span className="brand-picker-card-cta">
+                    {status ? 'Manage →' : '+ Connect'}
+                  </span>
+                </span>
+              ) : null}
             </span>
           </button>
         )
@@ -251,86 +298,111 @@ export function OAuthConnectorsPanel({ canManageOrg }: { canManageOrg: boolean }
   return (
       <SectionCard
         title="Apps"
-        description="Sign in with your own accounts, such as Google or GitHub. Then switch the app on under Tools in a chat, or type @ and its name."
-        actions={canManageOrg ? (
-          <Button variant={data?.apps.length ? 'secondary' : 'primary'} size="sm" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-            {adding ? 'Close' : 'Add an app'}
-          </Button>
-        ) : null}
+        description="Connect your work accounts for chat tools."
+        actions={
+          <div className="settings-inline-row">
+            <Hint text="Sign in once with Google, GitHub, Microsoft 365, or other apps. Switch an app on under Tools in any chat, or type @ and its name." />
+            {canManageOrg ? (
+              <Button variant={data?.apps.length ? 'secondary' : 'primary'} size="sm" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+                {adding ? 'Close' : 'Add an app'}
+              </Button>
+            ) : null}
+          </div>
+        }
       >
         {error ? <Banner tone="danger">{error}</Banner> : null}
         {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
         {data && data.apps.length > 0 ? (
-          <ul className="list settings-list-flush">
+          <div className="settings-stack-sm">
             {data.apps.map((app) => {
               const isNative = !app.mcpUrl && isNativeOAuthConnectorProvider(app.provider)
               const preset = findOAuthConnectorPreset(app.provider)
+              const hasOverflow = app.connection.connected || canManageOrg
+              const detailText = app.connection.connected
+                ? [
+                    app.connection.accountLabel ? `Signed in as ${app.connection.accountLabel}` : 'Signed in',
+                    app.connection.connectedAt ? `on ${new Date(app.connection.connectedAt).toLocaleDateString()}` : '',
+                    isNative && preset ? preset.builtInToolsSummary : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : isNative && preset
+                  ? preset.builtInToolsSummary
+                  : `Sign in with ${preset?.shortLabel ?? app.name}.`
               return (
-                <li key={app.id} className="settings-item-row">
-                  <div className="brand-row-lead">
+                <SettingsItemRow
+                  key={app.id}
+                  icon={
                     <BrandIcon
                       name={app.provider === 'generic' ? app.name : app.provider}
                       fallback="app"
                       size={18}
-                      framed
                     />
-                    <div className="settings-item-main">
-                      <div className="settings-item-title-row">
-                        <strong>{app.name}</strong>
-                        <Tag tone={app.connection.connected ? 'ok' : 'neutral'}>
-                          {app.connection.connected ? 'Connected' : 'Not connected'}
-                        </Tag>
-                      </div>
-                      <div className="muted small">
-                        {app.connection.connected
-                          ? [
-                              app.connection.accountLabel ? `Signed in as ${app.connection.accountLabel}` : 'Signed in',
-                              app.connection.connectedAt ? `on ${new Date(app.connection.connectedAt).toLocaleDateString()}` : '',
-                            ].filter(Boolean).join(' ') +
-                            // Only apps with tools appear under Tools (see loadConnectedApps).
-                            (app.enabled && (app.mcpUrl || isNative) ? '. Switch it on under Tools in a chat.' : '.')
-                          : `Sign in opens ${preset?.shortLabel ?? app.name}, then brings you back here.`}
-                      </div>
-                      {isNative && preset ? (
-                        <div className="muted small">{preset.builtInToolsSummary}</div>
-                      ) : null}
-                    </div>
-                  </div>
-                  <ButtonGroup>
-                    <button
-                      type="button"
-                      className={app.connection.connected ? 'ghost small' : 'primary small'}
+                  }
+                  title={app.name}
+                  status={
+                    <StatusDot
+                      state={app.connection.connected ? 'ready' : 'idle'}
+                      label={app.connection.connected ? 'Connected' : 'Not connected'}
+                    />
+                  }
+                  detail={detailText}
+                  control={
+                    <Button
+                      variant={app.connection.connected ? 'secondary' : 'primary'}
+                      size="sm"
                       disabled={busyId === app.id}
                       onClick={() => void handleConnect(app.id)}
                     >
-                      {app.connection.connected ? 'Sign in again' : busyId === app.id ? 'Opening…' : 'Sign in'}
-                    </button>
-                    {app.connection.connected ? (
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={busyId === app.id}
-                        onClick={() => void handleDisconnect(app.id)}
+                      {app.connection.connected
+                        ? 'Sign in again'
+                        : busyId === app.id
+                          ? 'Opening…'
+                          : 'Sign in'}
+                    </Button>
+                  }
+                  overflow={
+                    hasOverflow ? (
+                      <DropdownMenu
+                        align="end"
+                        ariaLabel={`Actions for ${app.name}`}
+                        trigger={
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busyId === app.id}
+                            aria-label={`More actions for ${app.name}`}
+                          >
+                            <Icon name="more-horizontal" size={15} />
+                          </Button>
+                        }
                       >
-                        Disconnect
-                      </button>
-                    ) : null}
-                    {canManageOrg ? (
-                      <button
-                        type="button"
-                        className="ghost danger small"
-                        disabled={busyId === app.id}
-                        onClick={() => void handleDeleteApp(app.id)}
-                      >
-                        Remove app
-                      </button>
-                    ) : null}
-                  </ButtonGroup>
-                </li>
+                        {app.connection.connected ? (
+                          <DropdownMenuItem onClick={() => void handleDisconnect(app.id)}>
+                            <Icon name="x" size={14} />
+                            <span>Disconnect account</span>
+                          </DropdownMenuItem>
+                        ) : null}
+                        {app.connection.connected && canManageOrg ? (
+                          <DropdownMenuSeparator />
+                        ) : null}
+                        {canManageOrg ? (
+                          <DropdownMenuItem
+                            danger
+                            onClick={() => void handleDeleteApp(app.id)}
+                          >
+                            <Icon name="trash" size={14} />
+                            <span>Remove app</span>
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenu>
+                    ) : null
+                  }
+                />
               )
             })}
-          </ul>
+          </div>
         ) : data && !canManageOrg ? (
           <EmptyState
             title="No apps yet"

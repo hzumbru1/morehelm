@@ -612,17 +612,25 @@
 .brand-picker-card-body {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   flex: 1;
+  align-self: stretch;
 }
 
 .brand-picker-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: var(--btn-gap);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  width: 100%;
   min-width: 0;
+}
+
+.brand-picker-card-head .ui-tag {
+  flex: none;
+  margin-left: auto;
 }
 
 .brand-picker-card-title {
@@ -630,6 +638,8 @@
   font-weight: 600;
   line-height: 1.3;
   color: inherit;
+  flex: 1;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -638,6 +648,51 @@
   line-height: 1.4;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+
+.brand-picker-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--btn-gap);
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.brand-picker-card-cta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.brand-picker-card-active .brand-picker-card-cta {
+  color: var(--on-accent-container);
+}
+
+.connector-cap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.connector-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--layer-01);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.brand-picker-card-active .connector-cap-chip {
+  background: var(--layer-01);
+  border-color: var(--accent-border);
+  color: var(--text);
 }
 
 /* ---------------------------------------- MCP starter connector catalog -- */
@@ -2520,4 +2575,428 @@
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------- Wave 3 Settings & Admin UX -- */
+
+.settings-anchor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  border-radius: var(--radius-md);
+}
+
+.settings-tabs-list .ui-tabs-trigger,
+.settings-subtabs-list .ui-tabs-trigger,
+.providers-catalog-tabs .ui-tabs-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--layer-02);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-tabs-trigger[data-state='active'] .settings-tab-count {
+  background: var(--accent-container);
+  border-color: var(--accent-border);
+  color: var(--on-accent-container);
+}
+
+/* Instant Settings search (`/` and Cmd/Ctrl+F) */
+.settings-search-wrap {
+  position: relative;
+  flex: 0 1 260px;
+  min-width: 180px;
+}
+
+.settings-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.settings-search-input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 6px 32px 6px 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.settings-search-input:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.settings-search-kbd {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.settings-search-clear {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+}
+
+.settings-search-clear:hover {
+  background: var(--layer-hover);
+  color: var(--text);
+}
+
+.settings-search-results {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  width: min(360px, calc(100vw - 32px));
+  max-height: 340px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  box-shadow: var(--shadow-popover);
+}
+
+.settings-search-empty {
+  padding: 10px 12px;
+}
+
+.settings-search-result {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-search-result:hover,
+.settings-search-result-active {
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+}
+
+.settings-search-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-search-result-title {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-search-result-path {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.settings-search-result:hover .settings-search-result-path,
+.settings-search-result-active .settings-search-result-path,
+.settings-search-result:hover .settings-search-result-sub,
+.settings-search-result-active .settings-search-result-sub {
+  color: var(--on-accent-container);
+}
+
+.settings-search-result-sub {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-search-mobile-btn {
+  display: none;
+}
+
+.settings-search-mobile-bar {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .settings-search-wrap {
+    display: none;
+  }
+
+  .settings-search-mobile-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+  }
+
+  .settings-search-mobile-bar .settings-search-results {
+    left: 0;
+    right: 0;
+    width: auto;
+  }
+}
+
+/* Account 3-sub-tab layout & Appearance surface cap */
+.account-tab-panel {
+  padding-top: var(--space-3);
+}
+
+.account-tab-panel[data-state='inactive'],
+.account-tab-panel[hidden] {
+  display: none;
+}
+
+.account-appearance-wrap .ui-appearance {
+  max-width: 520px;
+}
+
+.ui-appearance-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* Activepieces 3-step badge strip */
+.ap-steps-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ap-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--layer-01);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ap-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-container);
+  border: 1px solid var(--accent-border);
+  color: var(--on-accent-container);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* MCP server item container & folded command details */
+.mcp-server-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcp-cmd-folded {
+  border-color: var(--border-hairline);
+}
+
+.mcp-cmd-folded .ui-folded-trigger {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.mcp-add-dialog-footer {
+  width: 100%;
+}
+
+/* Providers 30-preset catalog toolbar */
+.providers-catalog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.providers-catalog-tabs {
+  flex: none;
+}
+
+.providers-catalog-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  max-width: 320px;
+  min-width: 0;
+}
+
+.providers-catalog-search-input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 6px 10px 6px 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* Automations rows & inline code copy box */
+.scheduled-list > .scheduled-row {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: var(--space-2);
+}
+
+.scheduled-list > .scheduled-row.disabled .ui-settings-item {
+  border-style: dashed;
+}
+
+.scheduled-detail-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.code-copy-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  min-width: 0;
+}
+
+.code-copy-value {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+/* Devices icon tile */
+.device-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.device-kind-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--muted);
+}
+
+/* First-run setup wizard step card (no nested duplicate heading) */
+.first-run-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--subcard-pad-y) var(--subcard-pad-x);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-02);
+  min-width: 0;
 }

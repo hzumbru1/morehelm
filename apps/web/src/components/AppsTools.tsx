@@ -1,6 +1,12 @@
-import { useState } from 'react'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/index.js'
-import type { OrgImportRequest } from '../api.js'
+import { useEffect, useState } from 'react'
+import { Icon, Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/index.js'
+import {
+  listMcpServers,
+  listOrgPlugins,
+  listOrgSkills,
+  type OrgImportRequest,
+} from '../api.js'
+import type { ToolsSubTab } from '../settings-search.js'
 import { ActivepiecesPanel } from './ActivepiecesPanel.js'
 import { AddFromLink } from './AddFromLink.js'
 import { McpDeviceSync } from './McpDeviceSync.js'
@@ -16,11 +22,21 @@ export interface AppsToolsProps {
   canManage: boolean
   /** Bumped by the Settings refresh button. */
   refreshKey: number
+  /** Controlled sub-tab requested by Settings search. */
+  activeSubTab?: ToolsSubTab
+  onSubTabChange?: (tab: ToolsSubTab) => void
   /** `.mcpb` file opened through MoreHelm Desktop. */
   stagedMcpbFile?: File | null
   onStagedMcpbConsumed?: () => void
   /** Open a new chat that helps write a skill. */
   onMakeSkill: () => void
+}
+
+interface ToolCounts {
+  apps: number | null
+  mcp: number | null
+  skills: number | null
+  plugins: number | null
 }
 
 /**
@@ -31,34 +47,104 @@ export function AppsTools({
   currentUserId,
   canManage,
   refreshKey,
+  activeSubTab,
+  onSubTabChange,
   stagedMcpbFile = null,
   onStagedMcpbConsumed,
   onMakeSkill,
 }: AppsToolsProps) {
-  const [tab, setTab] = useState(stagedMcpbFile ? 'mcp' : 'apps')
+  const [tab, setTab] = useState<ToolsSubTab>(
+    activeSubTab ?? (stagedMcpbFile ? 'mcp' : 'apps'),
+  )
+  useEffect(() => {
+    if (activeSubTab !== undefined) setTab(activeSubTab)
+  }, [activeSubTab])
+
+  function selectTab(next: ToolsSubTab) {
+    setTab(next)
+    onSubTabChange?.(next)
+  }
+
   // Turning a server on or off changes what each computer holds, and the other way round.
   const [changes, setChanges] = useState(0)
   const [importing, setImporting] = useState<OrgImportRequest | null>(null)
   // A `.mcpb` file read from a release link gets the same review as one from disk.
   const [linkedMcpbFile, setLinkedMcpbFile] = useState<File | null>(null)
+  const [counts, setCounts] = useState<ToolCounts>({
+    apps: null,
+    mcp: null,
+    skills: null,
+    plugins: null,
+  })
   const key = `${refreshKey}:${changes}`
   const changed = () => setChanges((n) => n + 1)
+
+  useEffect(() => {
+    let cancelled = false
+    const loadAppsCount = fetch('/api/oauth-connectors', {
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+    })
+      .then((res) => (res.ok ? (res.json() as Promise<{ apps?: unknown[] }>) : null))
+      .then((data) => (Array.isArray(data?.apps) ? data.apps.length : null))
+      .catch(() => null)
+    const loadMcpCount = listMcpServers()
+      .then((rows) => (canManage ? rows.length : rows.filter((r) => r.enabled).length))
+      .catch(() => null)
+    const loadSkillsCount = listOrgSkills()
+      .then((rows) => rows.length)
+      .catch(() => null)
+    const loadPluginsCount = listOrgPlugins()
+      .then((rows) => rows.length)
+      .catch(() => null)
+
+    void Promise.all([loadAppsCount, loadMcpCount, loadSkillsCount, loadPluginsCount]).then(
+      ([apps, mcp, skills, plugins]) => {
+        if (!cancelled) setCounts({ apps, mcp, skills, plugins })
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [canManage, refreshKey, changes])
 
   const checkLink = (url: string) => setImporting({ url })
 
   return (
     <>
-    <Tabs value={tab} onValueChange={setTab} className="settings-subtabs">
+    <Tabs value={tab} onValueChange={(next) => selectTab(next as ToolsSubTab)} className="settings-subtabs">
       <TabsList className="settings-subtabs-list" aria-label="Apps and tools">
-        <TabsTrigger value="apps" onClick={() => setTab('apps')}>Apps</TabsTrigger>
-        <TabsTrigger value="mcp" onClick={() => setTab('mcp')}>MCP servers</TabsTrigger>
-        <TabsTrigger value="skills" onClick={() => setTab('skills')}>Skills</TabsTrigger>
-        <TabsTrigger value="plugins" onClick={() => setTab('plugins')}>Plugins</TabsTrigger>
+        <TabsTrigger value="apps" onClick={() => selectTab('apps')}>
+          <Icon name="grid" size={14} />
+          <span>Apps</span>
+          {counts.apps !== null ? <span className="settings-tab-count">{counts.apps}</span> : null}
+        </TabsTrigger>
+        <TabsTrigger value="mcp" onClick={() => selectTab('mcp')}>
+          <Icon name="plug" size={14} />
+          <span>MCP servers</span>
+          {counts.mcp !== null ? <span className="settings-tab-count">{counts.mcp}</span> : null}
+        </TabsTrigger>
+        <TabsTrigger value="skills" onClick={() => selectTab('skills')}>
+          <Icon name="sparkles" size={14} />
+          <span>Skills</span>
+          {counts.skills !== null ? <span className="settings-tab-count">{counts.skills}</span> : null}
+        </TabsTrigger>
+        <TabsTrigger value="plugins" onClick={() => selectTab('plugins')}>
+          <Icon name="package" size={14} />
+          <span>Plugins</span>
+          {counts.plugins !== null ? <span className="settings-tab-count">{counts.plugins}</span> : null}
+        </TabsTrigger>
       </TabsList>
       <TabsContent value="apps" className="settings-stack" key={`apps:${refreshKey}`}>
-        <OAuthConnectorsPanel canManageOrg={canManage} />
-        <ActivepiecesPanel canManageOrg={canManage} />
-        <WebSearchPanel canManageOrg={canManage} />
+        <div id="tools-apps" className="settings-anchor">
+          <OAuthConnectorsPanel canManageOrg={canManage} onChanged={changed} />
+        </div>
+        <div id="tools-activepieces" className="settings-anchor">
+          <ActivepiecesPanel canManageOrg={canManage} />
+        </div>
+        <div id="tools-web-search" className="settings-anchor">
+          <WebSearchPanel canManageOrg={canManage} />
+        </div>
       </TabsContent>
       <TabsContent value="mcp" className="settings-stack">
         <McpExtensionsGallery
@@ -73,11 +159,15 @@ export function AppsTools({
       </TabsContent>
       <TabsContent value="skills" className="settings-stack">
         {canManage ? <AddFromLink onCheck={checkLink} /> : null}
-        <OrgSkills key={key} canManage={canManage} onCheckLink={checkLink} onMakeSkill={onMakeSkill} />
+        <div id="tools-skills" className="settings-anchor">
+          <OrgSkills key={key} canManage={canManage} onCheckLink={checkLink} onMakeSkill={onMakeSkill} />
+        </div>
       </TabsContent>
       <TabsContent value="plugins" className="settings-stack">
         {canManage ? <AddFromLink onCheck={checkLink} /> : null}
-        <OrgPlugins key={key} canManage={canManage} onCheckLink={checkLink} />
+        <div id="tools-plugins" className="settings-anchor">
+          <OrgPlugins key={key} canManage={canManage} onCheckLink={checkLink} />
+        </div>
       </TabsContent>
     </Tabs>
     {importing ? (
@@ -88,7 +178,7 @@ export function AppsTools({
         onMcpbFile={(file) => {
           setImporting(null)
           setLinkedMcpbFile(file)
-          setTab('mcp')
+          selectTab('mcp')
         }}
       />
     ) : null}

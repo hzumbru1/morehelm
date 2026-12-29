@@ -11,6 +11,7 @@ import {
 } from '../api.js'
 import type { OrgGovernancePatch, SsoReadiness } from '../api.js'
 import { Banner, ButtonGroup, SectionCard, Switch } from '../ui/index.js'
+import { Hint } from './Hint.js'
 
 function parseModelList(raw: string): string[] | null {
   const items = raw
@@ -190,8 +191,9 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
 
   return (
     <SectionCard
+      id="workspace-governance"
       title="Workspace governance & guardrails"
-      description="Policies apply to every member in this workspace and are enforced server-side."
+      description="Server-enforced policies for every workspace member."
     >
       <form className="settings-stack" onSubmit={handleSave}>
         {error ? <Banner tone="danger">{error}</Banner> : null}
@@ -287,17 +289,13 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
             />
           </div>
 
-          <div className="field">
+          <div id="workspace-retention" className="field">
             <label htmlFor="governance-retention-days">
               Compress inactive conversations after (days)
             </label>
-            <span className="muted small">
-              Off by default. When you set a window, retention archives and gzip-compresses
-              conversations that have been inactive longer than that, on a daily schedule — it never
-              deletes chats, artifacts, or memories. Artifacts and cross-chat memories stay fully
-              intact and linked the whole time, and opening a compressed chat restores it exactly,
-              attachments and checkpoints included. Compressed chats stay in the list by title;
-              message search finds them again once they have been opened. 1–3650 days; blank = off.
+            <span className="muted small settings-inline-row">
+              <span>1–3650 days · never deletes chats or artifacts.</span>
+              <Hint text="Off by default. Inactive conversations older than this window are archived and gzip-compressed daily. Artifacts and cross-chat memories stay intact, compressed chats remain listed by title, and opening one restores it completely." />
             </span>
             <input
               id="governance-retention-days"
@@ -312,14 +310,12 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
           </div>
         </div>
 
-        <fieldset className="settings-fieldset">
+        <fieldset id="workspace-siem" className="settings-fieldset">
           <legend>SIEM audit webhook</legend>
-          <p className="muted small settings-zero-margin">
-            Point this to a dedicated organization SIEM collector endpoint. Audit events wait in a
-            durable per-workspace outbox (up to 500) until the collector accepts them, so an outage
-            or a hub restart doesn&apos;t lose them; delivery is in order, rate-limited, and backed off
-            on failures. An event queued under a signing secret is never sent unsigned.
-          </p>
+          <div className="muted small settings-inline-row">
+            <span>Durable outbox with ordered retry and HMAC signing.</span>
+            <Hint text="Point this to an organization SIEM collector. Audit events wait in a durable 500-event outbox across outages and hub restarts with rate-limited backoff. Events queued under a signing secret are never sent unsigned." />
+          </div>
           <div className="field">
             <label htmlFor="governance-siem-url">Webhook URL (HTTP/HTTPS)</label>
             <input

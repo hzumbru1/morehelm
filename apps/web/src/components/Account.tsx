@@ -45,11 +45,18 @@ import {
   Button,
   ButtonGroup,
   EmptyState,
+  Icon,
   Input,
   SectionCard,
+  StatusDot,
   Switch,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Tag,
 } from '../ui/index.js'
+import type { AccountSubTab } from '../settings-search.js'
 import { ApiTokens } from './ApiTokens.js'
 import { MyDefaultModel } from './DefaultModelCard.js'
 import { Hint } from './Hint.js'
@@ -68,6 +75,10 @@ interface AccountPanelProps {
   onSignedOut: () => void
   /** Render directly inside the Settings body without a duplicate drawer header. */
   embedded?: boolean
+  /** Controlled sub-tab requested by Settings search jump. */
+  activeSubTab?: AccountSubTab
+  /** Notifies parent when the user switches Account sub-tabs. */
+  onSubTabChange?: (tab: AccountSubTab) => void
 }
 
 /** Self-service account preferences, appearance, security, and prompt settings. */
@@ -77,7 +88,19 @@ export function AccountPanel({
   onSessionChanged,
   onSignedOut,
   embedded = false,
+  activeSubTab,
+  onSubTabChange,
 }: AccountPanelProps) {
+  const [subTab, setSubTab] = useState<AccountSubTab>(activeSubTab ?? 'preferences')
+  useEffect(() => {
+    if (activeSubTab !== undefined) setSubTab(activeSubTab)
+  }, [activeSubTab])
+
+  function selectSubTab(next: AccountSubTab) {
+    setSubTab(next)
+    onSubTabChange?.(next)
+  }
+
   const [themeState, setThemeState] = useState<{ mode: SurfaceMode; accent: string }>(() => ({
     mode: readStoredSurfaceMode(),
     accent: readStoredAccent(),
@@ -153,151 +176,192 @@ export function AccountPanel({
   }
 
   const body = (
-    <>
-      <SectionCard
-        title="Appearance"
-        description="Choose your surface mode and dynamic accent color."
-      >
-        <AppearanceControls
-          mode={themeState.mode}
-          accent={themeState.accent}
-          onChange={(mode, accent) => {
-            applyTheme(mode, accent)
-          }}
-        />
-      </SectionCard>
+    <Tabs
+      value={subTab}
+      onValueChange={(next) => selectSubTab(next as AccountSubTab)}
+      className="settings-subtabs"
+    >
+      <TabsList className="settings-subtabs-list" aria-label="Account sections">
+        <TabsTrigger value="preferences" onClick={() => selectSubTab('preferences')}>
+          <Icon name="sliders" size={14} />
+          <span>Preferences</span>
+        </TabsTrigger>
+        <TabsTrigger value="security" onClick={() => selectSubTab('security')}>
+          <Icon name="shield" size={14} />
+          <span>Security &amp; sessions</span>
+        </TabsTrigger>
+        <TabsTrigger value="browser" onClick={() => selectSubTab('browser')}>
+          <Icon name="globe" size={14} />
+          <span>Browser &amp; memory</span>
+        </TabsTrigger>
+      </TabsList>
 
-      <MyDefaultModel />
-
-      <BrowserExtensionSettings />
-
-      <ApiTokens />
-
-      <SectionCard
-        title="Change password"
-        description={`Use ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} characters. SSO-only accounts have no password to change and should continue through their identity provider.`}
-        actions={
-          <Hint text="The server verifies your current password, stores only a new scrypt hash, revokes every old session, and gives this browser a fresh HttpOnly session cookie." />
-        }
-      >
-        <form className="member-form account-form" onSubmit={handleSubmit} aria-label="Change password">
-          <div className="field">
-            <label htmlFor="account-current-password">Current password</label>
-            <input
-              id="account-current-password"
-              type="password"
-              value={currentPassword}
-              autoComplete="current-password"
-              spellCheck={false}
-              disabled={busy}
-              onChange={(event) => {
-                setCurrentPassword(event.target.value)
-                setError('')
-                setNotice('')
+      <TabsContent value="preferences" forceMount className="settings-stack account-tab-panel">
+        <SectionCard
+          id="account-appearance"
+          title="Appearance"
+          description="Surface mode and dynamic accent color."
+        >
+          <div className="account-appearance-wrap">
+            <AppearanceControls
+              mode={themeState.mode}
+              accent={themeState.accent}
+              onChange={(mode, accent) => {
+                applyTheme(mode, accent)
               }}
             />
           </div>
+        </SectionCard>
 
-          <div className="field">
-            <label htmlFor="account-new-password">New password</label>
-            <input
-              id="account-new-password"
-              type="password"
-              value={newPassword}
-              autoComplete="new-password"
-              spellCheck={false}
-              minLength={MIN_PASSWORD_LENGTH}
-              maxLength={MAX_PASSWORD_LENGTH}
-              disabled={busy}
-              aria-describedby="account-password-hint"
-              onChange={(event) => {
-                setNewPassword(event.target.value)
-                setError('')
-                setNotice('')
-              }}
-            />
-            <span id="account-password-hint" className="muted small">
-              At least {MIN_PASSWORD_LENGTH} characters (maximum {MAX_PASSWORD_LENGTH}).
-            </span>
-          </div>
+        <div id="account-default-model" className="settings-anchor">
+          <MyDefaultModel />
+        </div>
 
-          <div className="field">
-            <label htmlFor="account-confirm-password">Confirm new password</label>
-            <input
-              id="account-confirm-password"
-              type="password"
-              value={confirmPassword}
-              autoComplete="new-password"
-              spellCheck={false}
-              minLength={MIN_PASSWORD_LENGTH}
-              maxLength={MAX_PASSWORD_LENGTH}
-              disabled={busy}
-              onChange={(event) => {
-                setConfirmPassword(event.target.value)
-                setError('')
-                setNotice('')
-              }}
-            />
-          </div>
+        <NotificationSettings />
+      </TabsContent>
 
-          {totpRequired ? (
+      <TabsContent value="security" forceMount className="settings-stack account-tab-panel">
+        <SectionCard
+          id="account-password"
+          title="Change password"
+          description={`Use ${MIN_PASSWORD_LENGTH}–${MAX_PASSWORD_LENGTH} characters.`}
+          actions={
+            <Hint text="SSO-only accounts have no password and sign in through their identity provider. Changing your password stores a new scrypt hash, revokes other sessions, and issues this browser a fresh cookie." />
+          }
+        >
+          <form className="member-form account-form" onSubmit={handleSubmit} aria-label="Change password">
             <div className="field">
-              <label htmlFor="account-password-totp">Authenticator or recovery code</label>
+              <label htmlFor="account-current-password">Current password</label>
               <input
-                id="account-password-totp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                value={totpCode}
-                placeholder="6-digit code or recovery code"
+                id="account-current-password"
+                type="password"
+                value={currentPassword}
+                autoComplete="current-password"
+                spellCheck={false}
                 disabled={busy}
                 onChange={(event) => {
-                  setTotpCode(event.target.value)
+                  setCurrentPassword(event.target.value)
                   setError('')
                   setNotice('')
                 }}
               />
             </div>
-          ) : null}
 
-          {error ? <Banner tone="danger">{error}</Banner> : null}
-          {notice ? <Banner tone="ok">{notice}</Banner> : null}
+            <div className="field">
+              <label htmlFor="account-new-password">New password</label>
+              <input
+                id="account-new-password"
+                type="password"
+                value={newPassword}
+                autoComplete="new-password"
+                spellCheck={false}
+                minLength={MIN_PASSWORD_LENGTH}
+                maxLength={MAX_PASSWORD_LENGTH}
+                disabled={busy}
+                aria-describedby="account-password-hint"
+                onChange={(event) => {
+                  setNewPassword(event.target.value)
+                  setError('')
+                  setNotice('')
+                }}
+              />
+              <span id="account-password-hint" className="muted small">
+                At least {MIN_PASSWORD_LENGTH} characters (maximum {MAX_PASSWORD_LENGTH}).
+              </span>
+            </div>
 
-          <div className="member-form-actions">
-            <button
-              type="submit"
-              className="primary"
-              disabled={
-                busy ||
-                !currentPassword ||
-                !newPassword ||
-                !confirmPassword ||
-                (totpRequired && !totpCode.trim())
-              }
-            >
-              {busy ? 'Changing…' : 'Change password'}
-            </button>
-            <span className="muted small">
-              All existing sessions are signed out; this browser receives a fresh session.
-            </span>
-          </div>
-        </form>
-      </SectionCard>
+            <div className="field">
+              <label htmlFor="account-confirm-password">Confirm new password</label>
+              <input
+                id="account-confirm-password"
+                type="password"
+                value={confirmPassword}
+                autoComplete="new-password"
+                spellCheck={false}
+                minLength={MIN_PASSWORD_LENGTH}
+                maxLength={MAX_PASSWORD_LENGTH}
+                disabled={busy}
+                onChange={(event) => {
+                  setConfirmPassword(event.target.value)
+                  setError('')
+                  setNotice('')
+                }}
+              />
+            </div>
 
-      <TotpSettings />
+            {totpRequired ? (
+              <div className="field">
+                <label htmlFor="account-password-totp">Authenticator or recovery code</label>
+                <input
+                  id="account-password-totp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={totpCode}
+                  placeholder="6-digit code or recovery code"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setTotpCode(event.target.value)
+                    setError('')
+                    setNotice('')
+                  }}
+                />
+              </div>
+            ) : null}
 
-      <SsoLinkSettings />
+            {error ? <Banner tone="danger">{error}</Banner> : null}
+            {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
-      <SessionsSettings onSignedOut={onSignedOut} />
+            <div className="member-form-actions">
+              <button
+                type="submit"
+                className="primary"
+                disabled={
+                  busy ||
+                  !currentPassword ||
+                  !newPassword ||
+                  !confirmPassword ||
+                  (totpRequired && !totpCode.trim())
+                }
+              >
+                {busy ? 'Changing…' : 'Change password'}
+              </button>
+              <span className="muted small">
+                All existing sessions are signed out; this browser receives a fresh session.
+              </span>
+            </div>
+          </form>
+        </SectionCard>
 
-      <NotificationSettings />
+        <div id="account-totp" className="settings-anchor">
+          <TotpSettings />
+        </div>
 
-      <InstructionsManager />
+        <div id="account-sso-link" className="settings-anchor">
+          <SsoLinkSettings />
+        </div>
 
-      <MemoryManager />
+        <SessionsSettings onSignedOut={onSignedOut} />
 
-      <UserPromptsSettings />
-    </>
+        <div id="account-api-tokens" className="settings-anchor">
+          <ApiTokens />
+        </div>
+      </TabsContent>
+
+      <TabsContent value="browser" forceMount className="settings-stack account-tab-panel">
+        <BrowserExtensionSettings />
+
+        <div id="account-instructions" className="settings-anchor">
+          <InstructionsManager />
+        </div>
+
+        <MemoryManager />
+
+        <div id="account-prompts" className="settings-anchor">
+          <UserPromptsSettings />
+        </div>
+      </TabsContent>
+    </Tabs>
   )
 
   if (embedded) {
@@ -474,10 +538,11 @@ function NotificationSettings() {
 
   return (
     <SectionCard
+      id="account-notifications"
       title="Notifications"
-      description="Choose which run events notify you. Changes apply to new events only and follow your account across workspaces."
+      description="Run alerts and browser push preferences."
       actions={
-        <Hint text="Run events create notifications in the bell next to your name. Approval-needed notifications carry working Approve/Deny actions. Turning an event off stops both the in-app notification and its push." />
+        <Hint text="Changes apply to new events across workspaces. Approval-needed notifications carry Approve/Deny actions, and turning an event off stops both in-app alerts and Web Push." />
       }
     >
       {preferences === null ? (
@@ -615,8 +680,9 @@ function SessionsSettings({ onSignedOut }: { onSignedOut: () => void }) {
 
   return (
     <SectionCard
+      id="account-sessions"
       title="Sessions"
-      description="Every browser or device currently signed in as you. Sessions expire after 30 days."
+      description="Active sign-ins across browsers and devices."
       actions={
         <Hint text="Every browser or device currently signed in as you. Revoking a session signs that sign-in out immediately; sessions also expire on their own after 30 days." />
       }
@@ -672,11 +738,11 @@ function SessionsSettings({ onSignedOut }: { onSignedOut: () => void }) {
 }
 
 /**
- * Chrome Extension ("My Browser") pairing & live status card.
+ * Browser Extension ("My Browser") pairing & live status card.
  *
  * Lets the signed-in user mint a one-time `ovk_ext_...` bearer token for the
- * MoreHelm in Chrome MV3 extension, see live online status and explicitly
- * approved tabs, and revoke tokens immediately.
+ * MoreHelm browser extension, see live online status and explicitly approved
+ * tabs, and revoke tokens immediately.
  */
 function BrowserExtensionSettings() {
   const [status, setStatus] = useState<BrowserBridgeStatus | null>(null)
@@ -758,17 +824,16 @@ function BrowserExtensionSettings() {
 
   return (
     <SectionCard
-      title="Chrome Extension (My Browser)"
-      description="Pair the MoreHelm in Chrome MV3 extension so agents can inspect and (with live approval) act on tabs you explicitly approve."
+      id="account-browser-extension"
+      title="Browser extension (My Browser)"
+      description="Pair Chrome so agents can act on tabs you approve."
       actions={
         <div className="settings-inline-row">
-          {status?.online ? (
-            <Tag tone="ok">Online</Tag>
-          ) : status?.paired ? (
-            <Tag tone="neutral">Paired · Offline</Tag>
-          ) : (
-            <Tag tone="neutral">Not paired</Tag>
-          )}
+          <StatusDot
+            state={status?.online ? 'ready' : 'idle'}
+            label={status?.online ? 'Online' : status?.paired ? 'Paired · Offline' : 'Not paired'}
+          />
+          <Hint text="Install the MoreHelm browser extension in Chrome, then paste a one-time pairing token below. Agents can only inspect or act on tabs you explicitly approve." />
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => void refresh()}>
             Refresh
           </Button>
@@ -855,10 +920,10 @@ function BrowserExtensionSettings() {
         {tokens === null ? (
           <p className="muted small settings-zero-margin">Loading extension tokens…</p>
         ) : activeTokens.length === 0 ? (
-          <EmptyState
-            title="No paired Chrome extensions"
-            description="Generate a pairing token above, then load apps/browser-extension in Chrome to connect."
-          />
+          <p className="muted small settings-zero-margin">
+            No paired browsers yet. Generate a token above, then paste it into the MoreHelm Chrome
+            extension popup.
+          </p>
         ) : (
           <ul className="list settings-list-flush">
             {activeTokens.map((tok) => (

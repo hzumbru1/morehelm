@@ -11,7 +11,8 @@ import {
   saveActivepiecesConnection,
   saveActivepiecesOrgConfig,
 } from '../api.js'
-import { Banner, ButtonGroup, SectionCard, Switch, Tag } from '../ui/index.js'
+import { Banner, ButtonGroup, SectionCard, StatusDot, Switch } from '../ui/index.js'
+import { Hint } from './Hint.js'
 
 export interface ActivepiecesPanelProps {
   /** Org owners/admins can toggle and set the workspace Activepieces URL. */
@@ -156,27 +157,24 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
   return (
     <SectionCard
       title="Activepieces"
-      description="700+ more apps, through an Activepieces server you run yourself."
+      description="Connect 700+ apps via self-hosted Activepieces."
       actions={
-        conn?.configured ? (
-          conn.lastProbeError ? (
-            <Tag tone="warn">Not working</Tag>
-          ) : conn.lastProbedAt ? (
-            <Tag tone="ok">Connected</Tag>
-          ) : (
-            <Tag tone="neutral">Not tested</Tag>
-          )
-        ) : orgConfig?.enabled ? (
-          <Tag tone="neutral">Not connected</Tag>
-        ) : null
+        <div className="settings-inline-row">
+          {conn?.configured ? (
+            conn.lastProbeError ? (
+              <StatusDot state="waiting" label="Not working" />
+            ) : conn.lastProbedAt ? (
+              <StatusDot state="ready" label="Connected" />
+            ) : (
+              <StatusDot state="idle" label="Not tested" />
+            )
+          ) : orgConfig?.enabled ? (
+            <StatusDot state="idle" label="Not connected" />
+          ) : null}
+          <Hint text="Switch Activepieces on under Tools in a chat, or type @activepieces. It asks before making changes and manages its own accounts independently of MoreHelm." />
+        </div>
       }
     >
-      <p className="muted small settings-zero-margin">
-        Switch it on under Tools in a chat, or type <code>@activepieces</code>. It asks before it
-        changes anything. Activepieces has its own accounts, so removing somebody here does not
-        remove them there.
-      </p>
-
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
@@ -217,15 +215,24 @@ export function ActivepiecesPanel({ canManageOrg }: ActivepiecesPanelProps) {
           ) : null}
 
           <div className="settings-subbox">
-            <strong className="small">Your connection</strong>
-            <span className="muted small">
-              Only you can use it. Admins can't see your token.
-            </span>
-            <ol className="muted small">
-              <li>In Activepieces, open your project&apos;s MCP page.</li>
-              <li>Copy the server address, and the token if it shows one.</li>
-              <li>Paste them here and choose Connect.</li>
-            </ol>
+            <div className="settings-inline-row-between">
+              <strong className="small">Your connection</strong>
+              <span className="muted small">Private to you · write-only token</span>
+            </div>
+            <div className="ap-steps-strip" role="list" aria-label="Activepieces connection steps">
+              <span className="ap-step-pill" role="listitem">
+                <span className="ap-step-num" aria-hidden="true">1</span>
+                <span>Open project MCP</span>
+              </span>
+              <span className="ap-step-pill" role="listitem">
+                <span className="ap-step-num" aria-hidden="true">2</span>
+                <span>Copy URL &amp; token</span>
+              </span>
+              <span className="ap-step-pill" role="listitem">
+                <span className="ap-step-num" aria-hidden="true">3</span>
+                <span>Paste &amp; connect</span>
+              </span>
+            </div>
             {conn?.lastProbeError && !error ? <Banner tone="warn">Last test: {conn.lastProbeError}</Banner> : null}
             <input
               type="url"

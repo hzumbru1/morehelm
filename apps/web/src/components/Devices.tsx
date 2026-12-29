@@ -34,9 +34,13 @@ import {
   Banner,
   Button,
   ButtonGroup,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   EmptyState,
   Field,
   FieldGrid,
+  Icon,
   Input,
   Select,
   Switch,
@@ -853,7 +857,12 @@ export function Devices({
                   className={`list-item${device.id === selectedId ? ' selected' : ''}`}
                   onClick={() => onSelect(device.id)}
                 >
-                  <span className="title">{device.name}</span>
+                  <span className="device-title-row">
+                    <span className="device-kind-tile" aria-hidden="true">
+                      <Icon name={device.kind === 'local' ? 'server' : 'laptop'} size={15} />
+                    </span>
+                    <span className="title">{device.name}</span>
+                  </span>
                   <span className="meta">
                     <span className={`dot ${state.dot}`} aria-hidden="true" />
                     <span>{state.label}</span>
@@ -861,7 +870,12 @@ export function Devices({
                       <Tag tone="warn" title="Agents can read and change anything on this computer, not only one folder">
                         Whole computer
                       </Tag>
-                    ) : null}
+                    ) : (
+                      <Tag tone="ok" title={accessDetails(device.sandbox)}>
+                        <Icon name="shield" size={12} />
+                        <span>Sandboxed</span>
+                      </Tag>
+                    )}
                     {sharedWithMe ? (
                       <span
                         className={`badge ${device.accessLevel === 'full' ? 'badge-warn' : 'badge-ok'}`}
@@ -955,31 +969,6 @@ export function Devices({
                             {sharingOpen ? 'Hide sharing' : 'Sharing'}
                           </button>
                         ) : null}
-                        {mine ? (
-                          <>
-                            {!device.disconnectedAt ? (
-                              <button
-                                type="button"
-                                className="ghost small"
-                                title="Edit this device's name and Open Terminal connection settings"
-                                onClick={() => startEdit(device)}
-                              >
-                                Edit
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="ghost danger small"
-                              title="Delete this device from the workspace (asks for confirmation)"
-                              onClick={() => {
-                                setConfirmingId(device.id)
-                                setRowError(null)
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </>
-                        ) : null}
                         {canRequestAccess ? (
                           <button
                             type="button"
@@ -992,32 +981,64 @@ export function Devices({
                             {requestOpen ? 'Cancel request' : 'Request access'}
                           </button>
                         ) : null}
-                        {device.disconnectedAt ? (
-                          mine ? (
-                            <button
-                              type="button"
-                              className="ghost small"
-                              disabled={severBusy}
-                              title="Reconnect this device so the hub talks to it again"
-                              onClick={() => void handleSever(device, false)}
-                            >
-                              {severBusy ? 'Reconnecting…' : 'Reconnect'}
-                            </button>
-                          ) : null
-                        ) : mine || (canManage && !sharedWithMe) ? (
-                          <button
-                            type="button"
-                            className="ghost danger small"
-                            disabled={severBusy}
-                            title={
-                              mine
-                                ? 'Disconnect this device: the hub refuses all traffic to it until you reconnect it'
-                                : 'Disconnect this device (admin kill switch): the hub refuses all traffic to it until its owner reconnects it'
+                        {mine || (!device.disconnectedAt && canManage && !sharedWithMe) ? (
+                          <DropdownMenu
+                            align="end"
+                            ariaLabel={`Device actions for ${device.name}`}
+                            trigger={
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={severBusy}
+                                aria-label={`Device actions for ${device.name}`}
+                              >
+                                <Icon name="more-horizontal" size={15} />
+                              </Button>
                             }
-                            onClick={() => void handleSever(device, true)}
                           >
-                            {severBusy ? 'Disconnecting…' : 'Disconnect'}
-                          </button>
+                            {mine && !device.disconnectedAt ? (
+                              <DropdownMenuItem onClick={() => startEdit(device)}>
+                                <Icon name="edit" size={14} />
+                                <span>Edit</span>
+                              </DropdownMenuItem>
+                            ) : null}
+                            {device.disconnectedAt ? (
+                              mine ? (
+                                <DropdownMenuItem
+                                  disabled={severBusy}
+                                  onClick={() => void handleSever(device, false)}
+                                >
+                                  <Icon name="refresh" size={14} />
+                                  <span>{severBusy ? 'Reconnecting…' : 'Reconnect'}</span>
+                                </DropdownMenuItem>
+                              ) : null
+                            ) : mine || (canManage && !sharedWithMe) ? (
+                              <DropdownMenuItem
+                                disabled={severBusy}
+                                onClick={() => void handleSever(device, true)}
+                              >
+                                <Icon name="x" size={14} />
+                                <span>{severBusy ? 'Disconnecting…' : 'Disconnect'}</span>
+                              </DropdownMenuItem>
+                            ) : null}
+                            {mine ? (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  danger
+                                  onClick={() => {
+                                    setConfirmingId(device.id)
+                                    setRowError(null)
+                                  }}
+                                >
+                                  <Icon name="trash" size={14} />
+                                  <span title="Delete this device from the workspace (asks for confirmation)">
+                                    Delete
+                                  </span>
+                                </DropdownMenuItem>
+                              </>
+                            ) : null}
+                          </DropdownMenu>
                         ) : null}
                       </>
                     )}

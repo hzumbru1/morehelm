@@ -37,13 +37,22 @@ import {
   Button,
   ButtonGroup,
   Dialog,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   EmptyState,
   Field,
+  FoldedSection,
+  Icon,
   Input,
-  SectionCard,
   Select,
+  SettingsGroup,
+  SettingsItemRow,
+  StatusDot,
+  Switch,
   Tag,
 } from '../ui/index.js'
+import { Hint } from './Hint.js'
 import { DEFAULT_MCPB_MAX_BYTES, McpbDropzone } from './McpbDropzone.js'
 import { BrandIcon } from './BrandIcon.js'
 import {
@@ -420,6 +429,7 @@ export function McpExtensionsGallery({
     if (!canManageAllowlist || stagedSaveBusy) return
     setNotice('')
     setError('')
+    setAdding(false)
     setUploadedFile(file)
   }
 
@@ -853,12 +863,27 @@ export function McpExtensionsGallery({
     stagedAllowedSet.has(device.id),
   )
 
-  const showAdd = adding || Boolean(activeStagedFile)
-
   return (
-    <SectionCard
+    <SettingsGroup
+      id="tools-mcp"
+      icon="plug"
       title="MCP servers"
-      description="Extra tools for your agents. Turn one on for your computer, or choose it in a single chat under Tools."
+      description="Extra tools for agents on your computers."
+      hint={
+        <Hint text="Turn a server on for your paired computer, or select it in a single chat under Tools. Workspace admins manage the allowlist and device access." />
+      }
+      actions={
+        canManageAllowlist ? (
+          <Button
+            variant={servers.length === 0 ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => setAdding(true)}
+          >
+            <Icon name="plus" size={14} />
+            <span>Add MCP servers</span>
+          </Button>
+        ) : null
+      }
     >
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
@@ -902,12 +927,12 @@ export function McpExtensionsGallery({
           title="No MCP servers yet"
           description={
             canManageAllowlist
-              ? 'Add one below. Files, GitHub and a browser are ready to go.'
-              : 'An owner or admin adds them, and then they show up here.'
+              ? 'Add ready-made starters for Files, GitHub, and Browser, or drop an .mcpb bundle.'
+              : 'An owner or admin adds MCP servers, and then they appear here.'
           }
         />
       ) : (
-        <ul className="list settings-list-flush">
+        <div className="settings-stack-sm">
           {servers.map((server) => {
             const cred = creds.find((c) => c.serverName === server.name)
             const hasPersonal = Boolean(cred && (cred.hasEnvironment || cred.hasHeaders))
@@ -922,106 +947,120 @@ export function McpExtensionsGallery({
             )
             const declaredFields = server.userConfig ?? []
             const requiredCount = declaredFields.filter((f) => f.required).length
+            const needsKey = requiredCount > 0 && !hasPersonal
             const permittedCount = server.allowedDeviceIds.length
+            const displayName = server.displayName ?? server.name
+            const commandSummary =
+              server.type === 'remote' ? (server.url ?? '') : (server.command?.join(' ') ?? '')
+            const checkKey = activeDevice ? `${activeDevice.id}:${server.name}` : ''
+            const checkResult = checkKey ? checks[checkKey] : undefined
+
+            const statusNode = (
+              <span className="settings-inline-row">
+                {!server.enabled ? (
+                  <StatusDot state="offline" label="Disabled" />
+                ) : isActiveOnDevice && activeDevice ? (
+                  <StatusDot state="ready" label={`On · ${activeDevice.name}`} />
+                ) : devicePermitted && devStatus?.selected ? (
+                  <StatusDot state="waiting" label="Waiting to sync" />
+                ) : needsKey ? (
+                  <StatusDot state="waiting" label="Needs your key" />
+                ) : (
+                  <StatusDot state="idle" label="Off" />
+                )}
+                <Tag tone="neutral">{server.type === 'remote' ? 'Cloud' : 'Local'}</Tag>
+                {hasPersonal ? <Tag tone="ok">Key saved</Tag> : null}
+                {canManageAllowlist && server.deviceScope === 'selected' ? (
+                  <Tag tone={permittedCount > 0 ? 'neutral' : 'warn'}>
+                    {permittedCount} {permittedCount === 1 ? 'device' : 'devices'}
+                  </Tag>
+                ) : null}
+              </span>
+            )
+
+            const primaryCta = needsKey ? (
+              <Button variant="primary" size="sm" onClick={() => setKeyServer(server)}>
+                Your key
+              </Button>
+            ) : !isActiveOnDevice ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!activeDevice || !devicePermitted || !server.enabled}
+                onClick={() => openEnableModal(server)}
+              >
+                Turn on
+              </Button>
+            ) : (
+              <Button variant="secondary" size="sm" onClick={() => setKeyServer(server)}>
+                Configure
+              </Button>
+            )
+
             return (
-              <li key={server.name} className="settings-item-row">
-                <div className="brand-row-lead">
-                  <BrandIcon
-                    name={server.displayName ? `${server.name} ${server.displayName}` : server.name}
-                    fallback="mcp"
-                    size={18}
-                    framed
-                  />
-                  <div className="settings-item-main">
-                    <div className="settings-item-title-row">
-                      <strong>{server.displayName ?? server.name}</strong>
-                      {server.displayName && server.displayName !== server.name ? (
-                        <code className="small muted">{server.name}</code>
-                      ) : null}
-                      {!server.enabled ? <Tag tone="warn">Not available</Tag> : null}
-                      {isActiveOnDevice ? (
-                        <Tag tone="ok">On for {activeDevice?.name}</Tag>
-                      ) : devicePermitted && devStatus?.selected ? (
-                        <Tag tone="warn">Waiting to sync</Tag>
-                      ) : null}
-                      {hasPersonal ? (
-                        <Tag tone="ok">Your key is saved</Tag>
-                      ) : requiredCount > 0 ? (
-                        <Tag tone="warn">Needs your key</Tag>
-                      ) : null}
-                      {canManageAllowlist && server.deviceScope === 'selected' ? (
-                        <Tag tone={permittedCount > 0 ? 'neutral' : 'warn'}>
-                          Allowed on {permittedCount} computer{permittedCount === 1 ? '' : 's'}
-                        </Tag>
-                      ) : null}
-                    </div>
-                    {server.description ? (
-                      <div className="muted small">{server.description}</div>
-                    ) : null}
-                    <div className="muted small settings-break-all">
-                      {server.type === 'remote' ? server.url : server.command?.join(' ')}
-                      {server.bundleSizeBytes ? ` · ${formatByteSize(server.bundleSizeBytes)} file` : ''}
-                    </div>
-                    {activeDevice && !devicePermitted ? (
-                      <div className="mcp-gallery-permit-note">
-                        {canManageAllowlist
-                          ? `Not allowed on ${activeDevice.name} yet. Choose Access to allow it.`
-                          : `Not allowed on ${activeDevice.name}. Ask an owner or admin for access.`}
-                      </div>
-                    ) : null}
-                    {activeDevice ? (
-                      <McpCheckReport
-                        device={activeDevice.name}
-                        check={checks[`${activeDevice.id}:${server.name}`]}
+              <div key={server.name} className="mcp-server-entry">
+                <SettingsItemRow
+                  icon={
+                    <BrandIcon
+                      name={server.displayName ? `${server.name} ${server.displayName}` : server.name}
+                      fallback="mcp"
+                      size={18}
+                    />
+                  }
+                  title={displayName}
+                  status={statusNode}
+                  detail={server.description || undefined}
+                  active={isActiveOnDevice}
+                  tone={
+                    !server.enabled
+                      ? 'warn'
+                      : isActiveOnDevice
+                        ? 'ok'
+                        : needsKey
+                          ? 'warn'
+                          : 'default'
+                  }
+                  control={
+                    <>
+                      <Switch
+                        checked={isActiveOnDevice}
+                        ariaLabel={`Enable ${displayName}`}
+                        disabled={
+                          !activeDevice ||
+                          !devicePermitted ||
+                          !server.enabled ||
+                          turningOff !== null
+                        }
+                        onCheckedChange={(checked) => {
+                          if (!activeDevice) return
+                          if (checked) openEnableModal(server)
+                          else void handleTurnOff(server, activeDevice)
+                        }}
                       />
-                    ) : null}
-                  </div>
-                </div>
-                <ButtonGroup>
-                  {deleting === server.name ? (
-                    <>
-                      <span className="member-confirm">Delete for everyone?</span>
-                      <Button variant="danger" size="sm" disabled={deleteBusy} onClick={() => void handleDelete(server)}>
-                        {deleteBusy ? 'Deleting…' : 'Delete'}
-                      </Button>
-                      <Button variant="ghost" size="sm" disabled={deleteBusy} onClick={() => setDeleting(null)}>
-                        Cancel
-                      </Button>
+                      {primaryCta}
                     </>
-                  ) : (
-                    <>
-                      {canManageAllowlist ? (
-                        <>
-                          <Button variant="ghost" size="sm" onClick={() => setDeleting(server.name)}>
-                            Delete
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => setEditing(server)}>
-                            Edit
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => openPermitsDialog(server)}>
-                            Access
-                          </Button>
-                        </>
-                      ) : null}
-                      {activeDevice && confirmingCheck === server.name ? (
-                        <>
-                          <span className="member-confirm">Run this command once on {activeDevice.name}?</span>
-                          <Button variant="secondary" size="sm" onClick={() => void handleCheck(server, activeDevice)}>
-                            Run check
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => setConfirmingCheck(null)}>
-                            Cancel
-                          </Button>
-                        </>
-                      ) : server.hasBundle ? null : (
+                  }
+                  overflow={
+                    <DropdownMenu
+                      align="end"
+                      ariaLabel={`Actions for ${displayName}`}
+                      trigger={
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label={`More actions for ${displayName}`}
+                        >
+                          <Icon name="more-horizontal" size={15} />
+                        </Button>
+                      }
+                    >
+                      {!server.hasBundle ? (
+                        <DropdownMenuItem
                           disabled={
                             !activeDevice ||
                             !devicePermitted ||
                             !server.enabled ||
-                            checks[`${activeDevice.id}:${server.name}`] === 'busy'
+                            checkResult === 'busy'
                           }
                           onClick={() => {
                             if (!activeDevice) return
@@ -1029,97 +1068,193 @@ export function McpExtensionsGallery({
                             else void handleCheck(server, activeDevice)
                           }}
                         >
-                          Check
-                        </Button>
-                      )}
-                      <Button variant="ghost" size="sm" onClick={() => setKeyServer(server)}>
-                        Your key
-                      </Button>
-                      {isActiveOnDevice && activeDevice ? (
+                          <Icon name="activity" size={14} />
+                          <span>Test connection</span>
+                        </DropdownMenuItem>
+                      ) : null}
+                      <DropdownMenuItem onClick={() => setKeyServer(server)}>
+                        <Icon name="key" size={14} />
+                        <span>{hasPersonal ? 'Update your key…' : 'Add your key…'}</span>
+                      </DropdownMenuItem>
+                      {canManageAllowlist ? (
+                        <>
+                          <DropdownMenuItem onClick={() => openPermitsDialog(server)}>
+                            <Icon name="laptop" size={14} />
+                            <span>Device access…</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => setEditing(server)}>
+                            <Icon name="edit" size={14} />
+                            <span>Edit server…</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem danger onClick={() => setDeleting(server.name)}>
+                            <Icon name="trash" size={14} />
+                            <span>Delete server…</span>
+                          </DropdownMenuItem>
+                        </>
+                      ) : null}
+                    </DropdownMenu>
+                  }
+                />
+
+                {deleting === server.name ? (
+                  <Banner
+                    tone="danger"
+                    action={
+                      <ButtonGroup>
                         <Button
-                          variant="secondary"
+                          variant="danger"
                           size="sm"
-                          disabled={turningOff !== null}
-                          onClick={() => void handleTurnOff(server, activeDevice)}
+                          disabled={deleteBusy}
+                          onClick={() => void handleDelete(server)}
                         >
-                          {turningOff === server.name ? 'Turning off…' : 'Turn off'}
+                          {deleteBusy ? 'Deleting…' : 'Delete server'}
                         </Button>
-                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={deleteBusy}
+                          onClick={() => setDeleting(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </ButtonGroup>
+                    }
+                  >
+                    Delete <strong>{displayName}</strong> for everyone in this workspace?
+                  </Banner>
+                ) : null}
+
+                {activeDevice && confirmingCheck === server.name ? (
+                  <Banner
+                    tone="accent"
+                    action={
+                      <ButtonGroup>
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={!activeDevice || !devicePermitted || !server.enabled}
-                          onClick={() => openEnableModal(server)}
+                          onClick={() => void handleCheck(server, activeDevice)}
                         >
-                          Turn on
+                          Run check
                         </Button>
-                      )}
-                    </>
-                  )}
-                </ButtonGroup>
-              </li>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setConfirmingCheck(null)}
+                        >
+                          Cancel
+                        </Button>
+                      </ButtonGroup>
+                    }
+                  >
+                    Run this server command once on <strong>{activeDevice.name}</strong> to test it?
+                  </Banner>
+                ) : null}
+
+                {activeDevice && !devicePermitted ? (
+                  <div className="mcp-gallery-permit-note">
+                    {canManageAllowlist
+                      ? `Not allowed on ${activeDevice.name} yet. Choose Device access in the menu to allow it.`
+                      : `Not allowed on ${activeDevice.name}. Ask an owner or admin for access.`}
+                  </div>
+                ) : null}
+
+                {activeDevice ? (
+                  <McpCheckReport device={activeDevice.name} check={checkResult} />
+                ) : null}
+
+                {commandSummary ? (
+                  <FoldedSection
+                    title="Command details"
+                    icon="terminal"
+                    summary={server.name}
+                    className="mcp-cmd-folded"
+                  >
+                    <code className="settings-code-block">{commandSummary}</code>
+                    {server.bundleSizeBytes ? (
+                      <span className="muted small">
+                        Slug: <code>{server.name}</code> · {formatByteSize(server.bundleSizeBytes)}{' '}
+                        bundle
+                      </span>
+                    ) : (
+                      <span className="muted small">
+                        Slug: <code>{server.name}</code>
+                      </span>
+                    )}
+                  </FoldedSection>
+                ) : null}
+              </div>
             )
           })}
-        </ul>
+        </div>
       )}
 
       {canManageAllowlist ? (
-        <div className="settings-stack-sm">
-          <ButtonGroup>
-            <Button
-              variant={servers.length === 0 ? 'primary' : 'secondary'}
-              aria-expanded={showAdd}
-              onClick={() => setAdding(!showAdd)}
-            >
-              {showAdd ? 'Done adding' : 'Add MCP servers'}
-            </Button>
-          </ButtonGroup>
-          {showAdd ? (
-            <div className="settings-stack">
-              <McpStarterCatalogGrid
-                existingSlugs={existingSlugs}
-                busySlug={starterBusySlug}
-                onAdd={(item) => void handleAddStarter(item)}
-              />
-              <Field
-                label="Or paste a config"
-                hint="The JSON block most MCP servers give you, starting with mcpServers. You can check it before anything is added."
-                htmlFor="mcp-paste"
+        <Dialog
+          open={adding}
+          onOpenChange={setAdding}
+          title="Add MCP servers"
+          description="Pick a ready-made starter, paste mcpServers JSON, or drop an .mcpb bundle."
+          size="lg"
+          footer={
+            <ButtonGroup align="between" className="mcp-add-dialog-footer">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setAdding(false)
+                  setEditing('new')
+                }}
               >
-                <textarea
-                  id="mcp-paste"
-                  rows={3}
-                  spellCheck={false}
-                  placeholder='{ "mcpServers": { "example": { "url": "https://example.com/mcp" } } }'
-                  value={pasted}
-                  onChange={(e) => setPasted(e.target.value)}
-                />
-              </Field>
-              <ButtonGroup>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!pasted.trim() || stagedPreviewBusy || stagedSaveBusy}
-                  onClick={() => {
-                    handleDropzoneFileSelected(new File([pasted], 'Pasted config'))
-                    setPasted('')
-                  }}
-                >
-                  Check config
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => setEditing('new')}>
-                  Enter a command or address instead
-                </Button>
-              </ButtonGroup>
-              <McpbDropzone
-                busy={stagedPreviewBusy}
-                disabled={stagedSaveBusy}
-                maxBytes={DEFAULT_MCPB_MAX_BYTES}
-                onFileSelected={handleDropzoneFileSelected}
+                Enter a command or address instead
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setAdding(false)}>
+                Done
+              </Button>
+            </ButtonGroup>
+          }
+        >
+          <div className="settings-stack">
+            <McpStarterCatalogGrid
+              existingSlugs={existingSlugs}
+              busySlug={starterBusySlug}
+              onAdd={(item) => void handleAddStarter(item)}
+            />
+            <Field
+              label="Or paste a config"
+              hint="The JSON block starting with mcpServers. Review before anything is added."
+              htmlFor="mcp-paste"
+            >
+              <textarea
+                id="mcp-paste"
+                rows={3}
+                spellCheck={false}
+                placeholder='{ "mcpServers": { "example": { "url": "https://example.com/mcp" } } }'
+                value={pasted}
+                onChange={(e) => setPasted(e.target.value)}
               />
-            </div>
-          ) : null}
-        </div>
+            </Field>
+            <ButtonGroup>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!pasted.trim() || stagedPreviewBusy || stagedSaveBusy}
+                onClick={() => {
+                  handleDropzoneFileSelected(new File([pasted], 'Pasted config'))
+                  setPasted('')
+                }}
+              >
+                Check config
+              </Button>
+            </ButtonGroup>
+            <McpbDropzone
+              busy={stagedPreviewBusy}
+              disabled={stagedSaveBusy}
+              maxBytes={DEFAULT_MCPB_MAX_BYTES}
+              onFileSelected={handleDropzoneFileSelected}
+            />
+          </div>
+        </Dialog>
       ) : null}
 
       {activeStagedFile ? (
@@ -1643,6 +1778,6 @@ export function McpExtensionsGallery({
           </form>
         ) : null}
       </Dialog>
-    </SectionCard>
+    </SettingsGroup>
   )
 }

@@ -47,8 +47,10 @@ export type AddModelsStep =
       kind?: LocalProviderKind
       server?: DeviceLocalProvider
       models?: string[]
+      presetId?: string
+      presetAddress?: string
     }
-  | { step: 'key'; provider?: string }
+  | { step: 'key'; provider?: string; envVar?: string }
   | { step: 'chatgpt'; deviceId?: string }
 
 /** Human message for a failed change to a model server or API key. */
@@ -207,8 +209,10 @@ function ServerForm({
   const { server } = step
   const [deviceId, setDeviceId] = useState(step.deviceId ?? firstComputer(devices))
   const [kind, setKind] = useState<LocalProviderKind>(server?.kind ?? step.kind ?? 'ollama')
-  const [id, setId] = useState(server?.kind === 'custom' ? server.provider : '')
-  const [address, setAddress] = useState(server?.baseUrl ?? '')
+  const [id, setId] = useState(
+    server?.kind === 'custom' ? server.provider : (step.presetId ?? ''),
+  )
+  const [address, setAddress] = useState(server?.baseUrl ?? step.presetAddress ?? '')
   const [modelsText, setModelsText] = useState((step.models ?? server?.models ?? []).join('\n'))
   const [apiKey, setApiKey] = useState('')
   const [clearApiKey, setClearApiKey] = useState(false)
@@ -545,10 +549,12 @@ function KeyForm({
   onStep,
   onSaved,
 }: AddModelsDialogProps & { step: Extract<AddModelsStep, { step: 'key' }> }) {
-  const [choice, setChoice] = useState(step.provider ?? 'openai')
-  const [otherId, setOtherId] = useState('')
+  const initialKnown =
+    !step.provider || Object.hasOwn(KEY_PROVIDERS, step.provider)
+  const [choice, setChoice] = useState(initialKnown ? (step.provider ?? 'openai') : '')
+  const [otherId, setOtherId] = useState(initialKnown ? '' : (step.provider ?? ''))
   const [secret, setSecret] = useState('')
-  const [envVar, setEnvVar] = useState('')
+  const [envVar, setEnvVar] = useState(step.envVar ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 

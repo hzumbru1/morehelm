@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, FormEvent } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Role, SessionUser } from '@morehelm/shared'
 import { safeHttpUrl } from '@morehelm/shared'
 import {
@@ -76,6 +76,7 @@ import {
   ButtonGroup,
   DataTable,
   EmptyState,
+  Icon,
   SectionCard,
   Switch,
   Tabs,
@@ -83,6 +84,13 @@ import {
   TabsTrigger,
   Tag,
 } from '../ui/index.js'
+import {
+  filterSettingsSearch,
+  isSettingsSearchShortcut,
+  type AccountSubTab,
+  type SettingsSearchEntry,
+  type ToolsSubTab,
+} from '../settings-search.js'
 import { Hint } from './Hint.js'
 import { AccountPanel } from './Account.js'
 import { AuditPanel } from './Audit.js'
@@ -339,6 +347,23 @@ export function SettingsPanel({
   useEffect(() => {
     if (initialWorkspaceTab !== undefined) setWorkspaceTab(initialWorkspaceTab)
   }, [initialWorkspaceTab])
+
+  const [accountSubTab, setAccountSubTab] = useState<AccountSubTab>('preferences')
+  const [toolsSubTab, setToolsSubTab] = useState<ToolsSubTab | undefined>(
+    stagedMcpbFile ? 'mcp' : undefined,
+  )
+
+  // Instant Settings search (`/` or Cmd/Ctrl+F)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
+  const [searchActiveIdx, setSearchActiveIdx] = useState(0)
+  const [jumpTarget, setJumpTarget] = useState<{ entry: SettingsSearchEntry; seq: number } | null>(
+    null,
+  )
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const mobileSearchInputRef = useRef<HTMLInputElement | null>(null)
+  const searchBoxRef = useRef<HTMLDivElement | null>(null)
 
   // MoreHelm Desktop native shell preferences (loaded only inside Tauri).
   const [desktopAutostart, setDesktopAutostart] = useState(false)
@@ -773,7 +798,12 @@ export function SettingsPanel({
   }
 
   const addForm = (
-    <form className="member-form" onSubmit={handleAdd} aria-label="Add a member">
+    <form
+      id="settings-members-add"
+      className="member-form"
+      onSubmit={handleAdd}
+      aria-label="Add a member"
+    >
       <div className="field">
         <label htmlFor="settings-member-email">Email</label>
         <input
@@ -972,6 +1002,7 @@ export function SettingsPanel({
       ) : null}
 
       {!error && members !== null && members.length > 0 ? (
+        <div id="settings-members-list" className="settings-anchor">
         <DataTable ariaLabel="Workspace members">
           <thead>
             <tr>
@@ -1194,6 +1225,7 @@ export function SettingsPanel({
             })}
           </tbody>
         </DataTable>
+        </div>
       ) : null}
       <DeviceRegistrationSection />
     </>
@@ -1243,14 +1275,20 @@ export function SettingsPanel({
               </Hint>
               .
             </p>
-            <InstanceSettingsForm
-              settings={instanceSettings}
-              onSaved={handleInstanceSaved}
-              onForbidden={handleInstanceForbidden}
-            />
+            <div id="instance-settings-form" className="settings-anchor">
+              <InstanceSettingsForm
+                settings={instanceSettings}
+                onSaved={handleInstanceSaved}
+                onForbidden={handleInstanceForbidden}
+              />
+            </div>
             <InstanceAdminsSection currentUserId={currentUserId} />
-            <BackupRestoreSection />
-            <InstanceRuntime settings={instanceSettings} refreshKey={systemKey} />
+            <div id="instance-backup" className="settings-anchor">
+              <BackupRestoreSection />
+            </div>
+            <div id="instance-runtime" className="settings-anchor">
+              <InstanceRuntime settings={instanceSettings} refreshKey={systemKey} />
+            </div>
           </>
         ) : instanceLoading ? (
           <p className="empty-hint">Loading instance settings…</p>
@@ -1263,8 +1301,133 @@ export function SettingsPanel({
 
   const settingsBodyRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
-    if (settingsBodyRef.current) settingsBodyRef.current.scrollTop = 0
-  }, [tab, workspaceTab])
+    if (!jumpTarget && settingsBodyRef.current) settingsBodyRef.current.scrollTop = 0
+  }, [tab, workspaceTab, jumpTarget])
+
+  const searchResults = filterSettingsSearch(searchQuery, {
+    canManageMembers,
+    canSeeInstance: canSeeInstanceTab,
+    isDesktop: desktopApp,
+  })
+
+  useEffect(() => {
+    setSearchActiveIdx(0)
+  }, [searchQuery])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (
+        isSettingsSearchShortcut({
+          key: event.key,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          targetTagName: target?.tagName,
+          targetContentEditable: target?.isContentEditable,
+        })
+      ) {
+        event.preventDefault()
+        if (window.matchMedia('(max-width: 760px)').matches) {
+          setMobileSearchOpen(true)
+          window.requestAnimationFrame(() => mobileSearchInputRef.current?.focus())
+        } else {
+          searchInputRef.current?.focus()
+          searchInputRef.current?.select()
+        }
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
+        setSearchOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => document.removeEventListener('mousedown', onPointerDown)
+  }, [searchOpen])
+
+  function handleJumpToSetting(entry: SettingsSearchEntry) {
+    selectTab(entry.tab)
+    if (entry.tab === 'account' && entry.subTab) {
+      setAccountSubTab(entry.subTab as AccountSubTab)
+    } else if (entry.tab === 'tools' && entry.subTab) {
+      setToolsSubTab(entry.subTab as ToolsSubTab)
+    } else if (entry.tab === 'workspace' && entry.subTab) {
+      setWorkspaceTab(entry.subTab as WorkspaceTab)
+    }
+    setSearchQuery('')
+    setSearchOpen(false)
+    setMobileSearchOpen(false)
+    setJumpTarget((prev) => ({ entry, seq: (prev?.seq ?? 0) + 1 }))
+  }
+
+  useEffect(() => {
+    if (!jumpTarget) return
+    const { entry } = jumpTarget
+    let clearTimer: number | undefined
+    const runTimer = window.setTimeout(() => {
+      const target = document.getElementById(entry.targetId)
+      if (!target) return
+      // Auto-open any FoldedSection or <details> containing or targeted by the match.
+      if (entry.foldedSectionId) {
+        const folded = document.getElementById(entry.foldedSectionId)
+        const trigger = folded?.querySelector<HTMLButtonElement>(
+          '.ui-folded-trigger[aria-expanded="false"]',
+        )
+        trigger?.click()
+      }
+      const ancestorFolded = target.closest('.ui-folded')
+      ancestorFolded
+        ?.querySelector<HTMLButtonElement>('.ui-folded-trigger[aria-expanded="false"]')
+        ?.click()
+      const ancestorDetails = target.closest('details')
+      if (ancestorDetails && !ancestorDetails.open) ancestorDetails.open = true
+
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      target.classList.remove('ui-settings-target-pulse')
+      void target.offsetWidth
+      target.classList.add('ui-settings-target-pulse')
+      clearTimer = window.setTimeout(() => {
+        target.classList.remove('ui-settings-target-pulse')
+      }, 1300)
+    }, 60)
+    return () => {
+      window.clearTimeout(runTimer)
+      if (clearTimer !== undefined) window.clearTimeout(clearTimer)
+    }
+  }, [jumpTarget])
+
+  function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setSearchQuery('')
+      setSearchOpen(false)
+      setMobileSearchOpen(false)
+      event.currentTarget.blur()
+      return
+    }
+    if (searchResults.length === 0) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setSearchOpen(true)
+      setSearchActiveIdx((idx) => (idx + 1) % searchResults.length)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setSearchOpen(true)
+      setSearchActiveIdx((idx) => (idx - 1 + searchResults.length) % searchResults.length)
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      const chosen = searchResults[searchActiveIdx] ?? searchResults[0]
+      if (chosen) handleJumpToSetting(chosen)
+    }
+  }
 
   const headerDetail =
     tab === 'account'
@@ -1298,13 +1461,49 @@ export function SettingsPanel({
   const refreshLabel =
     refreshing && (tab === 'instance' ? instanceSettings : members) ? 'Refreshing…' : 'Refresh'
 
+  const searchResultsDropdown =
+    searchOpen && searchQuery.trim().length > 0 ? (
+      <div
+        className="settings-search-results"
+        role="listbox"
+        aria-label="Matching settings"
+      >
+        {searchResults.length === 0 ? (
+          <div className="settings-search-empty muted small">
+            No settings match &ldquo;{searchQuery.trim()}&rdquo;
+          </div>
+        ) : (
+          searchResults.slice(0, 8).map((entry, idx) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="option"
+              aria-selected={idx === searchActiveIdx}
+              className={
+                idx === searchActiveIdx
+                  ? 'settings-search-result settings-search-result-active'
+                  : 'settings-search-result'
+              }
+              onMouseEnter={() => setSearchActiveIdx(idx)}
+              onClick={() => handleJumpToSetting(entry)}
+            >
+              <span className="settings-search-result-head">
+                <span className="settings-search-result-title">{entry.title}</span>
+                <span className="settings-search-result-path">
+                  {entry.subTabLabel ? `${entry.tabLabel} · ${entry.subTabLabel}` : entry.tabLabel}
+                </span>
+              </span>
+              <span className="settings-search-result-sub">{entry.subtitle}</span>
+            </button>
+          ))
+        )}
+      </div>
+    ) : null
+
   return (
     <section className="drawer settings-drawer" aria-label="Settings">
       <div className="drawer-header view-header">
-        <strong>
-          Settings{' '}
-          <Hint text="Account: appearance, default model, password, 2FA, sessions, custom instructions and memory. People: who belongs to this workspace and their roles (owners and admins only). Providers & models: each computer's models, local model servers and the stored provider API keys (owners and admins only). Apps & tools: apps, MCP servers, skills and plugins your agents can use. Workspace: this workspace's monthly token quota, SSO defaults and audit log. Instance: this server's SSO, audit retention, updates and provisioning images — offered only to the instance admin." />
-        </strong>
+        <strong>Settings</strong>
         <span className="muted small">{headerDetail}</span>
         <Tabs
           value={tab}
@@ -1317,7 +1516,8 @@ export function SettingsPanel({
               title="Appearance, default model, password, 2FA, sessions, custom instructions and memory"
               onClick={() => selectTab('account')}
             >
-              Account
+              <Icon name="user" size={14} />
+              <span>Account</span>
             </TabsTrigger>
             {canManageMembers ? (
               <TabsTrigger
@@ -1325,7 +1525,8 @@ export function SettingsPanel({
                 title="Workspace members, roles and invitations"
                 onClick={() => selectTab('members')}
               >
-                People
+                <Icon name="users" size={14} />
+                <span>People</span>
               </TabsTrigger>
             ) : null}
             {canManageMembers ? (
@@ -1334,7 +1535,8 @@ export function SettingsPanel({
                 title="Models on each computer, local model servers and stored provider API keys"
                 onClick={() => selectTab('providers')}
               >
-                Providers &amp; models
+                <Icon name="cpu" size={14} />
+                <span>Providers &amp; models</span>
               </TabsTrigger>
             ) : null}
             <TabsTrigger
@@ -1342,7 +1544,8 @@ export function SettingsPanel({
               title="Apps, MCP servers, skills and plugins your agents can use"
               onClick={() => selectTab('tools')}
             >
-              Apps &amp; tools
+              <Icon name="plug" size={14} />
+              <span>Apps &amp; tools</span>
             </TabsTrigger>
             {canManageMembers ? (
               <TabsTrigger
@@ -1350,7 +1553,8 @@ export function SettingsPanel({
                 title="This workspace's token quota, SSO defaults and audit log"
                 onClick={() => selectTab('workspace')}
               >
-                Workspace
+                <Icon name="shield" size={14} />
+                <span>Workspace</span>
               </TabsTrigger>
             ) : null}
             {canSeeInstanceTab ? (
@@ -1359,7 +1563,8 @@ export function SettingsPanel({
                 title="SSO, audit retention and provisioning for this server (instance admin only)"
                 onClick={() => selectTab('instance')}
               >
-                Instance
+                <Icon name="server" size={14} />
+                <span>Instance</span>
               </TabsTrigger>
             ) : null}
             {desktopApp ? (
@@ -1368,13 +1573,72 @@ export function SettingsPanel({
                 title="MoreHelm Desktop launch behavior, global keyboard shortcuts, and signed updates"
                 onClick={() => selectTab('desktop')}
               >
-                Desktop
+                <Icon name="laptop" size={14} />
+                <span>Desktop</span>
               </TabsTrigger>
             ) : null}
           </TabsList>
         </Tabs>
         <span className="spacer" />
+        <div ref={searchBoxRef} className="settings-search-wrap">
+          <div className="settings-search-field">
+            <Icon name="search" size={14} className="settings-search-icon" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="settings-search-input"
+              placeholder="Search settings…"
+              aria-label="Search settings"
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(event) => {
+                setSearchQuery(event.target.value)
+                setSearchOpen(true)
+              }}
+              onKeyDown={handleSearchKeyDown}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className="settings-search-clear"
+                aria-label="Clear settings search"
+                onClick={() => {
+                  setSearchQuery('')
+                  searchInputRef.current?.focus()
+                }}
+              >
+                <Icon name="x" size={13} />
+              </button>
+            ) : (
+              <kbd className="settings-search-kbd" aria-hidden="true">
+                /
+              </kbd>
+            )}
+          </div>
+          {searchResultsDropdown}
+        </div>
         <div className="drawer-header-actions">
+          <button
+            type="button"
+            className="ghost settings-search-mobile-btn"
+            aria-label="Search settings"
+            aria-expanded={mobileSearchOpen}
+            onClick={() => {
+              setMobileSearchOpen((open) => {
+                const next = !open
+                if (next) {
+                  setSearchOpen(true)
+                  window.requestAnimationFrame(() => mobileSearchInputRef.current?.focus())
+                } else {
+                  setSearchQuery('')
+                  setSearchOpen(false)
+                }
+                return next
+              })
+            }}
+          >
+            <Icon name="search" size={16} />
+          </button>
           {!(tab === 'account' || (tab === 'workspace' && workspaceTab === 'audit')) ? (
             <button
               type="button"
@@ -1429,31 +1693,72 @@ export function SettingsPanel({
       </div>
 
       <div className="settings-body" ref={settingsBodyRef}>
+        {mobileSearchOpen ? (
+          <div className="settings-search-mobile-bar">
+            <div className="settings-search-field">
+              <Icon name="search" size={14} className="settings-search-icon" />
+              <input
+                ref={mobileSearchInputRef}
+                type="search"
+                className="settings-search-input"
+                placeholder="Search settings…"
+                aria-label="Search settings"
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(event) => {
+                  setSearchQuery(event.target.value)
+                  setSearchOpen(true)
+                }}
+                onKeyDown={handleSearchKeyDown}
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  className="settings-search-clear"
+                  aria-label="Clear settings search"
+                  onClick={() => {
+                    setSearchQuery('')
+                    mobileSearchInputRef.current?.focus()
+                  }}
+                >
+                  <Icon name="x" size={13} />
+                </button>
+              ) : null}
+            </div>
+            {searchResultsDropdown}
+          </div>
+        ) : null}
         {tab === 'account' ? (
           <AccountPanel
             embedded
             session={session}
+            activeSubTab={accountSubTab}
+            onSubTabChange={setAccountSubTab}
             onClose={onClose}
             onSignedOut={() => onSignedOut?.()}
             onSessionChanged={(nextSession) => onAccountSessionChanged?.(nextSession)}
           />
         ) : tab === 'desktop' && desktopApp ? (
-          <DesktopPrefsCard
-            autostartEnabled={desktopAutostart}
-            loading={desktopPrefsLoading}
-            onToggleAutostart={handleToggleDesktopAutostart}
-            shortcuts={desktopShortcuts}
-            onSaveShortcuts={handleSaveDesktopShortcuts}
-            onResetShortcuts={handleResetDesktopShortcuts}
-            onCheckUpdates={handleCheckDesktopUpdates}
-            onInstallUpdate={() => installDesktopUpdate()}
-            availableUpdate={availableUpdate}
-          />
+          <div id="desktop-prefs" className="settings-anchor">
+            <DesktopPrefsCard
+              autostartEnabled={desktopAutostart}
+              loading={desktopPrefsLoading}
+              onToggleAutostart={handleToggleDesktopAutostart}
+              shortcuts={desktopShortcuts}
+              onSaveShortcuts={handleSaveDesktopShortcuts}
+              onResetShortcuts={handleResetDesktopShortcuts}
+              onCheckUpdates={handleCheckDesktopUpdates}
+              onInstallUpdate={() => installDesktopUpdate()}
+              availableUpdate={availableUpdate}
+            />
+          </div>
         ) : tab === 'tools' ? (
           <AppsTools
             currentUserId={currentUserId}
             canManage={canManageMembers}
             refreshKey={providersKey}
+            activeSubTab={toolsSubTab}
+            onSubTabChange={setToolsSubTab}
             stagedMcpbFile={stagedMcpbFile}
             onStagedMcpbConsumed={onStagedMcpbConsumed}
             onMakeSkill={onMakeSkill}
@@ -1508,31 +1813,41 @@ export function SettingsPanel({
               </TabsList>
             </Tabs>
             {workspaceTab === 'quota' ? (
-              <QuotaSettingsSection refreshKey={quotaKey} />
+              <div id="workspace-quota" className="settings-anchor">
+                <QuotaSettingsSection refreshKey={quotaKey} />
+              </div>
             ) : workspaceTab === 'governance' ? (
               <OrgGovernancePanel refreshKey={governanceKey} />
             ) : workspaceTab === 'sso' ? (
-              <OrgOidcSettingsSection refreshKey={ssoKey} />
+              <div id="workspace-sso" className="settings-anchor">
+                <OrgOidcSettingsSection refreshKey={ssoKey} />
+              </div>
             ) : workspaceTab === 'scim' ? (
-              <ScimProvisioningPanel refreshKey={scimKey} />
+              <div id="workspace-scim" className="settings-anchor">
+                <ScimProvisioningPanel refreshKey={scimKey} />
+              </div>
             ) : (
-              <AuditPanel embedded onClose={() => setWorkspaceTab('quota')} />
+              <div id="workspace-audit" className="settings-anchor">
+                <AuditPanel embedded onClose={() => setWorkspaceTab('quota')} />
+              </div>
             )}
           </>
         ) : canManageMembers ? (
           membersContent
         ) : desktopApp ? (
-          <DesktopPrefsCard
-            autostartEnabled={desktopAutostart}
-            loading={desktopPrefsLoading}
-            onToggleAutostart={handleToggleDesktopAutostart}
-            shortcuts={desktopShortcuts}
-            onSaveShortcuts={handleSaveDesktopShortcuts}
-            onResetShortcuts={handleResetDesktopShortcuts}
-            onCheckUpdates={handleCheckDesktopUpdates}
-            onInstallUpdate={() => installDesktopUpdate()}
-            availableUpdate={availableUpdate}
-          />
+          <div id="desktop-prefs" className="settings-anchor">
+            <DesktopPrefsCard
+              autostartEnabled={desktopAutostart}
+              loading={desktopPrefsLoading}
+              onToggleAutostart={handleToggleDesktopAutostart}
+              shortcuts={desktopShortcuts}
+              onSaveShortcuts={handleSaveDesktopShortcuts}
+              onResetShortcuts={handleResetDesktopShortcuts}
+              onCheckUpdates={handleCheckDesktopUpdates}
+              onInstallUpdate={() => installDesktopUpdate()}
+              availableUpdate={availableUpdate}
+            />
+          </div>
         ) : (
           instanceContent
         )}

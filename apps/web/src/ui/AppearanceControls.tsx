@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { ACCENT_PRESETS, normalizeHex } from '../theme/themeEngine.js'
 import type { SurfaceMode } from '../theme/themeEngine.js'
+import { Icon, type IconName } from './Icon.js'
 
 export interface AppearanceControlsProps {
   mode: SurfaceMode
@@ -10,10 +11,10 @@ export interface AppearanceControlsProps {
   className?: string
 }
 
-const SURFACE_OPTIONS: readonly { id: SurfaceMode; label: string }[] = [
-  { id: 'dark', label: 'Dark' },
-  { id: 'oled', label: 'OLED' },
-  { id: 'light', label: 'Light' },
+const SURFACE_OPTIONS: readonly { id: SurfaceMode; label: string; icon: IconName }[] = [
+  { id: 'dark', label: 'Dark', icon: 'moon' },
+  { id: 'oled', label: 'OLED', icon: 'contrast' },
+  { id: 'light', label: 'Light', icon: 'sun' },
 ]
 
 function resolveDisplayHex(accent: string): string {
@@ -75,7 +76,8 @@ export function AppearanceControls({
                 }
                 onClick={() => onChange(option.id, accent)}
               >
-                {option.label}
+                <Icon name={option.icon} size={14} />
+                <span>{option.label}</span>
               </button>
             )
           })}
