@@ -446,3 +446,266 @@
     font-size: 11.5px;
   }
 }
+
+
+/* ============================================================================
+ * Wave 8B: Live Team + AI Co-Editing, Multi-Sheet Tabs & Native Office Export
+ * ============================================================================ */
+
+.artifact-collab-ai-peers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.artifact-collab-ai-peer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.artifact-collab-ai-activity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.artifact-collab-live-bar {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+
+.artifact-collab-live-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.artifact-collab-live-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.artifact-collab-live-hint {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.artifact-collab-live-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.artifact-collab-live-input {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.artifact-collab-ai-banner {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--layer-02);
+  color: var(--text);
+  min-width: 0;
+}
+
+.artifact-collab-ai-banner-applied {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+}
+
+.artifact-collab-ai-banner-conflict {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.artifact-collab-ai-banner-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.artifact-collab-ai-banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.artifact-collab-ai-banner-copy {
+  color: var(--text);
+  min-width: 0;
+}
+
+.artifact-collab-ai-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.artifact-comments-ai-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+/* -- Multi-sheet workbook tab bar & AI cell highlight -- */
+
+.studio-sheet-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.studio-sheet-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  min-height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+
+.studio-sheet-tab:hover {
+  color: var(--text);
+  background: var(--layer-hover);
+}
+
+.studio-sheet-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.studio-sheet-tab.active {
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.studio-sheet-tab-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  min-height: 28px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+
+.studio-sheet-tab-add:hover {
+  color: var(--text);
+  border-color: var(--accent-border);
+  background: var(--layer-hover);
+}
+
+.sheet-grid td.sheet-cell-ai-peer {
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* -- Per-view live collaborator / AI presence strips (Document, Slides, App, 3D) -- */
+
+.artifact-view-peer-strip,
+.slides-peer-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  min-width: 0;
+}
+
+.slides-peer-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--layer-02);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.slides-peer-jump:hover {
+  border-color: var(--accent-border);
+  background: var(--layer-hover);
+}
+
+.model3d-collab-strip {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.model3d-collab-strip .artifact-collab-bar {
+  border-radius: var(--radius-md);
+}
