@@ -279,12 +279,16 @@ export function beginOAuthConnect(input: {
   url.searchParams.set('state', state)
   url.searchParams.set('code_challenge', codeChallenge)
   url.searchParams.set('code_challenge_method', 'S256')
+  if (input.app.mcp_url) {
+    // RFC 8707 resource indicator pins tokens strictly to the target Remote MCP server.
+    url.searchParams.set('resource', input.app.mcp_url)
+  }
   if (input.app.provider === 'microsoft') {
     url.searchParams.set('response_mode', 'query')
   } else if (input.app.provider === 'google') {
     url.searchParams.set('access_type', 'offline')
     url.searchParams.set('prompt', 'consent')
-  } else if (input.app.provider === 'notion') {
+  } else if (input.app.provider === 'notion' && !input.app.mcp_url) {
     url.searchParams.set('owner', 'user')
   }
 
@@ -349,12 +353,16 @@ export async function beginOAuthConnectDb(
   url.searchParams.set('state', state)
   url.searchParams.set('code_challenge', codeChallenge)
   url.searchParams.set('code_challenge_method', 'S256')
+  if (input.app.mcp_url) {
+    // RFC 8707 resource indicator pins tokens strictly to the target Remote MCP server.
+    url.searchParams.set('resource', input.app.mcp_url)
+  }
   if (input.app.provider === 'microsoft') {
     url.searchParams.set('response_mode', 'query')
   } else if (input.app.provider === 'google') {
     url.searchParams.set('access_type', 'offline')
     url.searchParams.set('prompt', 'consent')
-  } else if (input.app.provider === 'notion') {
+  } else if (input.app.provider === 'notion' && !input.app.mcp_url) {
     url.searchParams.set('owner', 'user')
   }
   return { authorizeUrl: url.toString(), state }
@@ -462,7 +470,7 @@ async function postTokenForm(
     } catch {
       throw new ConflictError('stored OAuth client secret could not be decrypted; re-save the app')
     }
-    if (app.provider === 'notion') {
+    if (app.provider === 'notion' && !app.mcp_url) {
       headers.authorization = `Basic ${Buffer.from(`${app.client_id}:${secret}`, 'utf8').toString('base64')}`
       headers['content-type'] = 'application/json'
       const jsonPayload: Record<string, string> = {}
@@ -565,6 +573,9 @@ export async function exchangeOAuthCode(
     redirect_uri: input.redirectUri,
     code_verifier: input.codeVerifier,
   })
+  if (input.app.mcp_url) {
+    form.set('resource', input.app.mcp_url)
+  }
   const token = await postTokenForm(input.app, form, input.fetchFn)
   if (oauthRefreshEpoch !== startEpoch) {
     throw new ConflictError('OAuth authorization was invalidated; please reconnect')
@@ -757,6 +768,9 @@ export async function getFreshOAuthAccessToken(
       client_id: app.client_id,
       refresh_token: refreshToken,
     })
+    if (app.mcp_url) {
+      form.set('resource', app.mcp_url)
+    }
     const token = await postTokenForm(app, form, input.fetchFn)
     if (oauthRefreshEpoch !== startEpoch) {
       throw new ConflictError('OAuth token refresh was invalidated; please retry')

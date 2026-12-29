@@ -164,6 +164,7 @@ export const AUDIT_ACTIONS = {
   activepiecesConnectionDelete: 'activepieces.connection.delete',
   activepiecesConnectionProbe: 'activepieces.connection.probe',
   oauthConnectorAppUpsert: 'oauth_connector.app.upsert',
+  oauthConnectorDcrRegister: 'oauth_connector.dcr_register',
   oauthConnectorAppDelete: 'oauth_connector.app.delete',
   oauthConnectorConnect: 'oauth_connector.connect',
   oauthConnectorDisconnect: 'oauth_connector.disconnect',

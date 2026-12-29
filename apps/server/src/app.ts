@@ -842,7 +842,10 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerUsageRoutes(instance, db)
     registerContextInspectorRoutes(instance, db)
     registerActivepiecesRoutes(instance, db)
-    registerOAuthConnectorRoutes(instance, db, { acpSessionPool })
+    registerOAuthConnectorRoutes(instance, db, {
+      acpSessionPool,
+      isRestoring: isRestoringBackup,
+    })
     registerToolSearchRoutes(instance, db)
     registerMcpImportRoutes(instance, db)
     registerWebSearchRoutes(instance, db, { enforceLegalAcceptance })

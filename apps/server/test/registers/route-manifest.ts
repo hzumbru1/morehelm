@@ -545,6 +545,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/oauth-connectors.ts
   session('GET', '/api/oauth-connectors', 'List org-managed OAuth apps (no secrets) and the caller\'s own connection status.'),
   session('POST', '/api/oauth-connectors/apps', 'Create an org-managed OAuth 2.1 + PKCE connector app; owners/admins only.', ['org-admin']),
+  session('POST', '/api/oauth-connectors/register-mcp', 'Discover and register a Remote MCP OAuth 2.1 client via RFC 9728/8414/7591 DCR; owners/admins only, rate-limited, SSRF-hardened, and audited.', ['org-admin']),
   session('PUT', '/api/oauth-connectors/apps/:id', 'Update an org-managed OAuth connector app; owners/admins only.', ['org-admin']),
   session('DELETE', '/api/oauth-connectors/apps/:id', 'Delete an org-managed OAuth connector app; owners/admins only.', ['org-admin']),
   session('POST', '/api/oauth-connectors/apps/:id/connect', 'Start a PKCE S256 OAuth authorization flow bound to the signed-in caller.'),

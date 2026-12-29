@@ -3,6 +3,7 @@
  *
  * - `GET    /api/oauth-connectors`                    org members see apps + their own connection status
  * - `POST   /api/oauth-connectors/apps`               org owners/admins register an OAuth app
+ * - `POST   /api/oauth-connectors/register-mcp`       org owners/admins 1-click register a Remote MCP app via OAuth 2.1 DCR
  * - `PUT    /api/oauth-connectors/apps/:id`           org owners/admins update an OAuth app
  * - `DELETE /api/oauth-connectors/apps/:id`           org owners/admins delete an OAuth app
  * - `POST   /api/oauth-connectors/apps/:id/connect`   member starts PKCE S256 OAuth flow
@@ -11,7 +12,7 @@
  * - `DELETE /api/oauth-connectors/apps/:id/connections/:userId` org owners/admins disconnect a member's sealed tokens (disconnect-only)
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { isNativeOAuthConnectorProvider } from '@morehelm/shared'
+import { isNativeOAuthConnectorProvider, trimEndChars } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -19,10 +20,17 @@ import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
+  HttpError,
   NotFoundError,
   requireSession,
   sendError,
 } from '../tenancy.js'
+import {
+  DcrUnsupportedError,
+  discoverAndRegisterMcpOAuth,
+  inferMcpConnectorMetadata,
+} from '../oauth-dcr.js'
+import { SsrfResponseTooLargeError, type DnsLookupFn } from '../ssrf.js'
 import {
   OAUTH_CONNECTOR_CALLBACK_PATH,
   beginOAuthConnectDb,
@@ -46,10 +54,32 @@ import type { AcpSessionPool } from '../acp/session-pool.js'
 import { resolveHubOrigin } from './chat.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
+const ALLOWED_OAUTH_PROVIDERS: ReadonlySet<string> = new Set<OAuthConnectorProvider>([
+  'microsoft',
+  'google',
+  'github',
+  'slack',
+  'notion',
+  'linear',
+  'generic',
+])
+
+function resolveDcrProvider(
+  raw: unknown,
+  fallback: OAuthConnectorProvider,
+): OAuthConnectorProvider {
+  if (typeof raw !== 'string') return fallback
+  const normalized = raw.trim().toLowerCase()
+  return ALLOWED_OAUTH_PROVIDERS.has(normalized)
+    ? (normalized as OAuthConnectorProvider)
+    : fallback
+}
 
 export interface OAuthConnectorRouteOptions {
   fetchFn?: typeof fetch
   hubOrigin?: string
+  isRestoring?: () => boolean
+  dcrLookup?: DnsLookupFn
   acpSessionPool?: Pick<AcpSessionPool, 'disposeForOrg' | 'disposeForUser'>
 }
 
@@ -230,6 +260,239 @@ export function registerOAuthConnectorRoutes(
       )
       return reply.code(201).send({ app: created ? toAppView(created) : { id } })
     } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post('/api/oauth-connectors/register-mcp', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      if (session.role !== 'owner' && session.role !== 'admin') {
+        throw new ForbiddenError('only workspace owners and admins can register OAuth MCP connectors')
+      }
+      if (enforceUserRateLimit(request, reply, 'oauth.connector.dcr', session.user.id)) {
+        return reply
+      }
+      if (options.isRestoring?.()) {
+        throw new HttpError(503, 'backup restore is in progress; try again shortly')
+      }
+
+      const body = asRecord(request.body)
+      const rawMcpUrl = typeof body.mcpUrl === 'string' ? body.mcpUrl.trim() : ''
+      const explicitScopes = body.scopes !== undefined ? parseScopes(body.scopes) : undefined
+
+      // Callback URI is always server-computed; client-supplied redirect_uri values are ignored.
+      const origin = trimEndChars(options.hubOrigin ?? resolveHubOrigin(), '/')
+      const redirectUri = `${origin}${OAUTH_CONNECTOR_CALLBACK_PATH}`
+
+      const registered = await discoverAndRegisterMcpOAuth({
+        mcpUrl: rawMcpUrl,
+        redirectUri,
+        ...(explicitScopes && explicitScopes.length > 0 ? { scopes: explicitScopes } : {}),
+        ...(options.dcrLookup ? { lookup: options.dcrLookup } : {}),
+        ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+      })
+
+      if (options.isRestoring?.()) {
+        throw new HttpError(503, 'backup restore is in progress; try again shortly')
+      }
+
+      const inferred = inferMcpConnectorMetadata(registered.mcpUrl)
+      const provider = resolveDcrProvider(body.provider, inferred.provider)
+      const name =
+        typeof body.name === 'string' && body.name.trim().length > 0
+          ? body.name.trim().slice(0, 120)
+          : inferred.name
+      const explicitSlug =
+        typeof body.slug === 'string' && body.slug.trim().length > 0
+          ? body.slug.trim().toLowerCase()
+          : null
+      const requestedSlug = explicitSlug ?? inferred.slug
+      if (!SLUG_RE.test(requestedSlug)) {
+        throw new BadRequestError('slug must be lowercase alphanumeric with hyphens (1-63 chars)')
+      }
+
+      const nextScopesJson = JSON.stringify(registered.scopes)
+      const now = nowIso()
+
+      const upsertResult = await withTransaction(db, async (tx) => {
+        const existingByMcp = await tx.get<OAuthConnectorAppRow>(
+          `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+                  client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
+             FROM oauth_connector_apps
+            WHERE org_id = $1 AND mcp_url = $2
+            LIMIT 1
+              FOR UPDATE`,
+          [session.org.id, registered.mcpUrl],
+        )
+        const existingBySlug =
+          !existingByMcp && explicitSlug
+            ? await tx.get<OAuthConnectorAppRow>(
+                `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+                        client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
+                   FROM oauth_connector_apps
+                  WHERE org_id = $1 AND slug = $2
+                  LIMIT 1
+                    FOR UPDATE`,
+                [session.org.id, explicitSlug],
+              )
+            : undefined
+        const existing = existingByMcp ?? existingBySlug
+
+        if (existing) {
+          const identityChanged =
+            provider !== existing.provider ||
+            registered.authorizeUrl !== existing.authorization_url ||
+            registered.tokenUrl !== existing.token_url ||
+            registered.clientId !== existing.client_id ||
+            registered.mcpUrl !== (existing.mcp_url ?? null) ||
+            nextScopesJson !== existing.scopes_json
+          const secretCipher = registered.clientSecret
+            ? sealOAuthAppSecret(registered.clientSecret, session.org.id, existing.id)
+            : null
+          await tx.run(
+            `UPDATE oauth_connector_apps
+                SET name = $1, provider = $2, authorization_url = $3, token_url = $4,
+                    client_id = $5, client_secret_ciphertext = $6, scopes_json = $7,
+                    mcp_url = $8, enabled = 1, updated_at = $9
+              WHERE id = $10 AND org_id = $11`,
+            [
+              name,
+              provider,
+              registered.authorizeUrl,
+              registered.tokenUrl,
+              registered.clientId,
+              secretCipher,
+              nextScopesJson,
+              registered.mcpUrl,
+              now,
+              existing.id,
+              session.org.id,
+            ],
+          )
+          let connectionsInvalidated = 0
+          if (identityChanged) {
+            await tx.run(
+              `DELETE FROM oauth_pending_states WHERE org_id = $1 AND app_id = $2`,
+              [session.org.id, existing.id],
+            )
+            connectionsInvalidated = await tx.run(
+              `DELETE FROM oauth_user_connections WHERE org_id = $1 AND app_id = $2`,
+              [session.org.id, existing.id],
+            )
+          }
+          return {
+            id: existing.id,
+            slug: existing.slug,
+            created: false,
+            identityChanged,
+            connectionsInvalidated,
+            hasClientSecret: Boolean(secretCipher),
+          }
+        }
+
+        let finalSlug = requestedSlug
+        if (!explicitSlug) {
+          const slugConflict = await tx.get<{ id: string }>(
+            `SELECT id FROM oauth_connector_apps WHERE org_id = $1 AND slug = $2 LIMIT 1`,
+            [session.org.id, finalSlug],
+          )
+          if (slugConflict) {
+            const suffix = newId().slice(0, 6).toLowerCase()
+            finalSlug = `${requestedSlug.slice(0, 56)}-${suffix}`
+          }
+        }
+
+        const id = `oapp_${newId()}`
+        const secretCipher = registered.clientSecret
+          ? sealOAuthAppSecret(registered.clientSecret, session.org.id, id)
+          : null
+        await tx.run(
+          `INSERT INTO oauth_connector_apps
+             (id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+              client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $13, $13)`,
+          [
+            id,
+            session.org.id,
+            finalSlug,
+            name,
+            provider,
+            registered.authorizeUrl,
+            registered.tokenUrl,
+            registered.clientId,
+            secretCipher,
+            nextScopesJson,
+            registered.mcpUrl,
+            session.user.id,
+            now,
+          ],
+        )
+        return {
+          id,
+          slug: finalSlug,
+          created: true,
+          identityChanged: false,
+          connectionsInvalidated: 0,
+          hasClientSecret: Boolean(secretCipher),
+        }
+      })
+
+      if (upsertResult.identityChanged) {
+        revokeConnectorGrantsForApp(session.org.id, upsertResult.id)
+      }
+      await options.acpSessionPool?.disposeForOrg(session.org.id)
+      await writeAudit(db, {
+        orgId: session.org.id,
+        actorUserId: session.user.id,
+        action: AUDIT_ACTIONS.oauthConnectorDcrRegister,
+        targetType: 'org',
+        targetId: upsertResult.id,
+        metadata: {
+          slug: upsertResult.slug,
+          provider,
+          mcpUrl: registered.mcpUrl,
+          created: upsertResult.created,
+          hasClientSecret: upsertResult.hasClientSecret,
+          connectionsInvalidated: upsertResult.connectionsInvalidated,
+        },
+        ip: clientIp(request),
+      })
+
+      const saved = await db.get<OAuthConnectorAppRow>(
+        `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+                client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
+           FROM oauth_connector_apps
+          WHERE id = $1 AND org_id = $2`,
+        [upsertResult.id, session.org.id],
+      )
+      const conn = saved
+        ? await db.get<
+            Pick<OAuthUserConnectionRow, 'expires_at' | 'scope' | 'account_label' | 'connected_at'>
+          >(
+            `SELECT expires_at, scope, account_label, connected_at
+               FROM oauth_user_connections
+              WHERE org_id = $1 AND app_id = $2 AND user_id = $3`,
+            [session.org.id, saved.id, session.user.id],
+          )
+        : null
+      const view = saved ? toAppView(saved, conn ?? null) : { id: upsertResult.id }
+      return reply.code(upsertResult.created ? 201 : 200).send({
+        app: view,
+        connector: view,
+        connectPath: `/api/oauth-connectors/apps/${upsertResult.id}/connect`,
+        created: upsertResult.created,
+      })
+    } catch (err) {
+      if (err instanceof DcrUnsupportedError) {
+        return reply.code(err.statusCode).send({ error: err.message, code: err.code })
+      }
+      if (err instanceof SsrfResponseTooLargeError) {
+        return sendError(
+          reply,
+          new HttpError(502, 'OAuth metadata or registration response exceeded the 64 KiB safety limit'),
+        )
+      }
       return sendError(reply, err)
     }
   })
