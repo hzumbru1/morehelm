@@ -1,0 +1,774 @@
+/* ============================================================================
+ * Phase 1: Rich Document Editor styles (Google-Docs / word-processor surface)
+ * Imported directly by RichDocumentEditor.tsx.
+ * Strictly offline system font stacks, WCAG AA >= 4.5:1 semantic color &
+ * highlight tokens across dark / oled / light, and Wave 1 radius & z-index tokens.
+ * ============================================================================ */
+
+:root,
+[data-theme='dark'] {
+  --doc-font-sans: var(--font-sans);
+  --doc-font-serif: Georgia, 'Times New Roman', Times, serif;
+  --doc-font-editorial: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+  --doc-font-mono: var(--font-mono);
+
+  /* Semantic text colors (all >= 8.5:1 on #161616 dark page surface) */
+  --doc-color-default: var(--text);
+  --doc-color-muted: var(--muted);
+  --doc-color-accent: var(--accent);
+  --doc-color-blue: #7cc0ff;
+  --doc-color-green: #5ce5a0;
+  --doc-color-amber: #f7c95c;
+  --doc-color-red: #ff9494;
+  --doc-color-purple: #d3b4ff;
+
+  /* Semantic highlights (paired bg + fg, all >= 9:1 contrast) */
+  --doc-hl-yellow-bg: #4d3e08;
+  --doc-hl-yellow-fg: #fef3c7;
+  --doc-hl-green-bg: #0f3d26;
+  --doc-hl-green-fg: #d1fae5;
+  --doc-hl-blue-bg: #13335c;
+  --doc-hl-blue-fg: #dbeafe;
+  --doc-hl-pink-bg: #4f1833;
+  --doc-hl-pink-fg: #fce7f3;
+  --doc-hl-purple-bg: #351d5c;
+  --doc-hl-purple-fg: #ede9fe;
+}
+
+[data-theme='oled'] {
+  --doc-color-default: var(--text);
+  --doc-color-muted: var(--muted);
+  --doc-color-accent: var(--accent);
+  --doc-color-blue: #85c5ff;
+  --doc-color-green: #63eba6;
+  --doc-color-amber: #f9cf6b;
+  --doc-color-red: #ff9c9c;
+  --doc-color-purple: #d9bfff;
+
+  --doc-hl-yellow-bg: #4a3a06;
+  --doc-hl-yellow-fg: #fef3c7;
+  --doc-hl-green-bg: #0b3822;
+  --doc-hl-green-fg: #d1fae5;
+  --doc-hl-blue-bg: #102e54;
+  --doc-hl-blue-fg: #dbeafe;
+  --doc-hl-pink-bg: #4a142f;
+  --doc-hl-pink-fg: #fce7f3;
+  --doc-hl-purple-bg: #311957;
+  --doc-hl-purple-fg: #ede9fe;
+}
+
+[data-theme='light'] {
+  --doc-color-default: var(--text);
+  --doc-color-muted: var(--muted);
+  --doc-color-accent: var(--accent);
+  --doc-color-blue: #1453b8;
+  --doc-color-green: #0e6b3f;
+  --doc-color-amber: #8a4b00;
+  --doc-color-red: #b81d24;
+  --doc-color-purple: #6834b8;
+
+  --doc-hl-yellow-bg: #fef08a;
+  --doc-hl-yellow-fg: #1c1917;
+  --doc-hl-green-bg: #bbf7d0;
+  --doc-hl-green-fg: #052e16;
+  --doc-hl-blue-bg: #bfdbfe;
+  --doc-hl-blue-fg: #172554;
+  --doc-hl-pink-bg: #fbcfe8;
+  --doc-hl-pink-fg: #500724;
+  --doc-hl-purple-bg: #ddd6fe;
+  --doc-hl-purple-fg: #2e1065;
+}
+
+/* -- Outer Shell & Container Query Context -- */
+
+.office-doc-shell {
+  container-type: inline-size;
+  container-name: office-doc;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* -- Formatting Ribbon -- */
+
+.office-doc-ribbon {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.office-doc-ribbon-readonly {
+  justify-content: flex-end;
+  padding: 6px 10px;
+}
+
+.office-doc-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+}
+
+.office-doc-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.office-doc-select {
+  width: auto;
+  flex: none;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 140px;
+}
+
+.office-doc-select-size {
+  width: auto;
+  min-width: 68px;
+  max-width: 96px;
+  padding: 0 6px 0 8px;
+  text-align: left;
+}
+
+.office-doc-select:hover {
+  border-color: var(--border-strong);
+}
+
+.office-doc-select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.office-doc-size-group {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.office-doc-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+
+.office-doc-tool-btn:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: var(--border);
+}
+
+.office-doc-tool-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.office-doc-tool-btn:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.office-doc-tool-btn.active {
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  border-color: var(--accent-border);
+}
+
+.office-doc-btn-bold {
+  font-weight: 800;
+}
+
+.office-doc-btn-italic {
+  font-style: italic;
+  font-family: var(--doc-font-serif);
+  font-size: 13.5px;
+}
+
+.office-doc-btn-underline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.office-doc-btn-strike {
+  text-decoration: line-through;
+}
+
+.office-doc-btn-code {
+  font-family: var(--doc-font-mono);
+  font-size: 11.5px;
+}
+
+.office-doc-ribbon-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+/* -- Swatch & Link Popovers -- */
+
+.office-doc-popover {
+  padding: 10px;
+  min-width: 204px;
+  max-width: 280px;
+  z-index: var(--z-popover);
+}
+
+.office-doc-popover-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+
+.office-doc-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.office-doc-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-01);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.office-doc-swatch-btn:hover {
+  background: var(--layer-hover);
+  border-color: var(--border-strong);
+}
+
+.office-doc-swatch-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+}
+
+.office-doc-swatch-chip {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.office-doc-swatch-text-default { background: var(--doc-color-default); }
+.office-doc-swatch-text-muted { background: var(--doc-color-muted); }
+.office-doc-swatch-text-accent { background: var(--doc-color-accent); }
+.office-doc-swatch-text-blue { background: var(--doc-color-blue); }
+.office-doc-swatch-text-green { background: var(--doc-color-green); }
+.office-doc-swatch-text-amber { background: var(--doc-color-amber); }
+.office-doc-swatch-text-red { background: var(--doc-color-red); }
+.office-doc-swatch-text-purple { background: var(--doc-color-purple); }
+
+.office-doc-swatch-hl-none { background: var(--bg); }
+.office-doc-swatch-hl-yellow { background: var(--doc-hl-yellow-bg); }
+.office-doc-swatch-hl-green { background: var(--doc-hl-green-bg); }
+.office-doc-swatch-hl-blue { background: var(--doc-hl-blue-bg); }
+.office-doc-swatch-hl-pink { background: var(--doc-hl-pink-bg); }
+.office-doc-swatch-hl-purple { background: var(--doc-hl-purple-bg); }
+
+.office-doc-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.office-doc-link-error {
+  font-size: 12px;
+  color: var(--danger);
+  margin: 0;
+}
+
+/* -- Paper / Full-Width Document Canvas -- */
+
+.office-doc-stage {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  padding: 20px 16px;
+}
+
+.office-doc-stage-full {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.office-doc-sheet {
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 34px 44px;
+  box-shadow: var(--highlight-inset);
+  line-height: 1.65;
+  overflow-wrap: break-word;
+}
+
+.office-doc-sheet-page {
+  max-width: 760px;
+}
+
+.office-doc-sheet-full {
+  max-width: 100%;
+  padding: 22px 26px;
+}
+
+/* Font families */
+.office-doc-font-sans { font-family: var(--doc-font-sans); }
+.office-doc-font-serif { font-family: var(--doc-font-serif); }
+.office-doc-font-editorial { font-family: var(--doc-font-editorial); }
+.office-doc-font-mono { font-family: var(--doc-font-mono); }
+
+/* Font sizes (no inline style needed) */
+.office-doc-fs-11 { font-size: 11px; }
+.office-doc-fs-12 { font-size: 12px; }
+.office-doc-fs-14 { font-size: 14px; }
+.office-doc-fs-15 { font-size: 15px; }
+.office-doc-fs-16 { font-size: 16px; }
+.office-doc-fs-18 { font-size: 18px; }
+.office-doc-fs-20 { font-size: 20px; }
+.office-doc-fs-24 { font-size: 24px; }
+.office-doc-fs-30 { font-size: 30px; }
+.office-doc-fs-36 { font-size: 36px; }
+
+/* Alignment classes */
+.office-doc-align-left { text-align: left; }
+.office-doc-align-center { text-align: center; }
+.office-doc-align-right { text-align: right; }
+.office-doc-align-justify { text-align: justify; }
+
+/* Semantic text colors */
+.office-doc-color-default { color: var(--doc-color-default); }
+.office-doc-color-muted { color: var(--doc-color-muted); }
+.office-doc-color-accent { color: var(--doc-color-accent); }
+.office-doc-color-blue { color: var(--doc-color-blue); }
+.office-doc-color-green { color: var(--doc-color-green); }
+.office-doc-color-amber { color: var(--doc-color-amber); }
+.office-doc-color-red { color: var(--doc-color-red); }
+.office-doc-color-purple { color: var(--doc-color-purple); }
+
+/* Semantic highlights */
+.office-doc-hl-yellow {
+  background: var(--doc-hl-yellow-bg);
+  color: var(--doc-hl-yellow-fg);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.office-doc-hl-green {
+  background: var(--doc-hl-green-bg);
+  color: var(--doc-hl-green-fg);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.office-doc-hl-blue {
+  background: var(--doc-hl-blue-bg);
+  color: var(--doc-hl-blue-fg);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.office-doc-hl-pink {
+  background: var(--doc-hl-pink-bg);
+  color: var(--doc-hl-pink-fg);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.office-doc-hl-purple {
+  background: var(--doc-hl-purple-bg);
+  color: var(--doc-hl-purple-fg);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+
+/* -- Blocks -- */
+
+.office-doc-block {
+  position: relative;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+  margin: 0 0 8px;
+  min-width: 0;
+  transition: border-color var(--duration-fast) ease, background-color var(--duration-fast) ease;
+}
+
+.office-doc-block-editable {
+  cursor: text;
+}
+
+.office-doc-block-editable:hover {
+  border-color: var(--border-hairline);
+}
+
+.office-doc-block-active {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-container) 14%, transparent);
+}
+
+.office-doc-block-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.office-doc-title {
+  font-size: 1.9em;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+  margin: 4px 0 10px;
+}
+
+.office-doc-h1 {
+  font-size: 1.55em;
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: -0.015em;
+  margin: 8px 0 8px;
+}
+
+.office-doc-h2 {
+  font-size: 1.28em;
+  font-weight: 650;
+  line-height: 1.32;
+  margin: 8px 0 6px;
+}
+
+.office-doc-h3 {
+  font-size: 1.1em;
+  font-weight: 650;
+  line-height: 1.36;
+  margin: 6px 0 4px;
+}
+
+.office-doc-p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.office-doc-quote {
+  margin: 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--layer-01);
+  white-space: pre-wrap;
+}
+
+.office-doc-code-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  font-family: var(--doc-font-mono);
+  font-size: 0.88em;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.office-doc-inline-code {
+  font-family: var(--doc-font-mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border-hairline);
+}
+
+.office-doc-link {
+  color: var(--doc-color-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.office-doc-list {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.office-doc-checklist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.office-doc-checklist-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.office-doc-checkbox {
+  margin-top: 4px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.office-doc-checked-text {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.office-doc-divider {
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+  margin: 12px 0;
+}
+
+/* -- Inline Text / List / Table Editors -- */
+
+.office-doc-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
+  font: inherit;
+  line-height: inherit;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.office-doc-textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.office-doc-list-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.office-doc-list-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.office-doc-list-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.office-doc-list-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.office-doc-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.office-doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.office-doc-table th,
+.office-doc-table td {
+  border: 1px solid var(--border);
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.office-doc-table th {
+  background: var(--layer-02);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.office-doc-table-cell-input {
+  width: 100%;
+  min-width: 80px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.office-doc-table-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.office-doc-add-row {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+
+/* -- Quiet Document Footer -- */
+
+.office-doc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--layer-01);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.office-doc-footer-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* -- Narrow Container (Chat Right Panel) & Mobile Adaptation -- */
+
+@container office-doc (max-width: 560px) {
+  .office-doc-stage {
+    padding: 8px;
+  }
+
+  .office-doc-sheet,
+  .office-doc-sheet-full {
+    padding: 16px 14px;
+  }
+
+  .office-doc-ribbon {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .office-doc-sep {
+    display: none;
+  }
+
+  .office-doc-select {
+    max-width: 118px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 760px) {
+  .office-doc-stage {
+    padding: 8px;
+  }
+
+  .office-doc-sheet,
+  .office-doc-sheet-full {
+    padding: 16px 14px;
+  }
+
+  .office-doc-ribbon {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .office-doc-sep {
+    display: none;
+  }
+}

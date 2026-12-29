@@ -41,6 +41,13 @@ import {
   buildZipArchive,
   type ZipArchiveEntry,
 } from '@morehelm/shared/xlsx-export'
+import {
+  buildStyledDocxRuns,
+  docxAlignment,
+  parseDocxStyleDocument,
+  pxToDocxHalfPoints,
+  takeDocxStyledBlocks,
+} from './office-doc-docx.js'
 
 /* ------------------------------------------------------------ blocks -- */
 
@@ -670,18 +677,6 @@ export function slidesToPdf(content: string): Promise<Buffer> {
 
 /* -------------------------------------------------------------- DOCX -- */
 
-function inlineToRuns(text: string): TextRun[] {
-  return parseInline(text).map(
-    (run) =>
-      new TextRun({
-        text: run.text,
-        bold: run.bold,
-        italics: run.italic,
-        font: run.code ? 'Consolas' : undefined,
-      }),
-  )
-}
-
 const DOCX_HEADINGS = [
   HeadingLevel.HEADING_1,
   HeadingLevel.HEADING_2,
@@ -698,7 +693,10 @@ export async function markdownToDocx(content: string, title?: string): Promise<B
 async function markdownToDocxInner(content: string, title?: string): Promise<Buffer> {
   const children: (Paragraph | Table)[] = []
   const budget = new ExportTableBudget()
-  const render = new ExportRenderBudget()
+  const parsedDoc = parseDocxStyleDocument(content)
+  const docStyle = parsedDoc.style
+  const taken = takeDocxStyledBlocks(parsedDoc.blocks, MAX_EXPORT_RENDER_UNITS)
+  const defaultAlignment = docStyle.defaultAlign !== 'left' ? docxAlignment(docStyle.defaultAlign) : undefined
   const subtleCellBorder = { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' }
   const tableCellBorders = {
     top: subtleCellBorder,
@@ -707,37 +705,72 @@ async function markdownToDocxInner(content: string, title?: string): Promise<Buf
     right: subtleCellBorder,
   }
 
-  for (const block of render.take(parseMarkdownBlocks(content))) {
+  for (const block of taken.blocks) {
+    const blockAlignment = docxAlignment(block.style?.align) ?? defaultAlignment
     if (block.type === 'heading') {
+      const isTitle = block.style?.role === 'title'
+      const headingSize = isTitle
+        ? pxToDocxHalfPoints(Math.max(24, docStyle.fontSizePx + 10))
+        : block.level === 1
+          ? pxToDocxHalfPoints(Math.max(20, docStyle.fontSizePx + 6))
+          : block.level === 2
+            ? pxToDocxHalfPoints(Math.max(17, docStyle.fontSizePx + 3))
+            : pxToDocxHalfPoints(Math.max(15, docStyle.fontSizePx + 1))
       children.push(
         new Paragraph({
-          heading: DOCX_HEADINGS[Math.min(block.level, 6) - 1],
+          heading: isTitle ? HeadingLevel.TITLE : DOCX_HEADINGS[Math.min(block.level, 6) - 1],
+          ...(blockAlignment ? { alignment: blockAlignment } : {}),
           spacing: { before: block.level === 1 ? 240 : 180, after: 100 },
-          children: inlineToRuns(block.text),
+          children: buildStyledDocxRuns(block.text, {
+            docStyle,
+            blockStyle: block.style,
+            bold: true,
+            sizeHalfPoints: headingSize,
+          }),
         }),
       )
     } else if (block.type === 'paragraph') {
       children.push(
         new Paragraph({
+          ...(blockAlignment ? { alignment: blockAlignment } : {}),
           spacing: { after: 120 },
-          children: inlineToRuns(block.text),
+          children: buildStyledDocxRuns(block.text, { docStyle, blockStyle: block.style }),
         }),
       )
     } else if (block.type === 'list') {
       block.items.forEach((item, index) => {
         children.push(
           new Paragraph({
+            ...(blockAlignment ? { alignment: blockAlignment } : {}),
             spacing: { after: 60 },
-            children: inlineToRuns(block.ordered ? `${index + 1}. ${item}` : item),
+            children: buildStyledDocxRuns(block.ordered ? `${index + 1}. ${item}` : item, {
+              docStyle,
+              blockStyle: block.style,
+            }),
             bullet: block.ordered ? undefined : { level: 0 },
+          }),
+        )
+      })
+    } else if (block.type === 'checklist') {
+      block.items.forEach((item) => {
+        const prefix = item.checked ? '☑ ' : '☐ '
+        children.push(
+          new Paragraph({
+            ...(blockAlignment ? { alignment: blockAlignment } : {}),
+            indent: { left: 240 },
+            spacing: { after: 60 },
+            children: buildStyledDocxRuns(`${prefix}${item.text}`, {
+              docStyle,
+              blockStyle: block.style,
+            }),
           }),
         )
       })
     } else if (block.type === 'quote') {
       children.push(
         new Paragraph({
-          children: inlineToRuns(block.text),
-          alignment: AlignmentType.LEFT,
+          children: buildStyledDocxRuns(block.text, { docStyle, blockStyle: block.style }),
+          alignment: blockAlignment ?? AlignmentType.LEFT,
           indent: { left: 320, right: 160 },
           spacing: { before: 120, after: 140 },
           border: {
@@ -786,12 +819,10 @@ async function markdownToDocxInner(content: string, title?: string): Promise<Buf
                   : undefined,
               children: [
                 new Paragraph({
-                  children: [
-                    new TextRun({
-                      text: inlineToPlainText(cells[c] ?? ''),
-                      bold: isHeader,
-                    }),
-                  ],
+                  children: buildStyledDocxRuns(cells[c] ?? '', {
+                    docStyle,
+                    bold: isHeader,
+                  }),
                 }),
               ],
             }),
@@ -823,7 +854,9 @@ async function markdownToDocxInner(content: string, title?: string): Promise<Buf
       )
     }
   }
-  const note = render.note()
+  const note = taken.truncated
+    ? `This export was truncated at its rendering limit (${MAX_EXPORT_RENDER_UNITS} blocks, list items and code lines). The full content is in the artifact itself.`
+    : null
   if (note) children.push(new Paragraph({ children: [new TextRun({ text: note, italics: true })] }))
 
   const footerLabel = title?.trim() ? `${title.trim().slice(0, 80)}  ·  Page ` : 'Page '
