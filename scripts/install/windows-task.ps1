@@ -193,16 +193,17 @@ function Test-WindowsLightTaskbar {
     return $false
 }
 
-# Build a crisp 32x32 monochrome terminal tray icon (>_) using a PNG-wrapped ICO
-# in memory (no C# compilation or unmanaged HICON handles required).
+# Build a crisp 32x32 monochrome terminal tray icon (>_) as an uncompressed
+# 32-bit BGRA DIB ICO in memory (works on Windows PowerShell 5.1 / .NET 4.x
+# without PNG-in-ICO quirks, C# compilation, or unmanaged HICON handles).
 function New-OpenTerminalTrayIcon {
     param(
         [bool]$LightTaskbar = $false
     )
-    $bitmap = New-Object System.Drawing.Bitmap(32, 32, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $size = 32
+    $bitmap = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $graphics = $null
     $pen = $null
-    $pngStream = $null
     $icoStream = $null
     try {
         $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
@@ -221,26 +222,61 @@ function New-OpenTerminalTrayIcon {
         $graphics.DrawLine($pen, 14, 15, 8, 20)
         $graphics.DrawLine($pen, 16, 20, 24, 20)
 
-        $pngStream = New-Object System.IO.MemoryStream
-        $bitmap.Save($pngStream, [System.Drawing.Imaging.ImageFormat]::Png)
-        $pngBytes = $pngStream.ToArray()
+        $xorBytes = New-Object byte[] ($size * $size * 4)
+        $andRowBytes = 4
+        $andBytes = New-Object byte[] ($size * $andRowBytes)
+        $xorOffset = 0
+        for ($y = $size - 1; $y -ge 0; $y--) {
+            $andRowStart = ($size - 1 - $y) * $andRowBytes
+            for ($x = 0; $x -lt $size; $x++) {
+                $px = $bitmap.GetPixel($x, $y)
+                $xorBytes[$xorOffset] = $px.B
+                $xorBytes[$xorOffset + 1] = $px.G
+                $xorBytes[$xorOffset + 2] = $px.R
+                $xorBytes[$xorOffset + 3] = $px.A
+                $xorOffset += 4
+                if ($px.A -eq 0) {
+                    $byteIndex = $andRowStart + ($x -shr 3)
+                    $bitMask = [byte](1 -shl (7 - ($x -band 7)))
+                    $andBytes[$byteIndex] = [byte]($andBytes[$byteIndex] -bor $bitMask)
+                }
+            }
+        }
 
+        $imageSize = [uint32]($xorBytes.Length + $andBytes.Length)
+        $dibSize = [uint32](40 + $imageSize)
         $icoStream = New-Object System.IO.MemoryStream
-        $header = [byte[]]@(
+        # ICONDIR (6 bytes) + ICONDIRENTRY prefix (8 bytes)
+        $icoHeader = [byte[]]@(
             0, 0, 1, 0, 1, 0,
             32, 32, 0, 0, 1, 0, 32, 0
         )
-        $sizeBytes = [BitConverter]::GetBytes([uint32]$pngBytes.Length)
+        $dibSizeBytes = [BitConverter]::GetBytes($dibSize)
         $offsetBytes = [BitConverter]::GetBytes([uint32]22)
-        $icoStream.Write($header, 0, $header.Length)
-        $icoStream.Write($sizeBytes, 0, 4)
+        # 40-byte BITMAPINFOHEADER: size=40, width=32, height=64 (XOR+AND),
+        # planes=1, bitCount=32, compression=0 (BI_RGB), sizeImage=xor+and, tail=0.
+        $dibHeader = [byte[]]@(
+            40, 0, 0, 0,
+            32, 0, 0, 0,
+            64, 0, 0, 0,
+            1, 0, 32, 0,
+            0, 0, 0, 0
+        )
+        $imageSizeBytes = [BitConverter]::GetBytes($imageSize)
+        $dibTail = New-Object byte[] 16
+
+        $icoStream.Write($icoHeader, 0, $icoHeader.Length)
+        $icoStream.Write($dibSizeBytes, 0, 4)
         $icoStream.Write($offsetBytes, 0, 4)
-        $icoStream.Write($pngBytes, 0, $pngBytes.Length)
+        $icoStream.Write($dibHeader, 0, $dibHeader.Length)
+        $icoStream.Write($imageSizeBytes, 0, 4)
+        $icoStream.Write($dibTail, 0, $dibTail.Length)
+        $icoStream.Write($xorBytes, 0, $xorBytes.Length)
+        $icoStream.Write($andBytes, 0, $andBytes.Length)
         $icoStream.Position = 0
         return (New-Object System.Drawing.Icon($icoStream))
     } finally {
         if ($null -ne $icoStream) { $icoStream.Dispose() }
-        if ($null -ne $pngStream) { $pngStream.Dispose() }
         if ($null -ne $pen) { $pen.Dispose() }
         if ($null -ne $graphics) { $graphics.Dispose() }
         $bitmap.Dispose()

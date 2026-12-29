@@ -561,6 +561,11 @@ test('windows-task.ps1 is ASCII-only (after optional UTF-8 BOM) and exposes a sa
   assert.match(source, /\$notifyIcon\.Dispose\(\)/)
   // Must NOT invoke Add-Type with inline C# (-TypeDefinition) so enterprise WDAC/AppLocker stays happy.
   assert.doesNotMatch(source, /-TypeDefinition/)
+  // Must encode an uncompressed 32-bit DIB ICO (BITMAPINFOHEADER + BGRA XOR + 1-bpp AND mask),
+  // NOT a PNG-in-ICO frame, because Windows PowerShell 5.1 (.NET Framework 4.5-compat) crashes
+  // in System.Drawing.Icon.ToBitmap() on PNG-compressed ICO frames.
+  assert.doesNotMatch(source, /ImageFormat\]::Png/)
+  assert.match(source, /BITMAPINFOHEADER/)
   // Must pass -EnableTray only for the terminal role, not server role.
   const serverStart = source.indexOf('function Invoke-ServerRole')
   const terminalStart = source.indexOf('function Invoke-TerminalRole')
@@ -617,16 +622,18 @@ try {
     try {
         $hasWhite = $false
         $hasDark = $false
+        $hasTransparent = $false
         for ($x = 0; $x -lt $darkBmp.Width; $x++) {
             for ($y = 0; $y -lt $darkBmp.Height; $y++) {
                 $p1 = $darkBmp.GetPixel($x, $y)
+                if ($p1.A -eq 0) { $hasTransparent = $true }
                 if ($p1.A -gt 200 -and $p1.R -ge 240 -and $p1.G -ge 240 -and $p1.B -ge 240) { $hasWhite = $true }
                 $p2 = $lightBmp.GetPixel($x, $y)
                 if ($p2.A -gt 200 -and $p2.R -le 40 -and $p2.G -le 40 -and $p2.B -le 40) { $hasDark = $true }
             }
         }
         $themeBool = Test-WindowsLightTaskbar
-        [Console]::Out.WriteLine("sizes=$($darkIcon.Width)x$($darkIcon.Height),$($lightIcon.Width)x$($lightIcon.Height) white=$hasWhite dark=$hasDark themeType=$($themeBool.GetType().Name)")
+        [Console]::Out.WriteLine("sizes=$($darkIcon.Width)x$($darkIcon.Height),$($lightIcon.Width)x$($lightIcon.Height) white=$hasWhite dark=$hasDark transparent=$hasTransparent themeType=$($themeBool.GetType().Name)")
     } finally {
         $darkBmp.Dispose()
         $lightBmp.Dispose()
@@ -643,5 +650,5 @@ try {
     env,
   })
   assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
-  assert.match(res.stdout, /sizes=32x32,32x32 white=True dark=True themeType=Boolean/)
+  assert.match(res.stdout, /sizes=32x32,32x32 white=True dark=True transparent=True themeType=Boolean/)
 })
