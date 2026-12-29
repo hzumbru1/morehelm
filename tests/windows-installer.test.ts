@@ -171,7 +171,7 @@ function Get-NetFirewallRule { param($DisplayName) $script:rules }
 function Get-NetFirewallPortFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Remove-NetFirewallRule { param($DisplayName) Out-Line 'removed'; $script:rules = @() }
-function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) Out-Line "new $LocalPort $RemoteAddress" }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action, $Profile) Out-Line "new $LocalPort $RemoteAddress" }
 function Start-Process { Out-Line 'asked'; throw 'declined' }
 function Run($case, $bind, $hub, [switch]$prompt) {
     Out-Line "case $case"
@@ -241,10 +241,18 @@ test('install.ps1 is ASCII-only (after optional UTF-8 BOM) for Windows PowerShel
 test('install.ps1 supports -AcceptAll (-InstallAll) single upfront admin batch while keeping runtime user-scoped', () => {
   const source = readFileSync(INSTALL_PS1, 'utf8')
   assert.match(source, /\[Alias\('InstallAll'\)\]\s*\r?\n\s*\[switch\]\$AcceptAll/)
+  assert.match(source, /function Find-TailscaleIpv4\b/)
   assert.match(source, /function Get-TerminalFirewallRulePlan\b/)
   assert.match(source, /function Get-AdminPrerequisitePlan\b/)
   assert.match(source, /function Build-AdminBatchScript\b/)
   assert.match(source, /function Invoke-AdminPrerequisites\b/)
+
+  // Tailscale IPv4 detection must handle Windows ARM64/WOW64 paths, Get-NetIPAddress fallback, and exclude reserved IPs.
+  assert.match(source, /ProgramW6432/)
+  assert.match(source, /ProgramFiles\(x86\)/)
+  assert.match(source, /Get-NetIPAddress/)
+  assert.match(source, /100\.100\.100\.100/)
+  assert.match(source, /100\.100\.100\.200/)
 
   // Get-AdminPrerequisitePlan must emit flat step objects (never return ,@($steps), which double-wraps under @(...)).
   const planStart = source.indexOf('function Get-AdminPrerequisitePlan')
@@ -253,14 +261,14 @@ test('install.ps1 supports -AcceptAll (-InstallAll) single upfront admin batch w
   const planFn = source.slice(planStart, batchStart)
   assert.doesNotMatch(planFn, /return\s+,@\(/)
 
-  // Build-AdminBatchScript must strictly scope elevated actions to machine-wide Git, Node.js, and the Tailscale firewall rule.
+  // Build-AdminBatchScript must strictly scope elevated actions to machine-wide Git, Node.js, and the Tailscale firewall rule (-Profile Any).
   const batchEnd = source.indexOf('function Invoke-AdminPrerequisites')
   assert.ok(batchStart >= 0 && batchEnd > batchStart, 'Build-AdminBatchScript must precede Invoke-AdminPrerequisites')
   const batchFn = source.slice(batchStart, batchEnd)
   assert.match(batchFn, /Git\.Git/)
   assert.match(batchFn, /OpenJS\.NodeJS\.LTS/)
   assert.match(batchFn, /--scope machine/)
-  assert.match(batchFn, /New-NetFirewallRule/)
+  assert.match(batchFn, /New-NetFirewallRule[^\r\n]*-Profile Any/)
   assert.doesNotMatch(batchFn, /@opencode\/cli|open-terminal\.exe|Install-Uv|Register-ScheduledTask|USERPROFILE/)
 
   // Inline admin winget installs must also pass --scope machine so separate-Admin installs stay machine-wide.
@@ -338,6 +346,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null
 foreach ($name in @(
     'Test-TailnetAddress',
     'Get-HubTailnetAddress',
+    'Find-TailscaleIpv4',
     'Get-TerminalFirewallRulePlan',
     'Get-AdminPrerequisitePlan',
     'Build-AdminBatchScript',
@@ -372,7 +381,7 @@ function Get-NetFirewallRule { param($DisplayName) $script:fwRules }
 function Get-NetFirewallPortFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Get-NetFirewallAddressFilter { param([Parameter(ValueFromPipeline)]$Rule) process { $Rule } }
 function Remove-NetFirewallRule { param($DisplayName) $script:inlineCalls += 'fw-remove'; $script:fwRules = @() }
-function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action) $script:inlineCalls += ("fw-new:{0}:{1}" -f $LocalPort, $RemoteAddress) }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $RemoteAddress, $Action, $Profile) $script:inlineCalls += ("fw-new:{0}:{1}:{2}" -f $LocalPort, $RemoteAddress, $Profile) }
 function Invoke-NativeCommand([string]$Exe, [string[]]$Arguments) { $script:inlineCalls += ("native:" + ($Arguments -join ' ')); $global:LASTEXITCODE = 0 }
 function Install-NodeWithWinget { $script:inlineCalls += 'node-winget' }
 function Install-NodeFromZip([string]$RootPath) { $script:zipNodeCalls++; $script:hasNode = $true }
@@ -445,7 +454,7 @@ try { [void](Install-Node -RootPath 'C:\\Users\\alice\\.morehelm' -Preference 'w
 $autoRes = Install-Node -RootPath 'C:\\Users\\alice\\.morehelm' -Preference 'auto' -SkipWinget
 Out-Line "wingetThrew=$wingetThrew zipCalls=$($script:zipNodeCalls) wingetCalls=$(@($script:inlineCalls | Where-Object { $_ -eq 'node-winget' }).Count) autoExe=$($null -ne $autoRes)"
 
-# Case 8: Non-interactive session (-CanPrompt:$false) skips UAC without crashing.
+# Case 8: Non-interactive session (-CanPrompt $false) skips UAC without crashing.
 Out-Line 'case non-interactive'
 $script:isAdmin = $false
 $script:hasGit = $false
@@ -453,6 +462,37 @@ $script:declineRunAs = $false
 $script:runAsCount = 0
 $r = Invoke-AdminPrerequisites -RootPath 'C:\\Users\\alice\\.morehelm' -IsHub $false -LocalSource $false -ServerTaskExists $false -SandboxMode 'none' -NodePreference 'auto' -TerminalBindHost '100.64.0.2' -TerminalPort 18080 -HubUrl 'http://100.64.0.9:8787' -CanPrompt $false
 Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.Declined) ok=$($r.Succeeded)"
+
+# Case 9: Existing disabled, block, or Private-only firewall rule still triggers UAC; https://*.ts.net fallback uses 100.64.0.0/10.
+Out-Line 'case fw-strict-rules'
+$script:fwRules = @([pscustomobject]@{ LocalPort = '18080'; RemoteAddress = '100.64.0.9'; Enabled = 'False'; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any' })
+$fwDisabled = Get-TerminalFirewallRulePlan -BindHost '100.64.0.2' -Port 18080 -HubUrl 'http://100.64.0.9:8787'
+$script:fwRules = @([pscustomobject]@{ LocalPort = '18080'; RemoteAddress = '100.64.0.9'; Enabled = 'True'; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Private' })
+$fwPrivateOnly = Get-TerminalFirewallRulePlan -BindHost '100.64.0.2' -Port 18080 -HubUrl 'http://100.64.0.9:8787'
+$script:fwRules = @()
+$fwHttpsFallback = Get-TerminalFirewallRulePlan -BindHost '100.64.0.2' -Port 18080 -HubUrl 'https://nonexistent-hub.invalid'
+Out-Line ("disabled=$($null -ne $fwDisabled) privateOnly=$($null -ne $fwPrivateOnly) httpsRemote=$($fwHttpsFallback.RemoteAddress)")
+
+# Case 10: Find-TailscaleIpv4 falls back to Get-NetIPAddress preferring Tailscale interface and rejects MagicDNS/IMDS.
+Out-Line 'case tailscale-detect'
+$script:hasWinget = $false
+$env:ProgramFiles = 'C:\\NoSuchDir'
+$env:ProgramW6432 = 'C:\\NoSuchDir'
+\${env:ProgramFiles(x86)} = 'C:\\NoSuchDir'
+$env:LOCALAPPDATA = 'C:\\NoSuchDir'
+function Get-NetIPAddress {
+    param($AddressFamily)
+    return @(
+        [pscustomobject]@{ IPAddress = '100.100.100.100'; InterfaceAlias = 'Tailscale' },
+        [pscustomobject]@{ IPAddress = '100.100.100.200'; InterfaceAlias = 'Tailscale' },
+        [pscustomobject]@{ IPAddress = '100.64.12.34'; InterfaceAlias = 'Ethernet' },
+        [pscustomobject]@{ IPAddress = '100.77.8.9'; InterfaceAlias = 'Tailscale' }
+    )
+}
+$foundTs = Find-TailscaleIpv4
+$cmdMeta = Get-Command -Name $Installer -ErrorAction SilentlyContinue
+$hasAcceptAllParam = [bool]($cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptAll'))
+Out-Line "ts=$foundTs magicDns=$(Test-TailnetAddress '100.100.100.100') imds=$(Test-TailnetAddress '100.100.100.200') wrapperDetectsAcceptAll=$hasAcceptAllParam"
 `,
     )
     const env = Object.fromEntries(
@@ -487,10 +527,12 @@ Out-Line "runas=$($script:runAsCount) attempted=$($r.Attempted) declined=$($r.De
     assert.match(cases['already-admin'] ?? '', /runas=0 ok=True/)
     assert.match(cases['already-admin'] ?? '', /Git\.Git --exact --scope machine/)
     assert.match(cases['already-admin'] ?? '', /node-winget/)
-    assert.match(cases['already-admin'] ?? '', /fw-new:18080:100\.64\.0\.9/)
+    assert.match(cases['already-admin'] ?? '', /fw-new:18080:100\.64\.0\.9:Any/)
     assert.match(cases.satisfied ?? '', /runas=0 attempted=False steps=0/)
     assert.match(cases.declined ?? '', /runas=1 attempted=True declined=True ok=False ids=git/)
     assert.match(cases['skip-winget'] ?? '', /wingetThrew=True zipCalls=1 wingetCalls=0 autoExe=True/)
     assert.match(cases['non-interactive'] ?? '', /runas=0 attempted=True declined=True ok=False/)
+    assert.match(cases['fw-strict-rules'] ?? '', /disabled=True privateOnly=True httpsRemote=100\.64\.0\.0\/10/)
+    assert.match(cases['tailscale-detect'] ?? '', /ts=100\.77\.8\.9 magicDns=False imds=False wrapperDetectsAcceptAll=True/)
   },
 )

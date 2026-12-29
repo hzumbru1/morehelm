@@ -278,9 +278,17 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-# Tailscale gives every device an address in 100.64.0.0/10.
+# Tailscale gives every device an address in 100.64.0.0/10, excluding
+# Tailscale MagicDNS (100.100.100.100) and cloud IMDS (100.100.100.200).
 function Test-TailnetAddress([string]$Address) {
-    return $Address -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$'
+    if ([string]::IsNullOrWhiteSpace($Address)) { return $false }
+    $trimmed = $Address.Trim()
+    if ($trimmed -eq '100.100.100.100' -or $trimmed -eq '100.100.100.200') { return $false }
+    $parsed = $null
+    if (-not [Net.IPAddress]::TryParse($trimmed, [ref]$parsed)) { return $false }
+    if ($parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+    $bytes = $parsed.GetAddressBytes()
+    return ($bytes[0] -eq 100 -and $bytes[1] -ge 64 -and $bytes[1] -le 127)
 }
 
 function Get-HubTailnetAddress([string]$HubUrl) {
@@ -289,6 +297,64 @@ function Get-HubTailnetAddress([string]$HubUrl) {
             if (Test-TailnetAddress $address.ToString()) { return $address.ToString() }
         }
     } catch { }
+    return $null
+}
+
+# Detect this machine's Tailscale IPv4 across x64, ARM64, WOW64, Store installs,
+# and directly from the Windows IP stack when tailscale.exe is not on PATH.
+function Find-TailscaleIpv4 {
+    $candidates = @()
+    $fromPath = Get-CommandPath 'tailscale.exe'
+    if ($fromPath) { $candidates += $fromPath }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe') }
+    if ($env:ProgramW6432) { $candidates += (Join-Path $env:ProgramW6432 'Tailscale\tailscale.exe') }
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Tailscale\tailscale.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Tailscale\tailscale.exe') }
+
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $rawIp = (Invoke-NativeCapture $candidate @('ip', '-4')).Trim()
+            if ($LASTEXITCODE -eq 0 -and $rawIp) {
+                foreach ($line in ($rawIp -split "`r?`n")) {
+                    $ip = $line.Trim()
+                    if (Test-TailnetAddress $ip) { return $ip }
+                }
+            }
+        } catch { }
+    }
+
+    try {
+        $addrs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+            $_.IPAddress -and (Test-TailnetAddress $_.IPAddress)
+        })
+        $preferred = @($addrs | Where-Object { $_.InterfaceAlias -match '(?i)tailscale' })
+        if ($preferred.Count -gt 0) { return [string]$preferred[0].IPAddress }
+        if ($addrs.Count -gt 0) { return [string]$addrs[0].IPAddress }
+    } catch { }
+
+    try {
+        $preferredNicIp = $null
+        $fallbackNicIp = $null
+        foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            $isTailscaleNic = ($nic.Name -match '(?i)tailscale') -or ($nic.Description -match '(?i)tailscale|wireguard')
+            foreach ($uni in $nic.GetIPProperties().UnicastAddresses) {
+                if ($uni.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+                $ip = $uni.Address.ToString()
+                if (-not (Test-TailnetAddress $ip)) { continue }
+                if ($isTailscaleNic) {
+                    $preferredNicIp = $ip
+                    break
+                }
+                if (-not $fallbackNicIp) { $fallbackNicIp = $ip }
+            }
+            if ($preferredNicIp) { break }
+        }
+        if ($preferredNicIp) { return $preferredNicIp }
+        if ($fallbackNicIp) { return $fallbackNicIp }
+    } catch { }
+
     return $null
 }
 
@@ -302,17 +368,21 @@ function Add-TerminalFirewallRule([string]$BindHost, [int]$Port, [string]$HubUrl
     $remote = if ($hubAddress) { $hubAddress } else { '100.64.0.0/10' }
     try {
         foreach ($rule in @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
+            if ($rule.PSObject.Properties['Enabled'] -and "$($rule.Enabled)" -notin @('True', '1')) { continue }
+            if ($rule.PSObject.Properties['Direction'] -and "$($rule.Direction)" -notin @('Inbound', '1')) { continue }
+            if ($rule.PSObject.Properties['Action'] -and "$($rule.Action)" -notin @('Allow', '2')) { continue }
+            if ($rule.PSObject.Properties['Profile'] -and "$($rule.Profile)" -notin @('Any', '0') -and "$($rule.Profile)" -notmatch '(?i)Public') { continue }
             if ("$(($rule | Get-NetFirewallPortFilter).LocalPort)" -ne "$Port") { continue }
             # Without the hub's address, an existing rule is kept rather than widened.
             if (-not $hubAddress -or @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -contains $hubAddress) { return }
         }
     } catch { }
-    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow"
+    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any"
     $replace = "Remove-NetFirewallRule -DisplayName '$name' -ErrorAction SilentlyContinue; $create"
     try {
         if (Test-IsAdministrator) {
             if (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $name }
-            New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow | Out-Null
+            New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any | Out-Null
         } elseif ($CanPrompt) {
             Write-Detail 'Windows will ask for permission to let your MoreHelm hub reach this computer.'
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference = 'Stop'; $replace"))
@@ -345,6 +415,10 @@ function Get-TerminalFirewallRulePlan {
     }
     try {
         foreach ($rule in @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
+            if ($rule.PSObject.Properties['Enabled'] -and "$($rule.Enabled)" -notin @('True', '1')) { continue }
+            if ($rule.PSObject.Properties['Direction'] -and "$($rule.Direction)" -notin @('Inbound', '1')) { continue }
+            if ($rule.PSObject.Properties['Action'] -and "$($rule.Action)" -notin @('Allow', '2')) { continue }
+            if ($rule.PSObject.Properties['Profile'] -and "$($rule.Profile)" -notin @('Any', '0') -and "$($rule.Profile)" -notmatch '(?i)Public') { continue }
             if ("$(($rule | Get-NetFirewallPortFilter).LocalPort)" -ne "$Port") { continue }
             # Without the hub's address, an existing rule is kept rather than widened.
             if (-not $hubAddress -or @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -contains $hubAddress) {
@@ -352,7 +426,7 @@ function Get-TerminalFirewallRulePlan {
             }
         }
     } catch { }
-    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow"
+    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any"
     $replace = "Remove-NetFirewallRule -DisplayName '$name' -ErrorAction SilentlyContinue; $create"
     return [pscustomobject]@{
         DisplayName = $name
@@ -488,7 +562,7 @@ function Build-AdminBatchScript {
                 'try {',
                 '    $ErrorActionPreference = ''Stop''',
                 '    Remove-NetFirewallRule -DisplayName ''MoreHelm Open Terminal'' -ErrorAction SilentlyContinue',
-                ("    New-NetFirewallRule -DisplayName 'MoreHelm Open Terminal' -Direction Inbound -Protocol TCP -LocalPort {0} -RemoteAddress '{1}' -Action Allow | Out-Null" -f $port, $remote),
+                ("    New-NetFirewallRule -DisplayName 'MoreHelm Open Terminal' -Direction Inbound -Protocol TCP -LocalPort {0} -RemoteAddress '{1}' -Action Allow -Profile Any | Out-Null" -f $port, $remote),
                 '} catch {',
                 '    $failures += (''firewall rule failed: '' + $_.Exception.Message)',
                 '} finally {',
@@ -564,8 +638,20 @@ function Invoke-AdminPrerequisites {
     }
 
     foreach ($w in $warnings) { Write-Warn $w.Label }
+    if (-not $IsHub -and -not (Test-TailnetAddress $TerminalBindHost) -and -not [string]::IsNullOrWhiteSpace($HubUrl)) {
+        $isLoopbackHub = $false
+        try { $isLoopbackHub = ([Uri]$HubUrl).IsLoopback } catch { }
+        if (-not $isLoopbackHub) {
+            Write-Warn "Tailscale IPv4 was not detected on this computer (bind stayed $TerminalBindHost), so the Windows Firewall rule for $HubUrl was skipped. Ensure Tailscale is installed and signed in, or pass -TerminalBind <tailnet-ip>."
+        }
+    }
     if ($actionable.Count -eq 0) {
-        Write-Detail 'all administrator prerequisites are already satisfied; no elevation needed'
+        if (-not $IsHub -and (Test-TailnetAddress $TerminalBindHost)) {
+            Write-Detail "firewall: existing 'MoreHelm Open Terminal' rule already allows TCP $TerminalPort on Tailscale"
+        } elseif (-not $IsHub) {
+            Write-Detail "firewall: skipped because Open Terminal binds $TerminalBindHost (not a Tailscale address)"
+        }
+        Write-Detail 'all administrator prerequisites are already satisfied; no UAC elevation prompt needed'
         return [pscustomobject]@{
             Attempted = $false
             Declined = $false
@@ -606,7 +692,7 @@ function Invoke-AdminPrerequisites {
                     if (Get-NetFirewallRule -DisplayName $item.DisplayName -ErrorAction SilentlyContinue) {
                         Remove-NetFirewallRule -DisplayName $item.DisplayName
                     }
-                    New-NetFirewallRule -DisplayName $item.DisplayName -Direction Inbound -Protocol TCP -LocalPort $item.Port -RemoteAddress $item.RemoteAddress -Action Allow | Out-Null
+                    New-NetFirewallRule -DisplayName $item.DisplayName -Direction Inbound -Protocol TCP -LocalPort $item.Port -RemoteAddress $item.RemoteAddress -Action Allow -Profile Any | Out-Null
                     Write-Detail "firewall: $($item.RemoteAddress) can reach port $($item.Port)"
                 } catch {
                     Write-Warn "Could not add the firewall rule ($($_.Exception.Message)). In PowerShell as administrator, run: $($item.CreateCommand)"
@@ -2160,18 +2246,8 @@ function Invoke-Install {
     if ([string]::IsNullOrWhiteSpace($terminalBindHost)) {
         $terminalBindHost = '127.0.0.1'
         if (-not $isHub) {
-            $ts = Get-CommandPath 'tailscale.exe'
-            if (-not $ts) {
-                $candidate = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-                if (Test-Path -LiteralPath $candidate) { $ts = $candidate }
-            }
-            if ($ts) {
-                try {
-                    $rawIp = (Invoke-NativeCapture $ts @('ip', '-4')).Trim()
-                    $ip = ($rawIp -split "`r?`n")[0].Trim()
-                    if ($ip) { $terminalBindHost = $ip }
-                } catch { }
-            }
+            $detectedTailnetIp = Find-TailscaleIpv4
+            if ($detectedTailnetIp) { $terminalBindHost = $detectedTailnetIp }
             if ($terminalBindHost -eq '127.0.0.1') {
                 Write-Warn 'Tailscale IPv4 not found; Open Terminal stays on 127.0.0.1 and the hub will not reach it. Install Tailscale or pass -TerminalBind <tailnet-ip>.'
             } else {

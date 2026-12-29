@@ -73,7 +73,8 @@ $script = Join-Path $PSScriptRoot 'install.ps1'
 $options = @{ Mode = 'node'; Hub = $Hub; PairCode = $PairCode; Sandbox = $Sandbox }
 if ($SandboxRoot) { $options.SandboxRoot = $SandboxRoot }
 if ($TerminalBind) { $options.TerminalBind = $TerminalBind }
-if ($AcceptAll -and (Get-Command $script).Parameters.ContainsKey('AcceptAll')) { $options.AcceptAll = $true }
+$scriptCmd = Get-Command -Name $script -ErrorAction SilentlyContinue
+if ($AcceptAll -and $scriptCmd -and $scriptCmd.Parameters.ContainsKey('AcceptAll')) { $options.AcceptAll = $true }
 & $script @options
 Read-Host 'Press Enter to close this window'
 "#;
