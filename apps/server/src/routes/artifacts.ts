@@ -43,7 +43,6 @@ import {
   MAX_MODEL3D_SCRIPT_LENGTH,
 } from '@morehelm/shared'
 import { appendHandEdits, parseHandEdits } from '../cad-edits.js'
-import { buildSheetXlsxBuffer } from '@morehelm/shared/xlsx-export'
 import type { Db } from '../db.js'
 import { DEFAULT_ORG_SHARE_EXPIRY_DAYS, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -71,8 +70,14 @@ import {
   validateRichArtifactContent,
   type RichArtifactRow,
 } from '../rich-artifacts.js'
-import { markdownToDocx, markdownToPdf, slidesToPdf } from '../artifact-export.js'
-import { XLSX_MIME_TYPE } from '../office-extract.js'
+import {
+  markdownToDocx,
+  markdownToPdf,
+  sheetToXlsx,
+  slidesToPdf,
+  slidesToPptx,
+} from '../artifact-export.js'
+import { PPTX_MIME_TYPE, XLSX_MIME_TYPE } from '../office-extract.js'
 import {
   findVisibleConversationRow,
   requireCreatorConversationRow,
@@ -510,13 +515,21 @@ async function sendArtifactExport(
       .send(pdf)
   }
   if (format === 'xlsx') {
-    const xlsx = buildSheetXlsxBuffer(found.content, row.title)
+    const xlsx = await sheetToXlsx(found.content, row.title)
     return reply
       .header('content-type', XLSX_MIME_TYPE)
       .header('content-disposition', `attachment; filename="${slug}.xlsx"`)
       .send(xlsx)
   }
-  const docx = await markdownToDocx(found.content)
+  if (format === 'pptx') {
+    const theme = query.theme === 'light' ? 'light' : 'dark'
+    const pptx = await slidesToPptx(found.content, row.title, { theme })
+    return reply
+      .header('content-type', PPTX_MIME_TYPE)
+      .header('content-disposition', `attachment; filename="${slug}.pptx"`)
+      .send(pptx)
+  }
+  const docx = await markdownToDocx(found.content, row.title)
   return reply
     .header('content-type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
     .header('content-disposition', `attachment; filename="${slug}.docx"`)
@@ -565,6 +578,7 @@ type ExportFormat =
   | 'source'
   | 'pdf'
   | 'docx'
+  | 'pptx'
   | 'csv'
   | 'xlsx'
   | 'html'
@@ -576,7 +590,7 @@ type ExportFormat =
 
 const EXPORT_FORMATS: Record<RichArtifactKind, readonly ExportFormat[]> = {
   document: ['source', 'pdf', 'docx'],
-  slides: ['source', 'pdf'],
+  slides: ['source', 'pdf', 'pptx'],
   sheet: ['source', 'csv', 'xlsx'],
   app: ['source', 'html'],
   model3d: ['source', 'glb', 'step', 'stl', '3mf', 'py'],

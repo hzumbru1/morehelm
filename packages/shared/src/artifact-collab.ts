@@ -46,7 +46,18 @@ export type ArtifactPresenceCursor =
   | { kind: 'document'; startLine: number; endLine: number; quote?: string }
   | { kind: 'sheet'; row: number; col: number; endRow?: number; endCol?: number; ref?: string }
   | { kind: 'slides'; slideIndex: number }
-  | { kind: 'app' }
+  | { kind: 'app'; selector?: string }
+  | { kind: 'svg'; target?: string }
+  | { kind: 'chart'; series?: string }
+  | { kind: 'model3d'; partId?: string; parameter?: string }
+
+export type ArtifactAiEditMode = 'cells' | 'lines' | 'replace'
+
+export interface ArtifactAiCellUpdate {
+  row: number
+  col: number
+  value: string
+}
 
 /** Live collaborator presence entry broadcast over `GET /api/artifacts/:id/collab`. */
 export interface ArtifactCollabPeer {
@@ -57,6 +68,10 @@ export interface ArtifactCollabPeer {
   status: 'viewing' | 'editing'
   cursor: ArtifactPresenceCursor | null
   canEdit: boolean
+  /** True when this entry represents a live virtual AI co-editor session. */
+  isAi?: boolean
+  /** Concise status string describing what the AI co-editor is currently doing (e.g. "Editing B2:C2"). */
+  activity?: string
 }
 
 /** Client → Server frames on `GET /api/artifacts/:id/collab`. */
@@ -111,6 +126,9 @@ export type ArtifactCollabServerFrame =
       userId?: string
       userName?: string
       revision: number
+      isAi?: boolean
+      checkpointVersion?: number
+      summary?: string
     }
   | {
       type: 'doc.synced'
@@ -121,6 +139,22 @@ export type ArtifactCollabServerFrame =
       clientId?: string
       rebased?: boolean
       persistedVersion: number
+      isAi?: boolean
+      checkpointVersion?: number
+      summary?: string
+    }
+  | {
+      type: 'ai.edit'
+      status: 'started' | 'applied' | 'conflict' | 'failed'
+      aiClientId: string
+      label: string
+      activity?: string
+      cursor?: ArtifactPresenceCursor | null
+      checkpointVersion?: number | null
+      appliedVersion?: number | null
+      revision?: number
+      summary?: string
+      error?: string
     }
   | {
       type: 'doc.resync'

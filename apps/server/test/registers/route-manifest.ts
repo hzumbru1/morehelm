@@ -286,6 +286,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/artifact-collab.ts
   socket('GET', '/api/artifacts/:id/collab', 'Real-time collaborative presence and editing room on a visible artifact, re-authorized periodically so logout, offboarding, deletion, or revoking org_editable closes or downgrades the socket.'),
+  session('POST', '/api/artifacts/:id/collab/ai-edit', 'Stream a live virtual AI co-editor edit (cells, 3-way lines, or validated replace) into an editable artifact room with pre-AI checkpointing (creator or org_editable teammate only).'),
   session('GET', '/api/artifacts/:id/comments', 'Anchored inline comments on an artifact the caller may see.'),
   session('POST', '/api/artifacts/:id/comments', 'Add an anchored inline comment or reply on an artifact the caller may see.'),
   session('PATCH', '/api/artifacts/:id/comments/:commentId', 'Resolve/reopen a comment (author or artifact editor) or edit comment text (author only) on a visible artifact.'),

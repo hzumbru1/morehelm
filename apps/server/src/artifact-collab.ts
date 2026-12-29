@@ -4,6 +4,7 @@
  * document/slides/app artifacts, periodic checkpoint persistence, and
  * `@ai` targeted prompt/patch helpers.
  */
+import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import {
   MAX_RICH_ARTIFACT_CONTENT_LENGTH,
@@ -17,6 +18,8 @@ import {
   serializeCsv,
   threeWayMergeLines,
   userInitials,
+  type ArtifactAiCellUpdate,
+  type ArtifactAiEditMode,
   type ArtifactCollabPeer,
   type ArtifactCollabServerFrame,
   type ArtifactComment,
@@ -32,8 +35,11 @@ const WS_OPEN = 1
 const CLOSE_NORMAL = 1000
 const CLOSE_POLICY_VIOLATION = 1008
 const MAX_PEERS_PER_ROOM = 64
+const MAX_AI_PEERS_PER_ROOM = 8
+const MAX_AI_CELL_UPDATES = 10_000
 const MAX_REVISION_HISTORY = 24
 const MAX_CELL_VALUE_LENGTH = 10_000
+const DEFAULT_AI_PEER_LABEL = 'MoreHelm AI'
 export const DEFAULT_CHECKPOINT_DEBOUNCE_MS = 4_000
 
 export interface ArtifactCommentRow {
@@ -102,6 +108,16 @@ interface RoomPeer {
   recheckVisibility: () => Promise<{ visible: boolean; canEdit: boolean; orgEditable: boolean }>
 }
 
+interface RoomAiPeer {
+  clientId: string
+  actorUserId: string
+  label: string
+  initials: string
+  activity?: string
+  cursor: ArtifactPresenceCursor | null
+  persistVersion: PersistVersionFn
+}
+
 interface CollabRoom {
   key: string
   orgId: string
@@ -120,6 +136,8 @@ interface CollabRoom {
   /** Parsed sheet grid mirror kept in sync with `content` when kind === 'sheet'. */
   sheetGrid: string[][]
   peers: Map<string, RoomPeer>
+  /** Virtual AI co-editor sessions active in this room (never hold a WebSocket). */
+  aiPeers: Map<string, RoomAiPeer>
   checkpointTimer: ReturnType<typeof setTimeout> | null
   persistChain: Promise<void>
   lastPersistVersion: PersistVersionFn
@@ -148,6 +166,55 @@ export interface JoinRoomInput {
   socket: WebSocket
   persistVersion: PersistVersionFn
   recheckVisibility: () => Promise<{ visible: boolean; canEdit: boolean; orgEditable: boolean }>
+}
+
+export interface JoinAiPeerInput {
+  orgId: string
+  artifactId: string
+  kind: RichArtifactKind
+  persistedVersion: number
+  content: string
+  orgEditable: boolean
+  actorUserId: string
+  aiClientId?: string
+  label?: string
+  activity?: string
+  cursor?: ArtifactPresenceCursor | null
+  persistVersion: PersistVersionFn
+}
+
+export interface JoinAiPeerResult {
+  aiClientId: string
+  baseRevision: number
+  content: string
+  persistedVersion: number
+}
+
+export interface ApplyAiLiveEditInput {
+  orgId: string
+  artifactId: string
+  aiClientId: string
+  baseRevision: number
+  mode: ArtifactAiEditMode
+  cells?: readonly ArtifactAiCellUpdate[]
+  content?: string
+  anchorKind?: ArtifactCommentAnchorKind
+  anchorRef?: string
+  summary?: string
+  persistVersion?: PersistVersionFn
+  /** Optional async validator (e.g. model3d blob ownership check) run before mutating room state. */
+  validateContent?: (nextContent: string) => Promise<void>
+}
+
+export interface ApplyAiLiveEditResult {
+  applied: boolean
+  conflict: boolean
+  rebased: boolean
+  checkpointVersion: number | null
+  appliedVersion: number | null
+  revision: number
+  content: string
+  summary: string
 }
 
 function sendFrame(socket: WebSocket, frame: ArtifactCollabServerFrame): void {
@@ -198,6 +265,20 @@ function peerPublicState(peer: RoomPeer): ArtifactCollabPeer {
   }
 }
 
+function aiPeerPublicState(peer: RoomAiPeer): ArtifactCollabPeer {
+  return {
+    clientId: peer.clientId,
+    userId: peer.actorUserId,
+    name: peer.label,
+    initials: peer.initials,
+    status: 'editing',
+    cursor: peer.cursor,
+    canEdit: true,
+    isAi: true,
+    ...(peer.activity ? { activity: peer.activity } : {}),
+  }
+}
+
 /**
  * In-process hub coordinating live collaborative rooms across all stored rich
  * artifacts. Strictly keyed by `${orgId}:${artifactId}` so tenants can never
@@ -220,7 +301,15 @@ export class ArtifactCollabHub {
     return this.rooms.get(this.roomKey(orgId, artifactId))?.content ?? null
   }
 
-  join(input: JoinRoomInput): { accepted: boolean; error?: string } {
+  private ensureRoom(input: {
+    orgId: string
+    artifactId: string
+    kind: RichArtifactKind
+    persistedVersion: number
+    content: string
+    orgEditable: boolean
+    persistVersion: PersistVersionFn
+  }): CollabRoom {
     const key = this.roomKey(input.orgId, input.artifactId)
     let room = this.rooms.get(key)
     if (!room) {
@@ -239,6 +328,7 @@ export class ArtifactCollabHub {
         cellStamps: new Map(),
         sheetGrid: input.kind === 'sheet' ? buildSheetGrid(input.content) : [],
         peers: new Map(),
+        aiPeers: new Map(),
         checkpointTimer: null,
         persistChain: Promise.resolve(),
         lastPersistVersion: input.persistVersion,
@@ -259,6 +349,11 @@ export class ArtifactCollabHub {
         recordRevisionHistory(room, room.revision, room.content)
       }
     }
+    return room
+  }
+
+  join(input: JoinRoomInput): { accepted: boolean; error?: string } {
+    const room = this.ensureRoom(input)
 
     if (room.peers.size >= MAX_PEERS_PER_ROOM) {
       return { accepted: false, error: 'artifact collaboration room is full' }
@@ -301,7 +396,7 @@ export class ArtifactCollabHub {
     const room = this.rooms.get(key)
     if (!room) return
     if (!room.peers.delete(clientId)) return
-    if (room.peers.size > 0) {
+    if (room.peers.size > 0 || room.aiPeers.size > 0) {
       this.broadcastPresence(room)
       return
     }
@@ -313,12 +408,483 @@ export class ArtifactCollabHub {
     if (room.dirty) {
       void this.flushCheckpoint(orgId, artifactId).finally(() => {
         const current = this.rooms.get(key)
-        if (current && current.peers.size === 0) {
+        if (current && current.peers.size === 0 && current.aiPeers.size === 0) {
           this.rooms.delete(key)
         }
       })
     } else {
       this.rooms.delete(key)
+    }
+  }
+
+  /**
+   * Join a virtual AI co-editor peer to an artifact room (creating the room if
+   * needed). Broadcasts updated presence (`isAi: true`) and an `ai.edit`
+   * `started` lifecycle frame to all connected human peers.
+   */
+  joinAiPeer(input: JoinAiPeerInput): JoinAiPeerResult {
+    const room = this.ensureRoom(input)
+    if (room.aiPeers.size >= MAX_AI_PEERS_PER_ROOM) {
+      throw new BadRequestError('too many concurrent AI co-editor sessions on this artifact')
+    }
+    const aiClientId =
+      typeof input.aiClientId === 'string' && input.aiClientId.trim()
+        ? input.aiClientId.trim().slice(0, 64)
+        : `ai-${randomUUID()}`
+    const label =
+      typeof input.label === 'string' && input.label.trim()
+        ? input.label.trim().slice(0, 60)
+        : DEFAULT_AI_PEER_LABEL
+    const activity =
+      typeof input.activity === 'string' && input.activity.trim()
+        ? input.activity.trim().slice(0, 140)
+        : undefined
+    const cursor = input.cursor ?? null
+
+    const aiPeer: RoomAiPeer = {
+      clientId: aiClientId,
+      actorUserId: input.actorUserId,
+      label,
+      initials: 'AI',
+      activity,
+      cursor,
+      persistVersion: input.persistVersion,
+    }
+    room.aiPeers.set(aiClientId, aiPeer)
+    this.broadcastPresence(room)
+    this.broadcast(room, {
+      type: 'ai.edit',
+      status: 'started',
+      aiClientId,
+      label,
+      ...(activity ? { activity } : {}),
+      cursor,
+      revision: room.revision,
+    })
+    return {
+      aiClientId,
+      baseRevision: room.revision,
+      content: room.content,
+      persistedVersion: room.persistedVersion,
+    }
+  }
+
+  /** Update a virtual AI co-editor peer's live activity label and/or cursor. */
+  updateAiPeer(
+    orgId: string,
+    artifactId: string,
+    aiClientId: string,
+    patch: { activity?: string; cursor?: ArtifactPresenceCursor | null },
+  ): void {
+    const room = this.rooms.get(this.roomKey(orgId, artifactId))
+    if (!room) return
+    const aiPeer = room.aiPeers.get(aiClientId)
+    if (!aiPeer) return
+    if (patch.activity !== undefined) {
+      const cleaned = patch.activity.trim().slice(0, 140)
+      aiPeer.activity = cleaned || undefined
+    }
+    if (patch.cursor !== undefined) {
+      aiPeer.cursor = patch.cursor
+    }
+    this.broadcastPresence(room)
+  }
+
+  /** Broadcast a terminal `ai.edit` `failed` frame when an AI edit errors before applying. */
+  failAiPeer(orgId: string, artifactId: string, aiClientId: string, error: string): void {
+    const room = this.rooms.get(this.roomKey(orgId, artifactId))
+    if (!room) return
+    const aiPeer = room.aiPeers.get(aiClientId)
+    if (!aiPeer) return
+    this.broadcast(room, {
+      type: 'ai.edit',
+      status: 'failed',
+      aiClientId: aiPeer.clientId,
+      label: aiPeer.label,
+      ...(aiPeer.activity ? { activity: aiPeer.activity } : {}),
+      cursor: aiPeer.cursor,
+      revision: room.revision,
+      error: error.slice(0, 400),
+    })
+  }
+
+  /**
+   * Remove a virtual AI co-editor peer from the room, broadcast updated
+   * presence, and evict the room if no human or AI peers remain.
+   */
+  leaveAiPeer(orgId: string, artifactId: string, aiClientId: string): void {
+    const key = this.roomKey(orgId, artifactId)
+    const room = this.rooms.get(key)
+    if (!room) return
+    if (!room.aiPeers.delete(aiClientId)) return
+    if (room.peers.size > 0 || room.aiPeers.size > 0) {
+      this.broadcastPresence(room)
+      return
+    }
+    if (room.checkpointTimer) {
+      clearTimeout(room.checkpointTimer)
+      room.checkpointTimer = null
+    }
+    if (room.dirty) {
+      void this.flushCheckpoint(orgId, artifactId).finally(() => {
+        const current = this.rooms.get(key)
+        if (current && current.peers.size === 0 && current.aiPeers.size === 0) {
+          this.rooms.delete(key)
+        }
+      })
+    } else {
+      this.rooms.delete(key)
+    }
+  }
+
+  /**
+   * Apply a live edit from a joined virtual AI peer:
+   *   1. Auto-checkpoints any unsaved human room edits BEFORE applying AI
+   *      changes so 1-click Undo restores the exact pre-AI state.
+   *   2. Merges concurrently without clobbering human edits:
+   *        - `cells`: conflict-free cell-level LWW updates on sheets
+   *        - `lines`: optimistic 3-way line merge (safe conflict on overlap)
+   *        - `replace`: revision-checked full replacement (all kinds incl. model3d)
+   *   3. Persists the post-AI version and broadcasts live diff + `ai.edit`.
+   */
+  async applyAiLiveEdit(input: ApplyAiLiveEditInput): Promise<ApplyAiLiveEditResult> {
+    const room = this.rooms.get(this.roomKey(input.orgId, input.artifactId))
+    if (!room) {
+      throw new BadRequestError('artifact collaboration room is not active')
+    }
+    const aiPeer = room.aiPeers.get(input.aiClientId)
+    if (!aiPeer) {
+      throw new BadRequestError('AI co-editor session is no longer active')
+    }
+    if (!Number.isInteger(input.baseRevision) || input.baseRevision < 0) {
+      throw new BadRequestError('invalid baseRevision')
+    }
+
+    const persistFn = input.persistVersion ?? aiPeer.persistVersion ?? room.lastPersistVersion
+    const summary =
+      typeof input.summary === 'string' && input.summary.trim()
+        ? input.summary.trim().slice(0, 280)
+        : 'Applied live AI edit'
+
+    // Step 1: Flush dirty human edits into a dedicated pre-AI checkpoint version.
+    if (room.dirty) {
+      await this.flushCheckpoint(input.orgId, input.artifactId)
+      if (room.dirty) {
+        room.lastPersistVersion = persistFn
+        await this.flushCheckpoint(input.orgId, input.artifactId)
+      }
+    }
+    const checkpointVersion = room.persistedVersion
+
+    const emitConflict = (): ApplyAiLiveEditResult => {
+      this.broadcast(room, {
+        type: 'ai.edit',
+        status: 'conflict',
+        aiClientId: aiPeer.clientId,
+        label: aiPeer.label,
+        ...(aiPeer.activity ? { activity: aiPeer.activity } : {}),
+        cursor: aiPeer.cursor,
+        checkpointVersion,
+        appliedVersion: null,
+        revision: room.revision,
+        summary,
+      })
+      return {
+        applied: false,
+        conflict: true,
+        rebased: false,
+        checkpointVersion,
+        appliedVersion: null,
+        revision: room.revision,
+        content: room.content,
+        summary,
+      }
+    }
+
+    let rebased = false
+    let mutated = false
+
+    if (input.mode === 'cells') {
+      if (room.kind !== 'sheet') {
+        throw new BadRequestError('cell edits are only valid for sheet artifacts')
+      }
+      const cells = input.cells
+      if (!Array.isArray(cells) || cells.length === 0) {
+        throw new BadRequestError('cells array must contain at least one cell update')
+      }
+      if (cells.length > MAX_AI_CELL_UPDATES) {
+        throw new BadRequestError(`cells array exceeds ${MAX_AI_CELL_UPDATES} updates`)
+      }
+      for (const cell of cells) {
+        if (
+          !Number.isInteger(cell.row) ||
+          cell.row < 0 ||
+          cell.row >= MAX_SHEET_ROWS ||
+          !Number.isInteger(cell.col) ||
+          cell.col < 0 ||
+          cell.col >= MAX_SHEET_COLUMNS
+        ) {
+          throw new BadRequestError('cell coordinates out of bounds')
+        }
+        if (typeof cell.value !== 'string' || cell.value.length > MAX_CELL_VALUE_LENGTH) {
+          throw new BadRequestError('invalid cell value')
+        }
+      }
+
+      const preEditRevision = room.revision
+      const nextGrid = room.sheetGrid.map((r) => [...r])
+      let maxRow = nextGrid.length - 1
+      let maxCol = nextGrid.reduce((max, r) => Math.max(max, r.length), 0) - 1
+      for (const cell of cells) {
+        if (cell.row > maxRow) maxRow = cell.row
+        if (cell.col > maxCol) maxCol = cell.col
+      }
+      if (maxCol + 1 > MAX_SHEET_COLUMNS) {
+        throw new BadRequestError(`sheet exceeds ${MAX_SHEET_COLUMNS} columns`)
+      }
+      while (nextGrid.length <= maxRow) {
+        nextGrid.push([])
+      }
+      const colWidth = maxCol + 1
+      for (let r = 0; r < nextGrid.length; r += 1) {
+        const rowArr = nextGrid[r]!
+        while (rowArr.length < colWidth) rowArr.push('')
+      }
+      for (const cell of cells) {
+        nextGrid[cell.row]![cell.col] = cell.value
+      }
+
+      const nextCsv = validateRichArtifactContent('sheet', serializeCsv(nextGrid))
+      if (input.validateContent) {
+        await input.validateContent(nextCsv)
+      }
+
+      room.sheetGrid = nextGrid
+      room.content = nextCsv
+      room.dirty = true
+      room.lastEditorUserId = aiPeer.actorUserId
+      room.lastPersistVersion = persistFn
+      mutated = true
+      rebased = input.baseRevision !== preEditRevision
+
+      const baseTs = Date.now()
+      for (const cell of cells) {
+        const cellKey = `${cell.row}:${cell.col}`
+        const existing = room.cellStamps.get(cellKey)
+        const cellTs = Math.max(baseTs, (existing?.ts ?? 0) + 1)
+        room.revision += 1
+        room.cellStamps.set(cellKey, {
+          value: cell.value,
+          ts: cellTs,
+          clientId: aiPeer.clientId,
+        })
+        this.broadcast(room, {
+          type: 'cell.updated',
+          row: cell.row,
+          col: cell.col,
+          value: cell.value,
+          ts: cellTs,
+          clientId: aiPeer.clientId,
+          userId: aiPeer.actorUserId,
+          userName: aiPeer.label,
+          revision: room.revision,
+          isAi: true,
+          checkpointVersion,
+          summary,
+        })
+      }
+      recordRevisionHistory(room, room.revision, room.content)
+    } else if (input.mode === 'lines') {
+      if (room.kind === 'model3d') {
+        throw new BadRequestError(
+          'line patching is not supported for 3D models; use mode "replace" with a validated model3d manifest',
+        )
+      }
+      if (typeof input.content !== 'string') {
+        throw new BadRequestError('content is required for lines mode')
+      }
+
+      const baseContent =
+        input.baseRevision === room.revision
+          ? room.content
+          : room.history.get(input.baseRevision)
+      if (baseContent === undefined) {
+        return emitConflict()
+      }
+
+      let targetRaw: string
+      if (input.anchorKind && input.anchorKind !== 'general' && input.anchorRef) {
+        try {
+          targetRaw = applyAnchoredReplacement(
+            room.kind,
+            baseContent,
+            input.anchorKind,
+            input.anchorRef,
+            input.content,
+          )
+        } catch (err) {
+          throw new BadRequestError(
+            err instanceof Error ? err.message : 'invalid anchored replacement',
+          )
+        }
+      } else {
+        targetRaw = input.content
+      }
+      const validatedTarget = validateRichArtifactContent(room.kind, targetRaw)
+
+      let nextContent = validatedTarget
+      if (input.baseRevision !== room.revision) {
+        const merged = threeWayMergeLines(baseContent, room.content, validatedTarget)
+        if (merged.conflict) {
+          return emitConflict()
+        }
+        try {
+          nextContent = validateRichArtifactContent(room.kind, merged.merged)
+        } catch {
+          return emitConflict()
+        }
+        rebased = merged.rebased
+      }
+
+      const revBeforeValidate = room.revision
+      if (input.validateContent) {
+        await input.validateContent(nextContent)
+        if (room.revision !== revBeforeValidate) {
+          const mergedAgain = threeWayMergeLines(baseContent, room.content, validatedTarget)
+          if (mergedAgain.conflict) return emitConflict()
+          try {
+            nextContent = validateRichArtifactContent(room.kind, mergedAgain.merged)
+          } catch {
+            return emitConflict()
+          }
+          rebased = mergedAgain.rebased
+        }
+      }
+
+      if (nextContent !== room.content) {
+        room.content = nextContent
+        if (room.kind === 'sheet') {
+          room.sheetGrid = buildSheetGrid(nextContent)
+          room.cellStamps.clear()
+        }
+        room.revision += 1
+        room.dirty = true
+        room.lastEditorUserId = aiPeer.actorUserId
+        room.lastPersistVersion = persistFn
+        recordRevisionHistory(room, room.revision, room.content)
+        mutated = true
+      }
+
+      this.broadcast(room, {
+        type: 'doc.synced',
+        revision: room.revision,
+        content: room.content,
+        userId: aiPeer.actorUserId,
+        userName: aiPeer.label,
+        clientId: aiPeer.clientId,
+        rebased,
+        persistedVersion: room.persistedVersion,
+        isAi: true,
+        checkpointVersion,
+        summary,
+      })
+    } else if (input.mode === 'replace') {
+      if (typeof input.content !== 'string') {
+        throw new BadRequestError('content is required for replace mode')
+      }
+      if (input.baseRevision !== room.revision) {
+        return emitConflict()
+      }
+      const nextContent = validateRichArtifactContent(room.kind, input.content)
+      if (input.validateContent) {
+        await input.validateContent(nextContent)
+        if (input.baseRevision !== room.revision) {
+          return emitConflict()
+        }
+      }
+      if (nextContent !== room.content) {
+        room.content = nextContent
+        if (room.kind === 'sheet') {
+          room.sheetGrid = buildSheetGrid(nextContent)
+          room.cellStamps.clear()
+        }
+        room.revision += 1
+        room.dirty = true
+        room.lastEditorUserId = aiPeer.actorUserId
+        room.lastPersistVersion = persistFn
+        recordRevisionHistory(room, room.revision, room.content)
+        mutated = true
+      }
+      this.broadcast(room, {
+        type: 'doc.synced',
+        revision: room.revision,
+        content: room.content,
+        userId: aiPeer.actorUserId,
+        userName: aiPeer.label,
+        clientId: aiPeer.clientId,
+        rebased: false,
+        persistedVersion: room.persistedVersion,
+        isAi: true,
+        checkpointVersion,
+        summary,
+      })
+    } else {
+      throw new BadRequestError('mode must be cells, lines, or replace')
+    }
+
+    // Step 3: Persist post-AI version through serialized persistChain.
+    let appliedVersion: number | null = room.persistedVersion
+    if (mutated) {
+      if (room.checkpointTimer) {
+        clearTimeout(room.checkpointTimer)
+        room.checkpointTimer = null
+      }
+      const snapshotContent = room.content
+      const snapshotRevision = room.revision
+      const persistRun = room.persistChain.then(async () => {
+        const saved = await persistFn(snapshotContent)
+        if (!saved) {
+          throw new Error('unable to persist live AI edit version')
+        }
+        room.persistedVersion = saved.version
+        appliedVersion = saved.version
+        if (room.revision === snapshotRevision) {
+          room.dirty = false
+        }
+        this.broadcast(room, {
+          type: 'version.persisted',
+          version: saved.version,
+          revision: room.revision,
+          updatedBy: aiPeer.actorUserId,
+          updatedAt: saved.updatedAt,
+        })
+      })
+      room.persistChain = persistRun.catch(() => undefined)
+      await persistRun
+    }
+
+    this.broadcast(room, {
+      type: 'ai.edit',
+      status: 'applied',
+      aiClientId: aiPeer.clientId,
+      label: aiPeer.label,
+      ...(aiPeer.activity ? { activity: aiPeer.activity } : {}),
+      cursor: aiPeer.cursor,
+      checkpointVersion,
+      appliedVersion,
+      revision: room.revision,
+      summary,
+    })
+
+    return {
+      applied: true,
+      conflict: false,
+      rebased,
+      checkpointVersion,
+      appliedVersion,
+      revision: room.revision,
+      content: room.content,
+      summary,
     }
   }
 
@@ -717,7 +1283,7 @@ export class ArtifactCollabHub {
         presenceChanged = true
       }
     }
-    if (room.peers.size === 0) {
+    if (room.peers.size === 0 && room.aiPeers.size === 0) {
       if (room.checkpointTimer) {
         clearTimeout(room.checkpointTimer)
         room.checkpointTimer = null
@@ -743,6 +1309,7 @@ export class ArtifactCollabHub {
       safeCloseSocket(peer.socket, CLOSE_NORMAL, 'artifact deleted')
     }
     room.peers.clear()
+    room.aiPeers.clear()
   }
 
   /** Broadcast live comment CRUD / AI proposal / apply events to everyone in the room. */
@@ -773,7 +1340,13 @@ export class ArtifactCollabHub {
           changed = true
         }
       }
-      if (room.peers.size === 0) {
+      for (const aiPeer of [...room.aiPeers.values()]) {
+        if (aiPeer.actorUserId === userId) {
+          room.aiPeers.delete(aiPeer.clientId)
+          changed = true
+        }
+      }
+      if (room.peers.size === 0 && room.aiPeers.size === 0) {
         if (room.checkpointTimer) {
           clearTimeout(room.checkpointTimer)
           room.checkpointTimer = null
@@ -796,6 +1369,7 @@ export class ArtifactCollabHub {
         safeCloseSocket(peer.socket, CLOSE_NORMAL, 'server closing')
       }
       room.peers.clear()
+      room.aiPeers.clear()
     }
     this.rooms.clear()
   }
@@ -811,7 +1385,10 @@ export class ArtifactCollabHub {
   }
 
   private listPeers(room: CollabRoom): ArtifactCollabPeer[] {
-    return [...room.peers.values()].map(peerPublicState)
+    return [
+      ...[...room.peers.values()].map(peerPublicState),
+      ...[...room.aiPeers.values()].map(aiPeerPublicState),
+    ]
   }
 
   private broadcastPresence(room: CollabRoom, excludeClientId?: string): void {
