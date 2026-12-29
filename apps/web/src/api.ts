@@ -742,11 +742,12 @@ export function getDeviceProviders(
   })
 }
 
-/** Claude and Codex, when this computer has them and the person owns it. */
+/** Claude, Codex, and Gemini, when this computer has them and the person owns it. */
 export function getDeviceAgents(
   deviceId: string,
+  signal?: AbortSignal,
 ): Promise<{ agents: { harness: OwnerAgentId; available: boolean }[] }> {
-  return request(`/api/devices/${encodeURIComponent(deviceId)}/agents`)
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/agents`, { signal })
 }
 
 /** What Claude or Codex last reported of the plan on this computer; only its owner is told. */
@@ -768,8 +769,13 @@ export function setDefaultModel(scope: 'org' | 'user', model: string | null): Pr
 }
 
 /** `GET /api/devices/:deviceId/health` — agent health for one device. */
-export function getDeviceHealth(deviceId: string): Promise<DeviceAgentHealth> {
-  return request<DeviceAgentHealth>(`/api/devices/${encodeURIComponent(deviceId)}/health`)
+export function getDeviceHealth(
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<DeviceAgentHealth> {
+  return request<DeviceAgentHealth>(`/api/devices/${encodeURIComponent(deviceId)}/health`, {
+    signal,
+  })
 }
 
 /** `GET /api/providers/credentials` — stored provider credentials (no secrets). */

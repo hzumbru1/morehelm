@@ -135,13 +135,30 @@ export class OpenTerminalRequestError extends Error {
   readonly kind: OpenTerminalErrorKind
   /** HTTP status returned by the Open Terminal server, when there was one. */
   readonly upstreamStatus?: number
+  /** True when the failure happened before any HTTP response arrived (DNS/TCP/timeout/abort). */
+  readonly unreachable: boolean
 
-  constructor(kind: OpenTerminalErrorKind, message: string, upstreamStatus?: number) {
+  constructor(
+    kind: OpenTerminalErrorKind,
+    message: string,
+    upstreamStatus?: number,
+    unreachable = false,
+  ) {
     super(message)
     this.name = 'OpenTerminalRequestError'
     this.kind = kind
     this.upstreamStatus = upstreamStatus
+    this.unreachable = unreachable
   }
+}
+
+/**
+ * True when an error from the Open Terminal client means the device could not
+ * be reached over the network (connect timeout, DNS failure, TCP refusal/reset,
+ * or aborted probe) rather than an HTTP status returned by a live server.
+ */
+export function isOpenTerminalUnreachableError(err: unknown): boolean {
+  return err instanceof OpenTerminalRequestError && err.unreachable
 }
 
 /** A directory listing as exposed by the device files proxy. */
@@ -1330,8 +1347,16 @@ export async function openOpenTerminalTerminal(
 /* Agent discovery client                                                    */
 /* ------------------------------------------------------------------------- */
 
-/** Timeout for a device's agent discovery (its ACP probe can take ~20 s). */
-export const AGENT_DISCOVERY_TIMEOUT_MS = 30_000
+/**
+ * Fail-fast timeout for lightweight reachability, health, and agent-discovery
+ * probes against paired Open Terminal devices. Bounded strictly below 5s so an
+ * offline or firewall-blackholed computer cannot stall browser connection pools
+ * while leaving long-running chat, exec, terminal, and desktop operations intact.
+ */
+export const DEVICE_PROBE_TIMEOUT_MS = 4_500
+
+/** Default timeout for a device's agent discovery probe. */
+export const AGENT_DISCOVERY_TIMEOUT_MS = DEVICE_PROBE_TIMEOUT_MS
 
 /** One model an agent on the device offers, as `GET /agents` reports it. */
 export interface OpenTerminalAgentModel {
@@ -1369,7 +1394,7 @@ export interface OpenTerminalAgent {
  */
 export async function listOpenTerminalAgents(
   config: OpenTerminalConfig,
-  options: { provider?: string; owner?: string; timeoutMs?: number } = {},
+  options: { provider?: string; owner?: string; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<OpenTerminalAgent[]> {
   const query: Record<string, string> = {}
   if (options.provider) query.provider = options.provider
@@ -1379,6 +1404,7 @@ export async function listOpenTerminalAgents(
     query,
     headers,
     timeoutMs: options.timeoutMs ?? AGENT_DISCOVERY_TIMEOUT_MS,
+    signal: options.signal,
   })
   await ensureOk(response, 'agent discovery', config.token)
   const body = await readJson(response)
@@ -1616,6 +1642,8 @@ interface RequestOptions {
   /** Raw request body (already serialized); callers set content-type. */
   body?: string | Buffer
   timeoutMs?: number
+  /** Optional caller abort signal forwarded to the underlying pinned request. */
+  signal?: AbortSignal
   /**
    * Wire cap for a successful answer to this call, matched to what its
    * reader accepts -- as a function of the content type when the reader
@@ -1700,6 +1728,7 @@ async function request(
       lookup: config.dnsLookup,
       maxLength: MAX_OPEN_TERMINAL_REQUEST_URL_LENGTH,
       timeoutMs: options.timeoutMs ?? OPEN_TERMINAL_TIMEOUT_MS,
+      signal: options.signal,
       // Decided at the headers, because that's when the shape is
       // known. An error page only ever feeds the 64 KiB error reader,
       // whatever the success it replaced would have been allowed --
@@ -1748,6 +1777,7 @@ function asDeviceConnectError(err: unknown, config: OpenTerminalConfig): OpenTer
       'upstream',
       `open-terminal answered with a redirect (HTTP ${err.status}), which the hub does not follow`,
       err.status,
+      false,
     )
   }
   if (err instanceof SsrfBlockedError) {
@@ -1755,16 +1785,20 @@ function asDeviceConnectError(err: unknown, config: OpenTerminalConfig): OpenTer
       return new OpenTerminalRequestError(
         'upstream',
         'open-terminal is unreachable: its hostname could not be resolved',
+        undefined,
+        true,
       )
     }
     // Deliberately `upstream`, not `bad_request`: callers read
     // bad_request as "the file isn't text" and similar, and a refused
     // address shouldn't be mistaken for one of those.
-    return new OpenTerminalRequestError('upstream', err.message)
+    return new OpenTerminalRequestError('upstream', err.message, undefined, false)
   }
   return new OpenTerminalRequestError(
     'upstream',
     `open-terminal is unreachable: ${errorMessageWithoutUrl(err, config.baseUrl, config.token)}`,
+    undefined,
+    true,
   )
 }
 /** Throw the mapped error for a non-2xx Open Terminal response. */
