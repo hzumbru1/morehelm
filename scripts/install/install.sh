@@ -69,10 +69,11 @@ UV_VERSION="0.13.15"
 # integrity hash. Keep it on the 2.x line the hub writes config for, and equal
 # to $OpenCodeVersion in install.ps1.
 OPENCODE_VERSION="2.6.7"
-# The adapters that let MoreHelm drive Claude and Codex. Pinned like the rest,
-# and equal to the pins in agents.ps1.
+# The adapters/CLIs that let MoreHelm drive Claude, Codex, and Gemini. Pinned
+# like the rest, and equal to the pins in agents.ps1.
 CLAUDE_ACP_VERSION="0.120.1"
 CODEX_ACP_VERSION="2.18.0"
+GEMINI_CLI_VERSION="0.74.1"
 UV_DIST_URL="https://github.com/astral-sh/uv/releases/download"
 HUB_LABEL="dev.morehelm.server"
 TERMINAL_LABEL="dev.morehelm.open-terminal"
@@ -98,6 +99,7 @@ DRY_RUN=0
 DO_SERVICES=1
 BUNDLE_NODE=0
 WITH_CODEX=0
+WITH_GEMINI=0
 NON_INTERACTIVE=0
 AUTO_CONNECT_HUB_TERMINAL=1
 AUTO_CONNECT_HUB_TERMINAL_EXPLICIT=0
@@ -505,6 +507,7 @@ Options:
   --non-interactive     Do not prompt for interactive hub setup choices (use safe defaults)
   --bundle-node         Always install Node 24.22.3 into <prefix>/node
   --with-codex          Set up Codex although its program is not installed (~400 MB)
+  --with-gemini         Install pinned Google Gemini CLI (@google/gemini-cli) for ACP
   --no-services         Write files but do not load/start launchd/systemd units
   --dry-run             Print every action without changing anything
   --version             Print the installer version
@@ -692,6 +695,10 @@ parse_args() {
         ;;
       --with-codex)
         WITH_CODEX=1
+        shift
+        ;;
+      --with-gemini)
+        WITH_GEMINI=1
         shift
         ;;
       --bundle-node)
@@ -1632,9 +1639,10 @@ ensure_opencode() {
   warn "OpenCode was not installed; continuing without the agent."
 }
 
-# Claude and Codex are optional. Each needs an adapter beside Open Terminal and is
-# set up only when its own program is here (Codex also with --with-codex, its
-# adapter being ~400 MB). People sign in with those programs, never with MoreHelm.
+# Claude, Codex, and Gemini are optional. Claude and Codex each need a pinned
+# adapter beside Open Terminal; Gemini CLI speaks native ACP (`gemini --acp`)
+# directly when installed on PATH (or pinned @google/gemini-cli with
+# --with-gemini). People sign in with those programs, never with MoreHelm.
 find_cli() {
   for cli_candidate in "$(command -v "$1" 2>/dev/null || true)" "$HOME/.local/bin/$1" /opt/homebrew/bin/"$1" /usr/local/bin/"$1"; do
     if [ -n "$cli_candidate" ] && [ -x "$cli_candidate" ]; then
@@ -1656,29 +1664,52 @@ install_adapter() {
   run "$NPM_BIN" install --prefix "$adapter_dir" --no-audit --no-fund "$@" "$adapter_pkg"
 }
 
+# install_gemini_cli <version>; sets GEMINI_CLI_ENTRY.
+install_gemini_cli() {
+  gemini_dir="$PREFIX/agents/gemini"
+  gemini_root="$gemini_dir/node_modules/@google/gemini-cli"
+  GEMINI_CLI_ENTRY="$gemini_root/bundle/gemini.js"
+  gemini_pkg="@google/gemini-cli@$1"
+  gemini_have="$("$NODE_BIN" -p 'require(process.argv[1]).version' "$gemini_root/package.json" 2>/dev/null || true)"
+  [ "$gemini_have" != "$1" ] || return 0
+  run "$NPM_BIN" install --prefix "$gemini_dir" --no-audit --no-fund "$gemini_pkg"
+}
+
 # Needs NODE_BIN and NPM_BIN. Sets ACP_AGENTS_JSON (Open Terminal's list of
 # extra agents; other people's entries in it are kept) and CLAUDE_BIN.
 setup_agents() {
   ACP_AGENTS_JSON=""
   CLAUDE_BIN="$(find_cli claude)"
   codex_bin="$(find_cli codex)"
+  gemini_bin="$(find_cli gemini)"
   agents_old="$(read_env_value "$OT_ENV_FILE" "OPEN_TERMINAL_ACP_AGENTS")"
   set --
   if [ -n "$CLAUDE_BIN" ]; then
     # The adapter runs the person's own claude, so its bundled copy is left out.
     if install_adapter claude claude-agent-acp "$CLAUDE_ACP_VERSION" --omit=optional; then
-      set -- "$@" claude Claude "$ADAPTER_ENTRY"
+      set -- "$@" claude Claude node "$ADAPTER_ENTRY"
     else
       warn "the Claude adapter could not be installed; re-run the installer to try again"
       CLAUDE_BIN=""
     fi
   fi
   # Once set up it stays, so a re-run without --with-codex does not take it away.
-  if [ -n "$codex_bin" ] || [ "$WITH_CODEX" -eq 1 ] || [ -d "$PREFIX/agents/codex" ]; then
+  if [ -n "$codex_bin" ] || [ "${WITH_CODEX:-0}" -eq 1 ] || [ -d "$PREFIX/agents/codex" ]; then
     if install_adapter codex codex-acp "$CODEX_ACP_VERSION"; then
-      set -- "$@" codex Codex "$ADAPTER_ENTRY"
+      set -- "$@" codex Codex node "$ADAPTER_ENTRY"
     else
       warn "the Codex adapter could not be installed; re-run the installer to try again"
+    fi
+  fi
+  # Gemini CLI speaks native ACP (`gemini --acp`). Prefer the person's installed
+  # CLI when present; otherwise install pinned @google/gemini-cli when requested.
+  if [ -n "$gemini_bin" ]; then
+    set -- "$@" gemini Gemini native-acp "$gemini_bin"
+  elif [ "${WITH_GEMINI:-0}" -eq 1 ] || [ -d "$PREFIX/agents/gemini" ]; then
+    if install_gemini_cli "$GEMINI_CLI_VERSION"; then
+      set -- "$@" gemini Gemini node-acp "$GEMINI_CLI_ENTRY"
+    else
+      warn "Gemini CLI could not be installed; re-run the installer to try again"
     fi
   fi
   [ "$#" -gt 0 ] || [ -n "$agents_old" ] || return 0
@@ -1688,8 +1719,18 @@ setup_agents() {
     try { agents = JSON.parse(old || "{}") } catch {}
     delete agents.claude
     delete agents.codex
+    delete agents.gemini
     const quoted = (path) => `"${path.replaceAll("\\", "/")}"`
-    for (let i = 0; i < rest.length; i += 3) agents[rest[i]] = { name: rest[i + 1], command: `${quoted(node)} ${quoted(rest[i + 2])}` }
+    for (let i = 0; i < rest.length; i += 4) {
+      const [id, name, mode, target] = rest.slice(i, i + 4)
+      const command =
+        mode === "native-acp"
+          ? `${quoted(target)} --acp`
+          : mode === "node-acp"
+            ? `${quoted(node)} ${quoted(target)} --acp`
+            : `${quoted(node)} ${quoted(target)}`
+      agents[id] = { name, command }
+    }
     process.stdout.write(JSON.stringify(agents))
   ' -- "$agents_old" "$NODE_BIN" "$@")"
 }
@@ -1707,22 +1748,24 @@ write_agent_env() {
 
 # Never fatal: the computer works without them.
 ensure_agents() {
-  if [ -z "$(find_cli claude)$(find_cli codex)" ] && [ "$WITH_CODEX" -eq 0 ] &&
+  if [ -z "$(find_cli claude)$(find_cli codex)$(find_cli gemini)" ] &&
+    [ "${WITH_CODEX:-0}" -eq 0 ] && [ "${WITH_GEMINI:-0}" -eq 0 ] &&
+    [ ! -d "$PREFIX/agents/codex" ] && [ ! -d "$PREFIX/agents/gemini" ] &&
     [ -z "$(read_env_value "$OT_ENV_FILE" "OPEN_TERMINAL_ACP_AGENTS")" ]; then
     return 0
   fi
-  step "Setting up Claude and Codex"
+  step "Setting up Claude, Codex, and Gemini"
   if [ "$SANDBOX_EFFECTIVE_BACKEND" != "none" ]; then
     log "skipped: they are not supported inside a sandbox yet"
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "[dry-run] install the pinned adapter for each of claude and codex that is installed, under $PREFIX/agents"
+    log "[dry-run] configure Claude, Codex, and Gemini ACP entries under $PREFIX/agents"
     return 0
   fi
   # In a subshell first, so a failed Node.js download cannot end the whole install.
   if ! (ensure_node); then
-    warn "Claude and Codex were not set up, because Node.js could not be installed"
+    warn "Claude, Codex, and Gemini were not set up, because Node.js could not be installed"
     return 0
   fi
   ensure_node >/dev/null

@@ -159,7 +159,8 @@ export function createHarness(
       return new MockHarness()
     case 'opencode':
     case 'claude':
-    case 'codex': {
+    case 'codex':
+    case 'gemini': {
       const { remote: target, ...acpOptions } = options
       let remote = target
       if (isOwnerAgent(harness)) {

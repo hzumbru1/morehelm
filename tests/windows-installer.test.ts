@@ -652,3 +652,20 @@ try {
   assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
   assert.match(res.stdout, /sizes=32x32,32x32 white=True dark=True transparent=True themeType=Boolean/)
 })
+
+test('agents.ps1 and install.ps1 support Gemini CLI (--acp) with -WithGemini and stay ASCII-only', () => {
+  const agentsPs1Path = join(REPO_ROOT, 'scripts/install/agents.ps1')
+  const agentsRaw = readFileSync(agentsPs1Path)
+  const agentsNonAscii = [...agentsRaw].filter((byte) => byte > 0x7f)
+  assert.deepEqual(agentsNonAscii, [], 'agents.ps1 must stay ASCII-only for Windows PowerShell 5.1')
+
+  const agentsSource = agentsRaw.toString('utf8')
+  const installSource = readFileSync(INSTALL_PS1, 'utf8')
+  assert.match(installSource, /\[switch\]\$WithGemini/)
+  assert.match(installSource, /-WithGemini:\$WithGemini/)
+  assert.match(agentsSource, /\[switch\]\$WithGemini/)
+  assert.match(agentsSource, /Find-AgentCli\s+'gemini'/)
+  assert.match(agentsSource, /\$agents\.Remove\('gemini'\)/)
+  assert.match(agentsSource, /@google\/gemini-cli/)
+  assert.match(agentsSource, /--acp/)
+})

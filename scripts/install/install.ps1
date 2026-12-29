@@ -188,7 +188,10 @@ param(
     [string]$SandboxRoot = '',
 
     # Set up Codex although its program is not installed (~400 MB).
-    [switch]$WithCodex
+    [switch]$WithCodex,
+
+    # Set up Gemini CLI (@google/gemini-cli) although gemini is not installed.
+    [switch]$WithGemini
 )
 
 $ErrorActionPreference = 'Stop'
@@ -2726,7 +2729,7 @@ function Invoke-Install {
         if (-not $DryRun -and (Test-Path -LiteralPath $agentsScript)) {
             . $agentsScript
             $node = Find-NodeExe -RootPath $root
-            if ($node) { Install-Agents -RootPath $root -Node $node.Exe -WithCodex:$WithCodex }
+            if ($node) { Install-Agents -RootPath $root -Node $node.Exe -WithCodex:$WithCodex -WithGemini:$WithGemini }
         }
     }
 

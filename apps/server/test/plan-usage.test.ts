@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Fastify from 'fastify'
 import cookie from '@fastify/cookie'
+import type { OwnerAgentId } from '@morehelm/shared'
 import { createDb, nowIso, type Db } from '../src/db.js'
 import { registerAuthRoutes } from '../src/routes/auth.js'
 import { registerDeviceRoutes } from '../src/routes/devices.js'
@@ -52,7 +53,7 @@ async function seedContext(probePlanUsage?: (input: {
   orgId: string
   userId: string
   device: { id: string }
-  harness: 'claude' | 'codex'
+  harness: OwnerAgentId
 }) => Promise<unknown | null>) {
   process.env[ALLOW_REGISTRATION_ENV] = 'true'
   resetRateLimits()

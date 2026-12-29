@@ -114,7 +114,7 @@ const MODE_OPTIONS = [
 ]
 const DEFAULT_MODE = MODE_OPTIONS[0].value
 
-// `--agent=claude|codex` advertises those adapters' permission options, each
+// `--agent=claude|codex|gemini` advertises those adapters' permission options, each
 // starting wide open, as a user's own settings can leave them.
 const agent = argValue('agent')
 const OWNER_MODES = {
@@ -123,6 +123,7 @@ const OWNER_MODES = {
     ['mode', 'mode', ['agent-full-access', 'read-only']],
     ['collaboration_mode', 'collaboration_mode', ['default', 'plan']],
   ],
+  gemini: [['mode', 'mode', ['auto', 'default', 'plan']]],
 }
 
 function ownerConfigOptions(session) {

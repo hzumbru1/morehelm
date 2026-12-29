@@ -612,7 +612,7 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
             $env:OPEN_TERMINAL_OPENCODE_COMMAND = $openCodeExe
         }
     }
-    # Claude and Codex, when the installer set them up (agents.ps1).
+    # Claude, Codex, and Gemini, when the installer set them up (agents.ps1).
     $agentsPath = Join-Path $RootPath 'acp-agents.json'
     if (Test-Path -LiteralPath $agentsPath) {
         $env:OPEN_TERMINAL_ACP_AGENTS = ("$(Get-Content -LiteralPath $agentsPath -Raw -Encoding UTF8)").Trim()

@@ -110,7 +110,13 @@ import {
   storedApprovalMode,
 } from '../sandbox-policy.js'
 
-export const CONVERSATION_HARNESSES: readonly HarnessId[] = ['mock', 'opencode', 'claude', 'codex']
+export const CONVERSATION_HARNESSES: readonly HarnessId[] = [
+  'mock',
+  'opencode',
+  'claude',
+  'codex',
+  'gemini',
+]
 
 const MAX_TITLE_LENGTH = 200
 /** Longest working directory accepted (the device resolves it; this only bounds the request). */
@@ -1330,6 +1336,7 @@ const AGENT_NAMES: Record<string, string> = {
   opencode: 'OpenCode',
   claude: OWNER_AGENTS.claude.name,
   codex: OWNER_AGENTS.codex.name,
+  gemini: OWNER_AGENTS.gemini.name,
 }
 
 /** A switch needs what starting a chat on that agent needs. */
