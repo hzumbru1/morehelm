@@ -8,6 +8,9 @@ import type {
   ChatAttachment,
   ChatMessage,
   Conversation,
+  HarnessId,
+  OwnerAgentId,
+  PlanUsage,
   ConversationApprovalMode,
   ConversationContext,
   ModelSwitchWarning,
@@ -59,7 +62,9 @@ import {
   getAttachment,
   getBrowserBridgeStatus,
   getConversationContext,
+  getDeviceAgents,
   getDeviceProviders,
+  getPlanUsage,
   getMemories,
   getUserOrgSkillSettings,
   getVoiceCapabilities,
@@ -184,6 +189,7 @@ interface ChatProps {
   onRunFinished: () => void
   /** The conversation's model changed; the parent keeps its copy in step. */
   onModelChanged?: (model: string | null) => void
+  onAgentChanged?: (conversation: Conversation) => void
   /** The conversation's working directory changed; the parent keeps its copy in step. */
   onCwdChanged?: (cwd: string | null) => void
   /** Plan mode changed; the parent keeps its copy in step. */
@@ -398,6 +404,7 @@ export function Chat({
   projects,
   onRunFinished,
   onModelChanged,
+  onAgentChanged,
   onCwdChanged,
   onPlanModeChanged,
   onApprovalModeChanged,
@@ -1241,6 +1248,40 @@ export function Chat({
     }
   }, [conversation.id, conversation.deviceId, conversation.harness])
 
+  // Claude and Codex, when the computer has them and it is this person's own.
+  const [ownAgents, setOwnAgents] = useState<OwnerAgentId[]>([])
+  const canHaveOwnAgents =
+    device?.kind === 'open-terminal' && !conversation.sharedWithMe && !conversation.ephemeral
+  useEffect(() => {
+    setOwnAgents([])
+    if (!canHaveOwnAgents || !conversation.deviceId) return
+    let cancelled = false
+    getDeviceAgents(conversation.deviceId)
+      .then((found) => {
+        if (!cancelled) setOwnAgents(found.agents.map((row) => row.harness))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [conversation.id, conversation.deviceId, canHaveOwnAgents])
+
+  // What the agent last reported of the plan; asked again as each run starts and ends.
+  const [planUsage, setPlanUsage] = useState<PlanUsage | null>(null)
+  useEffect(() => {
+    setPlanUsage(null)
+    if (!canHaveOwnAgents || !conversation.deviceId || !isOwnerAgent(conversation.harness)) return
+    let cancelled = false
+    getPlanUsage(conversation.deviceId, conversation.harness)
+      .then((found) => {
+        if (!cancelled) setPlanUsage(found.usage)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [conversation.id, conversation.deviceId, conversation.harness, canHaveOwnAgents, running])
+
   // Keep the picker's value in step when the parent hands over a different
   // conversation (or the model changed elsewhere).
   useEffect(() => {
@@ -1351,6 +1392,31 @@ export function Chat({
       return
     }
     await applyModelChange(nextModel)
+  }
+
+  async function handleAgentChange(next: HarnessId) {
+    if (modelBusy || running || next === conversation.harness) return
+    setModelBusy(true)
+    try {
+      // OpenCode starts on the default a new chat would, as the new chat screen sends it.
+      const chosen =
+        next === 'opencode' && conversation.deviceId
+          ? (await getDeviceProviders(conversation.deviceId).catch(() => null))?.chatDefault?.model
+          : undefined
+      const updated = await updateConversation(conversation.id, {
+        harness: next,
+        ...(chosen ? { model: chosen } : {}),
+      })
+      setModel(updated.model ?? null)
+      setLastContext(null)
+      setLiveContext(null)
+      onAgentChanged?.(updated)
+      await reloadMessages()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setModelBusy(false)
+    }
   }
 
   async function applyModelChange(nextModel: string | null) {
@@ -3369,7 +3435,7 @@ export function Chat({
               <div className="msg-body">
                 <div className="msg-head">
                   <span className="msg-role">{message.role}</span>
-                  {message.toolName ? <Tag tone="neutral">{message.toolName}</Tag> : null}
+                  {message.toolName && message.toolName !== 'switch_agent' ? <Tag tone="neutral">{message.toolName}</Tag> : null}
                   {message.rewound ? (
                     <Tag
                       tone="neutral"
@@ -4344,7 +4410,21 @@ export function Chat({
               model={
                 conversation.harness !== 'mock'
                   ? {
-                      agent: isOwnerAgent(conversation.harness) ? { value: conversation.harness } : undefined,
+                      agent:
+                        ownAgents.length > 0 || isOwnerAgent(conversation.harness)
+                          ? {
+                              value: conversation.harness,
+                              choose:
+                                ownAgents.length > 0
+                                  ? {
+                                      options: ['opencode', ...ownAgents],
+                                      onChange: (next) => void handleAgentChange(next),
+                                      note: 'Changing it hands the new agent the earlier messages of this chat.',
+                                    }
+                                  : undefined,
+                            }
+                          : undefined,
+                      plan: planUsage,
                       providers,
                       loading: modelsLoading,
                       value: model,
@@ -4724,6 +4804,7 @@ export function Chat({
             ) : workspaceTab === 'diff' && device && canShowDiffTab ? (
               <GitDiffPane
                 device={device}
+                conversationId={canComment && !conversation.ephemeral ? conversation.id : undefined}
                 rootPath={conversation.cwd}
                 refreshKey={filesRefreshKey}
                 onClose={() => setWorkspaceOpen(false)}

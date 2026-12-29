@@ -204,6 +204,13 @@ export async function runBin(
   }
 }
 
+/** Run git at the top of the repository holding `rawDir`, with the same environment rules as above. */
+export async function runLocalRepoGit(rawDir: string, args: string[], purpose: 'local' | 'read') {
+  const root = await resolveGitRepoRoot(await assertExistingDir(rawDir))
+  if (!root) throw new BadRequestError('directory is not a git repository')
+  return runBin('git', args, root, purpose)
+}
+
 async function assertPathWithinWorkspaceRoot(targetPath: string): Promise<string> {
   const realTarget = await realpath(targetPath)
   const workspaceRoot = configuredWorkspaceRoot()

@@ -123,6 +123,8 @@ import {
   resolveConfiguredWorkspaceRoot,
 } from '../default-workspace.js'
 import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
+import { buildHistoryHandover, historyBudget } from '../history-handover.js'
+import { notePlanUsage } from '../plan-usage.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
 import {
   checkConversationDeviceHealth,
@@ -232,6 +234,7 @@ import {
   sanitizeModelTitle,
   insertMessage,
   listMessageRows,
+  listMessageRowsWithParts,
   materializeLegacyChainIfNeeded,
   planMessageTruncation,
   requireCreatorConversationRow,
@@ -522,6 +525,8 @@ export interface StartConversationRunInput {
    * `startRun`); queued prompts and research keep the approval card.
    */
   scheduledTaskFire?: boolean
+  /** Picks org skills instead of `text`, so outside data in the prompt cannot pull any in. */
+  triggerText?: string
   /** Client IP for the audit row (null for scheduled fires — there is no client). */
   ip?: string | null
   /** Hub base URL (e.g. `http://127.0.0.1:4310`) used for run-scoped MCP callbacks. */
@@ -2162,7 +2167,7 @@ export function registerChatRoutes(
         buildMemoryPromptBlock(db, actor.orgId, actor.userId),
         getMemorySettings(db, actor.orgId, actor.userId),
         buildUserInstructionsPromptBlock(db, actor.orgId, actor.userId),
-        buildOrgSkillsAndPluginsPromptBlock(db, actor.orgId, actor.userId, basePromptText),
+        buildOrgSkillsAndPluginsPromptBlock(db, actor.orgId, actor.userId, input.triggerText ?? basePromptText),
         buildMandatoryOrgInstructionsBlock(db, actor.orgId),
       ])
       // Slice 37: evaluate triggered project knowledge entries against the prompt.
@@ -2901,6 +2906,7 @@ export function registerChatRoutes(
           ? (conversation.cwd ?? null)
           : (runCwd ?? conversation.cwd ?? null)
         const configFingerprint = computeAcpConfigFingerprint({
+          harness: conversation.harness,
           model: effectiveModel,
           cwd: effectivePoolCwd,
           planMode: conversation.plan_mode === 1,
@@ -2940,8 +2946,38 @@ export function registerChatRoutes(
           allowPoolReturn: !hasRunScopedRevokedGrant,
         }
       }
+      if (isOwnerAgent(conversation.harness)) {
+        const harness = conversation.harness
+        effectiveHarnessOptions = {
+          ...effectiveHarnessOptions,
+          onPlanUsage: (report) => notePlanUsage(conversation.user_id, conversation.device_id, harness, report),
+        }
+      }
+      // Any non-mock agent gets the earlier messages back when starting a fresh
+      // session (after idle expiry, restart, or agent switch). A branch brings
+      // its own transcript context.
+      let history: string | undefined
+      if (
+        conversation.harness !== 'mock' &&
+        !input.branchTranscriptContext &&
+        !input.branchFromMessageId &&
+        !input.scheduledTaskFire
+      ) {
+        const rows = await listMessageRowsWithParts(db, conversation.id)
+        const tree = resolveMessageTree(rows, conversation.active_leaf_message_id ?? null)
+        const earlier =
+          input.parentMessageId !== undefined
+            ? collectAncestorMessages(tree, input.parentMessageId)
+            : tree.activePath
+        const budget = historyBudget(
+          isOwnerAgent(conversation.harness),
+          effectiveModel ? effectiveHarnessOptions.contextSizes?.[effectiveModel] : undefined,
+        )
+        history = buildHistoryHandover(earlier, budget)?.block
+      }
       const harnessInput = {
         conversationId: conversation.id,
+        ...(history ? { history } : {}),
         text: promptText,
         attachments: runAttachments.length > 0 ? runAttachments : undefined,
         cwd: runCwd,

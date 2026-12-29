@@ -630,6 +630,15 @@ export async function destroySession(db: Db, token: string): Promise<void> {
 /** Delete all sessions for a user (logout-everywhere helper). */
 export async function destroyUserSessions(db: Db, userId: string): Promise<void> {
   await db.run('DELETE FROM sessions WHERE user_id = $1', [userId])
+  await revokeUserApiTokens(db, userId)
+}
+
+/** Kill every personal API token of an account (password, recovery, email or TOTP change). */
+export async function revokeUserApiTokens(db: Db, userId: string): Promise<void> {
+  await db.run('UPDATE api_tokens SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL', [
+    nowIso(),
+    userId,
+  ])
 }
 
 /** Replace an account's password with a freshly salted scrypt hash. */

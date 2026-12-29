@@ -43,6 +43,19 @@ export function parseUnifiedDiff(diff: string): DiffRow[] {
     })
 }
 
+/** One piece per file of a diff that covers several. */
+export function splitDiff(diff: string): { path: string; diff: string; binary?: boolean }[] {
+  return diff
+    .split(/^(?=diff --git )/m)
+    .filter((part) => part.startsWith('diff --git '))
+    .map((part) => {
+      // Renames have no `+++` line, so fall back to the second name in the header.
+      const header = part.slice(0, part.indexOf('\n'))
+      const path = /^\+\+\+ b\/(.*?)\t?$/m.exec(part)?.[1] ?? header.slice(header.lastIndexOf(' b/') + 3)
+      return { path, diff: part, ...(/^Binary files /m.test(part) ? { binary: true } : {}) }
+    })
+}
+
 /** A comment on rows `from`..`to` (either order), numbered in the new file unless only removals are picked. */
 export function makeDiffComment(file: string, rows: readonly DiffRow[], from: number, to: number, text: string): DiffComment {
   const picked = rows.slice(Math.min(from, to), Math.max(from, to) + 1).filter((row) => row.kind !== 'meta')

@@ -43,15 +43,19 @@ import Fastify, {
   type FastifyRequest,
 } from 'fastify'
 import cookie from '@fastify/cookie'
+import rateLimit from '@fastify/rate-limit'
 import staticPlugin from '@fastify/static'
 import websocket from '@fastify/websocket'
 import type { ConversationContext, Usage } from '@morehelm/shared'
 import { reportedContextSize } from '@morehelm/shared'
 import type { Db } from './db.js'
+import { RATE_LIMITED_ERROR } from './rate-limit.js'
 import { HttpError, NotFoundError, requireSession, sendError } from './tenancy.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerAccountRoutes } from './routes/account.js'
 import { registerAuditRoutes } from './routes/audit.js'
+import { registerCodeToolRoutes } from './routes/code-tools.js'
+import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/commit-message.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
 import {
@@ -165,6 +169,8 @@ import {
   type SharedModelProxyRegistry,
 } from './shared-models.js'
 import { registerQuotaRoutes } from './routes/quota.js'
+import { registerOutsideAccessRoutes } from './routes/outside-access.js'
+import { registerTaskWebhookRoutes } from './routes/task-webhooks.js'
 import { registerSecurity } from './security.js'
 
 export interface BuildAppOptions {
@@ -266,6 +272,8 @@ export interface BuildAppOptions {
   githubFetchFn?: typeof fetch
   /** Optional real-time collaborative artifact hub override (tests). */
   artifactCollab?: ArtifactCollabHub
+  /** Stands in for the agent that writes commit messages (tests). */
+  commitMessageRunner?: CommitMessageRunner
   /** Optional injectable `@ai` patch runner for collaborative artifact comment tests. */
   artifactAskAiRunner?: ArtifactAskAiRunner
   /** Optional WebSocket re-authorization cadence override for artifact collab tests (ms). */
@@ -403,6 +411,17 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // terminal route is added, so feature routes live in a later-scoped plugin.
   void app.register(cookie)
   void app.register(websocket)
+  void app.register(rateLimit, {
+    global: true,
+    max: 10_000,
+    timeWindow: 60_000,
+    addHeadersOnExceeding: {
+      'x-ratelimit-limit': false,
+      'x-ratelimit-remaining': false,
+      'x-ratelimit-reset': false,
+    },
+    errorResponseBuilder: () => new HttpError(429, RATE_LIMITED_ERROR),
+  })
 
   // Production web surface: when a built SPA bundle is present, serve its files
   // from `/` and fall back to `index.html` for client-side routes (see
@@ -455,6 +474,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     const grantDeps: DeviceGrantDeps = {
       ...(options.closeBrowserTab ? { closeBrowserTab: options.closeBrowserTab } : {}),
     }
+    registerCodeToolRoutes(instance, db)
     registerDeviceRoutes(instance, db, {
       enforceLegalAcceptance,
       grantDeps,
@@ -521,6 +541,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerScreenshotHandoffRoutes(instance, db)
     registerTranscribeRoutes(instance, db)
     registerArtifactRoutes(instance, db, { collabHub: artifactCollab, cadRunner })
+    registerCommitMessageRoute(instance, db, {
+      activeOrgRuns,
+      activeUserRuns,
+      sharedModelProxy,
+      isRestoring: isRestoringBackup,
+      ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
+      ...(options.commitMessageRunner ? { runner: options.commitMessageRunner } : {}),
+    })
     registerArtifactCollabRoutes(instance, db, {
       collabHub: artifactCollab,
       activeOrgRuns,
@@ -658,6 +686,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // scheduled prompt is indistinguishable from an interactive one once
     // it starts (quota, health gate, registry, notifications).
     registerScheduledTaskRoutes(instance, db, { startRun: chatHandle.startRun, runs })
+    // Outside automation (docs/automation.md): off until a user creates a
+    // token or a webhook. Both go through the same run starter.
+    registerOutsideAccessRoutes(instance, db, {
+      startRun: chatHandle.startRun,
+      runs,
+      enforceLegalAcceptance,
+    })
+    registerTaskWebhookRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     registerResearchRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     registerActivityRoutes(instance, db, runs)
     registerNotificationRoutes(instance, db, runs)

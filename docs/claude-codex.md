@@ -14,8 +14,21 @@ that computer's own programs and your own sign-in there.
    - Codex uses the Codex that comes with its adapter (about 400 MB), with your
      sign-in. `--with-codex` (`-WithCodex` on Windows) installs it although
      `codex` is not on the PATH.
-3. Start a new chat on the computer and pick the agent in the model menu. A chat
-   keeps its agent.
+3. Pick the agent in the model menu, on a new chat or in one you have.
+
+## Changing agent mid-chat
+
+The new agent is handed the earlier messages with your next message: your first
+request, the latest turns and what the commands and edits did, as far as they fit
+a fixed budget. The chat says when some were left out. Claude, Codex and a chat
+that has changed agent also get them back when the agent's session has expired.
+
+## Plan left
+
+The model menu of a Claude or Codex chat shows how much of the plan is left, to
+the computer's owner only. It is what the agent's adapter reports while it runs:
+MoreHelm does not read your sign-in or ask the provider itself, so nothing shows
+until the agent has said something, and the hub forgets it when it restarts.
 
 The updater moves the adapters to their pinned versions on a hub computer. On
 other computers, re-run the installer.

@@ -1812,6 +1812,13 @@ export function App() {
                   setUsageKey((key) => key + 1)
                   void refreshConversations()
                 }}
+                onAgentChanged={(updated) =>
+                  setConversations((current) =>
+                    current.map((c) =>
+                      c.id === updated.id ? { ...c, harness: updated.harness, model: updated.model } : c,
+                    ),
+                  )
+                }
                 onModelChanged={(model) =>
                   handleConversationModelChanged(selectedConversation.id, model)
                 }

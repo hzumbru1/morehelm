@@ -34,6 +34,7 @@ import {
 } from '../tenancy.js'
 import { assertProjectAccess, findProjectAccess } from '../project-access.js'
 import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
+import { SWITCH_AGENT_NOTE, buildHistoryHandover, historyBudget } from '../history-handover.js'
 import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
   OPEN_TERMINAL_NOT_IMPLEMENTED,
@@ -783,7 +784,7 @@ export async function listMessageRows(db: Db, conversationId: string): Promise<M
  * those can be large and only the transcript view and forks need them. The
  * raw rows are the owner's copy: redact before showing them to a sharee.
  */
-async function listMessageRowsWithParts(db: Db, conversationId: string): Promise<MessageRow[]> {
+export async function listMessageRowsWithParts(db: Db, conversationId: string): Promise<MessageRow[]> {
   return db.all<MessageRow>(
     `SELECT id, conversation_id, role, content, tool_name, attachments_json, rewound, hidden_from_context, parent_message_id, parts_json, created_at
        FROM messages
@@ -1273,6 +1274,66 @@ export interface ConversationChatSubscribers {
   disconnectConversationUser?(conversationId: string, userId: string): number
   disconnectConversation?(conversationId: string): number
   clearConversationAllowlist?(orgId: string, conversationId: string): void
+}
+
+const AGENT_NAMES: Record<string, string> = {
+  opencode: 'OpenCode',
+  claude: OWNER_AGENTS.claude.name,
+  codex: OWNER_AGENTS.codex.name,
+}
+
+/** A switch needs what starting a chat on that agent needs. */
+async function assertAgentSwitch(
+  db: Db,
+  session: { org: { id: string }; user: { id: string } },
+  row: ConversationRow,
+  harness: HarnessId,
+): Promise<void> {
+  if (typeof harness !== 'string' || !Object.hasOwn(AGENT_NAMES, harness) || !Object.hasOwn(AGENT_NAMES, row.harness)) {
+    throw new BadRequestError('harness must be opencode, claude or codex')
+  }
+  const device = await loadDeviceForUse(db, session.org.id, session.user.id, row.device_id, 'full')
+  assertAgentAllowed(device, session.user.id, harness)
+  if (device.kind !== 'open-terminal') return
+  const config = parseOpenTerminalConfig(device.config_json)
+  if (!config) throw new BadRequestError(OPEN_TERMINAL_NOT_IMPLEMENTED)
+  const health = await checkOpenTerminalAgentHealth(config, {
+    owner: session.org.id,
+    ...(isOwnerAgent(harness) ? { provider: OWNER_AGENTS[harness].provider } : {}),
+  })
+  if (!health.available) {
+    throw new BadRequestError(
+      `${AGENT_NAMES[harness]} is not available on device "${device.name}": ${health.error ?? 'agent unavailable'}`,
+    )
+  }
+}
+
+/** Say in the chat that the agent changed and what the new one will be given. */
+async function noteAgentSwitch(db: Db, row: ConversationRow, harness: HarnessId): Promise<void> {
+  const rows = await listMessageRowsWithParts(db, row.id)
+  if (rows.length === 0) return
+  const earlier = resolveMessageTree(rows, row.active_leaf_message_id ?? null).activePath
+  const handover = buildHistoryHandover(earlier, historyBudget(isOwnerAgent(harness)))
+  const given = !handover
+    ? ''
+    : handover.included === handover.total
+      ? ` With your next message it is handed the earlier messages of this chat (${handover.total}).`
+      : ` With your next message it is handed ${handover.included} of the ${handover.total} earlier messages of this chat: the first request and the latest ones. The rest do not fit.`
+  await withTransaction(db, async (tx) => {
+    const { activeLeafMessageId } = await materializeLegacyChainIfNeeded(tx, row.org_id, row.id)
+    const note = await insertMessage(tx, {
+      conversationId: row.id,
+      role: 'system',
+      toolName: SWITCH_AGENT_NOTE,
+      content: `Switched from ${AGENT_NAMES[row.harness]} to ${AGENT_NAMES[harness]}.${given}`,
+      parentMessageId: activeLeafMessageId,
+    })
+    await tx.run('UPDATE conversations SET active_leaf_message_id = $1 WHERE id = $2 AND org_id = $3', [
+      note.id,
+      row.id,
+      row.org_id,
+    ])
+  })
 }
 
 export function registerConversationRoutes(
@@ -1825,19 +1886,34 @@ export function registerConversationRoutes(
         Object.prototype.hasOwnProperty.call(body, 'mcpConsentChange')
       const hasEnabledConnectors = Object.prototype.hasOwnProperty.call(body, 'enabledConnectors')
       const hasProjectId = Object.prototype.hasOwnProperty.call(body, 'projectId')
-      if (!hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasApprovalMode && !hasComputerUse && !hasBrowserBridge && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
+      const hasHarness = Object.prototype.hasOwnProperty.call(body, 'harness')
+      if (!hasHarness && !hasTitle && !hasModel && !hasCwd && !hasPlanMode && !hasApprovalMode && !hasComputerUse && !hasBrowserBridge && !hasEnabledMcps && !hasEnabledConnectors && !hasProjectId) {
         throw new BadRequestError(
-          'title, model, cwd, planMode, approvalMode, computerUse, browserBridge, enabledMcpServers, enabledConnectors or projectId is required',
+          'harness, title, model, cwd, planMode, approvalMode, computerUse, browserBridge, enabledMcpServers, enabledConnectors or projectId is required',
         )
       }
 
       const title = hasTitle ? parseConversationTitle(body.title) : row.title
 
-      const model = hasModel
+      const harness = hasHarness ? (body.harness as HarnessId) : row.harness
+      const switching = harness !== row.harness
+      if (switching) {
+        await assertAgentSwitch(db, session, row, harness)
+        if (deps.runs?.get(row.id) || deps.runs?.isStartReserved(row.id)) {
+          throw new ConflictError('cannot change the agent while a run is active')
+        }
+      }
+      let model = hasModel
         ? body.model === null
           ? null
-          : parseConversationModel(body.model, row.harness)
-        : row.model
+          : parseConversationModel(body.model, harness)
+        : // Another agent has other models.
+          switching
+          ? null
+          : row.model
+      if (switching && !hasModel && harness === 'opencode') {
+        model = (await getOrgGovernancePolicy(db, session.org.id)).allowedModels?.[0] ?? null
+      }
       const planMode = hasPlanMode ? parseConversationPlanMode(body.planMode) : row.plan_mode === 1
       const currentApprovalMode = storedApprovalMode(row.approval_mode)
       const approvalMode: ConversationApprovalMode = hasApprovalMode
@@ -1955,6 +2031,7 @@ export function registerConversationRoutes(
         : (row.enabled_connectors_json ?? null)
 
       if (
+        !switching &&
         title === row.title &&
         model === row.model &&
         cwd === row.cwd &&
@@ -1970,8 +2047,13 @@ export function registerConversationRoutes(
       }
 
       const now = nowIso()
+      // The health check above takes a while; a run may have started meanwhile.
+      if (switching && (deps.runs?.get(row.id) || deps.runs?.isStartReserved(row.id))) {
+        throw new ConflictError('cannot change the agent while a run is active')
+      }
+      if (switching) await noteAgentSwitch(db, row, harness)
       await db.run(
-        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, approval_mode = $5, computer_use = $6, browser_bridge = $7, enabled_mcp_servers_json = $8, enabled_connectors_json = $9, project_id = $10, updated_at = $11 WHERE id = $12 AND org_id = $13',
+        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, approval_mode = $5, computer_use = $6, browser_bridge = $7, enabled_mcp_servers_json = $8, enabled_connectors_json = $9, project_id = $10, updated_at = $11, harness = $14 WHERE id = $12 AND org_id = $13',
         [
           title,
           model,
@@ -1986,8 +2068,11 @@ export function registerConversationRoutes(
           now,
           row.id,
           session.org.id,
+          harness,
         ],
       )
+      // What was allowed for one agent's tools is not allowed for another's.
+      if (switching) deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       if (hasEnabledConnectors && enabledConnectorsJson !== (row.enabled_connectors_json ?? null)) {
         const previous = parseStoredEnabledConnectors(row.enabled_connectors_json)
         const nextSet = new Set(parseStoredEnabledConnectors(enabledConnectorsJson))
@@ -2022,6 +2107,7 @@ export function registerConversationRoutes(
         deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       }
       const runtimeConfigChanged =
+        switching ||
         model !== row.model ||
         cwd !== row.cwd ||
         planMode !== (row.plan_mode === 1) ||
@@ -2042,6 +2128,7 @@ export function registerConversationRoutes(
         targetId: row.id,
         metadata: {
           ...(title !== row.title ? { titleChanged: true } : {}),
+          ...(switching ? { harness } : {}),
           ...(model !== row.model ? { model } : {}),
           ...(cwd !== row.cwd ? { cwd } : {}),
           ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),

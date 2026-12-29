@@ -63,6 +63,7 @@ import { OWNER_AGENTS, isOwnerAgent, type OwnerAgentId } from '@morehelm/shared'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { chooseChatDefault } from '../default-models.js'
+import { readPlanUsage } from '../plan-usage.js'
 import { assertAgentAllowed,
   assertDeviceConnected,
   assertLocalDeviceAllowed,
@@ -497,6 +498,22 @@ export function registerProviderRoutes(
       return reply.send({ ...listed, chatDefault })
     } catch (err) {
       return sendProviderError(reply, err, 'agent discovery')
+    }
+  })
+
+  /** What the adapter last reported of the plan, to the owner of the computer and nobody else. */
+  app.get('/api/devices/:deviceId/plan-usage', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceIdParam(request), 'read')
+      const { harness } = request.query as { harness?: unknown }
+      if (typeof harness !== 'string' || !isOwnerAgent(harness)) {
+        return reply.code(400).send({ error: 'harness must be claude or codex' })
+      }
+      assertAgentAllowed(device, session.user.id, harness)
+      return reply.send({ usage: readPlanUsage(session.user.id, device.id, harness) })
+    } catch (err) {
+      return sendProviderError(reply, err, 'plan usage')
     }
   })
 

@@ -141,6 +141,11 @@ export const TRANSIENT_TABLES = new Set([
   'browser_extension_tokens',
   // Replies still being written belong to the process writing them.
   'open_runs',
+  // Outside automation credentials (schema v70): a restore must not revive a
+  // revoked token or webhook secret. Delivery digests go with them.
+  'api_tokens',
+  'task_webhooks',
+  'webhook_deliveries',
 ])
 
 /**

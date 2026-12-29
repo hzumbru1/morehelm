@@ -1,4 +1,4 @@
-import type { OwnerAgentId } from '@morehelm/shared'
+import type { OwnerAgentId, PlanUsage } from '@morehelm/shared'
 /**
  * Typed client for the MoreHelm HTTP API.
  *
@@ -111,6 +111,8 @@ import type {
   RichArtifactSummary,
   RichArtifactVersionContent,
   Role,
+  ApiTokenScope,
+  ApiTokenSummary,
   ScheduledTask,
   ScheduledTaskRun,
   ScimGroupSummary,
@@ -283,7 +285,7 @@ async function doFetch(path: string, init: RequestInit = {}): Promise<Response> 
   return response
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
     response = await doFetch(path, init)
@@ -747,6 +749,11 @@ export function getDeviceAgents(
   return request(`/api/devices/${encodeURIComponent(deviceId)}/agents`)
 }
 
+/** What Claude or Codex last reported of the plan on this computer; only its owner is told. */
+export function getPlanUsage(deviceId: string, harness: HarnessId): Promise<{ usage: PlanUsage | null }> {
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/plan-usage?harness=${harness}`)
+}
+
 /** `GET /api/default-model` — the workspace's default model, the caller's own and what can be chosen. */
 export function getDefaultModels(): Promise<DefaultModelSettings> {
   return request<DefaultModelSettings>('/api/default-model')
@@ -1032,6 +1039,8 @@ export interface DeviceFileContent {
   path: string
   content: string
   truncated?: boolean
+  /** Sent back on save, so a file that changed meanwhile isn't overwritten. */
+  version?: string
 }
 
 /** `GET /api/devices/:id/files?path=` — list a directory on a remote device. */
@@ -1165,6 +1174,7 @@ function normalizeContent(data: unknown, requestedPath: string): DeviceFileConte
   else if (typeof record.data === 'string') content = record.data
   const result: DeviceFileContent = { path, content }
   if (record.truncated === true) result.truncated = true
+  if (typeof record.version === 'string') result.version = record.version
   return result
 }
 
@@ -1693,6 +1703,8 @@ export function removeWorktree(
 }
 
 export interface UpdateConversationInput {
+  /** Change the agent mid-chat; the new one is handed the earlier messages. */
+  harness?: HarnessId
   title?: string
   model?: string | null
   cwd?: string | null
@@ -5575,6 +5587,7 @@ export type { AppNotification }
 
 /** Body for creating a scheduled task (`POST /api/scheduled-tasks`). */
 export interface CreateScheduledTaskInput {
+  runOnce?: boolean
   name: string
   prompt: string
   deviceId: string
@@ -5623,6 +5636,33 @@ export function deleteScheduledTask(id: string): Promise<{ ok: boolean; id: stri
   return request<{ ok: boolean; id: string }>(`/api/scheduled-tasks/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   })
+}
+
+/** Create or replace a task's webhook; the secret is returned this once. */
+export function createTaskWebhook(id: string): Promise<{ path: string; secret: string }> {
+  return post<{ path: string; secret: string }>(`/api/scheduled-tasks/${encodeURIComponent(id)}/webhook`)
+}
+
+export function deleteTaskWebhook(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/scheduled-tasks/${encodeURIComponent(id)}/webhook`, { method: 'DELETE' })
+}
+
+export function listApiTokens(): Promise<ApiTokenSummary[]> {
+  return request<ApiTokenSummary[]>('/api/account/api-tokens')
+}
+
+export function createApiToken(input: {
+  name: string
+  scopes: ApiTokenScope[]
+  expiresInDays: number
+  password: string
+  totpCode: string
+}): Promise<{ token: ApiTokenSummary; secret: string }> {
+  return post<{ token: ApiTokenSummary; secret: string }>('/api/account/api-tokens', input)
+}
+
+export function revokeApiToken(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/account/api-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 /** `POST /api/scheduled-tasks/:id/run-now` — fire a task immediately; returns the recorded run. */

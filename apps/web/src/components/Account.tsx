@@ -50,6 +50,7 @@ import {
   Switch,
   Tag,
 } from '../ui/index.js'
+import { ApiTokens } from './ApiTokens.js'
 import { MyDefaultModel } from './DefaultModelCard.js'
 import { Hint } from './Hint.js'
 import { InstructionsManager } from './InstructionsManager.js'
@@ -173,6 +174,8 @@ export function AccountPanel({ session, onClose, onSessionChanged, onSignedOut }
         <MyDefaultModel />
 
         <BrowserExtensionSettings />
+
+        <ApiTokens />
 
         <SectionCard
           title="Change password"

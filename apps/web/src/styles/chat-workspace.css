@@ -1891,6 +1891,24 @@
   min-width: 0;
 }
 
+/* `.drawer` sets a display, which would otherwise beat the attribute. */
+.terminal-drawer[hidden] {
+  display: none;
+}
+
+.terminal-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  gap: 2px;
+}
+
 .terminal-host {
   flex: 1;
   min-height: 0;
@@ -3426,6 +3444,32 @@
 
 .git-diff-line-del {
   color: var(--danger);
+}
+
+.git-diff-line-match {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.git-diff-line-current {
+  outline: 2px solid var(--warn);
+  outline-offset: -2px;
+}
+
+.git-diff-summary > .git-branch-select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.git-diff-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-diff-find > .ui-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .git-diff-line-hunk {
@@ -6976,3 +7020,17 @@ button.search-hit:hover {
 .command-terminal { display: contents; }
 .command-terminal[hidden] { display: none; }
 .command-terminal-switch { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+
+.file-actions {
+  margin-bottom: var(--space-3);
+}
+
+.file-editor {
+  width: 100%;
+  min-height: 16rem;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre;
+  resize: vertical;
+}

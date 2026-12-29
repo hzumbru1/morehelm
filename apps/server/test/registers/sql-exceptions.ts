@@ -156,6 +156,14 @@ export const POST_CHECK_CALLERS: readonly PostCheckCaller[] = [
 ]
 
 export const SQL_EXCEPTIONS: readonly SqlException[] = [
+  // outside automation (docs/automation.md)
+  { file: 'auth.ts', functionName: 'revokeUserApiTokens', table: 'api_tokens', fingerprint: 'af0c799a53', category: 'maintenance', reason: 'Ends every token of an account on a credential change; callers pass the account being changed.' },
+  { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'api_tokens', fingerprint: '2e6e1eff47', category: 'maintenance', reason: 'Offboarding one member of one org, inside the removal transaction.' },
+  { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'scheduled_tasks', fingerprint: '202803ab47', category: 'maintenance', reason: 'Offboarding one member of one org, inside the removal transaction.' },
+  { file: 'member-cleanup.ts', functionName: 'cleanupOrgMemberData', table: 'task_webhooks', fingerprint: '202803ab47', category: 'maintenance', reason: 'Offboarding one member of one org, inside the removal transaction.' },
+  { file: 'routes/outside-access.ts', functionName: 'callTool', table: 'devices', fingerprint: '4e08d97f63', category: 'post-check', reason: 'Lists the org\'s device ids, then keeps only those loadDeviceForUse passes for the token owner.' },
+  { file: 'routes/task-webhooks.ts', functionName: 'authenticateDelivery', table: 'task_webhooks', fingerprint: '9bfaa8adb9', category: 'post-check', reason: 'The webhook gate: returns the row only when the caller proves that task\'s sealed secret.' },
+  { file: 'routes/task-webhooks.ts', functionName: 'authenticateDelivery', table: 'scheduled_tasks', fingerprint: '9bfaa8adb9', category: 'post-check', reason: 'The webhook gate: returns the row only when the caller proves that task\'s sealed secret.' },
   // account-recovery.ts
   { file: 'account-recovery.ts', functionName: 'hasPendingRecovery', table: 'account_recoveries', fingerprint: '44b8317da9', category: 'pre-auth-lookup', reason: 'Pre-auth sign-in and session creation check whether a user has an active admin recovery hold; returns a boolean only.' },
   { file: 'account-recovery.ts', functionName: 'createSessionIfNoPendingRecovery', table: 'users', fingerprint: '31abf777a4', category: 'pre-auth-lookup', reason: 'Pre-auth session creation locks the user row under FOR UPDATE to guard against concurrent recovery holds.' },
@@ -555,7 +563,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_tasks', fingerprint: '4c45acee40', category: 'maintenance', reason: 'Scheduler finalizing a task run row updates and reads back the task\'s own history.' },
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_task_runs', fingerprint: '8d8514b12a', category: 'maintenance', reason: 'Scheduler finalizing a task run row it started earlier.' },
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_tasks', fingerprint: 'db1ff20ebd', category: 'maintenance', reason: 'Scheduler updating last_run status/timestamp on the scheduled task it just executed.' },
-  { file: 'scheduled-tasks.ts', functionName: 'fireDueScheduledTasks', table: 'scheduled_tasks', fingerprint: '8653dd1763', category: 'maintenance', reason: 'The scheduler finding due tasks across the instance; each fire runs as the task owner and re-checks membership, device and quota.' },
+  { file: 'scheduled-tasks.ts', functionName: 'fireDueScheduledTasks', table: 'scheduled_tasks', fingerprint: 'b4afc7293f', category: 'maintenance', reason: 'The scheduler finding due tasks across the instance; each fire runs as the task owner and re-checks membership, device and quota.' },
   { file: 'scheduled-tasks.ts', functionName: 'fireScheduledTask', table: 'users', fingerprint: 'b7b9987703', category: 'maintenance', reason: 'Background scheduled task fire looks up the task owner display name for the run actor.' },
 
   // settings.ts
@@ -634,4 +642,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/browser-bridge.ts', functionName: 'runLiveBrowserBridgeChecks', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies active workspace membership for the verified run-scoped Chrome bridge grant owner on every MCP call.' },
   { file: 'routes/browser-bridge.ts', functionName: 'runLiveBrowserBridgeChecks', table: 'conversations', fingerprint: 'dfc0d3f97e', category: 'post-check', reason: 'Re-verifies conversation ownership, plan_mode, archived state, and live browser_bridge opt-in for the verified Chrome bridge grant.', mustContain: 'conversation.user_id !== grant.userId' },
   { file: 'routes/browser-bridge.ts', functionName: 'POST /api/browser-bridge/extension/heartbeat', table: 'browser_extension_tokens', fingerprint: '50e85292e9', category: 'derived-row', reason: 'Updates last_seen_at only on the exact token row authenticated by authenticateBrowserExtensionBearer.', mustContain: 'authenticateBrowserExtensionBearer' },
+
+  // code tools
+  { file: 'routes/code-tools.ts', functionName: 'insideWorkspace', table: 'devices', fingerprint: '70d81eca21', category: 'post-check', reason: 'Reads the sandbox folder of the device requireWritableDevice just admitted through loadDeviceForUse, by that row\'s own id and org.', mustContain: 'device.org_id' },
 ]

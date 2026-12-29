@@ -12,6 +12,7 @@
  * Scenarios (`--scenario=<name>` or `FAKE_ACP_SCENARIO`):
  *   happy        full turn: thought, tool call, permission, result, chunks, usage
  *   cancel       streams one chunk, then waits for `session/cancel`
+ *   echo         replies with the prompt it got, after a `quota/status_update`
  *   error-init   replies to `initialize` with a JSON-RPC error
  *   prompt-error replies to `session/prompt` with an auth-style JSON-RPC error
  *   silent       never answers anything (handshake timeout path)
@@ -528,6 +529,16 @@ async function handlePrompt(id, params) {
       })
       // Never answer again, cancel included.
       await new Promise(() => {})
+      return
+    }
+
+    if (scenario === 'echo') {
+      // What the agent was actually sent, plus its account's plan as the adapters push it.
+      notify('quota/status_update', {
+        pools: [{ poolId: 'plan', label: 'Plan usage', meters: [{ meterId: 'five_hour', label: '5-hour limit', usedPercent: 40, resetsAt: '2030-01-01T00:00:00.000Z' }] }],
+      })
+      textChunk(sessionId, text)
+      respond(id, { stopReason: 'end_turn' })
       return
     }
 

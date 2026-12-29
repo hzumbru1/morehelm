@@ -38,6 +38,8 @@ export type RoutePrincipal =
   | 'scim-bearer'
   | 'pairing-code'
   | 'computer-use-grant'
+  | 'api-token'
+  | 'webhook-secret'
   | 'oidc'
   | 'recovery-token'
 

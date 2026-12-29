@@ -15,7 +15,7 @@ import {
   SSO_ONLY_PASSWORD_HASH,
   hashSessionToken,
   verifyPassword,
-  type UserRow,
+  type UserRow, revokeUserApiTokens
 } from '../auth.js'
 import { AUTH_RATE_LIMIT_ROUTES, enforceUserRateLimit } from '../rate-limit.js'
 import { InstanceSecretKeyMissingError } from '../settings.js'
@@ -215,6 +215,7 @@ export function registerTotpRoutes(app: FastifyInstance, db: Db): void {
             session.user.id,
             currentHash,
           ])
+          await revokeUserApiTokens(tx, session.user.id)
         }
 
         return { plaintext, now }
@@ -313,6 +314,7 @@ export function registerTotpRoutes(app: FastifyInstance, db: Db): void {
             session.user.id,
             currentHash,
           ])
+          await revokeUserApiTokens(tx, session.user.id)
         }
       })
 

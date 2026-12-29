@@ -138,6 +138,11 @@ export const GATE_SPECS: readonly GateSpec[] = [
   { file: 'routes/research.ts', name: 'requireOwnedResearchRun', table: 'research_runs' },
   { file: 'routes/prompts.ts', name: 'requireUserPromptRow', table: 'saved_prompts' },
   { file: 'routes/prompts.ts', name: 'requireProjectPromptRow', table: 'saved_prompts' },
+  { file: 'routes/task-webhooks.ts', name: 'ownTask', table: 'scheduled_tasks' },
+  // Proves the task's webhook secret before returning its row.
+  { file: 'routes/task-webhooks.ts', name: 'authenticateDelivery', table: 'scheduled_tasks' },
+  // Proves a live personal API token before returning its row.
+  { file: 'routes/outside-access.ts', name: 'authenticate', table: 'api_tokens' },
   { file: 'routes/workspaces.ts', name: 'loadWorkspaceForWrite', table: 'workspaces' },
   { file: 'routes/workspaces.ts', name: 'loadOpenableWorkspace', table: 'workspaces' },
   { file: 'routes/provision.ts', name: 'requireProvisionedInstance', table: 'workspaces' },

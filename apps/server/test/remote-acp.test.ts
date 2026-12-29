@@ -1629,6 +1629,118 @@ describe('Claude and Codex', () => {
     expect(await postPrompt(ctx.app, guest, mine.id, 'hello')).toBe(404)
   })
 
+  const patch = (user: TestUser, id: string, payload: Record<string, unknown>) =>
+    ctx.app.inject({ method: 'PATCH', url: `/api/conversations/${id}`, headers: { cookie: user.cookie }, payload })
+
+  async function say(user: TestUser, id: string, text: string): Promise<string> {
+    expect(await postPrompt(ctx.app, user, id, text)).toBe(202)
+    // Opened after sending, so what is replayed is this run and not the last one.
+    const client = await openEvents(`http://127.0.0.1:${ctx.port}`, user, id)
+    await waitFor(() => client.events.find((event) => event.type === 'done'))
+    client.close()
+    await client.done
+    const messages = (await get(user, `/api/conversations/${id}/messages`)).json() as ChatMessage[]
+    return messages.at(-1)!.content
+  }
+
+  it('switches the agent mid-chat and hands it the earlier messages', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'echo'
+    const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
+    expect(await say(owner, id, 'please add a login page')).not.toContain('[Earlier messages of this chat')
+
+    const switched = await patch(owner, id, { harness: 'claude' })
+    expect(switched.json()).toMatchObject({ harness: 'claude' })
+    expect(switched.json().model ?? null).toBeNull()
+    const note = ((await get(owner, `/api/conversations/${id}/messages`)).json() as ChatMessage[]).at(-1)!
+    expect(note).toMatchObject({ role: 'system', toolName: 'switch_agent' })
+    expect(note.content).toContain('Switched from OpenCode to Claude')
+
+    const first = await say(owner, id, 'now add a logout button')
+    expect(fake.creates.at(-1)?.provider).toBe('acp-claude')
+    expect(first).toContain('[Earlier messages of this chat')
+    expect(first).toContain('please add a login page')
+    expect(first).not.toContain('Switched from')
+    // A warm session has them already.
+    expect(await say(owner, id, 'and a test')).not.toContain('[Earlier messages of this chat')
+    // A cold one does not, so it is handed them again.
+    expect((await patch(owner, id, { approvalMode: 'auto_edits' })).statusCode).toBe(200)
+    expect(await say(owner, id, 'again')).toContain('now add a logout button')
+
+    // And back: OpenCode gets what Claude did too.
+    expect((await patch(owner, id, { harness: 'opencode' })).statusCode).toBe(200)
+    expect(await say(owner, id, 'thanks')).toContain('now add a logout button')
+    expect(fake.creates.at(-1)?.provider).toBe('opencode')
+  })
+
+  it('hands earlier messages to an unswitched OpenCode chat on cold session start', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'echo'
+    const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
+
+    // Turn 1: no earlier messages yet.
+    expect(await say(owner, id, 'remember keyword cobalt-42')).not.toContain('[Earlier messages of this chat')
+    const createsAfterFirst = fake.creates.length
+
+    // Turn 2: warm session already holds history, so no handover is prepended.
+    expect(await say(owner, id, 'warm follow-up')).not.toContain('[Earlier messages of this chat')
+    expect(fake.creates.length).toBe(createsAfterFirst)
+
+    // Cold session start (e.g. after idle expiry or session pool miss) without ever switching agents.
+    expect((await patch(owner, id, { approvalMode: 'auto_edits' })).statusCode).toBe(200)
+    const afterCold = await say(owner, id, 'what was the keyword?')
+    expect(fake.creates.length).toBe(createsAfterFirst + 1)
+    expect(afterCold).toContain('[Earlier messages of this chat')
+    expect(afterCold).toContain('remember keyword cobalt-42')
+    expect(afterCold).toContain('warm follow-up')
+
+    // Subsequent warm turn on the recovered OpenCode session skips handover again.
+    expect(await say(owner, id, 'one more warm turn')).not.toContain('[Earlier messages of this chat')
+  })
+
+  it('refuses a switch during a run, and to anybody but the owner of the computer', async () => {
+    const { owner, device } = await setup()
+    const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
+    fake.scenario = 'cancel'
+    expect(await postPrompt(ctx.app, owner, id, 'hello')).toBe(202)
+    expect((await patch(owner, id, { harness: 'claude' })).statusCode).toBe(409)
+    expect(await postCancel(ctx.app, owner, id)).toBe(200)
+
+    const guest = await registerUser(ctx.app, 'guest@example.com', 'Guest')
+    await ctx.db.run('UPDATE memberships SET org_id = $1 WHERE user_id = $2', [owner.orgId, guest.id])
+    // Somebody else's chat.
+    expect((await patch(guest, id, { harness: 'claude' })).statusCode).toBe(404)
+    // Their own chat, on a computer they only have a grant for.
+    const now = new Date().toISOString()
+    await ctx.db.run(
+      `INSERT INTO device_grants (id, org_id, device_id, grantee_user_id, granted_by_user_id, level, reason, expires_at, created_at, updated_at)
+       VALUES ('grant-2', $1, $2, $3, $4, 'full', 'test', $5, $6, $6)`,
+      [owner.orgId, device.id, guest.id, owner.id, new Date(Date.now() + 3_600_000).toISOString(), now],
+    )
+    const theirs = ((await create(guest, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
+    for (const harness of ['claude', 'codex']) {
+      expect((await patch(guest, theirs, { harness })).statusCode).toBe(403)
+    }
+    expect((await patch(owner, id, { harness: 'mock' })).statusCode).toBe(400)
+    expect((await patch(owner, id, { harness: ['claude'] })).statusCode).toBe(400)
+  })
+
+  it('shows the plan the agent reports to the owner of the computer only', async () => {
+    const { owner, device } = await setup()
+    const url = `/api/devices/${device.id}/plan-usage?harness=claude`
+    expect((await get(owner, url)).json()).toEqual({ usage: null })
+    fake.scenario = 'echo'
+    const id = ((await create(owner, { deviceId: device.id, harness: 'claude' })).json() as Conversation).id
+    const events = await turn(owner, id)
+    expect(JSON.stringify(events.filter((event) => event.type !== 'message.delta'))).not.toContain('five_hour')
+    expect((await get(owner, url)).json().usage.meters).toEqual([
+      { label: '5-hour limit', usedPercent: 40, resetsAt: '2030-01-01T00:00:00.000Z' },
+    ])
+    const guest = await registerUser(ctx.app, 'guest@example.com', 'Guest')
+    await ctx.db.run('UPDATE memberships SET org_id = $1 WHERE user_id = $2', [owner.orgId, guest.id])
+    expect((await get(guest, url)).statusCode).toBe(404)
+  })
+
   it('runs them only on a paired computer', async () => {
     await setup()
     expect(() => createHarness('claude')).toThrow(/paired computer/)

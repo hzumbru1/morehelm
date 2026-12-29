@@ -352,6 +352,15 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       device_id: 'Target device the task fires on; checked through the device-use gate for the task owner on each run.',
     },
   }),
+  userInOrg('api_tokens', 'user_id', {
+    access: 'The token owner lists and revokes their own; the hub MCP endpoint matches a presented token by hash.',
+    retention: 'Until the account is deleted; revoked and expired rows stay as history.',
+    offboarding: cleaned('revoked', 'Live tokens of the member in the org are revoked.'),
+    backup: 'transient',
+    explainedColumns: {
+      token_hash: 'SHA-256 hash of the personal API token; plaintext is shown once and never stored.',
+    },
+  }),
   userInOrg('queued_prompts', 'user_id', {
     access: 'The user who queued the prompt, through their conversation; an org admin may cancel a stuck entry without reading the conversation.',
     retention: 'Until delivery, expiry, cancellation, or the conversation being deleted.',
@@ -514,6 +523,21 @@ export const DATA_OWNERS: readonly DataOwner[] = [
     access: 'The task owner, through their task; the scheduler writes fire outcomes.',
     retention: 'With the task, bounded by the run-history the task keeps.',
     offboarding: kept('History follows the disabled task.'),
+  }),
+  parent('task_webhooks', 'scheduled_tasks', 'task_id', 'org_id', {
+    access: 'The task owner creates, replaces and deletes it; the webhook route opens the secret only to check a delivery.',
+    retention: 'Until deleted, or with the task.',
+    offboarding: cleaned('deleted', 'Webhooks on the departing member\'s tasks are deleted.'),
+    backup: 'transient',
+    explainedColumns: {
+      secret_ciphertext: 'Instance-key sealed webhook secret, shown once and never returned again.',
+    },
+  }),
+  parent('webhook_deliveries', 'scheduled_tasks', 'task_id', 'org_id', {
+    access: 'The webhook route only; holds digests, never payloads.',
+    retention: 'Thirty days, or with the task.',
+    offboarding: kept('Digests follow the disabled task and name no content.'),
+    backup: 'transient',
   }),
   parent('checkpoints', 'conversations', 'conversation_id', 'org_id', {
     access: 'The conversation creator for rewind, and conversation viewers for the list their routes allow.',

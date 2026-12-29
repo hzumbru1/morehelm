@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { safeHttpUrl, type Device, type GitDiffResult, type GitFileStatus, type GitStatus } from '@morehelm/shared'
+import {
+  safeHttpUrl,
+  type Device,
+  type GitDiffResult,
+  type GitFileStatus,
+  type GitRefs,
+  type GitStatus,
+} from '@morehelm/shared'
 import {
   commitDeviceGit,
   createDeviceGitPr,
@@ -8,8 +15,9 @@ import {
   getDeviceGitStatus,
   getDeviceGitDiff,
 } from '../api.js'
-import { parseUnifiedDiff, type DiffComment, type DiffRow } from '../diff-comments.js'
-import { Banner, EmptyState, Tag } from '../ui/index.js'
+import { getGitCompare, getGitRefs, switchGitBranch, writeCommitMessage } from '../code-api.js'
+import { parseUnifiedDiff, splitDiff, type DiffComment, type DiffRow } from '../diff-comments.js'
+import { Banner, Button, EmptyState, Input, Select, Tag, Textarea } from '../ui/index.js'
 import { CommentableDiff } from './CommentableDiff.js'
 
 interface GitDiffPaneProps {
@@ -21,6 +29,8 @@ interface GitDiffPaneProps {
   onClose: () => void
   /** Absent when the chat cannot be written to. */
   onComment?: (comment: DiffComment) => void
+  /** Lets the chat's model write the commit message. */
+  conversationId?: string
 }
 
 const LINE_CLASS = { add: 'git-diff-line-add', del: 'git-diff-line-del', ctx: '', meta: '' }
@@ -33,7 +43,15 @@ const lineClass = (row: DiffRow) => (row.text.startsWith('@@') ? 'git-diff-line-
  * directly alongside the conversation so code work does not require switching
  * to the terminal.
  */
-export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }: GitDiffPaneProps) {
+export function GitDiffPane({
+  device,
+  rootPath,
+  refreshKey,
+  onClose,
+  onComment,
+  conversationId,
+}: GitDiffPaneProps) {
+  const [writing, setWriting] = useState(false)
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [selectedFile, setSelectedFile] = useState<GitFileStatus | null>(null)
@@ -54,6 +72,62 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
   const [notice, setNotice] = useState('')
 
   const needsLocalPath = device.kind === 'local' && !rootPath?.trim()
+
+  const [refs, setRefs] = useState<GitRefs | null>(null)
+  /** '' is the working tree, 'branch' the whole branch, anything else a commit. */
+  const [source, setSource] = useState('')
+  const [compared, setCompared] = useState<GitDiffResult[] | null>(null)
+  const [truncated, setTruncated] = useState(false)
+  const [find, setFind] = useState('')
+  const [findAt, setFindAt] = useState(0)
+  const [findCount, setFindCount] = useState(0)
+  const paneRef = useRef<HTMLElement>(null)
+  const findRef = useRef<HTMLInputElement>(null)
+  const shown = source ? (compared ?? []) : diffs
+  const needle = find.toLowerCase()
+  const rowClass = (row: DiffRow) =>
+    needle && row.text.toLowerCase().includes(needle) ? `${lineClass(row)} git-diff-line-match` : lineClass(row)
+
+  useEffect(() => {
+    const rows = paneRef.current?.querySelectorAll('.git-diff-line-match') ?? []
+    const current = rows.length ? ((findAt % rows.length) + rows.length) % rows.length : 0
+    rows.forEach((row, index) => row.classList.toggle('git-diff-line-current', index === current))
+    rows[current]?.scrollIntoView({ block: 'center' })
+    setFindCount(rows.length)
+  }, [needle, findAt, diffs, compared, source])
+
+  const branch = status?.isRepo ? status.branch : null
+  useEffect(() => {
+    if (branch === null) return
+    let cancelled = false
+    // A device that can't list branches still shows the working tree.
+    getGitRefs(device.id, rootPath)
+      .then((next) => !cancelled && setRefs(next))
+      .catch(() => !cancelled && setRefs(null))
+    return () => {
+      cancelled = true
+    }
+  }, [device.id, rootPath, branch, status])
+
+  useEffect(() => {
+    setCompared(null)
+    setTruncated(false)
+    if (!source) return
+    let cancelled = false
+    const target = source === 'branch' ? { base: refs?.base ?? '' } : { commit: source }
+    getGitCompare(device.id, { path: rootPath, ...target })
+      .then((res) => {
+        if (cancelled) return
+        setCompared(splitDiff(res.diff).map((file) => ({ ...file, staged: false })))
+        setTruncated(res.truncated === true)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(errorMessage(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [device.id, rootPath, source, refs])
 
   const loadStatus = useCallback(async () => {
     if (needsLocalPath) {
@@ -147,6 +221,43 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
     }
   }
 
+  /** Null while the name box for a new branch is closed. */
+  const [newBranch, setNewBranch] = useState<string | null>(null)
+
+  async function goToBranch(name: string, create = false) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await switchGitBranch(device.id, { path: rootPath, name, create })
+      setNewBranch(null)
+      setSource('')
+      setSelectedFile(null)
+      setDiffs([])
+      setNotice(`Now on ${name}.`)
+      await loadStatus()
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleWriteMessage() {
+    if (!conversationId || writing) return
+    setWriting(true)
+    setError('')
+    try {
+      const { message } = await writeCommitMessage(conversationId, stageAll)
+      setCommitMessage(message)
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setWriting(false)
+    }
+  }
+
   async function handleCreatePr(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || !prTitle.trim()) return
@@ -176,7 +287,20 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
   }
 
   return (
-    <aside className="conv-files git-diff-pane" aria-label="Diff and pull request">
+    <aside
+      ref={paneRef}
+      // Focusable, so a click anywhere in the diff lets Cmd/Ctrl+F search it.
+      tabIndex={-1}
+      className="conv-files git-diff-pane"
+      aria-label="Diff and pull request"
+      onKeyDown={(event) => {
+        if (event.key === 'f' && (event.metaKey || event.ctrlKey) && findRef.current) {
+          event.preventDefault()
+          findRef.current.focus()
+          findRef.current.select()
+        }
+      }}
+    >
       <div className="conv-files-head">
         <strong>Diff / PR</strong>
         <span className="spacer" />
@@ -214,7 +338,29 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
       ) : status ? (
         <div className="git-diff-body">
           <div className="small git-diff-summary">
-            <Tag tone="neutral">{status.branch || 'HEAD'}</Tag>
+            {refs && refs.branches.length > 0 ? (
+              <>
+                <Select
+                  className="git-branch-select"
+                  aria-label="Branch"
+                  value={refs.current}
+                  disabled={busy}
+                  onChange={(event) => void goToBranch(event.target.value)}
+                >
+                  {refs.current ? null : <option value="">Detached HEAD</option>}
+                  {refs.branches.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </Select>
+                <Button size="sm" variant="ghost" disabled={busy} aria-expanded={newBranch !== null} onClick={() => setNewBranch(newBranch === null ? '' : null)}>
+                  New branch
+                </Button>
+              </>
+            ) : (
+              <Tag tone="neutral">{status.branch || 'HEAD'}</Tag>
+            )}
             {status.ahead > 0 ? <span className="muted">↑{status.ahead}</span> : null}
             {status.behind > 0 ? <span className="muted">↓{status.behind}</span> : null}
             <span className="muted">
@@ -224,7 +370,74 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
             </span>
           </div>
 
-          {status.files.length > 0 ? (
+          {newBranch !== null ? (
+            <form
+              className="git-diff-find"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void goToBranch(newBranch.trim(), true)
+              }}
+            >
+              <Input
+                autoFocus
+                aria-label="New branch name"
+                placeholder="New branch name…"
+                value={newBranch}
+                disabled={busy}
+                onChange={(event) => setNewBranch(event.target.value)}
+              />
+              <Button size="sm" variant="primary" type="submit" disabled={busy || !newBranch.trim()}>
+                Create
+              </Button>
+            </form>
+          ) : null}
+
+          {refs ? (
+            <Select aria-label="Changes to show" value={source} onChange={(event) => setSource(event.target.value)}>
+              <option value="">Uncommitted changes</option>
+              {refs.base ? <option value="branch">This branch compared with {refs.base}</option> : null}
+              {refs.commits.length > 0 ? (
+                <optgroup label="Commits">
+                  {refs.commits.map((commit) => (
+                    <option key={commit.sha} value={commit.sha}>
+                      {commit.sha.slice(0, 7)} {commit.subject}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+            </Select>
+          ) : null}
+
+          {shown.length > 0 ? (
+            <div className="git-diff-find" role="search">
+              <Input
+                ref={findRef}
+                aria-label="Find in diff"
+                placeholder="Find in diff…"
+                value={find}
+                onChange={(event) => {
+                  setFind(event.target.value)
+                  setFindAt(0)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  setFindAt((at) => at + (event.shiftKey ? -1 : 1))
+                }}
+              />
+              <span className="muted small" role="status">
+                {needle ? `${findCount ? (((findAt % findCount) + findCount) % findCount) + 1 : 0} of ${findCount}` : ''}
+              </span>
+              <Button size="sm" variant="ghost" aria-label="Previous match" disabled={!findCount} onClick={() => setFindAt((at) => at - 1)}>
+                ↑
+              </Button>
+              <Button size="sm" variant="ghost" aria-label="Next match" disabled={!findCount} onClick={() => setFindAt((at) => at + 1)}>
+                ↓
+              </Button>
+            </div>
+          ) : null}
+
+          {!source && status.files.length > 0 ? (
             <ul className="list" aria-label="Changed files">
               {status.files.map((file) => {
                 const active = selectedFile?.path === file.path
@@ -258,12 +471,14 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
             </ul>
           ) : null}
 
-          {diffLoading ? <p className="muted small">Loading diff…</p> : null}
+          {diffLoading || (source && !compared) ? <p className="muted small">Loading diff…</p> : null}
+          {compared && compared.length === 0 ? <p className="muted small">No changes.</p> : null}
+          {truncated ? <p className="muted small">This diff is too large to show in full.</p> : null}
 
-          {diffs.length > 0 ? (
+          {shown.length > 0 ? (
             <div className="git-diff-list">
-              {diffs.map((entry, idx) => {
-                const isMixed = diffs.length > 1
+              {shown.map((entry, idx) => {
+                const isMixed = !source && shown.length > 1
                 const sectionLabel = isMixed
                   ? entry.staged
                     ? 'Staged changes'
@@ -294,8 +509,9 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
                           key={entry.diff}
                           file={entry.staged ? `${entry.path} (staged)` : entry.path}
                           rows={parseUnifiedDiff(entry.diff)}
-                          rowClass={lineClass}
-                          onComment={onComment}
+                          rowClass={rowClass}
+                          // An old commit's line numbers no longer point at today's files.
+                          onComment={source && source !== 'branch' ? undefined : onComment}
                         >
                           {(row) => row.text || ' '}
                         </CommentableDiff>
@@ -306,19 +522,24 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
             </div>
           ) : null}
 
-          {status.files.length > 0 ? (
+          {!source && status.files.length > 0 ? (
             <form onSubmit={handleCommit} className="git-diff-form">
               <label className="small" htmlFor="git-commit-message">
                 <strong>Commit changes</strong>
               </label>
-              <input
+              <Textarea
                 id="git-commit-message"
-                type="text"
+                rows={commitMessage.includes('\n') ? 5 : 2}
                 value={commitMessage}
                 placeholder="Commit message…"
-                disabled={busy}
+                disabled={busy || writing}
                 onChange={(e) => setCommitMessage(e.target.value)}
               />
+              {conversationId ? (
+                <Button size="sm" variant="ghost" disabled={busy || writing} onClick={() => void handleWriteMessage()}>
+                  {writing ? 'Writing…' : 'Write commit message'}
+                </Button>
+              ) : null}
               <label className="checkbox-row small">
                 <input
                   type="checkbox"
@@ -331,7 +552,7 @@ export function GitDiffPane({ device, rootPath, refreshKey, onClose, onComment }
               <button
                 type="submit"
                 className="primary small"
-                disabled={busy || !commitMessage.trim()}
+                disabled={busy || writing || !commitMessage.trim()}
               >
                 {busy ? 'Committing…' : 'Commit'}
               </button>

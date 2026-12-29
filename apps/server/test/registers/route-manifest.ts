@@ -124,6 +124,15 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:id/git/pr', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
 
+  // routes/code-tools.ts
+  session('PUT', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/git/refs', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/git/compare', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('POST', '/api/devices/:id/git/branch', 'Files and git on the caller\'s own device through the device-use gate.'),
+
+  // routes/commit-message.ts
+  session('POST', '/api/conversations/:id/commit-message', 'The caller\'s own conversation and device; the diff goes to that chat\'s model.'),
+
   // routes/workspaces.ts
   session('GET', '/api/workspaces', 'Workspaces the caller may see — their own plus org-shared rows, with admins seeing the org; registering one needs an admin.'),
   session('POST', '/api/workspaces/:id/open-token', 'A workspace the caller may open, with the one-click handoff bound to that caller.'),
@@ -312,6 +321,17 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/conversations/:id/checkpoints/:checkpointId/undo', 'Restores one reply\'s files on the creator\'s device; creator only.'),
   session('POST', '/api/conversations/:id/checkpoints/:checkpointId/rewind', 'A checkpoint in the caller\'s own conversation; rewind touches their device, so view-only sharees don\'t get it.'),
 
+  // routes/outside-access.ts
+  session('GET', '/api/account/api-tokens', "The caller's own personal API tokens in this workspace, never the token value."),
+  session('POST', '/api/account/api-tokens', "Makes a token for the caller only, after fresh re-authentication.", ['fresh-reauth']),
+  session('DELETE', '/api/account/api-tokens/:id', "The caller's own token; any other id is a 404."),
+  route('POST', '/api/hub-mcp', 'api-token', "Only the token owner's own chats and the computers that owner may already use, within the token's scopes."),
+
+  // routes/task-webhooks.ts
+  session('POST', '/api/scheduled-tasks/:id/webhook', "The caller's own task; creates or replaces its webhook secret."),
+  session('DELETE', '/api/scheduled-tasks/:id/webhook', "The caller's own task."),
+  route('POST', '/api/hooks/tasks/:id', 'webhook-secret', 'Fires only the task whose secret the caller proves, as its owner, with the body fenced as data.'),
+
   // routes/scheduled-tasks.ts
   session('GET', '/api/scheduled-tasks', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
   session('POST', '/api/scheduled-tasks', 'The caller\'s own scheduled tasks and their run history, firing as the caller on their device.'),
@@ -359,6 +379,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/devices/:deviceId/providers', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/health', 'The caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:deviceId/agents', 'The device-use gate, and only its owner is told of any agent.'),
+  session('GET', '/api/devices/:deviceId/plan-usage', 'The device-use gate; only the owner of the computer is answered.'),
   session('GET', '/api/providers/credentials', 'Which org provider credentials exist; only admins change them and no secret returns.'),
   session('PUT', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
   session('DELETE', '/api/providers/credentials/:provider', 'Which org provider credentials exist; only admins change them and no secret returns.', ['org-admin']),
