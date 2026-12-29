@@ -2191,6 +2191,13 @@
   min-width: 0;
 }
 
+.account-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+  min-width: 0;
+}
+
 .settings-section,
 .settings-block {
   display: flex;

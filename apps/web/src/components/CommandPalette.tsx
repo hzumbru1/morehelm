@@ -26,11 +26,13 @@ export interface CommandPaletteProps {
       | 'workspaces'
       | 'research'
       | 'activity'
-      | 'account'
       | 'help',
   ) => void
-  onOpenSettings: (tab: SettingsTab) => void
+  onOpenSettings: (tab?: SettingsTab) => void
   onNewConversation?: () => void
+  onToggleSidebar?: () => void
+  onToggleWorkspacePanel?: () => void
+  onOpenShortcuts?: () => void
 }
 
 interface PaletteItem {
@@ -63,6 +65,9 @@ export function CommandPalette({
   onOpenPane,
   onOpenSettings,
   onNewConversation,
+  onToggleSidebar,
+  onToggleWorkspacePanel,
+  onOpenShortcuts,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -105,13 +110,54 @@ export function CommandPalette({
         id: 'action:new-chat',
         group: 'Actions',
         label: 'New conversation',
-        keywords: 'new chat conversation create start',
+        hint: '⌘⇧N / Ctrl+Shift+N',
+        keywords: 'new chat conversation create start shortcut',
         run: () => {
           onNewConversation()
           onClose()
         },
       })
     }
+
+    if (onToggleSidebar) {
+      items.push({
+        id: 'action:toggle-sidebar',
+        group: 'Actions',
+        label: 'Toggle sidebar',
+        hint: '⌘B / Ctrl+B',
+        keywords: 'sidebar collapse expand hide show navigation shortcut',
+        run: () => {
+          onToggleSidebar()
+          onClose()
+        },
+      })
+    }
+
+    if (onToggleWorkspacePanel) {
+      items.push({
+        id: 'action:toggle-workspace',
+        group: 'Actions',
+        label: 'Toggle workspace panel',
+        hint: '⌘. / Ctrl+.',
+        keywords: 'workspace panel changes diff terminal files artifacts overview shortcut',
+        run: () => {
+          onToggleWorkspacePanel()
+          onClose()
+        },
+      })
+    }
+
+    items.push({
+      id: 'action:settings',
+      group: 'Actions',
+      label: 'Open Settings',
+      hint: '⌘, / Ctrl+,',
+      keywords: 'settings preferences configuration shortcut',
+      run: () => {
+        onOpenSettings()
+        onClose()
+      },
+    })
 
     items.push(
       {
@@ -201,10 +247,10 @@ export function CommandPalette({
       {
         id: 'action:account',
         group: 'Actions',
-        label: 'Open Account',
-        keywords: 'account profile password 2fa totp appearance',
+        label: 'Settings → Account',
+        keywords: 'account profile password 2fa totp appearance instructions memory settings',
         run: () => {
-          onOpenPane('account')
+          onOpenSettings('account')
           onClose()
         },
       },
@@ -218,6 +264,21 @@ export function CommandPalette({
           onClose()
         },
       },
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'action:shortcuts',
+              group: 'Actions' as const,
+              label: 'Keyboard shortcuts',
+              hint: '?',
+              keywords: 'keyboard shortcuts hotkeys keys cheat sheet help',
+              run: () => {
+                onClose()
+                onOpenShortcuts()
+              },
+            },
+          ]
+        : []),
       {
         id: 'appearance:dark',
         group: 'Appearance',
@@ -343,8 +404,12 @@ export function CommandPalette({
     onOpenConversation,
     onOpenPane,
     onOpenSettings,
+    onOpenShortcuts,
     onSelectDevice,
+    onToggleSidebar,
+    onToggleWorkspacePanel,
     skills,
+    workspacesEnabled,
   ])
 
   const filtered = useMemo(() => {

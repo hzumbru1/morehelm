@@ -1675,24 +1675,30 @@ async function main() {
     await page.clickText('[aria-label="Choose working directory"] button', 'Cancel')
     await page.sleep(150)
 
-    // Right Workspace Panel tabs: Files, Diff, Browser, Desktop, Artifacts
+    // Right Workspace Panel tabs: primary (Changes, Terminal, Files) + More menu (Overview, Browser, Desktop, Artifacts)
     await page.clickText('.workspace-sidepanel [role="tab"]', 'Files')
     await page.sleep(250)
     await auditView(page, '05c2-workspace-files-desktop', results)
 
-    await page.clickText('.workspace-sidepanel [role="tab"]', 'Diff')
+    await page.clickText('.workspace-sidepanel [role="tab"]', 'Changes')
     await page.sleep(200)
     await auditView(page, '05c2b-workspace-diff-desktop', results)
 
-    await page.clickText('.workspace-sidepanel [role="tab"]', 'Browser')
+    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
+    await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open')
+    await page.clickText('[role="menuitem"]', 'Browser')
     await page.sleep(200)
     await auditView(page, '05l-workspace-browser-desktop', results)
 
-    await page.clickText('.workspace-sidepanel [role="tab"]', 'Desktop')
+    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
+    await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open for desktop')
+    await page.clickText('[role="menuitem"]', 'Desktop')
     await page.sleep(300)
     await auditView(page, '05m-workspace-desktop-desktop', results)
 
-    await page.clickText('.workspace-sidepanel [role="tab"]', 'Artifacts')
+    await page.realClickAriaOrSelector('.workspace-more-trigger', true)
+    await page.waitFor(`!!document.querySelector('[role="menu"][aria-label="More workspace views"]')`, 'workspace more menu open for artifacts')
+    await page.clickText('[role="menuitem"]', 'Artifacts')
     await page.sleep(200)
     await auditView(page, '05c3-workspace-artifacts-desktop', results)
 

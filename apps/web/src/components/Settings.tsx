@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import type { Role } from '@morehelm/shared'
+import type { Role, SessionUser } from '@morehelm/shared'
 import { safeHttpUrl } from '@morehelm/shared'
 import {
   ApiError,
@@ -84,6 +84,7 @@ import {
   Tag,
 } from '../ui/index.js'
 import { Hint } from './Hint.js'
+import { AccountPanel } from './Account.js'
 import { AuditPanel } from './Audit.js'
 import { OrgGovernancePanel } from './OrgGovernancePanel.js'
 import { ProvidersSettings } from './ProvidersSettings.js'
@@ -109,8 +110,12 @@ import {
 
 interface SettingsPanelProps {
   onClose: () => void
+  /** Signed-in session used by the embedded Account tab. */
+  session: SessionUser
   /** Section to open on (the panel remounts per open, so this is per-visit). */
   initialTab?: SettingsTab
+  /** Called when the user switches the active top-level Settings tab. */
+  onTabChange?: (tab: SettingsTab) => void
   /** Workspace sub-section to open on when {@link initialTab} is `workspace`. */
   initialWorkspaceTab?: WorkspaceTab
   /** Signed-in user id, used to mark "you" and explain why self-removal fails. */
@@ -140,10 +145,14 @@ interface SettingsPanelProps {
    * changed (e.g. an admin demoted to member, or a self role change).
    */
   onSessionChanged?: () => void
+  /** Adopt a fresh SessionUser returned by an Account security change (e.g. password update). */
+  onAccountSessionChanged?: (session: SessionUser) => void
+  /** The current session was revoked from Account -> Active sessions: drop to signed-out. */
+  onSignedOut?: () => void
 }
 
 /** Top-level sections of the Settings drawer, grouped by purpose. */
-export type SettingsTab = 'members' | 'providers' | 'tools' | 'workspace' | 'instance' | 'desktop'
+export type SettingsTab = 'account' | 'members' | 'providers' | 'tools' | 'workspace' | 'instance' | 'desktop'
 
 /** Sub-sections of the Workspace group (quota, governance, SSO defaults, SCIM, audit log). */
 export type WorkspaceTab = 'quota' | 'governance' | 'sso' | 'scim' | 'audit'
@@ -291,7 +300,9 @@ function SectionTile({ icon }: { icon: string[] }) {
 
 export function SettingsPanel({
   onClose,
+  session,
   initialTab,
+  onTabChange,
   initialWorkspaceTab,
   currentUserId,
   canManageMembers = true,
@@ -302,6 +313,8 @@ export function SettingsPanel({
   availableUpdate = null,
   onDesktopUpdateFound,
   onSessionChanged,
+  onAccountSessionChanged,
+  onSignedOut,
 }: SettingsPanelProps) {
   const desktopApp = isMoreHelmDesktop()
   // Open on the requested tab, else the first tab this account can actually
@@ -313,11 +326,15 @@ export function SettingsPanel({
       ? 'instance'
       : desktopApp
         ? 'desktop'
-        : 'tools'
+        : 'account'
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? defaultTab)
   useEffect(() => {
     if (initialTab !== undefined) setTab(initialTab)
   }, [initialTab])
+  function selectTab(next: SettingsTab) {
+    setTab(next)
+    onTabChange?.(next)
+  }
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(initialWorkspaceTab ?? 'quota')
   useEffect(() => {
     if (initialWorkspaceTab !== undefined) setWorkspaceTab(initialWorkspaceTab)
@@ -563,7 +580,7 @@ export function SettingsPanel({
       ? instanceLoading
       : tab === 'desktop'
         ? desktopPrefsLoading
-        : tab === 'providers' || tab === 'workspace' || tab === 'tools'
+        : tab === 'account' || tab === 'providers' || tab === 'workspace' || tab === 'tools'
           ? false
           : loading
 
@@ -1250,7 +1267,9 @@ export function SettingsPanel({
   }, [tab, workspaceTab])
 
   const headerDetail =
-    tab === 'desktop'
+    tab === 'account'
+      ? `${session.user.name} · ${session.user.email} · ${session.role}`
+      : tab === 'desktop'
       ? 'desktop app preferences'
       : tab === 'instance'
         ? instanceSettings
@@ -1284,20 +1303,27 @@ export function SettingsPanel({
       <div className="drawer-header view-header">
         <strong>
           Settings{' '}
-          <Hint text="People: who belongs to this workspace and their roles (owners and admins only). Providers & models: each computer's models, local model servers and the stored provider API keys (owners and admins only). Apps & tools: apps, MCP servers, skills and plugins your agents can use. Workspace: this workspace's monthly token quota, SSO defaults and audit log. Instance: this server's SSO, audit retention, updates and provisioning images — offered only to the instance admin." />
+          <Hint text="Account: appearance, default model, password, 2FA, sessions, custom instructions and memory. People: who belongs to this workspace and their roles (owners and admins only). Providers & models: each computer's models, local model servers and the stored provider API keys (owners and admins only). Apps & tools: apps, MCP servers, skills and plugins your agents can use. Workspace: this workspace's monthly token quota, SSO defaults and audit log. Instance: this server's SSO, audit retention, updates and provisioning images — offered only to the instance admin." />
         </strong>
         <span className="muted small">{headerDetail}</span>
         <Tabs
           value={tab}
-          onValueChange={(next) => setTab(next as SettingsTab)}
+          onValueChange={(next) => selectTab(next as SettingsTab)}
           className="settings-tabs-root"
         >
           <TabsList className="settings-tabs-list" aria-label="Settings sections">
+            <TabsTrigger
+              value="account"
+              title="Appearance, default model, password, 2FA, sessions, custom instructions and memory"
+              onClick={() => selectTab('account')}
+            >
+              Account
+            </TabsTrigger>
             {canManageMembers ? (
               <TabsTrigger
                 value="members"
                 title="Workspace members, roles and invitations"
-                onClick={() => setTab('members')}
+                onClick={() => selectTab('members')}
               >
                 People
               </TabsTrigger>
@@ -1306,7 +1332,7 @@ export function SettingsPanel({
               <TabsTrigger
                 value="providers"
                 title="Models on each computer, local model servers and stored provider API keys"
-                onClick={() => setTab('providers')}
+                onClick={() => selectTab('providers')}
               >
                 Providers &amp; models
               </TabsTrigger>
@@ -1314,7 +1340,7 @@ export function SettingsPanel({
             <TabsTrigger
               value="tools"
               title="Apps, MCP servers, skills and plugins your agents can use"
-              onClick={() => setTab('tools')}
+              onClick={() => selectTab('tools')}
             >
               Apps &amp; tools
             </TabsTrigger>
@@ -1322,7 +1348,7 @@ export function SettingsPanel({
               <TabsTrigger
                 value="workspace"
                 title="This workspace's token quota, SSO defaults and audit log"
-                onClick={() => setTab('workspace')}
+                onClick={() => selectTab('workspace')}
               >
                 Workspace
               </TabsTrigger>
@@ -1331,7 +1357,7 @@ export function SettingsPanel({
               <TabsTrigger
                 value="instance"
                 title="SSO, audit retention and provisioning for this server (instance admin only)"
-                onClick={() => setTab('instance')}
+                onClick={() => selectTab('instance')}
               >
                 Instance
               </TabsTrigger>
@@ -1340,7 +1366,7 @@ export function SettingsPanel({
               <TabsTrigger
                 value="desktop"
                 title="MoreHelm Desktop launch behavior, global keyboard shortcuts, and signed updates"
-                onClick={() => setTab('desktop')}
+                onClick={() => selectTab('desktop')}
               >
                 Desktop
               </TabsTrigger>
@@ -1349,7 +1375,7 @@ export function SettingsPanel({
         </Tabs>
         <span className="spacer" />
         <div className="drawer-header-actions">
-          {!(tab === 'workspace' && workspaceTab === 'audit') ? (
+          {!(tab === 'account' || (tab === 'workspace' && workspaceTab === 'audit')) ? (
             <button
               type="button"
               className="ghost settings-refresh"
@@ -1403,7 +1429,15 @@ export function SettingsPanel({
       </div>
 
       <div className="settings-body" ref={settingsBodyRef}>
-        {tab === 'desktop' && desktopApp ? (
+        {tab === 'account' ? (
+          <AccountPanel
+            embedded
+            session={session}
+            onClose={onClose}
+            onSignedOut={() => onSignedOut?.()}
+            onSessionChanged={(nextSession) => onAccountSessionChanged?.(nextSession)}
+          />
+        ) : tab === 'desktop' && desktopApp ? (
           <DesktopPrefsCard
             autostartEnabled={desktopAutostart}
             loading={desktopPrefsLoading}

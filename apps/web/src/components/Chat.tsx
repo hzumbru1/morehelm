@@ -103,7 +103,20 @@ import {
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
 import { placeMemorySuggestions } from '../memory-suggestions.js'
-import { chatShortcut, composerSubmitAction, restoredDraft, savedReplyArrived, shouldFollowOutput, withoutLastReply, withUnsavedPrompt, quoteIntoDraft, recallPrompt } from '../chat-behavior.js'
+import {
+  chatShortcut,
+  composerSubmitAction,
+  isWorkspaceMoreTab,
+  restoredDraft,
+  savedReplyArrived,
+  shouldFollowOutput,
+  withoutLastReply,
+  withUnsavedPrompt,
+  quoteIntoDraft,
+  recallPrompt,
+  workspaceMoreLabel,
+  type WorkspacePanelTab,
+} from '../chat-behavior.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
@@ -166,14 +179,7 @@ import {
   SectionCard,
 } from '../ui/index.js'
 
-export type WorkspaceRightTab =
-  | 'overview'
-  | 'terminal'
-  | 'files'
-  | 'diff'
-  | 'browser'
-  | 'desktop'
-  | 'artifacts'
+export type WorkspaceRightTab = WorkspacePanelTab
 
 export interface InitialChatDraft {
   text: string
@@ -261,6 +267,8 @@ interface ChatProps {
   filesAvailable?: boolean
   browserAvailable?: boolean
   desktopAvailable?: boolean
+  /** Incremented by the shell keyboard shortcut (Cmd/Ctrl+.) to toggle the workspace panel. */
+  workspaceToggleTick?: number
 }
 
 interface CitationSource {
@@ -442,6 +450,7 @@ export function Chat({
   filesAvailable = false,
   browserAvailable = false,
   desktopAvailable = false,
+  workspaceToggleTick = 0,
 }: ChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   /** The in-flight reply, in order; `replyRef` is the copy the stream handler folds into. */
@@ -824,6 +833,19 @@ export function Chat({
     setWorkspaceOpen(false)
     setWorkspaceExpanded(false)
   }
+  const lastWorkspaceToggleTickRef = useRef(workspaceToggleTick)
+  useEffect(() => {
+    if (workspaceToggleTick <= lastWorkspaceToggleTickRef.current) return
+    lastWorkspaceToggleTickRef.current = workspaceToggleTick
+    if (workspaceOpen) {
+      if (workspaceTab === 'artifacts') userClosedArtifactsRef.current = true
+      setWorkspaceOpen(false)
+      setWorkspaceExpanded(false)
+    } else {
+      userClosedArtifactsRef.current = false
+      setWorkspaceOpen(true)
+    }
+  }, [workspaceToggleTick, workspaceOpen, workspaceTab])
   function handleOpenArtifact(artifact: Artifact) {
     userClosedArtifactsRef.current = false
     setSelectedArtifactId(artifact.id)
@@ -3234,8 +3256,8 @@ export function Chat({
           <Tooltip
             content={
               workspaceOpen
-                ? 'Hide workspace panel'
-                : 'Open workspace panel (Overview, Terminal, Files, Diff, Browser, Desktop, Artifacts)'
+                ? 'Hide workspace panel (⌘.)'
+                : 'Open workspace panel — Changes, Terminal, Files, and more (⌘.)'
             }
             side="bottom"
           >
@@ -4529,80 +4551,118 @@ export function Chat({
           aria-label="Workspace panel"
         >
           <div className="workspace-sidepanel-head">
-            <div className="workspace-sidepanel-tabs" role="tablist" aria-label="Workspace tools">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceTab === 'overview'}
-                className={workspaceTab === 'overview' ? 'workspace-tab active' : 'workspace-tab'}
-                onClick={() => setWorkspaceTab('overview')}
+            <div className="workspace-sidepanel-nav">
+              <div className="workspace-sidepanel-tabs" role="tablist" aria-label="Workspace tools">
+                {canShowDiffTab ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'diff'}
+                    className={workspaceTab === 'diff' ? 'workspace-tab active' : 'workspace-tab'}
+                    onClick={() => setWorkspaceTab('diff')}
+                  >
+                    Changes
+                  </button>
+                ) : null}
+                {terminalAvailable && device ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'terminal'}
+                    className={workspaceTab === 'terminal' ? 'workspace-tab active' : 'workspace-tab'}
+                    onClick={() => setWorkspaceTab('terminal')}
+                  >
+                    Terminal
+                  </button>
+                ) : null}
+                {canShowFilesTab ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'files'}
+                    className={workspaceTab === 'files' ? 'workspace-tab active' : 'workspace-tab'}
+                    onClick={() => setWorkspaceTab('files')}
+                  >
+                    Files
+                  </button>
+                ) : null}
+              </div>
+              <DropdownMenu
+                align="end"
+                side="bottom"
+                ariaLabel="More workspace views"
+                trigger={
+                  <button
+                    type="button"
+                    className={
+                      isWorkspaceMoreTab(workspaceTab)
+                        ? 'workspace-tab workspace-more-trigger active'
+                        : 'workspace-tab workspace-more-trigger'
+                    }
+                    aria-label={
+                      isWorkspaceMoreTab(workspaceTab)
+                        ? `More workspace views (${workspaceMoreLabel(workspaceTab, totalArtifactsCount)} active)`
+                        : 'More workspace views'
+                    }
+                  >
+                    <span>{workspaceMoreLabel(workspaceTab, totalArtifactsCount)}</span>
+                    <span className="workspace-more-caret" aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                }
               >
-                Overview
-              </button>
-              {terminalAvailable && device ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'terminal'}
-                  className={workspaceTab === 'terminal' ? 'workspace-tab active' : 'workspace-tab'}
-                  onClick={() => setWorkspaceTab('terminal')}
+                <DropdownMenuItem
+                  className={workspaceTab === 'overview' ? 'workspace-more-item active' : 'workspace-more-item'}
+                  onSelect={() => openWorkspaceTab('overview')}
                 >
-                  Terminal
-                </button>
-              ) : null}
-              {canShowFilesTab ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'files'}
-                  className={workspaceTab === 'files' ? 'workspace-tab active' : 'workspace-tab'}
-                  onClick={() => setWorkspaceTab('files')}
+                  <span>Overview</span>
+                  {workspaceTab === 'overview' ? (
+                    <span className="workspace-more-check" aria-hidden="true">
+                      ✓
+                    </span>
+                  ) : null}
+                </DropdownMenuItem>
+                {browserAvailable && device ? (
+                  <DropdownMenuItem
+                    className={workspaceTab === 'browser' ? 'workspace-more-item active' : 'workspace-more-item'}
+                    onSelect={() => openWorkspaceTab('browser')}
+                  >
+                    <span>Browser</span>
+                    {workspaceTab === 'browser' ? (
+                      <span className="workspace-more-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </DropdownMenuItem>
+                ) : null}
+                {desktopAvailable && device ? (
+                  <DropdownMenuItem
+                    className={workspaceTab === 'desktop' ? 'workspace-more-item active' : 'workspace-more-item'}
+                    onSelect={() => openWorkspaceTab('desktop')}
+                  >
+                    <span>Desktop</span>
+                    {workspaceTab === 'desktop' ? (
+                      <span className="workspace-more-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuItem
+                  className={workspaceTab === 'artifacts' ? 'workspace-more-item active' : 'workspace-more-item'}
+                  onSelect={() => openWorkspaceTab('artifacts')}
                 >
-                  Files
-                </button>
-              ) : null}
-              {canShowDiffTab ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'diff'}
-                  className={workspaceTab === 'diff' ? 'workspace-tab active' : 'workspace-tab'}
-                  onClick={() => setWorkspaceTab('diff')}
-                >
-                  Diff
-                </button>
-              ) : null}
-              {browserAvailable && device ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'browser'}
-                  className={workspaceTab === 'browser' ? 'workspace-tab active' : 'workspace-tab'}
-                  onClick={() => setWorkspaceTab('browser')}
-                >
-                  Browser
-                </button>
-              ) : null}
-              {desktopAvailable && device ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'desktop'}
-                  className={workspaceTab === 'desktop' ? 'workspace-tab active' : 'workspace-tab'}
-                  onClick={() => setWorkspaceTab('desktop')}
-                >
-                  Desktop
-                </button>
-              ) : null}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={workspaceTab === 'artifacts'}
-                className={workspaceTab === 'artifacts' ? 'workspace-tab active' : 'workspace-tab'}
-                onClick={() => setWorkspaceTab('artifacts')}
-              >
-                Artifacts{totalArtifactsCount > 0 ? ` (${totalArtifactsCount})` : ''}
-              </button>
+                  <span>
+                    Artifacts{totalArtifactsCount > 0 ? ` (${totalArtifactsCount})` : ''}
+                  </span>
+                  {workspaceTab === 'artifacts' ? (
+                    <span className="workspace-more-check" aria-hidden="true">
+                      ✓
+                    </span>
+                  ) : null}
+                </DropdownMenuItem>
+              </DropdownMenu>
             </div>
             <div className="workspace-sidepanel-controls">
               <Tooltip

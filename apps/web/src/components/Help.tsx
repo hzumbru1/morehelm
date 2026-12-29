@@ -425,14 +425,15 @@ export function HelpPanel({
                 <tr>
                   <th scope="row">Settings &amp; Account</th>
                   <td data-label="What lives there">
-                    <strong>Settings</strong> has Apps &amp; tools for everyone. Owners and admins also manage
-                    People, Providers &amp; models, Governance, SSO/SCIM, and Instance settings.{' '}
-                    <strong>Account</strong> manages your password, 2FA, custom instructions
-                    and memory.
+                    <strong>Settings</strong> includes <strong>Account</strong> (password, 2FA,
+                    custom instructions, memory) and <strong>Apps &amp; tools</strong> for
+                    everyone. Owners and admins also manage People, Providers &amp; models,
+                    Governance, SSO/SCIM, and Instance settings.
                   </td>
                   <td data-label="Where to find it">
-                    Sidebar footer → <strong>Settings</strong>, <strong>Appearance</strong>,{' '}
-                    <strong>Help &amp; legal (?)</strong>, and your profile row
+                    Sidebar footer → <strong>Settings</strong> (<code>⌘,</code>),{' '}
+                    <strong>Appearance</strong>, <strong>Help &amp; legal (?)</strong>, and your
+                    profile row
                   </td>
                 </tr>
               </tbody>
