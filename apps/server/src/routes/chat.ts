@@ -123,7 +123,7 @@ import {
   resolveConfiguredWorkspaceRoot,
 } from '../default-workspace.js'
 import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
-import { SWITCH_AGENT_NOTE, buildHistoryHandover, historyBudget } from '../history-handover.js'
+import { buildHistoryHandover, historyBudget } from '../history-handover.js'
 import { notePlanUsage } from '../plan-usage.js'
 import { recordUsageEvent, reserveQuotaRun } from '../usage-quota.js'
 import {
@@ -2953,23 +2953,27 @@ export function registerChatRoutes(
           onPlanUsage: (report) => notePlanUsage(conversation.user_id, conversation.device_id, harness, report),
         }
       }
-      // Claude and Codex always get the earlier messages back in a fresh session;
-      // OpenCode once the chat has changed agent. A branch brings its own.
+      // Any non-mock agent gets the earlier messages back when starting a fresh
+      // session (after idle expiry, restart, or agent switch). A branch brings
+      // its own transcript context.
       let history: string | undefined
-      if (conversation.harness !== 'mock' && !input.branchTranscriptContext && !input.scheduledTaskFire) {
+      if (
+        conversation.harness !== 'mock' &&
+        !input.branchTranscriptContext &&
+        !input.branchFromMessageId &&
+        !input.scheduledTaskFire
+      ) {
         const rows = await listMessageRowsWithParts(db, conversation.id)
-        if (isOwnerAgent(conversation.harness) || rows.some((row) => row.tool_name === SWITCH_AGENT_NOTE)) {
-          const tree = resolveMessageTree(rows, conversation.active_leaf_message_id ?? null)
-          const earlier =
-            input.parentMessageId !== undefined
-              ? collectAncestorMessages(tree, input.parentMessageId)
-              : tree.activePath
-          const budget = historyBudget(
-            isOwnerAgent(conversation.harness),
-            effectiveModel ? effectiveHarnessOptions.contextSizes?.[effectiveModel] : undefined,
-          )
-          history = buildHistoryHandover(earlier, budget)?.block
-        }
+        const tree = resolveMessageTree(rows, conversation.active_leaf_message_id ?? null)
+        const earlier =
+          input.parentMessageId !== undefined
+            ? collectAncestorMessages(tree, input.parentMessageId)
+            : tree.activePath
+        const budget = historyBudget(
+          isOwnerAgent(conversation.harness),
+          effectiveModel ? effectiveHarnessOptions.contextSizes?.[effectiveModel] : undefined,
+        )
+        history = buildHistoryHandover(earlier, budget)?.block
       }
       const harnessInput = {
         conversationId: conversation.id,

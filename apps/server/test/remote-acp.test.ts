@@ -1673,6 +1673,31 @@ describe('Claude and Codex', () => {
     expect(fake.creates.at(-1)?.provider).toBe('opencode')
   })
 
+  it('hands earlier messages to an unswitched OpenCode chat on cold session start', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'echo'
+    const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
+
+    // Turn 1: no earlier messages yet.
+    expect(await say(owner, id, 'remember keyword cobalt-42')).not.toContain('[Earlier messages of this chat')
+    const createsAfterFirst = fake.creates.length
+
+    // Turn 2: warm session already holds history, so no handover is prepended.
+    expect(await say(owner, id, 'warm follow-up')).not.toContain('[Earlier messages of this chat')
+    expect(fake.creates.length).toBe(createsAfterFirst)
+
+    // Cold session start (e.g. after idle expiry or session pool miss) without ever switching agents.
+    expect((await patch(owner, id, { approvalMode: 'auto_edits' })).statusCode).toBe(200)
+    const afterCold = await say(owner, id, 'what was the keyword?')
+    expect(fake.creates.length).toBe(createsAfterFirst + 1)
+    expect(afterCold).toContain('[Earlier messages of this chat')
+    expect(afterCold).toContain('remember keyword cobalt-42')
+    expect(afterCold).toContain('warm follow-up')
+
+    // Subsequent warm turn on the recovered OpenCode session skips handover again.
+    expect(await say(owner, id, 'one more warm turn')).not.toContain('[Earlier messages of this chat')
+  })
+
   it('refuses a switch during a run, and to anybody but the owner of the computer', async () => {
     const { owner, device } = await setup()
     const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
