@@ -512,19 +512,65 @@ pub fn select_bind_host(
     )
 }
 
+/// Candidate `tailscale.exe` locations on Windows (x64, ARM64, WOW64, Store/per-user).
+pub fn windows_tailscale_candidates(
+    program_files: Option<&Path>,
+    program_w6432: Option<&Path>,
+    program_files_x86: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from("tailscale.exe")];
+    let mut seen = HashSet::new();
+    seen.insert("tailscale.exe".to_string());
+    let mut push_dir = |dir: Option<&Path>| {
+        if let Some(d) = dir {
+            let trimmed = d.to_string_lossy().trim().trim_end_matches(['\\', '/']).to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let full = format!(r"{trimmed}\Tailscale\tailscale.exe");
+            let key = full.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(PathBuf::from(full));
+            }
+        }
+    };
+    push_dir(program_files);
+    push_dir(program_w6432);
+    push_dir(program_files_x86);
+    push_dir(local_app_data);
+    out
+}
+
 /// Best-effort read-only detection of this machine's Tailscale IPv4 via the
 /// local `tailscale` CLI (silently returns `None` when not installed/logged in).
 fn detect_tailscale_ipv4() -> Option<String> {
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        &["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+    let candidates: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        vec![
+            PathBuf::from("tailscale"),
+            PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
+        ]
     } else if cfg!(windows) {
-        &["tailscale.exe", r"C:\Program Files\Tailscale\tailscale.exe"]
+        let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let pw64 = std::env::var_os("ProgramW6432").map(PathBuf::from);
+        let pfx86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        let lad = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        windows_tailscale_candidates(
+            pf.as_deref(),
+            pw64.as_deref(),
+            pfx86.as_deref(),
+            lad.as_deref(),
+        )
     } else {
-        &["tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale"]
+        vec![
+            PathBuf::from("tailscale"),
+            PathBuf::from("/usr/bin/tailscale"),
+            PathBuf::from("/usr/local/bin/tailscale"),
+        ]
     };
 
     for bin in candidates {
-        let mut cmd = Command::new(bin);
+        let mut cmd = Command::new(&bin);
         cmd.args(["ip", "-4"]);
         cmd.stdin(Stdio::null());
         cmd.stderr(Stdio::null());
@@ -943,6 +989,12 @@ async fn probe_vllm(
     })
 }
 
+/// True on platforms where `installer::install_local_agent` can run the node
+/// installer directly from the desktop app (Windows and macOS).
+pub fn supports_local_agent_installer() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
+
 /// Check installed/running status of `uv`, `open-terminal`, and `opencode`
 /// across standard PATHs and whether local Open Terminal is healthy on
 /// `127.0.0.1:18080` (or the selected Tailscale bind address).
@@ -992,7 +1044,7 @@ pub async fn check_local_agent_status(
         hostname,
         has_token,
         sandbox_capabilities,
-        installer: cfg!(windows),
+        installer: supports_local_agent_installer(),
     })
 }
 
@@ -1809,6 +1861,32 @@ mod tests {
     #[test]
     fn windows_no_window_flag_matches_win32_constant() {
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn local_agent_installer_is_supported_on_windows_and_macos() {
+        assert_eq!(
+            supports_local_agent_installer(),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        #[cfg(target_os = "macos")]
+        assert!(supports_local_agent_installer());
+    }
+
+    #[test]
+    fn windows_tailscale_candidates_include_arm64_wow64_and_local_app_data() {
+        let paths = windows_tailscale_candidates(
+            Some(Path::new(r"C:\Program Files (x86)")),
+            Some(Path::new(r"C:\Program Files")),
+            Some(Path::new(r"C:\Program Files (x86)")),
+            Some(Path::new(r"C:\Users\alice\AppData\Local")),
+        );
+        assert!(paths.contains(&PathBuf::from("tailscale.exe")));
+        assert!(paths.contains(&PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe")));
+        assert!(paths.contains(&PathBuf::from(r"C:\Program Files (x86)\Tailscale\tailscale.exe")));
+        assert!(paths.contains(&PathBuf::from(
+            r"C:\Users\alice\AppData\Local\Tailscale\tailscale.exe"
+        )));
     }
 
     #[test]

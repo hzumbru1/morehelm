@@ -93,7 +93,7 @@ interface TauriLocalAgentStatus {
   hostname: string
   hasToken: boolean
   sandboxCapabilities?: TauriSandboxCapabilities
-  /** The app can run the full installer itself (Windows, from 0.9.1). */
+  /** The app can run the full installer itself (Windows and macOS). */
   installer?: boolean
 }
 
@@ -286,6 +286,12 @@ export function FirstRunWizard({
   onComplete,
 }: FirstRunWizardProps) {
   const inTauri = useMemo(() => isTauriDesktop(), [])
+  const isWindowsDesktop = useMemo(
+    () =>
+      typeof navigator !== 'undefined' &&
+      /win/i.test(navigator.platform || navigator.userAgent || ''),
+    [],
+  )
   const [step, setStep] = useState<WizardStep>(1)
 
   // Step 1 state: sandbox choice, Tauri auto-pair & browser 1-command pair
@@ -520,7 +526,7 @@ export function FirstRunWizard({
     onClose()
   }
 
-  // Windows: the app runs the real installer, which pairs this computer itself.
+  // Windows and macOS: the app runs the real installer, which pairs this computer itself.
   async function handleInstallTauri() {
     if (autoPairBusy) return
     setAutoPairBusy(true)
@@ -532,6 +538,8 @@ export function FirstRunWizard({
       const started = await invokeTauri<boolean>('install_local_agent', {
         pairCode: minted.code,
         sandboxMode: sandboxChoice,
+        sandboxNetwork:
+          sandboxChoice === 'workspace' ? (isWindowsDesktop ? 'full' : sandboxNetwork) : 'none',
       })
       if (started) {
         setPairing(minted)
@@ -802,7 +810,7 @@ export function FirstRunWizard({
       ? ''
       : pairOsTab === 'unix'
         ? `curl -fsSL ${cleanHub}/install.sh | bash -s -- --mode node --hub ${cleanHub} --pair-code ${pairing.code}${unixSandboxArgs}`
-        : `irm ${cleanHub}/install.ps1 -OutFile "$env:TEMP\\morehelm-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\morehelm-install.ps1" -Mode node -Hub ${cleanHub} -PairCode ${pairing.code}${winSandboxArgs}`
+        : `irm ${cleanHub}/install.ps1 -OutFile "$env:TEMP\\morehelm-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\morehelm-install.ps1" -Mode node -Hub ${cleanHub} -PairCode ${pairing.code} -AcceptAll${winSandboxArgs}`
   const secondsLeft = pairing
     ? Math.max(0, Math.round((Date.parse(pairing.expiresAt) - nowTick) / 1000))
     : 0
@@ -966,9 +974,15 @@ export function FirstRunWizard({
               layer="02"
               title="Connect this computer"
               description={
-                inTauri
-                  ? 'Pick a folder and MoreHelm does the rest.'
-                  : 'Pick a folder, then run one command.'
+                useInstaller
+                  ? isWindowsDesktop
+                    ? 'Installs Open Terminal, OpenCode, and Windows Firewall access in one go with one upfront administrator prompt.'
+                    : 'Installs Open Terminal and OpenCode in one go under your user account — no administrator password needed.'
+                  : inTauri
+                    ? 'Pick a folder and MoreHelm does the rest.'
+                    : pairing && pairOsTab === 'windows'
+                      ? 'Pick a folder, then run one command to install Open Terminal, OpenCode, and Windows Firewall access in one go.'
+                      : 'Pick a folder, then run one command to install Open Terminal and OpenCode in one go.'
               }
             >
               <Field
@@ -1114,7 +1128,7 @@ export function FirstRunWizard({
                       {autoPairMessage}
                     </Banner>
                   ) : null}
-                  {useInstaller && !wholeComputer && !hasContainer ? (
+                  {useInstaller && isWindowsDesktop && !wholeComputer && !hasContainer ? (
                     <p className="muted small settings-zero-margin">
                       On Windows, a folder limit needs Docker Desktop or Podman. Without one, turn on
                       the whole computer under Advanced.
@@ -1122,14 +1136,16 @@ export function FirstRunWizard({
                   ) : null}
                   {installing && pairing ? (
                     <Banner tone="accent" role="status">
-                      Setup is running in the PowerShell window. Say yes if Windows asks for
-                      permission. The next step opens by itself.
+                      {isWindowsDesktop
+                        ? 'Setup is running in the PowerShell window. Accept the single upfront administrator prompt if Windows asks. The next step opens by itself.'
+                        : 'Setup is running on this computer (installing Open Terminal and OpenCode). The next step opens by itself.'}
                     </Banner>
                   ) : null}
                   {pairExpired && !showPairingFlow ? (
                     <Banner tone="warn" role="alert">
-                      Setup did not finish in time. Check the PowerShell window, then try again. What
-                      is already installed is kept.
+                      {isWindowsDesktop
+                        ? 'Setup did not finish in time. Check the PowerShell window, then try again. What is already installed is kept.'
+                        : 'Setup did not finish in time. Try again, or check ~/Library/Caches/dev.morehelm.desktop/setup/install.log — what is already installed is kept.'}
                     </Banner>
                   ) : null}
                   <ButtonGroup>
@@ -1197,8 +1213,11 @@ export function FirstRunWizard({
                         <>
                           <p className="muted small settings-zero-margin">
                             Open the {pairOsTab === 'unix' ? 'Terminal' : 'PowerShell'} app on the
-                            computer you want to connect. Paste this command and press Enter. The
-                            next step opens by itself.
+                            computer you want to connect. Paste this command and press Enter.
+                            {pairOsTab === 'windows'
+                              ? ' Windows will ask once up front for administrator permission if needed.'
+                              : ''}{' '}
+                            The next step opens by itself.
                             {pairOsTab === 'windows' && !wholeComputer && sandboxNetwork === 'none'
                               ? ' On Windows, agents can always use the internet.'
                               : ''}

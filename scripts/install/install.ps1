@@ -111,11 +111,20 @@
     workspace (must not be a drive root like C:\ or a home directory like
     C:\Users\demo).
 
+.PARAMETER AcceptAll
+    Check all administrator-only prerequisites up front (missing Git, missing
+    Node.js when winget is used, and the inbound Windows Firewall rule for
+    Tailscale node access) and install every needed item in one single upfront
+    administrator prompt (or inline when already elevated). MoreHelm state
+    (%USERPROFILE%\.morehelm), uv, Open Terminal, OpenCode, keys, and per-user
+    logon tasks stay strictly under the invoking user's normal account.
+    Alias: -InstallAll.
+
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode hub
 
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode node -DryRun
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode node -AcceptAll -DryRun
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\install.ps1 -Mode hub -Source (Get-Location)
 
 .NOTES
@@ -163,6 +172,9 @@ param(
     [switch]$NoAutoConnectTerminal,
 
     [switch]$NonInteractive,
+
+    [Alias('InstallAll')]
+    [switch]$AcceptAll,
 
     [ValidateSet('none', 'read-only', 'workspace')]
     [string]$Sandbox = 'none',
@@ -266,9 +278,17 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-# Tailscale gives every device an address in 100.64.0.0/10.
+# Tailscale gives every device an address in 100.64.0.0/10, excluding
+# Tailscale MagicDNS (100.100.100.100) and cloud IMDS (100.100.100.200).
 function Test-TailnetAddress([string]$Address) {
-    return $Address -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$'
+    if ([string]::IsNullOrWhiteSpace($Address)) { return $false }
+    $trimmed = $Address.Trim()
+    if ($trimmed -eq '100.100.100.100' -or $trimmed -eq '100.100.100.200') { return $false }
+    $parsed = $null
+    if (-not [Net.IPAddress]::TryParse($trimmed, [ref]$parsed)) { return $false }
+    if ($parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+    $bytes = $parsed.GetAddressBytes()
+    return ($bytes[0] -eq 100 -and $bytes[1] -ge 64 -and $bytes[1] -le 127)
 }
 
 function Get-HubTailnetAddress([string]$HubUrl) {
@@ -277,6 +297,64 @@ function Get-HubTailnetAddress([string]$HubUrl) {
             if (Test-TailnetAddress $address.ToString()) { return $address.ToString() }
         }
     } catch { }
+    return $null
+}
+
+# Detect this machine's Tailscale IPv4 across x64, ARM64, WOW64, Store installs,
+# and directly from the Windows IP stack when tailscale.exe is not on PATH.
+function Find-TailscaleIpv4 {
+    $candidates = @()
+    $fromPath = Get-CommandPath 'tailscale.exe'
+    if ($fromPath) { $candidates += $fromPath }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe') }
+    if ($env:ProgramW6432) { $candidates += (Join-Path $env:ProgramW6432 'Tailscale\tailscale.exe') }
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Tailscale\tailscale.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Tailscale\tailscale.exe') }
+
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $rawIp = (Invoke-NativeCapture $candidate @('ip', '-4')).Trim()
+            if ($LASTEXITCODE -eq 0 -and $rawIp) {
+                foreach ($line in ($rawIp -split "`r?`n")) {
+                    $ip = $line.Trim()
+                    if (Test-TailnetAddress $ip) { return $ip }
+                }
+            }
+        } catch { }
+    }
+
+    try {
+        $addrs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+            $_.IPAddress -and (Test-TailnetAddress $_.IPAddress)
+        })
+        $preferred = @($addrs | Where-Object { $_.InterfaceAlias -match '(?i)tailscale' })
+        if ($preferred.Count -gt 0) { return [string]$preferred[0].IPAddress }
+        if ($addrs.Count -gt 0) { return [string]$addrs[0].IPAddress }
+    } catch { }
+
+    try {
+        $preferredNicIp = $null
+        $fallbackNicIp = $null
+        foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            $isTailscaleNic = ($nic.Name -match '(?i)tailscale') -or ($nic.Description -match '(?i)tailscale|wireguard')
+            foreach ($uni in $nic.GetIPProperties().UnicastAddresses) {
+                if ($uni.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+                $ip = $uni.Address.ToString()
+                if (-not (Test-TailnetAddress $ip)) { continue }
+                if ($isTailscaleNic) {
+                    $preferredNicIp = $ip
+                    break
+                }
+                if (-not $fallbackNicIp) { $fallbackNicIp = $ip }
+            }
+            if ($preferredNicIp) { break }
+        }
+        if ($preferredNicIp) { return $preferredNicIp }
+        if ($fallbackNicIp) { return $fallbackNicIp }
+    } catch { }
+
     return $null
 }
 
@@ -290,17 +368,21 @@ function Add-TerminalFirewallRule([string]$BindHost, [int]$Port, [string]$HubUrl
     $remote = if ($hubAddress) { $hubAddress } else { '100.64.0.0/10' }
     try {
         foreach ($rule in @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
+            if ($rule.PSObject.Properties['Enabled'] -and "$($rule.Enabled)" -notin @('True', '1')) { continue }
+            if ($rule.PSObject.Properties['Direction'] -and "$($rule.Direction)" -notin @('Inbound', '1')) { continue }
+            if ($rule.PSObject.Properties['Action'] -and "$($rule.Action)" -notin @('Allow', '2')) { continue }
+            if ($rule.PSObject.Properties['Profile'] -and "$($rule.Profile)" -notin @('Any', '0') -and "$($rule.Profile)" -notmatch '(?i)Public') { continue }
             if ("$(($rule | Get-NetFirewallPortFilter).LocalPort)" -ne "$Port") { continue }
             # Without the hub's address, an existing rule is kept rather than widened.
             if (-not $hubAddress -or @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -contains $hubAddress) { return }
         }
     } catch { }
-    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow"
+    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any"
     $replace = "Remove-NetFirewallRule -DisplayName '$name' -ErrorAction SilentlyContinue; $create"
     try {
         if (Test-IsAdministrator) {
             if (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $name }
-            New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow | Out-Null
+            New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any | Out-Null
         } elseif ($CanPrompt) {
             Write-Detail 'Windows will ask for permission to let your MoreHelm hub reach this computer.'
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference = 'Stop'; $replace"))
@@ -313,6 +395,370 @@ function Add-TerminalFirewallRule([string]$BindHost, [int]$Port, [string]$HubUrl
         Write-Detail "firewall: $remote can reach port $Port"
     } catch {
         Write-Warn "Could not add the firewall rule ($($_.Exception.Message)). In PowerShell as administrator, run: $create"
+    }
+}
+
+# Read-only check returning the firewall rule needed for Tailscale node access,
+# or $null when loopback/LAN or when a matching rule already exists.
+function Get-TerminalFirewallRulePlan {
+    param(
+        [string]$BindHost,
+        [int]$Port,
+        [string]$HubUrl
+    )
+    if (-not (Test-TailnetAddress $BindHost)) { return $null }
+    $name = 'MoreHelm Open Terminal'
+    $hubAddress = Get-HubTailnetAddress $HubUrl
+    $remote = if ($hubAddress) { $hubAddress } else { '100.64.0.0/10' }
+    if ($remote -notmatch '^(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|100\.64\.0\.0/10)$') {
+        return $null
+    }
+    try {
+        foreach ($rule in @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
+            if ($rule.PSObject.Properties['Enabled'] -and "$($rule.Enabled)" -notin @('True', '1')) { continue }
+            if ($rule.PSObject.Properties['Direction'] -and "$($rule.Direction)" -notin @('Inbound', '1')) { continue }
+            if ($rule.PSObject.Properties['Action'] -and "$($rule.Action)" -notin @('Allow', '2')) { continue }
+            if ($rule.PSObject.Properties['Profile'] -and "$($rule.Profile)" -notin @('Any', '0') -and "$($rule.Profile)" -notmatch '(?i)Public') { continue }
+            if ("$(($rule | Get-NetFirewallPortFilter).LocalPort)" -ne "$Port") { continue }
+            # Without the hub's address, an existing rule is kept rather than widened.
+            if (-not $hubAddress -or @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -contains $hubAddress) {
+                return $null
+            }
+        }
+    } catch { }
+    $create = "New-NetFirewallRule -DisplayName '$name' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any"
+    $replace = "Remove-NetFirewallRule -DisplayName '$name' -ErrorAction SilentlyContinue; $create"
+    return [pscustomobject]@{
+        DisplayName = $name
+        Port = $Port
+        RemoteAddress = $remote
+        CreateCommand = $create
+        ReplaceCommand = $replace
+    }
+}
+
+# Determine which machine-wide administrator prerequisites are actually missing
+# before making any changes. User-scoped state (%USERPROFILE%\.morehelm), uv,
+# Open Terminal, OpenCode, keys, and per-user logon tasks are never included.
+function Get-AdminPrerequisitePlan {
+    param(
+        [string]$RootPath,
+        [bool]$IsHub,
+        [bool]$LocalSource,
+        [bool]$ServerTaskExists,
+        [string]$SandboxMode,
+        [string]$NodePreference,
+        [string]$TerminalBindHost,
+        [int]$TerminalPort,
+        [string]$HubUrl
+    )
+    $steps = @()
+    $winget = Get-CommandPath 'winget.exe'
+
+    $needsGit = (-not $LocalSource) -and (-not (Find-GitExe))
+    if ($needsGit) {
+        if ($winget) {
+            $steps += [pscustomobject]@{
+                Id = 'git'
+                Label = 'Install Git (winget: Git.Git)'
+                Kind = 'winget'
+                PackageId = 'Git.Git'
+            }
+        } else {
+            $steps += [pscustomobject]@{
+                Id = 'git-missing-winget'
+                Label = 'Git is missing and winget is unavailable (install manually from https://git-scm.com/download/win)'
+                Kind = 'warning'
+            }
+        }
+    }
+
+    $needsNode = ($IsHub -or $ServerTaskExists -or ($SandboxMode -eq 'none' -and -not (Find-OpenCodeExe $RootPath))) -and (-not (Find-NodeExe -RootPath $RootPath))
+    $wantsWingetNode = ($NodePreference -eq 'winget') -or ($NodePreference -eq 'auto' -and [bool]$winget)
+    if ($needsNode -and $wantsWingetNode) {
+        if ($winget) {
+            $steps += [pscustomobject]@{
+                Id = 'node'
+                Label = 'Install Node.js LTS (winget: OpenJS.NodeJS.LTS)'
+                Kind = 'winget'
+                PackageId = 'OpenJS.NodeJS.LTS'
+            }
+        } else {
+            $steps += [pscustomobject]@{
+                Id = 'node-missing-winget'
+                Label = 'Node.js winget install requested but winget is unavailable'
+                Kind = 'warning'
+            }
+        }
+    }
+
+    if (-not $IsHub) {
+        $fwPlan = Get-TerminalFirewallRulePlan -BindHost $TerminalBindHost -Port $TerminalPort -HubUrl $HubUrl
+        if ($fwPlan) {
+            $steps += [pscustomobject]@{
+                Id = 'firewall'
+                Label = ("Add inbound Windows Firewall rule '{0}' (TCP {1} from {2})" -f $fwPlan.DisplayName, $fwPlan.Port, $fwPlan.RemoteAddress)
+                Kind = 'firewall'
+                DisplayName = $fwPlan.DisplayName
+                Port = $fwPlan.Port
+                RemoteAddress = $fwPlan.RemoteAddress
+                CreateCommand = $fwPlan.CreateCommand
+                ReplaceCommand = $fwPlan.ReplaceCommand
+            }
+        }
+    }
+
+    return $steps
+}
+
+# Build the PowerShell script executed inside the single upfront elevated helper.
+# Only hardcoded machine-wide winget IDs and validated Tailscale firewall rules
+# are permitted; agent runtimes and per-user state never execute elevated.
+function Build-AdminBatchScript {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Steps
+    )
+    $lines = @(
+        '$ErrorActionPreference = ''Continue''',
+        '$failures = @()',
+        'Write-Host ''Installing MoreHelm system prerequisites...'''
+    )
+    $hasWinget = (@($Steps | Where-Object { $_.Kind -eq 'winget' }).Count -gt 0)
+    if ($hasWinget) {
+        $lines += @(
+            '$wingetCmd = Get-Command winget.exe -ErrorAction SilentlyContinue',
+            '$wingetExe = if ($wingetCmd -and $wingetCmd.Source) { $wingetCmd.Source } else { $null }',
+            'if (-not $wingetExe -and $env:LOCALAPPDATA) {',
+            '    $candidate = Join-Path $env:LOCALAPPDATA ''Microsoft\WindowsApps\winget.exe''',
+            '    if (Test-Path -LiteralPath $candidate) { $wingetExe = $candidate }',
+            '}'
+        )
+    }
+    foreach ($step in $Steps) {
+        if ($step.Kind -eq 'winget') {
+            $pkgId = [string]$step.PackageId
+            if ($pkgId -notin @('Git.Git', 'OpenJS.NodeJS.LTS')) {
+                throw "Unsupported winget package id in admin batch: $pkgId"
+            }
+            $lines += @(
+                'if (-not $wingetExe) {',
+                ("    `$failures += 'winget is not available in the administrator session for {0}'" -f $pkgId),
+                '} else {',
+                '    $global:LASTEXITCODE = 0',
+                ("    & `$wingetExe install --id '{0}' --exact --scope machine --silent --accept-package-agreements --accept-source-agreements" -f $pkgId),
+                ("    if (`$LASTEXITCODE -ne 0 -and `$LASTEXITCODE -ne -1978335189 -and `$LASTEXITCODE -ne -1978335135) {{ `$failures += 'winget install {0} failed (exit code ' + `$LASTEXITCODE + ')' }}" -f $pkgId),
+                '}'
+            )
+        } elseif ($step.Kind -eq 'firewall') {
+            $port = [int]$step.Port
+            $remote = [string]$step.RemoteAddress
+            if ($port -lt 1 -or $port -gt 65535) {
+                throw "Invalid firewall port in admin batch: $port"
+            }
+            if ($remote -notmatch '^(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|100\.64\.0\.0/10)$') {
+                throw "Invalid firewall remote address in admin batch: $remote"
+            }
+            $lines += @(
+                'try {',
+                '    $ErrorActionPreference = ''Stop''',
+                '    Remove-NetFirewallRule -DisplayName ''MoreHelm Open Terminal'' -ErrorAction SilentlyContinue',
+                ("    New-NetFirewallRule -DisplayName 'MoreHelm Open Terminal' -Direction Inbound -Protocol TCP -LocalPort {0} -RemoteAddress '{1}' -Action Allow -Profile Any | Out-Null" -f $port, $remote),
+                '} catch {',
+                '    $failures += (''firewall rule failed: '' + $_.Exception.Message)',
+                '} finally {',
+                '    $ErrorActionPreference = ''Continue''',
+                '}'
+            )
+        }
+    }
+    $lines += @(
+        'if ($failures.Count -gt 0) {',
+        '    foreach ($f in $failures) { Write-Error $f }',
+        '    exit 1',
+        '}',
+        'exit 0'
+    )
+    return ($lines -join "`n")
+}
+
+# Run all needed machine-wide prerequisites in ONE single upfront UAC prompt
+# (or inline if already Administrator), leaving the invoking user's profile and
+# agent services strictly unelevated.
+function Invoke-AdminPrerequisites {
+    param(
+        [string]$RootPath,
+        [bool]$IsHub,
+        [bool]$LocalSource,
+        [bool]$ServerTaskExists,
+        [string]$SandboxMode,
+        [string]$NodePreference,
+        [string]$TerminalBindHost,
+        [int]$TerminalPort,
+        [string]$HubUrl,
+        [bool]$CanPrompt = $true,
+        [switch]$PlanOnly
+    )
+    $plan = @(Get-AdminPrerequisitePlan `
+        -RootPath $RootPath `
+        -IsHub $IsHub `
+        -LocalSource $LocalSource `
+        -ServerTaskExists $ServerTaskExists `
+        -SandboxMode $SandboxMode `
+        -NodePreference $NodePreference `
+        -TerminalBindHost $TerminalBindHost `
+        -TerminalPort $TerminalPort `
+        -HubUrl $HubUrl)
+
+    $warnings = @($plan | Where-Object { $_.Kind -eq 'warning' })
+    $actionable = @($plan | Where-Object { $_.Kind -in @('winget', 'firewall') })
+    $actionableIds = @($actionable | ForEach-Object { $_.Id })
+
+    if ($PlanOnly) {
+        foreach ($w in $warnings) { Write-Plan "warning: $($w.Label)" }
+        if ($actionable.Count -eq 0) {
+            Write-Plan 'no administrator prerequisites are needed; no UAC prompt will be shown'
+        } else {
+            if (Test-IsAdministrator) {
+                Write-Plan 'already running as Administrator; would run all needed administrator prerequisites inline without UAC:'
+            } else {
+                Write-Plan 'would request ONE single upfront administrator prompt (Start-Process powershell.exe -Verb RunAs) for:'
+            }
+            foreach ($item in $actionable) {
+                Write-Plan "  - $($item.Label)"
+            }
+        }
+        Write-Plan ("user-scoped files ({0}), uv, Open Terminal, OpenCode, keys, and logon tasks stay under the invoking user's normal account (never elevated)" -f $RootPath)
+        return [pscustomobject]@{
+            Attempted = $false
+            Declined = $false
+            Succeeded = $true
+            AttemptedStepIds = @()
+            Steps = $actionable
+        }
+    }
+
+    foreach ($w in $warnings) { Write-Warn $w.Label }
+    if (-not $IsHub -and -not (Test-TailnetAddress $TerminalBindHost) -and -not [string]::IsNullOrWhiteSpace($HubUrl)) {
+        $isLoopbackHub = $false
+        try { $isLoopbackHub = ([Uri]$HubUrl).IsLoopback } catch { }
+        if (-not $isLoopbackHub) {
+            Write-Warn "Tailscale IPv4 was not detected on this computer (bind stayed $TerminalBindHost), so the Windows Firewall rule for $HubUrl was skipped. Ensure Tailscale is installed and signed in, or pass -TerminalBind <tailnet-ip>."
+        }
+    }
+    if ($actionable.Count -eq 0) {
+        if (-not $IsHub -and (Test-TailnetAddress $TerminalBindHost)) {
+            Write-Detail "firewall: existing 'MoreHelm Open Terminal' rule already allows TCP $TerminalPort on Tailscale"
+        } elseif (-not $IsHub) {
+            Write-Detail "firewall: skipped because Open Terminal binds $TerminalBindHost (not a Tailscale address)"
+        }
+        Write-Detail 'all administrator prerequisites are already satisfied; no UAC elevation prompt needed'
+        return [pscustomobject]@{
+            Attempted = $false
+            Declined = $false
+            Succeeded = $true
+            AttemptedStepIds = @()
+            Steps = @()
+        }
+    }
+
+    Write-Detail 'needed administrator prerequisites:'
+    foreach ($item in $actionable) {
+        Write-Detail "  - $($item.Label)"
+    }
+    Write-Detail 'MoreHelm state, Open Terminal, OpenCode, keys, and logon tasks will stay under your normal user account.'
+
+    if (Test-IsAdministrator) {
+        Write-Detail 'already running as Administrator; applying administrator prerequisites inline'
+        $allOk = $true
+        foreach ($item in $actionable) {
+            if ($item.Kind -eq 'winget') {
+                try {
+                    if ($item.PackageId -eq 'Git.Git') {
+                        $winget = Get-CommandPath 'winget.exe'
+                        Invoke-NativeCommand $winget @('install', '--id', 'Git.Git', '--exact', '--scope', 'machine', '--silent', '--accept-package-agreements', '--accept-source-agreements') | Out-Host
+                        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189 -and $LASTEXITCODE -ne -1978335135) {
+                            Write-Warn "winget install Git.Git exited with code $LASTEXITCODE"
+                            $allOk = $false
+                        }
+                    } elseif ($item.PackageId -eq 'OpenJS.NodeJS.LTS') {
+                        Install-NodeWithWinget
+                    }
+                } catch {
+                    Write-Warn "administrator step '$($item.Label)' failed ($($_.Exception.Message))"
+                    $allOk = $false
+                }
+            } elseif ($item.Kind -eq 'firewall') {
+                try {
+                    if (Get-NetFirewallRule -DisplayName $item.DisplayName -ErrorAction SilentlyContinue) {
+                        Remove-NetFirewallRule -DisplayName $item.DisplayName
+                    }
+                    New-NetFirewallRule -DisplayName $item.DisplayName -Direction Inbound -Protocol TCP -LocalPort $item.Port -RemoteAddress $item.RemoteAddress -Action Allow -Profile Any | Out-Null
+                    Write-Detail "firewall: $($item.RemoteAddress) can reach port $($item.Port)"
+                } catch {
+                    Write-Warn "Could not add the firewall rule ($($_.Exception.Message)). In PowerShell as administrator, run: $($item.CreateCommand)"
+                    $allOk = $false
+                }
+            }
+        }
+        Update-ProcessPath
+        return [pscustomobject]@{
+            Attempted = $true
+            Declined = $false
+            Succeeded = $allOk
+            AttemptedStepIds = $actionableIds
+            Steps = $actionable
+        }
+    }
+
+    if (-not $CanPrompt) {
+        Write-Warn 'cannot show an administrator UAC prompt in a non-interactive session; skipping elevated prerequisite batch'
+        return [pscustomobject]@{
+            Attempted = $true
+            Declined = $true
+            Succeeded = $false
+            AttemptedStepIds = $actionableIds
+            Steps = $actionable
+        }
+    }
+
+    $batchScript = Build-AdminBatchScript -Steps $actionable
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($batchScript))
+    $windowsPowerShell = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { '' }
+    if (-not $windowsPowerShell -or -not (Test-Path -LiteralPath $windowsPowerShell)) {
+        $windowsPowerShell = 'powershell.exe'
+    }
+
+    Write-Detail 'Windows will ask ONCE for administrator permission to install the prerequisites above.'
+    try {
+        $elevated = Start-Process -FilePath $windowsPowerShell -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded
+        Update-ProcessPath
+        if ($elevated.ExitCode -ne 0) {
+            Write-Warn "some administrator prerequisites reported exit code $($elevated.ExitCode); continuing with remaining steps and fallbacks"
+            return [pscustomobject]@{
+                Attempted = $true
+                Declined = $false
+                Succeeded = $false
+                AttemptedStepIds = $actionableIds
+                Steps = $actionable
+            }
+        }
+        Write-Detail 'administrator prerequisites completed'
+        return [pscustomobject]@{
+            Attempted = $true
+            Declined = $false
+            Succeeded = $true
+            AttemptedStepIds = $actionableIds
+            Steps = $actionable
+        }
+    } catch {
+        Write-Warn "Administrator prompt was cancelled or could not start ($($_.Exception.Message)). Continuing without elevated prerequisites."
+        return [pscustomobject]@{
+            Attempted = $true
+            Declined = $true
+            Succeeded = $false
+            AttemptedStepIds = $actionableIds
+            Steps = $actionable
+        }
     }
 }
 
@@ -445,8 +891,8 @@ function Find-NodeExe([string]$RootPath) {
 function Install-NodeWithWinget {
     $winget = Get-CommandPath 'winget.exe'
     if (-not $winget) { throw 'winget is not available.' }
-    Write-Detail 'winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements'
-    Invoke-NativeCommand $winget @('install', '--id', 'OpenJS.NodeJS.LTS', '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements')
+    Write-Detail 'winget install --id OpenJS.NodeJS.LTS --exact --scope machine --silent --accept-package-agreements --accept-source-agreements'
+    Invoke-NativeCommand $winget @('install', '--id', 'OpenJS.NodeJS.LTS', '--exact', '--scope', 'machine', '--silent', '--accept-package-agreements', '--accept-source-agreements')
     Assert-LastExit 'winget install OpenJS.NodeJS.LTS'
 }
 
@@ -549,30 +995,37 @@ function Install-NodeFromZip([string]$RootPath) {
 }
 
 # Ensure a usable Node: reuse, then winget or zip according to -NodeInstall.
-function Install-Node([string]$RootPath, [string]$Preference) {
+function Install-Node([string]$RootPath, [string]$Preference, [switch]$SkipWinget) {
     $elevated = Test-IsAdministrator
     $winget = Get-CommandPath 'winget.exe'
 
-    $preferWinget = $false
-    if ($Preference -eq 'winget') {
-        $preferWinget = $true
-    } elseif ($Preference -eq 'auto' -and $elevated -and $winget) {
-        $preferWinget = $true
-    }
-
-    if ($preferWinget) {
-        if (-not $winget) {
-            throw 'winget is not available; re-run with -NodeInstall zip or install Node 24.9+ manually from https://nodejs.org.'
+    if ($SkipWinget) {
+        if ($Preference -eq 'winget') {
+            throw 'Node.js could not be installed via winget in the upfront administrator step; install Node 24.9+ manually or re-run with -NodeInstall zip.'
         }
-        try {
-            Install-NodeWithWinget
-            Update-ProcessPath
-            $installed = Find-NodeExe -RootPath $RootPath
-            if ($installed) { return $installed }
-            Write-Warn 'winget finished but Node 24.9+ was not found; using the per-user zip instead.'
-        } catch {
-            if ($Preference -eq 'winget') { throw }
-            Write-Warn "winget could not install Node ($($_.Exception.Message)); using the per-user zip instead."
+        Write-Detail 'skipping second winget Node.js attempt after upfront batch; using the per-user zip instead.'
+    } else {
+        $preferWinget = $false
+        if ($Preference -eq 'winget') {
+            $preferWinget = $true
+        } elseif ($Preference -eq 'auto' -and $elevated -and $winget) {
+            $preferWinget = $true
+        }
+
+        if ($preferWinget) {
+            if (-not $winget) {
+                throw 'winget is not available; re-run with -NodeInstall zip or install Node 24.9+ manually from https://nodejs.org.'
+            }
+            try {
+                Install-NodeWithWinget
+                Update-ProcessPath
+                $installed = Find-NodeExe -RootPath $RootPath
+                if ($installed) { return $installed }
+                Write-Warn 'winget finished but Node 24.9+ was not found; using the per-user zip instead.'
+            } catch {
+                if ($Preference -eq 'winget') { throw }
+                Write-Warn "winget could not install Node ($($_.Exception.Message)); using the per-user zip instead."
+            }
         }
     }
 
@@ -617,14 +1070,14 @@ function Find-OpenCodeExe([string]$RootPath) {
 # Install Node.js when needed, then OpenCode, and record the program for the
 # launcher (windows-task.ps1). Never fatal: without the agent the device still
 # pairs, and says what is missing.
-function Install-OpenCode([string]$RootPath, [string]$NodePreference) {
+function Install-OpenCode([string]$RootPath, [string]$NodePreference, [switch]$SkipWingetNode) {
     try {
         $exe = Find-OpenCodeExe $RootPath
         if (-not $exe) {
             $node = Find-NodeExe -RootPath $RootPath
             if (-not $node) {
                 Write-Detail 'no suitable Node.js found; installing it for OpenCode'
-                $node = Install-Node -RootPath $RootPath -Preference $NodePreference
+                $node = Install-Node -RootPath $RootPath -Preference $NodePreference -SkipWinget:$SkipWingetNode
             }
             $nodeDir = Split-Path -Parent $node.Exe
             $npm = Join-Path $nodeDir 'npm.cmd'
@@ -1793,18 +2246,8 @@ function Invoke-Install {
     if ([string]::IsNullOrWhiteSpace($terminalBindHost)) {
         $terminalBindHost = '127.0.0.1'
         if (-not $isHub) {
-            $ts = Get-CommandPath 'tailscale.exe'
-            if (-not $ts) {
-                $candidate = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-                if (Test-Path -LiteralPath $candidate) { $ts = $candidate }
-            }
-            if ($ts) {
-                try {
-                    $rawIp = (Invoke-NativeCapture $ts @('ip', '-4')).Trim()
-                    $ip = ($rawIp -split "`r?`n")[0].Trim()
-                    if ($ip) { $terminalBindHost = $ip }
-                } catch { }
-            }
+            $detectedTailnetIp = Find-TailscaleIpv4
+            if ($detectedTailnetIp) { $terminalBindHost = $detectedTailnetIp }
             if ($terminalBindHost -eq '127.0.0.1') {
                 Write-Warn 'Tailscale IPv4 not found; Open Terminal stays on 127.0.0.1 and the hub will not reach it. Install Tailscale or pass -TerminalBind <tailnet-ip>.'
             } else {
@@ -1855,6 +2298,51 @@ function Invoke-Install {
         Write-Host '    dry run:  yes - no changes will be made' -ForegroundColor Yellow
     }
 
+    # Read-only task check before prerequisite planning so -AcceptAll knows
+    # whether an existing hub task on this machine requires Node.js.
+    $serverTaskExists = $false
+    $serverTaskWasRunning = $false
+    $terminalTaskWasRunning = $false
+    $existingServerTask = Get-ScheduledTask -TaskName $ServerTaskName -ErrorAction SilentlyContinue
+    if ($existingServerTask) {
+        $serverTaskExists = $true
+        if ($existingServerTask.State -eq 'Running') { $serverTaskWasRunning = $true }
+    }
+    $existingTerminalTask = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+    if ($existingTerminalTask -and $existingTerminalTask.State -eq 'Running') { $terminalTaskWasRunning = $true }
+
+    # ------------------------------------------------------------------
+    # 0. Single upfront administrator prerequisite batch (-AcceptAll).
+    #    Installs only machine-wide items that are actually missing (Git,
+    #    Node.js via winget when preferred, and the Tailscale firewall rule)
+    #    in ONE UAC prompt so everything below stays unelevated under the
+    #    invoking user's account and profile.
+    # ------------------------------------------------------------------
+    $adminBatch = [pscustomobject]@{
+        Attempted = $false
+        Declined = $false
+        Succeeded = $true
+        AttemptedStepIds = @()
+        Steps = @()
+    }
+    if ($AcceptAll) {
+        Write-Step 'Checking administrator prerequisites (-AcceptAll)'
+        $adminBatch = Invoke-AdminPrerequisites `
+            -RootPath $root `
+            -IsHub $isHub `
+            -LocalSource $localSource `
+            -ServerTaskExists $serverTaskExists `
+            -SandboxMode $sandboxMode `
+            -NodePreference $NodeInstall `
+            -TerminalBindHost $terminalBindHost `
+            -TerminalPort $TerminalPort `
+            -HubUrl $Hub `
+            -CanPrompt ([Environment]::UserInteractive) `
+            -PlanOnly:$DryRun
+    }
+    $gitAttemptedUpfront = $adminBatch.Attempted -and ($adminBatch.AttemptedStepIds -contains 'git')
+    $nodeAttemptedUpfront = $adminBatch.Attempted -and ($adminBatch.AttemptedStepIds -contains 'node')
+
     # ------------------------------------------------------------------
     # 1. Prerequisites: git, unless -Source points at a checkout the user
     #    cloned themselves.
@@ -1864,10 +2352,17 @@ function Invoke-Install {
     if ($localSource) {
         Write-Detail "local source: $sourceDir (skipping git clone/fetch)"
     } elseif (-not $git -and $DryRun) {
-        Write-Plan 'winget install --id Git.Git (git not found)'
+        if ($AcceptAll) {
+            Write-Plan 'git will be installed in the upfront administrator batch above (winget install --id Git.Git --scope machine)'
+        } else {
+            Write-Plan 'winget install --id Git.Git (git not found)'
+        }
     } else {
-        if (-not $git) { $git = Install-Git }
+        if (-not $git -and -not $gitAttemptedUpfront) { $git = Install-Git }
         if (-not $git) {
+            if ($adminBatch.Declined) {
+                throw 'Administrator permission was cancelled and git is not installed. Install Git from https://git-scm.com/download/win, then run this installer again.'
+            }
             throw 'git could not be installed. Install it from https://git-scm.com/download/win, then run this installer again.'
         }
         Write-Detail "git: $git"
@@ -1881,18 +2376,6 @@ function Invoke-Install {
     #    alone (only the two named tasks are touched).
     # ------------------------------------------------------------------
     Write-Step 'Stopping running MoreHelm tasks (if any)'
-    # Read-only state check: also used by the dry run and by the build/restart
-    # decisions below (a hub task on this machine means it needs the SPA).
-    $serverTaskExists = $false
-    $serverTaskWasRunning = $false
-    $terminalTaskWasRunning = $false
-    $existingServerTask = Get-ScheduledTask -TaskName $ServerTaskName -ErrorAction SilentlyContinue
-    if ($existingServerTask) {
-        $serverTaskExists = $true
-        if ($existingServerTask.State -eq 'Running') { $serverTaskWasRunning = $true }
-    }
-    $existingTerminalTask = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
-    if ($existingTerminalTask -and $existingTerminalTask.State -eq 'Running') { $terminalTaskWasRunning = $true }
 
     if ($DryRun) {
         Write-Plan "stop '$ServerTaskName' and '$TerminalTaskName' if they are running and clean up child processes"
@@ -1984,7 +2467,7 @@ function Invoke-Install {
                 Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
             } else {
                 Write-Detail 'no suitable Node found; installing Node 24 LTS'
-                $node = Install-Node -RootPath $root -Preference $NodeInstall
+                $node = Install-Node -RootPath $root -Preference $NodeInstall -SkipWinget:$nodeAttemptedUpfront
                 Write-Detail ("using Node {0} at {1}" -f $node.Version, $node.Exe)
             }
             $env:Path = "$(Split-Path -Parent $node.Exe);$env:Path"
@@ -2237,7 +2720,7 @@ function Invoke-Install {
         if ($DryRun) {
             Write-Plan "reuse OpenCode 2.x, or install Node.js if needed and @opencode/cli@$OpenCodeVersion under $root\opencode"
         } else {
-            $agentReady = Install-OpenCode -RootPath $root -NodePreference $NodeInstall
+            $agentReady = Install-OpenCode -RootPath $root -NodePreference $NodeInstall -SkipWingetNode:$nodeAttemptedUpfront
         }
         $agentsScript = Join-Path $sourceDir 'scripts\install\agents.ps1'
         if (-not $DryRun -and (Test-Path -LiteralPath $agentsScript)) {
@@ -2350,7 +2833,8 @@ function Invoke-Install {
         Assert-TerminalKey -Url $terminalUrl -Key $apiKey -TimeoutSeconds $terminalWaitTimeout
         Write-Detail 'Open Terminal is listening and accepts the key'
         if (-not $isHub) {
-            Add-TerminalFirewallRule -BindHost $terminalBindHost -Port $TerminalPort -HubUrl $Hub -CanPrompt:((-not $NonInteractive) -and [Environment]::UserInteractive)
+            $canPromptFirewall = (-not $NonInteractive) -and (-not $adminBatch.Attempted) -and [Environment]::UserInteractive
+            Add-TerminalFirewallRule -BindHost $terminalBindHost -Port $TerminalPort -HubUrl $Hub -CanPrompt:$canPromptFirewall
         }
     }
 
