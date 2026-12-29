@@ -10,6 +10,7 @@ export * from './xlsx-core.js'
 export * from './prompts.js'
 export * from './model-facts.js'
 export * from './mcp-catalog.js'
+export * from './provider-presets.js'
 import type { ProviderModel } from './model-facts.js'
 
 export type Role = 'owner' | 'admin' | 'member'
@@ -54,10 +55,16 @@ export interface PlanMeter {
   resetsAt?: string
 }
 
+export type PlanUsageSource = 'stream' | 'probe'
+
 export interface PlanUsage {
   meters: PlanMeter[]
-  /** When the hub was told. */
+  /** When the usage meters were reported (ISO-8601). */
   at: string
+  /** When an explicit refresh/probe last succeeded (ISO-8601), preserved across streamed ticks. */
+  probedAt?: string
+  /** Whether the latest meter payload came from a live stream tick or an explicit probe. */
+  source?: PlanUsageSource
 }
 
 export function isOwnerAgent(harness: string): harness is OwnerAgentId {
@@ -301,6 +308,10 @@ export interface Conversation {
   ephemeral?: boolean
   /** Tool approval mode for this conversation (schema v56). */
   approvalMode?: ConversationApprovalMode
+  /** True when the conversation's queue is held (e.g. pending/failed worktree setup). */
+  queueHeld?: boolean
+  /** Human-readable reason the queue is held, when `queueHeld` is true. */
+  queueHeldReason?: string
   title: string
   createdAt: string
   updatedAt: string
@@ -893,6 +904,8 @@ export interface ChatMessage {
   parts?: MessagePart[]
   /** Optional 1–3 follow-up prompt suggestions emitted at the end of an assistant reply. */
   suggestedPrompts?: string[]
+  /** Creator-only metadata for memories auto-saved (or queued for approval) during this turn. */
+  savedMemories?: SavedMemoryNotice[]
   createdAt: string
 }
 
@@ -956,7 +969,7 @@ export interface QueuedPrompt {
   resolvedAt?: string
 }
 
-/** Result of `POST /api/conversations/:id/prompt`: a started run, or a queued prompt when the device is down. */
+/** Result of `POST /api/conversations/:id/prompt`: a started run, or a queued prompt when the device is down or queue is held. */
 export interface PromptResult {
   ok: boolean
   queued: boolean
@@ -964,6 +977,9 @@ export interface PromptResult {
   /** The stored prompt, when a run started. */
   messageId?: string
   queuedPrompt?: QueuedPrompt
+  /** True when queued because the conversation's queue is held (e.g. worktree setup). */
+  queueHeld?: boolean
+  queueHeldReason?: string
 }
 
 /** What a {@link SearchHit} matched: a message body, a conversation title, or a project. */
@@ -1185,6 +1201,11 @@ export type StreamEvent =
       usedAfter?: number
     }
   | { type: 'usage'; usage: Usage }
+  | {
+      /** Creator-only quiet notice of memories auto-saved or queued during a completed turn. */
+      type: 'memory.saved'
+      memories: SavedMemoryNotice[]
+    }
   | { type: 'done'; suggestedPrompts?: string[] }
   | { type: 'error'; message: string }
 
@@ -1519,10 +1540,22 @@ export interface UserMemory {
   updatedAt: string
 }
 
-/** Per-user toggles governing cross-chat memory injection and auto-learning. Both are on until the person changes them. */
+/** Quiet metadata for a memory auto-saved (or proposed) during a completed turn. */
+export interface SavedMemoryNotice {
+  id: string
+  content: string
+  category: MemoryCategory
+  enabled: boolean
+  /** True when an existing memory for the same preference/topic was updated in place. */
+  updated?: boolean
+}
+
+/** Per-user toggles governing cross-chat memory injection and auto-learning. */
 export interface MemorySettings {
   enabled: boolean
   autoExtract: boolean
+  /** When true, auto-extracted memories wait paused (`enabled: false`) for manual review. Defaults to false. */
+  requireApproval?: boolean
 }
 
 /** `GET /api/memories`: the caller's memory settings and remembered items. */

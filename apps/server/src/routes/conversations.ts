@@ -20,6 +20,7 @@ import type {
   ConversationApprovalMode,
   HarnessId,
   MessagePart,
+  SavedMemoryNotice,
 } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
@@ -34,7 +35,14 @@ import {
 } from '../tenancy.js'
 import { assertProjectAccess, findProjectAccess } from '../project-access.js'
 import { assertAgentAllowed, loadDeviceForUse } from '../device-access.js'
-import { SWITCH_AGENT_NOTE, buildHistoryHandover, historyBudget } from '../history-handover.js'
+import {
+  SWITCH_AGENT_NOTE,
+  buildHistoryHandover,
+  clearHandoffWatermarks,
+  historyBudget,
+  readHandoffWatermark,
+} from '../history-handover.js'
+import { setConversationQueueHold } from '../offline-queue.js'
 import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
   OPEN_TERMINAL_NOT_IMPLEMENTED,
@@ -89,6 +97,7 @@ import {
 } from '../conversation-cold-archive.js'
 import {
   decodeMessageParts,
+  decodeSavedMemories,
   decodeSuggestedPrompts,
   encodeMessageParts,
   redactReplyForSharee,
@@ -156,10 +165,14 @@ export interface ConversationRow {
   active_leaf_message_id?: string | null
   /** Tool approval mode for this conversation (schema v56). */
   approval_mode?: ConversationApprovalMode | null
+  /** 1 when the conversation's queue is held (e.g. pending/failed worktree setup, schema v71). */
+  queue_held?: number
+  /** Human-readable reason the queue is held (schema v71). */
+  queue_held_reason?: string | null
 }
 
 /** Columns of {@link ConversationRow}, in select order. */
-const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, pinned_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id, approval_mode`
+const CONVERSATION_SELECT = `id, org_id, user_id, device_id, harness, model, cwd, plan_mode, computer_use, browser_bridge, enabled_mcp_servers_json, enabled_connectors_json, project_id, title, created_at, updated_at, archived_at, pinned_at, cold_archived_at, steering_note, steering_note_budget_tokens, active_leaf_message_id, approval_mode, queue_held, queue_held_reason`
 
 export interface MessageRow {
   id: string
@@ -287,6 +300,10 @@ export function rowToConversation(row: ConversationRow): Conversation {
   if (row.archived_at) conversation.archivedAt = row.archived_at
   if (row.cold_archived_at) conversation.coldArchivedAt = row.cold_archived_at
   conversation.approvalMode = storedApprovalMode(row.approval_mode)
+  if (Number(row.queue_held) === 1) {
+    conversation.queueHeld = true
+    if (row.queue_held_reason) conversation.queueHeldReason = row.queue_held_reason
+  }
   return conversation
 }
 
@@ -522,6 +539,8 @@ export function toBranchChatMessages(
       if (options.isCreator && row.role === 'assistant') {
         const suggestedPrompts = decodeSuggestedPrompts(row.parts_json)
         if (suggestedPrompts) message.suggestedPrompts = suggestedPrompts
+        const savedMemories = decodeSavedMemories(row.parts_json)
+        if (savedMemories) message.savedMemories = savedMemories
       }
       if (!options.isCreator && row.role === 'assistant') {
         Object.assign(message, redactReplyForSharee(row.content, parts))
@@ -824,6 +843,8 @@ export async function insertMessage(
     createdAt?: string
     /** False for scheduled tasks and research, which run without the person: no memories are suggested. */
     suggestMemories?: boolean
+    /** Optional raw user prompt text for deterministic user-turn durable-fact extraction. */
+    userPromptText?: string
   },
 ): Promise<ChatMessage> {
   const message: ChatMessage = {
@@ -838,13 +859,25 @@ export async function insertMessage(
   if (input.attachments && input.attachments.length > 0) {
     message.attachments = input.attachments
   }
-  // Before the reply, so a browser that sees the reply also finds its suggestions.
+  let savedMemories: SavedMemoryNotice[] | undefined
+  // Before the reply, so a browser that sees the reply also finds its saved/suggested memories.
   if (message.role === 'assistant' && input.suggestMemories !== false) {
     try {
-      await materializeUserMemories(db, {
+      const materialized = await materializeUserMemories(db, {
         conversationId: message.conversationId,
         content: message.content,
+        ...(input.userPromptText ? { userContent: input.userPromptText } : {}),
       })
+      if (materialized.length > 0) {
+        savedMemories = materialized.map((m) => ({
+          id: m.id,
+          content: m.content,
+          category: m.category,
+          enabled: m.enabled,
+          ...(m.updated ? { updated: true } : {}),
+        }))
+        message.savedMemories = savedMemories
+      }
     } catch (err) {
       console.error('[memories] failed to materialize user memories for message', message.id, err)
     }
@@ -862,6 +895,7 @@ export async function insertMessage(
       input.parentMessageId ?? null,
       encodeMessageParts(input.parts, message.content, {
         suggestedPrompts: input.suggestedPrompts,
+        savedMemories,
       }),
       message.createdAt,
     ],
@@ -1329,12 +1363,19 @@ async function noteAgentSwitch(db: Db, row: ConversationRow, harness: HarnessId)
   const rows = await listMessageRowsWithParts(db, row.id)
   if (rows.length === 0) return
   const earlier = resolveMessageTree(rows, row.active_leaf_message_id ?? null).activePath
-  const handover = buildHistoryHandover(earlier, historyBudget(isOwnerAgent(harness)))
+  const lastSeenMessageId = await readHandoffWatermark(db, row.org_id, row.id, harness)
+  const handover = buildHistoryHandover(earlier, historyBudget(isOwnerAgent(harness)), {
+    lastSeenMessageId,
+  })
   const given = !handover
     ? ''
-    : handover.included === handover.total
-      ? ` With your next message it is handed the earlier messages of this chat (${handover.total}).`
-      : ` With your next message it is handed ${handover.included} of the ${handover.total} earlier messages of this chat: the first request and the latest ones. The rest do not fit.`
+    : handover.mode === 'delta_since_target_last_seen'
+      ? handover.included === handover.total
+        ? ` With your next message it is handed ${handover.total} new message(s) since its last turn.`
+        : ` With your next message it is handed ${handover.included} of ${handover.total} new messages since its last turn.`
+      : handover.included === handover.total
+        ? ` With your next message it is handed the earlier messages of this chat (${handover.total}).`
+        : ` With your next message it is handed ${handover.included} of the ${handover.total} earlier messages of this chat: the first request and the latest ones. The rest do not fit.`
   await withTransaction(db, async (tx) => {
     const { activeLeafMessageId } = await materializeLegacyChainIfNeeded(tx, row.org_id, row.id)
     const note = await insertMessage(tx, {
@@ -1360,6 +1401,7 @@ export function registerConversationRoutes(
     chatSubscribers?: ConversationChatSubscribers
     acpSessionPool?: Pick<AcpSessionPool, 'disposeForConversation'>
     worktreeSetup?: WorktreeSetupStore
+    onQueueReleased?: (conversationId: string) => void
   } = {},
 ): void {
   /**
@@ -1486,12 +1528,53 @@ export function registerConversationRoutes(
   })
 
   app.post('/api/conversations/:id/worktree', async (request: FastifyRequest, reply: FastifyReply) => {
+    let target: Awaited<ReturnType<typeof worktreeTarget>> | null = null
+    let holdAcquired = false
     try {
-      const target = await worktreeTarget(request)
+      target = await worktreeTarget(request)
+      await setConversationQueueHold(
+        db,
+        target.session.org.id,
+        target.session.user.id,
+        target.row.id,
+        true,
+        'worktree setup in progress',
+      )
+      holdAcquired = true
       const made = await addWorktree(target.host, target.cwd, newId().slice(0, 8), target.assertAllowed)
       deps.worktreeSetup?.clear(target.session.org.id, target.row.id)
-      return reply.send(await target.move(await target.resolve(made.path)))
+      const resolvedPath = await target.resolve(made.path)
+      await target.move(resolvedPath)
+      await setConversationQueueHold(
+        db,
+        target.session.org.id,
+        target.session.user.id,
+        target.row.id,
+        false,
+      )
+      holdAcquired = false
+      const updated = rowToConversation(
+        await requireCreatorConversationRow(
+          db,
+          target.session.org.id,
+          target.session.user.id,
+          target.row.id,
+        ),
+      )
+      deps.onQueueReleased?.(target.row.id)
+      return reply.send(updated)
     } catch (err) {
+      if (target && holdAcquired) {
+        const detail = err instanceof Error ? err.message : String(err)
+        await setConversationQueueHold(
+          db,
+          target.session.org.id,
+          target.session.user.id,
+          target.row.id,
+          true,
+          `worktree setup failed: ${detail}`,
+        ).catch(() => undefined)
+      }
       return sendError(reply, err)
     }
   })
@@ -2566,6 +2649,7 @@ export function registerConversationRoutes(
         await tx.run('DELETE FROM messages WHERE conversation_id = $1', [row.id])
         await tx.run('DELETE FROM chat_attachments WHERE conversation_id = $1', [row.id])
         await tx.run('DELETE FROM queued_prompts WHERE conversation_id = $1', [row.id])
+        await clearHandoffWatermarks(tx, session.org.id, row.id)
         await tx.run('DELETE FROM finished_runs WHERE conversation_id = $1', [row.id])
         await tx.run('DELETE FROM open_runs WHERE conversation_id = $1', [row.id])
         // Notifications scoped to this conversation (approval prompts, run

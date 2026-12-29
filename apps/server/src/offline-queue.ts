@@ -29,10 +29,10 @@
  */
 import type { QueuedPrompt, QueuedPromptStatus } from '@morehelm/shared'
 import type { Db } from './db.js'
-import { newId, nowIso } from './db.js'
+import { newId, nowIso, withTransaction } from './db.js'
 import { AUDIT_ACTIONS, writeAudit } from './audit.js'
 import { createNotification } from './notifications.js'
-import { ConflictError, ForbiddenError, HttpError, NotFoundError } from './tenancy.js'
+import { BadRequestError, ConflictError, ForbiddenError, HttpError, NotFoundError } from './tenancy.js'
 import { loadDeviceForUse } from './device-access.js'
 import { checkOpenTerminalAgentHealth } from './device/agent-health.js'
 import { parseOpenTerminalConfig } from './device/open-terminal.js'
@@ -47,6 +47,10 @@ import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
 
 /** How long a queued prompt waits for its device before it expires. */
 export const QUEUE_TTL_MS = 24 * 60 * 60 * 1000
+/** Maximum allowed length of a queued prompt's text when edited. */
+export const MAX_QUEUED_PROMPT_LENGTH = 100_000
+/** Maximum length of a conversation queue-hold reason message. */
+export const MAX_QUEUE_HOLD_REASON_LENGTH = 240
 
 /** Raw `queued_prompts` row. */
 export interface QueuedPromptRow {
@@ -62,9 +66,11 @@ export interface QueuedPromptRow {
   created_at: string
   expires_at: string
   resolved_at: string | null
+  sort_order: number | null
 }
 
-const QUEUED_PROMPT_SELECT = `id, org_id, conversation_id, user_id, device_id, text, attachment_ids_json, status, error, created_at, expires_at, resolved_at`
+const QUEUED_PROMPT_SELECT = `id, org_id, conversation_id, user_id, device_id, text, attachment_ids_json, status, error, created_at, expires_at, resolved_at, sort_order`
+const QUEUED_PROMPT_ORDER_SQL = `ORDER BY COALESCE(sort_order, 2147483647) ASC, created_at ASC, ctid ASC`
 
 /** Map a queue row onto the API shape. */
 export function rowToQueuedPrompt(row: QueuedPromptRow): QueuedPrompt {
@@ -182,11 +188,20 @@ export async function enqueuePrompt(
   const createdAt = now.toISOString()
   const expiresAt = new Date(now.getTime() + QUEUE_TTL_MS).toISOString()
   const id = newId()
+  const maxOrderRow = await db.get<{ max_order: number | null }>(
+    `SELECT MAX(sort_order) AS max_order FROM queued_prompts
+      WHERE org_id = $1 AND conversation_id = $2 AND status IN ('queued', 'paused')`,
+    [input.orgId, input.conversation.id],
+  )
+  const nextOrder =
+    typeof maxOrderRow?.max_order === 'number' && Number.isFinite(maxOrderRow.max_order)
+      ? maxOrderRow.max_order + 1
+      : 1
   await db.run(
     `INSERT INTO queued_prompts (
        id, org_id, conversation_id, user_id, device_id, text, attachment_ids_json,
-       status, error, created_at, expires_at, resolved_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', NULL, $8, $9, NULL)`,
+       status, error, created_at, expires_at, resolved_at, sort_order
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', NULL, $8, $9, NULL, $10)`,
     [
       id,
       input.orgId,
@@ -199,6 +214,7 @@ export async function enqueuePrompt(
         : null,
       createdAt,
       expiresAt,
+      nextOrder,
     ],
   )
   await writeAudit(db, {
@@ -237,7 +253,7 @@ export async function listQueuedPrompts(
   const rows = await db.all<QueuedPromptRow>(
     `SELECT ${QUEUED_PROMPT_SELECT} FROM queued_prompts
       WHERE org_id = $1 AND conversation_id = $2 AND status IN ('queued', 'paused', 'expired', 'failed')
-      ORDER BY created_at ASC, ctid ASC`,
+      ${QUEUED_PROMPT_ORDER_SQL}`,
     [orgId, conversationId],
   )
   return rows.map(rowToQueuedPrompt)
@@ -266,23 +282,143 @@ export async function pauseQueuedPrompts(db: Db, conversationId: string): Promis
   )
 }
 
-/** "Send now": resume the conversation's queue with this item at its head. */
-export async function promoteQueuedPrompt(db: Db, conversationId: string, queueId: string): Promise<void> {
+/** "Send now" / steer: resume the conversation's queue with this item at its head. */
+export async function promoteQueuedPrompt(
+  db: Db,
+  orgId: string,
+  conversationId: string,
+  queueId: string,
+): Promise<void> {
+  await withTransaction(db, async (tx) => {
+    await tx.run(
+      `UPDATE queued_prompts SET status = 'queued'
+        WHERE org_id = $1 AND conversation_id = $2 AND status = 'paused'`,
+      [orgId, conversationId],
+    )
+    const active = await tx.all<{ id: string }>(
+      `SELECT id FROM queued_prompts
+        WHERE org_id = $1 AND conversation_id = $2 AND status = 'queued'
+        ${QUEUED_PROMPT_ORDER_SQL}`,
+      [orgId, conversationId],
+    )
+    if (!active.some((r) => r.id === queueId)) return
+    const orderedIds = [queueId, ...active.map((r) => r.id).filter((id) => id !== queueId)]
+    for (let i = 0; i < orderedIds.length; i += 1) {
+      await tx.run(
+        `UPDATE queued_prompts SET sort_order = $1
+          WHERE id = $2 AND org_id = $3 AND conversation_id = $4`,
+        [i, orderedIds[i]!, orgId, conversationId],
+      )
+    }
+  })
+}
+
+/** Edit the prompt text of a queued or paused entry belonging to its creator. */
+export async function editQueuedPromptText(
+  db: Db,
+  orgId: string,
+  conversationId: string,
+  userId: string,
+  queueId: string,
+  rawText: unknown,
+): Promise<QueuedPrompt> {
+  if (typeof rawText !== 'string') {
+    throw new BadRequestError('text must be a non-empty string')
+  }
+  const text = rawText.trim()
+  if (text.length === 0) {
+    throw new BadRequestError('text must not be empty')
+  }
+  if (text.length > MAX_QUEUED_PROMPT_LENGTH) {
+    throw new BadRequestError(`text must be ${MAX_QUEUED_PROMPT_LENGTH} characters or fewer`)
+  }
+  const row = await findQueuedPrompt(db, orgId, conversationId, queueId)
+  if (!row || row.user_id !== userId) {
+    throw new NotFoundError('queued prompt not found')
+  }
+  if (row.status !== 'queued' && row.status !== 'paused') {
+    throw new ConflictError(`queued prompt is already ${row.status}`)
+  }
+  const updated = await db.run(
+    `UPDATE queued_prompts SET text = $1
+      WHERE id = $2 AND org_id = $3 AND conversation_id = $4 AND user_id = $5 AND status IN ('queued', 'paused')`,
+    [text, row.id, orgId, conversationId, userId],
+  )
+  if (updated === 0) {
+    throw new ConflictError('queued prompt is no longer editable')
+  }
+  const fresh = await findQueuedPrompt(db, orgId, conversationId, queueId)
+  return rowToQueuedPrompt(fresh!)
+}
+
+/** Reorder all active (`queued` / `paused`) prompts for a creator's conversation atomically. */
+export async function reorderQueuedPromptsForConversation(
+  db: Db,
+  orgId: string,
+  conversationId: string,
+  userId: string,
+  itemIds: unknown,
+): Promise<QueuedPrompt[]> {
+  if (!Array.isArray(itemIds) || itemIds.length === 0) {
+    throw new BadRequestError('itemIds must be a non-empty array of queued prompt ids')
+  }
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const id of itemIds) {
+    if (typeof id !== 'string' || id.trim().length === 0) {
+      throw new BadRequestError('itemIds must contain non-empty string ids')
+    }
+    if (seen.has(id)) {
+      throw new BadRequestError('itemIds must not contain duplicate ids')
+    }
+    seen.add(id)
+    normalized.push(id)
+  }
+
+  await withTransaction(db, async (tx) => {
+    const active = await tx.all<{ id: string }>(
+      `SELECT id FROM queued_prompts
+        WHERE org_id = $1 AND conversation_id = $2 AND user_id = $3 AND status IN ('queued', 'paused')
+        ${QUEUED_PROMPT_ORDER_SQL}`,
+      [orgId, conversationId, userId],
+    )
+    const activeSet = new Set(active.map((r) => r.id))
+    if (normalized.length !== activeSet.size || normalized.some((id) => !activeSet.has(id))) {
+      throw new BadRequestError(
+        'itemIds must exactly match the active queued prompts for this conversation',
+      )
+    }
+    for (let i = 0; i < normalized.length; i += 1) {
+      await tx.run(
+        `UPDATE queued_prompts SET sort_order = $1
+          WHERE id = $2 AND org_id = $3 AND conversation_id = $4 AND user_id = $5`,
+        [i, normalized[i]!, orgId, conversationId, userId],
+      )
+    }
+  })
+
+  return listQueuedPrompts(db, orgId, conversationId)
+}
+
+/** Hold or release a conversation's queue (e.g. while worktree setup is pending or failing). */
+export async function setConversationQueueHold(
+  db: Db,
+  orgId: string,
+  userId: string,
+  conversationId: string,
+  held: boolean,
+  reason?: string | null,
+): Promise<void> {
+  const cleanReason =
+    held && typeof reason === 'string' && reason.trim().length > 0
+      ? reason.trim().slice(0, MAX_QUEUE_HOLD_REASON_LENGTH)
+      : null
   await db.run(
-    `UPDATE queued_prompts SET status = 'queued' WHERE conversation_id = $1 AND status = 'paused'`,
-    [conversationId],
+    `UPDATE conversations
+        SET queue_held = $1, queue_held_reason = $2, updated_at = $3
+      WHERE id = $4 AND org_id = $5 AND user_id = $6`,
+    [held ? 1 : 0, cleanReason, nowIso(), conversationId, orgId, userId],
   )
-  const head = await db.get<{ id: string; created_at: string }>(
-    `SELECT id, created_at FROM queued_prompts
-      WHERE conversation_id = $1 AND status = 'queued' ORDER BY created_at ASC, ctid ASC LIMIT 1`,
-    [conversationId],
-  )
-  if (!head || head.id === queueId) return
-  // FIFO order is by enqueue time, so the head is taken by dating just before it (expiry is separate).
-  await db.run('UPDATE queued_prompts SET created_at = $1 WHERE id = $2', [
-    new Date(Date.parse(head.created_at) - 1).toISOString(),
-    queueId,
-  ])
 }
 
 /* ------------------------------------------------------------------------ */
@@ -416,7 +552,7 @@ export async function drainQueuedPrompts(
 
   const queued = await db.all<QueuedPromptRow>(
     `SELECT ${QUEUED_PROMPT_SELECT} FROM queued_prompts
-      WHERE status = 'queued' ORDER BY created_at ASC, ctid ASC`,
+      WHERE status = 'queued' ${QUEUED_PROMPT_ORDER_SQL}`,
   )
   const byConversation = new Map<string, QueuedPromptRow[]>()
   for (const row of queued) {
@@ -448,6 +584,11 @@ export async function drainQueuedPrompts(
         )
         result.failed.push(item.id)
       }
+      continue
+    }
+    if (Number(conversation.queue_held) === 1) {
+      // Worktree setup is pending or failed: keep prompts queued until the hold is cleared.
+      result.deferred.push(first.id)
       continue
     }
     const health = await checkHealth(db, first.org_id, conversation)

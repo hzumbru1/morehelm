@@ -1698,6 +1698,48 @@ describe('Claude and Codex', () => {
     expect(await say(owner, id, 'one more warm turn')).not.toContain('[Earlier messages of this chat')
   })
 
+  it('sends compact delta_since_target_last_seen handoffs on warm A->B->A switches without repeating earlier turns', async () => {
+    const { owner, device } = await setup()
+    fake.scenario = 'echo'
+    const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id
+
+    // Turn 1 on A (opencode).
+    expect(await say(owner, id, 'alpha-turn-1')).not.toContain('[Earlier messages of this chat')
+    const createsAfterA1 = fake.creates.length
+
+    // Switch A -> B (claude): cold start on B receives Turn 1.
+    expect((await patch(owner, id, { harness: 'claude' })).statusCode).toBe(200)
+    const b1 = await say(owner, id, 'beta-turn-2')
+    expect(b1).toContain('[Earlier messages of this chat')
+    expect(b1).toContain('alpha-turn-1')
+    const createsAfterB1 = fake.creates.length
+    expect(createsAfterB1).toBe(createsAfterA1 + 1)
+
+    // Switch back B -> A (opencode): receives compact delta_since_target_last_seen
+    // carrying B's turns without repeating A's earlier User/Assistant turns!
+    expect((await patch(owner, id, { harness: 'opencode' })).statusCode).toBe(200)
+    const a2 = await say(owner, id, 'alpha-turn-3')
+    expect(fake.creates.at(-1)?.provider).toBe('opencode')
+    expect(a2).toContain('[Delta updates since this agent')
+    const deltaStart = a2.indexOf('[Delta updates since this agent')
+    const deltaEnd = a2.indexOf('[End of earlier messages]', deltaStart)
+    const deltaBlock = a2.slice(deltaStart, deltaEnd)
+    const deltaParts = deltaBlock.split('\n\n')
+    expect(deltaParts[1]).toBe('User: beta-turn-2')
+
+    // Subsequent warm turn on A has no new external messages, so zero handover is sent.
+    const a3 = await say(owner, id, 'alpha-turn-4')
+    expect(a3).not.toContain('[Delta updates since this agent')
+    expect(a3).not.toContain('[Earlier messages of this chat')
+
+    // Same-harness cold restart (config change, no switch since A's watermark) falls back to full handover.
+    expect((await patch(owner, id, { approvalMode: 'auto_edits' })).statusCode).toBe(200)
+    const a4 = await say(owner, id, 'alpha-turn-5')
+    expect(a4).toContain('[Earlier messages of this chat')
+    expect(a4).toContain('alpha-turn-1')
+    expect(a4).toContain('alpha-turn-4')
+  })
+
   it('refuses a switch during a run, and to anybody but the owner of the computer', async () => {
     const { owner, device } = await setup()
     const id = ((await create(owner, { deviceId: device.id, harness: 'opencode' })).json() as Conversation).id

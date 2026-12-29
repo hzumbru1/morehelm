@@ -59,11 +59,19 @@ import type {
   Role,
 } from '@morehelm/shared'
 import type { Db } from '../db.js'
-import { OWNER_AGENTS, isOwnerAgent, type OwnerAgentId } from '@morehelm/shared'
-import { nowIso } from '../db.js'
+import {
+  OWNER_AGENTS,
+  PROVIDER_PRESETS,
+  isOwnerAgent,
+  isProviderPresetCategory,
+  listProviderPresets,
+  type OwnerAgentId,
+} from '@morehelm/shared'
+import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { chooseChatDefault } from '../default-models.js'
-import { readPlanUsage } from '../plan-usage.js'
+import { createHarness } from '../harness.js'
+import { loadPlanUsage, recordPlanUsage } from '../plan-usage.js'
 import { assertAgentAllowed,
   assertDeviceConnected,
   assertLocalDeviceAllowed,
@@ -241,6 +249,63 @@ async function withCredentialStatuses<T extends { deviceId: string }>(
 export interface ProviderRouteDeps {
   /** Warm ACP session pool disposed when provider credentials change or deliver/remove. */
   acpSessionPool?: AcpSessionPool
+  /** Injectable plan-usage probe override (tests stub this instead of spawning owner CLIs). */
+  probePlanUsage?: (input: {
+    orgId: string
+    userId: string
+    device: DeviceAccessRow
+    harness: OwnerAgentId
+  }) => Promise<unknown | null>
+}
+
+const PLAN_USAGE_PROBE_TIMEOUT_MS = 8_000
+
+async function defaultProbeOwnerAgentPlanUsage(input: {
+  orgId: string
+  userId: string
+  device: DeviceAccessRow
+  harness: OwnerAgentId
+}): Promise<{ available: boolean; report: unknown | null; error?: string }> {
+  const config = parseOpenTerminalConfig(input.device.config_json)
+  if (!config) {
+    return { available: false, report: null, error: 'device has no baseUrl configured' }
+  }
+  const { name, provider } = OWNER_AGENTS[input.harness]
+  const [agent] = await listOpenTerminalAgents(config, { provider, owner: input.orgId })
+  if (!agent || !agent.available) {
+    return {
+      available: false,
+      report: null,
+      error: agent?.error ?? `${name} is not available on this computer`,
+    }
+  }
+  let captured: unknown | null = null
+  const probeId = `plan-probe-${input.device.id}-${input.harness}`
+  const run = createHarness(input.harness, {
+    remote: {
+      config,
+      provider,
+      owner: input.orgId,
+      chat: probeId,
+      requestId: newId(),
+    },
+    handshakeTimeoutMs: PLAN_USAGE_PROBE_TIMEOUT_MS,
+    onPlanUsage: (report) => {
+      captured = report
+    },
+  })
+  try {
+    if (run.prepare) {
+      await run.prepare(
+        { conversationId: `plan-probe-${input.device.id}-${input.harness}`, text: '' },
+        () => undefined,
+      )
+    }
+    return { available: true, report: captured }
+  } finally {
+    if (run.dispose) await run.dispose().catch(() => undefined)
+    else run.cancel()
+  }
 }
 
 /** Remember whether a paired device answered, so its status dot is not "unknown" forever. */
@@ -501,6 +566,23 @@ export function registerProviderRoutes(
     }
   })
 
+  /** Curated local, cloud, and gateway provider metadata (public URLs and env var hints only). */
+  app.get('/api/providers/presets', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      await requireSession(db, request)
+      const { category } = request.query as { category?: unknown }
+      if (category !== undefined) {
+        if (!isProviderPresetCategory(category)) {
+          return reply.code(400).send({ error: 'category must be local, cloud, or gateway' })
+        }
+        return reply.send({ presets: listProviderPresets({ category }) })
+      }
+      return reply.send({ presets: PROVIDER_PRESETS })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
   /** What the adapter last reported of the plan, to the owner of the computer and nobody else. */
   app.get('/api/devices/:deviceId/plan-usage', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -511,11 +593,88 @@ export function registerProviderRoutes(
         return reply.code(400).send({ error: 'harness must be claude or codex' })
       }
       assertAgentAllowed(device, session.user.id, harness)
-      return reply.send({ usage: readPlanUsage(session.user.id, device.id, harness) })
+      const usage = await loadPlanUsage(db, session.org.id, session.user.id, device.id, harness)
+      return reply.send({ usage })
     } catch (err) {
       return sendProviderError(reply, err, 'plan usage')
     }
   })
+
+  /** Explicitly probe/refresh owner-agent plan usage and persist the latest snapshot. */
+  app.post(
+    '/api/devices/:deviceId/plan-usage/refresh',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceIdParam(request), 'read')
+        const body =
+          request.body !== null && typeof request.body === 'object' && !Array.isArray(request.body)
+            ? (request.body as Record<string, unknown>)
+            : {}
+        const query = (request.query ?? {}) as { harness?: unknown }
+        const rawHarness = body.harness ?? query.harness
+        if (typeof rawHarness !== 'string' || !isOwnerAgent(rawHarness)) {
+          return reply.code(400).send({ error: 'harness must be claude or codex' })
+        }
+        assertAgentAllowed(device, session.user.id, rawHarness)
+        const probedAt = nowIso()
+
+        if (deps.probePlanUsage) {
+          const report = await deps.probePlanUsage({
+            orgId: session.org.id,
+            userId: session.user.id,
+            device,
+            harness: rawHarness,
+          })
+          const usage = await recordPlanUsage(db, {
+            orgId: session.org.id,
+            userId: session.user.id,
+            deviceId: device.id,
+            harness: rawHarness,
+            report,
+            source: 'probe',
+            at: probedAt,
+            probedAt,
+          })
+          return reply.send({ usage, refreshed: report !== null && usage !== null, probedAt })
+        }
+
+        const probed = await defaultProbeOwnerAgentPlanUsage({
+          orgId: session.org.id,
+          userId: session.user.id,
+          device,
+          harness: rawHarness,
+        })
+        if (!probed.available) {
+          const existing = await loadPlanUsage(db, session.org.id, session.user.id, device.id, rawHarness)
+          return reply.send({
+            usage: existing,
+            refreshed: false,
+            probedAt,
+            ...(probed.error ? { error: probed.error } : {}),
+          })
+        }
+        const usage = await recordPlanUsage(db, {
+          orgId: session.org.id,
+          userId: session.user.id,
+          deviceId: device.id,
+          harness: rawHarness,
+          report: probed.report,
+          source: 'probe',
+          at: probedAt,
+          probedAt,
+        })
+        return reply.send({
+          usage,
+          refreshed: probed.report !== null && usage !== null,
+          probedAt,
+        })
+      } catch (err) {
+        return sendProviderError(reply, err, 'plan usage refresh')
+      }
+    },
+  )
 
   /**
    * Which of Claude and Codex the signed-in person can use on this computer:

@@ -110,6 +110,8 @@ export interface HarnessStartInput {
   effort?: PromptEffort
   /** Earlier messages of the chat, sent only to a session that has had none of them. */
   history?: string
+  /** Compact delta of turns from other agents, sent to a warm session on A -> B -> A switches. */
+  deltaHistory?: string
 }
 
 export interface HarnessRun {

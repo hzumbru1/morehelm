@@ -150,7 +150,7 @@ describe('cross-chat memory (#2)', () => {
       headers: { cookie: alice.cookie },
     })
     expect(initial.statusCode).toBe(200)
-    expect(initial.json()).toEqual({ enabled: true, autoExtract: true, memories: [] })
+    expect(initial.json()).toEqual({ enabled: true, autoExtract: true, requireApproval: false, memories: [] })
 
     // Validation rejects empty content and invalid category.
     const badEmpty = await app.inject({
@@ -227,7 +227,7 @@ describe('cross-chat memory (#2)', () => {
       payload: { enabled: false, autoExtract: false },
     })
     expect(settingsRes.statusCode).toBe(200)
-    expect(settingsRes.json()).toEqual({ enabled: false, autoExtract: false })
+    expect(settingsRes.json()).toEqual({ enabled: false, autoExtract: false, requireApproval: false })
 
     // Clear all removes only caller's memories.
     await app.inject({
@@ -310,7 +310,7 @@ describe('cross-chat memory (#2)', () => {
     expect(reply2.content).not.toContain('ALWAYS_USE_VITEST_TOKEN_123')
   })
 
-  it('suggests by default, keeps a saved autoExtract=false, honors master enabled=false, requires approval for learned entries, and ignores nested fences (#15)', async () => {
+  it('auto-saves by default, honors requireApproval=true, keeps a saved autoExtract=false, honors master enabled=false, and ignores nested fences (#15/#478)', async () => {
     const devRes = await app.inject({
       method: 'POST',
       url: '/api/devices',
@@ -326,11 +326,11 @@ describe('cross-chat memory (#2)', () => {
     })
     const conv = convRes.json() as Conversation
 
-    // On for someone who never chose: suggested, but paused and kept from the agent.
+    // On for someone who never chose: clean entry auto-saves active by default.
     await insertMessage(db, {
       conversationId: conv.id,
       role: 'assistant',
-      content: '```memory\n[fact] Suggested by default\n```',
+      content: '```memory\n[fact] Auto-saved by default\n```',
     })
     const byDefault = await app.inject({
       method: 'GET',
@@ -338,9 +338,9 @@ describe('cross-chat memory (#2)', () => {
       headers: { cookie: alice.cookie },
     })
     expect((byDefault.json() as MemoryListResponse).memories).toMatchObject([
-      { content: 'Suggested by default', source: 'assistant', enabled: false },
+      { content: 'Auto-saved by default', source: 'assistant', enabled: true },
     ])
-    expect(await buildMemoryPromptBlock(db, alice.orgId, alice.id)).toBeNull()
+    expect(await buildMemoryPromptBlock(db, alice.orgId, alice.id)).toContain('Auto-saved by default')
     await app.inject({ method: 'DELETE', url: '/api/memories', headers: { cookie: alice.cookie } })
 
     // Someone who turned it off keeps it off, whatever else they change later.
@@ -351,7 +351,7 @@ describe('cross-chat memory (#2)', () => {
         headers: { cookie: alice.cookie },
         payload,
       })
-      expect(saved.json()).toEqual({ enabled: true, autoExtract: false })
+      expect(saved.json()).toEqual({ enabled: true, autoExtract: false, requireApproval: false })
     }
     await insertMessage(db, {
       conversationId: conv.id,
@@ -384,12 +384,12 @@ describe('cross-chat memory (#2)', () => {
     })
     expect((listWhileMasterOff.json() as MemoryListResponse).memories).toHaveLength(0)
 
-    // Turn both enabled & autoExtract ON.
+    // Turn enabled, autoExtract, and requireApproval ON -> paused pending manual approval.
     await app.inject({
       method: 'PUT',
       url: '/api/memories/settings',
       headers: { cookie: alice.cookie },
-      payload: { enabled: true, autoExtract: true },
+      payload: { enabled: true, autoExtract: true, requireApproval: true },
     })
 
     // Nested/quoted ```memory fence inside an outer ````markdown block must be ignored,
@@ -511,7 +511,7 @@ describe('cross-chat memory (#2)', () => {
     expect(share.statusCode).toBe(200)
     await suggest(chat.id)
     const [first] = await memoriesOf(alice)
-    expect(first).toMatchObject({ content: 'Likes short answers', enabled: false })
+    expect(first).toMatchObject({ content: 'Likes short answers', enabled: true })
     expect(await memoriesOf(bob)).toEqual([])
 
     await app.inject({
@@ -609,7 +609,11 @@ describe('cross-chat memory (#2)', () => {
       await new Promise((r) => setTimeout(r, 30))
     }
     expect(echoed).toContain('Visible answer.')
-    expect(echoed).not.toContain('zeppelins')
+    // Branch history itself must strip the ```memory fence (even when auto-save
+    // also persisted the note into the creator's separate auto-extracted preamble).
+    const branchSlice = echoed!.slice(echoed!.indexOf('[Prior conversation history'))
+    expect(branchSlice).toContain('Visible answer.')
+    expect(branchSlice).not.toContain('zeppelins')
   })
 
   it('unanswered suggestions do not use up the room for a person\'s own entries', async () => {

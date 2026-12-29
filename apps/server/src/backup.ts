@@ -146,6 +146,11 @@ export const TRANSIENT_TABLES = new Set([
   'api_tokens',
   'task_webhooks',
   'webhook_deliveries',
+  // Persisted runtime plan-usage meters and warm-session handoff watermarks
+  // (schema v71) are transient runtime state; a restored hub probes fresh
+  // sessions and starts cold handoffs cleanly.
+  'plan_usage_snapshots',
+  'conversation_handoff_watermarks',
 ])
 
 /**
