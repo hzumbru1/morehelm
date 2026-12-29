@@ -195,6 +195,7 @@ export const AUDIT_ACTIONS = {
   artifactUnpublish: 'artifact.unpublish',
   artifactSharedRead: 'artifact.shared_read',
   artifactCollabToggle: 'artifact.collab_toggle',
+  artifactCollabAiEdit: 'artifact.collab_ai_edit',
   artifactCommentCreate: 'artifact.comment_create',
   artifactCommentUpdate: 'artifact.comment_update',
   artifactCommentDelete: 'artifact.comment_delete',

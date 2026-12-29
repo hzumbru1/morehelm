@@ -10,13 +10,18 @@
  * plain text (PDF); links keep their URL in parentheses in PDF so an
  * export never silently drops where a link pointed.
  */
+import { deflateRawSync } from 'node:zlib'
 import PDFDocument from 'pdfkit'
 import {
   AlignmentType,
+  BorderStyle,
   Document,
+  Footer,
   HeadingLevel,
   Packer,
+  PageNumber,
   Paragraph,
+  ShadingType,
   Table,
   TableCell,
   TableRow,
@@ -31,6 +36,11 @@ import {
   splitSlides,
   type MarkdownFence,
 } from '@morehelm/shared'
+import {
+  buildSheetXlsxBuffer,
+  buildZipArchive,
+  type ZipArchiveEntry,
+} from '@morehelm/shared/xlsx-export'
 
 /* ------------------------------------------------------------ blocks -- */
 
@@ -681,28 +691,43 @@ const DOCX_HEADINGS = [
   HeadingLevel.HEADING_6,
 ] as const
 
-/** Render markdown content as a DOCX document. */
-export async function markdownToDocx(content: string): Promise<Buffer> {
-  return withExportSlot(() => markdownToDocxInner(content))
+/** Render markdown content as a DOCX document with clean callouts, table headers, and page numbers. */
+export async function markdownToDocx(content: string, title?: string): Promise<Buffer> {
+  return withExportSlot(() => markdownToDocxInner(content, title))
 }
-async function markdownToDocxInner(content: string): Promise<Buffer> {
+async function markdownToDocxInner(content: string, title?: string): Promise<Buffer> {
   const children: (Paragraph | Table)[] = []
   const budget = new ExportTableBudget()
   const render = new ExportRenderBudget()
+  const subtleCellBorder = { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' }
+  const tableCellBorders = {
+    top: subtleCellBorder,
+    bottom: subtleCellBorder,
+    left: subtleCellBorder,
+    right: subtleCellBorder,
+  }
+
   for (const block of render.take(parseMarkdownBlocks(content))) {
     if (block.type === 'heading') {
       children.push(
         new Paragraph({
           heading: DOCX_HEADINGS[Math.min(block.level, 6) - 1],
+          spacing: { before: block.level === 1 ? 240 : 180, after: 100 },
           children: inlineToRuns(block.text),
         }),
       )
     } else if (block.type === 'paragraph') {
-      children.push(new Paragraph({ children: inlineToRuns(block.text) }))
+      children.push(
+        new Paragraph({
+          spacing: { after: 120 },
+          children: inlineToRuns(block.text),
+        }),
+      )
     } else if (block.type === 'list') {
       block.items.forEach((item, index) => {
         children.push(
           new Paragraph({
+            spacing: { after: 60 },
             children: inlineToRuns(block.ordered ? `${index + 1}. ${item}` : item),
             bullet: block.ordered ? undefined : { level: 0 },
           }),
@@ -713,13 +738,32 @@ async function markdownToDocxInner(content: string): Promise<Buffer> {
         new Paragraph({
           children: inlineToRuns(block.text),
           alignment: AlignmentType.LEFT,
-          indent: { left: 360 },
+          indent: { left: 320, right: 160 },
+          spacing: { before: 120, after: 140 },
+          border: {
+            left: { style: BorderStyle.SINGLE, size: 18, color: '2563EB', space: 10 },
+          },
+          shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
         }),
       )
     } else if (block.type === 'code') {
-      for (const line of block.text.split('\n')) {
-        children.push(new Paragraph({ children: [new TextRun({ text: line, font: 'Consolas' })] }))
-      }
+      const codeLines = block.text.split('\n')
+      codeLines.forEach((line, idx) => {
+        children.push(
+          new Paragraph({
+            indent: { left: 180, right: 120 },
+            spacing: {
+              before: idx === 0 ? 100 : 0,
+              after: idx === codeLines.length - 1 ? 120 : 20,
+            },
+            border: {
+              left: { style: BorderStyle.SINGLE, size: 8, color: '94A3B8', space: 8 },
+            },
+            shading: { type: ShadingType.CLEAR, fill: 'F1F5F9', color: 'auto' },
+            children: [new TextRun({ text: line, font: 'Consolas', size: 19 })],
+          }),
+        )
+      })
     } else if (block.type === 'table') {
       const plan = budget.plan(block)
       if (!plan) {
@@ -729,13 +773,25 @@ async function markdownToDocxInner(content: string): Promise<Buffer> {
       }
       const columns = plan.columns
       const shownRows = block.rows.slice(0, plan.shownRows)
-      const toRow = (cells: readonly string[], bold: boolean) =>
+      const toRow = (cells: readonly string[], isHeader: boolean, rowIdx: number) =>
         new TableRow({
           children: Array.from({ length: columns }, (_, c) =>
             new TableCell({
+              borders: tableCellBorders,
+              margins: { top: 80, bottom: 80, left: 120, right: 120 },
+              shading: isHeader
+                ? { type: ShadingType.CLEAR, fill: 'EEF2F7', color: 'auto' }
+                : rowIdx % 2 === 1
+                  ? { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' }
+                  : undefined,
               children: [
                 new Paragraph({
-                  children: [new TextRun({ text: inlineToPlainText(cells[c] ?? ''), bold })],
+                  children: [
+                    new TextRun({
+                      text: inlineToPlainText(cells[c] ?? ''),
+                      bold: isHeader,
+                    }),
+                  ],
                 }),
               ],
             }),
@@ -743,7 +799,10 @@ async function markdownToDocxInner(content: string): Promise<Buffer> {
         })
       children.push(
         new Table({
-          rows: [toRow(block.header, true), ...shownRows.map((row) => toRow(row, false))],
+          rows: [
+            toRow(block.header, true, 0),
+            ...shownRows.map((row, rIdx) => toRow(row, false, rIdx)),
+          ],
           width: { size: 100, type: WidthType.PERCENTAGE },
         }),
       )
@@ -755,13 +814,684 @@ async function markdownToDocxInner(content: string): Promise<Buffer> {
       }
       children.push(new Paragraph({ children: [] }))
     } else {
-      children.push(new Paragraph({ children: [new TextRun('')] }))
+      children.push(
+        new Paragraph({
+          spacing: { before: 100, after: 100 },
+          border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1', space: 4 } },
+          children: [new TextRun('')],
+        }),
+      )
     }
   }
   const note = render.note()
   if (note) children.push(new Paragraph({ children: [new TextRun({ text: note, italics: true })] }))
-  const document = new Document({ sections: [{ children }] })
+
+  const footerLabel = title?.trim() ? `${title.trim().slice(0, 80)}  ·  Page ` : 'Page '
+  const footer = new Footer({
+    children: [
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        children: [
+          new TextRun({ text: footerLabel, size: 18, color: '64748B' }),
+          new TextRun({ children: [PageNumber.CURRENT], size: 18, color: '64748B' }),
+          new TextRun({ text: ' of ', size: 18, color: '64748B' }),
+          new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 18, color: '64748B' }),
+        ],
+      }),
+    ],
+  })
+
+  const document = new Document({
+    title: title?.trim() || undefined,
+    creator: 'MoreHelm',
+    sections: [{ footers: { default: footer }, children }],
+  })
   return Packer.toBuffer(document)
+}
+
+/* -------------------------------------------------------------- XLSX -- */
+
+/** Render a single- or multi-sheet artifact into a native OOXML `.xlsx` Buffer. */
+export async function sheetToXlsx(content: string, title?: string): Promise<Buffer> {
+  return withExportSlot(async () => buildSheetXlsxBuffer(content, title))
+}
+
+/* -------------------------------------------------------------- PPTX -- */
+
+export type PptxThemeMode = 'dark' | 'light'
+
+interface PptxPalette {
+  bg: string
+  surface: string
+  border: string
+  accent: string
+  titleText: string
+  bodyText: string
+  mutedText: string
+  tableHeaderBg: string
+  tableAltBg: string
+}
+
+const PPTX_PALETTES: Record<PptxThemeMode, PptxPalette> = {
+  dark: {
+    bg: '12151C',
+    surface: '1C222D',
+    border: '2F384A',
+    accent: '60A5FA',
+    titleText: 'F8FAFC',
+    bodyText: 'E2E8F0',
+    mutedText: '94A3B8',
+    tableHeaderBg: '1E293B',
+    tableAltBg: '171D27',
+  },
+  light: {
+    bg: 'FFFFFF',
+    surface: 'F8FAFC',
+    border: 'CBD5E1',
+    accent: '2563EB',
+    titleText: '0F172A',
+    bodyText: '1E293B',
+    mutedText: '64748B',
+    tableHeaderBg: 'EEF2F7',
+    tableAltBg: 'F8FAFC',
+  },
+}
+
+const PPTX_ENCODER = new TextEncoder()
+const SLIDE_W = 12192000 // 13.333 in (16:9 widescreen)
+const SLIDE_H = 6858000 // 7.5 in
+const MARGIN_X = 685800 // 0.75 in
+const CONTENT_W = SLIDE_W - MARGIN_X * 2
+
+function escapePptxXml(value: string): string {
+  let out = ''
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      continue
+    }
+    switch (code) {
+      case 0x26:
+        out += '&amp;'
+        break
+      case 0x3c:
+        out += '&lt;'
+        break
+      case 0x3e:
+        out += '&gt;'
+        break
+      case 0x22:
+        out += '&quot;'
+        break
+      case 0x27:
+        out += '&apos;'
+        break
+      default:
+        out += value[i]!
+    }
+  }
+  return out
+}
+
+/**
+ * Separate optional speaker notes (`<!-- notes: ... -->`, `Notes: ...`, or `???`
+ * remark-style notes divider) from visible slide markdown in strictly O(N) time.
+ */
+function splitSlideNotes(rawSlide: string): { body: string; notes: string } {
+  const lines = rawSlide.replace(/\r\n/g, '\n').split('\n')
+  const bodyLines: string[] = []
+  const noteLines: string[] = []
+  let inCodeFenceChar: '`' | '~' | '' = ''
+  let inCodeFenceLen = 0
+  let inRemarkNotes = false
+
+  for (const line of lines) {
+    if (inRemarkNotes) {
+      noteLines.push(line)
+      continue
+    }
+    if (inCodeFenceChar) {
+      if (isMarkdownFenceClose(line, inCodeFenceChar, inCodeFenceLen)) {
+        inCodeFenceChar = ''
+        inCodeFenceLen = 0
+      }
+      bodyLines.push(line)
+      continue
+    }
+    const fence = matchMarkdownFence(line)
+    if (fence) {
+      inCodeFenceChar = fence.char
+      inCodeFenceLen = fence.length
+      bodyLines.push(line)
+      continue
+    }
+    const trimmed = line.trim()
+    if (trimmed === '???') {
+      inRemarkNotes = true
+      continue
+    }
+    if (trimmed.startsWith('<!--') && trimmed.endsWith('-->')) {
+      const inner = trimmed.slice(4, -3).trim()
+      if (inner.toLowerCase().startsWith('notes:')) {
+        const noteText = inner.slice(6).trim()
+        if (noteText) noteLines.push(noteText)
+        continue
+      }
+    }
+    if (trimmed.toLowerCase().startsWith('notes:')) {
+      const noteText = trimmed.slice(6).trim()
+      if (noteText) noteLines.push(noteText)
+      continue
+    }
+    bodyLines.push(line)
+  }
+
+  return {
+    body: bodyLines.join('\n').trim(),
+    notes: noteLines.join('\n').trim(),
+  }
+}
+
+function buildPptxRunsXml(text: string, fontSizePt: number, colorHex: string, defaultBold = false, fontFace = 'Calibri'): string {
+  const runs = parseInline(text)
+  const sz = Math.round(fontSizePt * 100)
+  if (runs.length === 0) {
+    return `<a:r><a:rPr lang="en-US" sz="${sz}" b="${defaultBold ? '1' : '0'}" dirty="0"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill><a:latin typeface="${fontFace}"/></a:rPr><a:t></a:t></a:r>`
+  }
+  return runs
+    .map((run) => {
+      const b = run.bold || defaultBold ? '1' : '0'
+      const i = run.italic ? '1' : '0'
+      const face = run.code ? 'Consolas' : fontFace
+      return (
+        `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" i="${i}" dirty="0">` +
+        `<a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill>` +
+        `<a:latin typeface="${face}"/></a:rPr>` +
+        `<a:t>${escapePptxXml(run.text)}</a:t></a:r>`
+      )
+    })
+    .join('')
+}
+
+function buildTextBoxXml(
+  shapeId: number,
+  name: string,
+  x: number,
+  y: number,
+  cx: number,
+  cy: number,
+  paragraphsXml: string,
+  opts: { fillHex?: string; borderHex?: string; inset?: number } = {},
+): string {
+  const fillXml = opts.fillHex
+    ? `<a:solidFill><a:srgbClr val="${opts.fillHex}"/></a:solidFill>`
+    : '<a:noFill/>'
+  const borderXml = opts.borderHex
+    ? `<a:ln w="12700"><a:solidFill><a:srgbClr val="${opts.borderHex}"/></a:solidFill></a:ln>`
+    : '<a:ln><a:noFill/></a:ln>'
+  const ins = opts.inset ?? 91440
+  return (
+    `<p:sp>` +
+    `<p:nvSpPr><p:cNvPr id="${shapeId}" name="${escapePptxXml(name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>` +
+    `<p:spPr><a:xfrm><a:off x="${Math.round(x)}" y="${Math.round(y)}"/><a:ext cx="${Math.round(cx)}" cy="${Math.round(cy)}"/></a:xfrm>` +
+    `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}${borderXml}</p:spPr>` +
+    `<p:txBody><a:bodyPr wrap="square" lIns="${ins}" tIns="${ins}" rIns="${ins}" bIns="${ins}" anchor="t"/><a:lstStyle/>` +
+    `${paragraphsXml}</p:txBody></p:sp>`
+  )
+}
+
+function buildTableShapeXml(
+  shapeId: number,
+  x: number,
+  y: number,
+  cx: number,
+  cy: number,
+  block: Extract<MdBlock, { type: 'table' }>,
+  plan: ExportTablePlan,
+  palette: PptxPalette,
+): string {
+  const cols = Math.max(1, Math.min(plan.columns, 12))
+  const colW = Math.floor(cx / cols)
+  const shownRows = block.rows.slice(0, Math.min(plan.shownRows, 12))
+  const totalRows = 1 + shownRows.length
+  const rowH = Math.max(320000, Math.floor(cy / totalRows))
+
+  const gridCols = Array.from({ length: cols }, () => `<a:gridCol w="${colW}"/>`).join('')
+  const makeRow = (cells: readonly string[], isHeader: boolean, rowIdx: number) => {
+    const bgHex = isHeader
+      ? palette.tableHeaderBg
+      : rowIdx % 2 === 1
+        ? palette.tableAltBg
+        : palette.bg
+    const textColor = isHeader ? palette.titleText : palette.bodyText
+    const cellNodes = Array.from({ length: cols }, (_, c) => {
+      const txt = inlineToPlainText(cells[c] ?? '').slice(0, 240)
+      return (
+        `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>` +
+        `<a:r><a:rPr lang="en-US" sz="1200" b="${isHeader ? '1' : '0'}" dirty="0">` +
+        `<a:solidFill><a:srgbClr val="${textColor}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr>` +
+        `<a:t>${escapePptxXml(txt)}</a:t></a:r></a:p></a:txBody>` +
+        `<a:tcPr marL="91440" marR="91440" marT="45720" marB="45720">` +
+        `<a:lnL w="6350"><a:solidFill><a:srgbClr val="${palette.border}"/></a:solidFill></a:lnL>` +
+        `<a:lnR w="6350"><a:solidFill><a:srgbClr val="${palette.border}"/></a:solidFill></a:lnR>` +
+        `<a:lnT w="6350"><a:solidFill><a:srgbClr val="${palette.border}"/></a:solidFill></a:lnT>` +
+        `<a:lnB w="6350"><a:solidFill><a:srgbClr val="${palette.border}"/></a:solidFill></a:lnB>` +
+        `<a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill></a:tcPr></a:tc>`
+      )
+    }).join('')
+    return `<a:tr h="${rowH}">${cellNodes}</a:tr>`
+  }
+
+  const rowsXml = [makeRow(block.header, true, 0), ...shownRows.map((r, i) => makeRow(r, false, i))].join('')
+  return (
+    `<p:graphicFrame>` +
+    `<p:nvGraphicFramePr><p:cNvPr id="${shapeId}" name="Table ${shapeId}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
+    `<p:xfrm><a:off x="${Math.round(x)}" y="${Math.round(y)}"/><a:ext cx="${Math.round(cx)}" cy="${Math.round(rowH * totalRows)}"/></p:xfrm>` +
+    `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">` +
+    `<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${gridCols}</a:tblGrid>${rowsXml}</a:tbl>` +
+    `</a:graphicData></a:graphic></p:graphicFrame>`
+  )
+}
+
+function buildSlideXml(
+  blocks: MdBlock[],
+  slideIndex: number,
+  totalSlides: number,
+  palette: PptxPalette,
+  tableBudget: ExportTableBudget,
+): string {
+  const shapes: string[] = []
+  let nextShapeId = 2
+
+  // Top accent bar (6px tall across the top of the slide)
+  shapes.push(
+    `<p:sp><p:nvSpPr><p:cNvPr id="${nextShapeId++}" name="Accent Bar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
+      `<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${SLIDE_W}" cy="57150"/></a:xfrm>` +
+      `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>` +
+      `<a:solidFill><a:srgbClr val="${palette.accent}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>`,
+  )
+
+  let cursorY = 457200 // 0.5 in
+  const maxBodyY = SLIDE_H - 640000
+
+  // Promote first heading as slide header block
+  let startIdx = 0
+  if (blocks[0]?.type === 'heading') {
+    const titleBlock = blocks[0]
+    const titleSize = titleBlock.level === 1 ? 32 : 26
+    const titlePara = `<a:p><a:pPr algn="l"/>${buildPptxRunsXml(titleBlock.text, titleSize, palette.titleText, true)}</a:p>`
+    shapes.push(
+      buildTextBoxXml(nextShapeId++, 'Slide Title', MARGIN_X, cursorY, CONTENT_W, 822960, titlePara, {
+        inset: 45720,
+      }),
+    )
+    cursorY += 914400
+    startIdx = 1
+  }
+
+  let bodyParas: string[] = []
+  const flushBodyParas = () => {
+    if (bodyParas.length === 0 || cursorY >= maxBodyY) {
+      bodyParas = []
+      return
+    }
+    const estHeight = Math.min(maxBodyY - cursorY, Math.max(480000, bodyParas.length * 380000))
+    shapes.push(
+      buildTextBoxXml(
+        nextShapeId++,
+        'Slide Body',
+        MARGIN_X,
+        cursorY,
+        CONTENT_W,
+        estHeight,
+        bodyParas.join(''),
+        { inset: 45720 },
+      ),
+    )
+    cursorY += estHeight + 120000
+    bodyParas = []
+  }
+
+  for (let i = startIdx; i < blocks.length; i += 1) {
+    if (cursorY >= maxBodyY) break
+    const block = blocks[i]!
+    if (block.type === 'heading') {
+      const sz = block.level <= 2 ? 22 : 18
+      bodyParas.push(
+        `<a:p><a:pPr spcBef="12000" spcAft="6000"/>${buildPptxRunsXml(block.text, sz, palette.titleText, true)}</a:p>`,
+      )
+    } else if (block.type === 'paragraph') {
+      bodyParas.push(
+        `<a:p><a:pPr spcAft="8000"/>${buildPptxRunsXml(block.text, 16, palette.bodyText, false)}</a:p>`,
+      )
+    } else if (block.type === 'list') {
+      for (const item of block.items) {
+        const bulletXml = block.ordered
+          ? '<a:buAutoNum type="arabicPeriod"/>'
+          : '<a:buChar char="•"/>'
+        bodyParas.push(
+          `<a:p><a:pPr marL="285750" indent="-190500" spcAft="6000">${bulletXml}</a:pPr>` +
+            `${buildPptxRunsXml(item, 15, palette.bodyText, false)}</a:p>`,
+        )
+      }
+    } else if (block.type === 'quote') {
+      flushBodyParas()
+      const qH = Math.min(maxBodyY - cursorY, 760000)
+      if (qH > 200000) {
+        const qPara = `<a:p>${buildPptxRunsXml(block.text, 15, palette.titleText, false)}</a:p>`
+        shapes.push(
+          buildTextBoxXml(nextShapeId++, 'Callout', MARGIN_X, cursorY, CONTENT_W, qH, qPara, {
+            fillHex: palette.surface,
+            borderHex: palette.accent,
+            inset: 137160,
+          }),
+        )
+        cursorY += qH + 140000
+      }
+    } else if (block.type === 'code') {
+      flushBodyParas()
+      const lines = block.text.split('\n').slice(0, 14)
+      const cH = Math.min(maxBodyY - cursorY, Math.max(460000, lines.length * 240000 + 180000))
+      if (cH > 200000) {
+        const codeParas = lines
+          .map(
+            (l) =>
+              `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="${palette.bodyText}"/></a:solidFill><a:latin typeface="Consolas"/></a:rPr><a:t>${escapePptxXml(l)}</a:t></a:r></a:p>`,
+          )
+          .join('')
+        shapes.push(
+          buildTextBoxXml(nextShapeId++, 'Code Block', MARGIN_X, cursorY, CONTENT_W, cH, codeParas, {
+            fillHex: palette.surface,
+            borderHex: palette.border,
+            inset: 137160,
+          }),
+        )
+        cursorY += cH + 140000
+      }
+    } else if (block.type === 'table') {
+      flushBodyParas()
+      const plan = tableBudget.plan(block)
+      if (!plan) continue
+      const availH = Math.max(420000, maxBodyY - cursorY)
+      const tblH = Math.min(availH, (1 + Math.min(plan.shownRows, 12)) * 380000)
+      shapes.push(
+        buildTableShapeXml(nextShapeId++, MARGIN_X, cursorY, CONTENT_W, tblH, block, plan, palette),
+      )
+      cursorY += tblH + 160000
+    }
+  }
+  flushBodyParas()
+
+  // Bottom-right slide number (`1 / N`)
+  const numPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1100" dirty="0"><a:solidFill><a:srgbClr val="${palette.mutedText}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${slideIndex + 1} / ${totalSlides}</a:t></a:r></a:p>`
+  shapes.push(
+    buildTextBoxXml(
+      nextShapeId++,
+      'Slide Number',
+      SLIDE_W - MARGIN_X - 1400000,
+      SLIDE_H - 460000,
+      1400000,
+      320000,
+      numPara,
+      { inset: 0 },
+    ),
+  )
+
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    '<p:cSld>' +
+    `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${palette.bg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` +
+    '<p:spTree>' +
+    '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+    '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+    `${shapes.join('')}` +
+    '</p:spTree></p:cSld>' +
+    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>' +
+    '</p:sld>'
+  )
+}
+
+function buildNotesSlideXml(notesText: string): string {
+  const paras = notesText
+    .split('\n')
+    .map(
+      (line) =>
+        `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"/><a:t>${escapePptxXml(line)}</a:t></a:r></a:p>`,
+    )
+    .join('')
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    '<p:cSld><p:spTree>' +
+    '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+    '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+    '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' +
+    '<p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>' +
+    '<p:spPr/>' +
+    `<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>` +
+    '</p:spTree></p:cSld>' +
+    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>' +
+    '</p:notes>'
+  )
+}
+
+/** Render slides-markdown into a native standards-compliant OOXML `.pptx` Buffer. */
+export async function slidesToPptx(
+  content: string,
+  title?: string,
+  opts: { theme?: PptxThemeMode } = {},
+): Promise<Buffer> {
+  return withExportSlot(async () => slidesToPptxInner(content, title, opts.theme === 'light' ? 'light' : 'dark'))
+}
+
+function slidesToPptxInner(content: string, title: string | undefined, theme: PptxThemeMode): Buffer {
+  const palette = PPTX_PALETTES[theme]
+  const rawSlides = splitSlides(content).slice(0, MAX_EXPORT_SLIDES)
+  const slidesInput = rawSlides.length > 0 ? rawSlides : ['# Empty Presentation']
+  const renderBudget = new ExportRenderBudget()
+  const tableBudget = new ExportTableBudget()
+
+  const parsedSlides = slidesInput.map((raw) => {
+    const { body, notes } = splitSlideNotes(raw)
+    const blocks = renderBudget.take(parseMarkdownBlocks(body))
+    return { blocks, notes }
+  })
+
+  const totalSlides = parsedSlides.length
+  const safeTitle = escapePptxXml((title ?? 'Presentation').trim() || 'Presentation')
+  const entries: ZipArchiveEntry[] = []
+  const enc = (xml: string) => PPTX_ENCODER.encode(xml)
+
+  const slideContentOverrides: string[] = []
+  const presRelItems: string[] = [
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>',
+  ]
+  const sldIdNodes: string[] = []
+
+  for (let i = 0; i < totalSlides; i += 1) {
+    const slideNum = i + 1
+    const slide = parsedSlides[i]!
+    const relId = `rId${slideNum + 1}`
+    slideContentOverrides.push(
+      `<Override PartName="/ppt/slides/slide${slideNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`,
+    )
+    presRelItems.push(
+      `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${slideNum}.xml"/>`,
+    )
+    sldIdNodes.push(`<p:sldId id="${256 + i}" r:id="${relId}"/>`)
+
+    entries.push({
+      name: `ppt/slides/slide${slideNum}.xml`,
+      content: enc(buildSlideXml(slide.blocks, i, totalSlides, palette, tableBudget)),
+    })
+
+    const slideRels: string[] = [
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>',
+    ]
+    if (slide.notes) {
+      slideContentOverrides.push(
+        `<Override PartName="/ppt/notesSlides/notesSlide${slideNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`,
+      )
+      slideRels.push(
+        `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${slideNum}.xml"/>`,
+      )
+      entries.push({
+        name: `ppt/notesSlides/notesSlide${slideNum}.xml`,
+        content: enc(buildNotesSlideXml(slide.notes)),
+      })
+      entries.push({
+        name: `ppt/notesSlides/_rels/notesSlide${slideNum}.xml.rels`,
+        content: enc(
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${slideNum}.xml"/>` +
+            '</Relationships>',
+        ),
+      })
+    }
+    entries.push({
+      name: `ppt/slides/_rels/slide${slideNum}.xml.rels`,
+      content: enc(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${slideRels.join('')}</Relationships>`,
+      ),
+    })
+  }
+
+  const contentTypesXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+    '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
+    '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' +
+    '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+    '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>' +
+    `${slideContentOverrides.join('')}` +
+    '</Types>'
+
+  const rootRelsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>' +
+    '</Relationships>'
+
+  const presentationXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>' +
+    `<p:sldIdLst>${sldIdNodes.join('')}</p:sldIdLst>` +
+    `<p:sldSz cx="${SLIDE_W}" cy="${SLIDE_H}" type="screen16x9"/>` +
+    '<p:notesSz cx="6858000" cy="9144000"/>' +
+    '</p:presentation>'
+
+  const presentationRelsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRelItems.join('')}</Relationships>`
+
+  const slideMasterXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+    '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+    '</p:spTree></p:cSld>' +
+    '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
+    '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>' +
+    '</p:sldMaster>'
+
+  const slideMasterRelsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>' +
+    '</Relationships>'
+
+  const slideLayoutXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">' +
+    '<p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+    '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+    '</p:spTree></p:cSld>' +
+    '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>' +
+    '</p:sldLayout>'
+
+  const slideLayoutRelsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>' +
+    '</Relationships>'
+
+  const themeXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="MoreHelm">' +
+    '<a:themeElements>' +
+    '<a:clrScheme name="MoreHelm">' +
+    '<a:dk1><a:srgbClr val="0F172A"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>' +
+    '<a:dk2><a:srgbClr val="1E293B"/></a:dk2><a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>' +
+    `<a:accent1><a:srgbClr val="${palette.accent}"/></a:accent1>` +
+    '<a:accent2><a:srgbClr val="0EA5E9"/></a:accent2><a:accent3><a:srgbClr val="10B981"/></a:accent3>' +
+    '<a:accent4><a:srgbClr val="F59E0B"/></a:accent4><a:accent5><a:srgbClr val="EF4444"/></a:accent5>' +
+    '<a:accent6><a:srgbClr val="8B5CF6"/></a:accent6><a:hlink><a:srgbClr val="2563EB"/></a:hlink>' +
+    '<a:folHlink><a:srgbClr val="7C3AED"/></a:folHlink></a:clrScheme>' +
+    '<a:fontScheme name="MoreHelm"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>' +
+    '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>' +
+    '<a:fmtScheme name="MoreHelm"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>' +
+    '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>' +
+    '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>' +
+    '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>' +
+    '</a:themeElements></a:theme>'
+
+  const corePropsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' +
+    'xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+    `<dc:title>${safeTitle}</dc:title>` +
+    '<dc:creator>MoreHelm</dc:creator>' +
+    '</cp:coreProperties>'
+
+  const appPropsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">' +
+    '<Application>MoreHelm</Application>' +
+    `<Slides>${totalSlides}</Slides>` +
+    '</Properties>'
+
+  const allEntries: ZipArchiveEntry[] = [
+    { name: '[Content_Types].xml', content: enc(contentTypesXml) },
+    { name: '_rels/.rels', content: enc(rootRelsXml) },
+    { name: 'docProps/core.xml', content: enc(corePropsXml) },
+    { name: 'docProps/app.xml', content: enc(appPropsXml) },
+    { name: 'ppt/presentation.xml', content: enc(presentationXml) },
+    { name: 'ppt/_rels/presentation.xml.rels', content: enc(presentationRelsXml) },
+    { name: 'ppt/slideMasters/slideMaster1.xml', content: enc(slideMasterXml) },
+    { name: 'ppt/slideMasters/_rels/slideMaster1.xml.rels', content: enc(slideMasterRelsXml) },
+    { name: 'ppt/slideLayouts/slideLayout1.xml', content: enc(slideLayoutXml) },
+    { name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', content: enc(slideLayoutRelsXml) },
+    { name: 'ppt/theme/theme1.xml', content: enc(themeXml) },
+    ...entries,
+  ]
+
+  const bytes = buildZipArchive(allEntries, (raw) => deflateRawSync(raw))
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 }
 
 /* -------------------------------------------------------------- misc -- */

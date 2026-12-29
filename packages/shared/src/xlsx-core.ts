@@ -220,15 +220,30 @@ export function sanitizeExcelSheetName(title?: string): string {
   return cleaned || 'Sheet1'
 }
 
-const CONTENT_TYPES_XML =
-  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
-  '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-  '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-  '<Default Extension="xml" ContentType="application/xml"/>' +
-  '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-  '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
-  '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-  '</Types>'
+const MAX_WORKBOOK_SHEETS = 32
+
+export interface WorkbookSheetInput {
+  name: string
+  rows: string[][]
+}
+
+function buildContentTypesXml(sheetCount: number): string {
+  const sheetOverrides = Array.from(
+    { length: sheetCount },
+    (_, i) =>
+      `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+  ).join('')
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    sheetOverrides +
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '</Types>'
+  )
+}
 
 const ROOT_RELS_XML =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
@@ -236,17 +251,25 @@ const ROOT_RELS_XML =
   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
   '</Relationships>'
 
-const WORKBOOK_RELS_XML =
-  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
-  '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-  '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-  '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-  '</Relationships>'
+function buildWorkbookRelsXml(sheetCount: number): string {
+  const sheetRels = Array.from(
+    { length: sheetCount },
+    (_, i) =>
+      `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`,
+  ).join('')
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    sheetRels +
+    `<Relationship Id="rId${sheetCount + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    '</Relationships>'
+  )
+}
 
 /**
  * Minimal valid SpreadsheetML styles:
  *  - s="0": default
- *  - s="1": bold header row
+ *  - s="1": bold shaded header row (#EEF2F7 fill + #CBD5E1 bottom border)
  *  - s="2": currency ($#,##0.00)
  *  - s="3": percentage (0.00%)
  */
@@ -261,37 +284,157 @@ const STYLES_XML =
   '<font><sz val="11"/><name val="Calibri"/></font>' +
   '<font><b/><sz val="11"/><name val="Calibri"/></font>' +
   '</fonts>' +
-  '<fills count="2">' +
+  '<fills count="3">' +
   '<fill><patternFill patternType="none"/></fill>' +
   '<fill><patternFill patternType="gray125"/></fill>' +
+  '<fill><patternFill patternType="solid"><fgColor rgb="FFEEF2F7"/><bgColor indexed="64"/></patternFill></fill>' +
   '</fills>' +
-  '<borders count="1">' +
+  '<borders count="2">' +
   '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+  '<border><left/><right/><top/><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
   '</borders>' +
   '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
   '<cellXfs count="4">' +
   '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
-  '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
+  '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>' +
   '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
   '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
   '</cellXfs>' +
   '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
   '</styleSheet>'
 
-function buildWorkbookXml(sheetName: string): string {
+function buildWorkbookXml(sheetNames: readonly string[]): string {
+  const sheetNodes = sheetNames
+    .map(
+      (name, idx) =>
+        `<sheet name="${escapeXml(name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`,
+    )
+    .join('')
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
     '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
     '<workbookPr/>' +
-    `<sheets><sheet name="${escapeXml(sheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
+    `<sheets>${sheetNodes}</sheets>` +
     '<calcPr calcId="191029" fullCalcOnLoad="1"/>' +
     '</workbook>'
   )
 }
 
-function buildWorksheetXml(csvContent: string): string {
-  const rows = parseCsv(csvContent)
+function deduplicateSheetNames(rawNames: readonly string[]): string[] {
+  const used = new Set<string>()
+  const out: string[] = []
+  for (let i = 0; i < rawNames.length; i += 1) {
+    const base = sanitizeExcelSheetName(rawNames[i] || `Sheet${i + 1}`)
+    let candidate = base
+    let suffix = 2
+    while (used.has(candidate.toLowerCase())) {
+      const tag = ` (${suffix})`
+      candidate = `${base.slice(0, Math.max(1, 31 - tag.length)).trim()}${tag}`
+      suffix += 1
+    }
+    used.add(candidate.toLowerCase())
+    out.push(candidate)
+  }
+  return out
+}
+
+/** Linear marker parser for `--- sheet: Name ---` or `=== sheet: Name ===` lines. */
+function parseSheetDelimiterLine(line: string): string | null {
+  const trimmed = line.trim()
+  if (trimmed.length < 12 || trimmed.length > 160) return null
+  let marker: '-' | '=' | null = null
+  if (trimmed.startsWith('---') && trimmed.endsWith('---')) marker = '-'
+  else if (trimmed.startsWith('===') && trimmed.endsWith('===')) marker = '='
+  if (!marker) return null
+  const inner = trimChars(trimmed, marker).trim()
+  if (inner.length < 6) return null
+  const lower = inner.toLowerCase()
+  if (!lower.startsWith('sheet:')) return null
+  const name = inner.slice(6).trim()
+  return name.length > 0 ? name : null
+}
+
+/**
+ * Parse a sheet artifact payload into one or more named worksheets.
+ * Supports:
+ *  1. JSON multi-sheet workbook `{ sheets: [{ name, csv?, rows? }] }`
+ *  2. Delimited multi-sheet CSV (`--- sheet: Revenue ---` / `=== sheet: Costs ===`)
+ *  3. Standard single-sheet CSV
+ */
+export function parseWorkbookSheets(
+  content: string,
+  defaultTitle?: string,
+): WorkbookSheetInput[] {
+  const trimmed = content.trim()
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { sheets?: unknown }
+      if (Array.isArray(parsed?.sheets) && parsed.sheets.length > 0) {
+        const collected: WorkbookSheetInput[] = []
+        for (const item of parsed.sheets.slice(0, MAX_WORKBOOK_SHEETS)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+          const rec = item as { name?: unknown; csv?: unknown; rows?: unknown }
+          const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : `Sheet${collected.length + 1}`
+          let rows: string[][] = []
+          if (typeof rec.csv === 'string') {
+            rows = parseCsv(rec.csv)
+          } else if (Array.isArray(rec.rows)) {
+            rows = rec.rows
+              .filter((r): r is unknown[] => Array.isArray(r))
+              .map((r) => r.map((cell) => (cell === null || cell === undefined ? '' : String(cell))))
+          }
+          collected.push({ name, rows })
+        }
+        if (collected.length > 0) {
+          const names = deduplicateSheetNames(collected.map((s) => s.name))
+          return collected.map((s, i) => ({ name: names[i]!, rows: s.rows }))
+        }
+      }
+    } catch {
+      // Fall through to CSV / delimited sheet parsing.
+    }
+  }
+
+  const lines = content.replace(/\r\n/g, '\n').split('\n')
+  const sections: Array<{ name: string; lines: string[] }> = []
+  let current: { name: string; lines: string[] } | null = null
+  let foundDelimiter = false
+
+  for (const line of lines) {
+    const headerName = parseSheetDelimiterLine(line)
+    if (headerName !== null) {
+      foundDelimiter = true
+      if (sections.length >= MAX_WORKBOOK_SHEETS) break
+      current = { name: headerName, lines: [] }
+      sections.push(current)
+      continue
+    }
+    if (current) {
+      current.lines.push(line)
+    } else if (line.trim().length > 0) {
+      current = { name: defaultTitle || 'Sheet1', lines: [line] }
+      sections.push(current)
+    }
+  }
+
+  if (foundDelimiter && sections.length > 0) {
+    const names = deduplicateSheetNames(sections.map((s) => s.name))
+    return sections.map((s, i) => ({
+      name: names[i]!,
+      rows: parseCsv(s.lines.join('\n')),
+    }))
+  }
+
+  return [
+    {
+      name: sanitizeExcelSheetName(defaultTitle),
+      rows: parseCsv(content),
+    },
+  ]
+}
+
+function buildWorksheetXml(rows: string[][], tabSelected: boolean): string {
   const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0)
   const evaluated = evaluateSheetGrid(rows, colCount)
 
@@ -400,11 +543,17 @@ function buildWorksheetXml(csvContent: string): string {
     }
   }
 
+  const freezePaneXml =
+    evaluated.length > 1
+      ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+      : ''
+  const tabAttr = tabSelected ? ' tabSelected="1"' : ''
+
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
     `<dimension ref="${dimensionRef}"/>` +
-    '<sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>' +
+    `<sheetViews><sheetView${tabAttr} workbookViewId="0">${freezePaneXml}</sheetView></sheetViews>` +
     '<sheetFormatPr defaultRowHeight="15"/>' +
     `<cols>${colsXml}</cols>` +
     `<sheetData>${rowXmlParts.join('')}</sheetData>` +
@@ -412,17 +561,24 @@ function buildWorksheetXml(csvContent: string): string {
   )
 }
 
-/** Build the OpenXML archive entries for a CSV sheet artifact. */
+/** Build the OpenXML archive entries for a single- or multi-sheet artifact. */
 export function buildSheetXlsxEntries(csvContent: string, sheetTitle?: string): ZipArchiveEntry[] {
-  const sheetName = sanitizeExcelSheetName(sheetTitle)
-  return [
-    { name: '[Content_Types].xml', content: TEXT_ENCODER.encode(CONTENT_TYPES_XML) },
+  const sheets = parseWorkbookSheets(csvContent, sheetTitle)
+  const sheetNames = sheets.map((s) => s.name)
+  const entries: ZipArchiveEntry[] = [
+    { name: '[Content_Types].xml', content: TEXT_ENCODER.encode(buildContentTypesXml(sheets.length)) },
     { name: '_rels/.rels', content: TEXT_ENCODER.encode(ROOT_RELS_XML) },
-    { name: 'xl/workbook.xml', content: TEXT_ENCODER.encode(buildWorkbookXml(sheetName)) },
-    { name: 'xl/_rels/workbook.xml.rels', content: TEXT_ENCODER.encode(WORKBOOK_RELS_XML) },
+    { name: 'xl/workbook.xml', content: TEXT_ENCODER.encode(buildWorkbookXml(sheetNames)) },
+    { name: 'xl/_rels/workbook.xml.rels', content: TEXT_ENCODER.encode(buildWorkbookRelsXml(sheets.length)) },
     { name: 'xl/styles.xml', content: TEXT_ENCODER.encode(STYLES_XML) },
-    { name: 'xl/worksheets/sheet1.xml', content: TEXT_ENCODER.encode(buildWorksheetXml(csvContent)) },
   ]
+  for (let i = 0; i < sheets.length; i += 1) {
+    entries.push({
+      name: `xl/worksheets/sheet${i + 1}.xml`,
+      content: TEXT_ENCODER.encode(buildWorksheetXml(sheets[i]!.rows, i === 0)),
+    })
+  }
+  return entries
 }
 
 /**

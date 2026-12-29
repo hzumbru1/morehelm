@@ -3,6 +3,7 @@
  * targeted patching routes:
  *
  *   WS     /api/artifacts/:id/collab
+ *   POST   /api/artifacts/:id/collab/ai-edit
  *   GET    /api/artifacts/:id/comments
  *   POST   /api/artifacts/:id/comments
  *   PATCH  /api/artifacts/:id/comments/:commentId
@@ -33,13 +34,18 @@ import {
   MAX_RICH_ARTIFACT_CONTENT_LENGTH,
   MAX_SHEET_COLUMNS,
   MAX_SHEET_ROWS,
+  parseCsv,
   parseDocumentLineRange,
   parseSheetRangeRef,
+  type ArtifactAiCellUpdate,
+  type ArtifactAiEditMode,
   type ArtifactCollabClientFrame,
   type ArtifactComment,
   type ArtifactCommentAnchorKind,
   type ArtifactPresenceCursor,
   type HarnessId,
+  type RichArtifact,
+  type RichArtifactKind,
   type StreamEvent,
   type Usage,
 } from '@morehelm/shared'
@@ -76,6 +82,7 @@ import {
   buildMockAiPatchReply,
   buildProposedArtifactContent,
   createArtifactCollabHub,
+  extractAiPatchFromReply,
   rowToArtifactComment,
   type ArtifactCommentRow,
   type AskAiPromptContext,
@@ -337,8 +344,124 @@ function parseCursor(raw: unknown): ArtifactPresenceCursor | null | undefined {
     if (slideIndex === null) return undefined
     return { kind: 'slides', slideIndex }
   }
-  if (obj.kind === 'app') return { kind: 'app' }
+  if (obj.kind === 'app') {
+    const selector = typeof obj.selector === 'string' && obj.selector.trim() ? obj.selector.trim().slice(0, 160) : undefined
+    return selector ? { kind: 'app', selector } : { kind: 'app' }
+  }
+  if (obj.kind === 'svg') {
+    const target = typeof obj.target === 'string' && obj.target.trim() ? obj.target.trim().slice(0, 160) : undefined
+    return target ? { kind: 'svg', target } : { kind: 'svg' }
+  }
+  if (obj.kind === 'chart') {
+    const series = typeof obj.series === 'string' && obj.series.trim() ? obj.series.trim().slice(0, 160) : undefined
+    return series ? { kind: 'chart', series } : { kind: 'chart' }
+  }
+  if (obj.kind === 'model3d') {
+    const partId = typeof obj.partId === 'string' && obj.partId.trim() ? obj.partId.trim().slice(0, 160) : undefined
+    const parameter = typeof obj.parameter === 'string' && obj.parameter.trim() ? obj.parameter.trim().slice(0, 160) : undefined
+    return {
+      kind: 'model3d',
+      ...(partId ? { partId } : {}),
+      ...(parameter ? { parameter } : {}),
+    }
+  }
   return undefined
+}
+
+function defaultCursorForAnchor(
+  kind: RichArtifactKind,
+  anchorKind: ArtifactCommentAnchorKind,
+  anchorRef?: string,
+  anchorQuote?: string,
+): ArtifactPresenceCursor {
+  if (kind === 'sheet' && anchorKind === 'sheet_range' && anchorRef) {
+    const parsed = parseSheetRangeRef(anchorRef)
+    if (parsed) {
+      return {
+        kind: 'sheet',
+        row: parsed.startRow,
+        col: parsed.startCol,
+        endRow: parsed.endRow,
+        endCol: parsed.endCol,
+        ref: anchorRef.slice(0, 40),
+      }
+    }
+  }
+  if (anchorKind === 'document_lines' && anchorRef) {
+    const parsed = parseDocumentLineRange(anchorRef)
+    if (parsed) {
+      const quote = anchorQuote ? anchorQuote.slice(0, 200) : undefined
+      return {
+        kind: 'document',
+        startLine: parsed.startLine,
+        endLine: parsed.endLine,
+        ...(quote ? { quote } : {}),
+      }
+    }
+  }
+  if (kind === 'sheet') return { kind: 'sheet', row: 0, col: 0 }
+  if (kind === 'slides') return { kind: 'slides', slideIndex: 0 }
+  if (kind === 'app') return { kind: 'app' }
+  if (kind === 'model3d') return { kind: 'model3d' }
+  return { kind: 'document', startLine: 1, endLine: 1 }
+}
+
+function sheetReplacementToCells(
+  anchorRef: string,
+  replacementCsv: string,
+): ArtifactAiCellUpdate[] | null {
+  const range = parseSheetRangeRef(anchorRef)
+  if (!range) return null
+  let patchGrid: string[][]
+  try {
+    patchGrid = parseCsv(replacementCsv)
+  } catch {
+    return null
+  }
+  const cells: ArtifactAiCellUpdate[] = []
+  const expectedRows = range.endRow - range.startRow + 1
+  const expectedCols = range.endCol - range.startCol + 1
+  for (let dr = 0; dr < expectedRows; dr += 1) {
+    const patchRow = patchGrid[dr]
+    if (!patchRow) continue
+    for (let dc = 0; dc < expectedCols; dc += 1) {
+      if (dc < patchRow.length) {
+        cells.push({
+          row: range.startRow + dr,
+          col: range.startCol + dc,
+          value: patchRow[dc] ?? '',
+        })
+      }
+    }
+  }
+  return cells.length > 0 ? cells : null
+}
+
+function parseAiEditCells(raw: unknown): ArtifactAiCellUpdate[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new BadRequestError('cells must be a non-empty array of { row, col, value }')
+  }
+  if (raw.length > 10_000) {
+    throw new BadRequestError('cells array exceeds 10000 updates')
+  }
+  const parsed: ArtifactAiCellUpdate[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new BadRequestError('each cell entry must be an object with row, col, and value')
+    }
+    const rec = item as Record<string, unknown>
+    if (
+      typeof rec.row !== 'number' ||
+      !Number.isInteger(rec.row) ||
+      typeof rec.col !== 'number' ||
+      !Number.isInteger(rec.col) ||
+      typeof rec.value !== 'string'
+    ) {
+      throw new BadRequestError('each cell entry requires integer row, integer col, and string value')
+    }
+    parsed.push({ row: rec.row, col: rec.col, value: rec.value })
+  }
+  return parsed
 }
 
 function parseClientFrame(raw: unknown): ArtifactCollabClientFrame | null {
@@ -940,13 +1063,561 @@ export function registerArtifactCollabRoutes(
     },
   )
 
+  /* -------------------------------------------- Shared AI patch runner -- */
+  async function executeArtifactAiPrompt(params: {
+    request: FastifyRequest
+    orgId: string
+    userId: string
+    row: RichArtifactRow
+    body: Record<string, unknown>
+    commentId: string
+    promptContext: AskAiPromptContext
+  }): Promise<{ rawReply: string; harness: HarnessId; model: string | null }> {
+    let releaseUserQuota: (() => void) | undefined
+    let releaseOrgQuota: (() => void) | undefined
+    let revokeSharedModel: (() => void) | undefined
+    try {
+      const { request, orgId, userId, row, body, commentId, promptContext } = params
+      const governance = await getOrgGovernancePolicy(db, orgId)
+      let model = parseConversationModel(
+        body.model,
+        typeof body.harness === 'string' ? body.harness.trim() : undefined,
+      )
+      if (governance.allowedModels && governance.allowedModels.length > 0) {
+        if (model && !governance.allowedModels.includes(model)) {
+          throw new ForbiddenError(
+            `model "${model}" is not allowed by workspace governance policy`,
+          )
+        }
+        if (!model) model = governance.allowedModels[0] ?? null
+      }
+
+      const requestedHarness =
+        typeof body.harness === 'string' && body.harness.trim()
+          ? body.harness.trim()
+          : isMockHarnessEnabled() && !body.deviceId
+            ? 'mock'
+            : 'opencode'
+      if (!CONVERSATION_HARNESSES.includes(requestedHarness as HarnessId)) {
+        throw new BadRequestError(
+          `harness must be one of: ${CONVERSATION_HARNESSES.join(', ')}`,
+        )
+      }
+      const harness = requestedHarness as HarnessId
+      if (harness === 'mock' && !isMockHarnessEnabled()) {
+        throw new BadRequestError(MOCK_HARNESS_DISABLED)
+      }
+
+      const requestedDeviceId =
+        typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : null
+      let resolvedDevice: DeviceAccessRow | null = null
+      let resolvedDeviceId: string | null = null
+      if (requestedDeviceId) {
+        const dev = await loadDeviceForUse(db, orgId, userId, requestedDeviceId, 'full')
+        resolvedDevice = dev
+        resolvedDeviceId = dev.id
+      } else if (!deps.askAiRunner) {
+        const fallbackDevice = await db.get<{ id: string }>(
+          `SELECT id FROM devices
+            WHERE org_id = $1 AND owner_user_id = $2 AND disconnected_at IS NULL
+            ORDER BY
+              CASE WHEN kind != 'local' AND sandbox_mode IN ('workspace', 'read-only') THEN 0 ELSE 1 END,
+              created_at ASC
+            LIMIT 1`,
+          [orgId, userId],
+        )
+        if (fallbackDevice) {
+          const dev = await loadDeviceForUse(db, orgId, userId, fallbackDevice.id, 'full')
+          resolvedDevice = dev
+          resolvedDeviceId = dev.id
+        } else if (harness !== 'mock') {
+          throw new BadRequestError(
+            'connect a device (or select one) to run @ai targeted patches',
+          )
+        }
+      }
+      const deviceSandboxMode = effectiveDeviceSandboxMode(resolvedDevice)
+      if (governance.requireSandboxedDevices && deviceSandboxMode === 'none') {
+        throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
+      }
+
+      const prompt = buildAskAiPatchPrompt(promptContext)
+
+      releaseUserQuota = await reserveUserQuotaRun(db, orgId, userId, activeUserRuns)
+      releaseOrgQuota = await reserveQuotaRun(db, orgId, activeOrgRuns)
+
+      let rawReply: string
+      if (deps.askAiRunner) {
+        rawReply = await deps.askAiRunner({
+          orgId,
+          userId,
+          artifactId: row.id,
+          commentId,
+          prompt,
+          context: promptContext,
+          model,
+          deviceId: resolvedDeviceId,
+          harness,
+        })
+      } else if (harness === 'mock') {
+        const mockRun = createHarness('mock')
+        let mockUsage: Usage | null = null
+        try {
+          await mockRun.start(
+            {
+              conversationId: `artifact-ai-${row.id}`,
+              text: prompt,
+              planMode: true,
+            },
+            (event: StreamEvent) => {
+              if (event.type === 'permission.request') {
+                queueMicrotask(() => mockRun.respondPermission(event.id, 'deny'))
+              } else if (event.type === 'usage') {
+                mockUsage = event.usage
+              }
+            },
+          )
+        } finally {
+          await mockRun.dispose?.().catch(() => undefined)
+        }
+        if (mockUsage && resolvedDeviceId) {
+          await recordUsageEvent(db, {
+            orgId,
+            userId,
+            conversationId: null,
+            deviceId: resolvedDeviceId,
+            model,
+            usage: mockUsage,
+          })
+        }
+        rawReply = buildMockAiPatchReply(promptContext)
+      } else {
+        if (!resolvedDeviceId) {
+          throw new BadRequestError('a connected device is required to run @ai targeted patches')
+        }
+        const syntheticConvo: ConversationRow = {
+          id: `artifact-ai-${newId()}`,
+          org_id: orgId,
+          user_id: userId,
+          device_id: resolvedDeviceId,
+          harness,
+          model,
+          cwd: null,
+          plan_mode: 1,
+          computer_use: 0,
+          project_id: row.project_id,
+          title: `Artifact AI patch: ${row.title}`,
+          created_at: nowIso(),
+          updated_at: nowIso(),
+          archived_at: null,
+        }
+        const baseOptions = await resolveHarnessOptions(db, orgId, syntheticConvo, {
+          mcpDnsLookup: deps.mcpDnsLookup,
+        })
+        let effectiveOptions: CreateHarnessOptions = {
+          ...baseOptions,
+          ...(governance.allowedModels && governance.allowedModels.length > 0
+            ? { allowedModels: governance.allowedModels }
+            : {}),
+          approvalMode: 'ask',
+          deviceSandboxMode,
+          allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
+        }
+        const sharedAttachment = await attachSharedModelForRun(db, {
+          orgId,
+          userId,
+          conversationId: syntheticConvo.id,
+          runId: newId(),
+          harness,
+          effectiveModel: model,
+          harnessOptions: effectiveOptions,
+          registry: deps.sharedModelProxy,
+          hubOrigin: resolveHubOrigin(),
+          ip: request.ip ?? null,
+        })
+        if (sharedAttachment) {
+          effectiveOptions = sharedAttachment.harnessOptions
+          revokeSharedModel = sharedAttachment.revoke
+        }
+
+        const run = createHarness(harness, effectiveOptions)
+        let collected = ''
+        let runError = ''
+        let usage: Usage | null = null
+        const timer = setTimeout(() => {
+          try {
+            run.cancel()
+          } catch {
+            // ignore
+          }
+        }, ASK_AI_TIMEOUT_MS)
+        timer.unref?.()
+        try {
+          await run.start(
+            {
+              conversationId: syntheticConvo.id,
+              text: prompt,
+              model: model ?? undefined,
+              planMode: true,
+            },
+            (event: StreamEvent) => {
+              if (event.type === 'permission.request') {
+                // Artifact @ai patching must never execute device tools.
+                const deny = event.options.find(
+                  (opt) =>
+                    /deny|reject|cancel/i.test(opt.id) || /deny|reject|cancel/i.test(opt.label),
+                )
+                queueMicrotask(() => run.respondPermission(event.id, deny?.id ?? 'deny'))
+              } else if (event.type === 'message.delta') {
+                if (collected.length < MAX_RICH_ARTIFACT_CONTENT_LENGTH) {
+                  collected += event.text.slice(
+                    0,
+                    MAX_RICH_ARTIFACT_CONTENT_LENGTH - collected.length,
+                  )
+                }
+              } else if (event.type === 'usage') {
+                usage = event.usage
+              } else if (event.type === 'error') {
+                runError = event.message
+              }
+            },
+          )
+        } finally {
+          clearTimeout(timer)
+          await run.dispose?.().catch(() => undefined)
+        }
+        if (usage) {
+          await recordUsageEvent(db, {
+            orgId,
+            userId,
+            conversationId: null,
+            deviceId: resolvedDeviceId,
+            model,
+            usage,
+          })
+        }
+        if (runError && !collected.trim()) {
+          throw new BadRequestError(runError)
+        }
+        rawReply = collected
+      }
+      return { rawReply, harness, model }
+    } finally {
+      revokeSharedModel?.()
+      releaseOrgQuota?.()
+      releaseUserQuota?.()
+    }
+  }
+
+  /* ------------------------------------ Live AI co-editor endpoint ---- */
+  app.post(
+    '/api/artifacts/:id/collab/ai-edit',
+    { config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        if (deps.isRestoring?.()) {
+          throw new HttpError(503, 'backup restore is in progress; try again shortly')
+        }
+        if (enforceUserRateLimit(request, reply, 'artifact.collab_ai_edit', session.user.id)) {
+          return reply
+        }
+
+        const row = await requireVisibleArtifactRow(db, session, readArtifactId(request))
+        if (!isArtifactEditable(row, session.user.id)) {
+          throw new ForbiddenError(
+            'this artifact is shared with you read-only; ask its creator to enable workspace co-editing',
+          )
+        }
+
+        const detail = await getRichArtifactDetail(db, session.org.id, row.id, {
+          viewerUserId: session.user.id,
+        })
+        if (!detail) throw new NotFoundError('Artifact not found')
+
+        const body = asRecord(request.body)
+        let requestedMode: ArtifactAiEditMode | undefined
+        if (body.mode !== undefined && body.mode !== null) {
+          if (body.mode !== 'cells' && body.mode !== 'lines' && body.mode !== 'replace') {
+            throw new BadRequestError('mode must be cells, lines, or replace')
+          }
+          requestedMode = body.mode
+        }
+
+        const instruction =
+          typeof body.instruction === 'string' && body.instruction.trim()
+            ? body.instruction.trim().slice(0, 2_000)
+            : undefined
+        const directCells = body.cells !== undefined ? parseAiEditCells(body.cells) : undefined
+        const directContent =
+          typeof body.content === 'string' && body.content.length > 0 ? body.content : undefined
+
+        if (!instruction && !directCells && !directContent) {
+          throw new BadRequestError('instruction, cells, or content is required')
+        }
+
+        let explicitBaseRevision: number | undefined
+        if (body.baseRevision !== undefined && body.baseRevision !== null) {
+          if (
+            typeof body.baseRevision !== 'number' ||
+            !Number.isInteger(body.baseRevision) ||
+            body.baseRevision < 0
+          ) {
+            throw new BadRequestError('baseRevision must be a non-negative integer')
+          }
+          explicitBaseRevision = body.baseRevision
+        }
+
+        const anchor =
+          body.anchorKind !== undefined ||
+          body.anchorRef !== undefined ||
+          body.anchorQuote !== undefined
+            ? validateAnchor(body.anchorKind, body.anchorRef, body.anchorQuote)
+            : { anchorKind: 'general' as ArtifactCommentAnchorKind, anchorRef: null, anchorQuote: null }
+
+        if (row.kind === 'model3d' && !directContent) {
+          throw new BadRequestError(
+            'Direct AI text patching is not supported for 3D models without a validated model3d manifest; use parametric rebuilds or morehelm-cad.',
+          )
+        }
+
+        const label =
+          typeof body.label === 'string' && body.label.trim()
+            ? body.label.trim().slice(0, 60)
+            : undefined
+        const activity =
+          typeof body.activity === 'string' && body.activity.trim()
+            ? body.activity.trim().slice(0, 140)
+            : anchor.anchorRef
+              ? `Editing ${anchor.anchorRef}`
+              : `Editing ${row.title.slice(0, 80)}`
+        const cursor =
+          parseCursor(body.cursor) ??
+          defaultCursorForAnchor(
+            row.kind,
+            anchor.anchorKind,
+            anchor.anchorRef ?? undefined,
+            anchor.anchorQuote ?? undefined,
+          )
+        const directSummary =
+          typeof body.summary === 'string' && body.summary.trim()
+            ? body.summary.trim().slice(0, 280)
+            : undefined
+
+        let latestSavedArtifact: RichArtifact | undefined
+        const persistVersion = async (
+          nextContent: string,
+        ): Promise<{ version: number; updatedAt: string } | null> => {
+          if (row.kind === 'model3d') {
+            await assertModel3dBlobReferencesAllowed(
+              db,
+              session.org.id,
+              session.user.id,
+              row.id,
+              nextContent,
+            )
+          }
+          const saved = await appendRichArtifactVersion(
+            db,
+            session.org.id,
+            row.id,
+            nextContent,
+            session.user.id,
+          )
+          if (!saved) return null
+          latestSavedArtifact = saved
+          return { version: saved.currentVersion, updatedAt: saved.updatedAt }
+        }
+
+        const validateContent =
+          row.kind === 'model3d'
+            ? async (nextContent: string) => {
+                await assertModel3dBlobReferencesAllowed(
+                  db,
+                  session.org.id,
+                  session.user.id,
+                  row.id,
+                  nextContent,
+                )
+              }
+            : undefined
+
+        const ai = collabHub.joinAiPeer({
+          orgId: session.org.id,
+          artifactId: row.id,
+          kind: row.kind,
+          persistedVersion: detail.currentVersion,
+          content: detail.content,
+          orgEditable: row.org_editable === 1,
+          actorUserId: session.user.id,
+          label,
+          activity,
+          cursor,
+          persistVersion,
+        })
+
+        let effectiveMode: ArtifactAiEditMode = requestedMode ?? (row.kind === 'model3d' ? 'replace' : 'lines')
+        let usedHarness: HarnessId | undefined
+        let usedModel: string | null | undefined
+
+        let result
+        try {
+          const baseRevision = explicitBaseRevision ?? ai.baseRevision
+          if (directCells || requestedMode === 'cells') {
+            effectiveMode = 'cells'
+            result = await collabHub.applyAiLiveEdit({
+              orgId: session.org.id,
+              artifactId: row.id,
+              aiClientId: ai.aiClientId,
+              baseRevision,
+              mode: 'cells',
+              cells: directCells,
+              summary: directSummary ?? 'Updated sheet cells via live AI co-editor',
+              persistVersion,
+            })
+          } else if (directContent !== undefined && !instruction) {
+            effectiveMode = requestedMode ?? (row.kind === 'model3d' ? 'replace' : 'lines')
+            result = await collabHub.applyAiLiveEdit({
+              orgId: session.org.id,
+              artifactId: row.id,
+              aiClientId: ai.aiClientId,
+              baseRevision,
+              mode: effectiveMode,
+              content: directContent,
+              anchorKind: anchor.anchorKind,
+              anchorRef: anchor.anchorRef ?? undefined,
+              summary: directSummary ?? 'Updated artifact via live AI co-editor',
+              persistVersion,
+              validateContent,
+            })
+          } else {
+            const promptContext: AskAiPromptContext = {
+              kind: row.kind,
+              title: row.title,
+              content: ai.content,
+              anchorKind: anchor.anchorKind,
+              anchorRef: anchor.anchorRef ?? undefined,
+              anchorQuote: anchor.anchorQuote ?? undefined,
+              commentBody: instruction!,
+            }
+            const ran = await executeArtifactAiPrompt({
+              request,
+              orgId: session.org.id,
+              userId: session.user.id,
+              row,
+              body,
+              commentId: 'collab-ai-edit',
+              promptContext,
+            })
+            usedHarness = ran.harness
+            usedModel = ran.model
+
+            const { replacement, summary } = extractAiPatchFromReply(ran.rawReply)
+            const sheetCells =
+              row.kind === 'sheet' &&
+              anchor.anchorKind === 'sheet_range' &&
+              anchor.anchorRef &&
+              requestedMode !== 'replace'
+                ? sheetReplacementToCells(anchor.anchorRef, replacement)
+                : null
+
+            if (sheetCells) {
+              effectiveMode = 'cells'
+              result = await collabHub.applyAiLiveEdit({
+                orgId: session.org.id,
+                artifactId: row.id,
+                aiClientId: ai.aiClientId,
+                baseRevision,
+                mode: 'cells',
+                cells: sheetCells,
+                summary,
+                persistVersion,
+              })
+            } else {
+              effectiveMode = requestedMode ?? 'lines'
+              result = await collabHub.applyAiLiveEdit({
+                orgId: session.org.id,
+                artifactId: row.id,
+                aiClientId: ai.aiClientId,
+                baseRevision,
+                mode: effectiveMode,
+                content: replacement,
+                anchorKind: anchor.anchorKind,
+                anchorRef: anchor.anchorRef ?? undefined,
+                summary,
+                persistVersion,
+                validateContent,
+              })
+            }
+          }
+        } catch (err) {
+          collabHub.failAiPeer(
+            session.org.id,
+            row.id,
+            ai.aiClientId,
+            err instanceof Error ? err.message : 'live AI edit failed',
+          )
+          throw err
+        } finally {
+          collabHub.leaveAiPeer(session.org.id, row.id, ai.aiClientId)
+        }
+
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.artifactCollabAiEdit,
+          targetType: 'artifact',
+          targetId: row.id,
+          metadata: {
+            kind: row.kind,
+            mode: effectiveMode,
+            applied: result.applied,
+            conflict: result.conflict,
+            rebased: result.rebased,
+            checkpointVersion: result.checkpointVersion,
+            appliedVersion: result.appliedVersion,
+            ...(usedHarness ? { harness: usedHarness } : {}),
+            ...(usedModel ? { model: usedModel } : {}),
+          },
+          ip: clientIp(request),
+        })
+
+        let artifactPayload: RichArtifact | undefined
+        if (latestSavedArtifact) {
+          const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+          const redacted = canSeeConvo
+            ? latestSavedArtifact
+            : {
+                ...latestSavedArtifact,
+                conversationId: undefined,
+                conversationTitle: undefined,
+                sourceMessageId: undefined,
+              }
+          artifactPayload = await hidePrivateProject(db, session.user.id, redacted)
+        }
+
+        return reply.send({
+          applied: result.applied,
+          conflict: result.conflict,
+          checkpointVersion: result.checkpointVersion,
+          appliedVersion: result.appliedVersion,
+          revision: result.revision,
+          content: result.content,
+          summary: result.summary,
+          rebased: result.rebased,
+          ...(artifactPayload ? { artifact: artifactPayload } : {}),
+        })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
   /* -------------------------------------------- @ai targeted patching -- */
   app.post(
     '/api/artifacts/:id/comments/:commentId/ask-ai',
+    { config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      let releaseUserQuota: (() => void) | undefined
-      let releaseOrgQuota: (() => void) | undefined
-      let revokeSharedModel: (() => void) | undefined
       try {
         const session = await requireSession(db, request)
         if (deps.isRestoring?.()) {
@@ -964,9 +1635,25 @@ export function registerArtifactCollabRoutes(
         )
         if (!existing) throw new NotFoundError('Comment not found')
 
+        const body = asRecord(request.body)
+        const mode =
+          body.mode === undefined || body.mode === null
+            ? 'suggest'
+            : body.mode === 'suggest' || body.mode === 'live'
+              ? body.mode
+              : (() => {
+                  throw new BadRequestError('mode must be suggest or live')
+                })()
+
         const isAuthor = existing.author_user_id === session.user.id
         const canEdit = isArtifactEditable(row, session.user.id)
-        if (!isAuthor && !canEdit) {
+        if (mode === 'live') {
+          if (!canEdit) {
+            throw new ForbiddenError(
+              'this artifact is shared with you read-only; ask its creator to enable workspace co-editing',
+            )
+          }
+        } else if (!isAuthor && !canEdit) {
           throw new ForbiddenError(
             'only the comment author or an artifact editor can request an AI patch on this comment',
           )
@@ -983,275 +1670,234 @@ export function registerArtifactCollabRoutes(
         })
         if (!detail) throw new NotFoundError('Artifact not found')
 
-        const body = asRecord(request.body)
-        const governance = await getOrgGovernancePolicy(db, session.org.id)
-        let model = parseConversationModel(body.model, typeof body.harness === 'string' ? body.harness.trim() : undefined)
-        if (governance.allowedModels && governance.allowedModels.length > 0) {
-          if (model && !governance.allowedModels.includes(model)) {
-            throw new ForbiddenError(
-              `model "${model}" is not allowed by workspace governance policy`,
-            )
-          }
-          if (!model) model = governance.allowedModels[0] ?? null
-        }
-
-        const requestedHarness =
-          typeof body.harness === 'string' && body.harness.trim()
-            ? body.harness.trim()
-            : isMockHarnessEnabled() && !body.deviceId
-              ? 'mock'
-              : 'opencode'
-        if (!CONVERSATION_HARNESSES.includes(requestedHarness as HarnessId)) {
-          throw new BadRequestError(
-            `harness must be one of: ${CONVERSATION_HARNESSES.join(', ')}`,
-          )
-        }
-        const harness = requestedHarness as HarnessId
-        if (harness === 'mock' && !isMockHarnessEnabled()) {
-          throw new BadRequestError(MOCK_HARNESS_DISABLED)
-        }
-
-        const requestedDeviceId =
-          typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : null
-        let resolvedDevice: DeviceAccessRow | null = null
-        let resolvedDeviceId: string | null = null
-        if (requestedDeviceId) {
-          const dev = await loadDeviceForUse(
-            db,
-            session.org.id,
-            session.user.id,
-            requestedDeviceId,
-            'full',
-          )
-          resolvedDevice = dev
-          resolvedDeviceId = dev.id
-        } else if (!deps.askAiRunner) {
-          const fallbackDevice = await db.get<{ id: string }>(
-            `SELECT id FROM devices
-              WHERE org_id = $1 AND owner_user_id = $2 AND disconnected_at IS NULL
-              ORDER BY
-                CASE WHEN kind != 'local' AND sandbox_mode IN ('workspace', 'read-only') THEN 0 ELSE 1 END,
-                created_at ASC
-              LIMIT 1`,
-            [session.org.id, session.user.id],
-          )
-          if (fallbackDevice) {
-            const dev = await loadDeviceForUse(
-              db,
-              session.org.id,
-              session.user.id,
-              fallbackDevice.id,
-              'full',
-            )
-            resolvedDevice = dev
-            resolvedDeviceId = dev.id
-          } else if (harness !== 'mock') {
-            throw new BadRequestError(
-              'connect a device (or select one) to run @ai targeted patches',
-            )
-          }
-        }
-        const deviceSandboxMode = effectiveDeviceSandboxMode(resolvedDevice)
-        if (governance.requireSandboxedDevices && deviceSandboxMode === 'none') {
-          throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
-        }
-
         const instruction =
           typeof body.instruction === 'string' && body.instruction.trim()
             ? body.instruction.trim().slice(0, 2_000)
             : undefined
 
-        const currentContent = collabHub.getLiveContent(session.org.id, row.id) ?? detail.content
-        const promptContext: AskAiPromptContext = {
-          kind: row.kind,
-          title: row.title,
-          content: currentContent,
-          anchorKind: existing.anchor_kind,
-          anchorRef: existing.anchor_ref ?? undefined,
-          anchorQuote: existing.anchor_quote ?? undefined,
-          commentBody: existing.body,
-          instruction,
-        }
-        const prompt = buildAskAiPatchPrompt(promptContext)
-
-        releaseUserQuota = await reserveUserQuotaRun(
-          db,
-          session.org.id,
-          session.user.id,
-          activeUserRuns,
-        )
-        releaseOrgQuota = await reserveQuotaRun(db, session.org.id, activeOrgRuns)
-
-        let rawReply: string
-        if (deps.askAiRunner) {
-          rawReply = await deps.askAiRunner({
+        if (mode === 'suggest') {
+          const currentContent = collabHub.getLiveContent(session.org.id, row.id) ?? detail.content
+          const promptContext: AskAiPromptContext = {
+            kind: row.kind,
+            title: row.title,
+            content: currentContent,
+            anchorKind: existing.anchor_kind,
+            anchorRef: existing.anchor_ref ?? undefined,
+            anchorQuote: existing.anchor_quote ?? undefined,
+            commentBody: existing.body,
+            instruction,
+          }
+          const { rawReply, harness, model } = await executeArtifactAiPrompt({
+            request,
             orgId: session.org.id,
             userId: session.user.id,
-            artifactId: row.id,
+            row,
+            body,
             commentId: existing.id,
-            prompt,
-            context: promptContext,
-            model,
-            deviceId: resolvedDeviceId,
-            harness,
+            promptContext,
           })
-        } else if (harness === 'mock') {
-          const mockRun = createHarness('mock')
-          let mockUsage: Usage | null = null
-          try {
-            await mockRun.start(
-              {
-                conversationId: `artifact-ai-${row.id}`,
-                text: prompt,
-                planMode: true,
-              },
-              (event: StreamEvent) => {
-                if (event.type === 'permission.request') {
-                  queueMicrotask(() => mockRun.respondPermission(event.id, 'deny'))
-                } else if (event.type === 'usage') {
-                  mockUsage = event.usage
-                }
-              },
-            )
-          } finally {
-            await mockRun.dispose?.().catch(() => undefined)
-          }
-          if (mockUsage && resolvedDeviceId) {
-            await recordUsageEvent(db, {
-              orgId: session.org.id,
-              userId: session.user.id,
-              conversationId: null,
-              deviceId: resolvedDeviceId,
-              model,
-              usage: mockUsage,
-            })
-          }
-          rawReply = buildMockAiPatchReply(promptContext)
-        } else {
-          if (!resolvedDeviceId) {
-            throw new BadRequestError('a connected device is required to run @ai targeted patches')
-          }
-          const syntheticConvo: ConversationRow = {
-            id: `artifact-ai-${newId()}`,
-            org_id: session.org.id,
-            user_id: session.user.id,
-            device_id: resolvedDeviceId,
-            harness,
-            model,
-            cwd: null,
-            plan_mode: 1,
-            computer_use: 0,
-            project_id: row.project_id,
-            title: `Artifact AI patch: ${row.title}`,
-            created_at: nowIso(),
-            updated_at: nowIso(),
-            archived_at: null,
-          }
-          const baseOptions = await resolveHarnessOptions(db, session.org.id, syntheticConvo, {
-            mcpDnsLookup: deps.mcpDnsLookup,
-          })
-          let effectiveOptions: CreateHarnessOptions = {
-            ...baseOptions,
-            ...(governance.allowedModels && governance.allowedModels.length > 0
-              ? { allowedModels: governance.allowedModels }
-              : {}),
-            approvalMode: 'ask',
-            deviceSandboxMode,
-            allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,
-          }
-          const sharedAttachment = await attachSharedModelForRun(db, {
-            orgId: session.org.id,
-            userId: session.user.id,
-            conversationId: syntheticConvo.id,
-            runId: newId(),
-            harness,
-            effectiveModel: model,
-            harnessOptions: effectiveOptions,
-            registry: deps.sharedModelProxy,
-            hubOrigin: resolveHubOrigin(),
-            ip: request.ip ?? null,
-          })
-          if (sharedAttachment) {
-            effectiveOptions = sharedAttachment.harnessOptions
-            revokeSharedModel = sharedAttachment.revoke
-          }
 
-          const run = createHarness(harness, effectiveOptions)
-          let collected = ''
-          let runError = ''
-          let usage: Usage | null = null
-          const timer = setTimeout(() => {
-            try {
-              run.cancel()
-            } catch {
-              // ignore
-            }
-          }, ASK_AI_TIMEOUT_MS)
-          timer.unref?.()
-          try {
-            await run.start(
-              {
-                conversationId: syntheticConvo.id,
-                text: prompt,
-                model: model ?? undefined,
-                planMode: true,
-              },
-              (event: StreamEvent) => {
-                if (event.type === 'permission.request') {
-                  // Artifact @ai patching must never execute device tools.
-                  const deny = event.options.find((opt) =>
-                    /deny|reject|cancel/i.test(opt.id) || /deny|reject|cancel/i.test(opt.label),
-                  )
-                  queueMicrotask(() => run.respondPermission(event.id, deny?.id ?? 'deny'))
-                } else if (event.type === 'message.delta') {
-                  if (collected.length < MAX_RICH_ARTIFACT_CONTENT_LENGTH) {
-                    collected += event.text.slice(
-                      0,
-                      MAX_RICH_ARTIFACT_CONTENT_LENGTH - collected.length,
-                    )
-                  }
-                } else if (event.type === 'usage') {
-                  usage = event.usage
-                } else if (event.type === 'error') {
-                  runError = event.message
-                }
-              },
-            )
-          } finally {
-            clearTimeout(timer)
-            await run.dispose?.().catch(() => undefined)
-          }
-          if (usage) {
-            await recordUsageEvent(db, {
-              orgId: session.org.id,
-              userId: session.user.id,
-              conversationId: null,
-              deviceId: resolvedDeviceId,
-              model,
-              usage,
-            })
-          }
-          if (runError && !collected.trim()) {
-            throw new BadRequestError(runError)
-          }
-          rawReply = collected
+          const { proposedContent, summary } = buildProposedArtifactContent({
+            kind: row.kind,
+            currentContent,
+            anchorKind: existing.anchor_kind,
+            anchorRef: existing.anchor_ref ?? undefined,
+            rawAiReply: rawReply,
+          })
+
+          const now = nowIso()
+          await db.run(
+            `UPDATE artifact_comments
+                SET ai_proposed_content = $1, ai_summary = $2, updated_at = $3
+              WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
+            [proposedContent, summary, now, existing.id, session.org.id, row.id],
+          )
+
+          const reloaded = await db.get<ArtifactCommentRow>(
+            `${COMMENT_SELECT} WHERE c.id = $1 AND c.org_id = $2 AND c.artifact_id = $3`,
+            [existing.id, session.org.id, row.id],
+          )
+          if (!reloaded) throw new NotFoundError('Comment not found')
+          const updatedComment: ArtifactComment = rowToArtifactComment(reloaded)
+
+          collabHub.broadcastCommentEvent(session.org.id, row.id, {
+            action: 'ai_proposed',
+            comment: updatedComment,
+          })
+          await writeAudit(db, {
+            orgId: session.org.id,
+            actorUserId: session.user.id,
+            action: AUDIT_ACTIONS.artifactCommentAskAi,
+            targetType: 'artifact',
+            targetId: row.id,
+            metadata: {
+              commentId: existing.id,
+              anchorKind: existing.anchor_kind,
+              mode: 'suggest',
+              harness,
+              ...(model ? { model } : {}),
+            },
+            ip: clientIp(request),
+          })
+          return reply.send({
+            comment: updatedComment,
+            currentContent,
+            proposedContent,
+          })
         }
 
-        const { proposedContent, summary } = buildProposedArtifactContent({
+        // Live co-editor mode: join virtual AI peer, checkpoint human edits, merge/apply live!
+        let latestSavedArtifact: RichArtifact | undefined
+        const persistVersion = async (
+          nextContent: string,
+        ): Promise<{ version: number; updatedAt: string } | null> => {
+          const saved = await appendRichArtifactVersion(
+            db,
+            session.org.id,
+            row.id,
+            nextContent,
+            session.user.id,
+          )
+          if (!saved) return null
+          latestSavedArtifact = saved
+          return { version: saved.currentVersion, updatedAt: saved.updatedAt }
+        }
+
+        const label =
+          typeof body.label === 'string' && body.label.trim()
+            ? body.label.trim().slice(0, 60)
+            : undefined
+        const activity =
+          typeof body.activity === 'string' && body.activity.trim()
+            ? body.activity.trim().slice(0, 140)
+            : existing.anchor_ref
+              ? `Editing ${existing.anchor_ref}`
+              : `Editing ${row.title.slice(0, 80)}`
+        const cursor =
+          parseCursor(body.cursor) ??
+          defaultCursorForAnchor(
+            row.kind,
+            existing.anchor_kind,
+            existing.anchor_ref ?? undefined,
+            existing.anchor_quote ?? undefined,
+          )
+
+        const ai = collabHub.joinAiPeer({
+          orgId: session.org.id,
+          artifactId: row.id,
           kind: row.kind,
-          currentContent,
-          anchorKind: existing.anchor_kind,
-          anchorRef: existing.anchor_ref ?? undefined,
-          rawAiReply: rawReply,
+          persistedVersion: detail.currentVersion,
+          content: detail.content,
+          orgEditable: row.org_editable === 1,
+          actorUserId: session.user.id,
+          label,
+          activity,
+          cursor,
+          persistVersion,
         })
 
+        let rawReply: string
+        let harness: HarnessId
+        let model: string | null
+        let liveResult
+        let proposedContent: string
+        let summary: string
+        try {
+          const promptContext: AskAiPromptContext = {
+            kind: row.kind,
+            title: row.title,
+            content: ai.content,
+            anchorKind: existing.anchor_kind,
+            anchorRef: existing.anchor_ref ?? undefined,
+            anchorQuote: existing.anchor_quote ?? undefined,
+            commentBody: existing.body,
+            instruction,
+          }
+          const ran = await executeArtifactAiPrompt({
+            request,
+            orgId: session.org.id,
+            userId: session.user.id,
+            row,
+            body,
+            commentId: existing.id,
+            promptContext,
+          })
+          rawReply = ran.rawReply
+          harness = ran.harness
+          model = ran.model
+
+          const extracted = extractAiPatchFromReply(rawReply)
+          const built = buildProposedArtifactContent({
+            kind: row.kind,
+            currentContent: ai.content,
+            anchorKind: existing.anchor_kind,
+            anchorRef: existing.anchor_ref ?? undefined,
+            rawAiReply: rawReply,
+          })
+          proposedContent = built.proposedContent
+          summary = built.summary
+
+          const sheetCells =
+            row.kind === 'sheet' &&
+            existing.anchor_kind === 'sheet_range' &&
+            existing.anchor_ref
+              ? sheetReplacementToCells(existing.anchor_ref, extracted.replacement)
+              : null
+
+          if (sheetCells) {
+            liveResult = await collabHub.applyAiLiveEdit({
+              orgId: session.org.id,
+              artifactId: row.id,
+              aiClientId: ai.aiClientId,
+              baseRevision: ai.baseRevision,
+              mode: 'cells',
+              cells: sheetCells,
+              summary,
+              persistVersion,
+            })
+          } else {
+            liveResult = await collabHub.applyAiLiveEdit({
+              orgId: session.org.id,
+              artifactId: row.id,
+              aiClientId: ai.aiClientId,
+              baseRevision: ai.baseRevision,
+              mode: 'lines',
+              content: extracted.replacement,
+              anchorKind: existing.anchor_kind,
+              anchorRef: existing.anchor_ref ?? undefined,
+              summary,
+              persistVersion,
+            })
+          }
+        } catch (err) {
+          collabHub.failAiPeer(
+            session.org.id,
+            row.id,
+            ai.aiClientId,
+            err instanceof Error ? err.message : 'live AI edit failed',
+          )
+          throw err
+        } finally {
+          collabHub.leaveAiPeer(session.org.id, row.id, ai.aiClientId)
+        }
+
         const now = nowIso()
-        await db.run(
-          `UPDATE artifact_comments
-              SET ai_proposed_content = $1, ai_summary = $2, updated_at = $3
-            WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
-          [proposedContent, summary, now, existing.id, session.org.id, row.id],
-        )
+        if (liveResult.applied) {
+          await db.run(
+            `UPDATE artifact_comments
+                SET ai_proposed_content = $1, ai_summary = $2,
+                    status = 'resolved', resolved_at = $3, updated_at = $3
+              WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
+            [liveResult.content, liveResult.summary, now, existing.id, session.org.id, row.id],
+          )
+        } else {
+          await db.run(
+            `UPDATE artifact_comments
+                SET ai_proposed_content = $1, ai_summary = $2, updated_at = $3
+              WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
+            [proposedContent, summary, now, existing.id, session.org.id, row.id],
+          )
+        }
 
         const reloaded = await db.get<ArtifactCommentRow>(
           `${COMMENT_SELECT} WHERE c.id = $1 AND c.org_id = $2 AND c.artifact_id = $3`,
@@ -1261,7 +1907,7 @@ export function registerArtifactCollabRoutes(
         const updatedComment: ArtifactComment = rowToArtifactComment(reloaded)
 
         collabHub.broadcastCommentEvent(session.org.id, row.id, {
-          action: 'ai_proposed',
+          action: liveResult.applied ? 'applied' : 'ai_proposed',
           comment: updatedComment,
         })
         await writeAudit(db, {
@@ -1273,22 +1919,46 @@ export function registerArtifactCollabRoutes(
           metadata: {
             commentId: existing.id,
             anchorKind: existing.anchor_kind,
+            mode: 'live',
+            applied: liveResult.applied,
+            conflict: liveResult.conflict,
+            rebased: liveResult.rebased,
+            checkpointVersion: liveResult.checkpointVersion,
+            appliedVersion: liveResult.appliedVersion,
             harness,
             ...(model ? { model } : {}),
           },
           ip: clientIp(request),
         })
+
+        let artifactPayload: RichArtifact | undefined
+        if (latestSavedArtifact) {
+          const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+          const redacted = canSeeConvo
+            ? latestSavedArtifact
+            : {
+                ...latestSavedArtifact,
+                conversationId: undefined,
+                conversationTitle: undefined,
+                sourceMessageId: undefined,
+              }
+          artifactPayload = await hidePrivateProject(db, session.user.id, redacted)
+        }
+
         return reply.send({
           comment: updatedComment,
-          currentContent,
-          proposedContent,
+          currentContent: ai.content,
+          proposedContent: liveResult.applied ? liveResult.content : proposedContent,
+          applied: liveResult.applied,
+          conflict: liveResult.conflict,
+          checkpointVersion: liveResult.checkpointVersion,
+          appliedVersion: liveResult.appliedVersion,
+          revision: liveResult.revision,
+          rebased: liveResult.rebased,
+          ...(artifactPayload ? { artifact: artifactPayload } : {}),
         })
       } catch (err) {
         return sendError(reply, err)
-      } finally {
-        revokeSharedModel?.()
-        releaseOrgQuota?.()
-        releaseUserQuota?.()
       }
     },
   )

@@ -11,7 +11,9 @@ import {
   buildSheetXlsxEntries,
   buildZipArchive,
   crc32,
+  parseWorkbookSheets,
   sanitizeExcelSheetName,
+  type WorkbookSheetInput,
   type ZipArchiveEntry,
 } from './xlsx-core.js'
 
@@ -31,6 +33,8 @@ export {
   buildSheetXlsxEntries,
   buildZipArchive,
   crc32,
+  parseWorkbookSheets,
   sanitizeExcelSheetName,
+  type WorkbookSheetInput,
   type ZipArchiveEntry,
 }
