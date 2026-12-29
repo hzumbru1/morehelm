@@ -12,6 +12,7 @@ import {
   buildSubscriptionSetupCommand,
   extractRegisteredConnectorResult,
   hasOneClickDcrAlternative,
+  normalizeMcpUrlKey,
   validateCustomMcpUrl,
 } from '../apps/web/src/oauth-setup-links.ts'
 
@@ -131,6 +132,11 @@ describe('One-click Remote MCP DCR presets & custom URL validation', () => {
     assert.equal(validateCustomMcpUrl('javascript:alert(1)').ok, false)
     assert.equal(validateCustomMcpUrl('https://alice:secret@mcp.example.com').ok, false)
     assert.equal(validateCustomMcpUrl('').ok, false)
+
+    assert.equal(normalizeMcpUrlKey('  HTTPS://MCP.Notion.com/mcp///  '), 'https://mcp.notion.com/mcp')
+    const started = Date.now()
+    assert.equal(normalizeMcpUrlKey(`https://mcp.example.com/${'/'.repeat(40_000)}`), 'https://mcp.example.com')
+    assert.ok(Date.now() - started < 200)
   })
 
   it('extracts registered connector id and validated https authorizeUrl from server responses', () => {

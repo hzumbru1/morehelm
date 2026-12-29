@@ -268,7 +268,10 @@ export function validateCustomMcpUrl(
 /** Normalize an MCP URL for case-insensitive matching against already-registered connectors. */
 export function normalizeMcpUrlKey(url: string | null | undefined): string {
   if (!url) return ''
-  return url.trim().replace(/\/+$/, '').toLowerCase()
+  const trimmed = url.trim()
+  let end = trimmed.length
+  while (end > 0 && trimmed[end - 1] === '/') end -= 1
+  return trimmed.slice(0, end).toLowerCase()
 }
 
 function isSafeHttpsUrl(raw: unknown): raw is string {
