@@ -880,7 +880,8 @@ a {
   max-width: none;
 }
 
-.sidebar-conv-more {
+.sidebar-conv-more,
+.sidebar-project-more {
   flex: 0 0 26px;
   width: 26px;
   height: 28px;
@@ -896,7 +897,9 @@ a {
 }
 
 .sidebar-conv-more:hover:not(:disabled),
-.sidebar-conv-more[data-state='open'] {
+.sidebar-conv-more[data-state='open'],
+.sidebar-project-more:hover:not(:disabled),
+.sidebar-project-more[data-state='open'] {
   background: var(--layer-hover);
   border-color: transparent;
   color: var(--text);

@@ -136,6 +136,11 @@ test('sidebar Projects rows expose a dropdown menu with Rename and red Delete pr
   )
   assert.match(
     projectsSrc,
+    /className="sidebar-project-more"/,
+    'Project action trigger must use sidebar-project-more so it never collides with conversation .sidebar-conv-more selectors',
+  )
+  assert.match(
+    projectsSrc,
     /aria-label=\{`Open project \$\{project\.name\}`\}/,
     'Sidebar project row must preserve Open project <name> button accessibility',
   )

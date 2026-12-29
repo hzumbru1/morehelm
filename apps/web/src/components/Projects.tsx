@@ -302,7 +302,7 @@ export function ProjectsPanel({
                         trigger={
                           <button
                             type="button"
-                            className="sidebar-conv-more"
+                            className="sidebar-project-more"
                             aria-label={`Actions for project ${project.name}`}
                             title="Project actions"
                           >
