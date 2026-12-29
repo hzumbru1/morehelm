@@ -45,6 +45,7 @@ import {
   Tag,
 } from '../ui/index.js'
 import { DEFAULT_MCPB_MAX_BYTES, McpbDropzone } from './McpbDropzone.js'
+import { BrandIcon } from './BrandIcon.js'
 import {
   McpDevicePermitsDialog,
   type McpDevicePermitScope,
@@ -924,49 +925,57 @@ export function McpExtensionsGallery({
             const permittedCount = server.allowedDeviceIds.length
             return (
               <li key={server.name} className="settings-item-row">
-                <div className="settings-item-main">
-                  <div className="settings-item-title-row">
-                    <strong>{server.displayName ?? server.name}</strong>
-                    {server.displayName && server.displayName !== server.name ? (
-                      <code className="small muted">{server.name}</code>
-                    ) : null}
-                    {!server.enabled ? <Tag tone="warn">Not available</Tag> : null}
-                    {isActiveOnDevice ? (
-                      <Tag tone="ok">On for {activeDevice?.name}</Tag>
-                    ) : devicePermitted && devStatus?.selected ? (
-                      <Tag tone="warn">Waiting to sync</Tag>
-                    ) : null}
-                    {hasPersonal ? (
-                      <Tag tone="ok">Your key is saved</Tag>
-                    ) : requiredCount > 0 ? (
-                      <Tag tone="warn">Needs your key</Tag>
-                    ) : null}
-                    {canManageAllowlist && server.deviceScope === 'selected' ? (
-                      <Tag tone={permittedCount > 0 ? 'neutral' : 'warn'}>
-                        Allowed on {permittedCount} computer{permittedCount === 1 ? '' : 's'}
-                      </Tag>
-                    ) : null}
-                  </div>
-                  {server.description ? (
-                    <div className="muted small">{server.description}</div>
-                  ) : null}
-                  <div className="muted small settings-break-all">
-                    {server.type === 'remote' ? server.url : server.command?.join(' ')}
-                    {server.bundleSizeBytes ? ` · ${formatByteSize(server.bundleSizeBytes)} file` : ''}
-                  </div>
-                  {activeDevice && !devicePermitted ? (
-                    <div className="mcp-gallery-permit-note">
-                      {canManageAllowlist
-                        ? `Not allowed on ${activeDevice.name} yet. Choose Access to allow it.`
-                        : `Not allowed on ${activeDevice.name}. Ask an owner or admin for access.`}
+                <div className="brand-row-lead">
+                  <BrandIcon
+                    name={server.displayName ? `${server.name} ${server.displayName}` : server.name}
+                    fallback="mcp"
+                    size={18}
+                    framed
+                  />
+                  <div className="settings-item-main">
+                    <div className="settings-item-title-row">
+                      <strong>{server.displayName ?? server.name}</strong>
+                      {server.displayName && server.displayName !== server.name ? (
+                        <code className="small muted">{server.name}</code>
+                      ) : null}
+                      {!server.enabled ? <Tag tone="warn">Not available</Tag> : null}
+                      {isActiveOnDevice ? (
+                        <Tag tone="ok">On for {activeDevice?.name}</Tag>
+                      ) : devicePermitted && devStatus?.selected ? (
+                        <Tag tone="warn">Waiting to sync</Tag>
+                      ) : null}
+                      {hasPersonal ? (
+                        <Tag tone="ok">Your key is saved</Tag>
+                      ) : requiredCount > 0 ? (
+                        <Tag tone="warn">Needs your key</Tag>
+                      ) : null}
+                      {canManageAllowlist && server.deviceScope === 'selected' ? (
+                        <Tag tone={permittedCount > 0 ? 'neutral' : 'warn'}>
+                          Allowed on {permittedCount} computer{permittedCount === 1 ? '' : 's'}
+                        </Tag>
+                      ) : null}
                     </div>
-                  ) : null}
-                  {activeDevice ? (
-                    <McpCheckReport
-                      device={activeDevice.name}
-                      check={checks[`${activeDevice.id}:${server.name}`]}
-                    />
-                  ) : null}
+                    {server.description ? (
+                      <div className="muted small">{server.description}</div>
+                    ) : null}
+                    <div className="muted small settings-break-all">
+                      {server.type === 'remote' ? server.url : server.command?.join(' ')}
+                      {server.bundleSizeBytes ? ` · ${formatByteSize(server.bundleSizeBytes)} file` : ''}
+                    </div>
+                    {activeDevice && !devicePermitted ? (
+                      <div className="mcp-gallery-permit-note">
+                        {canManageAllowlist
+                          ? `Not allowed on ${activeDevice.name} yet. Choose Access to allow it.`
+                          : `Not allowed on ${activeDevice.name}. Ask an owner or admin for access.`}
+                      </div>
+                    ) : null}
+                    {activeDevice ? (
+                      <McpCheckReport
+                        device={activeDevice.name}
+                        check={checks[`${activeDevice.id}:${server.name}`]}
+                      />
+                    ) : null}
+                  </div>
                 </div>
                 <ButtonGroup>
                   {deleting === server.name ? (
@@ -1188,6 +1197,7 @@ export function McpExtensionsGallery({
                               )
                             }}
                           />
+                          <BrandIcon name={item.slug} fallback="mcp" size={16} />
                           <strong>{item.displayName ?? item.slug}</strong>
                         </label>
                         {item.displayName ? <code className="small muted">{item.slug}</code> : null}

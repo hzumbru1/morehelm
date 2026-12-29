@@ -33,6 +33,7 @@ import {
   Textarea,
 } from '../ui/index.js'
 import { ConfirmButton } from './ConfirmButton.js'
+import { BrandIcon } from './BrandIcon.js'
 
 /** What the sharing form starts with. */
 export interface SharedModelDraft {
@@ -154,29 +155,37 @@ export function SharedModelsPanel({
           <div className="settings-stack-sm">
             {models.map((row) => (
               <div key={row.slug} className="settings-item-row">
-                <div className="settings-item-main">
-                  <div className="settings-item-title-row">
-                    <strong>{row.name}</strong>
-                    {row.enabled ? null : <Tag tone="warn">Off</Tag>}
-                    <Tag>
-                      {row.visibility === 'all'
-                        ? 'Everyone'
-                        : row.allowedGroupIds.map((gid) => groupNameById.get(gid) ?? gid).join(', ') ||
-                          'Some groups'}
-                    </Tag>
+                <div className="brand-row-lead">
+                  <BrandIcon
+                    name={row.kind === 'custom' ? row.name : row.kind}
+                    fallback="model"
+                    size={18}
+                    framed
+                  />
+                  <div className="settings-item-main">
+                    <div className="settings-item-title-row">
+                      <strong>{row.name}</strong>
+                      {row.enabled ? null : <Tag tone="warn">Off</Tag>}
+                      <Tag>
+                        {row.visibility === 'all'
+                          ? 'Everyone'
+                          : row.allowedGroupIds.map((gid) => groupNameById.get(gid) ?? gid).join(', ') ||
+                            'Some groups'}
+                      </Tag>
+                    </div>
+                    <span className="muted small settings-break-all">
+                      {row.kind === 'custom' ? 'Model server' : SERVER_KINDS[row.kind].name}
+                      {row.baseUrl ? ` at ${row.baseUrl}` : ''}
+                      {row.hasApiKey ? ' · API key saved' : ''}
+                    </span>
+                    <span className="muted small settings-break-all">
+                      {row.models.length > 0
+                        ? `${countModels(row.models.length)}: ${row.models.slice(0, 3).join(', ')}${row.models.length > 3 ? ` and ${row.models.length - 3} more` : ''}`
+                        : canManage
+                          ? 'No models yet. Choose Find models.'
+                          : 'No models yet.'}
+                    </span>
                   </div>
-                  <span className="muted small settings-break-all">
-                    {row.kind === 'custom' ? 'Model server' : SERVER_KINDS[row.kind].name}
-                    {row.baseUrl ? ` at ${row.baseUrl}` : ''}
-                    {row.hasApiKey ? ' · API key saved' : ''}
-                  </span>
-                  <span className="muted small settings-break-all">
-                    {row.models.length > 0
-                      ? `${countModels(row.models.length)}: ${row.models.slice(0, 3).join(', ')}${row.models.length > 3 ? ` and ${row.models.length - 3} more` : ''}`
-                      : canManage
-                        ? 'No models yet. Choose Find models.'
-                        : 'No models yet.'}
-                  </span>
                 </div>
                 {canManage ? (
                   <ButtonGroup>
@@ -365,26 +374,42 @@ function SharedModelDialog({
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
-        <Field label="Type of server" htmlFor="shared-model-kind">
-          <Select
-            id="shared-model-kind"
-            value={kind}
-            onChange={(e) => {
-              const next = e.target.value as LocalProviderKind
-              // Follow the type only while the address is still a usual one.
-              if (!editing && (!baseUrl.trim() || baseUrl === SERVER_KINDS[kind].address)) {
-                setBaseUrl(SERVER_KINDS[next].address)
-              }
-              setKind(next)
-            }}
-          >
-            {Object.entries(SERVER_KINDS).map(([value, option]) => (
-              <option key={value} value={value}>
-                {option.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div className="settings-stack-sm">
+          <span className="brand-section-label">Type of server</span>
+          <div className="brand-picker-grid-compact" role="group" aria-label="Type of server">
+            {(Object.entries(SERVER_KINDS) as Array<[LocalProviderKind, { name: string; address: string }]>).map(
+              ([value, option]) => {
+                const selected = kind === value
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    className={[
+                      'brand-picker-card',
+                      'brand-picker-card-compact',
+                      selected ? 'brand-picker-card-active' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      // Follow the type only while the address is still a usual one.
+                      if (!editing && (!baseUrl.trim() || baseUrl === SERVER_KINDS[kind].address)) {
+                        setBaseUrl(option.address)
+                      }
+                      setKind(value)
+                    }}
+                  >
+                    <BrandIcon name={value} fallback="model" size={16} framed />
+                    <span className="brand-picker-card-body">
+                      <strong className="brand-picker-card-title">{option.name}</strong>
+                    </span>
+                  </button>
+                )
+              },
+            )}
+          </div>
+        </div>
         <Field
           label="Address"
           htmlFor="shared-model-baseurl"

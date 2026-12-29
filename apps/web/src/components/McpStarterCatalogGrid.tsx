@@ -1,6 +1,7 @@
 import type { StarterCatalogItem } from '@morehelm/shared'
 import { STARTER_MCP_CATALOG } from '@morehelm/shared'
 import { Button, Tag } from '../ui/index.js'
+import { BrandIcon } from './BrandIcon.js'
 
 interface McpStarterCatalogGridProps {
   /** Names of the servers this workspace already has. */
@@ -16,9 +17,12 @@ export function McpStarterCatalogGrid({ existingSlugs, busySlug, onAdd }: McpSta
       {STARTER_MCP_CATALOG.map(({ mcp, ...item }) => (
         <article key={item.id} className="mcp-catalog-card">
           <div className="mcp-catalog-card-body">
-            <div className="settings-item-title-row">
-              <strong>{item.name}</strong>
-              {mcp.userConfig?.some((field) => field.required) ? <Tag tone="accent">Needs a key</Tag> : null}
+            <div className="brand-card-header">
+              <BrandIcon name={item.id} fallback="mcp" size={18} framed />
+              <div className="settings-item-title-row">
+                <strong>{item.name}</strong>
+                {mcp.userConfig?.some((field) => field.required) ? <Tag tone="accent">Needs a key</Tag> : null}
+              </div>
             </div>
             <p className="mcp-catalog-card-desc">{item.description}</p>
             <code className="mcp-catalog-card-cmd settings-break-all">
