@@ -26,6 +26,8 @@ import {
   parseSsListeningPorts,
   parseWindowsNetstatPorts,
   stopLocalDevServer,
+  stopOpenTerminalDevServer,
+  type OpenTerminalCommandFn,
   type PortCommandRunner,
 } from '../src/preview/port-scanner.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
@@ -273,6 +275,55 @@ describe('safe dev-server stop guard', () => {
     })
     expect(ports.map((p) => p.port)).toEqual([5173])
     expect(ports[0]?.cwd).toBe('/workspace/app/frontend')
+  })
+
+  it('enforces workspacePath containment on Open Terminal stopOpenTerminalDevServer', async () => {
+    const executed: Array<{ command: string; env?: Record<string, string> }> = []
+    const fakeOtCommand: OpenTerminalCommandFn = async (_config, command, env) => {
+      executed.push({ command, env })
+      if (command.includes('-sTCP:LISTEN')) {
+        return {
+          output: '__LSOF__\np8101\ncnode\nn127.0.0.1:5173\np8102\ncnode\nn127.0.0.1:3000\n',
+          exitCode: 0,
+          running: false,
+        }
+      }
+      if (command.includes('-d cwd')) {
+        return {
+          output: 'p8101\nn/workspace/app/frontend\np8102\nn/other/project\n',
+          exitCode: 0,
+          running: false,
+        }
+      }
+      if (command.includes('kill -TERM')) {
+        return { output: '', exitCode: 0, running: false }
+      }
+      return { output: '', exitCode: 1, running: false }
+    }
+    const otConfig = { baseUrl: 'http://127.0.0.1:9999', token: 'test-ot-token' }
+
+    // Process 8102 lives in /other/project -> MUST be refused with ForbiddenError and never killed!
+    await expect(
+      stopOpenTerminalDevServer(otConfig, {
+        pid: 8102,
+        port: 3000,
+        workspacePath: '/workspace/app',
+        runCommand: fakeOtCommand,
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenError)
+    expect(executed.some((c) => c.command.includes('kill -TERM'))).toBe(false)
+
+    // Process 8101 lives inside /workspace/app -> allowed and killed cleanly!
+    const ok = await stopOpenTerminalDevServer(otConfig, {
+      pid: 8101,
+      port: 5173,
+      workspacePath: '/workspace/app',
+      runCommand: fakeOtCommand,
+    })
+    expect(ok).toMatchObject({ ok: true, pid: 8101, port: 5173, command: 'node' })
+    expect(executed.some((c) => c.command.includes('kill -TERM') && c.env?.MH_PID === '8101')).toBe(
+      true,
+    )
   })
 })
 

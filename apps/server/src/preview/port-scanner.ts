@@ -32,6 +32,13 @@ export type PortCommandRunner = (
 
 export type ProcessKillFn = (pid: number, signal: NodeJS.Signals) => void
 
+export type OpenTerminalCommandFn = (
+  config: OpenTerminalConfig,
+  command: string,
+  env: Record<string, string>,
+  waitSeconds: number,
+) => Promise<{ output: string; exitCode: number | null; running: boolean }>
+
 export interface DiscoveredDevPort {
   port: number
   pid: number
@@ -555,16 +562,35 @@ export async function stopLocalDevServer(
   }
 }
 
+async function lookupOpenTerminalCwds(
+  config: OpenTerminalConfig,
+  pids: number[],
+  runCommand: OpenTerminalCommandFn,
+): Promise<Map<number, string>> {
+  const uniquePids = [...new Set(pids)].filter((p) => Number.isInteger(p) && p > 1)
+  if (uniquePids.length === 0) return new Map()
+
+  const pidList = uniquePids.join(',')
+  const cwdScript =
+    'if command -v lsof >/dev/null 2>&1; then lsof -a -d cwd -Fn -p "$MH_PIDS" 2>/dev/null || true; ' +
+    'else for p in $(printf "%s" "$MH_PIDS" | tr "," " "); do ' +
+    'd=$(readlink -f "/proc/$p/cwd" 2>/dev/null || true); ' +
+    'if [ -n "$d" ]; then printf "p%s\\nn%s\\n" "$p" "$d"; fi; done; fi'
+  const cwdRes = await runCommand(config, cwdScript, { MH_PIDS: pidList }, 5)
+  return parseLsofCwds(cwdRes.output.replace(/\r?\n/g, '\n'))
+}
+
 /** Discover listening localhost dev-server ports on an Open Terminal device. */
 export async function discoverOpenTerminalDevPorts(
   config: OpenTerminalConfig,
-  opts: { workspacePath?: string | null } = {},
+  opts: { workspacePath?: string | null; runCommand?: OpenTerminalCommandFn } = {},
 ): Promise<DiscoveredDevPort[]> {
+  const runCommand = opts.runCommand ?? runOpenTerminalCommand
   // Single read-only command: prefer lsof -F pcn, fall back to ss -tlnpH.
   const script =
     'if command -v lsof >/dev/null 2>&1; then printf "__LSOF__\\n"; lsof -nP -iTCP -sTCP:LISTEN -F pcn 2>/dev/null || true; ' +
     'elif command -v ss >/dev/null 2>&1; then printf "__SS__\\n"; ss -tlnpH 2>/dev/null || true; fi'
-  const res = await runOpenTerminalCommand(config, script, {}, 10)
+  const res = await runCommand(config, script, {}, 10)
   const out = res.output.replace(/\r\n/g, '\n')
 
   let ports: DiscoveredDevPort[] = []
@@ -578,15 +604,11 @@ export async function discoverOpenTerminalDevPorts(
 
   const workspacePath = opts.workspacePath?.trim()
   if (workspacePath && ports.length > 0) {
-    // Best-effort cwd lookup on remote POSIX host via lsof
-    const pidList = [...new Set(ports.map((p) => p.pid))].join(',')
-    const cwdRes = await runOpenTerminalCommand(
+    const cwds = await lookupOpenTerminalCwds(
       config,
-      'if command -v lsof >/dev/null 2>&1; then lsof -a -d cwd -Fn -p "$MH_PIDS" 2>/dev/null || true; fi',
-      { MH_PIDS: pidList },
-      5,
+      ports.map((p) => p.pid),
+      runCommand,
     )
-    const cwds = parseLsofCwds(cwdRes.output.replace(/\r?\n/g, '\n'))
     for (const item of ports) {
       const cwd = cwds.get(item.pid)
       if (cwd) item.cwd = cwd
@@ -602,8 +624,14 @@ export async function discoverOpenTerminalDevPorts(
 /** Safely stop a discovered dev server on an Open Terminal device. */
 export async function stopOpenTerminalDevServer(
   config: OpenTerminalConfig,
-  input: { pid: number; port: number; workspacePath?: string | null },
+  input: {
+    pid: number
+    port: number
+    workspacePath?: string | null
+    runCommand?: OpenTerminalCommandFn
+  },
 ): Promise<StopDevServerResult> {
+  const runCommand = input.runCommand ?? runOpenTerminalCommand
   if (!Number.isInteger(input.pid) || input.pid <= 1) {
     throw new BadRequestError('pid must be a positive integer greater than 1')
   }
@@ -611,7 +639,7 @@ export async function stopOpenTerminalDevServer(
     throw new BadRequestError(`port must be between ${MIN_DEV_PORT} and ${MAX_DEV_PORT}`)
   }
 
-  const allListeners = await discoverOpenTerminalDevPorts(config)
+  const allListeners = await discoverOpenTerminalDevPorts(config, { runCommand })
   const match = allListeners.find((entry) => entry.pid === input.pid && entry.port === input.port)
   if (!match) {
     throw new NotFoundError(`no active localhost dev server found for pid ${input.pid} on port ${input.port}`)
@@ -620,8 +648,12 @@ export async function stopOpenTerminalDevServer(
   assertSafeProcessToStop(match.pid, match.command, { currentPid: -1, parentPid: -1 })
 
   const workspacePath = input.workspacePath?.trim()
-  if (workspacePath && match.cwd && !isPathInsideWorkspace(match.cwd, workspacePath)) {
-    throw new ForbiddenError('refusing to stop a process outside the requested workspace directory')
+  if (workspacePath) {
+    const cwds = await lookupOpenTerminalCwds(config, [match.pid], runCommand)
+    const remoteCwd = cwds.get(match.pid) ?? match.cwd
+    if (remoteCwd && !isPathInsideWorkspace(remoteCwd, workspacePath)) {
+      throw new ForbiddenError('refusing to stop a process outside the requested workspace directory')
+    }
   }
 
   const pidStr = String(match.pid)
@@ -633,7 +665,7 @@ export async function stopOpenTerminalDevServer(
   const killScript =
     'if [ "$MH_PID" = "$$" ] || [ "$MH_PID" = "$PPID" ]; then exit 43; fi; ' +
     'kill -TERM "$MH_PID"'
-  const run = await runOpenTerminalCommand(config, killScript, { MH_PID: pidStr }, 10)
+  const run = await runCommand(config, killScript, { MH_PID: pidStr }, 10)
   if (run.exitCode === 43) {
     throw new ForbiddenError('refusing to stop the remote terminal or shell process')
   }
