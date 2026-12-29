@@ -434,7 +434,7 @@ function Get-AdminPrerequisitePlan {
         }
     }
 
-    return ,@($steps)
+    return $steps
 }
 
 # Build the PowerShell script executed inside the single upfront elevated helper.

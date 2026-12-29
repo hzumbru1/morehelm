@@ -246,8 +246,14 @@ test('install.ps1 supports -AcceptAll (-InstallAll) single upfront admin batch w
   assert.match(source, /function Build-AdminBatchScript\b/)
   assert.match(source, /function Invoke-AdminPrerequisites\b/)
 
-  // Build-AdminBatchScript must strictly scope elevated actions to machine-wide Git, Node.js, and the Tailscale firewall rule.
+  // Get-AdminPrerequisitePlan must emit flat step objects (never return ,@($steps), which double-wraps under @(...)).
+  const planStart = source.indexOf('function Get-AdminPrerequisitePlan')
   const batchStart = source.indexOf('function Build-AdminBatchScript')
+  assert.ok(planStart >= 0 && batchStart > planStart)
+  const planFn = source.slice(planStart, batchStart)
+  assert.doesNotMatch(planFn, /return\s+,@\(/)
+
+  // Build-AdminBatchScript must strictly scope elevated actions to machine-wide Git, Node.js, and the Tailscale firewall rule.
   const batchEnd = source.indexOf('function Invoke-AdminPrerequisites')
   assert.ok(batchStart >= 0 && batchEnd > batchStart, 'Build-AdminBatchScript must precede Invoke-AdminPrerequisites')
   const batchFn = source.slice(batchStart, batchEnd)
