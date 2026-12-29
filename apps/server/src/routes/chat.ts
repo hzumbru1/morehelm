@@ -215,6 +215,14 @@ import {
   CAD_MCP_SERVER_NAME,
   type CadMcpRegistry,
 } from '../cad-mcp.js'
+import {
+  AGENT_BROWSER_MCP_PATH,
+  AGENT_BROWSER_MCP_SERVER_NAME,
+  AGENT_BROWSER_PROMPT_GUIDANCE,
+  hasAgentBrowserPromptIntent,
+  type AgentBrowserMcpRegistry,
+  type AgentBrowserService,
+} from '../agent-browser/index.js'
 import { CAD_RUNNER_IMAGE_ENV } from '../cad-runner.js'
 import { SANDBOX_REQUIRED_ERROR, effectiveDeviceSandboxMode, storedApprovalMode } from '../sandbox-policy.js'
 import {
@@ -388,6 +396,8 @@ interface RunState {
   revokeBrowserBridge?: () => void
   /** Revokes the run-scoped 3D CAD MCP grant when active. */
   revokeCadMcp?: () => void
+  /** Revokes the run-scoped built-in Agent Browser MCP grant when active. */
+  revokeAgentBrowser?: () => void
   /** Revokes the run-scoped org-shared model proxy grant when active. */
   revokeSharedModel?: () => void
   /**
@@ -481,6 +491,9 @@ export interface ChatRouteDeps {
    * Run-scoped 3D CAD MCP bridge registry ("morehelm-cad").
    */
   cadMcp?: CadMcpRegistry
+  /** Built-in controllable Agent Browser service & MCP grant registry ("morehelm-browser"). */
+  agentBrowser?: AgentBrowserService
+  agentBrowserMcp?: AgentBrowserMcpRegistry
   /** Explicit flag indicating a sandboxed CAD runner is available on this hub. */
   cadRunnerAvailable?: boolean
   /**
@@ -986,6 +999,7 @@ export function registerChatRoutes(
     state.revokeConnectors?.()
     state.revokeBrowserBridge?.()
     state.revokeCadMcp?.()
+    state.revokeAgentBrowser?.()
     state.revokeSharedModel?.()
     state.finished = true
     clearInterval(state.saveTimer)
@@ -1801,6 +1815,7 @@ export function registerChatRoutes(
     state.revokeConnectors?.()
     state.revokeBrowserBridge?.()
     state.revokeCadMcp?.()
+    state.revokeAgentBrowser?.()
     state.revokeSharedModel?.()
     state.run.cancel()
   }
@@ -2043,6 +2058,7 @@ export function registerChatRoutes(
     let revokeSharedModel: (() => void) | undefined
     let revokeBrowserBridge: (() => void) | undefined
     let revokeCadMcp: (() => void) | undefined
+    let revokeAgentBrowser: (() => void) | undefined
     const issuedConnectorGrants: IssuedConnectorProxyGrant[] = []
     const revokeConnectors = () => {
       for (const grant of issuedConnectorGrants) grant.revoke()
@@ -2630,6 +2646,42 @@ export function registerChatRoutes(
         })
       }
 
+      const agentBrowserOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+      const agentBrowserUnreachableFromRemote =
+        Boolean(harnessOptions.remote) &&
+        isLoopbackOrUnspecifiedOrigin(agentBrowserOrigin) &&
+        !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
+      const agentBrowserActiveOrRequested = Boolean(
+        deps.agentBrowser &&
+          deps.agentBrowserMcp &&
+          deps.agentBrowser.getAvailability().available &&
+          (deps.agentBrowser.findOrLatestSession(actor.orgId, actor.userId, conversation.id) ||
+            hasAgentBrowserPromptIntent(input.text)),
+      )
+      const agentBrowserEnabled =
+        agentBrowserActiveOrRequested &&
+        Boolean(agentBrowserOrigin) &&
+        !input.scheduledTaskFire &&
+        !agentBrowserUnreachableFromRemote
+      if (agentBrowserEnabled && deps.agentBrowserMcp) {
+        const abGrant = deps.agentBrowserMcp.issueGrant({
+          orgId: actor.orgId,
+          userId: actor.userId,
+          conversationId: conversation.id,
+          runId,
+          planMode: effectiveReadOnlyMode,
+          allowLocalhostPreview: process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST === '1',
+          ip: input.ip ?? null,
+        })
+        revokeAgentBrowser = abGrant.revoke
+        runMcpServers.push({
+          type: 'http',
+          name: AGENT_BROWSER_MCP_SERVER_NAME,
+          url: `${agentBrowserOrigin}${AGENT_BROWSER_MCP_PATH}`,
+          headers: [{ name: 'Authorization', value: `Bearer ${abGrant.token}` }],
+        })
+      }
+
       // Hub-terminated MCP proxy for per-conversation opted-in Activepieces and
       // OAuth 2.1 Connectors (e.g. Microsoft 365 / Entra ID). Raw OAuth/API tokens
       // remain sealed on the hub and never reach device processes; write/action
@@ -2841,6 +2893,16 @@ export function registerChatRoutes(
               content: CAD_MCP_PROMPT_GUIDANCE,
             }]
           : []),
+        ...(agentBrowserEnabled
+          ? [{
+              id: 'agent-browser-guidance',
+              label: 'Built-in Agent Browser guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 53.5,
+              content: AGENT_BROWSER_PROMPT_GUIDANCE,
+            }]
+          : []),
         ...(cadRemoteLoopbackNotice
           ? [{
               id: 'cad-mcp-unreachable-hint',
@@ -3046,6 +3108,7 @@ export function registerChatRoutes(
           revokeComputerUse ||
             revokeBrowserBridge ||
             revokeCadMcp ||
+            revokeAgentBrowser ||
             revokeWebSearch ||
             issuedConnectorGrants.length > 0 ||
             revokeSharedModel,
@@ -3363,6 +3426,7 @@ export function registerChatRoutes(
         revokeConnectors,
         revokeBrowserBridge,
         revokeCadMcp,
+        revokeAgentBrowser,
         revokeSharedModel,
         checkpointId,
         tracker,
@@ -3514,6 +3578,7 @@ export function registerChatRoutes(
         revokeConnectors()
         revokeBrowserBridge?.()
         revokeCadMcp?.()
+        revokeAgentBrowser?.()
         revokeSharedModel?.()
         if (preparedRun?.dispose) void preparedRun.dispose()
       }

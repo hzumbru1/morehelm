@@ -649,4 +649,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
 
   // code tools
   { file: 'routes/code-tools.ts', functionName: 'insideWorkspace', table: 'devices', fingerprint: '70d81eca21', category: 'post-check', reason: 'Reads the sandbox folder of the device requireWritableDevice just admitted through loadDeviceForUse, by that row\'s own id and org.', mustContain: 'device.org_id' },
+
+  // built-in Agent Browser run-scoped MCP grant check
+  { file: 'routes/agent-browser.ts', functionName: 'runLiveGrantChecks', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies active workspace membership for the verified run-scoped Agent Browser MCP grant owner on every tool call.' },
 ]
