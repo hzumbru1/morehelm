@@ -28,17 +28,28 @@
  */
 import { createHash } from 'node:crypto'
 import {
+  DEVICE_PROBE_TIMEOUT_MS,
+  OpenTerminalRequestError,
+  isOpenTerminalUnreachableError,
   listOpenTerminalAgents,
+  type OpenTerminalAgent,
   type OpenTerminalConfig,
 } from './open-terminal.js'
 
-/** Timeout for one health probe. The device caches discovery for 30 s, but a
- * cold probe spawns the agent CLI and can take seconds, so this is longer
- * than the plain REST timeout while still bounding a dead device. */
-export const AGENT_HEALTH_PROBE_TIMEOUT_MS = 15_000
+/** Fail-fast timeout for one health probe (~4.5s) so offline/blackholed hosts never stall UI tabs. */
+export const AGENT_HEALTH_PROBE_TIMEOUT_MS = DEVICE_PROBE_TIMEOUT_MS
 
-/** How long a probe result is reused (success and failure alike). */
+/** How long a health probe result is reused (success and failure alike). */
 export const AGENT_HEALTH_CACHE_TTL_MS = 60_000
+
+/**
+ * Short negative-cache window for transport-unreachable (offline / blackholed)
+ * devices, shared across `/health`, `/providers`, and `/agents` probes so
+ * switching Settings tabs never spawns repeated stalled sockets.
+ */
+export const DEVICE_UNREACHABLE_CACHE_TTL_MS = 20_000
+
+const MAX_CACHE_ENTRIES = 2_048
 
 export interface AgentHealth {
   /** Whether the agent can run a turn on this device right now. */
@@ -54,16 +65,189 @@ export interface AgentHealthOptions {
   provider?: string
   /** `x-user-id` scope value: the MoreHelm org id. */
   owner?: string
+  /** Optional device id to bind the shared unreachable negative cache per `(orgId, deviceId)`. */
+  deviceId?: string
   /** Override the probe timeout. */
   timeoutMs?: number
+  /** Bypass cached health and unreachable negative-cache entries. */
+  force?: boolean
+  /** Optional abort signal forwarded to the underlying HTTP request. */
+  signal?: AbortSignal
+}
+
+export interface DeviceUnreachableKey {
+  orgId: string
+  deviceId?: string
+  baseUrl: string
+  token?: string
+}
+
+export interface CachedUnreachableEntry {
+  error: string
+  cachedAt: number
+  expiresAt: number
 }
 
 interface CacheEntry {
   at: number
   result: Promise<AgentHealth>
+  /** True once the settled probe reported `reachable: false`, so recovery evicts only stale offline entries. */
+  settledUnreachable?: boolean
 }
 
 const cache = new Map<string, CacheEntry>()
+const unreachableCache = new Map<string, CachedUnreachableEntry>()
+const inFlightAgentProbes = new Map<string, Promise<OpenTerminalAgent[]>>()
+
+function tokenFingerprintOf(token: string | undefined): string {
+  return createHash('sha256')
+    .update(token ?? '')
+    .digest('hex')
+    .slice(0, 16)
+}
+
+function unreachableKeyString(target: DeviceUnreachableKey): string {
+  return `${target.orgId}\n${target.deviceId ?? ''}\n${target.baseUrl}\n${tokenFingerprintOf(target.token)}`
+}
+
+function boundCacheSize<K, V>(map: Map<K, V>): void {
+  while (map.size >= MAX_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+/**
+ * Look up a still-valid negative-cache entry for an unreachable device.
+ * Returns `null` when absent or expired.
+ */
+export function getCachedDeviceUnreachable(
+  target: DeviceUnreachableKey,
+  now = Date.now(),
+): CachedUnreachableEntry | null {
+  const key = unreachableKeyString(target)
+  const entry = unreachableCache.get(key)
+  if (!entry) return null
+  if (now >= entry.expiresAt) {
+    unreachableCache.delete(key)
+    return null
+  }
+  return entry
+}
+
+/** Record that a device was transport-unreachable for the short negative-cache window. */
+export function markDeviceUnreachable(
+  target: DeviceUnreachableKey,
+  error: string,
+  now = Date.now(),
+): void {
+  const key = unreachableKeyString(target)
+  if (!unreachableCache.has(key)) boundCacheSize(unreachableCache)
+  unreachableCache.set(key, {
+    error,
+    cachedAt: now,
+    expiresAt: now + DEVICE_UNREACHABLE_CACHE_TTL_MS,
+  })
+}
+
+/**
+ * Clear the unreachable negative cache for a device that answered (or reconnected),
+ * and evict any settled offline health-cache entries for that `(baseUrl, orgId, token)`
+ * without disturbing healthy or in-flight probes.
+ */
+export function markDeviceReachable(target: DeviceUnreachableKey): void {
+  unreachableCache.delete(unreachableKeyString(target))
+  if (target.deviceId) {
+    unreachableCache.delete(
+      unreachableKeyString({
+        orgId: target.orgId,
+        baseUrl: target.baseUrl,
+        token: target.token,
+      }),
+    )
+  }
+  const fp = tokenFingerprintOf(target.token)
+  const prefix = `${target.baseUrl}\n${target.orgId}\n`
+  const suffix = `\n${fp}`
+  for (const [key, entry] of cache.entries()) {
+    if (entry.settledUnreachable && key.startsWith(prefix) && key.endsWith(suffix)) {
+      cache.delete(key)
+    }
+  }
+}
+
+/**
+ * Deduplicate in-flight `GET /agents` discovery probes for the same
+ * `(orgId, deviceId, baseUrl, provider, token)` so simultaneous `/health`,
+ * `/providers`, and `/agents` calls share one bounded socket instead of opening
+ * parallel blackholed connections. Clears immediately on settlement so online
+ * devices always see fresh data on sequential requests.
+ */
+export function probeOpenTerminalAgents(
+  config: OpenTerminalConfig,
+  options: {
+    provider?: string
+    owner?: string
+    deviceId?: string
+    timeoutMs?: number
+    force?: boolean
+    signal?: AbortSignal
+  } = {},
+): Promise<OpenTerminalAgent[]> {
+  const provider = options.provider ?? 'opencode'
+  const owner = options.owner ?? ''
+  const fp = tokenFingerprintOf(config.token)
+  const unreachableTarget: DeviceUnreachableKey = {
+    orgId: owner,
+    deviceId: options.deviceId,
+    baseUrl: config.baseUrl,
+    token: config.token,
+  }
+  const inFlightKey = `${owner}\n${options.deviceId ?? ''}\n${config.baseUrl}\n${provider}\n${fp}`
+
+  if (!options.force && !options.signal) {
+    const existing = inFlightAgentProbes.get(inFlightKey)
+    if (existing) return existing
+  }
+
+  const run = listOpenTerminalAgents(config, {
+    provider,
+    owner: owner || undefined,
+    timeoutMs: options.timeoutMs ?? AGENT_HEALTH_PROBE_TIMEOUT_MS,
+    signal: options.signal,
+  }).then(
+    (agents) => {
+      markDeviceReachable(unreachableTarget)
+      return agents
+    },
+    (err: unknown) => {
+      if (isOpenTerminalUnreachableError(err)) {
+        markDeviceUnreachable(
+          unreachableTarget,
+          err instanceof Error ? err.message : 'open-terminal is unreachable',
+        )
+      } else if (err instanceof OpenTerminalRequestError && !err.unreachable) {
+        markDeviceReachable(unreachableTarget)
+      }
+      throw err
+    },
+  )
+
+  if (!options.force && !options.signal) {
+    inFlightAgentProbes.set(inFlightKey, run)
+    void run.then(
+      () => {
+        if (inFlightAgentProbes.get(inFlightKey) === run) inFlightAgentProbes.delete(inFlightKey)
+      },
+      () => {
+        if (inFlightAgentProbes.get(inFlightKey) === run) inFlightAgentProbes.delete(inFlightKey)
+      },
+    )
+  }
+
+  return run
+}
 
 /**
  * Probe one device's agent and report whether it can run a turn.
@@ -77,40 +261,82 @@ export async function checkOpenTerminalAgentHealth(
 ): Promise<AgentHealth> {
   const provider = options.provider ?? 'opencode'
   const owner = options.owner ?? ''
-  const tokenFingerprint = createHash('sha256')
-    .update(config.token ?? '')
-    .digest('hex')
-    .slice(0, 16)
+  const tokenFingerprint = tokenFingerprintOf(config.token)
   const key = `${config.baseUrl}\n${owner}\n${provider}\n${tokenFingerprint}`
+  const unreachableTarget: DeviceUnreachableKey = {
+    orgId: owner,
+    deviceId: options.deviceId,
+    baseUrl: config.baseUrl,
+    token: config.token,
+  }
   const now = Date.now()
-  const cached = cache.get(key)
-  if (cached && now - cached.at < AGENT_HEALTH_CACHE_TTL_MS) return cached.result
 
-  const result = probe(config, provider, owner, options.timeoutMs).catch(
-    (err: unknown): AgentHealth => ({
-      available: false,
-      reachable: false,
-      error: err instanceof Error ? err.message : 'agent health probe failed',
-    }),
+  if (!options.force) {
+    const cached = cache.get(key)
+    if (cached && now - cached.at < AGENT_HEALTH_CACHE_TTL_MS) return cached.result
+
+    const negative = getCachedDeviceUnreachable(unreachableTarget, now)
+    if (negative) {
+      return {
+        available: false,
+        reachable: false,
+        error: negative.error,
+      }
+    }
+  } else {
+    cache.delete(key)
+    unreachableCache.delete(unreachableKeyString(unreachableTarget))
+  }
+
+  const entry: CacheEntry = {
+    at: now,
+    result: Promise.resolve({ available: false, reachable: false }),
+  }
+  entry.result = probe(
+    config,
+    provider,
+    owner,
+    options.deviceId,
+    options.timeoutMs,
+    options.force,
+    options.signal,
   )
+    .catch(
+      (err: unknown): AgentHealth => ({
+        available: false,
+        reachable: false,
+        error: err instanceof Error ? err.message : 'agent health probe failed',
+      }),
+    )
+    .then((health) => {
+      if (!health.reachable) entry.settledUnreachable = true
+      return health
+    })
   // A stale entry is replaced by the next probe for the same key, so the map
   // holds at most one entry per (device, org, provider).
-  cache.set(key, { at: now, result })
-  return result
+  if (!cache.has(key)) boundCacheSize(cache)
+  cache.set(key, entry)
+  return entry.result
 }
 
 async function probe(
   config: OpenTerminalConfig,
   provider: string,
   owner: string,
+  deviceId?: string,
   timeoutMs?: number,
+  force?: boolean,
+  signal?: AbortSignal,
 ): Promise<AgentHealth> {
   let agents
   try {
-    agents = await listOpenTerminalAgents(config, {
+    agents = await probeOpenTerminalAgents(config, {
       provider,
       owner: owner || undefined,
+      deviceId,
       timeoutMs: timeoutMs ?? AGENT_HEALTH_PROBE_TIMEOUT_MS,
+      force,
+      signal,
     })
   } catch (err) {
     if (isNotFound(err)) {
@@ -118,6 +344,13 @@ async function probe(
         available: false,
         reachable: true,
         error: 'this device does not support agent discovery (older Open Terminal?)',
+      }
+    }
+    if (err instanceof OpenTerminalRequestError && err.kind === 'bad_request') {
+      return {
+        available: false,
+        reachable: true,
+        error: err.message,
       }
     }
     return {
@@ -151,7 +384,14 @@ function isNotFound(err: unknown): boolean {
   )
 }
 
-/** Test-only: drop every cached probe result. */
+/** Test-only: drop every cached probe result and unreachable negative-cache entry. */
 export function clearAgentHealthCache(): void {
   cache.clear()
+  unreachableCache.clear()
+  inFlightAgentProbes.clear()
+}
+
+/** Drop every cached unreachable-device negative-cache entry. */
+export function clearDeviceUnreachableCache(): void {
+  unreachableCache.clear()
 }

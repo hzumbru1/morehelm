@@ -88,9 +88,17 @@ import {
   chatGptSubscriptionStatus,
   detectLocalOpencodeAuth,
 } from '../acp/auth-list.js'
-import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
+  checkOpenTerminalAgentHealth,
+  getCachedDeviceUnreachable,
+  markDeviceReachable,
+  markDeviceUnreachable,
+  probeOpenTerminalAgents,
+} from '../device/agent-health.js'
+import {
+  DEVICE_PROBE_TIMEOUT_MS,
   OpenTerminalRequestError,
+  isOpenTerminalUnreachableError,
   listOpenTerminalAgents,
   parseOpenTerminalConfig,
 } from '../device/open-terminal.js'
@@ -250,6 +258,8 @@ async function withCredentialStatuses<T extends { deviceId: string }>(
 export interface ProviderRouteDeps {
   /** Warm ACP session pool disposed when provider credentials change or deliver/remove. */
   acpSessionPool?: AcpSessionPool
+  /** Override the default fail-fast device probe timeout (tests). */
+  probeTimeoutMs?: number
   /** Injectable plan-usage probe override (tests stub this instead of spawning owner CLIs). */
   probePlanUsage?: (input: {
     orgId: string
@@ -329,6 +339,7 @@ export async function discoverDeviceProviders(
   db: Db,
   actor: { orgId: string; userId: string },
   device: Awaited<ReturnType<typeof loadDeviceForUse>>,
+  options: { force?: boolean; timeoutMs?: number } = {},
 ): Promise<DeviceProviders> {
   if (device.kind === 'local') {
     // The probe runs with the org's stored credentials so the list
@@ -410,16 +421,54 @@ export async function discoverDeviceProviders(
   if (device.kind === 'open-terminal') {
     const config = parseOpenTerminalConfig(device.config_json)
     if (!config) throw new HttpError(400, 'device has no baseUrl configured')
+    const unreachableKey = {
+      orgId: actor.orgId,
+      deviceId: device.id,
+      baseUrl: config.baseUrl,
+      token: config.token,
+    }
+    if (!options.force) {
+      const cached = getCachedDeviceUnreachable(unreachableKey)
+      if (cached) {
+        await recordDeviceStatus(db, device, false)
+        const localMerged = await withLocalProviders(db, actor.orgId, device.id, [], false)
+        const providers = await withSharedModelProviders(
+          db,
+          actor.orgId,
+          actor.userId,
+          localMerged,
+        )
+        const modelIds = providers.flatMap((provider) =>
+          provider.models.map((model) => model.id),
+        )
+        return await withCredentialStatuses(
+          db,
+          actor.orgId,
+          {
+            deviceId: device.id,
+            providers,
+            defaultModel: null,
+            error: cached.error,
+          },
+          modelIds,
+        )
+      }
+    }
     try {
+      // Probe reachability & agents FIRST (fail-fast ~4.5s, deduplicated with /health)
+      // so an offline computer never burns an extra 10s inside refreshDeliveredContextSizes.
+      const agents = await probeOpenTerminalAgents(config, {
+        provider: 'opencode',
+        owner: actor.orgId,
+        deviceId: device.id,
+        timeoutMs: options.timeoutMs ?? DEVICE_PROBE_TIMEOUT_MS,
+        force: options.force,
+      })
+      await recordDeviceStatus(db, device, true)
       // So a model downloaded since the server was sent shows up. Only the owner writes there.
       if (device.owner_user_id === actor.userId) {
         await refreshDeliveredContextSizes(db, config, { orgId: actor.orgId, deviceId: device.id, model: null })
       }
-      const agents = await listOpenTerminalAgents(config, {
-        provider: 'opencode',
-        owner: actor.orgId,
-      })
-      await recordDeviceStatus(db, device, true)
       const localMerged = await withLocalProviders(
         db,
         actor.orgId,
@@ -459,17 +508,17 @@ export async function discoverDeviceProviders(
       // would pollute the browser console every time a device is down.
       // The error text still says what happened; an older Open
       // Terminal without the agents endpoint gets its own message.
-      const error =
-        err instanceof OpenTerminalRequestError && err.kind === 'not_found'
-          ? 'this device does not support agent discovery'
-          : err instanceof Error
-            ? err.message
-            : 'model discovery failed'
-      await recordDeviceStatus(
-        db,
-        device,
-        err instanceof OpenTerminalRequestError && err.kind === 'not_found',
-      )
+      const isNotFound = err instanceof OpenTerminalRequestError && err.kind === 'not_found'
+      const error = isNotFound
+        ? 'this device does not support agent discovery'
+        : err instanceof Error
+          ? err.message
+          : 'model discovery failed'
+      await recordDeviceStatus(db, device, isNotFound)
+      // An older Open Terminal answered 404 (reachable!), so refresh its delivered local context sizes.
+      if (isNotFound && device.owner_user_id === actor.userId) {
+        await refreshDeliveredContextSizes(db, config, { orgId: actor.orgId, deviceId: device.id, model: null })
+      }
       const localMerged = await withLocalProviders(db, actor.orgId, device.id, [], false)
       const providers = await withSharedModelProviders(
         db,
@@ -505,13 +554,31 @@ async function discoverOwnerAgent(
   orgId: string,
   device: DeviceAccessRow,
   harness: OwnerAgentId,
+  options: { force?: boolean; timeoutMs?: number } = {},
 ): Promise<DeviceProviders> {
   const config = parseOpenTerminalConfig(device.config_json)
   if (!config) throw new HttpError(400, 'device has no baseUrl configured')
+  const unreachableKey = {
+    orgId,
+    deviceId: device.id,
+    baseUrl: config.baseUrl,
+    token: config.token,
+  }
+  if (!options.force) {
+    const cached = getCachedDeviceUnreachable(unreachableKey)
+    if (cached) {
+      return { deviceId: device.id, providers: [], defaultModel: null, error: cached.error }
+    }
+  }
   const { name, provider, signIn } = OWNER_AGENTS[harness]
   const row = { id: harness, name, available: false, models: [] }
   try {
-    const [agent] = await listOpenTerminalAgents(config, { provider, owner: orgId })
+    const [agent] = await listOpenTerminalAgents(config, {
+      provider,
+      owner: orgId,
+      timeoutMs: options.timeoutMs ?? DEVICE_PROBE_TIMEOUT_MS,
+    })
+    markDeviceReachable(unreachableKey)
     if (agent) {
       // Claude lists its own "default" too, which would read as a second Default in the picker.
       const models = agent.models.filter((model) => model.id !== 'default')
@@ -531,7 +598,11 @@ async function discoverOwnerAgent(
     }
     return { deviceId: device.id, providers: [], defaultModel: null, error: `${name} is not set up on this computer` }
   } catch (err) {
-    return { deviceId: device.id, providers: [], defaultModel: null, error: err instanceof Error ? err.message : 'model discovery failed' }
+    const error = err instanceof Error ? err.message : 'model discovery failed'
+    if (isOpenTerminalUnreachableError(err)) {
+      markDeviceUnreachable(unreachableKey, error)
+    }
+    return { deviceId: device.id, providers: [], defaultModel: null, error }
   }
 }
 
@@ -540,6 +611,8 @@ export function registerProviderRoutes(
   db: Db,
   deps: ProviderRouteDeps = {},
 ): void {
+  const probeTimeoutMs = deps.probeTimeoutMs ?? DEVICE_PROBE_TIMEOUT_MS
+
   app.get('/api/devices/:deviceId/providers', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -548,17 +621,24 @@ export function registerProviderRoutes(
       // only the device's owner may read it (404 for anyone else), and a
       // disconnected device refuses (409).
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceId, 'read')
+      const force = refreshRequested(request)
 
       const { harness } = request.query as { harness?: unknown }
       if (typeof harness === 'string' && isOwnerAgent(harness)) {
         assertAgentAllowed(device, session.user.id, harness)
-        return reply.send(await discoverOwnerAgent(session.org.id, device, harness))
+        return reply.send(
+          await discoverOwnerAgent(session.org.id, device, harness, {
+            force,
+            timeoutMs: probeTimeoutMs,
+          }),
+        )
       }
 
       const listed = await discoverDeviceProviders(
         db,
         { orgId: session.org.id, userId: session.user.id },
         device,
+        { force, timeoutMs: probeTimeoutMs },
       )
       const chatDefault = await chooseChatDefault(db, session.org.id, session.user.id, listed)
       return reply.send({ ...listed, chatDefault })
@@ -692,6 +772,59 @@ export function registerProviderRoutes(
       }
       const query = (request.query ?? {}) as { includeAll?: unknown }
       const includeAll = query.includeAll === '1' || query.includeAll === 'true'
+      const force = refreshRequested(request)
+      const unreachableKey = {
+        orgId: session.org.id,
+        deviceId: device.id,
+        baseUrl: config.baseUrl,
+        token: config.token,
+      }
+
+      const buildUnreachableAgents = (error: string): DeviceAgentStatus[] => {
+        if (!includeAll) return []
+        return (Object.keys(OWNER_AGENTS) as OwnerAgentId[]).map((harness) => {
+          const meta = OWNER_AGENTS[harness]
+          return {
+            id: harness,
+            harness,
+            name: meta.name,
+            provider: meta.provider,
+            configured: false,
+            available: false,
+            signedIn: false,
+            modelsCount: 0,
+            signInCommand: meta.signIn,
+            installHint: meta.installHint,
+            error,
+          }
+        })
+      }
+
+      // Fast-path: skip probing if this device was just proven unreachable.
+      if (!force) {
+        const cached = getCachedDeviceUnreachable(unreachableKey)
+        if (cached) {
+          await recordDeviceStatus(db, device, false)
+          return reply.send({ agents: buildUnreachableAgents(cached.error) })
+        }
+      }
+
+      // Check reachability ONCE (shared/deduplicated with /health and /providers)
+      // before fanning out 3 separate owner-agent probes (claude, codex, gemini).
+      const health = await checkOpenTerminalAgentHealth(config, {
+        owner: session.org.id,
+        deviceId: device.id,
+        timeoutMs: probeTimeoutMs,
+        force,
+      })
+      if (!health.reachable) {
+        await recordDeviceStatus(db, device, false)
+        return reply.send({
+          agents: buildUnreachableAgents(health.error ?? 'device is unreachable'),
+        })
+      }
+      await recordDeviceStatus(db, device, true)
+
       const found = await Promise.all(
         (Object.keys(OWNER_AGENTS) as OwnerAgentId[]).map(async (harness) => {
           const meta = OWNER_AGENTS[harness]
@@ -699,7 +832,16 @@ export function registerProviderRoutes(
           const [agent] = await listOpenTerminalAgents(config, {
             provider: meta.provider,
             owner: session.org.id,
-          }).catch(() => [])
+            timeoutMs: probeTimeoutMs,
+          }).catch((err: unknown) => {
+            if (isOpenTerminalUnreachableError(err)) {
+              markDeviceUnreachable(
+                unreachableKey,
+                err instanceof Error ? err.message : 'open-terminal is unreachable',
+              )
+            }
+            return []
+          })
           if (!includeAll) {
             return agent
               ? { harness, available: agent.available, ...(agent.error ? { error: agent.error } : {}) }
@@ -753,7 +895,13 @@ export function registerProviderRoutes(
       }
       const config = parseOpenTerminalConfig(device.config_json)
       if (!config) throw new HttpError(400, 'device has no baseUrl configured')
-      const health = await checkOpenTerminalAgentHealth(config, { owner: session.org.id })
+      const force = refreshRequested(request)
+      const health = await checkOpenTerminalAgentHealth(config, {
+        owner: session.org.id,
+        deviceId: device.id,
+        timeoutMs: probeTimeoutMs,
+        force,
+      })
       const body: DeviceAgentHealth = {
         deviceId: device.id,
         agentAvailable: health.available,
@@ -1117,6 +1265,17 @@ function forceRequested(request: FastifyRequest): boolean {
   if (query?.force === 'true') return true
   const body = request.body as Record<string, unknown> | null | undefined
   return body !== null && typeof body === 'object' && body.force === true
+}
+
+/** Whether a read probe explicitly requested bypassing short-lived probe caches. */
+function refreshRequested(request: FastifyRequest): boolean {
+  const query = request.query as Record<string, unknown> | null | undefined
+  return (
+    query?.refresh === '1' ||
+    query?.refresh === 'true' ||
+    query?.force === '1' ||
+    query?.force === 'true'
+  )
 }
 
 function deviceIdParam(request: FastifyRequest): string {
