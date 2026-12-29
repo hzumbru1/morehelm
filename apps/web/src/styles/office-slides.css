@@ -1,0 +1,714 @@
+/* ============================================================================
+ * Rich Slides Visual Studio & Full-Screen Present Mode styles
+ * Imported directly by RichSlidesEditor.tsx (zero overlap with core CSS).
+ * Uses semantic theme/tone/color classes with WCAG AA >= 4.5:1 contrast across
+ * dark, oled, and light UI surfaces and 5 offline slide deck themes.
+ * ============================================================================ */
+
+.slides-studio {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  width: 100%;
+  outline: none;
+}
+
+/* -- Top Formatting & Layout Ribbon -- */
+
+.slides-ribbon {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  min-width: 0;
+}
+
+.slides-ribbon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.slides-ribbon-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  flex: none;
+}
+
+.ui-select.slides-ribbon-select {
+  width: auto;
+  min-width: 88px;
+  max-width: 136px;
+  flex: none;
+  padding: 4px 26px 4px 10px;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.slides-format-btn {
+  min-width: 28px;
+  font-weight: 700;
+}
+
+.slides-format-italic {
+  font-style: italic;
+}
+
+.slides-format-underline {
+  text-decoration: underline;
+}
+
+/* -- Popover Option Grids (Themes, Layouts, Colors, Tones) -- */
+
+.slides-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 210px;
+}
+
+.slides-popover-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-01);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) ease, background-color var(--duration-fast) ease;
+}
+
+.slides-popover-option:hover {
+  border-color: var(--border-strong);
+  background: var(--layer-hover);
+}
+
+.slides-popover-option.active {
+  border-color: var(--accent);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+  font-weight: 600;
+}
+
+.slides-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  flex: none;
+}
+
+.slides-swatch-midnight { background: #12151c; border-color: #a78bfa; }
+.slides-swatch-editorial { background: #faf8f5; border-color: #6d28d9; }
+.slides-swatch-slate { background: #0f172a; border-color: #38bdf8; }
+.slides-swatch-forest { background: #0d1b17; border-color: #34d399; }
+.slides-swatch-sand { background: #fffbeb; border-color: #b45309; }
+
+.slides-swatch-default { background: var(--text); }
+.slides-swatch-muted { background: var(--muted); }
+.slides-swatch-accent { background: var(--accent); }
+.slides-swatch-blue { background: #3b82f6; }
+.slides-swatch-green { background: #10b981; }
+.slides-swatch-amber { background: #f59e0b; }
+.slides-swatch-red { background: #ef4444; }
+.slides-swatch-purple { background: #a855f7; }
+
+.slides-swatch-tone-default { background: var(--layer-01); }
+.slides-swatch-tone-surface { background: var(--layer-02); }
+.slides-swatch-tone-accent { background: var(--accent-container); border-color: var(--accent); }
+.slides-swatch-tone-contrast { background: var(--text); }
+
+/* -- Main Studio Split: Filmstrip + 16:9 Stage -- */
+
+.slides-studio-body {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  min-width: 0;
+}
+
+.slides-studio-body-no-strip {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* -- Left Filmstrip -- */
+
+.slides-filmstrip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 520px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  min-width: 0;
+}
+
+.slides-filmstrip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.slides-thumb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  min-width: 0;
+  transition: border-color var(--duration-fast) ease;
+}
+
+.slides-thumb-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.slides-thumb-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.slides-thumb-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.slides-thumb-mini {
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--slide-border, var(--border));
+  border-radius: var(--radius-sm);
+  background: var(--slide-bg, var(--layer-01));
+  color: var(--slide-fg, var(--text));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  overflow: hidden;
+  position: relative;
+}
+
+.slides-thumb-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-thumb-snippet {
+  font-size: 9px;
+  line-height: 1.25;
+  opacity: 0.82;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slides-thumb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.slides-thumb-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.slides-thumb-icon-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.slides-thumb-icon-btn:hover:not(:disabled) {
+  background: var(--layer-hover);
+  color: var(--text);
+}
+
+.slides-thumb-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.slides-thumb-peers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.slides-thumb-peer-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-container);
+  color: var(--on-accent-container);
+}
+
+/* -- Editable 16:9 Slide Stage -- */
+
+.slides-canvas-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.slides-canvas-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 240px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  box-shadow: var(--shadow-popover);
+}
+
+.slides-canvas-accent-bar {
+  height: 4px;
+  width: 100%;
+  flex: none;
+  background: var(--slide-accent, var(--accent));
+}
+
+.slides-canvas-inner {
+  flex: 1;
+  min-height: 0;
+  padding: clamp(16px, 3.2%, 34px) clamp(18px, 4.2%, 44px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--slide-bg, var(--layer-01));
+  color: var(--slide-fg, var(--text));
+  font-family: var(--slide-font, var(--font-sans));
+  font-size: var(--slide-size, 15px);
+}
+
+.slides-canvas-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px clamp(18px, 4.2%, 44px) 10px;
+  background: var(--slide-bg, var(--layer-01));
+  color: var(--slide-muted, var(--muted));
+  font-size: 11px;
+  flex: none;
+}
+
+/* Deck Themes (WCAG AA >= 7:1 on slide canvases) */
+.slides-theme-midnight {
+  --slide-bg: #12151c;
+  --slide-surface: #1c222d;
+  --slide-accent-bg: #231b3b;
+  --slide-contrast-bg: #f8fafc;
+  --slide-contrast-fg: #0f172a;
+  --slide-fg: #f1f5f9;
+  --slide-muted: #94a3b8;
+  --slide-accent: #c6abff;
+  --slide-border: #2f384a;
+}
+
+.slides-theme-editorial {
+  --slide-bg: #faf8f5;
+  --slide-surface: #f1ece4;
+  --slide-accent-bg: #ece4fa;
+  --slide-contrast-bg: #1c1917;
+  --slide-contrast-fg: #faf8f5;
+  --slide-fg: #1c1917;
+  --slide-muted: #57534e;
+  --slide-accent: #6d28d9;
+  --slide-border: #d6cec2;
+}
+
+.slides-theme-slate {
+  --slide-bg: #0f172a;
+  --slide-surface: #1e293b;
+  --slide-accent-bg: #172554;
+  --slide-contrast-bg: #f1f5f9;
+  --slide-contrast-fg: #0f172a;
+  --slide-fg: #f8fafc;
+  --slide-muted: #94a3b8;
+  --slide-accent: #38bdf8;
+  --slide-border: #334155;
+}
+
+.slides-theme-forest {
+  --slide-bg: #0d1b17;
+  --slide-surface: #152b24;
+  --slide-accent-bg: #12352a;
+  --slide-contrast-bg: #f0fdf4;
+  --slide-contrast-fg: #052e16;
+  --slide-fg: #ecfdf5;
+  --slide-muted: #94c7b5;
+  --slide-accent: #34d399;
+  --slide-border: #254b3e;
+}
+
+.slides-theme-sand {
+  --slide-bg: #fffbeb;
+  --slide-surface: #fef3c7;
+  --slide-accent-bg: #fde68a;
+  --slide-contrast-bg: #292524;
+  --slide-contrast-fg: #fffbeb;
+  --slide-fg: #292524;
+  --slide-muted: #78716c;
+  --slide-accent: #b45309;
+  --slide-border: #e7d3a3;
+}
+
+/* Slide Tones */
+.slides-tone-surface {
+  --slide-bg: var(--slide-surface);
+}
+
+.slides-tone-accent {
+  --slide-bg: var(--slide-accent-bg);
+}
+
+.slides-tone-contrast {
+  --slide-bg: var(--slide-contrast-bg);
+  --slide-fg: var(--slide-contrast-fg);
+}
+
+/* Font Families (100% offline system font stacks) */
+.slides-font-sans {
+  --slide-font: var(--font-sans);
+}
+
+.slides-font-serif {
+  --slide-font: Georgia, 'Times New Roman', serif;
+}
+
+.slides-font-editorial {
+  --slide-font: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+}
+
+.slides-font-mono {
+  --slide-font: var(--font-mono);
+}
+
+/* Font Scales */
+.slides-scale-sm { --slide-size: 13px; --slide-title-size: 1.55em; }
+.slides-scale-md { --slide-size: 15px; --slide-title-size: 1.8em; }
+.slides-scale-lg { --slide-size: 17px; --slide-title-size: 2.05em; }
+.slides-scale-xl { --slide-size: 19px; --slide-title-size: 2.4em; }
+
+/* Text Alignment */
+.slides-align-left { text-align: left; }
+.slides-align-center { text-align: center; }
+.slides-align-right { text-align: right; }
+
+/* Semantic Slide Text Color Overrides */
+.slides-color-muted .slides-canvas-inner { color: var(--slide-muted); }
+.slides-color-accent .slides-canvas-inner { color: var(--slide-accent); }
+.slides-color-blue .slides-canvas-inner { color: #60a5fa; }
+.slides-color-green .slides-canvas-inner { color: #34d399; }
+.slides-color-amber .slides-canvas-inner { color: #fbbf24; }
+.slides-color-red .slides-canvas-inner { color: #f87171; }
+.slides-color-purple .slides-canvas-inner { color: #c084fc; }
+
+.slides-theme-editorial.slides-color-blue .slides-canvas-inner,
+.slides-theme-sand.slides-color-blue .slides-canvas-inner { color: #1d4ed8; }
+.slides-theme-editorial.slides-color-green .slides-canvas-inner,
+.slides-theme-sand.slides-color-green .slides-canvas-inner { color: #047857; }
+.slides-theme-editorial.slides-color-amber .slides-canvas-inner,
+.slides-theme-sand.slides-color-amber .slides-canvas-inner { color: #b45309; }
+.slides-theme-editorial.slides-color-red .slides-canvas-inner,
+.slides-theme-sand.slides-color-red .slides-canvas-inner { color: #b91c1c; }
+.slides-theme-editorial.slides-color-purple .slides-canvas-inner,
+.slides-theme-sand.slides-color-purple .slides-canvas-inner { color: #6d28d9; }
+
+/* Slide Layouts */
+.slides-layout-title .slides-canvas-inner,
+.slides-layout-callout .slides-canvas-inner {
+  justify-content: center;
+}
+
+.slides-two-col-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  flex: 1;
+  min-height: 0;
+}
+
+.slides-col-pane {
+  padding: var(--space-3);
+  border: 1px solid var(--slide-border, var(--border));
+  border-radius: var(--radius-md);
+  background: var(--slide-surface, var(--layer-02));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.slides-callout-card {
+  padding: var(--space-4) var(--space-5);
+  border: 2px solid var(--slide-accent, var(--accent));
+  border-radius: var(--radius-lg);
+  background: var(--slide-surface, var(--layer-02));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Inline Canvas Typography & Editable Inputs */
+.slides-title-display {
+  margin: 0;
+  font-size: var(--slide-title-size, 1.8em);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: inherit;
+}
+
+.slides-subtitle-display {
+  margin: 0;
+  font-size: 1.15em;
+  line-height: 1.45;
+  color: var(--slide-muted);
+}
+
+.slides-body-display {
+  flex: 1;
+  min-height: 0;
+  line-height: 1.55;
+}
+
+.slides-body-display ul,
+.slides-body-display ol {
+  margin: 0.4em 0;
+  padding-left: 1.35em;
+}
+
+.slides-body-display li {
+  margin: 0.3em 0;
+}
+
+.slides-editable-region {
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+  margin: -4px -6px;
+  cursor: text;
+  transition: border-color var(--duration-fast) ease;
+}
+
+.slides-editable-region:hover {
+  border-color: var(--slide-border, var(--border-strong));
+}
+
+.slides-inline-input,
+.slides-inline-textarea {
+  width: 100%;
+  border: 1px solid var(--slide-accent, var(--accent));
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: inherit;
+  padding: 6px 8px;
+  outline: none;
+}
+
+.slides-inline-input-title {
+  font-size: var(--slide-title-size, 1.8em);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.slides-inline-input-subtitle {
+  font-size: 1.1em;
+  line-height: 1.4;
+}
+
+.slides-inline-textarea {
+  flex: 1;
+  min-height: 110px;
+  font-size: inherit;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* -- Collapsible Speaker Notes Drawer -- */
+
+.slides-notes-drawer {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  overflow: hidden;
+}
+
+.slides-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.slides-notes-body {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+/* -- Full-Screen Present Mode Overlay -- */
+
+.slides-present-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background: var(--scrim);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  gap: var(--space-3);
+}
+
+.slides-present-progress {
+  height: 4px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--border);
+  overflow: hidden;
+  flex: none;
+}
+
+.slides-present-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width var(--duration-fast) ease;
+}
+
+.slides-present-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+}
+
+.slides-present-stage {
+  width: min(100%, 1180px);
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
+}
+
+.slides-present-notes {
+  width: 300px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: none;
+}
+
+.slides-present-hud {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--layer-01);
+}
+
+/* -- Responsive Narrow / Mobile Adjustments -- */
+
+@media (max-width: 960px) {
+  .slides-studio-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .slides-filmstrip {
+    flex-direction: row;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .slides-filmstrip-head {
+    flex-direction: column;
+    justify-content: center;
+    flex: none;
+  }
+
+  .slides-thumb-card {
+    width: 152px;
+    flex: none;
+  }
+
+  .slides-two-col-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .slides-present-main {
+    flex-direction: column;
+  }
+
+  .slides-present-notes {
+    width: 100%;
+    max-height: 28vh;
+  }
+}

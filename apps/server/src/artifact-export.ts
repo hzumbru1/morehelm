@@ -856,46 +856,24 @@ export async function sheetToXlsx(content: string, title?: string): Promise<Buff
   return withExportSlot(async () => buildSheetXlsxBuffer(content, title))
 }
 
+import {
+  parseRichSlidesForPptx,
+  resolvePptxAlign,
+  resolvePptxDeckPalette,
+  resolvePptxFontFace,
+  resolvePptxFontScale,
+  resolvePptxSlideBackground,
+  resolvePptxTextColor,
+  type ParsedPptxRichSlide,
+  type PptxDeckMeta,
+  type PptxStyledPalette,
+} from './office-slides-pptx.js'
+
 /* -------------------------------------------------------------- PPTX -- */
 
 export type PptxThemeMode = 'dark' | 'light'
 
-interface PptxPalette {
-  bg: string
-  surface: string
-  border: string
-  accent: string
-  titleText: string
-  bodyText: string
-  mutedText: string
-  tableHeaderBg: string
-  tableAltBg: string
-}
-
-const PPTX_PALETTES: Record<PptxThemeMode, PptxPalette> = {
-  dark: {
-    bg: '12151C',
-    surface: '1C222D',
-    border: '2F384A',
-    accent: '60A5FA',
-    titleText: 'F8FAFC',
-    bodyText: 'E2E8F0',
-    mutedText: '94A3B8',
-    tableHeaderBg: '1E293B',
-    tableAltBg: '171D27',
-  },
-  light: {
-    bg: 'FFFFFF',
-    surface: 'F8FAFC',
-    border: 'CBD5E1',
-    accent: '2563EB',
-    titleText: '0F172A',
-    bodyText: '1E293B',
-    mutedText: '64748B',
-    tableHeaderBg: 'EEF2F7',
-    tableAltBg: 'F8FAFC',
-  },
-}
+type PptxPalette = PptxStyledPalette
 
 const PPTX_ENCODER = new TextEncoder()
 const SLIDE_W = 12192000 // 13.333 in (16:9 widescreen)
@@ -935,65 +913,6 @@ function escapePptxXml(value: string): string {
     }
   }
   return out
-}
-
-/**
- * Separate optional speaker notes (`<!-- notes: ... -->`, `Notes: ...`, or `???`
- * remark-style notes divider) from visible slide markdown in strictly O(N) time.
- */
-function splitSlideNotes(rawSlide: string): { body: string; notes: string } {
-  const lines = rawSlide.replace(/\r\n/g, '\n').split('\n')
-  const bodyLines: string[] = []
-  const noteLines: string[] = []
-  let inCodeFenceChar: '`' | '~' | '' = ''
-  let inCodeFenceLen = 0
-  let inRemarkNotes = false
-
-  for (const line of lines) {
-    if (inRemarkNotes) {
-      noteLines.push(line)
-      continue
-    }
-    if (inCodeFenceChar) {
-      if (isMarkdownFenceClose(line, inCodeFenceChar, inCodeFenceLen)) {
-        inCodeFenceChar = ''
-        inCodeFenceLen = 0
-      }
-      bodyLines.push(line)
-      continue
-    }
-    const fence = matchMarkdownFence(line)
-    if (fence) {
-      inCodeFenceChar = fence.char
-      inCodeFenceLen = fence.length
-      bodyLines.push(line)
-      continue
-    }
-    const trimmed = line.trim()
-    if (trimmed === '???') {
-      inRemarkNotes = true
-      continue
-    }
-    if (trimmed.startsWith('<!--') && trimmed.endsWith('-->')) {
-      const inner = trimmed.slice(4, -3).trim()
-      if (inner.toLowerCase().startsWith('notes:')) {
-        const noteText = inner.slice(6).trim()
-        if (noteText) noteLines.push(noteText)
-        continue
-      }
-    }
-    if (trimmed.toLowerCase().startsWith('notes:')) {
-      const noteText = trimmed.slice(6).trim()
-      if (noteText) noteLines.push(noteText)
-      continue
-    }
-    bodyLines.push(line)
-  }
-
-  return {
-    body: bodyLines.join('\n').trim(),
-    notes: noteLines.join('\n').trim(),
-  }
 }
 
 function buildPptxRunsXml(text: string, fontSizePt: number, colorHex: string, defaultBold = false, fontFace = 'Calibri'): string {
@@ -1097,13 +1016,64 @@ function buildTableShapeXml(
   )
 }
 
-function buildSlideXml(
+function buildColumnParagraphsXml(
   blocks: MdBlock[],
+  algn: 'l' | 'ctr' | 'r',
+  fontFace: string,
+  scale: number,
+  titleColor: string,
+  bodyColor: string,
+): string {
+  const paras: string[] = []
+  for (const block of blocks) {
+    if (block.type === 'heading') {
+      paras.push(
+        `<a:p><a:pPr algn="${algn}" spcBef="8000" spcAft="6000"/>${buildPptxRunsXml(block.text, Math.round(20 * scale), titleColor, true, fontFace)}</a:p>`,
+      )
+    } else if (block.type === 'paragraph') {
+      paras.push(
+        `<a:p><a:pPr algn="${algn}" spcAft="8000"/>${buildPptxRunsXml(block.text, Math.round(15 * scale), bodyColor, false, fontFace)}</a:p>`,
+      )
+    } else if (block.type === 'list') {
+      for (const item of block.items) {
+        const bulletXml = block.ordered
+          ? '<a:buAutoNum type="arabicPeriod"/>'
+          : '<a:buChar char="•"/>'
+        paras.push(
+          `<a:p><a:pPr algn="${algn}" marL="285750" indent="-190500" spcAft="6000">${bulletXml}</a:pPr>` +
+            `${buildPptxRunsXml(item, Math.round(14 * scale), bodyColor, false, fontFace)}</a:p>`,
+        )
+      }
+    } else if (block.type === 'quote') {
+      paras.push(
+        `<a:p><a:pPr algn="${algn}" spcAft="8000"/>${buildPptxRunsXml(block.text, Math.round(15 * scale), titleColor, false, fontFace)}</a:p>`,
+      )
+    }
+  }
+  return paras.join('') || `<a:p><a:pPr algn="${algn}"/></a:p>`
+}
+
+function buildSlideXml(
+  slide: {
+    rich: ParsedPptxRichSlide
+    blocks: MdBlock[]
+    leftBlocks: MdBlock[]
+    rightBlocks: MdBlock[]
+  },
+  deckMeta: PptxDeckMeta,
   slideIndex: number,
   totalSlides: number,
   palette: PptxPalette,
   tableBudget: ExportTableBudget,
 ): string {
+  const { meta } = slide.rich
+  const fontFace = resolvePptxFontFace(meta.fontFamily ?? deckMeta.fontFamily)
+  const algn = resolvePptxAlign(meta.align)
+  const scale = resolvePptxFontScale(meta.fontScale)
+  const slideBg = resolvePptxSlideBackground(meta.tone, palette)
+  const titleColor = resolvePptxTextColor(meta.textColor, palette, meta.tone, true)
+  const bodyColor = resolvePptxTextColor(meta.textColor, palette, meta.tone, false)
+
   const shapes: string[] = []
   let nextShapeId = 2
 
@@ -1115,119 +1085,203 @@ function buildSlideXml(
       `<a:solidFill><a:srgbClr val="${palette.accent}"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>`,
   )
 
+  const blocks = slide.blocks
   let cursorY = 457200 // 0.5 in
   const maxBodyY = SLIDE_H - 640000
 
-  // Promote first heading as slide header block
-  let startIdx = 0
-  if (blocks[0]?.type === 'heading') {
-    const titleBlock = blocks[0]
-    const titleSize = titleBlock.level === 1 ? 32 : 26
-    const titlePara = `<a:p><a:pPr algn="l"/>${buildPptxRunsXml(titleBlock.text, titleSize, palette.titleText, true)}</a:p>`
+  if (meta.layout === 'title') {
+    const titleBlock = blocks[0]?.type === 'heading' ? blocks[0] : null
+    const restBlocks = titleBlock ? blocks.slice(1) : blocks
+    const heroY = 1850000
+    if (titleBlock) {
+      const titlePara = `<a:p><a:pPr algn="${algn}"/>${buildPptxRunsXml(titleBlock.text, Math.round(38 * scale), titleColor, true, fontFace)}</a:p>`
+      shapes.push(
+        buildTextBoxXml(nextShapeId++, 'Title Hero', MARGIN_X, heroY, CONTENT_W, 1100000, titlePara, {
+          inset: 45720,
+        }),
+      )
+    }
+    if (restBlocks.length > 0) {
+      const subParas = buildColumnParagraphsXml(restBlocks, algn, fontFace, scale * 1.05, titleColor, bodyColor)
+      shapes.push(
+        buildTextBoxXml(nextShapeId++, 'Title Subtitle', MARGIN_X, heroY + 1220000, CONTENT_W, 1600000, subParas, {
+          inset: 45720,
+        }),
+      )
+    }
+  } else if (meta.layout === 'callout') {
+    const cardW = Math.round(CONTENT_W * 0.82)
+    const cardX = Math.round((SLIDE_W - cardW) / 2)
+    const cardY = 1480000
+    const cardH = 3400000
+    const heading = blocks[0]?.type === 'heading' ? blocks[0] : null
+    const rest = heading ? blocks.slice(1) : blocks
+    const calloutParas = [
+      heading
+        ? `<a:p><a:pPr algn="${algn}" spcAft="16000"/>${buildPptxRunsXml(heading.text, Math.round(44 * scale), palette.accent, true, fontFace)}</a:p>`
+        : '',
+      rest.length > 0 ? buildColumnParagraphsXml(rest, algn, fontFace, scale * 1.08, titleColor, bodyColor) : '',
+    ].join('')
     shapes.push(
-      buildTextBoxXml(nextShapeId++, 'Slide Title', MARGIN_X, cursorY, CONTENT_W, 822960, titlePara, {
-        inset: 45720,
+      buildTextBoxXml(nextShapeId++, 'Callout Hero', cardX, cardY, cardW, cardH, calloutParas, {
+        fillHex: palette.surface,
+        borderHex: palette.accent,
+        inset: 240000,
       }),
     )
-    cursorY += 914400
-    startIdx = 1
-  }
-
-  let bodyParas: string[] = []
-  const flushBodyParas = () => {
-    if (bodyParas.length === 0 || cursorY >= maxBodyY) {
-      bodyParas = []
-      return
+  } else if (meta.layout === 'two-column') {
+    let leftCols = slide.leftBlocks
+    let rightCols = slide.rightBlocks
+    if (leftCols[0]?.type === 'heading') {
+      const hdr = leftCols[0]
+      const titlePara = `<a:p><a:pPr algn="${algn}"/>${buildPptxRunsXml(hdr.text, Math.round(28 * scale), titleColor, true, fontFace)}</a:p>`
+      shapes.push(
+        buildTextBoxXml(nextShapeId++, 'Slide Title', MARGIN_X, cursorY, CONTENT_W, 822960, titlePara, {
+          inset: 45720,
+        }),
+      )
+      cursorY += 914400
+      leftCols = leftCols.slice(1)
     }
-    const estHeight = Math.min(maxBodyY - cursorY, Math.max(480000, bodyParas.length * 380000))
+    const colGap = 320000
+    const colW = Math.floor((CONTENT_W - colGap) / 2)
+    const colH = Math.max(1200000, maxBodyY - cursorY)
     shapes.push(
       buildTextBoxXml(
         nextShapeId++,
-        'Slide Body',
+        'Left Column',
         MARGIN_X,
         cursorY,
-        CONTENT_W,
-        estHeight,
-        bodyParas.join(''),
-        { inset: 45720 },
+        colW,
+        colH,
+        buildColumnParagraphsXml(leftCols, algn, fontFace, scale, titleColor, bodyColor),
+        { fillHex: palette.surface, borderHex: palette.border, inset: 160000 },
       ),
     )
-    cursorY += estHeight + 120000
-    bodyParas = []
-  }
-
-  for (let i = startIdx; i < blocks.length; i += 1) {
-    if (cursorY >= maxBodyY) break
-    const block = blocks[i]!
-    if (block.type === 'heading') {
-      const sz = block.level <= 2 ? 22 : 18
-      bodyParas.push(
-        `<a:p><a:pPr spcBef="12000" spcAft="6000"/>${buildPptxRunsXml(block.text, sz, palette.titleText, true)}</a:p>`,
-      )
-    } else if (block.type === 'paragraph') {
-      bodyParas.push(
-        `<a:p><a:pPr spcAft="8000"/>${buildPptxRunsXml(block.text, 16, palette.bodyText, false)}</a:p>`,
-      )
-    } else if (block.type === 'list') {
-      for (const item of block.items) {
-        const bulletXml = block.ordered
-          ? '<a:buAutoNum type="arabicPeriod"/>'
-          : '<a:buChar char="•"/>'
-        bodyParas.push(
-          `<a:p><a:pPr marL="285750" indent="-190500" spcAft="6000">${bulletXml}</a:pPr>` +
-            `${buildPptxRunsXml(item, 15, palette.bodyText, false)}</a:p>`,
-        )
-      }
-    } else if (block.type === 'quote') {
-      flushBodyParas()
-      const qH = Math.min(maxBodyY - cursorY, 760000)
-      if (qH > 200000) {
-        const qPara = `<a:p>${buildPptxRunsXml(block.text, 15, palette.titleText, false)}</a:p>`
-        shapes.push(
-          buildTextBoxXml(nextShapeId++, 'Callout', MARGIN_X, cursorY, CONTENT_W, qH, qPara, {
-            fillHex: palette.surface,
-            borderHex: palette.accent,
-            inset: 137160,
-          }),
-        )
-        cursorY += qH + 140000
-      }
-    } else if (block.type === 'code') {
-      flushBodyParas()
-      const lines = block.text.split('\n').slice(0, 14)
-      const cH = Math.min(maxBodyY - cursorY, Math.max(460000, lines.length * 240000 + 180000))
-      if (cH > 200000) {
-        const codeParas = lines
-          .map(
-            (l) =>
-              `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="${palette.bodyText}"/></a:solidFill><a:latin typeface="Consolas"/></a:rPr><a:t>${escapePptxXml(l)}</a:t></a:r></a:p>`,
-          )
-          .join('')
-        shapes.push(
-          buildTextBoxXml(nextShapeId++, 'Code Block', MARGIN_X, cursorY, CONTENT_W, cH, codeParas, {
-            fillHex: palette.surface,
-            borderHex: palette.border,
-            inset: 137160,
-          }),
-        )
-        cursorY += cH + 140000
-      }
-    } else if (block.type === 'table') {
-      flushBodyParas()
-      const plan = tableBudget.plan(block)
-      if (!plan) continue
-      const availH = Math.max(420000, maxBodyY - cursorY)
-      const tblH = Math.min(availH, (1 + Math.min(plan.shownRows, 12)) * 380000)
+    shapes.push(
+      buildTextBoxXml(
+        nextShapeId++,
+        'Right Column',
+        MARGIN_X + colW + colGap,
+        cursorY,
+        colW,
+        colH,
+        buildColumnParagraphsXml(rightCols, algn, fontFace, scale, titleColor, bodyColor),
+        { fillHex: palette.surface, borderHex: palette.border, inset: 160000 },
+      ),
+    )
+  } else {
+    // Promote first heading as slide header block (`content` & `blank`)
+    let startIdx = 0
+    if (blocks[0]?.type === 'heading') {
+      const titleBlock = blocks[0]
+      const titleSize = Math.round((titleBlock.level === 1 ? 32 : 26) * scale)
+      const titlePara = `<a:p><a:pPr algn="${algn}"/>${buildPptxRunsXml(titleBlock.text, titleSize, titleColor, true, fontFace)}</a:p>`
       shapes.push(
-        buildTableShapeXml(nextShapeId++, MARGIN_X, cursorY, CONTENT_W, tblH, block, plan, palette),
+        buildTextBoxXml(nextShapeId++, 'Slide Title', MARGIN_X, cursorY, CONTENT_W, 822960, titlePara, {
+          inset: 45720,
+        }),
       )
-      cursorY += tblH + 160000
+      cursorY += 914400
+      startIdx = 1
     }
+
+    let bodyParas: string[] = []
+    const flushBodyParas = () => {
+      if (bodyParas.length === 0 || cursorY >= maxBodyY) {
+        bodyParas = []
+        return
+      }
+      const estHeight = Math.min(maxBodyY - cursorY, Math.max(480000, bodyParas.length * 380000))
+      shapes.push(
+        buildTextBoxXml(
+          nextShapeId++,
+          'Slide Body',
+          MARGIN_X,
+          cursorY,
+          CONTENT_W,
+          estHeight,
+          bodyParas.join(''),
+          { inset: 45720 },
+        ),
+      )
+      cursorY += estHeight + 120000
+      bodyParas = []
+    }
+
+    for (let i = startIdx; i < blocks.length; i += 1) {
+      if (cursorY >= maxBodyY) break
+      const block = blocks[i]!
+      if (block.type === 'heading') {
+        const sz = Math.round((block.level <= 2 ? 22 : 18) * scale)
+        bodyParas.push(
+          `<a:p><a:pPr algn="${algn}" spcBef="12000" spcAft="6000"/>${buildPptxRunsXml(block.text, sz, titleColor, true, fontFace)}</a:p>`,
+        )
+      } else if (block.type === 'paragraph') {
+        bodyParas.push(
+          `<a:p><a:pPr algn="${algn}" spcAft="8000"/>${buildPptxRunsXml(block.text, Math.round(16 * scale), bodyColor, false, fontFace)}</a:p>`,
+        )
+      } else if (block.type === 'list') {
+        for (const item of block.items) {
+          const bulletXml = block.ordered
+            ? '<a:buAutoNum type="arabicPeriod"/>'
+            : '<a:buChar char="•"/>'
+          bodyParas.push(
+            `<a:p><a:pPr algn="${algn}" marL="285750" indent="-190500" spcAft="6000">${bulletXml}</a:pPr>` +
+              `${buildPptxRunsXml(item, Math.round(15 * scale), bodyColor, false, fontFace)}</a:p>`,
+          )
+        }
+      } else if (block.type === 'quote') {
+        flushBodyParas()
+        const qH = Math.min(maxBodyY - cursorY, 760000)
+        if (qH > 200000) {
+          const qPara = `<a:p><a:pPr algn="${algn}"/>${buildPptxRunsXml(block.text, Math.round(15 * scale), titleColor, false, fontFace)}</a:p>`
+          shapes.push(
+            buildTextBoxXml(nextShapeId++, 'Callout', MARGIN_X, cursorY, CONTENT_W, qH, qPara, {
+              fillHex: palette.surface,
+              borderHex: palette.accent,
+              inset: 137160,
+            }),
+          )
+          cursorY += qH + 140000
+        }
+      } else if (block.type === 'code') {
+        flushBodyParas()
+        const lines = block.text.split('\n').slice(0, 14)
+        const cH = Math.min(maxBodyY - cursorY, Math.max(460000, lines.length * 240000 + 180000))
+        if (cH > 200000) {
+          const codeParas = lines
+            .map(
+              (l) =>
+                `<a:p><a:r><a:rPr lang="en-US" sz="1200" dirty="0"><a:solidFill><a:srgbClr val="${bodyColor}"/></a:solidFill><a:latin typeface="Consolas"/></a:rPr><a:t>${escapePptxXml(l)}</a:t></a:r></a:p>`,
+            )
+            .join('')
+          shapes.push(
+            buildTextBoxXml(nextShapeId++, 'Code Block', MARGIN_X, cursorY, CONTENT_W, cH, codeParas, {
+              fillHex: palette.surface,
+              borderHex: palette.border,
+              inset: 137160,
+            }),
+          )
+          cursorY += cH + 140000
+        }
+      } else if (block.type === 'table') {
+        flushBodyParas()
+        const plan = tableBudget.plan(block)
+        if (!plan) continue
+        const availH = Math.max(420000, maxBodyY - cursorY)
+        const tblH = Math.min(availH, (1 + Math.min(plan.shownRows, 12)) * 380000)
+        shapes.push(
+          buildTableShapeXml(nextShapeId++, MARGIN_X, cursorY, CONTENT_W, tblH, block, plan, palette),
+        )
+        cursorY += tblH + 160000
+      }
+    }
+    flushBodyParas()
   }
-  flushBodyParas()
 
   // Bottom-right slide number (`1 / N`)
-  const numPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1100" dirty="0"><a:solidFill><a:srgbClr val="${palette.mutedText}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${slideIndex + 1} / ${totalSlides}</a:t></a:r></a:p>`
+  const numPara = `<a:p><a:pPr algn="r"/><a:r><a:rPr lang="en-US" sz="1100" dirty="0"><a:solidFill><a:srgbClr val="${palette.mutedText}"/></a:solidFill><a:latin typeface="${fontFace}"/></a:rPr><a:t>${slideIndex + 1} / ${totalSlides}</a:t></a:r></a:p>`
   shapes.push(
     buildTextBoxXml(
       nextShapeId++,
@@ -1247,7 +1301,7 @@ function buildSlideXml(
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
     'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
     '<p:cSld>' +
-    `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${palette.bg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` +
+    `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${slideBg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` +
     '<p:spTree>' +
     '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
     '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
@@ -1294,16 +1348,16 @@ export async function slidesToPptx(
 }
 
 function slidesToPptxInner(content: string, title: string | undefined, theme: PptxThemeMode): Buffer {
-  const palette = PPTX_PALETTES[theme]
-  const rawSlides = splitSlides(content).slice(0, MAX_EXPORT_SLIDES)
-  const slidesInput = rawSlides.length > 0 ? rawSlides : ['# Empty Presentation']
+  const richDeck = parseRichSlidesForPptx(content, MAX_EXPORT_SLIDES)
+  const palette = resolvePptxDeckPalette(richDeck.deckMeta.theme, theme)
   const renderBudget = new ExportRenderBudget()
   const tableBudget = new ExportTableBudget()
 
-  const parsedSlides = slidesInput.map((raw) => {
-    const { body, notes } = splitSlideNotes(raw)
-    const blocks = renderBudget.take(parseMarkdownBlocks(body))
-    return { blocks, notes }
+  const parsedSlides = richDeck.slides.map((rich) => {
+    const blocks = renderBudget.take(parseMarkdownBlocks(rich.body))
+    const leftBlocks = rich.meta.layout === 'two-column' ? renderBudget.take(parseMarkdownBlocks(rich.leftBody)) : blocks
+    const rightBlocks = rich.meta.layout === 'two-column' ? renderBudget.take(parseMarkdownBlocks(rich.rightBody)) : []
+    return { rich, blocks, leftBlocks, rightBlocks, notes: rich.notes }
   })
 
   const totalSlides = parsedSlides.length
@@ -1331,7 +1385,7 @@ function slidesToPptxInner(content: string, title: string | undefined, theme: Pp
 
     entries.push({
       name: `ppt/slides/slide${slideNum}.xml`,
-      content: enc(buildSlideXml(slide.blocks, i, totalSlides, palette, tableBudget)),
+      content: enc(buildSlideXml(slide, richDeck.deckMeta, i, totalSlides, palette, tableBudget)),
     })
 
     const slideRels: string[] = [
