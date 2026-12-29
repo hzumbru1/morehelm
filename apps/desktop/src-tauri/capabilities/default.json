@@ -9,6 +9,7 @@
     "allow-desktop-login",
     "allow-desktop-logout",
     "allow-continue-without-sign-in",
+    "allow-open-popout-window",
     "allow-check-for-updates",
     "allow-install-desktop-update",
     "allow-check-local-agent-status",

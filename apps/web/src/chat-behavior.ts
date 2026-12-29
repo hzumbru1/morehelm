@@ -70,6 +70,53 @@ export function withConversationParam(href: string, conversationId: string | nul
   return `${url.pathname}${url.search}${url.hash}`
 }
 
+/** Query parameter enabling the focused standalone pop-out chat layout. */
+export const POPOUT_PARAM = 'popout'
+
+const POPOUT_CONVERSATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
+
+/**
+ * Strict conversation ID validator for pop-out window navigation and Tauri IPC:
+ * 1..=128 ASCII alphanumeric or hyphen characters starting with alphanumeric.
+ * Rejects path traversal, slashes, query/fragment injection, percent-encoding,
+ * and whitespace.
+ */
+export function isValidPopoutConversationId(conversationId: string): boolean {
+  return POPOUT_CONVERSATION_ID_RE.test(conversationId)
+}
+
+/** True when `search` enables focused standalone pop-out chat mode (`?popout=1`). */
+export function isPopoutSearch(search: string): boolean {
+  try {
+    return new URLSearchParams(search).get(POPOUT_PARAM) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Same-origin relative URL for popping a conversation out, or null when the ID is invalid. */
+export function popoutConversationUrl(conversationId: string): string | null {
+  if (!isValidPopoutConversationId(conversationId)) return null
+  return `/?c=${conversationId}&${POPOUT_PARAM}=1`
+}
+
+/**
+ * Relative URL for `href` with `?popout` removed so "Open full workspace"
+ * returns cleanly to the normal shell while preserving `?c=` (or setting it).
+ */
+export function withoutPopoutParam(
+  href: string,
+  conversationId?: string | null,
+): string {
+  const url = new URL(href)
+  url.searchParams.delete(POPOUT_PARAM)
+  if (conversationId !== undefined) {
+    if (conversationId) url.searchParams.set('c', conversationId)
+    else url.searchParams.delete('c')
+  }
+  return `${url.pathname}${url.search}${url.hash}`
+}
+
 /**
  * History up to and including the last prompt. A compaction saves the first
  * part of a reply while it is still running, and the stream brings that again.
@@ -152,6 +199,7 @@ export function recallPrompt(state: {
 
 export type WorkspacePanelTab =
   | 'overview'
+  | 'side-chat'
   | 'terminal'
   | 'files'
   | 'diff'
@@ -161,7 +209,13 @@ export type WorkspacePanelTab =
 
 /** Views tucked into the condensed right workspace panel's "More" menu. */
 export function isWorkspaceMoreTab(tab: WorkspacePanelTab): boolean {
-  return tab === 'overview' || tab === 'browser' || tab === 'desktop' || tab === 'artifacts'
+  return (
+    tab === 'overview' ||
+    tab === 'side-chat' ||
+    tab === 'browser' ||
+    tab === 'desktop' ||
+    tab === 'artifacts'
+  )
 }
 
 /** Label shown on the right workspace panel's More menu trigger. */
@@ -169,6 +223,8 @@ export function workspaceMoreLabel(tab: WorkspacePanelTab, artifactsCount = 0): 
   switch (tab) {
     case 'overview':
       return 'Overview'
+    case 'side-chat':
+      return 'Side chat'
     case 'browser':
       return 'Browser'
     case 'desktop':

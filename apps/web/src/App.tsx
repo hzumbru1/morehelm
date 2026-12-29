@@ -47,11 +47,19 @@ import {
   onDesktopFolderDrop,
   onDesktopMcpbOpen,
   onDesktopUpdateAvailable,
+  openPopoutWindow,
   takePendingDesktopEvents,
   type DesktopMcpbOpenDetail,
   type DesktopUpdateAvailableDetail,
 } from './desktop-bridge.js'
-import { appShortcut, withConversationParam } from './chat-behavior.js'
+import {
+  appShortcut,
+  isPopoutSearch,
+  isValidPopoutConversationId,
+  popoutConversationUrl,
+  withConversationParam,
+  withoutPopoutParam,
+} from './chat-behavior.js'
 import { sidebarComputerSummary } from './device-state.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
@@ -95,6 +103,7 @@ import {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  EmptyState,
   Popover,
   ResizeHandle,
   Tooltip,
@@ -218,6 +227,9 @@ export function App() {
   // The address then keeps naming whichever conversation is open.
   const [pendingConversationId, setPendingConversationId] = useState<string | null>(() =>
     readConversationParam(),
+  )
+  const [popoutMode, setPopoutMode] = useState<boolean>(() =>
+    isPopoutSearch(window.location.search),
   )
   const [pendingScreenshotId, setPendingScreenshotId] = useState<string | null>(() =>
     readScreenshotParam(),
@@ -511,6 +523,7 @@ export function App() {
   // from Devices or New Chat). Suppress over shared artifact deep links / library.
   useEffect(() => {
     if (!session || !termsAccepted || !devicesLoaded) return
+    if (popoutMode) return
     if (devices.length > 0) return
     if (pendingArtifactToken || pendingArtifactId || pane === 'library') return
     if (isFirstRunWizardDismissed(session.user.id)) return
@@ -524,6 +537,7 @@ export function App() {
     pendingArtifactToken,
     pendingArtifactId,
     pane,
+    popoutMode,
   ])
 
   // Probe agent health for configured remote devices so the sidebar Computers
@@ -716,7 +730,7 @@ export function App() {
     if (action === 'new-conversation') {
       handleNewConversationFromPalette()
     } else if (action === 'toggle-sidebar') {
-      handleToggleSidebar()
+      if (!popoutMode) handleToggleSidebar()
     } else if (action === 'open-settings') {
       openSettingsTab(defaultSettingsTab)
     }
@@ -1296,6 +1310,33 @@ export function App() {
     handleConversationTitleChanged(id, updated.title)
   }
 
+  async function handlePopOutConversation(conversationId: string) {
+    if (!isValidPopoutConversationId(conversationId)) return
+    if (desktopApp) {
+      try {
+        await openPopoutWindow(conversationId)
+        return
+      } catch (err: unknown) {
+        setDataError(errorMessage(err))
+        return
+      }
+    }
+    const url = popoutConversationUrl(conversationId)
+    if (!url) return
+    window.open(url, '_blank', 'noopener,width=1080,height=780')
+  }
+
+  function handleExitPopout() {
+    setPopoutMode(false)
+    setPane(null)
+    try {
+      const next = withoutPopoutParam(window.location.href, selectedConversationId)
+      window.history.replaceState(window.history.state, '', next)
+    } catch {
+      /* history is best-effort */
+    }
+  }
+
   function handleConversationProjectChanged(id: string, projectId: string | null) {
     setConversations((current) =>
       current.map((conversation) => {
@@ -1351,12 +1392,12 @@ export function App() {
   // the user cannot see (another org, deleted) is dropped silently — the
   // parameter is already out of the address bar, so nothing repeats.
   useEffect(() => {
-    if (!pendingConversationId || conversations.length === 0) return
+    if (!pendingConversationId || !devicesLoaded || loadingData) return
     if (conversations.some((conversation) => conversation.id === pendingConversationId)) {
       handleSelectConversation(pendingConversationId)
     }
     setPendingConversationId(null)
-  }, [pendingConversationId, conversations])
+  }, [pendingConversationId, conversations, devicesLoaded, loadingData])
 
   // Name the open conversation in the address bar so a reload or bookmark
   // returns to it. Waits for a pending deep link, which owns the selection.
@@ -1574,10 +1615,16 @@ export function App() {
       <SsoLinkBanner />
       <div className="shell">
       <div
-        className={sidebarCollapsed ? 'layout sidebar-collapsed' : 'layout'}
+        className={
+          popoutMode
+            ? 'layout layout-popout'
+            : sidebarCollapsed
+              ? 'layout sidebar-collapsed'
+              : 'layout'
+        }
         style={{ '--sidebar-width': `${sidebarPane.width}px` } as CSSProperties}
       >
-        {navOpen ? (
+        {!popoutMode && navOpen ? (
           <button
             type="button"
             className="sidebar-backdrop"
@@ -1586,6 +1633,7 @@ export function App() {
           />
         ) : null}
 
+        {!popoutMode ? (
         <aside
           id="workspace-sidebar"
           className={navOpen ? 'sidebar open' : 'sidebar'}
@@ -1776,6 +1824,7 @@ export function App() {
               onArchive={handleArchiveConversation}
               onRestore={handleRestoreConversation}
               onRename={handleRenameConversation}
+              onPopOut={(id) => void handlePopOutConversation(id)}
               onDelete={handleDeleteConversation}
               currentUserId={session.user.id}
               canDeleteAny={canViewAudit}
@@ -1968,8 +2017,9 @@ export function App() {
             </div>
           </div>
         </aside>
+        ) : null}
 
-        {!sidebarCollapsed ? (
+        {!popoutMode && !sidebarCollapsed ? (
           <ResizeHandle
             label="Resize workspace sidebar"
             handleProps={sidebarPane.handleProps}
@@ -2082,7 +2132,14 @@ export function App() {
                 }
                 onInitialModelConsumed={() => setPendingModelFocus(null)}
                 sidebarCollapsed={sidebarCollapsed}
-                onOpenSidebar={handleOpenSidebar}
+                onOpenSidebar={popoutMode ? undefined : handleOpenSidebar}
+                popoutMode={popoutMode}
+                onPopout={
+                  !selectedConversation.ephemeral
+                    ? () => void handlePopOutConversation(selectedConversation.id)
+                    : undefined
+                }
+                onExitPopout={popoutMode ? handleExitPopout : undefined}
                 onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
                 onOpenDevices={() => setPane('devices')}
                 onOpenResearch={() => setPane('research')}
@@ -2099,6 +2156,20 @@ export function App() {
                 desktopAvailable={desktopAvailable}
                 workspaceToggleTick={workspaceToggleTick}
               />
+            ) : popoutMode && (loadingData || pendingConversationId !== null) ? (
+              <div className="loading">Loading conversation…</div>
+            ) : popoutMode ? (
+              <div className="popout-empty-wrap">
+                <EmptyState
+                  title="Conversation unavailable"
+                  description="This conversation could not be loaded or may have been archived or deleted."
+                  action={
+                    <Button variant="primary" size="sm" onClick={handleExitPopout}>
+                      Open full workspace
+                    </Button>
+                  }
+                />
+              </div>
             ) : (
               <>
                 {pendingDroppedFolder ? (

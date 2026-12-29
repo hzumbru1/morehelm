@@ -152,6 +152,17 @@ export async function installDesktopUpdate(): Promise<void> {
   await invokeDesktop<void>('install_desktop_update')
 }
 
+/**
+ * Open a conversation in a dedicated focused desktop pop-out window
+ * (`popout-<conversationId>`), reusing the window if already open.
+ * Returns false outside the Tauri desktop shell so callers fall back to `window.open`.
+ */
+export async function openPopoutWindow(conversationId: string): Promise<boolean> {
+  if (!isMoreHelmDesktop()) return false
+  await invokeDesktop<void>('open_popout_window', { conversationId })
+  return true
+}
+
 function dispatchBufferedEvent(event: PendingDesktopEvent): void {
   if (typeof window === 'undefined' || !event || typeof event !== 'object') return
   switch (event.type) {

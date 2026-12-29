@@ -11,7 +11,7 @@
  * forking onto their own device. Hard delete allows the creator OR an
  * org owner/admin; see the DELETE route.
  */
-import { stripMemoryFences, trimChars } from '@morehelm/shared'
+import { NEXT_PROMPTS_GUIDANCE, stripMemoryFences, trimChars } from '@morehelm/shared'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {
   ChatAttachment,
@@ -86,7 +86,12 @@ import {
   thawConversation,
   waitForColdArchive,
 } from '../conversation-cold-archive.js'
-import { decodeMessageParts, encodeMessageParts, redactReplyForSharee } from '../message-parts.js'
+import {
+  decodeMessageParts,
+  decodeSuggestedPrompts,
+  encodeMessageParts,
+  redactReplyForSharee,
+} from '../message-parts.js'
 import { materializeRichArtifacts } from '../rich-artifacts.js'
 import { materializeUserMemories } from '../memories.js'
 import {
@@ -220,6 +225,8 @@ function clipAutoTitle(cleaned: string): string {
 /** Asks the answering model for the title; see {@link sanitizeModelTitle}. */
 export const CHAT_TITLE_GUIDANCE =
   '[MoreHelm chat title: at the very end of this reply, append a ```chat-title fence holding one line that names this chat: 3 to 6 words of plain text, in the language of the user, with no emoji, quotes or Markdown. Do not mention it.]'
+
+export { NEXT_PROMPTS_GUIDANCE }
 
 /**
  * A title the model wrote, safe to show as a chat name: the first line, without
@@ -511,6 +518,10 @@ export function toBranchChatMessages(
       const message = rowToMessage(row)
       const parts = decodeMessageParts(row.parts_json, row.content)
       if (parts) message.parts = parts
+      if (options.isCreator && row.role === 'assistant') {
+        const suggestedPrompts = decodeSuggestedPrompts(row.parts_json)
+        if (suggestedPrompts) message.suggestedPrompts = suggestedPrompts
+      }
       if (!options.isCreator && row.role === 'assistant') {
         Object.assign(message, redactReplyForSharee(row.content, parts))
       }
@@ -807,6 +818,8 @@ export async function insertMessage(
     parentMessageId?: string | null
     /** Ordered timeline of an assistant reply; stored capped (see message-parts.ts). */
     parts?: readonly MessagePart[]
+    /** Optional follow-up prompt suggestions stored inside `parts_json` (no DB schema bump). */
+    suggestedPrompts?: readonly string[]
     createdAt?: string
     /** False for scheduled tasks and research, which run without the person: no memories are suggested. */
     suggestMemories?: boolean
@@ -846,7 +859,9 @@ export async function insertMessage(
       message.toolName ?? null,
       message.attachments ? JSON.stringify(message.attachments) : null,
       input.parentMessageId ?? null,
-      encodeMessageParts(input.parts, message.content),
+      encodeMessageParts(input.parts, message.content, {
+        suggestedPrompts: input.suggestedPrompts,
+      }),
       message.createdAt,
     ],
   )

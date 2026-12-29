@@ -41,7 +41,7 @@ import type {
   VoiceCapabilities,
   WebSearchSettingsView,
 } from '@morehelm/shared'
-import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, isPendingMemory, modelFactsLine, modelSwitchWarning, slashCommandQuery, stripMemoryFences } from '@morehelm/shared'
+import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, isPendingMemory, modelFactsLine, modelSwitchWarning, slashCommandQuery, stripMemoryFences, stripNextPromptsBlocks } from '@morehelm/shared'
 import {
   ATTACHMENT_ACCEPT,
   ApiError,
@@ -117,6 +117,7 @@ import {
   workspaceMoreLabel,
   type WorkspacePanelTab,
 } from '../chat-behavior.js'
+import { appendSideChatToComposer } from '../side-chat.js'
 import { modelListNote } from '../device-state.js'
 import { BrandMark } from './BrandMark'
 import { DiffPreview, isDiffTool } from './DiffView.js'
@@ -152,6 +153,7 @@ import { ContextCircle } from './ContextCircle.js'
 import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
+import { SideChatPane } from './SideChatPane.js'
 import { TerminalPanel } from './Terminal.js'
 import { VoiceModeControls } from './VoiceModeControls.js'
 import {
@@ -250,6 +252,12 @@ interface ChatProps {
   sidebarCollapsed?: boolean
   /** Open or expand the left sidebar. */
   onOpenSidebar?: () => void
+  /** True when rendered in a focused standalone pop-out window (`?popout=1`). */
+  popoutMode?: boolean
+  /** Pop this conversation out into a standalone window. */
+  onPopout?: () => void
+  /** Return from standalone pop-out mode to the full workspace shell. */
+  onExitPopout?: () => void
   /** Start a brand new conversation pre-targeted at another device. */
   onStartNewChatOnDevice?: (deviceId: string) => void
   /** Open the Devices management view. */
@@ -440,6 +448,9 @@ export function Chat({
   onInitialWorkspaceTabConsumed,
   sidebarCollapsed = false,
   onOpenSidebar,
+  popoutMode = false,
+  onPopout,
+  onExitPopout,
   onStartNewChatOnDevice,
   onOpenDevices,
   onOpenResearch,
@@ -779,6 +790,10 @@ export function Chat({
   const [renameBusy, setRenameBusy] = useState(false)
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceRightTab>('overview')
+  const [sideChatMounted, setSideChatMounted] = useState(false)
+  const [liveSuggestedPrompts, setLiveSuggestedPrompts] = useState<string[]>([])
+  const [dismissedSuggestionsForId, setDismissedSuggestionsForId] = useState<string | null>(null)
+  const pendingSuggestedPromptsRef = useRef<string[]>([])
   // Saved commands each get their own shell, which stays while the panel is open.
   const [commandTerms, setCommandTerms] = useState<
     Array<{ id: string; name: string; run: number; input: string }>
@@ -789,6 +804,7 @@ export function Chat({
     if (workspaceOpen) return
     setCommandTerms([])
     setActiveTerm(null)
+    setSideChatMounted(false)
   }, [workspaceOpen])
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
@@ -823,6 +839,7 @@ export function Chat({
   })
   function openWorkspaceTab(tab: WorkspaceRightTab) {
     if (tab === 'artifacts') userClosedArtifactsRef.current = false
+    if (tab === 'side-chat') setSideChatMounted(true)
     setWorkspaceTab(tab)
     setWorkspaceOpen(true)
   }
@@ -830,6 +847,7 @@ export function Chat({
     if (workspaceTab === 'artifacts') {
       userClosedArtifactsRef.current = true
     }
+    setSideChatMounted(false)
     setWorkspaceOpen(false)
     setWorkspaceExpanded(false)
   }
@@ -839,6 +857,7 @@ export function Chat({
     lastWorkspaceToggleTickRef.current = workspaceToggleTick
     if (workspaceOpen) {
       if (workspaceTab === 'artifacts') userClosedArtifactsRef.current = true
+      setSideChatMounted(false)
       setWorkspaceOpen(false)
       setWorkspaceExpanded(false)
     } else {
@@ -846,6 +865,46 @@ export function Chat({
       setWorkspaceOpen(true)
     }
   }, [workspaceToggleTick, workspaceOpen, workspaceTab])
+  function handleToggleSideChat() {
+    if (workspaceOpen && workspaceTab === 'side-chat') {
+      setSideChatMounted(false)
+      setWorkspaceOpen(false)
+      setWorkspaceExpanded(false)
+      return
+    }
+    setSideChatMounted(true)
+    setWorkspaceTab('side-chat')
+    setWorkspaceOpen(true)
+  }
+  function handleCloseSideChat() {
+    setSideChatMounted(false)
+    if (workspaceTab === 'side-chat') {
+      setWorkspaceOpen(false)
+      setWorkspaceExpanded(false)
+    }
+  }
+  function handleInsertFromSideChat(replyText: string) {
+    setInput((current) => appendSideChatToComposer(current, replyText))
+    requestAnimationFrame(() => {
+      const box = composerRef.current
+      box?.focus()
+      box?.setSelectionRange(box.value.length, box.value.length)
+    })
+  }
+  function handleSelectSuggestedPrompt(promptText: string, messageId: string) {
+    setDismissedSuggestionsForId(messageId)
+    setLiveSuggestedPrompts([])
+    pendingSuggestedPromptsRef.current = []
+    setInput((current) => {
+      const trimmed = current.trimEnd()
+      return trimmed ? `${trimmed}\n\n${promptText}` : promptText
+    })
+    requestAnimationFrame(() => {
+      const box = composerRef.current
+      box?.focus()
+      box?.setSelectionRange(box.value.length, box.value.length)
+    })
+  }
   function handleOpenArtifact(artifact: Artifact) {
     userClosedArtifactsRef.current = false
     setSelectedArtifactId(artifact.id)
@@ -1062,7 +1121,7 @@ export function Chat({
       if (msg && msg.role === 'assistant' && !msg.rewound && msg.content.trim().length > 0) {
         const trimmed = msg.content.trim()
         const prev = stableVoiceMessageRef.current
-        const content = stripMemoryFences(msg.content)
+        const content = stripNextPromptsBlocks(stripMemoryFences(msg.content))
         if (prev && prev.turnSeq === turnSeqRef.current && prev.content === trimmed) {
           return { id: prev.id, content }
         }
@@ -1107,6 +1166,9 @@ export function Chat({
     setComputerApproval(null)
     setComputerApprovalNotice('')
     setUsage(null)
+    setLiveSuggestedPrompts([])
+    setDismissedSuggestionsForId(null)
+    pendingSuggestedPromptsRef.current = []
     setLastContext(null)
     setLiveContext(null)
     setCompacting(false)
@@ -1124,6 +1186,10 @@ export function Chat({
     setEnabledConnectors(conversation.enabledConnectors ?? [])
     setWorkspaceOpen(false)
     setWorkspaceExpanded(false)
+    setSideChatMounted(false)
+    setLiveSuggestedPrompts([])
+    setDismissedSuggestionsForId(null)
+    pendingSuggestedPromptsRef.current = []
     setSelectedArtifactId(null)
     userClosedArtifactsRef.current = false
     messagesHydratedForConvRef.current = null
@@ -1902,6 +1968,8 @@ export function Chat({
 
     const parts = replyRef.current.parts
     const content = timelineText(parts)
+    const suggestedPrompts = pendingSuggestedPromptsRef.current
+    pendingSuggestedPromptsRef.current = []
     replyRef.current = EMPTY_REPLY_TIMELINE
     setLiveParts([])
     if (content.trim().length > 0 || timelineHasSteps(parts)) {
@@ -1911,6 +1979,7 @@ export function Chat({
         role: 'assistant',
         content,
         parts: [...parts],
+        ...(suggestedPrompts.length > 0 ? { suggestedPrompts } : {}),
         createdAt: new Date().toISOString(),
       }
       setMessages((current) => [...current, message])
@@ -2001,10 +2070,19 @@ export function Chat({
           setLiveContext({ used: event.usage.contextUsed, size: event.usage.contextSize })
         }
         break
-      case 'done':
+      case 'done': {
+        const nextPrompts = Array.isArray(event.suggestedPrompts)
+          ? event.suggestedPrompts.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          : []
+        pendingSuggestedPromptsRef.current = nextPrompts
+        setLiveSuggestedPrompts(nextPrompts)
+        setDismissedSuggestionsForId(null)
         finishRun()
         break
+      }
       case 'error':
+        pendingSuggestedPromptsRef.current = []
+        setLiveSuggestedPrompts([])
         setError(event.message)
         finishRun()
         break
@@ -2394,6 +2472,9 @@ export function Chat({
     setComputerApproval(null)
     setComputerApprovalNotice('')
     setUsage(null)
+    setLiveSuggestedPrompts([])
+    setDismissedSuggestionsForId(null)
+    pendingSuggestedPromptsRef.current = []
     // Clear the previous run's live reading immediately (including in
     // ephemeral chats) and advance the context-fetch generation so a
     // slow post-run fetch from an earlier run can never clobber this one.
@@ -2666,7 +2747,7 @@ export function Chat({
 
   /** One stretch of an assistant reply's text, with its artifact cards. */
   function renderReplyText(reply: string, messageId: string, artifactOffset: number) {
-    const source = stripMemoryFences(reply)
+    const source = stripNextPromptsBlocks(stripMemoryFences(reply))
     if (!source.trim()) return null
     return (
       <div className="msg-content msg-markdown">
@@ -2961,6 +3042,8 @@ export function Chat({
     (device?.kind === 'open-terminal' || device?.kind === 'local')
   const canShowFilesTab = Boolean(device && (filesAvailable || device.kind === 'open-terminal'))
   const canShowDiffTab = Boolean(device && (device.kind === 'open-terminal' || device.kind === 'local'))
+  const canUseSideChat = Boolean(!conversation.ephemeral && !conversation.sharedWithMe && device)
+  const sideChatEphemeralAllowed = orgGovernance?.allowEphemeralChats !== false
 
   const canBindWorkingFolder = Boolean(
     !conversation.ephemeral &&
@@ -3116,7 +3199,7 @@ export function Chat({
     >
       <header className="chat-topbar">
         <div className="chat-topbar-left">
-          {onOpenSidebar ? (
+          {onOpenSidebar && !popoutMode ? (
             <Tooltip content="Open sidebar" side="bottom">
               <button
                 type="button"
@@ -3183,6 +3266,44 @@ export function Chat({
         </div>
 
         <div className="chat-topbar-right">
+          {popoutMode && onExitPopout ? (
+            <Button variant="secondary" size="sm" onClick={onExitPopout}>
+              Open full workspace
+            </Button>
+          ) : null}
+
+          {canUseSideChat ? (
+            <Tooltip content="Open side chat scratchpad (temporary aside thread)" side="bottom">
+              <button
+                type="button"
+                className={
+                  workspaceOpen && workspaceTab === 'side-chat'
+                    ? 'chat-topbar-btn active'
+                    : 'chat-topbar-btn'
+                }
+                aria-label="Side chat"
+                aria-pressed={workspaceOpen && workspaceTab === 'side-chat'}
+                onClick={handleToggleSideChat}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="17"
+                  height="17"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  <path d="M9 10h6" />
+                </svg>
+                <span className="chat-topbar-label">Side chat</span>
+              </button>
+            </Tooltip>
+          ) : null}
+
           <DropdownMenu
             align="end"
             side="bottom"
@@ -3238,6 +3359,11 @@ export function Chat({
                 onSelect={() => setProjectDialogOpen(true)}
               >
                 Project{activeProjectName ? `: ${activeProjectName}` : '…'}
+              </DropdownMenuItem>
+            ) : null}
+            {!conversation.ephemeral && !popoutMode && onPopout ? (
+              <DropdownMenuItem onSelect={onPopout}>
+                Pop out window
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuSeparator />
@@ -3477,7 +3603,11 @@ export function Chat({
                   <div className="chat-msg-actions">
                     {message.content.trim() ? (
                       <CopyButton
-                        text={message.role === 'assistant' ? stripMemoryFences(message.content) : message.content}
+                        text={
+                          message.role === 'assistant'
+                            ? stripNextPromptsBlocks(stripMemoryFences(message.content))
+                            : message.content
+                        }
                         label={message.role === 'user' ? 'message' : 'reply'}
                       />
                     ) : null}
@@ -3490,7 +3620,9 @@ export function Chat({
                         onClick={() => {
                           const selected = selectedReply()
                           quoteReply(
-                            selected?.messageId === message.id ? selected.text : stripMemoryFences(message.content),
+                            selected?.messageId === message.id
+                              ? selected.text
+                              : stripNextPromptsBlocks(stripMemoryFences(message.content)),
                           )
                         }}
                       >
@@ -3613,7 +3745,7 @@ export function Chat({
                   <div className={message.role === 'assistant' ? 'msg-content msg-markdown' : 'msg-content'}>
                     {message.role === 'assistant' ? (
                       <MarkdownView
-                        source={stripMemoryFences(message.content)}
+                        source={stripNextPromptsBlocks(stripMemoryFences(message.content))}
                         artifacts={artifacts}
                         activeArtifactId={
                           workspaceOpen && workspaceTab === 'artifacts' ? selectedArtifactId : null
@@ -3684,6 +3816,43 @@ export function Chat({
                   </div>
                 ) : null}
                 {message.role === 'assistant' ? renderSources(message.parts) : null}
+                {(() => {
+                  const isLatestAssistant =
+                    messageIndex === messages.length - 1 &&
+                    message.role === 'assistant' &&
+                    !message.rewound &&
+                    !running &&
+                    !conversation.sharedWithMe &&
+                    !conversation.archivedAt &&
+                    !conversation.ephemeral
+                  if (!isLatestAssistant || dismissedSuggestionsForId === message.id) return null
+                  const suggestions =
+                    message.suggestedPrompts && message.suggestedPrompts.length > 0
+                      ? message.suggestedPrompts
+                      : liveSuggestedPrompts
+                  if (suggestions.length === 0) return null
+                  return (
+                    <div
+                      className="msg-suggested-prompts"
+                      role="group"
+                      aria-label="Suggested follow-up prompts"
+                    >
+                      <span className="msg-suggested-label">Suggested next</span>
+                      <div className="msg-suggested-list">
+                        {suggestions.slice(0, 3).map((promptText) => (
+                          <button
+                            key={promptText}
+                            type="button"
+                            className="msg-suggested-chip"
+                            onClick={() => handleSelectSuggestedPrompt(promptText, message.id)}
+                          >
+                            {promptText}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })()}
                 {(changesUnder.get(message.id) ?? []).map((checkpoint) => (
                   <ReplyChangesCard
                     key={checkpoint.id}
@@ -4623,6 +4792,19 @@ export function Chat({
                     </span>
                   ) : null}
                 </DropdownMenuItem>
+                {canUseSideChat ? (
+                  <DropdownMenuItem
+                    className={workspaceTab === 'side-chat' ? 'workspace-more-item active' : 'workspace-more-item'}
+                    onSelect={() => openWorkspaceTab('side-chat')}
+                  >
+                    <span>Side chat</span>
+                    {workspaceTab === 'side-chat' ? (
+                      <span className="workspace-more-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                  </DropdownMenuItem>
+                ) : null}
                 {browserAvailable && device ? (
                   <DropdownMenuItem
                     className={workspaceTab === 'browser' ? 'workspace-more-item active' : 'workspace-more-item'}
@@ -4691,6 +4873,18 @@ export function Chat({
           </div>
 
           <div className="workspace-sidepanel-body">
+            {sideChatMounted && canUseSideChat ? (
+              <div className="side-chat-slot" hidden={workspaceTab !== 'side-chat'}>
+                <SideChatPane
+                  key={`side-chat-${conversation.id}`}
+                  conversation={conversation}
+                  device={device}
+                  ephemeralAllowed={sideChatEphemeralAllowed}
+                  onInsertIntoComposer={handleInsertFromSideChat}
+                  onClose={handleCloseSideChat}
+                />
+              </div>
+            ) : null}
             {device && terminalAvailable
               ? commandTerms.map((term) => (
                   <div
@@ -4883,7 +5077,7 @@ export function Chat({
                 device={device}
                 onClose={() => setWorkspaceOpen(false)}
               />
-            ) : (
+            ) : workspaceTab === 'side-chat' ? null : (
               <ArtifactsPanel
                 artifacts={artifacts}
                 selectedArtifactId={selectedArtifactId}

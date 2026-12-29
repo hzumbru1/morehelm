@@ -44,6 +44,8 @@ import {
   type KnowledgeEntry,
   stripMemoryFences,
   createChatTitleFilter,
+  createNextPromptsFilter,
+  NEXT_PROMPTS_GUIDANCE,
   type KnowledgeScope,
   type KnowledgeSecondaryMode,
   type ReplyTimeline,
@@ -315,6 +317,10 @@ interface RunState {
   autoTitleInitial: string | null
   /** Hides the reply's chat-title block before anything stores or streams it. */
   titleFilter: ReturnType<typeof createChatTitleFilter>
+  /** Hides the reply's optional closing next-prompts block before storing or streaming. */
+  nextPromptsFilter: ReturnType<typeof createNextPromptsFilter>
+  /** Sanitized follow-up prompt suggestions parsed from the closing block. */
+  suggestedPrompts: string[]
   /** The cleaned title from that block, when the model wrote one. */
   modelTitle: string | null
   titlePrefix: string
@@ -1001,12 +1007,17 @@ export function registerChatRoutes(
       // deferred while an artifact fence stayed open until run end.
       let leafAdvanced = false
       const parts = markOwnerOnlyParts(state.timeline.parts, state.ownerOnlyCalls)
+      const suggestedPrompts =
+        state.outcome !== 'cancelled' && state.outcome !== 'failed' && state.suggestedPrompts.length > 0
+          ? state.suggestedPrompts
+          : undefined
       if (state.assistantText.length > 0 || timelineHasSteps(parts)) {
         const assistantMsg = await insertMessage(db, {
           conversationId: state.conversationId,
           role: 'assistant',
           content: state.assistantText,
           parts,
+          suggestedPrompts,
           suggestMemories: state.scheduledTaskName === null,
           parentMessageId: state.activeLeafMessageId,
         })
@@ -1297,9 +1308,11 @@ export function registerChatRoutes(
       })
   }
 
-  /** Text the title filter still holds goes out before the reply ends. */
+  /** Text the reply metadata filters still hold goes out before the reply ends. */
   function flushTitleFilter(state: RunState): void {
-    const text = state.titleFilter.flush()
+    const flushedPrompts = state.nextPromptsFilter.flush()
+    const throughTitle = flushedPrompts ? state.titleFilter(flushedPrompts) : ''
+    const text = throughTitle + state.titleFilter.flush()
     if (!text) return
     const event: StreamEvent = { type: 'message.delta', text }
     state.events.push(event)
@@ -1311,13 +1324,23 @@ export function registerChatRoutes(
   function emitInto(state: RunState, event: StreamEvent): void {
     if (state.finished) return
     if (event.type === 'message.delta') {
-      const text = state.titleFilter(event.text)
+      const afterPrompts = state.nextPromptsFilter(event.text)
+      if (!afterPrompts) return
+      const text = state.titleFilter(afterPrompts)
       if (!text) return
       event = { ...event, text }
     } else if (event.type === 'done' || event.type === 'error') {
       flushTitleFilter(state)
     }
     let eventToEmit: StreamEvent = event
+    if (
+      event.type === 'done' &&
+      state.outcome !== 'cancelled' &&
+      state.outcome !== 'failed' &&
+      state.suggestedPrompts.length > 0
+    ) {
+      eventToEmit = { type: 'done', suggestedPrompts: state.suggestedPrompts }
+    }
     if (event.type === 'permission.request') {
       // A permission request also precedes execution (the agent waits
       // for the answer), so it is a second capture point for the same
@@ -2700,6 +2723,16 @@ export function registerChatRoutes(
               content: CHAT_TITLE_GUIDANCE,
             }]
           : []),
+        ...(!input.scheduledTaskName
+          ? [{
+              id: 'next-prompts-guidance',
+              label: 'Suggested follow-ups guidance',
+              kind: 'guidance' as const,
+              placement: 'preamble' as const,
+              order: 48,
+              content: NEXT_PROMPTS_GUIDANCE,
+            }]
+          : []),
         ...(computerUseEnabled
           ? [{
               id: 'computer-use-guidance',
@@ -3170,6 +3203,10 @@ export function registerChatRoutes(
         titleFilter: createChatTitleFilter((body) => {
           state.modelTitle = sanitizeModelTitle(body)
         }),
+        nextPromptsFilter: createNextPromptsFilter((prompts) => {
+          state.suggestedPrompts = prompts
+        }),
+        suggestedPrompts: [],
         modelTitle: null,
         titlePrefix: input.titlePrefix ?? '',
         finished: false,

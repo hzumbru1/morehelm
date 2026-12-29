@@ -158,6 +158,7 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .permission("allow-set-desktop-shortcuts")
         .permission("allow-reset-desktop-shortcuts")
         .permission("allow-take-pending-desktop-events")
+        .permission("allow-open-popout-window")
 }
 
 /// Register a runtime Tauri capability granting ONLY the 3 local-agent
@@ -2091,6 +2092,7 @@ mod tests {
                 "set_desktop_shortcuts",
                 "reset_desktop_shortcuts",
                 "take_pending_desktop_events",
+                "open_popout_window",
             ] {
                 assert!(
                     authority.resolve_access(cmd, "main", "main", &origin).is_some(),
@@ -2123,6 +2125,7 @@ mod tests {
             "set_autostart_enabled",
             "set_desktop_shortcuts",
             "take_pending_desktop_events",
+            "open_popout_window",
         ] {
             assert!(
                 authority.resolve_access(cmd, "main", "main", &foreign).is_none(),

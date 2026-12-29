@@ -262,6 +262,20 @@ a {
   display: none;
 }
 
+.layout.layout-popout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.popout-empty-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pane-pad-y) var(--pane-pad-x);
+  background: var(--bg);
+}
+
 @media (max-width: 1040px) and (min-width: 761px) {
   .layout {
     grid-template-columns: clamp(210px, var(--sidebar-width), 36vw) 6px minmax(0, 1fr);

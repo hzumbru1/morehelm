@@ -216,6 +216,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+.chat-topbar-label {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .chat-topbar-label {
+    display: none;
+  }
+}
+
 /* Centered New Chat landing canvas. */
 .new-chat-canvas {
   flex: 1;
@@ -1052,6 +1064,218 @@
   font-size: 11px;
   color: var(--muted);
   flex: none;
+}
+
+/* Suggested follow-up prompt chips beneath the latest idle assistant reply. */
+.msg-suggested-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: var(--space-3);
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+
+.msg-suggested-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.msg-suggested-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--btn-gap);
+  min-width: 0;
+}
+
+.msg-suggested-chip {
+  max-width: 100%;
+  justify-content: flex-start;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--layer-01);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.msg-suggested-chip:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.msg-suggested-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* Side chat scratchpad pane inside the right workspace panel. */
+.side-chat-slot {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-chat-slot[hidden] {
+  display: none;
+}
+
+.side-chat-pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.side-chat-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--btn-gap);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--layer-01);
+}
+
+.side-chat-head-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.side-chat-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.side-chat-meta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--btn-gap);
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg);
+  min-width: 0;
+}
+
+.side-chat-meta-text {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.side-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.side-chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.side-chat-msg-user {
+  background: var(--layer-01);
+  border-left: 3px solid var(--accent);
+}
+
+.side-chat-msg-assistant {
+  background: var(--bg);
+  border-color: var(--border-hairline);
+}
+
+.side-chat-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.side-chat-msg-role {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.side-chat-msg-body {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.side-chat-msg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--btn-gap);
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.side-chat-thinking {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.side-chat-permission {
+  flex: none;
+}
+
+.side-chat-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--layer-01);
+}
+
+.side-chat-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--btn-gap);
 }
 
 .message.user .msg-content {
