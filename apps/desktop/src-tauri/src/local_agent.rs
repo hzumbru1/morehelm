@@ -207,6 +207,11 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .permission("allow-reset-desktop-shortcuts")
         .permission("allow-take-pending-desktop-events")
         .permission("allow-open-popout-window")
+        .permission("allow-get-offline-speech-status")
+        .permission("allow-transcribe-offline-audio")
+        .permission("allow-prepare-offline-speech-model")
+        .permission("allow-set-active-runs-count")
+        .permission("allow-list-wsl-distros")
 }
 
 /// Register a runtime Tauri capability granting ONLY the 3 local-agent
@@ -2528,6 +2533,11 @@ mod tests {
                 "reset_desktop_shortcuts",
                 "take_pending_desktop_events",
                 "open_popout_window",
+                "get_offline_speech_status",
+                "transcribe_offline_audio",
+                "prepare_offline_speech_model",
+                "set_active_runs_count",
+                "list_wsl_distros",
             ] {
                 assert!(
                     authority.resolve_access(cmd, "main", "main", &origin).is_some(),
@@ -2561,10 +2571,23 @@ mod tests {
             "set_desktop_shortcuts",
             "take_pending_desktop_events",
             "open_popout_window",
+            "get_offline_speech_status",
+            "transcribe_offline_audio",
+            "prepare_offline_speech_model",
+            "set_active_runs_count",
+            "list_wsl_distros",
         ] {
             assert!(
                 authority.resolve_access(cmd, "main", "main", &foreign).is_none(),
                 "{cmd} must be denied on foreign origin"
+            );
+            assert!(
+                authority
+                    .resolve_access(cmd, "popout-conv-1", "popout-conv-1", &tauri::ipc::Origin::Remote {
+                        url: Url::parse("https://hub.example.ts.net/").unwrap(),
+                    })
+                    .is_none(),
+                "{cmd} must be denied on non-main popout windows"
             );
         }
 

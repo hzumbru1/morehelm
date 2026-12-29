@@ -20,7 +20,12 @@
     "allow-get-desktop-shortcuts",
     "allow-set-desktop-shortcuts",
     "allow-reset-desktop-shortcuts",
-    "allow-take-pending-desktop-events"
+    "allow-take-pending-desktop-events",
+    "allow-get-offline-speech-status",
+    "allow-transcribe-offline-audio",
+    "allow-prepare-offline-speech-model",
+    "allow-set-active-runs-count",
+    "allow-list-wsl-distros"
   ],
   "windows": ["main"]
 }

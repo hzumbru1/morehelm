@@ -25,6 +25,25 @@ use crate::updater::{
 };
 
 const TRAY_ID: &str = "main";
+/// Backoff delays (seconds) when recovering a Linux tray icon whose
+/// StatusNotifierHost was not yet registered at autostart login.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const TRAY_RECOVERY_DELAYS_SECS: &[u64] = &[2, 4, 8, 15, 30];
+
+/// Return the retry delay for Linux tray host recovery attempt `attempt`,
+/// or `None` once the bounded retry schedule is exhausted.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn next_tray_retry_delay(attempt: usize) -> Option<std::time::Duration> {
+    TRAY_RECOVERY_DELAYS_SECS
+        .get(attempt)
+        .copied()
+        .map(std::time::Duration::from_secs)
+}
+
+/// True when the primary tray icon is currently registered with the OS.
+pub fn has_tray_icon(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY_ID).is_some()
+}
 /// Win32 `HKEY_CURRENT_USER` predefined handle (`(HKEY)(ULONG_PTR)((LONG)0x80000001)`),
 /// sign-extended to `0xFFFF_FFFF_8000_0001` on 64-bit Windows.
 pub const WINDOWS_HKEY_CURRENT_USER: isize = (0x8000_0001u32 as i32) as isize;
@@ -316,6 +335,9 @@ pub fn refresh_tray_icon_for_theme(app: &AppHandle) {
 }
 
 pub fn build_tray(app: &AppHandle) -> Result<(), String> {
+    if app.tray_by_id(TRAY_ID).is_some() {
+        return Ok(());
+    }
     let menu = build_tray_menu(app)?;
     let platform = current_tray_platform();
     let light_theme = windows_system_uses_light_theme();
@@ -390,7 +412,7 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
                     }
                 });
             }
-            "quit" => app.exit(0),
+            "quit" => crate::request_quit_with_active_run_guard(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -406,6 +428,50 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
         .build(app)
         .map_err(|e| format!("cannot build tray icon: {e}"))?;
     Ok(())
+}
+
+/// Build the system tray icon, with non-fatal Linux StatusNotifierHost retry
+/// recovery so autostarting before the desktop panel registers its D-Bus tray
+/// watcher neither crashes startup nor permanently loses the tray icon.
+pub fn build_tray_with_linux_recovery(app: &AppHandle) -> Result<(), String> {
+    match build_tray(app) {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "linux")]
+        Err(err) => {
+            eprintln!(
+                "[morehelm-desktop] tray host not ready at startup ({err}); scheduling Linux tray recovery"
+            );
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut attempt = 0usize;
+                while let Some(delay) = next_tray_retry_delay(attempt) {
+                    tokio::time::sleep(delay).await;
+                    if handle.tray_by_id(TRAY_ID).is_some() {
+                        return;
+                    }
+                    match build_tray(&handle) {
+                        Ok(()) => {
+                            eprintln!(
+                                "[morehelm-desktop] Linux tray icon recovered on attempt {}",
+                                attempt + 1
+                            );
+                            return;
+                        }
+                        Err(retry_err) => {
+                            eprintln!(
+                                "[morehelm-desktop] Linux tray recovery attempt {} deferred: {retry_err}",
+                                attempt + 1
+                            );
+                        }
+                    }
+                    attempt += 1;
+                }
+            });
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -488,5 +554,15 @@ mod tests {
         assert_eq!(WINDOWS_HKEY_CURRENT_USER as i32, 0x8000_0001u32 as i32);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(WINDOWS_HKEY_CURRENT_USER as u64, 0xFFFF_FFFF_8000_0001u64);
+    }
+
+    #[test]
+    fn linux_tray_recovery_backoff_is_bounded_and_monotonic() {
+        assert_eq!(next_tray_retry_delay(0), Some(std::time::Duration::from_secs(2)));
+        assert_eq!(next_tray_retry_delay(1), Some(std::time::Duration::from_secs(4)));
+        assert_eq!(next_tray_retry_delay(2), Some(std::time::Duration::from_secs(8)));
+        assert_eq!(next_tray_retry_delay(3), Some(std::time::Duration::from_secs(15)));
+        assert_eq!(next_tray_retry_delay(4), Some(std::time::Duration::from_secs(30)));
+        assert_eq!(next_tray_retry_delay(5), None);
     }
 }

@@ -20,6 +20,11 @@ fn main() {
         "set_desktop_shortcuts",
         "reset_desktop_shortcuts",
         "take_pending_desktop_events",
+        "get_offline_speech_status",
+        "transcribe_offline_audio",
+        "prepare_offline_speech_model",
+        "set_active_runs_count",
+        "list_wsl_distros",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
         .expect("failed to run tauri-build");

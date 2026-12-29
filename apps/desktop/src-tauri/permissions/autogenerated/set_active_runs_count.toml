@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-active-runs-count"
+description = "Enables the set_active_runs_count command without any pre-configured scope."
+commands.allow = ["set_active_runs_count"]
+
+[[permission]]
+identifier = "deny-set-active-runs-count"
+description = "Denies the set_active_runs_count command without any pre-configured scope."
+commands.deny = ["set_active_runs_count"]
