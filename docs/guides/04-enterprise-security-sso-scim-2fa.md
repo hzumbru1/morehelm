@@ -8,7 +8,7 @@
 
 MoreHelm enforces three workspace roles:
 - **Owner:** Full control over instance settings, OIDC, SCIM tokens, governance, legal settings, and member roles.
-- **Admin:** Manage devices, org MCPs/skills/plugins, invites, diagnostics, and governance.
+- **Admin:** Manage devices, org MCPs/skills/plugins, OAuth apps, invites, diagnostics, and governance.
 - **Member:** Use paired devices, chats, projects, research, artifacts, and approved org tools.
 
 1. Open **Settings** (bottom-left sidebar footer) → **People**.
@@ -27,13 +27,13 @@ Configure organization-wide guardrails, data retention, and real-time security t
 ![Settings Workspace Governance panel showing Org System Prompt, retention, tool guardrails, and SIEM webhooks](images/11-settings-governance.png)
 
 ### What You Can Enforce Here
-- **Mandatory Org Instructions:** Prepend non-overridable corporate policy instructions (e.g. PII handling, compliance reminders, coding standards) to every standard and ephemeral workspace conversation.
-- **Feature & Model Guardrails:** Toggle desktop Computer Use, ephemeral/temporary chats, org-internal artifact share links, or **Require SSO login**, restrict **Allowed models**, and set a **Per-user monthly token limit**.
+- **Mandatory Org Instructions:** Prepend non-overridable corporate policy instructions (e.g. PII handling, compliance reminders, coding standards) to every standard and private workspace conversation.
+- **Feature & Model Guardrails:** Toggle desktop Computer Use, private/temporary chats, org-internal artifact share links, or **Require SSO login**, restrict **Allowed models**, and set a **Per-user monthly token limit**.
 - **Conversation Retention (Cold Archival & Compression — Never Deletion):** Off by default (`1–3650` days; blank = off). When enabled, MoreHelm archives and gzip-compresses conversations inactive longer than the configured window on a daily schedule — or on demand via **Compress inactive conversations now** — and **never deletes** chats, rich artifacts, or cross-chat memories. Artifacts, org share links, usage records, and cross-chat memories remain fully intact the whole time; compressed chats stay in the sidebar list with a **compressed** badge and restore losslessly (messages, attachments, and checkpoints included) the moment you open, export, fork, or prompt them. Explicit user deletion still deletes a conversation permanently (compressed copy included). Full details: [`docs/retention.md`](../retention.md).
 - **Signed SIEM Webhook (Durable Outbox):** Stream security and admin events (`login`, `legal_accept`, `scim_user_deactivated`, `totp_enabled`, `governance_updated`, etc.) to Splunk, Datadog, Sentinel, or an internal collector over HTTPS, signed with **HMAC-SHA256** (`X-MoreHelm-Signature`). Events wait in a durable per-workspace outbox (up to 500 events) with ordered, rate-limited backoff and live delivery stats so collector outages or hub restarts do not silently drop events.
 - **Audit Log & CSV Export:** Switch to **Settings → Workspace → Audit log** to inspect events live or download a full CSV export for compliance audits.
 
-> **Privacy guarantee:** Raw user prompts, passwords, API keys, and private tokens are **never** written to `audit_events` or SIEM payloads.
+> **Privacy guarantee:** Raw user prompts, passwords, API keys, Agent Browser frames/inputs, and private tokens are **never** written to `audit_events` or SIEM payloads.
 
 ---
 
@@ -44,13 +44,13 @@ Configure organization-wide guardrails, data retention, and real-time security t
 2. Enter your Identity Provider's **Issuer URL**, **Client ID**, and **Client Secret** (Okta, Microsoft Entra ID, Google Workspace, Authentik, Keycloak, etc.).
 3. Register the exact redirect URI in your IdP:
    ```text
-   https://<your-morehelm-domain>/api/auth/oidc/callback
+   https://morehelm.example.com/api/auth/oidc/callback
    ```
 4. Ensure `TRUST_PROXY=1` and `PUBLIC_URL=https://...` are set on the server so session cookies are issued securely behind your reverse proxy.
 
 ### Configuring SCIM 2.0 Automated Provisioning & Instant Offboarding
 1. Open **Settings → Workspace → SCIM 2.0**.
-2. Copy the **SCIM 2.0 Base URL** (`https://<your-morehelm-domain>/api/scim/v2`).
+2. Copy the **SCIM 2.0 Base URL** (`https://morehelm.example.com/api/scim/v2`).
 3. Enter a descriptive token label (e.g., `Okta Production` or `Entra ID`), confirm it is you — your password, plus a two-factor code when you have one, or a sign-in from the last 10 minutes for an SSO account — and click **Create bearer token**. A signed-in session on its own is not enough to mint a credential that can provision and deprovision people.
 
 ![Settings SCIM 2.0 provisioning panel with Base URL and bearer token creation](images/12-settings-scim.png)
@@ -62,7 +62,7 @@ Configure organization-wide guardrails, data retention, and real-time security t
 
 Removing someone in **Settings → People** and deprovisioning them over SCIM run the same cleanup, scoped to that workspace so their other workspaces aren't touched:
 
-- **Live work stops.** Runs in flight are cancelled, runs still starting up never start, and temporary chats are wiped from memory.
+- **Live work stops.** Runs in flight are cancelled, runs still starting up never start, active Agent Browser sessions are closed, and private chats are wiped from memory.
 - **Devices are severed.** Machines they registered are disconnected and their stored Open Terminal and local-provider credentials are deleted, so rejoining later means setting the machine up again rather than reconnecting it in one click. Copies of credentials that were already delivered into a machine's own config can't be recalled while it's severed; MoreHelm keeps the delivery record so they can be removed if the machine is ever set up again.
 - **Authority they handed out expires with them.** Unused invite links they created stop working, and SCIM tokens they created are revoked — the token's plaintext was shown to its creator once, so a departed admin may still hold a copy. If that admin set up your IdP integration, provisioning pauses until a remaining owner or admin creates a replacement token and updates the IdP. The audit log records how many invites, tokens, devices and runs each removal affected.
 
@@ -78,10 +78,10 @@ Workspace owners and instance admins are the exception SCIM can't touch. An IdP 
 
 Every password-authenticated user can protect their account with standard **RFC 6238 TOTP 2FA** (1Password, Google Authenticator, Authy, Apple Passwords) plus single-use recovery codes.
 
-1. Click your **Account** profile row at the bottom-left of the sidebar.
+1. Click your **Account** profile row at the bottom-left of the sidebar (or open **Settings → Account**), then select the **Security & sessions** sub-tab.
 2. Under **Two-factor authentication (TOTP)**, enter your **Current password** and click **Set up two-factor authentication**.
 
-![Account security panel showing Change Password, TOTP 2FA setup key/URI, and active sessions](images/13-account-totp-security.png)
+![Settings Account Security and sessions panel showing Change Password, TOTP 2FA setup key/URI, and active sessions](images/13-account-totp-security.png)
 
 3. Add the Base32 secret key (or `otpauth://totp/...` URI) to your authenticator app, enter the generated 6-digit code, and click **Verify & enable 2FA**.
 4. Save the one-time **Recovery codes** in your password manager (they are shown once and stored hashed on the server).
@@ -89,4 +89,4 @@ Every password-authenticated user can protect their account with standard **RFC 
 
 ---
 
-**Previous:** [← 03 — Org-Managed MCPs, Skills & Plugin Bundles](03-mcps-skills-and-plugins.md) · **Next:** [05 — AI Environment & Security Advisor + Troubleshooting →](05-ai-environment-advisor-and-troubleshooting.md)
+**Previous:** [← 03 — Subscriptions, Apps, Org MCPs, Skills & Plugin Bundles](03-mcps-skills-and-plugins.md) · **Next:** [05 — AI Environment & Security Advisor + Troubleshooting →](05-ai-environment-advisor-and-troubleshooting.md)

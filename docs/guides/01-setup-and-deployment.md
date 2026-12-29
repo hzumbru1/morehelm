@@ -1,6 +1,6 @@
 # 01 — Setup, Deployment & Connecting Devices
 
-> **Jump to:** [Deployment options](#1-deployment-options) · [First-run sign-in & Legal Gate](#2-first-run-sign-in--legal-acceptance-gate) · [Connect your first computer](#3-connect-your-first-computer) · [Verify health with `doctor`](#4-verify-your-deployment-with-doctor)
+> **Jump to:** [Deployment options](#1-deployment-options) · [First-run sign-in & Legal Gate](#2-first-run-sign-in--legal-acceptance-gate) · [Connect your first computer](#3-connect-your-first-computer) · [Device privacy, sharing & shared workspace models](#4-device-privacy-sharing--shared-workspace-models) · [Verify health with `doctor`](#5-verify-your-deployment-with-doctor)
 
 ---
 
@@ -20,7 +20,7 @@ The repository root includes [`docker-compose.yml`](../../docker-compose.yml) (M
 
 ```sh
 cp .env.example .env
-# Set POSTGRES_PASSWORD and INSTANCE_SECRET_KEY (openssl rand -hex 32) in .env
+# Set POSTGRES_PASSWORD, INSTANCE_SECRET_KEY (openssl rand -hex 32), and PUBLIC_URL in .env
 npm run doctor
 docker compose up -d --build
 curl -fsS http://127.0.0.1:8787/health
@@ -45,28 +45,34 @@ MoreHelm ships two ready-to-paste Compose packs in [`deploy/hexos/`](../../deplo
    ```sh
    openssl rand -hex 32
    ```
-4. Paste the key into `INSTANCE_SECRET_KEY`, set `PUBLIC_URL=https://morehelm.your-domain.com` and `TRUST_PROXY=1`, and deploy the Compose stack.
+4. Paste the key into `INSTANCE_SECRET_KEY`, set `PUBLIC_URL=https://morehelm.example.com` and `TRUST_PROXY=1`, and deploy the Compose stack.
 
 ### Option C — Native Per-User Installers (macOS, Linux, Windows)
-Install a complete **hub** (MoreHelm server + Open Terminal + persistent PGlite + user service) or a **node** (remote Open Terminal device host) with zero `sudo` required using [`scripts/install/`](../../scripts/install/README.md):
+Install a complete **hub** (MoreHelm server + Open Terminal + persistent PGlite + user service) or a **node** (remote Open Terminal device host) using [`scripts/install/`](../../scripts/install/README.md). Agents always run under your normal user account — never elevated.
 
-**macOS / Linux:**
+**macOS / Linux (bash / zsh):**
 ```sh
 # Hub
-git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh --mode hub
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src
+bash ~/.morehelm/src/scripts/install/install.sh --mode hub
 
-# Remote node
-git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src && bash ~/.morehelm/src/scripts/install/install.sh --mode node
+# Remote node (also supports optional --with-codex and --with-gemini)
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git ~/.morehelm/src
+bash ~/.morehelm/src/scripts/install/install.sh --mode node
 ```
 
-**Windows (PowerShell):**
+**Windows (PowerShell 5.1 & PowerShell 7 — newline-separated, no `&&`):**
 ```powershell
 # Hub
-git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode hub
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode hub
 
-# Remote node
-git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode node
+# Remote node (pass -AcceptAll for one upfront administrator prompt for Git, Node.js, and Windows Firewall)
+git clone --depth 1 https://github.com/hzumbru1/morehelm.git "$env:USERPROFILE\.morehelm\src"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.morehelm\src\scripts\install\install.ps1" -Mode node -AcceptAll
 ```
+
+> **Windows single-acceptance setup:** Passing `-AcceptAll` (used automatically by the desktop app's **Set up this computer** flow) checks which admin-only prerequisites are actually missing (Git, Node.js via winget, and the inbound Windows Firewall rule scoped to your hub's Tailscale IP) and installs them in **one single upfront UAC prompt**, while keeping `%USERPROFILE%\.morehelm`, `uv`, Open Terminal, OpenCode, keys, and Scheduled Tasks strictly under your normal user profile.
 
 ### Option D — Local Development / Evaluation (Bare Node)
 From the repository root:
@@ -81,7 +87,7 @@ Open `http://127.0.0.1:8787` in your browser.
 
 ## 2. First-Run Sign-In & Legal Acceptance Gate
 
-When you visit a brand-new MoreHelm hub, the **Create owner account** / **Sign in** screen appears.
+When you visit a brand-new MoreHelm hub, the **Create account** / **Sign in** screen appears.
 
 ![MoreHelm login and workspace sign-in screen](images/01-login.png)
 
@@ -96,29 +102,50 @@ When you visit a brand-new MoreHelm hub, the **Create owner account** / **Sign i
 
 ## 3. Connect Your First Computer
 
-MoreHelm itself is a lightweight hub; your actual AI coding agents (OpenCode, Ollama, local tools, and project folders) run on **paired computers** (your Mac, Linux workstation, Windows PC, or a remote dev box).
+MoreHelm itself is a lightweight hub; your actual AI coding agents (OpenCode, optional personal Claude/Codex/Gemini CLIs, Ollama, Unsloth Studio, and project folders) run on **paired computers** (your Mac, Linux workstation, Windows PC, or remote dev box).
 
-1. Click **Devices** in the left sidebar (or **Add your first device** on the empty New Conversation canvas), then click **Add device**.
+### One-Click Setup (Desktop App) or Pairing Code (Web)
+1. On a brand-new workspace with no paired computer, MoreHelm opens the **First-run setup wizard** — or open **Devices** in the left sidebar and click **Add device** (or **Set up this computer** inside the desktop app on macOS or Windows).
 
 ![Dedicated Devices view with the Add device pairing wizard for local or remote workstations](images/03-add-device.png)
 
-2. Enter the folder agents can use and click **Create pairing code** for a one-line installer command (macOS, Linux, or Windows) that registers the machine automatically, **or** click **Add manually instead** to enter a friendly **Name**, **Kind** (`open-terminal` or `local`), **Base URL**, and **Token** (stored encrypted at rest with AES-256-GCM using `INSTANCE_SECRET_KEY`).
-3. Click **Add Open Terminal device** (or **Add local**) — return to **New conversation**, and your computer + discovered models (including local **Unsloth Studio** or **Ollama** providers configured under **Settings → Providers & models**) appear directly in the bottom bar of the chat composer.
-
-> **Security tip:** On shared or multi-user servers, keep `MOREHELM_ALLOW_LOCAL_TERMINAL` unset (`0`) so no user can execute commands on the hub server itself—always pair individual workstations instead.
+2. Choose the folder agents may use and click **Create pairing code** to generate a copy-paste command for **macOS / Linux** or **Windows (PowerShell 5.1 & 7 safe — newline-separated commands without `&&`)**. Running that command installs Open Terminal + OpenCode, configures firewall access on Windows, and registers the computer automatically.
+3. Prefer manual registration? Click **Add manually instead**, enter a friendly **Name**, **Kind** (`open-terminal` or `local`), **Base URL** (e.g. `http://100.64.0.1:18080`), and **Token** (stored encrypted at rest with AES-256-GCM under `INSTANCE_SECRET_KEY`), then click **Add Open Terminal device**.
+4. Return to **+ New chat** — your computer displays a live status dot (`ready / total` in the sidebar **Devices** row), and discovered models appear directly in the composer bottom bar.
 
 ---
 
-## 4. Verify Your Deployment with `doctor`
+## 4. Device Privacy, Sharing & Shared Workspace Models
+
+### Hub Lockdown (Multi-User Security)
+On shared or multi-user servers (Docker, HexOS, TrueNAS, Linux VPS), keep `MOREHELM_ALLOW_LOCAL_TERMINAL` unset (`0`) so nobody can execute commands on the hub server itself — pair individual workstations instead. Inside a container without a mounted Docker socket, **Settings → Instance** reports honest **control-plane** status instead of pretending host-local actions are available.
+
+### Device Privacy & Sharing (`Devices → Sharing`)
+Every paired computer is private to the person who paired it until explicitly shared:
+1. Open **Devices** and click **Sharing** on a computer card.
+2. Choose between two access levels for teammates:
+   - **Look:** Teammate can inspect status without terminal, edit, or device-credential access.
+   - **Full use:** Teammate can run tasks, terminals, and file edits on that computer. Granting **Full use** displays an explicit capability disclosure (*"Full use is the same as sitting at this machine signed in as you."*) and requires your current password (plus TOTP 2FA code if enabled).
+3. You can **Revoke** access at any time — active runs and terminal sessions on that computer terminate promptly.
+4. Personal CLI subscriptions (**Claude**, **Codex**, **Gemini**) are **strictly owner-only** and are never shared with other users even on a shared computer.
+
+### Workspace Shared Models & `PUBLIC_URL`
+Configure cloud API keys (Anthropic, OpenAI, Google, OpenRouter, xAI, DeepSeek, etc.) or local model servers (**Ollama**, **Unsloth Studio**, LM Studio, vLLM) once in **Settings → Providers & models** so every teammate can use workspace-approved models across paired computers.
+
+> **Important for remote computers & OAuth callbacks:** Set `PUBLIC_URL=https://morehelm.example.com` (and `TRUST_PROXY=1` behind a reverse proxy or Cloudflare Tunnel) on the hub so remote workstations can reach built-in MCP proxies, shared model gateways, and OAuth 2.1 callbacks cleanly.
+
+---
+
+## 5. Verify Your Deployment with `doctor`
 
 Before inviting your team, run the built-in health checker from the repository root:
 
 ```sh
-npm run doctor -- --url https://morehelm.company.internal
+npm run doctor -- --url https://morehelm.example.com
 ```
 
 Use `--json` to produce a secret-free machine-readable report you can hand to any AI model (see [05 — AI Environment & Security Advisor](05-ai-environment-advisor-and-troubleshooting.md)).
 
 ---
 
-**Next guide:** [02 — Chat, Folder Picker, Research & Artifacts →](02-chat-and-productivity.md)
+**Next guide:** [02 — Chat-First Workspace, Agent Browser, Rich Office Suite & 3D Studio →](02-chat-and-productivity.md)
