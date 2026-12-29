@@ -7,6 +7,7 @@ import {
   type RichArtifact,
 } from '@morehelm/shared'
 import { parseVisualPinAnchor } from '../artifact-studio.js'
+import { parseSlideAnchor } from '../chat-artifact-collab.js'
 import type { LiveAiEditMode } from '../artifact-collab-client.js'
 import '../styles/artifacts-studio.css'
 import { computeUnifiedDiff, DiffView } from './DiffView.js'
@@ -54,6 +55,8 @@ function anchorLabel(kind: ArtifactCommentAnchorKind, ref?: string): string {
   if (kind === 'model3d_point' && ref) return `3D ${ref}`
   const pin = parseVisualPinAnchor(ref)
   if (pin) return `Pin (${pin.xPercent.toFixed(1)}%, ${pin.yPercent.toFixed(1)}%)`
+  const slideIdx = parseSlideAnchor(ref)
+  if (slideIdx !== null) return `Slide ${slideIdx + 1}`
   return 'General'
 }
 
@@ -441,7 +444,9 @@ export function ArtifactCommentsPanel({
                   </Tag>
                 </div>
 
-                {(comment.anchorKind !== 'general' || Boolean(parseVisualPinAnchor(comment.anchorRef))) &&
+                {(comment.anchorKind !== 'general' ||
+                  Boolean(parseVisualPinAnchor(comment.anchorRef)) ||
+                  parseSlideAnchor(comment.anchorRef) !== null) &&
                 comment.anchorRef ? (
                   <div className="artifact-comment-anchor-row">
                     <button

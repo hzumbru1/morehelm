@@ -40,6 +40,8 @@ export interface ArtifactCollabBarProps {
   undoingAi?: boolean
   onUndoAiCheckpoint?: (checkpointVersion: number) => Promise<void>
   onDismissAiBanner?: () => void
+  /** Compact stacked layout tailored for narrow right-side Chat panels. */
+  compact?: boolean
 }
 
 const MAX_VISIBLE_PEERS = 5
@@ -80,6 +82,7 @@ export function ArtifactCollabBar({
   undoingAi = false,
   onUndoAiCheckpoint,
   onDismissAiBanner,
+  compact = false,
 }: ArtifactCollabBarProps) {
   const [aiComposerOpen, setAiComposerOpen] = useState(false)
   const [aiInstruction, setAiInstruction] = useState('')
@@ -139,7 +142,11 @@ export function ArtifactCollabBar({
           : 'artifact-collab-ai-banner'
 
   return (
-    <div className="artifact-collab-bar" role="region" aria-label="Live collaboration status">
+    <div
+      className={compact ? 'artifact-collab-bar artifact-collab-bar-compact' : 'artifact-collab-bar'}
+      role="region"
+      aria-label="Live collaboration status"
+    >
       <div className="artifact-collab-presence">
         <Tag tone={statusTone}>{statusLabel}</Tag>
         <span className="muted small artifact-collab-summary">{presenceSummary}</span>

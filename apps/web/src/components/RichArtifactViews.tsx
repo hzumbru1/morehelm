@@ -48,6 +48,10 @@ import {
   type VisualPinAnchor,
   type VisualPinMarker,
 } from '../artifact-studio.js'
+import {
+  formatSlideAnchor,
+  type SlideCommentAnchor,
+} from '../chat-artifact-collab.js'
 import '../styles/artifacts-studio.css'
 import { MarkdownView } from './MarkdownView.js'
 import {
@@ -69,7 +73,13 @@ import {
   Tag,
 } from '../ui/index.js'
 
-export type { Model3dExportFormat, Model3dPointAnchor, VisualPinAnchor, VisualPinMarker }
+export type {
+  Model3dExportFormat,
+  Model3dPointAnchor,
+  SlideCommentAnchor,
+  VisualPinAnchor,
+  VisualPinMarker,
+}
 
 const LazyModel3dViewer = lazy(() => import('./Model3dViewer.js'))
 
@@ -203,6 +213,36 @@ export function DocumentView({
     })
   }
 
+  function handleDocumentClick(event: ReactMouseEvent<HTMLDivElement>) {
+    if (!onRequestComment && !onCursorChange) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return
+    const target = event.target as HTMLElement | null
+    if (!target) return
+    if (target.closest('a, button, input, textarea, select, summary')) return
+    const block = target.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th')
+    const root = containerRef.current
+    if (!block || !root || !root.contains(block)) return
+    const quote = (block.textContent ?? '').trim()
+    if (!quote) return
+    const { startLine, endLine } = resolveSelectionLines(content, quote)
+    const anchorRef = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
+    const next: DocumentSelectionAnchor = {
+      anchorKind: 'document_lines',
+      anchorRef,
+      anchorQuote: quote.slice(0, 400),
+      startLine,
+      endLine,
+    }
+    setSelectionAnchor(next)
+    onCursorChange?.({
+      kind: 'document',
+      startLine,
+      endLine,
+      quote: quote.slice(0, 120),
+    })
+  }
+
   return (
     <div className="document-shell">
       {activePeers.length > 0 ? (
@@ -255,6 +295,7 @@ export function DocumentView({
         className="document-view"
         onMouseUp={captureSelection}
         onKeyUp={captureSelection}
+        onClick={handleDocumentClick}
       >
         <MarkdownView source={content} />
       </div>
@@ -921,12 +962,24 @@ export function SheetGrid({
 
 export interface SlidesViewProps {
   content: string
+  title?: string
   remotePeers?: LiveArtifactCollabPeer[]
   onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
+  onRequestComment?: (anchor: SlideCommentAnchor) => void
+  jumpToSlideIndex?: number | null
+  jumpToSlideNonce?: number
 }
 
-/** Slides: one slide at a time, prev/next + position, live collaborator presence, arrow keys when focused. */
-export function SlidesView({ content, remotePeers = [], onCursorChange }: SlidesViewProps) {
+/** Slides: one slide at a time, prev/next + position, live collaborator presence, inline slide commenting, arrow keys when focused. */
+export function SlidesView({
+  content,
+  title,
+  remotePeers = [],
+  onCursorChange,
+  onRequestComment,
+  jumpToSlideIndex = null,
+  jumpToSlideNonce = 0,
+}: SlidesViewProps) {
   const slides = useMemo(() => splitSlides(content), [content])
   const [index, setIndex] = useState(0)
   const deckRef = useRef<HTMLDivElement>(null)
@@ -937,6 +990,12 @@ export function SlidesView({ content, remotePeers = [], onCursorChange }: Slides
   useEffect(() => {
     setIndex(0)
   }, [content])
+
+  useEffect(() => {
+    if (jumpToSlideIndex === null || jumpToSlideIndex === undefined) return
+    if (jumpToSlideIndex < 0 || jumpToSlideIndex >= slides.length) return
+    setIndex(jumpToSlideIndex)
+  }, [jumpToSlideIndex, jumpToSlideNonce, slides.length])
 
   useEffect(() => {
     if (slides.length === 0) return
@@ -1028,6 +1087,24 @@ export function SlidesView({ content, remotePeers = [], onCursorChange }: Slides
         <span className="muted small">
           Slide {current + 1} of {slides.length}
         </span>
+        {onRequestComment ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              onRequestComment(
+                formatSlideAnchor({
+                  slideIndex: current,
+                  slideMarkdown: slides[current] ?? '',
+                  title,
+                }),
+              )
+            }
+          >
+            <Icon name="message" size={13} />
+            Comment / @ai
+          </Button>
+        ) : null}
         <button
           type="button"
           className="ghost small"
@@ -1049,6 +1126,7 @@ export interface InteractiveAppViewProps {
   externalPins?: readonly VisualPinMarker[]
   highlightPinRef?: string | null
   remotePeers?: LiveArtifactCollabPeer[]
+  onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
 }
 
 /**
@@ -1073,6 +1151,7 @@ export function InteractiveAppView({
   externalPins = [],
   highlightPinRef = null,
   remotePeers = [],
+  onCursorChange,
 }: InteractiveAppViewProps) {
   const [running, setRunning] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
@@ -1140,6 +1219,15 @@ export function InteractiveAppView({
     const match = allPins.find((p) => p.anchorRef === highlightPinRef)
     if (match) setActivePin(match)
   }, [highlightPinRef, allPins])
+
+  const onCursorChangeRef = useRef(onCursorChange)
+  onCursorChangeRef.current = onCursorChange
+  const activePinRefStr = activePin?.anchorRef ?? null
+  useEffect(() => {
+    onCursorChangeRef.current?.(
+      activePinRefStr ? { kind: 'app', pinRef: activePinRefStr } : { kind: 'app' },
+    )
+  }, [activePinRefStr])
 
   const activeAppPeers = useMemo(
     () => remotePeers.filter((peer) => Boolean(peer.isAi) || peer.status === 'editing'),
