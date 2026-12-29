@@ -14,6 +14,7 @@ import {
   classifyDictationError,
   computeWaveformBars,
   encodeMonoPcm16Wav,
+  resolveDesktopDictationCapability,
 } from '../offline-audio.js'
 import { Icon } from '../ui/index.js'
 
@@ -239,15 +240,14 @@ export function DictationButton({
 
   const SpeechCtor = desktop ? null : getSpeechRecognitionCtor()
   const canRecord = canRecordLocally()
-  const desktopSpeechReady = Boolean(
-    desktop && canRecord && desktopSpeech?.available && desktopSpeech.modelInstalled,
-  )
-  const desktopNeedsModel = Boolean(
-    desktop && canRecord && desktopSpeech?.available && !desktopSpeech.modelInstalled,
-  )
+  const desktopCap = resolveDesktopDictationCapability(desktopSpeech, { desktop, canRecord })
+  const desktopSpeechReady = desktopCap.ready
+  const desktopNeedsModel = desktopCap.needsModel
+  const desktopDownloading = desktopCap.downloading
   const hubLocalReady = Boolean(localStatus?.localAvailable && canRecord)
   const canUseWebSpeech = Boolean(!desktop && SpeechCtor)
-  const hasOfflineBackend = desktopSpeechReady || hubLocalReady || desktopNeedsModel
+  const hasOfflineBackend =
+    desktopSpeechReady || hubLocalReady || desktopNeedsModel || desktopDownloading
   const supported = hasOfflineBackend || canUseWebSpeech
 
   function reportIssue(message: string) {
@@ -266,15 +266,17 @@ export function DictationButton({
   }
 
   async function handlePrepareOfflineModel() {
-    if (preparingModel) return
+    if (preparingModel || desktopDownloading) return
     setPreparingModel(true)
     setInlineNote('')
     try {
       const next = await prepareOfflineSpeechModel()
       if (!mountedRef.current) return
       setDesktopSpeech(next)
-      if (!next.modelInstalled) {
-        reportIssue(next.detail ?? `Offline speech model not ready — or press ${mac ? 'Fn Fn' : 'Win+H'}.`)
+      if (!next.available) {
+        reportIssue(
+          next.detail ?? `Offline speech model not ready — or press ${mac ? 'Fn Fn' : 'Win+H'}.`,
+        )
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return
@@ -425,7 +427,7 @@ export function DictationButton({
   }
 
   function handleClick() {
-    if (transcribing || preparingModel) return
+    if (transcribing || preparingModel || desktopDownloading) return
     if (listening) {
       if (activeModeRef.current === 'desktop' || activeModeRef.current === 'hub') {
         stopMediaRecording()
@@ -443,13 +445,15 @@ export function DictationButton({
     } else if (canUseWebSpeech) {
       startWebSpeech()
     } else {
-      reportIssue(classifyDictationError('network', { desktop, isMac: mac }))
+      reportIssue(
+        desktopCap.detail ?? classifyDictationError('network', { desktop, isMac: mac }),
+      )
     }
   }
 
   const osShortcut = mac ? 'Fn Fn' : 'Win+H'
   const title = !supported
-    ? `Offline dictation not configured — set up local speech or press ${osShortcut}`
+    ? desktopCap.detail ?? `Offline dictation not configured — set up local speech or press ${osShortcut}`
     : desktopSpeechReady
       ? listening
         ? 'Stop recording and transcribe offline'
@@ -458,15 +462,18 @@ export function DictationButton({
         ? listening
           ? 'Stop recording and transcribe locally'
           : `Dictate (${localStatus?.label ?? 'local hub'})`
-        : desktopNeedsModel
-          ? 'Download offline speech model to enable local dictation'
-          : listening
-            ? 'Stop dictation'
-            : 'Dictate'
+        : desktopDownloading
+          ? 'Downloading offline speech model…'
+          : desktopNeedsModel
+            ? 'Download offline speech model to enable local dictation'
+            : listening
+              ? 'Stop dictation'
+              : 'Dictate'
 
   const showWaveform =
     listening && (activeModeRef.current === 'desktop' || activeModeRef.current === 'hub')
-  const showCapsule = showWaveform || transcribing || preparingModel || Boolean(inlineNote) || Boolean(interim)
+  const showPreparing = preparingModel || desktopDownloading
+  const showCapsule = showWaveform || transcribing || showPreparing || Boolean(inlineNote) || Boolean(interim)
 
   return (
     <span className="dictation-wrap">
@@ -492,7 +499,7 @@ export function DictationButton({
             </>
           ) : transcribing ? (
             <span className="dictation-capsule-label">Transcribing locally…</span>
-          ) : preparingModel ? (
+          ) : showPreparing ? (
             <span className="dictation-capsule-label">Preparing offline speech model…</span>
           ) : interim ? (
             <span className="dictation-capsule-label">“{interim}”</span>
@@ -523,10 +530,10 @@ export function DictationButton({
               ? 'danger'
               : 'ghost'
         }
-        disabled={disabled || transcribing || preparingModel}
+        disabled={disabled || transcribing || showPreparing}
         aria-pressed={listening}
         aria-label={
-          preparingModel
+          showPreparing
             ? 'Preparing offline speech model'
             : transcribing
               ? 'Transcribing audio'
@@ -539,7 +546,7 @@ export function DictationButton({
       >
         {compact ? (
           <Icon name={listening ? 'square' : 'mic'} size={16} />
-        ) : preparingModel ? (
+        ) : showPreparing ? (
           'Preparing…'
         ) : transcribing ? (
           'Transcribing…'

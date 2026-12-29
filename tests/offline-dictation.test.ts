@@ -10,6 +10,7 @@ import {
   classifyDictationError,
   computeWaveformBars,
   encodeMonoPcm16Wav,
+  resolveDesktopDictationCapability,
 } from '../apps/web/src/offline-audio.ts'
 import { normalizeOfflineSpeechStatus } from '../apps/web/src/desktop-bridge.ts'
 
@@ -113,6 +114,114 @@ test('normalizeOfflineSpeechStatus handles snake_case Rust IPC and camelCase pay
   const fallback = normalizeOfflineSpeechStatus(null)
   assert.equal(fallback.available, false)
   assert.equal(fallback.engine, 'none')
+})
+
+test('resolveDesktopDictationCapability handles all 5 OfflineSpeechStatus combinations accurately', () => {
+  // 1. Windows built-in offline speech ready even without Whisper model
+  assert.deepEqual(
+    resolveDesktopDictationCapability(
+      {
+        available: true,
+        engine: 'windows-speech',
+        modelInstalled: false,
+        modelName: null,
+        downloading: false,
+        detail: null,
+      },
+      { desktop: true, canRecord: true },
+    ),
+    { ready: true, needsModel: false, downloading: false, detail: null },
+  )
+
+  // 2. whisper-cli installed & model installed -> ready
+  assert.deepEqual(
+    resolveDesktopDictationCapability(
+      {
+        available: true,
+        engine: 'whisper-cli',
+        modelInstalled: true,
+        modelName: 'ggml-base.en-q5_1.bin',
+        downloading: false,
+        detail: null,
+      },
+      { desktop: true, canRecord: true },
+    ),
+    { ready: true, needsModel: false, downloading: false, detail: null },
+  )
+
+  // 3. macOS/Linux whisper-cli installed before 57 MB model download -> needsModel
+  assert.deepEqual(
+    resolveDesktopDictationCapability(
+      {
+        available: false,
+        engine: 'whisper-cli',
+        modelInstalled: false,
+        modelName: 'ggml-base.en-q5_1.bin',
+        downloading: false,
+        detail: 'Download offline model to start dictating.',
+      },
+      { desktop: true, canRecord: true },
+    ),
+    {
+      ready: false,
+      needsModel: true,
+      downloading: false,
+      detail: 'Download offline model to start dictating.',
+    },
+  )
+
+  // 4. whisper-cli model currently downloading -> downloading (not needsModel/ready)
+  assert.deepEqual(
+    resolveDesktopDictationCapability(
+      {
+        available: false,
+        engine: 'whisper-cli',
+        modelInstalled: false,
+        modelName: 'ggml-base.en-q5_1.bin',
+        downloading: true,
+        detail: 'Downloading model…',
+      },
+      { desktop: true, canRecord: true },
+    ),
+    { ready: false, needsModel: false, downloading: true, detail: 'Downloading model…' },
+  )
+
+  // 5. No local engine installed -> unavailable with backend install guidance detail
+  assert.deepEqual(
+    resolveDesktopDictationCapability(
+      {
+        available: false,
+        engine: 'none',
+        modelInstalled: false,
+        modelName: null,
+        downloading: false,
+        detail: 'Install whisper-cli (e.g. brew install whisper-cpp) for offline dictation.',
+      },
+      { desktop: true, canRecord: true },
+    ),
+    {
+      ready: false,
+      needsModel: false,
+      downloading: false,
+      detail: 'Install whisper-cli (e.g. brew install whisper-cpp) for offline dictation.',
+    },
+  )
+
+  // Outside desktop or without recording APIs -> never desktop ready/needsModel
+  assert.deepEqual(
+    resolveDesktopDictationCapability(
+      {
+        available: true,
+        engine: 'windows-speech',
+        modelInstalled: false,
+        modelName: null,
+        downloading: false,
+        detail: null,
+      },
+      { desktop: false, canRecord: true },
+    ),
+    { ready: false, needsModel: false, downloading: false, detail: null },
+  )
 })
 
 test('DictationButton & desktop-bridge are strictly offline-only and wire exact Tauri speech IPC', () => {

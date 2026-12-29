@@ -139,3 +139,44 @@ export function classifyDictationError(
   }
   return `Offline dictation unavailable — check local setup or press ${osShortcut}.`
 }
+
+export interface DesktopDictationStatusLike {
+  available: boolean
+  engine: string
+  modelInstalled: boolean
+  downloading: boolean
+  detail: string | null
+}
+
+export interface DesktopDictationCapability {
+  ready: boolean
+  needsModel: boolean
+  downloading: boolean
+  detail: string | null
+}
+
+/**
+ * Resolve desktop offline dictation capability across all backend states:
+ * - `available: true` (e.g. Windows built-in `windows-speech` without Whisper
+ *   model, or `whisper-cli` with model installed) -> `ready: true`
+ * - `available: false` + `engine: 'whisper-cli'` + `downloading: true` -> `downloading: true`
+ * - `available: false` + `engine: 'whisper-cli'` + `!modelInstalled` -> `needsModel: true`
+ * - otherwise unavailable, preserving backend `detail` guidance when present
+ */
+export function resolveDesktopDictationCapability(
+  status: DesktopDictationStatusLike | null,
+  options: { desktop: boolean; canRecord: boolean },
+): DesktopDictationCapability {
+  if (!options.desktop || !options.canRecord || !status) {
+    return { ready: false, needsModel: false, downloading: false, detail: null }
+  }
+  const detail = status.detail && status.detail.trim() ? status.detail.trim() : null
+  if (status.available) {
+    return { ready: true, needsModel: false, downloading: false, detail }
+  }
+  if (status.downloading) {
+    return { ready: false, needsModel: false, downloading: true, detail }
+  }
+  const needsModel = status.engine === 'whisper-cli' && !status.modelInstalled
+  return { ready: false, needsModel, downloading: false, detail }
+}
