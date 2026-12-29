@@ -100,6 +100,8 @@ export interface ConversationListProps {
   onRestore: (id: string) => Promise<void>
   /** Rename a conversation (creator only). */
   onRename?: (id: string, title: string) => Promise<void>
+  /** Open a conversation in a focused standalone pop-out window. */
+  onPopOut?: (id: string) => void
   /** Permanently delete a conversation (creator or org owner/admin, server-enforced). */
   onDelete: (id: string) => Promise<void>
   /** The signed-in user's id, so Delete and Share are only offered where allowed. */
@@ -125,6 +127,7 @@ export function ConversationList({
   onArchive,
   onRestore,
   onRename,
+  onPopOut,
   onDelete,
   currentUserId,
   canDeleteAny,
@@ -339,6 +342,11 @@ export function ConversationList({
               }}
             >
               Share…
+            </DropdownMenuItem>
+          ) : null}
+          {onPopOut && !conversation.ephemeral ? (
+            <DropdownMenuItem onSelect={() => onPopOut(conversation.id)}>
+              Pop out window
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem onSelect={() => triggerExport(conversation.id)}>

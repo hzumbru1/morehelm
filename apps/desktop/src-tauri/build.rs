@@ -5,6 +5,7 @@ fn main() {
         "desktop_login",
         "desktop_logout",
         "continue_without_sign_in",
+        "open_popout_window",
         "check_for_updates",
         "install_desktop_update",
         "check_local_agent_status",

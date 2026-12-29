@@ -838,7 +838,8 @@ export function createShareeEventRedactor(): (event: StreamEvent) => StreamEvent
         return { ...event, text: withoutMemoryFences(event.text) }
       case 'done':
         withoutMemoryFences = createMemoryFenceFilter()
-        return event
+        // Suggested follow-up prompts are for the conversation owner, not read-only sharees.
+        return { type: 'done' }
       case 'tool.call': {
         const tool = computerUseToolName(event.name)
         if (!tool) {

@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url'
 import {
   appShortcut,
   composerSubmitAction,
+  isPopoutSearch,
+  isValidPopoutConversationId,
   isWorkspaceMoreTab,
+  popoutConversationUrl,
   quoteIntoDraft,
   recallPrompt,
   isNearBottom,
@@ -14,6 +17,7 @@ import {
   restoredDraft,
   savedReplyArrived,
   withoutLastReply,
+  withoutPopoutParam,
   withUnsavedPrompt,
   withConversationParam,
   workspaceMoreLabel,
@@ -175,10 +179,12 @@ test('condensed right workspace panel keeps Changes, Terminal, Files primary and
     assert.equal(workspaceMoreLabel(primary, 3), 'More')
   }
   assert.equal(isWorkspaceMoreTab('overview'), true)
+  assert.equal(isWorkspaceMoreTab('side-chat'), true)
   assert.equal(isWorkspaceMoreTab('browser'), true)
   assert.equal(isWorkspaceMoreTab('desktop'), true)
   assert.equal(isWorkspaceMoreTab('artifacts'), true)
   assert.equal(workspaceMoreLabel('overview', 0), 'Overview')
+  assert.equal(workspaceMoreLabel('side-chat', 0), 'Side chat')
   assert.equal(workspaceMoreLabel('browser', 0), 'Browser')
   assert.equal(workspaceMoreLabel('desktop', 0), 'Desktop')
   assert.equal(workspaceMoreLabel('artifacts', 0), 'Artifacts')
@@ -223,4 +229,42 @@ test('app keyboard shortcuts match Cmd/Ctrl+Shift+N, B, ., and , without hijacki
   assert.equal(appShortcut({ ...base, typing: true, key: ',' }), null)
   assert.equal(appShortcut({ ...base, overlayOpen: true, key: 'b' }), null)
   assert.equal(appShortcut({ ...base, overlayOpen: true, key: ',' }), null)
+})
+
+test('popout conversation ID validation accepts UUIDs/alphanumeric-hyphen and rejects traversal/injection', () => {
+  assert.equal(isValidPopoutConversationId('550e8400-e29b-41d4-a716-446655440000'), true)
+  assert.equal(isValidPopoutConversationId('conv-42'), true)
+  assert.equal(isValidPopoutConversationId('A1b2C3'), true)
+  for (const bad of [
+    '',
+    ' ',
+    '-leading-hyphen',
+    '../etc/passwd',
+    'conv/1',
+    'conv\\1',
+    'conv?popout=0',
+    'conv&x=1',
+    'conv#frag',
+    'conv%2f1',
+    'conv with space',
+    'conv_underscore',
+    'a'.repeat(129),
+  ]) {
+    assert.equal(isValidPopoutConversationId(bad), false, `expected ${JSON.stringify(bad)} to be rejected`)
+  }
+})
+
+test('popout URL helpers detect popout=1, build safe popout URLs, and strip popout cleanly', () => {
+  assert.equal(isPopoutSearch('?c=conv-1&popout=1'), true)
+  assert.equal(isPopoutSearch('?popout=1'), true)
+  assert.equal(isPopoutSearch('?c=conv-1&popout=0'), false)
+  assert.equal(isPopoutSearch('?c=conv-1'), false)
+
+  assert.equal(popoutConversationUrl('conv-1'), '/?c=conv-1&popout=1')
+  assert.equal(popoutConversationUrl('../evil'), null)
+
+  assert.equal(withConversationParam('http://hub.test/?c=conv-1&popout=1', 'conv-2'), '/?c=conv-2&popout=1')
+  assert.equal(withoutPopoutParam('http://hub.test/?c=conv-1&popout=1'), '/?c=conv-1')
+  assert.equal(withoutPopoutParam('http://hub.test/?popout=1', 'conv-9'), '/?c=conv-9')
+  assert.equal(withoutPopoutParam('http://hub.test/?popout=1&x=2#top', null), '/?x=2#top')
 })

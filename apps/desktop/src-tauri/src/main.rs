@@ -69,6 +69,7 @@ fn main() {
             session::desktop_login,
             session::desktop_logout,
             session::continue_without_sign_in,
+            session::open_popout_window,
             updater::check_for_updates,
             updater::install_desktop_update,
             local_agent::check_local_agent_status,

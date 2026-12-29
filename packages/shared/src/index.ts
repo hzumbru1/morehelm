@@ -891,6 +891,8 @@ export interface ChatMessage {
    * and on messages stored before steps were kept: render `content` then.
    */
   parts?: MessagePart[]
+  /** Optional 1–3 follow-up prompt suggestions emitted at the end of an assistant reply. */
+  suggestedPrompts?: string[]
   createdAt: string
 }
 
@@ -1183,7 +1185,7 @@ export type StreamEvent =
       usedAfter?: number
     }
   | { type: 'usage'; usage: Usage }
-  | { type: 'done' }
+  | { type: 'done'; suggestedPrompts?: string[] }
   | { type: 'error'; message: string }
 
 /** One changed file in a `git status` report. */
@@ -2115,3 +2117,4 @@ export * from './safe-url.js'
 export * from './artifact-collab.js'
 export * from './message-parts.js'
 export * from './memory-fences.js'
+export * from './next-prompts.js'

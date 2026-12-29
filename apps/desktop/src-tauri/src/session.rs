@@ -25,7 +25,7 @@
 use cookie::{Cookie, SameSite};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use url::{Host, Url};
 
 use crate::config::{load_config, normalize_hub_url, resolve_hub_url, save_config};
@@ -458,6 +458,80 @@ pub async fn continue_without_sign_in(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Strictly validate a conversation ID for pop-out window routing:
+/// 1..=128 ASCII alphanumeric or hyphen characters, starting with alphanumeric.
+/// Rejects path traversal, slashes, query/fragment injection, percent-encoding,
+/// whitespace, and control characters.
+pub fn is_valid_popout_conversation_id(conversation_id: &str) -> bool {
+    let bytes = conversation_id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+/// Build the deterministic window label (`popout-<id>`) for a validated conversation ID.
+pub fn popout_window_label(conversation_id: &str) -> Result<String, String> {
+    if !is_valid_popout_conversation_id(conversation_id) {
+        return Err("invalid conversation id".to_string());
+    }
+    Ok(format!("popout-{conversation_id}"))
+}
+
+/// Build `<resolved_hub_origin>/?c=<id>&popout=1` for a validated conversation ID,
+/// stripping any path, query, or fragment from `hub`.
+pub fn build_popout_url(hub: &Url, conversation_id: &str) -> Result<Url, String> {
+    if !is_valid_popout_conversation_id(conversation_id) {
+        return Err("invalid conversation id".to_string());
+    }
+    let mut url = hub.clone();
+    url.set_path("/");
+    url.set_fragment(None);
+    url.query_pairs_mut()
+        .clear()
+        .append_pair("c", conversation_id)
+        .append_pair("popout", "1");
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn open_popout_window(
+    app: AppHandle,
+    window: WebviewWindow,
+    conversation_id: String,
+) -> Result<(), String> {
+    crate::local_agent::assert_authorized_caller(&app, &window)?;
+    let label = popout_window_label(&conversation_id)?;
+    let hub = resolve_hub_url(&app).ok_or_else(|| "no hub URL is configured".to_string())?;
+    let url = build_popout_url(&hub, &conversation_id)?;
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let popout = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+        .title("MoreHelm")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(900.0, 600.0)
+        .build()
+        .map_err(|e| format!("cannot open pop-out window: {e}"))?;
+    configure_hub_window(&popout);
+    if let Some(token) = stored_session_token(&hub) {
+        let _ = inject_session_cookie(&popout, &hub, &token);
+    }
+    let _ = popout.show();
+    let _ = popout.set_focus();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,6 +602,52 @@ mod tests {
         assert_eq!(json["hasSession"], true);
         assert!(json["sessionUser"].is_null());
         assert_eq!(json["updaterConfigured"], false);
+    }
+
+    #[test]
+    fn popout_conversation_id_and_url_validation_is_strict() {
+        let hub = Url::parse("https://hub.example.com/ignored/path?foo=bar#frag").unwrap();
+        assert!(is_valid_popout_conversation_id("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_valid_popout_conversation_id("conv-42"));
+        assert_eq!(
+            popout_window_label("conv-42").unwrap(),
+            "popout-conv-42"
+        );
+        assert_eq!(
+            build_popout_url(&hub, "550e8400-e29b-41d4-a716-446655440000")
+                .unwrap()
+                .as_str(),
+            "https://hub.example.com/?c=550e8400-e29b-41d4-a716-446655440000&popout=1"
+        );
+
+        let local_hub = Url::parse("http://127.0.0.1:8787/").unwrap();
+        assert_eq!(
+            build_popout_url(&local_hub, "conv-1").unwrap().as_str(),
+            "http://127.0.0.1:8787/?c=conv-1&popout=1"
+        );
+
+        for invalid in [
+            "",
+            " ",
+            "-leading",
+            "../secret",
+            "a/b",
+            "a\\b",
+            "a?b=1",
+            "a&popout=0",
+            "a#frag",
+            "a%2fb",
+            "a b",
+            "a_b",
+            &"a".repeat(129),
+        ] {
+            assert!(
+                !is_valid_popout_conversation_id(invalid),
+                "expected invalid conversation id {invalid:?}"
+            );
+            assert!(popout_window_label(invalid).is_err());
+            assert!(build_popout_url(&hub, invalid).is_err());
+        }
     }
 
     #[tokio::test]

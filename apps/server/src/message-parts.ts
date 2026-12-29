@@ -15,6 +15,7 @@
  */
 import {
   createMemoryFenceFilter,
+  sanitizeSuggestedPrompts,
   timelineHasSteps,
   timelineText,
   truncateToUtf16Length,
@@ -151,8 +152,17 @@ function capValue(input: unknown, limit: number): { value: unknown; size: number
 export function encodeMessageParts(
   parts: readonly MessagePart[] | undefined,
   content: string,
+  options?: { suggestedPrompts?: readonly string[] },
 ): string | null {
-  if (!parts || !timelineHasSteps(parts) || timelineText(parts) !== content) return null
+  const suggestedPrompts =
+    options?.suggestedPrompts && options.suggestedPrompts.length > 0
+      ? sanitizeSuggestedPrompts(options.suggestedPrompts)
+      : []
+  const hasSteps = Boolean(parts && timelineHasSteps(parts) && timelineText(parts) === content)
+  if (!hasSteps) {
+    if (suggestedPrompts.length === 0) return null
+    return JSON.stringify({ v: FORMAT_VERSION, parts: [], suggestedPrompts })
+  }
   const stored: Record<string, unknown>[] = []
   let left = MAX_STORED_STEPS_CHARS
   let steps = 0
@@ -164,7 +174,7 @@ export function encodeMessageParts(
   }
   // Desktop and browser steps lose their input and output before they are
   // stored, for the owner too: typed text can be a password (see computer-use.ts).
-  for (const part of redactPartsForSharee(parts)) {
+  for (const part of redactPartsForSharee(parts!)) {
     if (part.type === 'text') {
       const last = stored[stored.length - 1]
       if (last?.type === 'text') last.length = (last.length as number) + part.text.length
@@ -202,7 +212,11 @@ export function encodeMessageParts(
       ...(part.ownerOnly ? { ownerOnly: part.ownerOnly } : {}),
     })
   }
-  return JSON.stringify({ v: FORMAT_VERSION, parts: stored })
+  return JSON.stringify({
+    v: FORMAT_VERSION,
+    parts: stored,
+    ...(suggestedPrompts.length > 0 ? { suggestedPrompts } : {}),
+  })
 }
 
 /** Read `messages.parts_json` back. Undefined means "render the content". */
@@ -213,7 +227,9 @@ export function decodeMessageParts(
   if (!json) return undefined
   try {
     const stored = JSON.parse(json) as { v?: unknown; parts?: unknown }
-    if (stored?.v !== FORMAT_VERSION || !Array.isArray(stored.parts)) return undefined
+    if (stored?.v !== FORMAT_VERSION || !Array.isArray(stored.parts) || stored.parts.length === 0) {
+      return undefined
+    }
     const parts: MessagePart[] = []
     let offset = 0
     for (const raw of stored.parts as (Record<string, unknown> | null)[]) {
@@ -232,6 +248,20 @@ export function decodeMessageParts(
       }
     }
     return offset === content.length ? parts : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Read optional follow-up prompt suggestions stored in `messages.parts_json`. */
+export function decodeSuggestedPrompts(json: string | null | undefined): string[] | undefined {
+  if (!json) return undefined
+  try {
+    const stored = JSON.parse(json) as { v?: unknown; suggestedPrompts?: unknown }
+    if (stored?.v !== FORMAT_VERSION || !Array.isArray(stored.suggestedPrompts)) return undefined
+    const rawStrings = stored.suggestedPrompts.filter((item): item is string => typeof item === 'string')
+    const cleaned = sanitizeSuggestedPrompts(rawStrings)
+    return cleaned.length > 0 ? cleaned : undefined
   } catch {
     return undefined
   }
