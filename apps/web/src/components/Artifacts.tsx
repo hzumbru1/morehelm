@@ -17,8 +17,12 @@ import {
   listRichArtifacts,
   readDeviceFile,
   rebuildModel3dArtifact,
-  type RichArtifactExportFormat,
 } from '../api.js'
+import {
+  exportArtifactWithOptions,
+  type ExtendedExportFormat,
+  type PptxExportTheme,
+} from '../artifact-collab-client.js'
 import {
   ARTIFACT_VIEWPORT_PRESETS,
   buildSandboxedSvgPopoutDocument,
@@ -789,12 +793,15 @@ function ArtifactView({
     )
   }
 
-  async function handleServerRichExport(format: RichArtifactExportFormat) {
+  async function handleServerRichExport(
+    format: ExtendedExportFormat,
+    theme?: PptxExportTheme,
+  ) {
     if (!storedRichArtifact || exporting) return
     setExporting(true)
     setActionError('')
     try {
-      const file = await exportRichArtifact(storedRichArtifact.id, format)
+      const file = await exportArtifactWithOptions(storedRichArtifact.id, format, { theme })
       downloadRichArtifactExport(file)
     } catch (err: unknown) {
       setActionError(errorMessage(err))
@@ -809,7 +816,7 @@ function ArtifactView({
     setActionError('')
     try {
       if (storedRichArtifact) {
-        const file = await exportRichArtifact(storedRichArtifact.id, 'xlsx')
+        const file = await exportArtifactWithOptions(storedRichArtifact.id, 'xlsx')
         downloadRichArtifactExport(file)
       } else {
         downloadSheetXlsxClient(artifact.content, artifact.title)
@@ -978,16 +985,20 @@ function ArtifactView({
               ariaLabel="Additional export formats"
               trigger={
                 <Button variant="ghost" size="sm" disabled={exporting}>
-                  {exporting ? 'Exporting…' : 'Export ▾'}
+                  <Icon name="download" size={14} />
+                  {exporting ? 'Exporting…' : 'Export'}
+                  <Icon name="chevron-down" size={12} />
                 </Button>
               }
             >
               {artifact.kind === 'sheet' ? (
                 <>
                   <DropdownMenuItem onClick={() => void handleExportSheetXlsx()}>
+                    <Icon name="grid" size={14} />
                     Excel workbook (.xlsx)
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={handleDownload}>
+                    <Icon name="file-text" size={14} />
                     CSV ({downloadMeta.filename})
                   </DropdownMenuItem>
                 </>
@@ -995,22 +1006,35 @@ function ArtifactView({
               {artifact.kind === 'document' && storedRichArtifact ? (
                 <>
                   <DropdownMenuItem onClick={() => void handleServerRichExport('docx')}>
+                    <Icon name="file-text" size={14} />
                     Word document (.docx)
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => void handleServerRichExport('pdf')}>
+                    <Icon name="download" size={14} />
                     PDF document (.pdf)
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={handleDownload}>
+                    <Icon name="file-text" size={14} />
                     Markdown ({downloadMeta.filename})
                   </DropdownMenuItem>
                 </>
               ) : null}
               {artifact.kind === 'slides' && storedRichArtifact ? (
                 <>
+                  <DropdownMenuItem onClick={() => void handleServerRichExport('pptx', 'dark')}>
+                    <Icon name="layers" size={14} />
+                    PowerPoint (.pptx — Dark)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleServerRichExport('pptx', 'light')}>
+                    <Icon name="sun" size={14} />
+                    PowerPoint (.pptx — Light)
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => void handleServerRichExport('pdf')}>
+                    <Icon name="download" size={14} />
                     PDF slides (.pdf)
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={handleDownload}>
+                    <Icon name="file-text" size={14} />
                     Markdown ({downloadMeta.filename})
                   </DropdownMenuItem>
                 </>
@@ -1020,9 +1044,11 @@ function ArtifactView({
                   <DropdownMenuItem
                     onClick={() => downloadStandaloneAppHtml(artifact.content, artifact.title)}
                   >
+                    <Icon name="download" size={14} />
                     Standalone offline app (.html)
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={handleDownload}>
+                    <Icon name="file-text" size={14} />
                     Raw HTML ({downloadMeta.filename})
                   </DropdownMenuItem>
                 </>

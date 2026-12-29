@@ -4,12 +4,8 @@ import {
   parseCsv,
   parseSheetRangeRef,
   serializeCsv,
-  type ArtifactCollabClientFrame,
-  type ArtifactCollabPeer,
-  type ArtifactCollabServerFrame,
   type ArtifactComment,
   type ArtifactCommentAnchorKind,
-  type ArtifactPresenceCursor,
   type Device,
   type RichArtifact,
   type RichArtifactKind,
@@ -19,7 +15,6 @@ import {
   addRichArtifactVersion,
   applyAiArtifactCommentPatch,
   artifactCollabSocketUrl,
-  askAiOnArtifactComment,
   createArtifactComment,
   createRichArtifact,
   deleteArtifactComment,
@@ -27,8 +22,6 @@ import {
   downloadRichArtifactExport,
   ensureCsrfToken,
   errorMessage,
-  exportRichArtifact,
-  exportSharedRichArtifact,
   getRichArtifact,
   getRichArtifactVersion,
   getSharedRichArtifact,
@@ -42,8 +35,27 @@ import {
   unpublishRichArtifact,
   updateArtifactComment,
   updateRichArtifact,
-  type RichArtifactExportFormat,
 } from '../api.js'
+import {
+  askAiOnArtifactCommentWithMode,
+  bannerFromAiEditFrame,
+  exportArtifactWithOptions,
+  parseExtendedCollabFrame,
+  readCurrentPptxTheme,
+  requestArtifactAiLiveEdit,
+  type ExtendedExportFormat,
+  type LiveAiActivityBanner,
+  type LiveAiEditMode,
+  type LiveArtifactCollabPeer,
+  type LiveArtifactPresenceCursor,
+  type PptxExportTheme,
+} from '../artifact-collab-client.js'
+import {
+  parseMultiSheetWorkbook,
+  replaceSheetInWorkbook,
+  serializeMultiSheetWorkbook,
+} from '../multi-sheet.js'
+import '../styles/artifacts-studio.css'
 import {
   ArtifactCollabBar,
   type ArtifactCollabConnectionState,
@@ -68,7 +80,18 @@ import {
   type Model3dPointAnchor,
   type SheetRangeAnchor,
 } from './RichArtifactViews.js'
-import { Banner, Button, EmptyState, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
+import {
+  Banner,
+  Button,
+  DropdownMenu,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  EmptyState,
+  Icon,
+  ResizeHandle,
+  Tag,
+  useResizablePane,
+} from '../ui/index.js'
 
 /**
  * Artifacts library (docs/artifacts.md, "Stored rich artifacts"): a
@@ -652,14 +675,20 @@ type EditMode = 'source' | 'preview' | 'split'
 
 function applyCellUpdateToCsv(csv: string, row: number, col: number, value: string): string {
   try {
-    const grid = parseCsv(csv).map((r) => [...r])
+    const wb = parseMultiSheetWorkbook(csv)
+    const targetSheet = wb.sheets[0]
+    if (!targetSheet) return csv
+    const grid = parseCsv(targetSheet.csv).map((r) => [...r])
     while (grid.length <= row) grid.push([])
     const colWidth = Math.max(col + 1, grid.reduce((max, r) => Math.max(max, r.length), 0))
     for (let r = 0; r < grid.length; r += 1) {
       while (grid[r]!.length < colWidth) grid[r]!.push('')
     }
     grid[row]![col] = value
-    return serializeCsv(grid)
+    const nextCsv = serializeCsv(grid)
+    return wb.format === 'single'
+      ? nextCsv
+      : serializeMultiSheetWorkbook(replaceSheetInWorkbook(wb, 0, nextCsv))
   } catch {
     return csv
   }
@@ -706,10 +735,13 @@ function ArtifactDetail({
   // Live collaboration & inline comments state
   const [connectionState, setConnectionState] =
     useState<ArtifactCollabConnectionState>('disconnected')
-  const [peers, setPeers] = useState<ArtifactCollabPeer[]>([])
+  const [peers, setPeers] = useState<LiveArtifactCollabPeer[]>([])
   const [comments, setComments] = useState<ArtifactComment[]>([])
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [pendingAnchor, setPendingAnchor] = useState<CommentAnchorDraft | null>(null)
+  const [aiBanner, setAiBanner] = useState<LiveAiActivityBanner | null>(null)
+  const [aiRunning, setAiRunning] = useState(false)
+  const [undoingAi, setUndoingAi] = useState(false)
   const [highlightSheetRange, setHighlightSheetRange] = useState<{
     startRow: number
     startCol: number
@@ -730,7 +762,7 @@ function ArtifactDetail({
   viewVersionRef.current = viewVersion
   editingRef.current = editing
 
-  const sendCollabFrame = useCallback((frame: ArtifactCollabClientFrame) => {
+  const sendCollabFrame = useCallback((frame: Record<string, unknown>) => {
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return
     try {
@@ -739,6 +771,13 @@ function ArtifactDetail({
       // ignore send failure on closing socket
     }
   }, [])
+
+  const handleCursorChange = useCallback(
+    (cursor: LiveArtifactPresenceCursor | null) => {
+      sendCollabFrame({ type: 'presence', cursor })
+    },
+    [sendCollabFrame],
+  )
 
   // Load artifact detail
   useEffect(() => {
@@ -844,12 +883,8 @@ function ArtifactDetail({
 
         socket.onmessage = (event) => {
           if (disposed || typeof event.data !== 'string') return
-          let frame: ArtifactCollabServerFrame
-          try {
-            frame = JSON.parse(event.data) as ArtifactCollabServerFrame
-          } catch {
-            return
-          }
+          const frame = parseExtendedCollabFrame(event.data)
+          if (!frame) return
           if (frame.type === 'init') {
             collabRevisionRef.current = frame.revision
             collabClientIdRef.current = frame.clientId
@@ -873,6 +908,14 @@ function ArtifactDetail({
             setPeers(frame.peers)
             return
           }
+          if (frame.type === 'ai.edit') {
+            if (frame.revision !== undefined) {
+              collabRevisionRef.current = Math.max(collabRevisionRef.current, frame.revision)
+            }
+            setAiRunning(frame.status === 'started')
+            setAiBanner(bannerFromAiEditFrame(frame))
+            return
+          }
           if (frame.type === 'permissions') {
             setDetail((prev) => (prev ? { ...prev, orgEditable: frame.orgEditable } : prev))
             if (!frame.canEdit && editingRef.current) {
@@ -890,6 +933,15 @@ function ArtifactDetail({
               }
               return { ...prev, content: nextCsv }
             })
+            if (frame.isAi) {
+              setAiBanner({
+                id: `cell-${frame.revision}-${frame.ts}`,
+                status: 'applied',
+                label: frame.userName || 'AI',
+                summary: frame.summary || 'AI updated sheet cells',
+                checkpointVersion: frame.checkpointVersion ?? null,
+              })
+            }
             return
           }
           if (frame.type === 'doc.synced' || frame.type === 'doc.resync') {
@@ -912,6 +964,17 @@ function ArtifactDetail({
               !frame.rebased
             if (editingRef.current && !fromSelf) {
               setEditText(frame.content)
+            }
+            if (frame.type === 'doc.synced' && frame.isAi) {
+              setAiRunning(false)
+              setAiBanner({
+                id: `doc-${frame.revision}`,
+                status: 'applied',
+                label: frame.userName || 'AI',
+                summary: frame.summary || 'AI applied live edits',
+                checkpointVersion: frame.checkpointVersion ?? null,
+                appliedVersion: frame.persistedVersion,
+              })
             }
             return
           }
@@ -1222,17 +1285,140 @@ function ArtifactDetail({
     }
   }
 
-  async function handleExport(format: RichArtifactExportFormat) {
+  async function handleExport(format: ExtendedExportFormat, theme?: PptxExportTheme) {
     setError('')
     try {
       const targetVersion = viewingOld ? viewVersion : undefined
-      const file =
-        shareToken && !isCreator
-          ? await exportSharedRichArtifact(shareToken, format, targetVersion)
-          : await exportRichArtifact(artifactId, format, targetVersion)
+      const file = await exportArtifactWithOptions(artifactId, format, {
+        version: targetVersion,
+        theme,
+        shareToken: shareToken && !isCreator ? shareToken : undefined,
+      })
       downloadRichArtifactExport(file)
     } catch (err) {
       setError(errorMessage(err))
+    }
+  }
+
+  async function handleRunLiveAiEdit(instruction: string, mode: LiveAiEditMode) {
+    if (!detail || !canEdit || aiRunning) return
+    setError('')
+    if (mode === 'suggest' && detail.kind !== 'model3d') {
+      setAiRunning(true)
+      try {
+        const created = await createArtifactComment(artifactId, {
+          anchorKind: pendingAnchor?.anchorKind ?? 'general',
+          anchorRef: pendingAnchor?.anchorRef,
+          anchorQuote: pendingAnchor?.anchorQuote,
+          body: `@ai ${instruction}`,
+        })
+        setComments((prev) => (prev.some((c) => c.id === created.id) ? prev : [...prev, created]))
+        setPendingAnchor(null)
+        setCommentsOpen(true)
+        const result = await askAiOnArtifactCommentWithMode(artifactId, created.id, {
+          ...(devices[0]?.id ? { deviceId: devices[0].id } : {}),
+          mode: 'suggest',
+        })
+        setComments((prev) =>
+          prev.map((c) => (c.id === result.comment.id ? result.comment : c)),
+        )
+      } catch (err) {
+        setAiBanner({
+          id: `ai-err-${Date.now()}`,
+          status: 'failed',
+          label: 'AI',
+          error: errorMessage(err),
+        })
+      } finally {
+        setAiRunning(false)
+      }
+      return
+    }
+
+    setAiRunning(true)
+    setAiBanner({
+      id: `ai-start-${Date.now()}`,
+      status: 'started',
+      label: 'AI',
+      activity: 'Co-editing live…',
+    })
+    try {
+      const res = await requestArtifactAiLiveEdit(artifactId, {
+        instruction,
+        baseRevision: collabRevisionRef.current,
+        anchorKind: pendingAnchor?.anchorKind,
+        anchorRef: pendingAnchor?.anchorRef,
+        anchorQuote: pendingAnchor?.anchorQuote,
+        ...(devices[0]?.id ? { deviceId: devices[0].id } : {}),
+      })
+      collabRevisionRef.current = Math.max(collabRevisionRef.current, res.revision)
+      if (res.artifact) {
+        setDetail(res.artifact)
+        setViewVersion(null)
+        setViewContent(res.artifact.content)
+        onChanged()
+      } else if (res.applied && res.content) {
+        setDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                content: res.content,
+                currentVersion: Math.max(prev.currentVersion, res.appliedVersion ?? prev.currentVersion),
+              }
+            : prev,
+        )
+        setViewVersion(null)
+        setViewContent(res.content)
+        onChanged()
+      }
+      setAiBanner({
+        id: `ai-done-${res.revision}-${Date.now()}`,
+        status: res.conflict ? 'conflict' : 'applied',
+        label: 'AI',
+        summary: res.summary || (res.conflict ? 'Concurrent conflict — review edits' : 'AI applied live changes'),
+        checkpointVersion: res.checkpointVersion,
+        appliedVersion: res.appliedVersion,
+      })
+    } catch (err) {
+      setAiBanner({
+        id: `ai-fail-${Date.now()}`,
+        status: 'failed',
+        label: 'AI',
+        error: errorMessage(err),
+      })
+    } finally {
+      setAiRunning(false)
+    }
+  }
+
+  async function handleUndoAiCheckpoint(checkpointVersion: number) {
+    if (!detail || !canEdit || undoingAi) return
+    setUndoingAi(true)
+    setError('')
+    try {
+      const checkpoint = await getRichArtifactVersion(artifactId, checkpointVersion)
+      const restored = await addRichArtifactVersion(
+        artifactId,
+        checkpoint.content,
+        detail.currentVersion,
+      )
+      setDetail(restored)
+      setViewVersion(null)
+      setViewContent(restored.content)
+      collabRevisionRef.current = Math.max(collabRevisionRef.current, restored.currentVersion)
+      setAiBanner({
+        id: `ai-undo-${restored.currentVersion}`,
+        status: 'applied',
+        label: 'Undo complete',
+        summary: `Restored checkpoint v${checkpointVersion} as v${restored.currentVersion}`,
+        checkpointVersion: null,
+        appliedVersion: restored.currentVersion,
+      })
+      onChanged()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setUndoingAi(false)
     }
   }
 
@@ -1329,11 +1515,6 @@ function ArtifactDetail({
       ts: Date.now(),
       clientId: collabClientIdRef.current || 'web',
     })
-  }
-
-  function handleCursorChange(cursor: ArtifactPresenceCursor | null) {
-    if (connectionState !== 'connected') return
-    sendCollabFrame({ type: 'presence', cursor })
   }
 
   function handleJumpToAnchor(anchorKind: ArtifactCommentAnchorKind, anchorRef?: string) {
@@ -1485,6 +1666,14 @@ function ArtifactDetail({
         onToggleComments={() => setCommentsOpen((prev) => !prev)}
         showCommentsButton={!directReadOnlyShare}
         busy={busy}
+        canEdit={canEdit && !viewingOld && !directReadOnlyShare}
+        artifactKind={detail.kind}
+        onRunAiEdit={canEdit && !viewingOld && !directReadOnlyShare ? handleRunLiveAiEdit : undefined}
+        aiRunning={aiRunning}
+        aiBanner={aiBanner}
+        undoingAi={undoingAi}
+        onUndoAiCheckpoint={canEdit ? handleUndoAiCheckpoint : undefined}
+        onDismissAiBanner={() => setAiBanner(null)}
       />
 
       {error ? <Banner tone="danger">{error}</Banner> : null}
@@ -1528,41 +1717,84 @@ function ArtifactDetail({
         ) : null}
         {detail.kind === 'document' ? (
           <>
-            <button type="button" className="ghost small" onClick={() => void handleExport('pdf')}>
+            <Button variant="secondary" size="sm" onClick={() => void handleExport('docx')}>
+              <Icon name="file-text" size={14} />
+              Export Word (.docx)
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void handleExport('pdf')}>
+              <Icon name="download" size={14} />
               Export PDF
-            </button>
-            <button type="button" className="ghost small" onClick={() => void handleExport('docx')}>
-              Export DOCX
-            </button>
-            <button type="button" className="ghost small" onClick={() => void handleExport('source')}>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void handleExport('source')}>
               Download .md
-            </button>
+            </Button>
           </>
         ) : null}
         {detail.kind === 'slides' ? (
           <>
-            <button type="button" className="ghost small" onClick={() => void handleExport('pdf')}>
-              Export PDF
-            </button>
-            <button type="button" className="ghost small" onClick={() => void handleExport('source')}>
-              Download .md
-            </button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleExport('pptx', readCurrentPptxTheme())}
+            >
+              <Icon name="layers" size={14} />
+              Export PowerPoint (.pptx)
+            </Button>
+            <DropdownMenu
+              align="start"
+              ariaLabel="More slide export options"
+              trigger={
+                <Button variant="ghost" size="sm">
+                  <Icon name="download" size={14} />
+                  Export
+                  <Icon name="chevron-down" size={12} />
+                </Button>
+              }
+            >
+              <DropdownMenuLabel>PowerPoint theme</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => void handleExport('pptx', 'dark')}>
+                <Icon name="moon" size={14} />
+                PowerPoint (.pptx — Dark)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void handleExport('pptx', 'light')}>
+                <Icon name="sun" size={14} />
+                PowerPoint (.pptx — Light)
+              </DropdownMenuItem>
+              <DropdownMenuLabel>Other formats</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => void handleExport('pdf')}>
+                <Icon name="download" size={14} />
+                Export PDF (.pdf)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void handleExport('source')}>
+                <Icon name="file-text" size={14} />
+                Download .md
+              </DropdownMenuItem>
+            </DropdownMenu>
           </>
         ) : null}
         {detail.kind === 'sheet' ? (
-          <button type="button" className="ghost small" onClick={() => void handleExport('csv')}>
-            Download CSV
-          </button>
+          <>
+            <Button variant="secondary" size="sm" onClick={() => void handleExport('xlsx')}>
+              <Icon name="grid" size={14} />
+              Export Excel (.xlsx)
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void handleExport('csv')}>
+              <Icon name="download" size={14} />
+              Download CSV
+            </Button>
+          </>
         ) : null}
         {detail.kind === 'app' ? (
-          <button type="button" className="ghost small" onClick={() => void handleExport('html')}>
+          <Button variant="ghost" size="sm" onClick={() => void handleExport('html')}>
+            <Icon name="download" size={14} />
             Download HTML
-          </button>
+          </Button>
         ) : null}
         {detail.kind === 'model3d' ? (
-          <button type="button" className="ghost small" onClick={() => void handleExport('source')}>
+          <Button variant="ghost" size="sm" onClick={() => void handleExport('source')}>
+            <Icon name="download" size={14} />
             Download manifest (.json)
-          </button>
+          </Button>
         ) : null}
       </div>
 
@@ -1755,10 +1987,44 @@ function ArtifactDetail({
               )
             }}
             onAskAi={async (commentId, options) => {
-              const result = await askAiOnArtifactComment(artifactId, commentId, options)
+              const result = await askAiOnArtifactCommentWithMode(artifactId, commentId, options)
               setComments((prev) =>
                 prev.map((c) => (c.id === result.comment.id ? result.comment : c)),
               )
+              if (result.applied) {
+                if (result.artifact) {
+                  setDetail(result.artifact)
+                  setViewVersion(null)
+                  setViewContent(result.artifact.content)
+                } else if (result.proposedContent) {
+                  setDetail((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          content: result.proposedContent,
+                          currentVersion: Math.max(
+                            prev.currentVersion,
+                            result.appliedVersion ?? prev.currentVersion,
+                          ),
+                        }
+                      : prev,
+                  )
+                  setViewVersion(null)
+                  setViewContent(result.proposedContent)
+                }
+                if (result.revision !== undefined) {
+                  collabRevisionRef.current = Math.max(collabRevisionRef.current, result.revision)
+                }
+                setAiBanner({
+                  id: `comment-ai-${commentId}-${Date.now()}`,
+                  status: result.conflict ? 'conflict' : 'applied',
+                  label: 'AI',
+                  summary: result.comment.aiSummary || 'AI applied live comment edit',
+                  checkpointVersion: result.checkpointVersion ?? null,
+                  appliedVersion: result.appliedVersion ?? null,
+                })
+                onChanged()
+              }
             }}
             onApplyAi={async (commentId) => {
               const result = await applyAiArtifactCommentPatch(artifactId, commentId)
@@ -1859,8 +2125,8 @@ function KindView({
   onRebuildModel3d?: (params: Record<string, number>) => Promise<void>
   onRequestModel3dComment?: (anchor: Model3dPointAnchor) => void
   onExportModel3d?: (fmt: Model3dExportFormat) => void
-  onCursorChange?: (cursor: ArtifactPresenceCursor | null) => void
-  remotePeers?: ArtifactCollabPeer[]
+  onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
+  remotePeers?: LiveArtifactCollabPeer[]
   highlightSheetRange?: { startRow: number; startCol: number; endRow: number; endCol: number } | null
   highlightModel3dAnchor?: string | null
   highlightModel3dNonce?: number
@@ -1871,6 +2137,7 @@ function KindView({
         content={content}
         onRequestComment={onRequestDocumentComment}
         onCursorChange={onCursorChange}
+        remotePeers={remotePeers}
       />
     )
   }
@@ -1898,6 +2165,7 @@ function KindView({
         onRequestComment={onRequestAppPinComment}
         externalPins={externalAppPins}
         highlightPinRef={highlightAppPinRef}
+        remotePeers={remotePeers}
       />
     )
   }
@@ -1918,5 +2186,11 @@ function KindView({
       />
     )
   }
-  return <SlidesView content={content} />
+  return (
+    <SlidesView
+      content={content}
+      remotePeers={remotePeers}
+      onCursorChange={onCursorChange}
+    />
+  )
 }

@@ -7,8 +7,10 @@ import {
   type RichArtifact,
 } from '@morehelm/shared'
 import { parseVisualPinAnchor } from '../artifact-studio.js'
+import type { LiveAiEditMode } from '../artifact-collab-client.js'
+import '../styles/artifacts-studio.css'
 import { computeUnifiedDiff, DiffView } from './DiffView.js'
-import { Banner, Button, ButtonGroup, EmptyState, Select, Tag, Textarea } from '../ui/index.js'
+import { Banner, Button, ButtonGroup, EmptyState, Icon, Select, Tag, Textarea } from '../ui/index.js'
 
 export interface CommentAnchorDraft {
   anchorKind: ArtifactCommentAnchorKind
@@ -34,7 +36,10 @@ export interface ArtifactCommentsPanelProps {
   }) => Promise<ArtifactComment>
   onResolveComment: (commentId: string, nextStatus: 'open' | 'resolved') => Promise<void>
   onDeleteComment: (commentId: string) => Promise<void>
-  onAskAi: (commentId: string, options: { deviceId?: string }) => Promise<void>
+  onAskAi: (
+    commentId: string,
+    options: { deviceId?: string; mode?: LiveAiEditMode },
+  ) => Promise<void>
   onApplyAi: (commentId: string) => Promise<void>
   onDismissAi: (commentId: string) => Promise<void>
   onSelectAnchor?: (anchorKind: ArtifactCommentAnchorKind, anchorRef?: string) => void
@@ -91,6 +96,7 @@ export function ArtifactCommentsPanel({
   const [filter, setFilter] = useState<CommentFilter>('open')
   const [draftBody, setDraftBody] = useState('')
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => devices[0]?.id ?? '')
+  const [aiMode, setAiMode] = useState<LiveAiEditMode>('suggest')
   const [submitting, setSubmitting] = useState(false)
   const [askingId, setAskingId] = useState<string | null>(null)
   const [applyingId, setApplyingId] = useState<string | null>(null)
@@ -150,7 +156,10 @@ export function ArtifactCommentsPanel({
       if (supportsInlineAiPatch && (triggerAiExplicit || commentMentionsAi(trimmed))) {
         setAskingId(created.id)
         try {
-          await onAskAi(created.id, effectiveDeviceId ? { deviceId: effectiveDeviceId } : {})
+          await onAskAi(created.id, {
+            ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),
+            mode: canEdit ? aiMode : 'suggest',
+          })
         } finally {
           setAskingId(null)
         }
@@ -183,7 +192,10 @@ export function ArtifactCommentsPanel({
     setAskingId(commentId)
     setPanelError('')
     try {
-      await onAskAi(commentId, effectiveDeviceId ? { deviceId: effectiveDeviceId } : {})
+      await onAskAi(commentId, {
+        ...(effectiveDeviceId ? { deviceId: effectiveDeviceId } : {}),
+        mode: canEdit ? aiMode : 'suggest',
+      })
     } catch (err) {
       setPanelError(err instanceof Error ? err.message : 'AI patch request failed')
     } finally {
@@ -289,6 +301,30 @@ export function ArtifactCommentsPanel({
         </div>
       ) : null}
 
+      {supportsInlineAiPatch && canEdit ? (
+        <div className="artifact-comments-ai-mode">
+          <span className="muted small">@ai mode</span>
+          <div className="studio-segmented" role="group" aria-label="AI comment edit mode">
+            <button
+              type="button"
+              className={`studio-segmented-btn${aiMode === 'live' ? ' active' : ''}`}
+              aria-pressed={aiMode === 'live'}
+              onClick={() => setAiMode('live')}
+            >
+              Live co-edit
+            </button>
+            <button
+              type="button"
+              className={`studio-segmented-btn${aiMode === 'suggest' ? ' active' : ''}`}
+              aria-pressed={aiMode === 'suggest'}
+              onClick={() => setAiMode('suggest')}
+            >
+              Review first
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {panelError ? <Banner tone="danger">{panelError}</Banner> : null}
 
       <div className="artifact-comment-composer">
@@ -346,7 +382,9 @@ export function ArtifactCommentsPanel({
             {submitting
               ? 'Posting…'
               : supportsInlineAiPatch && commentMentionsAi(draftBody)
-                ? 'Post & Ask AI'
+                ? canEdit && aiMode === 'live'
+                  ? 'Post & Co-edit live'
+                  : 'Post & Ask AI'
                 : 'Post comment'}
           </Button>
           {supportsInlineAiPatch && !commentMentionsAi(draftBody) ? (
@@ -356,7 +394,8 @@ export function ArtifactCommentsPanel({
               disabled={submitting || !draftBody.trim()}
               onClick={() => void handlePost(true)}
             >
-              Ask AI
+              <Icon name="sparkles" size={14} />
+              {canEdit && aiMode === 'live' ? 'Co-edit live' : 'Ask AI'}
             </Button>
           ) : null}
         </ButtonGroup>

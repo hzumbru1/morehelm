@@ -1,19 +1,40 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { parseModel3dManifest, type Model3dEdit, type RichArtifact, type RichArtifactSummary } from '@morehelm/shared'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  parseModel3dManifest,
+  type Model3dEdit,
+  type RichArtifact,
+  type RichArtifactSummary,
+} from '@morehelm/shared'
+import {
+  addRichArtifactVersion,
   artifactBlobUrl,
+  artifactCollabSocketUrl,
   downloadRichArtifactExport,
+  ensureCsrfToken,
   errorMessage,
   exportRichArtifact,
   getRichArtifact,
   getRichArtifactVersion,
   rebuildModel3dArtifact,
+  updateRichArtifact,
 } from '../api.js'
+import {
+  bannerFromAiEditFrame,
+  parseExtendedCollabFrame,
+  requestArtifactAiLiveEdit,
+  type LiveAiActivityBanner,
+  type LiveAiEditMode,
+  type LiveArtifactCollabPeer,
+} from '../artifact-collab-client.js'
 import {
   compareModel3dManifests,
   formatModel3dBoundsMm,
   type Model3dSelection,
 } from '../model3d-helpers.js'
+import {
+  ArtifactCollabBar,
+  type ArtifactCollabConnectionState,
+} from './ArtifactCollabBar.js'
 import { Model3dView } from './RichArtifactViews.js'
 import '../styles/artifacts-studio.css'
 import { Banner, Button, Dialog, Icon, Select, StatusDot, Tag } from '../ui/index.js'
@@ -82,6 +103,29 @@ export function Model3dWorkspace({
   const rootRef = useRef<HTMLElement | null>(null)
   const [part, setPart] = useState<{ label: string; size: string | null } | null>(null)
 
+  // Live Team + AI collaboration state for 3D workspace
+  const [connectionState, setConnectionState] =
+    useState<ArtifactCollabConnectionState>('disconnected')
+  const [peers, setPeers] = useState<LiveArtifactCollabPeer[]>([])
+  const [aiBanner, setAiBanner] = useState<LiveAiActivityBanner | null>(null)
+  const [aiRunning, setAiRunning] = useState(false)
+  const [undoingAi, setUndoingAi] = useState(false)
+  const [collabBusy, setCollabBusy] = useState(false)
+  const wsRef = useRef<WebSocket | null>(null)
+  const collabRevisionRef = useRef<number>(1)
+  const onRebuiltRef = useRef(onRebuilt)
+  onRebuiltRef.current = onRebuilt
+
+  const sendCollabFrame = useCallback((frame: Record<string, unknown>) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    try {
+      ws.send(JSON.stringify(frame))
+    } catch {
+      // ignore send failure on closing socket
+    }
+  }, [])
+
   const title = detail?.title
   const version = detail?.currentVersion
   useEffect(() => {
@@ -92,6 +136,167 @@ export function Model3dWorkspace({
     )
   }, [part, artifactId, title, version, onSelect])
   useEffect(() => () => onSelect(null), [onSelect])
+
+  useEffect(() => {
+    if (version !== undefined) {
+      collabRevisionRef.current = Math.max(collabRevisionRef.current, version)
+    }
+  }, [version])
+
+  // Live WebSocket room connection (`WS /api/artifacts/:id/collab`) for 3D co-editing
+  useEffect(() => {
+    if (!detail?.id || typeof WebSocket === 'undefined') return
+    let disposed = false
+    let openedOnce = false
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let attempt = 0
+
+    const connect = () => {
+      if (disposed) return
+      setConnectionState(attempt === 0 ? 'connecting' : 'reconnecting')
+      void (async () => {
+        try {
+          await ensureCsrfToken()
+        } catch {
+          // Handshake fails closed on missing CSRF token; onclose handles it cleanly.
+        }
+        if (disposed) return
+        let socket: WebSocket
+        try {
+          socket = new WebSocket(artifactCollabSocketUrl(artifactId))
+        } catch {
+          setConnectionState('disconnected')
+          return
+        }
+        wsRef.current = socket
+
+        socket.onopen = () => {
+          if (disposed) {
+            socket.close()
+            return
+          }
+          openedOnce = true
+          attempt = 0
+          setConnectionState('connected')
+        }
+
+        socket.onmessage = (event) => {
+          if (disposed || typeof event.data !== 'string') return
+          const frame = parseExtendedCollabFrame(event.data)
+          if (!frame) return
+          if (frame.type === 'init') {
+            collabRevisionRef.current = frame.revision
+            setPeers(frame.peers)
+            setDetail((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    orgEditable: frame.orgEditable,
+                    content: frame.content,
+                    currentVersion: Math.max(prev.currentVersion, frame.persistedVersion),
+                  }
+                : prev,
+            )
+            return
+          }
+          if (frame.type === 'presence') {
+            setPeers(frame.peers)
+            return
+          }
+          if (frame.type === 'permissions') {
+            setDetail((prev) => (prev ? { ...prev, orgEditable: frame.orgEditable } : prev))
+            return
+          }
+          if (frame.type === 'ai.edit') {
+            if (frame.revision !== undefined) {
+              collabRevisionRef.current = Math.max(collabRevisionRef.current, frame.revision)
+            }
+            setAiRunning(frame.status === 'started')
+            setAiBanner(bannerFromAiEditFrame(frame))
+            return
+          }
+          if (frame.type === 'doc.synced' || frame.type === 'doc.resync') {
+            collabRevisionRef.current = frame.revision
+            setDetail((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    content: frame.content,
+                    currentVersion: Math.max(prev.currentVersion, frame.persistedVersion),
+                  }
+                : prev,
+            )
+            if (frame.type === 'doc.synced' && frame.isAi) {
+              setAiRunning(false)
+              setAiBanner({
+                id: `model3d-ai-${frame.revision}`,
+                status: 'applied',
+                label: frame.userName || 'AI',
+                summary: frame.summary || 'AI updated 3D model',
+                checkpointVersion: frame.checkpointVersion ?? null,
+                appliedVersion: frame.persistedVersion,
+              })
+            }
+            return
+          }
+          if (frame.type === 'version.persisted') {
+            collabRevisionRef.current = Math.max(collabRevisionRef.current, frame.revision)
+            void getRichArtifact(artifactId)
+              .then((loaded) => {
+                if (!disposed) {
+                  setDetail(loaded)
+                  onRebuiltRef.current()
+                }
+              })
+              .catch(() => {})
+          }
+        }
+
+        socket.onclose = (ev) => {
+          if (wsRef.current === socket) wsRef.current = null
+          if (disposed) return
+          if (ev.code === 1008 || !openedOnce) {
+            setConnectionState('disconnected')
+            setPeers([])
+            return
+          }
+          attempt += 1
+          setConnectionState('reconnecting')
+          const delay = Math.min(8_000, 750 * attempt)
+          reconnectTimer = setTimeout(connect, delay)
+        }
+
+        socket.onerror = () => {
+          // Handled cleanly in onclose.
+        }
+      })()
+    }
+
+    connect()
+    return () => {
+      disposed = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      const ws = wsRef.current
+      wsRef.current = null
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        try {
+          ws.close()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [artifactId, detail?.id, setDetail])
+
+  // Broadcast live 3D part cursor presence to teammates & AI peers
+  useEffect(() => {
+    if (connectionState !== 'connected') return
+    sendCollabFrame({
+      type: 'presence',
+      status: part || unsaved ? 'editing' : 'viewing',
+      cursor: part ? { kind: 'model3d', partId: part.label } : { kind: 'model3d' },
+    })
+  }, [part, unsaved, connectionState, sendCollabFrame])
 
   useEffect(() => {
     onUnsaved(unsaved)
@@ -146,6 +351,9 @@ export function Model3dWorkspace({
     }
   }, [artifactId, compareVersion, detail, older])
 
+  const isCreator = Boolean(
+    detail && (!currentUserId || !detail.createdBy || detail.createdBy === currentUserId),
+  )
   const editable = Boolean(
     detail && (detail.orgEditable || !detail.createdBy || !currentUserId || detail.createdBy === currentUserId),
   )
@@ -176,6 +384,111 @@ export function Model3dWorkspace({
     if (!detail) return
     // No new setting values: the rebuild keeps the ones the model has.
     await save({}, detail.currentVersion, edits)
+  }
+
+  async function handleToggleOrgEditable(next: boolean) {
+    if (!detail || !isCreator || collabBusy) return
+    setCollabBusy(true)
+    setError('')
+    try {
+      const updated = await updateRichArtifact(detail.id, { orgEditable: next })
+      setDetail((prev) =>
+        prev
+          ? { ...prev, orgEditable: Boolean(updated.orgEditable), updatedAt: updated.updatedAt }
+          : prev,
+      )
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setCollabBusy(false)
+    }
+  }
+
+  async function handleRunLiveAiEdit(instruction: string, mode: LiveAiEditMode) {
+    if (!detail || !editable || aiRunning) return
+    if (mode === 'suggest') {
+      const partContext = part ? ` Focus on part "${part.label}".` : ''
+      onAsk(
+        `About the 3D model "${detail.title}" (artifactId ${artifactId}, version ${detail.currentVersion}).${partContext} ${instruction}`,
+      )
+      setAiBanner({
+        id: `model3d-suggest-${Date.now()}`,
+        status: 'applied',
+        label: 'Sent to chat',
+        summary: 'Drafted 3D change request in chat for review.',
+        checkpointVersion: null,
+      })
+      return
+    }
+    setAiRunning(true)
+    setAiBanner({
+      id: `model3d-start-${Date.now()}`,
+      status: 'started',
+      label: 'AI',
+      activity: part ? `Updating 3D ${part.label}…` : 'Updating 3D model…',
+    })
+    try {
+      const res = await requestArtifactAiLiveEdit(artifactId, {
+        instruction,
+        baseRevision: collabRevisionRef.current,
+        activity: part ? `Updating 3D ${part.label}` : 'Updating 3D model',
+        cursor: part ? { kind: 'model3d', partId: part.label } : { kind: 'model3d' },
+      })
+      collabRevisionRef.current = Math.max(collabRevisionRef.current, res.revision)
+      if (res.artifact) {
+        setDetail(res.artifact)
+        onRebuilt()
+      } else if (res.applied) {
+        const refreshed = await getRichArtifact(artifactId)
+        setDetail(refreshed)
+        onRebuilt()
+      }
+      setAiBanner({
+        id: `model3d-done-${res.revision}-${Date.now()}`,
+        status: res.conflict ? 'conflict' : 'applied',
+        label: 'AI',
+        summary: res.summary || 'AI updated 3D model',
+        checkpointVersion: res.checkpointVersion,
+        appliedVersion: res.appliedVersion,
+      })
+    } catch (err) {
+      setAiBanner({
+        id: `model3d-fail-${Date.now()}`,
+        status: 'failed',
+        label: 'AI',
+        error: errorMessage(err),
+      })
+    } finally {
+      setAiRunning(false)
+    }
+  }
+
+  async function handleUndoAiCheckpoint(checkpointVersion: number) {
+    if (!detail || !editable || undoingAi) return
+    setUndoingAi(true)
+    setError('')
+    try {
+      const checkpoint = await getRichArtifactVersion(artifactId, checkpointVersion)
+      const restored = await addRichArtifactVersion(
+        artifactId,
+        checkpoint.content,
+        detail.currentVersion,
+      )
+      setDetail(restored)
+      collabRevisionRef.current = Math.max(collabRevisionRef.current, restored.currentVersion)
+      setAiBanner({
+        id: `model3d-undo-${restored.currentVersion}`,
+        status: 'applied',
+        label: 'Undo complete',
+        summary: `Restored checkpoint v${checkpointVersion} as v${restored.currentVersion}`,
+        checkpointVersion: null,
+      })
+      onRebuilt()
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setUndoingAi(false)
+    }
   }
 
   return (
@@ -213,6 +526,32 @@ export function Model3dWorkspace({
           {chatOpen ? 'Model' : chatNeedsYou ? 'Chat needs you' : 'Chat'}
         </Button>
       </header>
+      {detail ? (
+        <div className="model3d-collab-strip">
+          <ArtifactCollabBar
+            isCreator={isCreator}
+            orgEditable={Boolean(detail.orgEditable)}
+            onToggleOrgEditable={handleToggleOrgEditable}
+            connectionState={connectionState}
+            peers={peers}
+            currentUserId={currentUserId}
+            commentsCount={0}
+            openCommentsCount={0}
+            commentsOpen={false}
+            onToggleComments={() => {}}
+            showCommentsButton={false}
+            busy={rebuilding || collabBusy}
+            canEdit={editable}
+            artifactKind="model3d"
+            onRunAiEdit={editable ? handleRunLiveAiEdit : undefined}
+            aiRunning={aiRunning}
+            aiBanner={aiBanner}
+            undoingAi={undoingAi}
+            onUndoAiCheckpoint={editable ? handleUndoAiCheckpoint : undefined}
+            onDismissAiBanner={() => setAiBanner(null)}
+          />
+        </div>
+      ) : null}
       <div className="model3d-workspace-body">
         {error ? <Banner tone="danger">{error}</Banner> : null}
         {detail ? (

@@ -10,11 +10,22 @@ import {
   serializeCsv,
   sheetGridWindow,
   splitSlides,
-  type ArtifactCollabPeer,
-  type ArtifactPresenceCursor,
   type Model3dEdit,
 } from '@morehelm/shared'
 import { artifactBlobUrl, sharedArtifactBlobUrl } from '../api.js'
+import {
+  formatAiPeerActivity,
+  formatPeerCursorBadge,
+  type LiveArtifactCollabPeer,
+  type LiveArtifactPresenceCursor,
+} from '../artifact-collab-client.js'
+import {
+  addSheetToWorkbook,
+  parseMultiSheetWorkbook,
+  replaceSheetInWorkbook,
+  serializeMultiSheetWorkbook,
+  type MultiSheetWorkbook,
+} from '../multi-sheet.js'
 import {
   formatEngineLabel,
   formatModel3dBoundsMm,
@@ -54,6 +65,7 @@ import {
   Input,
   ListRow,
   SectionCard,
+  StatusDot,
   Tag,
 } from '../ui/index.js'
 
@@ -127,17 +139,31 @@ function resolveSelectionLines(
 export interface DocumentViewProps {
   content: string
   onRequestComment?: (anchor: DocumentSelectionAnchor) => void
-  onCursorChange?: (cursor: ArtifactPresenceCursor | null) => void
+  onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
+  remotePeers?: LiveArtifactCollabPeer[]
 }
 
 /** Document: markdown in a reading column with document typography and inline selection commenting. */
-export function DocumentView({ content, onRequestComment, onCursorChange }: DocumentViewProps) {
+export function DocumentView({
+  content,
+  onRequestComment,
+  onCursorChange,
+  remotePeers = [],
+}: DocumentViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [selectionAnchor, setSelectionAnchor] = useState<DocumentSelectionAnchor | null>(null)
 
   useEffect(() => {
     setSelectionAnchor(null)
   }, [content])
+
+  const activePeers = useMemo(
+    () =>
+      remotePeers.filter(
+        (peer) => Boolean(peer.isAi) || peer.cursor?.kind === 'document' || peer.status === 'editing',
+      ),
+    [remotePeers],
+  )
 
   if (!content.trim()) return <EmptyState title="Empty document" description="This document is empty." />
 
@@ -179,6 +205,28 @@ export function DocumentView({ content, onRequestComment, onCursorChange }: Docu
 
   return (
     <div className="document-shell">
+      {activePeers.length > 0 ? (
+        <div className="artifact-view-peer-strip" role="status" aria-label="Active document collaborators">
+          {activePeers.map((peer) => {
+            if (peer.isAi) {
+              return (
+                <span key={peer.clientId} className="artifact-collab-ai-peer">
+                  <Icon name="sparkles" size={13} />
+                  <StatusDot state="working" size="sm" pulse />
+                  <span className="artifact-collab-ai-activity">{formatAiPeerActivity(peer)}</span>
+                </span>
+              )
+            }
+            const loc = formatPeerCursorBadge(peer.cursor)
+            return (
+              <Tag key={peer.clientId} tone={peer.status === 'editing' ? 'accent' : 'neutral'}>
+                {peer.name}
+                {loc ? ` · ${loc}` : ` · ${peer.status}`}
+              </Tag>
+            )
+          })}
+        </div>
+      ) : null}
       {onRequestComment && selectionAnchor ? (
         <div className="document-selection-bar" role="region" aria-label="Selected document lines">
           <Tag tone="accent">{selectionAnchor.anchorRef}</Tag>
@@ -240,19 +288,20 @@ export interface SheetGridProps {
   /** Called when the user clicks Comment / @ai on the currently selected cell or Shift-selected range. */
   onRequestComment?: (anchor: SheetRangeAnchor) => void
   /** Called when selection changes so live presence can broadcast the active cell/range. */
-  onSelectionChange?: (cursor: ArtifactPresenceCursor) => void
+  onSelectionChange?: (cursor: LiveArtifactPresenceCursor) => void
   /** Remote collaborators currently connected to highlight their active cells. */
-  remotePeers?: ArtifactCollabPeer[]
+  remotePeers?: LiveArtifactCollabPeer[]
   /** Optional external range highlight (e.g. clicking an anchored comment badge). */
   highlightRange?: { startRow: number; startCol: number; endRow: number; endCol: number } | null
 }
 
 /**
- * Interactive spreadsheet view with Excel-style column/row headers, a safe
+ * Interactive spreadsheet view with Excel-style column/row headers, multi-sheet
+ * tab switcher (`--- sheet: Name ---` / JSON workbook / single CSV), a safe
  * built-in formula engine (`=SUM`, `=AVERAGE`, `=IF`, `=MIN`, `=MAX`, cell
  * references & ranges), formula bar, sorting/filtering, Shift-click range
- * selection, live co-editor cell presence, inline cell editing, and real
- * `.xlsx` formula export.
+ * selection, live Team + AI co-editor cell presence, inline cell editing, and
+ * native `.xlsx` formula export.
  */
 export function SheetGrid({
   content,
@@ -266,15 +315,12 @@ export function SheetGrid({
   remotePeers = [],
   highlightRange = null,
 }: SheetGridProps) {
-  const parsed = useMemo(() => {
-    try {
-      return { rows: parseCsv(content), error: '' }
-    } catch (err) {
-      return { rows: [] as string[][], error: err instanceof Error ? err.message : 'Invalid CSV' }
-    }
-  }, [content])
-
-  const [draftRows, setDraftRows] = useState<string[][] | null>(null)
+  const baseWorkbook = useMemo(
+    () => parseMultiSheetWorkbook(content, title),
+    [content, title],
+  )
+  const [draftWorkbook, setDraftWorkbook] = useState<MultiSheetWorkbook | null>(null)
+  const [activeSheetIndex, setActiveSheetIndex] = useState(0)
   const [selected, setSelected] = useState<{ row: number; col: number }>({ row: 0, col: 0 })
   const [rangeEnd, setRangeEnd] = useState<{ row: number; col: number } | null>(null)
   const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null)
@@ -285,9 +331,25 @@ export function SheetGrid({
   const [exportingXlsx, setExportingXlsx] = useState(false)
 
   useEffect(() => {
-    setDraftRows(null)
+    setDraftWorkbook(null)
     setSaveError('')
   }, [content])
+
+  const activeWorkbook = draftWorkbook ?? baseWorkbook
+  const clampedSheetIndex = Math.max(
+    0,
+    Math.min(activeSheetIndex, Math.max(0, activeWorkbook.sheets.length - 1)),
+  )
+  const activeSheet = activeWorkbook.sheets[clampedSheetIndex] ?? { name: title || 'Sheet 1', csv: '' }
+  const isMultiSheet = activeWorkbook.sheets.length > 1
+
+  const parsed = useMemo(() => {
+    try {
+      return { rows: parseCsv(activeSheet.csv), error: '' }
+    } catch (err) {
+      return { rows: [] as string[][], error: err instanceof Error ? err.message : 'Invalid CSV' }
+    }
+  }, [activeSheet.csv])
 
   useEffect(() => {
     if (!highlightRange) return
@@ -300,8 +362,8 @@ export function SheetGrid({
     )
   }, [highlightRange])
 
-  const activeRows = draftRows ?? parsed.rows
-  const dirty = draftRows !== null
+  const activeRows = parsed.rows
+  const dirty = draftWorkbook !== null
 
   const windowInfo = useMemo(
     () => sheetGridWindow(activeRows, SHEET_RENDER_COLUMN_CAP),
@@ -314,19 +376,40 @@ export function SheetGrid({
     [activeRows, colCount],
   )
 
-  const peerCellMap = useMemo(() => {
-    const map = new Map<string, string[]>()
+  const { peerCellMap, aiPeerCellMap, aiPeers } = useMemo(() => {
+    const humanMap = new Map<string, string[]>()
+    const aiMap = new Map<string, string[]>()
+    const activeAiPeers: LiveArtifactCollabPeer[] = []
     for (const peer of remotePeers) {
+      if (peer.isAi) activeAiPeers.push(peer)
       if (peer.cursor?.kind !== 'sheet') continue
-      const key = `${peer.cursor.row}:${peer.cursor.col}`
-      const names = map.get(key) ?? []
-      names.push(peer.name)
-      map.set(key, names)
+      if (
+        peer.cursor.sheetIndex !== undefined &&
+        peer.cursor.sheetIndex !== clampedSheetIndex
+      ) {
+        continue
+      }
+      const r0 = Math.max(0, Math.min(peer.cursor.row, peer.cursor.endRow ?? peer.cursor.row))
+      const r1 = Math.max(r0, peer.cursor.endRow ?? peer.cursor.row)
+      const c0 = Math.max(0, Math.min(peer.cursor.col, peer.cursor.endCol ?? peer.cursor.col))
+      const c1 = Math.max(c0, peer.cursor.endCol ?? peer.cursor.col)
+      const targetMap = peer.isAi ? aiMap : humanMap
+      const label = peer.isAi ? formatAiPeerActivity(peer) : peer.name
+      let cellsTagged = 0
+      for (let r = r0; r <= r1 && cellsTagged < 400; r += 1) {
+        for (let c = c0; c <= c1 && cellsTagged < 400; c += 1) {
+          const key = `${r}:${c}`
+          const list = targetMap.get(key) ?? []
+          list.push(label)
+          targetMap.set(key, list)
+          cellsTagged += 1
+        }
+      }
     }
-    return map
-  }, [remotePeers])
+    return { peerCellMap: humanMap, aiPeerCellMap: aiMap, aiPeers: activeAiPeers }
+  }, [remotePeers, clampedSheetIndex])
 
-  if (parsed.error && !draftRows) {
+  if (parsed.error && !draftWorkbook) {
     return (
       <div className="sheet-grid-wrap">
         <Banner tone="danger">{parsed.error}</Banner>
@@ -347,6 +430,12 @@ export function SheetGrid({
     )
   }
 
+  function applyNextSheetRows(nextRows: string[][]) {
+    const nextCsv = serializeCsv(nextRows)
+    setDraftWorkbook(replaceSheetInWorkbook(activeWorkbook, clampedSheetIndex, nextCsv))
+    setSaveError('')
+  }
+
   function selectCell(r: number, c: number, extendRange = false) {
     const nextAnchor = extendRange ? selected : { row: r, col: c }
     const nextEnd = extendRange ? { row: r, col: c } : null
@@ -361,6 +450,9 @@ export function SheetGrid({
       endRow: Math.max(nextAnchor.row, endRow),
       endCol: Math.max(nextAnchor.col, endCol),
       ref: formatSheetRangeRef(nextAnchor.row, nextAnchor.col, endRow, endCol),
+      ...(isMultiSheet
+        ? { sheetIndex: clampedSheetIndex, sheetName: activeSheet.name }
+        : {}),
     })
   }
 
@@ -369,16 +461,17 @@ export function SheetGrid({
     const next = cloneGrid()
     if (!next[r]) return
     next[r]![c] = value
-    setDraftRows(next)
-    setSaveError('')
-    onCellEdit?.(r, c, value)
+    applyNextSheetRows(next)
+    if (!isMultiSheet) {
+      onCellEdit?.(r, c, value)
+    }
   }
 
   function handleAddRow() {
     if (!canEdit) return
     const next = cloneGrid()
     next.push(Array.from({ length: Math.max(colCount, 1) }, () => ''))
-    setDraftRows(next)
+    applyNextSheetRows(next)
     selectCell(next.length - 1, 0)
   }
 
@@ -388,7 +481,7 @@ export function SheetGrid({
       ...row,
       idx === 0 ? `Column ${columnIndexToLabel(colCount)}` : '',
     ])
-    setDraftRows(next)
+    applyNextSheetRows(next)
     selectCell(0, colCount)
   }
 
@@ -396,7 +489,7 @@ export function SheetGrid({
     if (!canEdit || activeRows.length <= 1) return
     const targetRow = Math.min(selected.row, activeRows.length - 1)
     const next = cloneGrid().filter((_, idx) => idx !== targetRow)
-    setDraftRows(next)
+    applyNextSheetRows(next)
     selectCell(Math.max(0, targetRow - 1), selected.col)
     setEditingCell(null)
   }
@@ -405,18 +498,33 @@ export function SheetGrid({
     if (!canEdit || colCount <= 1) return
     const targetCol = Math.min(selected.col, colCount - 1)
     const next = cloneGrid().map((row) => row.filter((_, idx) => idx !== targetCol))
-    setDraftRows(next)
+    applyNextSheetRows(next)
     selectCell(selected.row, Math.max(0, targetCol - 1))
     setEditingCell(null)
   }
 
+  function handleSwitchSheet(nextIdx: number) {
+    setActiveSheetIndex(nextIdx)
+    setSelected({ row: 0, col: 0 })
+    setRangeEnd(null)
+    setEditingCell(null)
+    setSortState(null)
+  }
+
+  function handleAddSheetTab() {
+    if (!canEdit) return
+    const nextWb = addSheetToWorkbook(activeWorkbook)
+    setDraftWorkbook(nextWb)
+    handleSwitchSheet(nextWb.sheets.length - 1)
+  }
+
   async function handleSaveSheet() {
-    if (!onSave || !draftRows || saving) return
+    if (!onSave || !draftWorkbook || saving) return
     setSaving(true)
     setSaveError('')
     try {
-      await onSave(serializeCsv(draftRows))
-      setDraftRows(null)
+      await onSave(serializeMultiSheetWorkbook(draftWorkbook))
+      setDraftWorkbook(null)
       setEditingCell(null)
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save sheet')
@@ -434,8 +542,8 @@ export function SheetGrid({
         await onExportXlsx()
         return
       }
-      const csvSource = dirty ? serializeCsv(activeRows) : content
-      const bytes = buildSheetXlsxBytes(csvSource, title)
+      const csvSource = activeSheet.csv
+      const bytes = buildSheetXlsxBytes(csvSource, activeSheet.name || title)
       const blobBytes = new Uint8Array(bytes.byteLength)
       blobBytes.set(bytes)
       const blob = new Blob([blobBytes], {
@@ -530,6 +638,18 @@ export function SheetGrid({
 
   return (
     <div className="sheet-shell">
+      {aiPeers.length > 0 ? (
+        <div className="artifact-view-peer-strip" role="status" aria-label="AI co-editor activity on sheet">
+          {aiPeers.map((peer) => (
+            <span key={peer.clientId} className="artifact-collab-ai-peer">
+              <Icon name="sparkles" size={13} />
+              <StatusDot state="working" size="sm" pulse />
+              <span className="artifact-collab-ai-activity">{formatAiPeerActivity(peer)}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       <div className="sheet-toolbar">
         <span className="sheet-cell-ref" aria-label="Selected cell or range" title="Shift+Click another cell to select a range">
           {selectedRef}
@@ -606,7 +726,7 @@ export function SheetGrid({
                     className="ghost small"
                     disabled={saving}
                     onClick={() => {
-                      setDraftRows(null)
+                      setDraftWorkbook(null)
                       setEditingCell(null)
                       setSaveError('')
                     }}
@@ -617,16 +737,53 @@ export function SheetGrid({
               ) : null}
             </>
           ) : null}
-          <button
-            type="button"
-            className="ghost small"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={exportingXlsx}
             onClick={() => void handleExportXlsx()}
           >
+            <Icon name="download" size={14} />
             {exportingXlsx ? 'Exporting…' : 'Export Excel (.xlsx)'}
-          </button>
+          </Button>
         </div>
       </div>
+
+      {isMultiSheet || canEdit ? (
+        <div className="studio-sheet-tabs" role="tablist" aria-label="Workbook sheets">
+          {activeWorkbook.sheets.map((sheet, idx) => {
+            const tabSelected = idx === clampedSheetIndex
+            const peerOnTab = remotePeers.some(
+              (p) => p.cursor?.kind === 'sheet' && p.cursor.sheetIndex === idx,
+            )
+            return (
+              <button
+                key={`${sheet.name}-${idx}`}
+                type="button"
+                role="tab"
+                aria-selected={tabSelected}
+                className={`studio-sheet-tab${tabSelected ? ' active' : ''}`}
+                onClick={() => handleSwitchSheet(idx)}
+              >
+                <Icon name="grid" size={12} />
+                <span>{sheet.name}</span>
+                {peerOnTab ? <StatusDot state="working" size="sm" pulse /> : null}
+              </button>
+            )
+          })}
+          {canEdit ? (
+            <button
+              type="button"
+              className="studio-sheet-tab-add"
+              onClick={handleAddSheetTab}
+              title="Add a new sheet tab to this workbook"
+            >
+              <Icon name="plus" size={12} />
+              Sheet
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {saveError ? <Banner tone="danger">{saveError}</Banner> : null}
 
@@ -676,6 +833,7 @@ export function SheetGrid({
                       c >= selC0 &&
                       c <= selC1
                     const peerNames = peerCellMap.get(`${r}:${c}`)
+                    const aiPeerLabels = aiPeerCellMap.get(`${r}:${c}`)
                     const isEditing =
                       canEdit && editingCell?.row === r && editingCell?.col === c
                     const display = cell?.display ?? ''
@@ -688,6 +846,7 @@ export function SheetGrid({
                       isSelected ? 'sheet-cell-selected' : '',
                       isInRange ? 'sheet-cell-in-range' : '',
                       peerNames ? 'sheet-cell-peer' : '',
+                      aiPeerLabels ? 'sheet-cell-ai-peer' : '',
                       cell?.error ? 'sheet-cell-error' : '',
                       cell?.isFormula ? 'sheet-cell-formula' : '',
                     ]
@@ -695,6 +854,7 @@ export function SheetGrid({
                       .join(' ')
                     const cellTitle = [
                       cell?.isFormula ? `${cell.raw} → ${display}` : '',
+                      aiPeerLabels ? aiPeerLabels.join(', ') : '',
                       peerNames ? `Collaborator: ${peerNames.join(', ')}` : '',
                     ]
                       .filter(Boolean)
@@ -759,16 +919,37 @@ export function SheetGrid({
   )
 }
 
-/** Slides: one slide at a time, prev/next + position, arrow keys when focused. */
-export function SlidesView({ content }: { content: string }) {
+export interface SlidesViewProps {
+  content: string
+  remotePeers?: LiveArtifactCollabPeer[]
+  onCursorChange?: (cursor: LiveArtifactPresenceCursor | null) => void
+}
+
+/** Slides: one slide at a time, prev/next + position, live collaborator presence, arrow keys when focused. */
+export function SlidesView({ content, remotePeers = [], onCursorChange }: SlidesViewProps) {
   const slides = useMemo(() => splitSlides(content), [content])
   const [index, setIndex] = useState(0)
   const deckRef = useRef<HTMLDivElement>(null)
+  const onCursorChangeRef = useRef(onCursorChange)
+  onCursorChangeRef.current = onCursorChange
   const current = Math.min(index, Math.max(slides.length - 1, 0))
 
   useEffect(() => {
     setIndex(0)
   }, [content])
+
+  useEffect(() => {
+    if (slides.length === 0) return
+    onCursorChangeRef.current?.({ kind: 'slides', slideIndex: current })
+  }, [current, slides.length])
+
+  const activePeers = useMemo(
+    () =>
+      remotePeers.filter(
+        (peer) => Boolean(peer.isAi) || peer.cursor?.kind === 'slides' || peer.status === 'editing',
+      ),
+    [remotePeers],
+  )
 
   // Arrow keys are scoped to the deck that has focus: the deck root is
   // focusable and this handler only sees keydowns from inside it, so
@@ -793,6 +974,43 @@ export function SlidesView({ content }: { content: string }) {
   if (slides.length === 0) return <EmptyState title="No slides" description="This deck has no slides." />
   return (
     <div className="slides-deck" ref={deckRef} tabIndex={0} onKeyDown={onKeyDown}>
+      {activePeers.length > 0 ? (
+        <div className="slides-peer-strip" role="status" aria-label="Active slide collaborators">
+          {activePeers.map((peer) => {
+            const peerSlide =
+              peer.cursor?.kind === 'slides' ? peer.cursor.slideIndex : undefined
+            if (peer.isAi) {
+              return (
+                <span key={peer.clientId} className="artifact-collab-ai-peer">
+                  <Icon name="sparkles" size={13} />
+                  <StatusDot state="working" size="sm" pulse />
+                  <span className="artifact-collab-ai-activity">{formatAiPeerActivity(peer)}</span>
+                </span>
+              )
+            }
+            if (peerSlide !== undefined && peerSlide >= 0 && peerSlide < slides.length && peerSlide !== current) {
+              return (
+                <button
+                  key={peer.clientId}
+                  type="button"
+                  className="slides-peer-jump"
+                  onClick={() => setIndex(peerSlide)}
+                  title={`Jump to ${peer.name} on Slide ${peerSlide + 1}`}
+                >
+                  <span>{peer.name}</span>
+                  <span>· Slide {peerSlide + 1}</span>
+                </button>
+              )
+            }
+            return (
+              <Tag key={peer.clientId} tone={peer.status === 'editing' ? 'accent' : 'neutral'}>
+                {peer.name}
+                {peerSlide !== undefined ? ` · Slide ${peerSlide + 1}` : ''}
+              </Tag>
+            )
+          })}
+        </div>
+      ) : null}
       <div className="slides-stage" onClick={() => deckRef.current?.focus()}>
         <div className="slides-slide">
           <MarkdownView source={slides[current]!} />
@@ -830,6 +1048,7 @@ export interface InteractiveAppViewProps {
   onRequestComment?: (anchor: VisualPinAnchor) => void
   externalPins?: readonly VisualPinMarker[]
   highlightPinRef?: string | null
+  remotePeers?: LiveArtifactCollabPeer[]
 }
 
 /**
@@ -853,6 +1072,7 @@ export function InteractiveAppView({
   onRequestComment,
   externalPins = [],
   highlightPinRef = null,
+  remotePeers = [],
 }: InteractiveAppViewProps) {
   const [running, setRunning] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
@@ -920,6 +1140,11 @@ export function InteractiveAppView({
     const match = allPins.find((p) => p.anchorRef === highlightPinRef)
     if (match) setActivePin(match)
   }, [highlightPinRef, allPins])
+
+  const activeAppPeers = useMemo(
+    () => remotePeers.filter((peer) => Boolean(peer.isAi) || peer.status === 'editing'),
+    [remotePeers],
+  )
 
   if (!content.trim()) {
     return <EmptyState title="Empty app" description="This interactive app is empty." />
@@ -1042,6 +1267,23 @@ export function InteractiveAppView({
 
   return (
     <div className="interactive-app-view">
+      {activeAppPeers.length > 0 ? (
+        <div className="artifact-view-peer-strip" role="status" aria-label="Active app collaborators">
+          {activeAppPeers.map((peer) =>
+            peer.isAi ? (
+              <span key={peer.clientId} className="artifact-collab-ai-peer">
+                <Icon name="sparkles" size={13} />
+                <StatusDot state="working" size="sm" pulse />
+                <span className="artifact-collab-ai-activity">{formatAiPeerActivity(peer)}</span>
+              </span>
+            ) : (
+              <Tag key={peer.clientId} tone="accent">
+                {peer.name} · {peer.status}
+              </Tag>
+            ),
+          )}
+        </div>
+      ) : null}
       <div className="small interactive-app-toolbar">
         <div className="studio-segmented" role="group" aria-label="Preview viewport size">
           {ARTIFACT_VIEWPORT_PRESETS.map((preset) => (
