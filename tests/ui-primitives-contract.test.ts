@@ -33,6 +33,12 @@ const COMPONENT_FILES = [
   'AppearanceControls.tsx',
   'ResizeHandle.tsx',
   'resize.ts',
+  'Icon.tsx',
+  'StatusDot.tsx',
+  'MeterBar.tsx',
+  'SettingsGroup.tsx',
+  'SettingsItemRow.tsx',
+  'FoldedSection.tsx',
   'index.ts',
 ] as const
 
@@ -66,9 +72,16 @@ const REQUIRED_EXPORTS = [
   'ResizeHandle',
   'useResizablePane',
   'clampPaneWidth',
+  'Icon',
+  'ICON_NAMES',
+  'StatusDot',
+  'MeterBar',
+  'SettingsGroup',
+  'SettingsItemRow',
+  'FoldedSection',
 ] as const
 
-test('all 17 UI primitive files and barrel index.ts exist under apps/web/src/ui/', () => {
+test('all UI primitive files and barrel index.ts exist under apps/web/src/ui/', () => {
   const missing = COMPONENT_FILES.filter((file) => !existsSync(join(UI_DIR, file)))
   assert.deepEqual(missing, [], `Missing UI primitive files: ${missing.join(', ')}`)
 })
@@ -147,6 +160,20 @@ test('styles/primitives.css enforces z-index tokens, 3px dialog accent top borde
   const resizeHandle = css.match(/^\.ui-resize-handle\s*\{([^}]*)\}/m)
   assert.ok(resizeHandle, '.ui-resize-handle rule must exist in primitives.css')
   assert.match(resizeHandle[1], /cursor:\s*col-resize/)
+
+  for (const selector of [
+    '.ui-status-dot',
+    '.ui-status-dot-working',
+    '.ui-meter-track',
+    '.ui-settings-group',
+    '.ui-settings-item',
+    '.ui-folded',
+  ]) {
+    const escaped = selector.replace('.', '\\.')
+    const match = css.match(new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, 'm'))
+    assert.ok(match, `${selector} rule must exist in primitives.css`)
+  }
+  assert.match(css, /@keyframes\s+settings-search-target-pulse\b/)
 })
 
 test('ResizeHandle exposes accessible separator semantics and clampPaneWidth/storage helpers enforce bounds safely', () => {

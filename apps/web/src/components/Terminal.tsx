@@ -112,7 +112,8 @@ function Shell({ device, tabs, takeInput, onClose, strip, hidden }: ShellProps) 
     const term = new Terminal({
       convertEol: false,
       cursorBlink: true,
-      fontFamily: "'Roboto Mono Variable', 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontFamily:
+        "'Roboto Mono Variable', 'Roboto Mono', 'Symbols Nerd Font Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: compact ? 12 : 13,
       scrollback: 2000,
       theme: getXtermTheme(),

@@ -61,7 +61,7 @@
   gap: var(--space-3);
   padding: var(--subcard-pad-y) var(--subcard-pad-x);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background: var(--layer-02);
   min-width: 0;
 }
@@ -73,7 +73,7 @@
   gap: var(--space-3);
   padding: var(--subcard-pad-y) var(--subcard-pad-x);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background: var(--layer-02);
   min-width: 0;
 }
@@ -119,7 +119,7 @@
   display: block;
   padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background: var(--code-bg);
   font-family: var(--font-mono);
   font-size: 13px;
