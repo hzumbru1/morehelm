@@ -1012,6 +1012,23 @@ function ArtifactDetail({
     () => comments.filter((c) => !c.parentId).length,
     [comments],
   )
+  const externalAppPins = useMemo<VisualPinMarker[]>(() => {
+    const out: VisualPinMarker[] = []
+    for (const c of comments) {
+      if (c.parentId || c.status !== 'open' || !c.anchorRef) continue
+      const parsed = parseVisualPinAnchor(c.anchorRef)
+      if (!parsed) continue
+      out.push({
+        id: c.id,
+        number: out.length + 1,
+        xPercent: parsed.xPercent,
+        yPercent: parsed.yPercent,
+        anchorRef: c.anchorRef,
+        note: c.body,
+      })
+    }
+    return out
+  }, [comments])
 
   if (!detail) {
     return error ? <div className="error">{error}</div> : <p className="empty-hint">Loading…</p>
@@ -1284,24 +1301,6 @@ function ArtifactDetail({
     })
     setCommentsOpen(true)
   }
-
-  const externalAppPins = useMemo<VisualPinMarker[]>(() => {
-    const out: VisualPinMarker[] = []
-    for (const c of comments) {
-      if (c.parentId || c.status !== 'open' || !c.anchorRef) continue
-      const parsed = parseVisualPinAnchor(c.anchorRef)
-      if (!parsed) continue
-      out.push({
-        id: c.id,
-        number: out.length + 1,
-        xPercent: parsed.xPercent,
-        yPercent: parsed.yPercent,
-        anchorRef: c.anchorRef,
-        note: c.body,
-      })
-    }
-    return out
-  }, [comments])
 
   async function handleRebuildModel3d(params: Record<string, number>) {
     if (!detail || rebuilding3d) return
