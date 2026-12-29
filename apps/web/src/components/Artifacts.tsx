@@ -289,6 +289,7 @@ function useChatArtifactCollab({
   const [highlightModel3dNonce, setHighlightModel3dNonce] = useState(0)
 
   const wsRef = useRef<WebSocket | null>(null)
+  const docPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const collabRevisionRef = useRef<number>(initialDetail?.currentVersion ?? 1)
   const collabClientIdRef = useRef<string>('')
   const promotingRef = useRef<Promise<RichArtifact> | null>(null)
@@ -542,6 +543,10 @@ function useChatArtifactCollab({
     return () => {
       disposed = true
       if (reconnectTimer) clearTimeout(reconnectTimer)
+      if (docPatchTimerRef.current) {
+        clearTimeout(docPatchTimerRef.current)
+        docPatchTimerRef.current = null
+      }
       const socket = wsRef.current
       wsRef.current = null
       if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
@@ -936,6 +941,35 @@ function useChatArtifactCollab({
     onBackedSavedRef.current?.(updated)
   }
 
+  function handleLiveDocumentPatch(nextMarkdown: string) {
+    if (connectionState !== 'connected' || !canEdit) return
+    sendCollabFrame({ type: 'presence', status: 'editing' })
+    if (docPatchTimerRef.current) clearTimeout(docPatchTimerRef.current)
+    docPatchTimerRef.current = setTimeout(() => {
+      docPatchTimerRef.current = null
+      if (!nextMarkdown.trim()) return
+      sendCollabFrame({
+        type: 'doc.patch',
+        baseRevision: collabRevisionRef.current,
+        content: nextMarkdown,
+        clientId: collabClientIdRef.current || undefined,
+      })
+    }, 450)
+  }
+
+  async function handleSaveDocument(nextMarkdown: string) {
+    if (docPatchTimerRef.current) {
+      clearTimeout(docPatchTimerRef.current)
+      docPatchTimerRef.current = null
+    }
+    const target = await ensureBackedArtifact()
+    const updated = await addRichArtifactVersion(target.id, nextMarkdown, target.currentVersion)
+    setBackedDetail(updated)
+    setLiveContent(updated.content)
+    collabRevisionRef.current = Math.max(collabRevisionRef.current, updated.currentVersion)
+    onBackedSavedRef.current?.(updated)
+  }
+
   function handleJumpToAnchor(anchorKind: ArtifactCommentAnchorKind, anchorRef?: string) {
     if (anchorKind === 'sheet_range' && anchorRef) {
       const parsed = parseSheetRangeRef(anchorRef)
@@ -998,6 +1032,8 @@ function useChatArtifactCollab({
     handleLiveSheetCellEdit,
     handleSaveSheet,
     handleSaveSlides,
+    handleLiveDocumentPatch,
+    handleSaveDocument,
     handleJumpToAnchor,
   }
 }
@@ -2365,6 +2401,14 @@ function ArtifactView({
             <div className="artifacts-markdown">
               <DocumentView
                 content={displayedContent}
+                editable={showCollabChrome && collab.canEdit}
+                compact
+                onSave={
+                  showCollabChrome && collab.canEdit ? collab.handleSaveDocument : undefined
+                }
+                onLivePatch={
+                  showCollabChrome && collab.canEdit ? collab.handleLiveDocumentPatch : undefined
+                }
                 onRequestComment={
                   showCollabChrome
                     ? (anchor: DocumentSelectionAnchor) =>
