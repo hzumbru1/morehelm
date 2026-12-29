@@ -109,6 +109,7 @@ describe('Wave 9B ProvidersSettings Your subscriptions card contract', () => {
   it('defines responsive subscription card styles in settings-admin.css without raw hex colors', () => {
     const css = readWeb('styles/settings-admin.css')
     for (const cls of [
+      '#providers-subscriptions .ui-card-actions',
       '.subscriptions-grid',
       '.subscription-card',
       '.subscription-card-head',
@@ -118,5 +119,6 @@ describe('Wave 9B ProvidersSettings Your subscriptions card contract', () => {
     ]) {
       assert.ok(css.includes(cls), `settings-admin.css must define ${cls}`)
     }
+    assert.match(css, /#providers-subscriptions\s+\.ui-card-actions\s*\{[^}]*max-width:\s*100%/)
   })
 })
