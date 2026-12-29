@@ -197,6 +197,29 @@ describe('Wave 8B native Office export & live AI collab client helpers', () => {
 
     assert.equal(parseExtendedCollabFrame('not-json{'), null)
     assert.equal(parseExtendedCollabFrame(JSON.stringify({ type: 'unknown.frame' })), null)
+    assert.equal(
+      parseExtendedCollabFrame(
+        JSON.stringify({
+          type: 'cell.updated',
+          row: '__proto__',
+          col: 0,
+          value: 'polluted',
+          revision: 1,
+        }),
+      ),
+      null,
+    )
+    const hostileAi = parseExtendedCollabFrame(
+      JSON.stringify({
+        type: 'ai.edit',
+        status: 'applied',
+        aiClientId: 'ai-1',
+        label: 'AI',
+        checkpointVersion: '../../admin',
+      }),
+    )
+    assert.ok(hostileAi && hostileAi.type === 'ai.edit')
+    assert.equal(hostileAi.checkpointVersion, null)
   })
 
   it('formats collaborator cursor badges across all 7 artifact kinds and AI activity labels', () => {

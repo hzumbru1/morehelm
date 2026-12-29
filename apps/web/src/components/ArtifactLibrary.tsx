@@ -674,18 +674,23 @@ function CreateArtifactForm({
 type EditMode = 'source' | 'preview' | 'split'
 
 function applyCellUpdateToCsv(csv: string, row: number, col: number, value: string): string {
+  const safeRow = Number.isSafeInteger(row) && row >= 0 && row < 10_000 ? Math.trunc(row) : -1
+  const safeCol = Number.isSafeInteger(col) && col >= 0 && col < 1_000 ? Math.trunc(col) : -1
+  if (safeRow < 0 || safeCol < 0) return csv
   try {
     const wb = parseMultiSheetWorkbook(csv)
     const targetSheet = wb.sheets[0]
     if (!targetSheet) return csv
     const grid = parseCsv(targetSheet.csv).map((r) => [...r])
-    while (grid.length <= row) grid.push([])
-    const colWidth = Math.max(col + 1, grid.reduce((max, r) => Math.max(max, r.length), 0))
-    for (let r = 0; r < grid.length; r += 1) {
-      while (grid[r]!.length < colWidth) grid[r]!.push('')
-    }
-    grid[row]![col] = value
-    const nextCsv = serializeCsv(grid)
+    while (grid.length <= safeRow) grid.push([])
+    const colWidth = Math.max(safeCol + 1, grid.reduce((max, r) => Math.max(max, r.length), 0))
+    const nextGrid = grid.map((r, rIdx) => {
+      const padded =
+        r.length < colWidth ? [...r, ...Array<string>(colWidth - r.length).fill('')] : r
+      if (rIdx !== safeRow) return padded
+      return padded.map((cell, cIdx) => (cIdx === safeCol ? value : cell))
+    })
+    const nextCsv = serializeCsv(nextGrid)
     return wb.format === 'single'
       ? nextCsv
       : serializeMultiSheetWorkbook(replaceSheetInWorkbook(wb, 0, nextCsv))
@@ -1393,10 +1398,12 @@ function ArtifactDetail({
 
   async function handleUndoAiCheckpoint(checkpointVersion: number) {
     if (!detail || !canEdit || undoingAi) return
+    const safeVersion = Number.parseInt(String(checkpointVersion), 10)
+    if (!Number.isSafeInteger(safeVersion) || safeVersion < 1 || safeVersion > 1_000_000) return
     setUndoingAi(true)
     setError('')
     try {
-      const checkpoint = await getRichArtifactVersion(artifactId, checkpointVersion)
+      const checkpoint = await getRichArtifactVersion(artifactId, safeVersion)
       const restored = await addRichArtifactVersion(
         artifactId,
         checkpoint.content,
@@ -1410,7 +1417,7 @@ function ArtifactDetail({
         id: `ai-undo-${restored.currentVersion}`,
         status: 'applied',
         label: 'Undo complete',
-        summary: `Restored checkpoint v${checkpointVersion} as v${restored.currentVersion}`,
+        summary: `Restored checkpoint v${safeVersion} as v${restored.currentVersion}`,
         checkpointVersion: null,
         appliedVersion: restored.currentVersion,
       })

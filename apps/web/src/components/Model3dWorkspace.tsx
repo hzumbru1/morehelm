@@ -465,10 +465,12 @@ export function Model3dWorkspace({
 
   async function handleUndoAiCheckpoint(checkpointVersion: number) {
     if (!detail || !editable || undoingAi) return
+    const safeVersion = Number.parseInt(String(checkpointVersion), 10)
+    if (!Number.isSafeInteger(safeVersion) || safeVersion < 1 || safeVersion > 1_000_000) return
     setUndoingAi(true)
     setError('')
     try {
-      const checkpoint = await getRichArtifactVersion(artifactId, checkpointVersion)
+      const checkpoint = await getRichArtifactVersion(artifactId, safeVersion)
       const restored = await addRichArtifactVersion(
         artifactId,
         checkpoint.content,
@@ -480,7 +482,7 @@ export function Model3dWorkspace({
         id: `model3d-undo-${restored.currentVersion}`,
         status: 'applied',
         label: 'Undo complete',
-        summary: `Restored checkpoint v${checkpointVersion} as v${restored.currentVersion}`,
+        summary: `Restored checkpoint v${safeVersion} as v${restored.currentVersion}`,
         checkpointVersion: null,
       })
       onRebuilt()

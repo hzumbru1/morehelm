@@ -266,6 +266,100 @@ export function readCurrentPptxTheme(): PptxExportTheme {
   return resolveDefaultPptxTheme(document.documentElement.dataset.theme)
 }
 
+function sanitizeNonNegInt(value: unknown, max = 1_000_000): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > max) {
+    return null
+  }
+  const parsed = Number.parseInt(String(value), 10)
+  return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= max ? parsed : null
+}
+
+function sanitizePositiveInt(value: unknown, max = 1_000_000): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > max) {
+    return null
+  }
+  const parsed = Number.parseInt(String(value), 10)
+  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= max ? parsed : null
+}
+
+function sanitizeCursor(raw: unknown): LiveArtifactPresenceCursor | null {
+  if (!isRecord(raw) || typeof raw.kind !== 'string') return null
+  if (raw.kind === 'document') {
+    const startLine = sanitizePositiveInt(raw.startLine)
+    const endLine = sanitizePositiveInt(raw.endLine)
+    if (startLine === null || endLine === null) return null
+    return {
+      kind: 'document',
+      startLine,
+      endLine,
+      ...(typeof raw.quote === 'string' ? { quote: raw.quote } : {}),
+    }
+  }
+  if (raw.kind === 'sheet') {
+    const row = sanitizeNonNegInt(raw.row, 10_000)
+    const col = sanitizeNonNegInt(raw.col, 1_000)
+    if (row === null || col === null) return null
+    const endRow = sanitizeNonNegInt(raw.endRow, 10_000)
+    const endCol = sanitizeNonNegInt(raw.endCol, 1_000)
+    const sheetIndex = sanitizeNonNegInt(raw.sheetIndex, 256)
+    return {
+      kind: 'sheet',
+      row,
+      col,
+      ...(endRow !== null ? { endRow } : {}),
+      ...(endCol !== null ? { endCol } : {}),
+      ...(typeof raw.ref === 'string' ? { ref: raw.ref } : {}),
+      ...(sheetIndex !== null ? { sheetIndex } : {}),
+      ...(typeof raw.sheetName === 'string' ? { sheetName: raw.sheetName } : {}),
+    }
+  }
+  if (raw.kind === 'slides') {
+    const slideIndex = sanitizeNonNegInt(raw.slideIndex, 10_000)
+    if (slideIndex === null) return null
+    return { kind: 'slides', slideIndex }
+  }
+  if (raw.kind === 'app' || raw.kind === 'svg') {
+    return {
+      kind: raw.kind,
+      ...(typeof raw.pinRef === 'string' ? { pinRef: raw.pinRef } : {}),
+    }
+  }
+  if (raw.kind === 'chart') {
+    return {
+      kind: 'chart',
+      ...(typeof raw.series === 'string' ? { series: raw.series } : {}),
+    }
+  }
+  if (raw.kind === 'model3d') {
+    return {
+      kind: 'model3d',
+      ...(typeof raw.partId === 'string' ? { partId: raw.partId } : {}),
+      ...(typeof raw.parameter === 'string' ? { parameter: raw.parameter } : {}),
+    }
+  }
+  return null
+}
+
+function sanitizePeers(raw: unknown): LiveArtifactCollabPeer[] {
+  if (!Array.isArray(raw)) return []
+  const peers: LiveArtifactCollabPeer[] = []
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.clientId !== 'string') continue
+    peers.push({
+      clientId: item.clientId,
+      userId: typeof item.userId === 'string' ? item.userId : '',
+      name: typeof item.name === 'string' ? item.name : 'Collaborator',
+      initials: typeof item.initials === 'string' ? item.initials : '?',
+      status: item.status === 'editing' ? 'editing' : 'viewing',
+      cursor: sanitizeCursor(item.cursor),
+      canEdit: Boolean(item.canEdit),
+      ...(item.isAi === true ? { isAi: true } : {}),
+      ...(typeof item.activity === 'string' ? { activity: item.activity } : {}),
+    })
+  }
+  return peers
+}
+
 /** Safely parse any Wave 8A/7 WebSocket collab server frame. Returns `null` on unknown or malformed input. */
 export function parseExtendedCollabFrame(raw: string): ExtendedArtifactCollabServerFrame | null {
   if (typeof raw !== 'string' || !raw.trim()) return null
@@ -277,6 +371,156 @@ export function parseExtendedCollabFrame(raw: string): ExtendedArtifactCollabSer
   }
   if (!isRecord(parsed) || typeof parsed.type !== 'string') return null
   if (!KNOWN_FRAME_TYPES.has(parsed.type)) return null
+
+  if (parsed.type === 'pong') {
+    return { type: 'pong' }
+  }
+
+  if (parsed.type === 'error') {
+    return {
+      type: 'error',
+      message: typeof parsed.message === 'string' ? parsed.message : 'Collaboration error',
+    }
+  }
+
+  if (parsed.type === 'presence') {
+    return {
+      type: 'presence',
+      peers: sanitizePeers(parsed.peers),
+    }
+  }
+
+  if (parsed.type === 'permissions') {
+    return {
+      type: 'permissions',
+      canEdit: Boolean(parsed.canEdit),
+      orgEditable: Boolean(parsed.orgEditable),
+    }
+  }
+
+  if (parsed.type === 'init') {
+    const revision = sanitizeNonNegInt(parsed.revision)
+    const persistedVersion = sanitizePositiveInt(parsed.persistedVersion)
+    if (
+      typeof parsed.artifactId !== 'string' ||
+      typeof parsed.kind !== 'string' ||
+      typeof parsed.content !== 'string' ||
+      typeof parsed.clientId !== 'string' ||
+      revision === null ||
+      persistedVersion === null
+    ) {
+      return null
+    }
+    return {
+      type: 'init',
+      artifactId: parsed.artifactId,
+      kind: parsed.kind as RichArtifactKind,
+      revision,
+      persistedVersion,
+      content: parsed.content,
+      canEdit: Boolean(parsed.canEdit),
+      orgEditable: Boolean(parsed.orgEditable),
+      clientId: parsed.clientId,
+      peers: sanitizePeers(parsed.peers),
+    }
+  }
+
+  if (parsed.type === 'cell.updated') {
+    const row = sanitizeNonNegInt(parsed.row, 10_000)
+    const col = sanitizeNonNegInt(parsed.col, 1_000)
+    const revision = sanitizeNonNegInt(parsed.revision)
+    if (row === null || col === null || revision === null || typeof parsed.value !== 'string') {
+      return null
+    }
+    return {
+      type: 'cell.updated',
+      row,
+      col,
+      value: parsed.value,
+      ts: sanitizeNonNegInt(parsed.ts, Number.MAX_SAFE_INTEGER) ?? 0,
+      clientId: typeof parsed.clientId === 'string' ? parsed.clientId : '',
+      userId: typeof parsed.userId === 'string' ? parsed.userId : undefined,
+      userName: typeof parsed.userName === 'string' ? parsed.userName : undefined,
+      revision,
+      isAi: parsed.isAi === true ? true : undefined,
+      checkpointVersion: sanitizePositiveInt(parsed.checkpointVersion),
+      summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
+    }
+  }
+
+  if (parsed.type === 'doc.synced') {
+    const revision = sanitizeNonNegInt(parsed.revision)
+    const persistedVersion = sanitizePositiveInt(parsed.persistedVersion)
+    if (revision === null || persistedVersion === null || typeof parsed.content !== 'string') {
+      return null
+    }
+    return {
+      type: 'doc.synced',
+      revision,
+      content: parsed.content,
+      userId: typeof parsed.userId === 'string' ? parsed.userId : '',
+      userName: typeof parsed.userName === 'string' ? parsed.userName : '',
+      clientId: typeof parsed.clientId === 'string' ? parsed.clientId : undefined,
+      rebased: parsed.rebased === true ? true : undefined,
+      persistedVersion,
+      isAi: parsed.isAi === true ? true : undefined,
+      checkpointVersion: sanitizePositiveInt(parsed.checkpointVersion),
+      summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
+    }
+  }
+
+  if (parsed.type === 'doc.resync') {
+    const revision = sanitizeNonNegInt(parsed.revision)
+    const persistedVersion = sanitizePositiveInt(parsed.persistedVersion)
+    if (revision === null || persistedVersion === null || typeof parsed.content !== 'string') {
+      return null
+    }
+    const reason =
+      parsed.reason === 'conflict' ||
+      parsed.reason === 'stale_revision' ||
+      parsed.reason === 'external_version'
+        ? parsed.reason
+        : 'external_version'
+    return {
+      type: 'doc.resync',
+      revision,
+      content: parsed.content,
+      reason,
+      persistedVersion,
+    }
+  }
+
+  if (parsed.type === 'version.persisted') {
+    const version = sanitizePositiveInt(parsed.version)
+    const revision = sanitizeNonNegInt(parsed.revision)
+    if (version === null || revision === null) return null
+    return {
+      type: 'version.persisted',
+      version,
+      revision,
+      updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : null,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+    }
+  }
+
+  if (parsed.type === 'comment.event') {
+    const action = parsed.action
+    if (
+      action !== 'created' &&
+      action !== 'updated' &&
+      action !== 'deleted' &&
+      action !== 'ai_proposed' &&
+      action !== 'applied'
+    ) {
+      return null
+    }
+    return {
+      type: 'comment.event',
+      action,
+      comment: isRecord(parsed.comment) ? (parsed.comment as unknown as ArtifactComment) : undefined,
+      commentId: typeof parsed.commentId === 'string' ? parsed.commentId : undefined,
+    }
+  }
 
   if (parsed.type === 'ai.edit') {
     const status = parsed.status
@@ -294,19 +538,16 @@ export function parseExtendedCollabFrame(raw: string): ExtendedArtifactCollabSer
       aiClientId: typeof parsed.aiClientId === 'string' ? parsed.aiClientId : 'ai',
       label: typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim() : 'AI',
       activity: typeof parsed.activity === 'string' ? parsed.activity : undefined,
-      cursor: isRecord(parsed.cursor)
-        ? (parsed.cursor as unknown as LiveArtifactPresenceCursor)
-        : null,
-      checkpointVersion:
-        typeof parsed.checkpointVersion === 'number' ? parsed.checkpointVersion : null,
-      appliedVersion: typeof parsed.appliedVersion === 'number' ? parsed.appliedVersion : null,
-      revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
+      cursor: sanitizeCursor(parsed.cursor),
+      checkpointVersion: sanitizePositiveInt(parsed.checkpointVersion),
+      appliedVersion: sanitizePositiveInt(parsed.appliedVersion),
+      revision: sanitizeNonNegInt(parsed.revision) ?? undefined,
       summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
       error: typeof parsed.error === 'string' ? parsed.error : undefined,
     }
   }
 
-  return parsed as unknown as ExtendedArtifactCollabServerFrame
+  return null
 }
 
 /** Format a concise human-readable cursor badge across all 7 artifact kinds. */
@@ -527,20 +768,31 @@ export async function exportArtifactWithOptions(
  * `POST /api/artifacts/:id/collab/ai-edit` — invoke the Wave 8A live AI virtual
  * co-editor peer on any artifact kind, returning merge status & checkpoint version for 1-click Undo.
  */
-export function requestArtifactAiLiveEdit(
+export async function requestArtifactAiLiveEdit(
   artifactId: string,
   input: LiveAiEditRequest,
 ): Promise<LiveAiEditResponse> {
-  return postCollabJson<LiveAiEditResponse>(
+  const raw = await postCollabJson<LiveAiEditResponse>(
     `/api/artifacts/${encodeURIComponent(artifactId)}/collab/ai-edit`,
     input,
   )
+  return {
+    ...raw,
+    applied: Boolean(raw.applied),
+    conflict: Boolean(raw.conflict),
+    rebased: Boolean(raw.rebased),
+    checkpointVersion: sanitizePositiveInt(raw.checkpointVersion),
+    appliedVersion: sanitizePositiveInt(raw.appliedVersion),
+    revision: sanitizeNonNegInt(raw.revision) ?? 0,
+    content: typeof raw.content === 'string' ? raw.content : '',
+    summary: typeof raw.summary === 'string' ? raw.summary : '',
+  }
 }
 
 /**
  * `POST /api/artifacts/:id/comments/:commentId/ask-ai` with Wave 8A `mode: 'suggest' | 'live'`.
  */
-export function askAiOnArtifactCommentWithMode(
+export async function askAiOnArtifactCommentWithMode(
   artifactId: string,
   commentId: string,
   input: {
@@ -551,8 +803,14 @@ export function askAiOnArtifactCommentWithMode(
     mode?: LiveAiEditMode
   } = {},
 ): Promise<LiveAskAiResponse> {
-  return postCollabJson<LiveAskAiResponse>(
+  const raw = await postCollabJson<LiveAskAiResponse>(
     `/api/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}/ask-ai`,
     input,
   )
+  return {
+    ...raw,
+    checkpointVersion: sanitizePositiveInt(raw.checkpointVersion),
+    appliedVersion: sanitizePositiveInt(raw.appliedVersion),
+    revision: sanitizeNonNegInt(raw.revision) ?? undefined,
+  }
 }
