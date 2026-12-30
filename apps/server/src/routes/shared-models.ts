@@ -35,6 +35,7 @@ import {
 import {
   isLocalProviderKind,
   localProviderOpenAiBaseUrl,
+  localProviderOrigin,
   normalizeLocalProviderBaseUrl,
   parseLocalProviderModels,
   probeLocalEndpoint,
@@ -45,6 +46,10 @@ import {
   MAX_SHARED_MODEL_NAME_LENGTH,
   MAX_SHARED_MODELS_PER_ORG,
   SHARED_MODEL_PROXY_BASE_PATH,
+  classifySharedModelUpstreamError,
+  createSharedModelFailureTracker,
+  evaluateUnslothCatalogResponse,
+  evaluateUnslothLoadedModelsResponse,
   isSharedModelSlug,
   isSharedModelVisibility,
   isUserAuthorizedForSharedModel,
@@ -61,7 +66,9 @@ import {
   rowToOrgSharedModel,
   sealSharedModelApiKey,
   sharedModelProviderId,
+  sharedModelUnavailableErrorBody,
   stripEnableToolsFromBody,
+  unslothModelNotLoadedErrorBody,
   type OrgSharedModelRow,
   type SharedModelProxyGrant,
   type SharedModelProxyRegistry,
@@ -72,6 +79,7 @@ import {
   isOutboundConnectFailure,
   outboundConnectAttemptMs,
   outboundConnectTimeoutError,
+  ssrfSafeFetch,
   validateOutboundUrl,
   type DnsLookupFn,
   type ResolvedAddress,
@@ -92,6 +100,22 @@ const MAX_PROXY_REQUEST_BYTES = 4 * 1024 * 1024
 const MAX_PROXY_RESPONSE_BYTES = 32 * 1024 * 1024
 const PROXY_STREAM_TIMEOUT_MS = 10 * 60_000
 const PROXY_MODELS_TIMEOUT_MS = 15_000
+const UNSLOTH_PREFLIGHT_TIMEOUT_MS = 2_000
+const UNSLOTH_PREFLIGHT_MAX_BYTES = 1024 * 1024
+
+class SharedModelCircuitTrippedError extends Error {
+  constructor() {
+    super('shared model upstream circuit tripped')
+    this.name = 'SharedModelCircuitTrippedError'
+  }
+}
+
+class SharedModelUpstreamStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`shared model upstream answered HTTP ${status}`)
+    this.name = 'SharedModelUpstreamStatusError'
+  }
+}
 
 const ALLOWED_UPSTREAM_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -346,8 +370,9 @@ async function streamPinnedUpstreamResponse(input: {
   timeoutMs: number
   request: FastifyRequest
   reply: FastifyReply
+  onUpstreamStatus?: (status: number) => 'continue' | 'trip_unavailable'
 }): Promise<void> {
-  const { validated, method, headers, bodyBuf, timeoutMs, request, reply } = input
+  const { validated, method, headers, bodyBuf, timeoutMs, request, reply, onUpstreamStatus } = input
   const { url, host } = validated
   const isHttps = url.protocol === 'https:'
   const deadline = Date.now() + timeoutMs
@@ -446,6 +471,12 @@ async function streamPinnedUpstreamResponse(input: {
           res.destroy()
           req.destroy()
           finish(new Error(`upstream model server returned invalid HTTP status ${status}`))
+          return
+        }
+        if (onUpstreamStatus?.(status) === 'trip_unavailable') {
+          res.destroy()
+          req.destroy()
+          finish(new SharedModelCircuitTrippedError())
           return
         }
         const outHeaders: Record<string, string> = {
@@ -548,6 +579,112 @@ export function registerSharedModelRoutes(
   const enforceLegalAcceptance =
     options.enforceLegalAcceptance ?? legalAcceptanceEnforcedByDefault()
   const proxyLimiter = new FixedWindowRateLimiter({ max: 240, windowMs: 60_000 })
+  const failureTracker = createSharedModelFailureTracker()
+
+  async function fetchUnslothPreflightJson(
+    url: string,
+    validated: ValidatedOutboundUrl,
+    apiKey: string | null,
+  ): Promise<{ status: number; body: Record<string, unknown> | null }> {
+    if (new URL(url).origin !== validated.url.origin) {
+      throw new SsrfBlockedError('shared model preflight left the entered origin')
+    }
+    const headers: Record<string, string> = { accept: 'application/json' }
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`
+    const res = options.fetchFn
+      ? await options.fetchFn(url, {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(UNSLOTH_PREFLIGHT_TIMEOUT_MS),
+        })
+      : await ssrfSafeFetch(url, {
+          method: 'GET',
+          headers,
+          timeoutMs: UNSLOTH_PREFLIGHT_TIMEOUT_MS,
+          policy: 'device',
+          requireHttps: false,
+          label: 'shared model upstream URL',
+          lookup: async () => validated.addresses,
+          maxResponseBytes: UNSLOTH_PREFLIGHT_MAX_BYTES,
+        })
+    if (res.status >= 300 && res.status < 400) {
+      throw new SsrfRedirectError(res.status, res.headers.get('location'))
+    }
+    if (res.status !== 200) {
+      return { status: res.status, body: null }
+    }
+    const text = await res.text()
+    try {
+      const parsed = JSON.parse(text) as unknown
+      return {
+        status: res.status,
+        body:
+          parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null,
+      }
+    } catch {
+      return { status: res.status, body: null }
+    }
+  }
+
+  /**
+   * Non-loading preflight for Unsloth Studio endpoints before POSTing a prompt:
+   * checks `GET /api/inference/loaded-models` (zero disk scan, instant) and
+   * falls back to `GET /v1/models` so background runs never silently respawn an
+   * ejected model into VRAM while still allowing loaded local models and
+   * forwarded connected cloud models.
+   */
+  async function checkUnslothModelLoaded(
+    row: OrgSharedModelRow,
+    validated: ValidatedOutboundUrl,
+    apiKey: string | null,
+    requestedModel?: string,
+  ): Promise<{ ok: true } | { ok: false; otherModelsLoaded: boolean }> {
+    const origin = localProviderOrigin(row.base_url)
+    let loadedModelsConfirmedEmpty = false
+    let otherModelsLoaded = false
+
+    const loadedRes = await fetchUnslothPreflightJson(
+      `${origin}/api/inference/loaded-models`,
+      validated,
+      apiKey,
+    )
+    if (loadedRes.status === 502 || loadedRes.status === 503) {
+      throw new SharedModelUpstreamStatusError(loadedRes.status)
+    }
+    if (loadedRes.status === 200 && loadedRes.body && Array.isArray(loadedRes.body.data)) {
+      const verdict = evaluateUnslothLoadedModelsResponse(loadedRes.body.data, requestedModel)
+      if (verdict === 'loaded') return { ok: true }
+      if (verdict === 'empty') {
+        if (!requestedModel) return { ok: false, otherModelsLoaded: false }
+        loadedModelsConfirmedEmpty = true
+      } else {
+        otherModelsLoaded = true
+      }
+    }
+
+    const catalogRes = await fetchUnslothPreflightJson(
+      `${localProviderOpenAiBaseUrl(row.base_url)}/models`,
+      validated,
+      apiKey,
+    )
+    if (catalogRes.status === 502 || catalogRes.status === 503) {
+      throw new SharedModelUpstreamStatusError(catalogRes.status)
+    }
+    if (catalogRes.status === 200 && catalogRes.body && Array.isArray(catalogRes.body.data)) {
+      const verdict = evaluateUnslothCatalogResponse(
+        catalogRes.body.data,
+        requestedModel,
+        loadedModelsConfirmedEmpty,
+      )
+      if (verdict === 'not_loaded') {
+        return { ok: false, otherModelsLoaded }
+      }
+    }
+    return { ok: true }
+  }
 
   /* ----------------------------------------------------------------------- */
   /* Shared model catalog & admin management                                 */
@@ -695,6 +832,7 @@ export function registerSharedModelRoutes(
 
       registry.revokeForEndpoint(session.org.id, slug)
       revokeSharedModelGrantsForEndpoint(session.org.id, slug)
+      failureTracker.clearEndpoint(session.org.id, slug)
 
       await writeAudit(db, {
         orgId: session.org.id,
@@ -736,6 +874,7 @@ export function registerSharedModelRoutes(
 
       registry.revokeForEndpoint(session.org.id, slug)
       revokeSharedModelGrantsForEndpoint(session.org.id, slug)
+      failureTracker.clearEndpoint(session.org.id, slug)
 
       await writeAudit(db, {
         orgId: session.org.id,
@@ -1030,6 +1169,7 @@ export function registerSharedModelRoutes(
 
       registry.revokeForOrg(session.org.id)
       revokeSharedModelGrantsForOrg(session.org.id)
+      failureTracker.clearOrg(session.org.id)
 
       await writeAudit(db, {
         orgId: session.org.id,
@@ -1057,6 +1197,7 @@ export function registerSharedModelRoutes(
     method: 'GET' | 'POST',
     subpath: '/models' | '/chat/completions' | '/responses',
   ) {
+    let activeContext: { row: OrgSharedModelRow; grant: SharedModelProxyGrant } | null = null
     try {
       const slug = paramValue(request.params, 'slug').toLowerCase()
       if (!isSharedModelSlug(slug)) {
@@ -1076,9 +1217,11 @@ export function registerSharedModelRoutes(
         })
       }
 
-      const { row } = auth
+      const { row, grant } = auth
+      activeContext = { row, grant }
       const storedModels = parseStoredSharedModels(row.models_json)
       let bodyBuf: Buffer | undefined
+      let requestedModel: string | undefined
 
       if (method === 'POST') {
         const rawBody = request.body
@@ -1086,6 +1229,9 @@ export function registerSharedModelRoutes(
           return reply.code(400).send({ error: { message: 'JSON object request body is required' } })
         }
         const sanitized = stripEnableToolsFromBody(rawBody) as Record<string, unknown>
+        if (typeof sanitized.model === 'string' && sanitized.model.trim().length > 0) {
+          requestedModel = sanitized.model.trim()
+        }
         if (storedModels.length > 0 && typeof sanitized.model === 'string') {
           if (!storedModels.includes(sanitized.model)) {
             return reply.code(403).header('cache-control', 'no-store').send({
@@ -1110,6 +1256,17 @@ export function registerSharedModelRoutes(
       })
 
       const apiKey = openSharedModelApiKey(row.org_id, row.slug, row.api_key_ciphertext)
+
+      if (method === 'POST' && row.kind === 'unsloth') {
+        const preflight = await checkUnslothModelLoaded(row, validated, apiKey, requestedModel)
+        if (!preflight.ok) {
+          return reply
+            .code(400)
+            .header('cache-control', 'no-store')
+            .send(unslothModelNotLoadedErrorBody(requestedModel, preflight.otherModelsLoaded))
+        }
+      }
+
       const upstreamHeaders: Record<string, string> = {
         accept:
           typeof request.headers.accept === 'string' && request.headers.accept.length > 0
@@ -1123,6 +1280,18 @@ export function registerSharedModelRoutes(
         upstreamHeaders.authorization = `Bearer ${apiKey}`
       }
 
+      const onUpstreamStatus = (status: number): 'continue' | 'trip_unavailable' => {
+        if (status >= 200 && status < 300) {
+          failureTracker.recordSuccess(grant.runId, row.org_id, row.slug)
+          return 'continue'
+        }
+        if (status === 502 || status === 503) {
+          const failures = failureTracker.recordFailure(grant.runId, row.org_id, row.slug)
+          if (failures >= 2) return 'trip_unavailable'
+        }
+        return 'continue'
+      }
+
       if (options.fetchFn) {
         const res = await options.fetchFn(validated.normalizedUrl, {
           method,
@@ -1134,6 +1303,12 @@ export function registerSharedModelRoutes(
           return reply.code(502).header('cache-control', 'no-store').send({
             error: { message: 'upstream shared model server attempted a redirect, which is refused' },
           })
+        }
+        if (onUpstreamStatus(res.status) === 'trip_unavailable') {
+          return reply
+            .code(400)
+            .header('cache-control', 'no-store')
+            .send(sharedModelUnavailableErrorBody(row.name || row.slug))
         }
         const contentType = res.headers.get('content-type') ?? 'application/json; charset=utf-8'
         const text = await res.text()
@@ -1152,6 +1327,7 @@ export function registerSharedModelRoutes(
         timeoutMs: method === 'GET' ? PROXY_MODELS_TIMEOUT_MS : PROXY_STREAM_TIMEOUT_MS,
         request,
         reply,
+        onUpstreamStatus,
       })
       return reply
     } catch (err) {
@@ -1165,9 +1341,58 @@ export function registerSharedModelRoutes(
         })
       }
       if (err instanceof SsrfBlockedError) {
+        if (err.code === 'dns_failure' && activeContext) {
+          failureTracker.recordFailure(
+            activeContext.grant.runId,
+            activeContext.row.org_id,
+            activeContext.row.slug,
+          )
+          return reply
+            .code(400)
+            .header('cache-control', 'no-store')
+            .send(sharedModelUnavailableErrorBody(activeContext.row.name || activeContext.row.slug))
+        }
         return reply.code(403).header('cache-control', 'no-store').send({
           error: { message: err.message },
         })
+      }
+      if (activeContext) {
+        const { row, grant } = activeContext
+        if (err instanceof SharedModelCircuitTrippedError) {
+          return reply
+            .code(400)
+            .header('cache-control', 'no-store')
+            .send(sharedModelUnavailableErrorBody(row.name || row.slug))
+        }
+        if (err instanceof SharedModelUpstreamStatusError) {
+          const failures = failureTracker.recordFailure(grant.runId, row.org_id, row.slug)
+          if (failures >= 2) {
+            return reply
+              .code(400)
+              .header('cache-control', 'no-store')
+              .send(sharedModelUnavailableErrorBody(row.name || row.slug))
+          }
+          return reply.code(err.status).header('cache-control', 'no-store').send({
+            error: { message: err.message },
+          })
+        }
+        const kind = classifySharedModelUpstreamError(err)
+        if (kind === 'immediate_unreachable') {
+          failureTracker.recordFailure(grant.runId, row.org_id, row.slug)
+          return reply
+            .code(400)
+            .header('cache-control', 'no-store')
+            .send(sharedModelUnavailableErrorBody(row.name || row.slug))
+        }
+        if (kind === 'retryable_transport') {
+          const failures = failureTracker.recordFailure(grant.runId, row.org_id, row.slug)
+          if (failures >= 2) {
+            return reply
+              .code(400)
+              .header('cache-control', 'no-store')
+              .send(sharedModelUnavailableErrorBody(row.name || row.slug))
+          }
+        }
       }
       return reply.code(502).header('cache-control', 'no-store').send({
         error: {
