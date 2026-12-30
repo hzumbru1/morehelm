@@ -306,6 +306,82 @@ function Stop-ProcessTree([int]$ProcessId) {
     Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
 }
 
+# Classify whether the current Windows process is inside a logged-in interactive
+# desktop session (Session 1+ with UserInteractive=$true) rather than isolated
+# Session 0 (where Windows blocks screen capture and GUI input for Computer Use).
+function Get-DesktopSessionContext {
+    param(
+        [int]$SessionId = -1,
+        [bool]$UserInteractive = $false,
+        [string]$SessionName = ''
+    )
+    if (-not $PSBoundParameters.ContainsKey('SessionId') -or $SessionId -lt 0) {
+        try {
+            $SessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        } catch {
+            $SessionId = -1
+        }
+    }
+    if (-not $PSBoundParameters.ContainsKey('UserInteractive')) {
+        $UserInteractive = [bool][Environment]::UserInteractive
+    }
+    if (-not $PSBoundParameters.ContainsKey('SessionName')) {
+        $SessionName = "$env:SESSIONNAME"
+    }
+    $cleanName = $SessionName.Trim()
+    $isSession0 = ($SessionId -eq 0)
+    $interactiveDesktop = (-not $isSession0) -and [bool]$UserInteractive
+    $label = if ($cleanName) { $cleanName } else { 'unknown' }
+    $summary = if ($interactiveDesktop) {
+        ("interactive desktop session (Session {0}, {1})" -f $SessionId, $label)
+    } elseif ($isSession0) {
+        ("non-interactive Session 0 ({0})" -f $label)
+    } else {
+        ("non-interactive session (Session {0}, UserInteractive={1})" -f $SessionId, $UserInteractive)
+    }
+    $warning = if ($interactiveDesktop) {
+        $null
+    } else {
+        ("Open Terminal started in {0}. Windows blocks live screen capture and GUI input in Session 0 or non-interactive sessions; keep Scheduled Task 'MoreHelm Open Terminal' set to LogonType Interactive ('Run only when user is logged on') and launch it from a signed-in desktop session." -f $summary)
+    }
+    return @{
+        SessionId = $SessionId
+        UserInteractive = [bool]$UserInteractive
+        SessionName = $cleanName
+        IsSession0 = $isSession0
+        InteractiveDesktop = $interactiveDesktop
+        Summary = $summary
+        Warning = $warning
+    }
+}
+
+# Verify a Scheduled Task principal uses interactive user logon (never S4U,
+# ServiceAccount, Password, or SYSTEM/service accounts that land in Session 0).
+function Test-InteractiveTaskPrincipal {
+    param(
+        [string]$LogonType = '',
+        [string]$UserId = ''
+    )
+    $cleanLogon = "$LogonType".Trim()
+    $cleanUser = "$UserId".Trim()
+    $isServiceIdentity = ($cleanUser -match '(?i)(^|\\)(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$')
+    # Win32 TASK_LOGON_TYPE: 3 = InteractiveToken, 6 = InteractiveTokenOrPassword
+    # (5 is ServiceAccount / Session 0 and must NOT be treated as interactive).
+    $isInteractiveLogon = ($cleanLogon -in @('Interactive', 'InteractiveOrPassword', '3', '6'))
+    $interactive = $isInteractiveLogon -and (-not $isServiceIdentity)
+    $warning = if ($interactive) {
+        $null
+    } else {
+        ("Scheduled Task principal uses LogonType='{0}', UserId='{1}', which runs in non-interactive Session 0 where Windows blocks Computer Use / Live Desktop capture. Re-register with LogonType Interactive under your signed-in user account." -f $cleanLogon, $cleanUser)
+    }
+    return @{
+        Interactive = $interactive
+        LogonType = $cleanLogon
+        UserId = $cleanUser
+        Warning = $warning
+    }
+}
+
 $script:TrayState = $null
 
 function Start-LoggedProcess {
@@ -335,8 +411,9 @@ function Start-LoggedProcess {
     try {
         Set-Content -LiteralPath $PidPath -Value "$($process.Id)" -Encoding ASCII
 
+        $sessionCtx = Get-DesktopSessionContext
         $trayLoaded = $false
-        if ($EnableTray -and [Environment]::UserInteractive -and ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)) {
+        if ($EnableTray -and $sessionCtx.InteractiveDesktop -and ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)) {
             try {
                 Add-Type -AssemblyName System.Windows.Forms
                 Add-Type -AssemblyName System.Drawing
@@ -726,6 +803,24 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
     $argumentLine = 'run --host {0} --port {1}' -f $BindHost, $Port
     $workingDirectory = $env:USERPROFILE
     if (-not $workingDirectory) { $workingDirectory = $RootPath }
+
+    $sessionCtx = Get-DesktopSessionContext
+    if ($sessionCtx.InteractiveDesktop) {
+        Write-TaskLog ("desktop session: {0} (live desktop capture supported)" -f $sessionCtx.Summary)
+    } else {
+        Write-TaskLog ("WARNING: {0}" -f $sessionCtx.Warning)
+    }
+    try {
+        $taskObj = Get-ScheduledTask -TaskName 'MoreHelm Open Terminal' -ErrorAction SilentlyContinue
+        if ($taskObj -and $taskObj.Principal) {
+            $principalCheck = Test-InteractiveTaskPrincipal -LogonType "$($taskObj.Principal.LogonType)" -UserId "$($taskObj.Principal.UserId)"
+            if (-not $principalCheck.Interactive -and $principalCheck.Warning) {
+                Write-TaskLog ("WARNING: {0}" -f $principalCheck.Warning)
+            }
+        }
+    } catch {
+        # Ignore when ScheduledTasks module is unavailable or restricted.
+    }
 
     Write-TaskLog ("starting Open Terminal on http://{0}:{1}" -f $BindHost, $Port)
     $trayStatus = ("MoreHelm Open Terminal - Running ({0}:{1})" -f $BindHost, $Port)
