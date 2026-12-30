@@ -654,4 +654,5 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
 
   // built-in Agent Browser run-scoped MCP grant check
   { file: 'routes/agent-browser.ts', functionName: 'runLiveGrantChecks', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies active workspace membership for the verified run-scoped Agent Browser MCP grant owner on every tool call.' },
+  { file: 'routes/agent-browser.ts', functionName: 'runLiveGrantChecks', table: 'conversations', fingerprint: '4d6ef4c8d3', category: 'post-check', reason: 'Re-verifies conversation ownership, live plan_mode, and archived_at for the verified run-scoped Agent Browser MCP grant.', mustContain: 'grant.userId' },
 ]

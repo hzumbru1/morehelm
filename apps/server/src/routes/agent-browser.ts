@@ -23,13 +23,21 @@
  * Privacy invariant: browser frames, screenshots, DOM snapshots, console logs,
  * and typed inputs are strictly ephemeral and never persisted to DB or audit logs.
  */
+import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
 import { hasPendingRecovery } from '../account-recovery.js'
 import { hasAcceptedCurrentTerms, legalAcceptanceEnforcedByDefault } from '../legal-acceptance.js'
 import { enforceUserRateLimit } from '../rate-limit.js'
 import { isLocalExecutionAllowed } from '../device/local-execution.js'
-import { BadRequestError, ForbiddenError, requireSession, sendError } from '../tenancy.js'
+import {
+  BadRequestError,
+  ForbiddenError,
+  UnauthorizedError,
+  readSessionToken,
+  requireSession,
+  sendError,
+} from '../tenancy.js'
 import {
   AGENT_BROWSER_MCP_SERVER_NAME,
   AGENT_BROWSER_TOOLS,
@@ -43,9 +51,26 @@ import {
 } from '../agent-browser/index.js'
 
 const MCP_PROTOCOL_VERSION = '2025-03-26'
+const DEFAULT_STREAM_REAUTH_INTERVAL_MS = 5_000
 
 export interface AgentBrowserRouteOptions {
   enforceLegalAcceptance?: boolean
+  /** Periodic session re-validation interval for live SSE streams. Default: 5000ms. */
+  reauthIntervalMs?: number
+}
+
+/** Read the exact cookie session's absolute expiry after requireSession(). */
+async function requireSessionExpiry(db: Db, request: FastifyRequest): Promise<number> {
+  const token = readSessionToken(request)
+  if (!token) throw new UnauthorizedError()
+  const tokenHash = createHash('sha256').update(token).digest('hex')
+  const row = await db.get<{ expires_at: string }>(
+    'SELECT expires_at FROM sessions WHERE token_hash = $1',
+    [tokenHash],
+  )
+  const expiresAtMs = row ? Date.parse(row.expires_at) : Number.NaN
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) throw new UnauthorizedError()
+  return expiresAtMs
 }
 
 interface JsonRpcRequest {
@@ -169,7 +194,7 @@ async function runLiveGrantChecks(
   token: string,
   grant: AgentBrowserMcpGrant,
   enforceLegalAcceptance: boolean,
-): Promise<{ ok: true } | { ok: false; error: ReturnType<typeof toolError> }> {
+): Promise<{ ok: true; planMode: boolean } | { ok: false; error: ReturnType<typeof toolError> }> {
   const membership = await db.get<{ role: string }>(
     'SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2',
     [grant.orgId, grant.userId],
@@ -185,7 +210,23 @@ async function runLiveGrantChecks(
   if (enforceLegalAcceptance && !(await hasAcceptedCurrentTerms(db, grant.userId))) {
     return { ok: false, error: toolError('Terms acceptance is required before using browser tools.') }
   }
-  return { ok: true }
+  const conversation = await db.get<{
+    plan_mode: number
+    archived_at: string | null
+  }>(
+    `SELECT plan_mode, archived_at
+       FROM conversations
+      WHERE id = $1 AND org_id = $2 AND user_id = $3`,
+    [grant.conversationId, grant.orgId, grant.userId],
+  )
+  if (!conversation || conversation.archived_at !== null) {
+    registry.revokeGrant(token)
+    return { ok: false, error: toolError('Conversation is no longer active for this browser session.') }
+  }
+  if (!registry.lookupGrant(token)) {
+    return { ok: false, error: toolError('This run was cancelled; browser access revoked.') }
+  }
+  return { ok: true, planMode: grant.planMode || conversation.plan_mode === 1 }
 }
 
 async function resolveOrCreateAgentSession(
@@ -221,6 +262,10 @@ export function registerAgentBrowserRoutes(
 ): void {
   const enforceLegalAcceptance =
     options.enforceLegalAcceptance ?? legalAcceptanceEnforcedByDefault()
+  const reauthIntervalMs = Math.max(
+    10,
+    Math.floor(options.reauthIntervalMs ?? DEFAULT_STREAM_REAUTH_INTERVAL_MS),
+  )
 
   app.get('/api/agent-browser/availability', async (request, reply) => {
     try {
@@ -307,6 +352,7 @@ export function registerAgentBrowserRoutes(
   app.get('/api/agent-browser/sessions/:id/stream', async (request, reply) => {
     try {
       const session = await requireSession(db, request)
+      let expiresAtMs = await requireSessionExpiry(db, request)
       const id = sessionIdParam(request)
       // Verify ownership before hijacking the response stream.
       service.getSession(session.org.id, session.user.id, id)
@@ -322,6 +368,7 @@ export function registerAgentBrowserRoutes(
       raw.flushHeaders?.()
 
       let closed = false
+      let reauthInFlight = false
       const writeEvent = (event: string, payload: unknown) => {
         if (closed || raw.destroyed || raw.writableEnded) return
         try {
@@ -341,11 +388,40 @@ export function registerAgentBrowserRoutes(
       }, 15_000)
       keepalive.unref()
 
+      const reauthTimer = setInterval(() => {
+        if (closed || reauthInFlight) return
+        if (Date.now() >= expiresAtMs) {
+          writeEvent('closed', { sessionId: id, reason: 'session expired or revoked' })
+          cleanup()
+          return
+        }
+        reauthInFlight = true
+        void (async () => {
+          try {
+            const current = await requireSession(db, request)
+            const nextExpiry = await requireSessionExpiry(db, request)
+            if (current.user.id !== session.user.id || current.org.id !== session.org.id) {
+              throw new UnauthorizedError()
+            }
+            expiresAtMs = nextExpiry
+          } catch {
+            if (!closed) {
+              writeEvent('closed', { sessionId: id, reason: 'session expired or revoked' })
+              cleanup()
+            }
+          } finally {
+            reauthInFlight = false
+          }
+        })()
+      }, reauthIntervalMs)
+      reauthTimer.unref()
+
       let unsubscribe: (() => void) | null = null
       const cleanup = () => {
         if (closed) return
         closed = true
         clearInterval(keepalive)
+        clearInterval(reauthTimer)
         unsubscribe?.()
         unsubscribe = null
         if (!raw.writableEnded && !raw.destroyed) {
@@ -526,7 +602,7 @@ export function registerAgentBrowserRoutes(
     const toolName = typeof params.name === 'string' ? params.name : ''
     const args = asRecord(params.arguments)
 
-    if (grant.planMode && AGENT_BROWSER_WRITE_TOOLS.has(toolName)) {
+    if (live.planMode && AGENT_BROWSER_WRITE_TOOLS.has(toolName)) {
       return rpcOk(
         reply,
         id,

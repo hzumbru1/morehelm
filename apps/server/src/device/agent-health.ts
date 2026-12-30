@@ -222,6 +222,11 @@ export function probeOpenTerminalAgents(
       return agents
     },
     (err: unknown) => {
+      // Caller-initiated cancellation via AbortSignal says nothing about
+      // whether the device is reachable; never poison the shared negative cache.
+      if (options.signal?.aborted) {
+        throw err
+      }
       if (isOpenTerminalUnreachableError(err)) {
         markDeviceUnreachable(
           unreachableTarget,
@@ -286,13 +291,18 @@ export async function checkOpenTerminalAgentHealth(
   } else {
     cache.delete(key)
     unreachableCache.delete(unreachableKeyString(unreachableTarget))
+    if (options.deviceId) {
+      unreachableCache.delete(
+        unreachableKeyString({
+          orgId: owner,
+          baseUrl: config.baseUrl,
+          token: config.token,
+        }),
+      )
+    }
   }
 
-  const entry: CacheEntry = {
-    at: now,
-    result: Promise.resolve({ available: false, reachable: false }),
-  }
-  entry.result = probe(
+  const runHealth = probe(
     config,
     provider,
     owner,
@@ -300,18 +310,38 @@ export async function checkOpenTerminalAgentHealth(
     options.timeoutMs,
     options.force,
     options.signal,
+  ).catch(
+    (err: unknown): AgentHealth => ({
+      available: false,
+      reachable: false,
+      error: err instanceof Error ? err.message : 'agent health probe failed',
+    }),
   )
-    .catch(
-      (err: unknown): AgentHealth => ({
-        available: false,
-        reachable: false,
-        error: err instanceof Error ? err.message : 'agent health probe failed',
-      }),
-    )
-    .then((health) => {
-      if (!health.reachable) entry.settledUnreachable = true
+
+  if (options.signal) {
+    return runHealth.then((health) => {
+      // Never poison the shared 60s health cache with a caller-aborted probe.
+      if (!options.signal?.aborted) {
+        const settledEntry: CacheEntry = {
+          at: Date.now(),
+          result: Promise.resolve(health),
+          ...(health.reachable ? {} : { settledUnreachable: true }),
+        }
+        if (!cache.has(key)) boundCacheSize(cache)
+        cache.set(key, settledEntry)
+      }
       return health
     })
+  }
+
+  const entry: CacheEntry = {
+    at: now,
+    result: Promise.resolve({ available: false, reachable: false }),
+  }
+  entry.result = runHealth.then((health) => {
+    if (!health.reachable) entry.settledUnreachable = true
+    return health
+  })
   // A stale entry is replaced by the next probe for the same key, so the map
   // holds at most one entry per (device, org, provider).
   if (!cache.has(key)) boundCacheSize(cache)

@@ -509,12 +509,13 @@ export async function discoverDeviceProviders(
       // The error text still says what happened; an older Open
       // Terminal without the agents endpoint gets its own message.
       const isNotFound = err instanceof OpenTerminalRequestError && err.kind === 'not_found'
+      const reachable = err instanceof OpenTerminalRequestError && !err.unreachable
       const error = isNotFound
         ? 'this device does not support agent discovery'
         : err instanceof Error
           ? err.message
           : 'model discovery failed'
-      await recordDeviceStatus(db, device, isNotFound)
+      await recordDeviceStatus(db, device, reachable)
       // An older Open Terminal answered 404 (reachable!), so refresh its delivered local context sizes.
       if (isNotFound && device.owner_user_id === actor.userId) {
         await refreshDeliveredContextSizes(db, config, { orgId: actor.orgId, deviceId: device.id, model: null })

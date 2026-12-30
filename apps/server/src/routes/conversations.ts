@@ -1030,6 +1030,7 @@ export async function createConversation(
     const agent = isOwnerAgent(harness) ? OWNER_AGENTS[harness] : null
     const health = await checkOpenTerminalAgentHealth(deviceConfig, {
       owner: actor.orgId,
+      deviceId: device.id,
       ...(agent ? { provider: agent.provider } : {}),
     })
     if (!health.available) {
@@ -1356,6 +1357,7 @@ async function assertAgentSwitch(
   if (!config) throw new BadRequestError(OPEN_TERMINAL_NOT_IMPLEMENTED)
   const health = await checkOpenTerminalAgentHealth(config, {
     owner: session.org.id,
+    deviceId: device.id,
     ...(isOwnerAgent(harness) ? { provider: OWNER_AGENTS[harness].provider } : {}),
   })
   if (!health.available) {
