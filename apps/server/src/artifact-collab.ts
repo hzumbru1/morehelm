@@ -62,6 +62,57 @@ export interface ArtifactCommentRow {
   resolved_at: string | null
 }
 
+const AI_PROPOSAL_META_PREFIX = '<!-- morehelm-ai-proposal:'
+const AI_PROPOSAL_META_SUFFIX = ' -->\n'
+
+export interface DecodedAiProposal {
+  content: string
+  baseVersion: number | null
+}
+
+/**
+ * Wrap a comment AI proposal with its captured artifact `baseVersion` metadata
+ * without requiring a DB schema migration. Stripped transparently on read via
+ * {@link decodeAiProposalContent} and {@link rowToArtifactComment}.
+ */
+export function encodeAiProposalContent(content: string, baseVersion: number | null): string {
+  if (!baseVersion || !Number.isInteger(baseVersion) || baseVersion < 1) {
+    return content
+  }
+  return `${AI_PROPOSAL_META_PREFIX}${JSON.stringify({ baseVersion })}${AI_PROPOSAL_META_SUFFIX}${content}`
+}
+
+/**
+ * Decode a stored `artifact_comments.ai_proposed_content` value, extracting any
+ * leading `baseVersion` metadata envelope while staying 100% compatible with
+ * legacy plain-text proposals.
+ */
+export function decodeAiProposalContent(raw: string | null | undefined): DecodedAiProposal {
+  if (!raw) return { content: '', baseVersion: null }
+  if (raw.startsWith(AI_PROPOSAL_META_PREFIX)) {
+    const endIdx = raw.indexOf(AI_PROPOSAL_META_SUFFIX, AI_PROPOSAL_META_PREFIX.length)
+    if (endIdx !== -1 && endIdx - AI_PROPOSAL_META_PREFIX.length <= 256) {
+      const jsonStr = raw.slice(AI_PROPOSAL_META_PREFIX.length, endIdx)
+      try {
+        const parsed = JSON.parse(jsonStr) as { baseVersion?: unknown }
+        if (
+          typeof parsed.baseVersion === 'number' &&
+          Number.isInteger(parsed.baseVersion) &&
+          parsed.baseVersion >= 1
+        ) {
+          return {
+            content: raw.slice(endIdx + AI_PROPOSAL_META_SUFFIX.length),
+            baseVersion: parsed.baseVersion,
+          }
+        }
+      } catch {
+        // Legacy plain proposal content
+      }
+    }
+  }
+  return { content: raw, baseVersion: null }
+}
+
 export function rowToArtifactComment(row: ArtifactCommentRow): ArtifactComment {
   const authorName = (row.author_name ?? '').trim() || 'Workspace member'
   const comment: ArtifactComment = {
@@ -81,7 +132,7 @@ export function rowToArtifactComment(row: ArtifactCommentRow): ArtifactComment {
   if (row.anchor_ref) comment.anchorRef = row.anchor_ref
   if (row.anchor_quote) comment.anchorQuote = row.anchor_quote
   if (row.ai_proposed_content !== null && row.ai_proposed_content !== undefined) {
-    comment.aiProposedContent = row.ai_proposed_content
+    comment.aiProposedContent = decodeAiProposalContent(row.ai_proposed_content).content
   }
   if (row.ai_summary) comment.aiSummary = row.ai_summary
   if (row.resolved_at) comment.resolvedAt = row.resolved_at
@@ -126,6 +177,8 @@ interface CollabRoom {
   revision: number
   persistedVersion: number
   content: string
+  /** Last content confirmed persisted to `rich_artifact_versions` (base for external 3-way merge). */
+  lastPersistedContent: string
   orgEditable: boolean
   dirty: boolean
   lastEditorUserId: string | null
@@ -208,6 +261,14 @@ export interface ApplyAiLiveEditInput {
   persistVersion?: PersistVersionFn
   /** Optional async validator (e.g. model3d blob ownership check) run before mutating room state. */
   validateContent?: (nextContent: string) => Promise<void>
+  /** Optional live access & co-editing re-check run BEFORE mutating room state or broadcasting. */
+  recheckAccess?: () => Promise<void>
+}
+
+export interface FlushRoomResult {
+  flushedVersion: number | null
+  previousPersistedVersion: number | null
+  flushedContent: string | null
 }
 
 export interface ApplyAiLiveEditResult {
@@ -537,6 +598,7 @@ export class ArtifactCollabHub {
         revision: input.persistedVersion,
         persistedVersion: input.persistedVersion,
         content: input.content,
+        lastPersistedContent: input.content,
         orgEditable: input.orgEditable,
         dirty: false,
         lastEditorUserId: null,
@@ -560,6 +622,7 @@ export class ArtifactCollabHub {
         room.persistedVersion = input.persistedVersion
         room.revision = Math.max(room.revision + 1, input.persistedVersion)
         room.content = input.content
+        room.lastPersistedContent = input.content
         if (room.kind === 'sheet') {
           syncRoomSheetState(room, input.content)
           room.cellStamps.clear()
@@ -784,6 +847,11 @@ export class ArtifactCollabHub {
         ? input.summary.trim().slice(0, 280)
         : 'Applied live AI edit'
 
+    // Step 0: Re-verify live session + edit permission BEFORE flushing or mutating room state.
+    if (input.recheckAccess) {
+      await input.recheckAccess()
+    }
+
     // Step 1: Flush dirty human edits into a dedicated pre-AI checkpoint version.
     if (room.dirty) {
       await this.flushCheckpoint(input.orgId, input.artifactId)
@@ -793,6 +861,24 @@ export class ArtifactCollabHub {
       }
     }
     const checkpointVersion = room.persistedVersion
+
+    // Capture pre-mutation snapshot so a failed persist (e.g. mid-flight permission revocation)
+    // can roll back room state cleanly without leaving unauthorized edits in memory.
+    const preSnapshot = {
+      content: room.content,
+      revision: room.revision,
+      dirty: room.dirty,
+      lastEditorUserId: room.lastEditorUserId,
+      lastPersistVersion: room.lastPersistVersion,
+      sheetGrid: room.sheetGrid.map((r) => [...r]),
+      sheetTrailer: room.sheetTrailer,
+      sheetWorkbook: {
+        format: room.sheetWorkbook.format,
+        sheets: room.sheetWorkbook.sheets.map((s) => ({ ...s })),
+      },
+      cellStamps: new Map(room.cellStamps),
+      history: new Map(room.history),
+    }
 
     const emitConflict = (): ApplyAiLiveEditResult => {
       this.broadcast(room, {
@@ -1071,6 +1157,7 @@ export class ArtifactCollabHub {
           throw new Error('unable to persist live AI edit version')
         }
         room.persistedVersion = saved.version
+        room.lastPersistedContent = snapshotContent
         appliedVersion = saved.version
         if (room.revision === snapshotRevision) {
           room.dirty = false
@@ -1084,7 +1171,31 @@ export class ArtifactCollabHub {
         })
       })
       room.persistChain = persistRun.catch(() => undefined)
-      await persistRun
+      try {
+        await persistRun
+      } catch (err) {
+        // Roll back uncommitted AI mutation if no subsequent edit superseded it.
+        if (room.revision === snapshotRevision) {
+          room.content = preSnapshot.content
+          room.revision = preSnapshot.revision
+          room.dirty = preSnapshot.dirty
+          room.lastEditorUserId = preSnapshot.lastEditorUserId
+          room.lastPersistVersion = preSnapshot.lastPersistVersion
+          room.sheetGrid = preSnapshot.sheetGrid
+          room.sheetTrailer = preSnapshot.sheetTrailer
+          room.sheetWorkbook = preSnapshot.sheetWorkbook
+          room.cellStamps = preSnapshot.cellStamps
+          room.history = preSnapshot.history
+          this.broadcast(room, {
+            type: 'doc.resync',
+            revision: room.revision,
+            content: room.content,
+            reason: 'external_version',
+            persistedVersion: room.persistedVersion,
+          })
+        }
+        throw err
+      }
     }
 
     this.broadcast(room, {
@@ -1414,6 +1525,7 @@ export class ArtifactCollabHub {
         const result = await persistFn(snapshotContent)
         if (!result) return
         room.persistedVersion = result.version
+        room.lastPersistedContent = snapshotContent
         persisted = result.version
         if (room.revision === snapshotRevision) {
           room.dirty = false
@@ -1434,6 +1546,43 @@ export class ArtifactCollabHub {
     return persisted
   }
 
+  /**
+   * Immediately persist any dirty, uncheckpointed live room edits as a version
+   * BEFORE an external write (manual version save, comment apply, parametric
+   * rebuild, or CAD tool update) checks `baseVersion` or writes a new version.
+   * Ensures a teammate's uncheckpointed live edits are never silently discarded.
+   */
+  async flushRoomIfDirty(
+    orgId: string,
+    artifactId: string,
+    fallbackPersistVersion?: PersistVersionFn,
+  ): Promise<FlushRoomResult> {
+    const room = this.rooms.get(this.roomKey(orgId, artifactId))
+    if (!room) {
+      return { flushedVersion: null, previousPersistedVersion: null, flushedContent: null }
+    }
+    await room.persistChain.catch(() => undefined)
+    if (!room.dirty) {
+      return {
+        flushedVersion: null,
+        previousPersistedVersion: room.persistedVersion,
+        flushedContent: null,
+      }
+    }
+    const previousPersistedVersion = room.persistedVersion
+    const snapshotContent = room.content
+    let flushedVersion = await this.flushCheckpoint(orgId, artifactId)
+    if (flushedVersion === null && room.dirty && fallbackPersistVersion) {
+      room.lastPersistVersion = fallbackPersistVersion
+      flushedVersion = await this.flushCheckpoint(orgId, artifactId)
+    }
+    return {
+      flushedVersion,
+      previousPersistedVersion,
+      flushedContent: flushedVersion !== null ? snapshotContent : null,
+    }
+  }
+
   /** Notify live collab room when a REST route created a new version (manual save or AI apply). */
   notifyExternalVersion(
     orgId: string,
@@ -1449,7 +1598,49 @@ export class ArtifactCollabHub {
       clearTimeout(room.checkpointTimer)
       room.checkpointTimer = null
     }
+    const prevPersistedContent = room.lastPersistedContent
+    const hadUnflushedEdit = room.dirty && room.content !== content
+
     room.persistedVersion = version
+    room.lastPersistedContent = content
+
+    if (hadUnflushedEdit && room.kind !== 'model3d') {
+      const merged = threeWayMergeLines(prevPersistedContent, content, room.content)
+      if (!merged.conflict) {
+        try {
+          const validMerged = validateRichArtifactContent(room.kind, merged.merged)
+          room.revision = Math.max(room.revision + 1, version)
+          room.content = validMerged
+          room.dirty = validMerged !== content
+          if (room.kind === 'sheet') {
+            syncRoomSheetState(room, validMerged)
+            room.cellStamps.clear()
+          }
+          recordRevisionHistory(room, room.revision, room.content)
+          this.broadcast(room, {
+            type: 'doc.resync',
+            revision: room.revision,
+            content: room.content,
+            reason: 'external_version',
+            persistedVersion: version,
+          })
+          this.broadcast(room, {
+            type: 'version.persisted',
+            version,
+            revision: room.revision,
+            updatedBy,
+            updatedAt,
+          })
+          if (room.dirty) {
+            this.scheduleCheckpoint(room)
+          }
+          return
+        } catch {
+          // Fall through to authoritative external version resync
+        }
+      }
+    }
+
     room.revision = Math.max(room.revision + 1, version)
     room.content = content
     room.dirty = false

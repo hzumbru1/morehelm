@@ -30,8 +30,10 @@ import {
 } from 'docx'
 import {
   isMarkdownFenceClose,
+  isSafeExcelFormula,
   matchMarkdownFence,
   parseCsv,
+  serializeCsv,
   splitMarkdownTableRow,
   splitSlides,
   type MarkdownFence,
@@ -39,6 +41,7 @@ import {
 import {
   buildSheetXlsxBuffer,
   buildZipArchive,
+  parseWorkbookSheets,
   type ZipArchiveEntry,
 } from '@morehelm/shared/xlsx-export'
 import {
@@ -506,37 +509,94 @@ interface PdfStyle {
 const DOCUMENT_STYLE: PdfStyle = { headingSizes: [22, 17, 14, 12, 11, 11], bodySize: 11, codeSize: 9.5 }
 const SLIDE_STYLE: PdfStyle = { headingSizes: [28, 22, 18, 16, 14, 14], bodySize: 14, codeSize: 11 }
 
+/**
+ * Hard-break any contiguous non-whitespace run longer than `maxTokenLen` in
+ * strict linear O(N) time (UTF-16 surrogate-pair safe). PDFKit's internal
+ * `LineWrapper` degrades to O(N^2) when asked to wrap a single unbroken token
+ * spanning tens or hundreds of thousands of characters; bounding token length
+ * eliminates the quadratic blowup while leaving normal prose untouched.
+ */
+export function wrapLongPdfTokens(text: string, maxTokenLen: number): string {
+  const cap = Math.max(8, Math.floor(maxTokenLen))
+  if (text.length <= cap) return text
+  const parts: string[] = []
+  let segStart = 0
+  let run = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      run = 0
+      continue
+    }
+    if (run >= cap) {
+      // Never split between a UTF-16 high surrogate and its low surrogate.
+      let splitAt = i
+      const prev = text.charCodeAt(splitAt - 1)
+      if (prev >= 0xd800 && prev <= 0xdbff && splitAt + 1 < text.length) {
+        splitAt += 1
+        i += 1
+      }
+      parts.push(text.slice(segStart, splitAt))
+      segStart = splitAt
+      run = 0
+      if (splitAt >= text.length) break
+    }
+    run += 1
+  }
+  if (segStart === 0) return text
+  parts.push(text.slice(segStart))
+  return parts.join('\n')
+}
+
+function pdfTokenLimitForWidth(widthPt: number, fontSizePt: number, charWidthFactor = 0.6): number {
+  return Math.max(8, Math.floor(Math.max(16, widthPt) / Math.max(4, fontSizePt * charWidthFactor)))
+}
+
 function renderBlocksToPdf(doc: PDFKit.PDFDocument, blocks: MdBlock[], style: PdfStyle, budget: ExportTableBudget): void {
+  const contentWidth = Math.max(72, doc.page.width - doc.page.margins.left - doc.page.margins.right)
+  const bodyTokenLimit = pdfTokenLimitForWidth(contentWidth, style.bodySize, 0.55)
+  const codeTokenLimit = pdfTokenLimitForWidth(contentWidth, style.codeSize, 0.62)
   for (const block of blocks) {
     if (block.type === 'heading') {
       const size = style.headingSizes[Math.min(block.level, 6) - 1]!
+      const headingTokenLimit = pdfTokenLimitForWidth(contentWidth, size, 0.62)
       doc
         .font('Helvetica-Bold')
         .fontSize(size)
-        .text(inlineToPlainText(block.text), { lineGap: 2 })
+        .text(wrapLongPdfTokens(inlineToPlainText(block.text), headingTokenLimit), { lineGap: 2 })
         .moveDown(0.4)
         .font('Helvetica')
         .fontSize(style.bodySize)
     } else if (block.type === 'paragraph') {
-      doc.font('Helvetica').fontSize(style.bodySize).text(inlineToPlainText(block.text), { lineGap: 3 }).moveDown(0.6)
+      doc
+        .font('Helvetica')
+        .fontSize(style.bodySize)
+        .text(wrapLongPdfTokens(inlineToPlainText(block.text), bodyTokenLimit), { lineGap: 3 })
+        .moveDown(0.6)
     } else if (block.type === 'list') {
       block.items.forEach((item, index) => {
         const marker = block.ordered ? `${index + 1}. ` : '•  '
         doc
           .font('Helvetica')
           .fontSize(style.bodySize)
-          .text(`${marker}${inlineToPlainText(item)}`, { indent: 14, lineGap: 2 })
+          .text(wrapLongPdfTokens(`${marker}${inlineToPlainText(item)}`, bodyTokenLimit), { indent: 14, lineGap: 2 })
       })
       doc.moveDown(0.6)
     } else if (block.type === 'quote') {
       doc
         .font('Helvetica-Oblique')
         .fontSize(style.bodySize)
-        .text(inlineToPlainText(block.text), { indent: 16, lineGap: 3 })
+        .text(wrapLongPdfTokens(inlineToPlainText(block.text), bodyTokenLimit), { indent: 16, lineGap: 3 })
         .moveDown(0.6)
         .font('Helvetica')
     } else if (block.type === 'code') {
-      doc.font('Courier').fontSize(style.codeSize).text(block.text, { lineGap: 1 }).moveDown(0.6).font('Helvetica').fontSize(style.bodySize)
+      doc
+        .font('Courier')
+        .fontSize(style.codeSize)
+        .text(wrapLongPdfTokens(block.text, codeTokenLimit), { lineGap: 1 })
+        .moveDown(0.6)
+        .font('Helvetica')
+        .fontSize(style.bodySize)
     } else if (block.type === 'table') {
       renderTableToPdf(doc, block, style, budget)
       doc.moveDown(0.6)
@@ -679,10 +739,14 @@ function renderTableToPdf(
     // Wide tables would compress each column below readable width (and could
     // make `colWidth - 8` negative in pdfkit). Render as compact stacked rows
     // at full page width instead.
+    const stackedTokenLimit = pdfTokenLimitForWidth(width, Math.max(8, style.bodySize - 1), 0.65)
     const headers = Array.from({ length: columns }, (_, c) =>
       inlineToPlainText(block.header[c] ?? '').trim() || `Col ${c + 1}`,
     )
-    doc.font('Helvetica-Bold').fontSize(style.bodySize - 1).text(headers.join(' | '), { width, lineGap: 2 })
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(style.bodySize - 1)
+      .text(wrapLongPdfTokens(headers.join(' | '), stackedTokenLimit), { width, lineGap: 2 })
     doc.font('Helvetica').fontSize(style.bodySize - 1)
     for (const row of shownRows) {
       const pairs: string[] = []
@@ -690,15 +754,22 @@ function renderTableToPdf(
         const val = inlineToPlainText(row[c] ?? '').trim()
         if (val) pairs.push(`${headers[c]}: ${val}`)
       }
-      doc.text(pairs.length > 0 ? pairs.join(' · ') : '—', { width, indent: 8, lineGap: 2 })
+      doc.text(
+        wrapLongPdfTokens(pairs.length > 0 ? pairs.join(' · ') : '—', stackedTokenLimit),
+        { width, indent: 8, lineGap: 2 },
+      )
     }
   } else {
     const cellTextWidth = Math.max(1, colWidth - 8)
+    const cellTokenLimit = pdfTokenLimitForWidth(cellTextWidth, Math.max(8, style.bodySize - 1), 0.65)
     const drawRow = (cells: readonly string[], bold: boolean) => {
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(style.bodySize - 1)
+      const prepared: string[] = []
       let maxCellHeight = style.bodySize
       for (let c = 0; c < columns; c += 1) {
-        const h = doc.heightOfString(inlineToPlainText(cells[c] ?? ''), { width: cellTextWidth })
+        const safeText = wrapLongPdfTokens(inlineToPlainText(cells[c] ?? ''), cellTokenLimit)
+        prepared.push(safeText)
+        const h = doc.heightOfString(safeText, { width: cellTextWidth })
         if (h > maxCellHeight) maxCellHeight = h
       }
       const height = maxCellHeight + 6
@@ -707,7 +778,7 @@ function renderTableToPdf(
       for (let c = 0; c < columns; c += 1) {
         const x = left + c * colWidth
         doc.rect(x, top, colWidth, height).strokeColor('#999999').stroke()
-        doc.text(inlineToPlainText(cells[c] ?? ''), x + 4, top + 3, { width: cellTextWidth })
+        doc.text(prepared[c] ?? '', x + 4, top + 3, { width: cellTextWidth })
       }
       doc.y = top + height
       doc.x = left
@@ -730,9 +801,9 @@ function renderPdfNote(doc: PDFKit.PDFDocument, note: string | null): void {
   if (note) doc.font('Helvetica-Oblique').fontSize(10).text(note, { lineGap: 2 })
 }
 
-/** Render markdown content as a PDF document (flowing pages), stripping Rich Doc metadata. */
-export function markdownToPdf(content: string): Promise<Buffer> {
-  return withExportSlot(() => new Promise((resolve, reject) => {
+/** Direct (unslotted) markdown -> PDF renderer used inside the PDF worker thread. */
+export function markdownToPdfDirect(content: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 56 })
     const chunks: Buffer[] = []
     doc.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -753,12 +824,17 @@ export function markdownToPdf(content: string): Promise<Buffer> {
     renderBlocksToPdf(doc, render.take(pdfBlocks), DOCUMENT_STYLE, new ExportTableBudget())
     renderPdfNote(doc, render.note())
     doc.end()
-  }))
+  })
 }
 
-/** Render slides-markdown as a PDF deck: one page per slide, excluding metadata & private speaker notes. */
-export function slidesToPdf(content: string): Promise<Buffer> {
-  return withExportSlot(() => new Promise((resolve, reject) => {
+/** Render markdown content as a PDF document (flowing pages), stripping Rich Doc metadata. */
+export function markdownToPdf(content: string): Promise<Buffer> {
+  return withExportSlot(() => markdownToPdfDirect(content))
+}
+
+/** Direct (unslotted) slides -> PDF renderer used inside the PDF worker thread. */
+export function slidesToPdfDirect(content: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 56 })
     const chunks: Buffer[] = []
     doc.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -785,7 +861,99 @@ export function slidesToPdf(content: string): Promise<Buffer> {
     }
     renderPdfNote(doc, render.note())
     doc.end()
-  }))
+  })
+}
+
+/** Render slides-markdown as a PDF deck: one page per slide, excluding metadata & private speaker notes. */
+export function slidesToPdf(content: string): Promise<Buffer> {
+  return withExportSlot(() => slidesToPdfDirect(content))
+}
+
+/* --------------------------------------------------------------- CSV -- */
+
+const CSV_STYLE_TRAILER_PREFIX = '<!-- morehelm-sheet-style:'
+const CSV_STYLE_TRAILER_SUFFIX = '-->'
+const MAX_CSV_STYLE_TRAILER_BYTES = 256 * 1024
+const PLAIN_SIGNED_NUMBER_RE = /^[+-]\d+(?:\.\d+)?$/
+
+function stripCsvStyleTrailer(content: string): string {
+  let end = content.length
+  while (
+    end > 0 &&
+    (content[end - 1] === ' ' ||
+      content[end - 1] === '\t' ||
+      content[end - 1] === '\n' ||
+      content[end - 1] === '\r')
+  ) {
+    end -= 1
+  }
+  if (end < CSV_STYLE_TRAILER_PREFIX.length + CSV_STYLE_TRAILER_SUFFIX.length) {
+    return content
+  }
+  if (content.slice(end - CSV_STYLE_TRAILER_SUFFIX.length, end) !== CSV_STYLE_TRAILER_SUFFIX) {
+    return content
+  }
+  const searchFrom = Math.max(0, end - MAX_CSV_STYLE_TRAILER_BYTES)
+  const start = content.lastIndexOf(CSV_STYLE_TRAILER_PREFIX, end - CSV_STYLE_TRAILER_SUFFIX.length)
+  if (start === -1 || start < searchFrom) return content
+  if (start > 0 && content[start - 1] !== '\n' && content[start - 1] !== '\r') return content
+  let bodyEnd = start
+  while (bodyEnd > 0 && (content[bodyEnd - 1] === '\n' || content[bodyEnd - 1] === '\r')) {
+    bodyEnd -= 1
+  }
+  return content.slice(0, bodyEnd)
+}
+
+/**
+ * Neutralize spreadsheet CSV formula injection (OWASP CSV Injection) on a
+ * single cell value while keeping strictly allowlisted Excel formulas
+ * (`isSafeExcelFormula`) and plain signed numbers (`-42.5`, `+10`) usable.
+ */
+export function sanitizeCsvCell(cell: string): string {
+  if (!cell) return ''
+  const first = cell[0]!
+  if (first === '\t' || first === '\r' || first === '\n' || first === '@') {
+    return `'${cell}`
+  }
+  if (first === '=') {
+    return isSafeExcelFormula(cell.slice(1)) ? cell : `'${cell}`
+  }
+  if (first === '+' || first === '-') {
+    return PLAIN_SIGNED_NUMBER_RE.test(cell) ? cell : `'${cell}`
+  }
+  const trimmedStart = cell.trimStart()
+  if (trimmedStart !== cell && trimmedStart.length > 0) {
+    const lead = trimmedStart[0]!
+    if (lead === '=' || lead === '+' || lead === '-' || lead === '@') {
+      return `'${cell}`
+    }
+  }
+  return cell
+}
+
+/**
+ * Export a sheet artifact as safe RFC 4180 CSV:
+ * - Strips any trailing `<!-- morehelm-sheet-style: {...} -->` metadata comment.
+ * - Neutralizes unsafe spreadsheet formula injection payloads (`=WEBSERVICE`,
+ *   `=CMD|...`, `+cmd|...`, `-2+3+cmd|...`, `@SUM(...)`, leading `\t`/`\r`) with
+ *   a leading `'`, while preserving allowlisted safe formulas (`isSafeExcelFormula`)
+ *   and plain signed numeric literals.
+ */
+export function sheetToSafeCsv(content: string): string {
+  const stripped = stripCsvStyleTrailer(content)
+  const sheets = parseWorkbookSheets(stripped)
+  if (sheets.length <= 1) {
+    const rows = (sheets[0]?.rows ?? parseCsv(stripped)).map((row) =>
+      row.map((cell) => sanitizeCsvCell(cell)),
+    )
+    return serializeCsv(rows)
+  }
+  return sheets
+    .map((sheet) => {
+      const safeRows = sheet.rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)))
+      return `--- sheet: ${sheet.name} ---\n${serializeCsv(safeRows)}`
+    })
+    .join('\n')
 }
 
 /* -------------------------------------------------------------- DOCX -- */
