@@ -110,9 +110,88 @@ jobs:
             --out "$RUNNER_TEMP/apk/MoreHelm-arm64.apk" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify "$RUNNER_TEMP/apk/MoreHelm-arm64.apk"
 
+      - name: Compute APK SHA-256 checksum
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/apk"
+          for apk in *.apk; do
+            test -f "$apk"
+            sha256sum "$apk" > "${apk}.sha256"
+            cat "${apk}.sha256"
+          done
+
       - name: Upload the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: morehelm-android-apk
-          path: ${{ runner.temp }}/apk/*.apk
+          path: |
+            ${{ runner.temp }}/apk/*.apk
+            ${{ runner.temp }}/apk/*.apk.sha256
           if-no-files-found: error
+
+  attach-release:
+    # Attach the built Android APK and its SHA-256 checksum to the tag's GitHub
+    # Release once `ci.yml` creates it (or create the release cleanly if needed).
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: Attach Android APK to GitHub Release
+    needs: [apk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: morehelm-android-apk
+          path: android-release
+
+      - name: Verify APK checksum and upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          test -n "$TAG"
+
+          (
+            cd android-release
+            for sumfile in *.apk.sha256; do
+              test -f "$sumfile"
+              sha256sum -c "$sumfile"
+            done
+          )
+
+          # Wait up to ~37.5 minutes for ci.yml's Publish GitHub Release job
+          # (4-platform desktop build) to create the release with curated notes.
+          found=0
+          for _ in $(seq 1 150); do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              found=1
+              break
+            fi
+            sleep 15
+          done
+
+          if [ "$found" -eq 1 ]; then
+            gh release upload "$TAG" android-release/*.apk android-release/*.apk.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            RELEASE_FLAG=(--latest)
+            TITLE_SUFFIX=""
+            if [[ "$TAG" == v0.* || "$TAG" == *-* ]]; then
+              TITLE_SUFFIX=" (Early Alpha)"
+            fi
+            if [[ "$TAG" == *-* ]]; then
+              RELEASE_FLAG=(--prerelease)
+            fi
+            gh release create "$TAG" android-release/*.apk android-release/*.apk.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "MoreHelm ${TAG}${TITLE_SUFFIX}" \
+              "${RELEASE_FLAG[@]}" \
+              --generate-notes \
+              || gh release upload "$TAG" android-release/*.apk android-release/*.apk.sha256 \
+                --repo "$GITHUB_REPOSITORY" \
+                --clobber
+          fi

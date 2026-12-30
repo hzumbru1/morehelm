@@ -746,3 +746,81 @@ foreach ($label in @('agents', 'task')) {
     assert.match(res.stdout, /task npm=.*\\@anthropic-ai\\claude-code\\cli\.js broken=True native=.*\\claude\.exe/)
   },
 )
+
+test('install.ps1 registers interactive user tasks and windows-task.ps1 detects Session 0 / non-interactive principals for Computer Use', () => {
+  const installSource = readFileSync(INSTALL_PS1, 'utf8')
+  const taskSource = readFileSync(WINDOWS_TASK_PS1, 'utf8')
+
+  // Scheduled Task registration must stay on Interactive user logon (never S4U / ServiceAccount / SYSTEM).
+  assert.match(installSource, /New-ScheduledTaskPrincipal\s+-UserId\s+\$Account\s+-LogonType\s+Interactive\b/)
+  assert.doesNotMatch(installSource, /-LogonType\s+(?:S4U|ServiceAccount|Password)\b/)
+
+  // windows-task.ps1 must expose interactive desktop session & principal diagnostics and gate tray UI on them.
+  assert.match(taskSource, /function Get-DesktopSessionContext\b/)
+  assert.match(taskSource, /function Test-InteractiveTaskPrincipal\b/)
+  assert.match(taskSource, /'Interactive',\s*'InteractiveOrPassword',\s*'3',\s*'6'/)
+  assert.match(taskSource, /Session 0/)
+  assert.match(taskSource, /LogonType Interactive/)
+  assert.match(taskSource, /\$sessionCtx\.InteractiveDesktop/)
+})
+
+test(
+  'Windows: Get-DesktopSessionContext and Test-InteractiveTaskPrincipal classify Session 0 vs interactive desktop sessions cleanly',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-desktop-session-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const script = join(dir, 'check.ps1')
+    writeFileSync(
+      script,
+      `param([string]$TaskScript)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($TaskScript, [ref]$null, [ref]$null)
+foreach ($name in 'Get-DesktopSessionContext', 'Test-InteractiveTaskPrincipal') {
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    if (-not $fn) { throw "Missing function $name" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$s0 = Get-DesktopSessionContext -SessionId 0 -UserInteractive $false -SessionName 'Services'
+$s0Ui = Get-DesktopSessionContext -SessionId 0 -UserInteractive $true -SessionName ''
+$s1 = Get-DesktopSessionContext -SessionId 1 -UserInteractive $true -SessionName 'Console'
+$s1NoUi = Get-DesktopSessionContext -SessionId 1 -UserInteractive $false -SessionName ''
+$pOk = Test-InteractiveTaskPrincipal -LogonType 'Interactive' -UserId 'WORKSTATION\\alice'
+$pNum6 = Test-InteractiveTaskPrincipal -LogonType '6' -UserId 'WORKSTATION\\alice'
+$pNum5 = Test-InteractiveTaskPrincipal -LogonType '5' -UserId 'WORKSTATION\\alice'
+$pS4u = Test-InteractiveTaskPrincipal -LogonType 'S4U' -UserId 'WORKSTATION\\alice'
+$pSys = Test-InteractiveTaskPrincipal -LogonType 'Interactive' -UserId 'NT AUTHORITY\\SYSTEM'
+$pSvc = Test-InteractiveTaskPrincipal -LogonType 'ServiceAccount' -UserId 'LOCAL SERVICE'
+[Console]::Out.WriteLine("s0=$($s0.InteractiveDesktop):$($s0.IsSession0):$($null -ne $s0.Warning)")
+[Console]::Out.WriteLine("s0ui=$($s0Ui.InteractiveDesktop):$($s0Ui.IsSession0)")
+[Console]::Out.WriteLine("s1=$($s1.InteractiveDesktop):$($s1.IsSession0):$($null -eq $s1.Warning)")
+[Console]::Out.WriteLine("s1noui=$($s1NoUi.InteractiveDesktop):$($null -ne $s1NoUi.Warning)")
+[Console]::Out.WriteLine("pok=$($pOk.Interactive):$($null -eq $pOk.Warning)")
+[Console]::Out.WriteLine("pnum6=$($pNum6.Interactive):$($null -eq $pNum6.Warning)")
+[Console]::Out.WriteLine("pnum5=$($pNum5.Interactive):$($null -ne $pNum5.Warning)")
+[Console]::Out.WriteLine("ps4u=$($pS4u.Interactive):$($null -ne $pS4u.Warning)")
+[Console]::Out.WriteLine("psys=$($pSys.Interactive):$($null -ne $pSys.Warning)")
+[Console]::Out.WriteLine("psvc=$($pSvc.Interactive):$($null -ne $pSvc.Warning)")
+`,
+    )
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, WINDOWS_TASK_PS1],
+      { encoding: 'utf8', timeout: 60_000, env },
+    )
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+    assert.match(res.stdout, /s0=False:True:True/)
+    assert.match(res.stdout, /s0ui=False:True/)
+    assert.match(res.stdout, /s1=True:False:True/)
+    assert.match(res.stdout, /s1noui=False:True/)
+    assert.match(res.stdout, /pok=True:True/)
+    assert.match(res.stdout, /pnum6=True:True/)
+    assert.match(res.stdout, /pnum5=False:True/)
+    assert.match(res.stdout, /ps4u=False:True/)
+    assert.match(res.stdout, /psys=False:True/)
+    assert.match(res.stdout, /psvc=False:True/)
+  },
+)
