@@ -425,15 +425,23 @@ async function streamPinnedUpstreamResponse(input: {
       let timer: ReturnType<typeof setTimeout> | undefined
       let connectTimer: ReturnType<typeof setTimeout> | undefined
       let clientClosed = false
+      let upstreamRes: http.IncomingMessage | null = null
 
       const finish = (err?: unknown) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         clearTimeout(connectTimer)
-        request.raw.off('close', onClientClose)
+        reply.raw.off('close', onClientDisconnect)
+        request.raw.off('aborted', onClientDisconnect)
         if (err) reject(err)
         else resolve()
+      }
+
+      if (reply.raw.destroyed || request.raw.aborted) {
+        clientClosed = true
+        finish()
+        return
       }
 
       const reqHeaders: Record<string, string> = {
@@ -458,7 +466,14 @@ async function streamPinnedUpstreamResponse(input: {
 
       const requester = isHttps ? https.request : http.request
       const req = requester(reqOptions, (res) => {
+        upstreamRes = res
         progress.sawResponse = true
+        if (clientClosed || reply.raw.destroyed || request.raw.aborted) {
+          res.destroy()
+          req.destroy()
+          finish()
+          return
+        }
         const status = res.statusCode ?? 0
         if (status >= 300 && status < 400) {
           const location = typeof res.headers.location === 'string' ? res.headers.location : null
@@ -501,6 +516,12 @@ async function streamPinnedUpstreamResponse(input: {
         reply.raw.writeHead(status, outHeaders)
         let bytes = 0
         res.on('data', (chunk: Buffer) => {
+          if (clientClosed || reply.raw.destroyed) {
+            res.destroy()
+            req.destroy()
+            finish()
+            return
+          }
           bytes += chunk.length
           if (bytes > MAX_PROXY_RESPONSE_BYTES) {
             res.destroy()
@@ -523,12 +544,15 @@ async function streamPinnedUpstreamResponse(input: {
         })
       })
 
-      const onClientClose = () => {
+      const onClientDisconnect = () => {
+        if (reply.raw.writableFinished) return
         clientClosed = true
+        upstreamRes?.destroy()
         req.destroy()
         finish()
       }
-      request.raw.on('close', onClientClose)
+      reply.raw.on('close', onClientDisconnect)
+      request.raw.on('aborted', onClientDisconnect)
 
       timer = setTimeout(() => {
         req.destroy(new Error(`shared model request timed out after ${timeoutMs}ms`))
@@ -773,11 +797,19 @@ export function registerSharedModelRoutes(
         }
       }
 
+      const destinationChanged =
+        existing !== undefined &&
+        ((normalizeLocalProviderBaseUrl(existing.base_url) ?? existing.base_url) !== baseUrl ||
+          existing.kind !== kind)
+
       let apiKeyCiphertext: string | null = existing?.api_key_ciphertext ?? null
       if (apiKeyUpdate.kind === 'clear') {
         apiKeyCiphertext = null
       } else if (apiKeyUpdate.kind === 'set') {
         apiKeyCiphertext = sealSharedModelApiKey(session.org.id, slug, apiKeyUpdate.value)
+      } else if (destinationChanged) {
+        // Clear stored write-only secret when redirecting to a different baseUrl or provider kind.
+        apiKeyCiphertext = null
       }
 
       const now = nowIso()
@@ -1293,30 +1325,54 @@ export function registerSharedModelRoutes(
       }
 
       if (options.fetchFn) {
-        const res = await options.fetchFn(validated.normalizedUrl, {
-          method,
-          headers: upstreamHeaders,
-          ...(bodyBuf ? { body: new Uint8Array(bodyBuf) } : {}),
-          redirect: 'manual',
-        })
-        if (res.status >= 300 && res.status < 400) {
-          return reply.code(502).header('cache-control', 'no-store').send({
-            error: { message: 'upstream shared model server attempted a redirect, which is refused' },
-          })
+        const controller = new AbortController()
+        let clientDisconnected = false
+        const onDisconnect = () => {
+          if (reply.raw.writableFinished) return
+          clientDisconnected = true
+          controller.abort()
         }
-        if (onUpstreamStatus(res.status) === 'trip_unavailable') {
+        if (reply.raw.destroyed || request.raw.aborted) {
           return reply
-            .code(400)
-            .header('cache-control', 'no-store')
-            .send(sharedModelUnavailableErrorBody(row.name || row.slug))
         }
-        const contentType = res.headers.get('content-type') ?? 'application/json; charset=utf-8'
-        const text = await res.text()
-        return reply
-          .code(res.status)
-          .header('cache-control', 'no-store')
-          .header('content-type', contentType)
-          .send(text)
+        reply.raw.on('close', onDisconnect)
+        request.raw.on('aborted', onDisconnect)
+        try {
+          const res = await options.fetchFn(validated.normalizedUrl, {
+            method,
+            headers: upstreamHeaders,
+            ...(bodyBuf ? { body: new Uint8Array(bodyBuf) } : {}),
+            redirect: 'manual',
+            signal: controller.signal,
+          })
+          if (clientDisconnected || reply.raw.destroyed) {
+            return reply
+          }
+          if (res.status >= 300 && res.status < 400) {
+            return reply.code(502).header('cache-control', 'no-store').send({
+              error: { message: 'upstream shared model server attempted a redirect, which is refused' },
+            })
+          }
+          if (onUpstreamStatus(res.status) === 'trip_unavailable') {
+            return reply
+              .code(400)
+              .header('cache-control', 'no-store')
+              .send(sharedModelUnavailableErrorBody(row.name || row.slug))
+          }
+          const contentType = res.headers.get('content-type') ?? 'application/json; charset=utf-8'
+          const text = await res.text()
+          return reply
+            .code(res.status)
+            .header('cache-control', 'no-store')
+            .header('content-type', contentType)
+            .send(text)
+        } catch (err) {
+          if (clientDisconnected) return reply
+          throw err
+        } finally {
+          reply.raw.off('close', onDisconnect)
+          request.raw.off('aborted', onDisconnect)
+        }
       }
 
       await streamPinnedUpstreamResponse({
@@ -1405,10 +1461,14 @@ export function registerSharedModelRoutes(
   app.get(`${SHARED_MODEL_PROXY_BASE_PATH}/:slug/v1/models`, async (request, reply) =>
     handleProxyRequest(request, reply, 'GET', '/models'),
   )
-  app.post(`${SHARED_MODEL_PROXY_BASE_PATH}/:slug/v1/chat/completions`, async (request, reply) =>
-    handleProxyRequest(request, reply, 'POST', '/chat/completions'),
+  app.post(
+    `${SHARED_MODEL_PROXY_BASE_PATH}/:slug/v1/chat/completions`,
+    { bodyLimit: MAX_PROXY_REQUEST_BYTES },
+    async (request, reply) => handleProxyRequest(request, reply, 'POST', '/chat/completions'),
   )
-  app.post(`${SHARED_MODEL_PROXY_BASE_PATH}/:slug/v1/responses`, async (request, reply) =>
-    handleProxyRequest(request, reply, 'POST', '/responses'),
+  app.post(
+    `${SHARED_MODEL_PROXY_BASE_PATH}/:slug/v1/responses`,
+    { bodyLimit: MAX_PROXY_REQUEST_BYTES },
+    async (request, reply) => handleProxyRequest(request, reply, 'POST', '/responses'),
   )
 }
