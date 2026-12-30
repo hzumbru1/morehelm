@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react'
 import {
   formatAiPeerActivity,
   type LiveArtifactCollabPeer,
   type LiveArtifactPresenceCursor,
 } from '../artifact-collab-client.js'
 import { formatSlideAnchor, type SlideCommentAnchor } from '../chat-artifact-collab.js'
+import { parseRichDocument, parseRichInlineRuns } from '../rich-doc-model.js'
 import {
   SLIDE_DECK_THEMES,
   SLIDE_FONT_FAMILIES,
@@ -15,11 +16,14 @@ import {
   SLIDE_TONES,
   addSlide,
   applyInlineFormat,
+  applySlideLayoutChange,
   buildSlidePreviewMarkdown,
   createDeckHistory,
   deleteSlide,
   duplicateSlide,
   moveSlide,
+  nextSlideIndexAfterDelete,
+  nextSlideIndexAfterMove,
   parseSlideDeck,
   pushDeckHistory,
   redoDeckHistory,
@@ -77,6 +81,107 @@ function slideCanvasClassName(deck: SlideDeckModel, slide: SlideItem): string {
   ].join(' ')
 }
 
+function renderSlideInlineRuns(text: string): ReactNode {
+  const runs = parseRichInlineRuns(text)
+  return runs.map((run, idx) => {
+    let node: ReactNode = run.text
+    if (run.code) node = <code>{node}</code>
+    if (run.bold) node = <strong>{node}</strong>
+    if (run.italic) node = <em>{node}</em>
+    if (run.underline) node = <u>{node}</u>
+    if (run.strike) node = <s>{node}</s>
+    if (run.href) {
+      node = (
+        <a
+          href={run.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {node}
+        </a>
+      )
+    }
+    return <Fragment key={idx}>{node}</Fragment>
+  })
+}
+
+function renderSlideMarkdownWithUnderline(source: string): ReactNode {
+  const doc = parseRichDocument(source)
+  return doc.blocks.map((block) => {
+    switch (block.kind) {
+      case 'title':
+      case 'heading1':
+        return <h2 key={block.id}>{renderSlideInlineRuns(block.text)}</h2>
+      case 'heading2':
+        return <h3 key={block.id}>{renderSlideInlineRuns(block.text)}</h3>
+      case 'heading3':
+        return <h4 key={block.id}>{renderSlideInlineRuns(block.text)}</h4>
+      case 'bullet_list':
+        return (
+          <ul key={block.id}>
+            {block.items.map((item, i) => (
+              <li key={i}>{renderSlideInlineRuns(item)}</li>
+            ))}
+          </ul>
+        )
+      case 'ordered_list':
+        return (
+          <ol key={block.id}>
+            {block.items.map((item, i) => (
+              <li key={i}>{renderSlideInlineRuns(item)}</li>
+            ))}
+          </ol>
+        )
+      case 'checklist':
+        return (
+          <ul key={block.id}>
+            {block.items.map((item, i) => (
+              <li key={i}>
+                {item.checked ? '☑ ' : '☐ '}
+                {renderSlideInlineRuns(item.text)}
+              </li>
+            ))}
+          </ul>
+        )
+      case 'quote':
+        return <blockquote key={block.id}>{renderSlideInlineRuns(block.text)}</blockquote>
+      case 'code':
+        return (
+          <pre key={block.id}>
+            <code>{block.text}</code>
+          </pre>
+        )
+      case 'divider':
+        return <hr key={block.id} />
+      case 'table':
+        return (
+          <table key={block.id}>
+            <thead>
+              <tr>
+                {block.header.map((cell, ci) => (
+                  <th key={ci}>{renderSlideInlineRuns(cell)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, ri) => (
+                <tr key={ri}>
+                  {row.map((cell, ci) => (
+                    <td key={ci}>{renderSlideInlineRuns(cell)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )
+      case 'paragraph':
+      default:
+        return <p key={block.id}>{renderSlideInlineRuns(block.text)}</p>
+    }
+  })
+}
+
 function SlideCanvasContent({
   deck,
   slide,
@@ -120,6 +225,7 @@ function SlideCanvasContent({
           aria-label="Slide title"
           placeholder="Add slide title…"
           value={slide.title}
+          autoFocus={activeField === 'title' && !editing}
           onFocus={() => onSelectField('title')}
           onChange={(e) => onChangeSlide({ title: e.target.value })}
         />
@@ -132,7 +238,11 @@ function SlideCanvasContent({
         onClick={canEditFields ? () => onSelectField('title') : undefined}
       >
         <h2 className="slides-title-display">
-          {slide.title.trim() || (canEditFields ? 'Click to add title…' : '')}
+          {slide.title.trim()
+            ? renderSlideInlineRuns(slide.title.trim())
+            : canEditFields
+              ? 'Click to add title…'
+              : ''}
         </h2>
       </div>
     )
@@ -149,6 +259,7 @@ function SlideCanvasContent({
           aria-label="Slide subtitle"
           placeholder="Add subtitle or supporting takeaway…"
           value={slide.subtitle}
+          autoFocus={activeField === 'subtitle' && !editing}
           onFocus={() => onSelectField('subtitle')}
           onChange={(e) => onChangeSlide({ subtitle: e.target.value })}
         />
@@ -161,7 +272,11 @@ function SlideCanvasContent({
         onClick={canEditFields ? () => onSelectField('subtitle') : undefined}
       >
         <p className="slides-subtitle-display">
-          {slide.subtitle.trim() || (canEditFields ? 'Click to add subtitle…' : '')}
+          {slide.subtitle.trim()
+            ? renderSlideInlineRuns(slide.subtitle.trim())
+            : canEditFields
+              ? 'Click to add subtitle…'
+              : ''}
         </p>
       </div>
     )
@@ -176,6 +291,7 @@ function SlideCanvasContent({
           aria-label={field === 'body' ? 'Slide body content' : 'Right column content'}
           placeholder={placeholder}
           value={value}
+          autoFocus={activeField === field && !editing}
           onFocus={() => onSelectField(field)}
           onChange={(e) =>
             onChangeSlide(field === 'body' ? { body: e.target.value } : { rightBody: e.target.value })
@@ -183,6 +299,8 @@ function SlideCanvasContent({
         />
       )
     }
+    const hasRichInlineMarkup =
+      value.includes('<u>') || value.includes('~~') || value.includes('==') || value.includes('[color:')
     return (
       <div
         className={
@@ -193,7 +311,11 @@ function SlideCanvasContent({
         onClick={canEditFields ? () => onSelectField(field) : undefined}
       >
         {value.trim() ? (
-          <MarkdownView source={value} />
+          hasRichInlineMarkup ? (
+            renderSlideMarkdownWithUnderline(value)
+          ) : (
+            <MarkdownView source={value} />
+          )
         ) : canEditFields ? (
           <span className="muted small">{placeholder}</span>
         ) : null}
@@ -234,7 +356,7 @@ function SlideCanvasContent({
               : null}
           </>
         ) : slide.layout === 'blank' ? (
-          renderBody('body', slide.body || slide.title, 'Click to write freely on this canvas…')
+          renderBody('body', slide.body, 'Click to write freely on this canvas…')
         ) : (
           <>
             {renderTitle()}
@@ -290,9 +412,10 @@ export function RichSlidesEditor({
   onCursorChangeRef.current = onCursorChange
   const lastSavedContentRef = useRef(content)
 
-  // Re-sync when upstream artifact content changes (e.g. live AI co-edit or version switch)
+  // Re-sync when upstream artifact content changes (e.g. live AI co-edit or version switch),
+  // without wiping local Undo/Redo history when echoing our own save.
   useEffect(() => {
-    if (content === lastSavedContentRef.current && dirty) return
+    if (content === lastSavedContentRef.current) return
     lastSavedContentRef.current = content
     const parsed = parseSlideDeck(content)
     setHistory(createDeckHistory(parsed))
@@ -368,7 +491,7 @@ export function RichSlidesEditor({
     (format: SlideInlineFormat) => {
       if (!editable) return
       const field: EditableField = activeField ?? 'body'
-      const refEl =
+      const getFieldEl = () =>
         field === 'title'
           ? titleInputRef.current
           : field === 'subtitle'
@@ -377,18 +500,20 @@ export function RichSlidesEditor({
               ? rightBodyTextareaRef.current
               : bodyTextareaRef.current
 
+      const refEl = getFieldEl()
       const currentText = activeSlide[field]
       const selStart = refEl?.selectionStart ?? 0
       const selEnd = refEl?.selectionEnd ?? currentText.length
       const formatted = applyInlineFormat(currentText, selStart, selEnd, format)
       handleSlidePatch({ [field]: formatted.text })
       if (!activeField) setActiveField(field)
-      window.setTimeout(() => {
-        if (refEl) {
-          refEl.focus()
-          refEl.setSelectionRange(formatted.nextStart, formatted.nextEnd)
+      requestAnimationFrame(() => {
+        const mountedEl = getFieldEl()
+        if (mountedEl) {
+          mountedEl.focus()
+          mountedEl.setSelectionRange(formatted.nextStart, formatted.nextEnd)
         }
-      }, 0)
+      })
     },
     [editable, activeField, activeSlide, handleSlidePatch],
   )
@@ -399,8 +524,8 @@ export function RichSlidesEditor({
     setSaveError('')
     try {
       const serialized = serializeSlideDeck(deck)
-      lastSavedContentRef.current = serialized
       await onSave(serialized)
+      lastSavedContentRef.current = serialized
       setDirty(false)
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save slide deck.')
@@ -566,11 +691,7 @@ export function RichSlidesEditor({
                       type="button"
                       className={`slides-popover-option${activeSlide.layout === layout.id ? ' active' : ''}`}
                       onClick={() => {
-                        const patch: Partial<Omit<SlideItem, 'id'>> = { layout: layout.id }
-                        if (layout.id === 'title' || layout.id === 'callout') {
-                          patch.align = 'center'
-                        }
-                        handleSlidePatch(patch)
+                        handleSlidePatch(applySlideLayoutChange(activeSlide, layout.id))
                       }}
                     >
                       <span>{layout.label}</span>
@@ -887,7 +1008,7 @@ export function RichSlidesEditor({
                           disabled={idx === 0}
                           onClick={() => {
                             commitDeck(moveSlide(deck, idx, idx - 1))
-                            if (current === idx) setCurrentIndex(idx - 1)
+                            setCurrentIndex((prev) => nextSlideIndexAfterMove(prev, idx, idx - 1))
                           }}
                         >
                           ↑
@@ -900,7 +1021,7 @@ export function RichSlidesEditor({
                           disabled={idx === slides.length - 1}
                           onClick={() => {
                             commitDeck(moveSlide(deck, idx, idx + 1))
-                            if (current === idx) setCurrentIndex(idx + 1)
+                            setCurrentIndex((prev) => nextSlideIndexAfterMove(prev, idx, idx + 1))
                           }}
                         >
                           ↓
@@ -927,7 +1048,7 @@ export function RichSlidesEditor({
                             const nextDeck = deleteSlide(deck, idx)
                             commitDeck(nextDeck)
                             setCurrentIndex((prev) =>
-                              Math.min(prev, Math.max(0, nextDeck.slides.length - 1)),
+                              nextSlideIndexAfterDelete(prev, idx, nextDeck.slides.length),
                             )
                           }}
                         >
@@ -943,7 +1064,19 @@ export function RichSlidesEditor({
         ) : null}
 
         <div className="slides-canvas-col">
-          <div onClick={() => rootRef.current?.focus()}>
+          <div
+            onClick={(event) => {
+              const target = event.target as HTMLElement | null
+              if (
+                target?.closest(
+                  'input, textarea, select, button, a, [contenteditable="true"], .slides-editable-region',
+                )
+              ) {
+                return
+              }
+              rootRef.current?.focus()
+            }}
+          >
             <SlideCanvasContent
               deck={deck}
               slide={activeSlide}

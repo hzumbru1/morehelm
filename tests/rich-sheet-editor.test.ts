@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { evaluateSheetGrid } from '../packages/shared/src/sheets.ts'
 import { parseMultiSheetWorkbook } from '../apps/web/src/multi-sheet.ts'
 import {
+  applySheetCellUpdatePreservingStyles,
   applyStyleToRange,
   attachSheetStyleTrailer,
   clearStyleInRange,
@@ -187,4 +188,51 @@ test('RichSheetEditor and office-sheet.css follow UI guardrails (no hex in TSX, 
   assert.match(css, /\.rs-ribbon/)
   assert.match(css, /\.rs-chart-card/)
   assert.match(css, /\.rs-col-resizer/)
+})
+
+test('applySheetCellUpdatePreservingStyles keeps style trailer and multi-sheet tabs intact on live cell.updated', () => {
+  let style: SheetWorkbookStyleMeta = { v: 1, sheets: {} }
+  style = applyStyleToRange(
+    style,
+    0,
+    { r0: 1, r1: 1, c0: 1, c1: 1 },
+    { bold: true, numFmt: 'currency', decimals: 2, textColor: 'green' },
+  )
+  style.sheets['0'] = { ...style.sheets['0'], colWidths: { '0': 190 }, freezeHeader: false }
+
+  const singleStyled = attachSheetStyleTrailer('Item,Cost\nWidget,100', style)
+  const updatedSingle = applySheetCellUpdatePreservingStyles(singleStyled, 1, 1, '250')
+  const splitSingle = splitSheetStyleTrailer(updatedSingle)
+  assert.equal(splitSingle.body, 'Item,Cost\nWidget,250')
+  assert.equal(splitSingle.style.sheets['0']?.cells?.['B2']?.numFmt, 'currency')
+  assert.equal(splitSingle.style.sheets['0']?.cells?.['B2']?.bold, true)
+  assert.equal(splitSingle.style.sheets['0']?.colWidths?.['0'], 190)
+  assert.equal(splitSingle.style.sheets['0']?.freezeHeader, false)
+
+  const multiStyled = attachSheetStyleTrailer(
+    '--- sheet: Q1 ---\nA,B\n1,2\n--- sheet: Q2 ---\nX,Y\n9,10',
+    style,
+  )
+  const updatedMulti = applySheetCellUpdatePreservingStyles(multiStyled, 1, 0, '42', 1)
+  const splitMulti = splitSheetStyleTrailer(updatedMulti)
+  const wb = parseMultiSheetWorkbook(splitMulti.body)
+  assert.equal(wb.sheets.length, 2)
+  assert.equal(wb.sheets[0]?.csv, 'A,B\n1,2')
+  assert.equal(wb.sheets[1]?.csv, 'X,Y\n42,10')
+  assert.equal(splitMulti.style.sheets['0']?.cells?.['B2']?.numFmt, 'currency')
+})
+
+test('Artifacts and ArtifactLibrary preserve sheet style trailers and ignore self-echoed cell.updated resets', () => {
+  const artifactsSrc = readFileSync(
+    fileURLToPath(new URL('../apps/web/src/components/Artifacts.tsx', import.meta.url)),
+    'utf8',
+  )
+  const librarySrc = readFileSync(
+    fileURLToPath(new URL('../apps/web/src/components/ArtifactLibrary.tsx', import.meta.url)),
+    'utf8',
+  )
+  assert.match(artifactsSrc, /applySheetCellUpdatePreservingStyles/)
+  assert.match(librarySrc, /applySheetCellUpdatePreservingStyles/)
+  assert.match(artifactsSrc, /frame\.clientId === collabClientIdRef\.current && !frame\.isAi/)
+  assert.match(librarySrc, /frame\.clientId === collabClientIdRef\.current && !frame\.isAi/)
 })

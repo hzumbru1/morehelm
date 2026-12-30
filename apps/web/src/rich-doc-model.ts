@@ -662,6 +662,101 @@ function serializeBlockMetaHeader(block: RichDocBlock): string | null {
   return `${BLOCK_STYLE_PREFIX} ${JSON.stringify(meta)} -->`
 }
 
+function serializeBlockLines(block: RichDocBlock): string[] {
+  const lines: string[] = []
+  const blockHeader = serializeBlockMetaHeader(block)
+  if (blockHeader) lines.push(blockHeader)
+
+  switch (block.kind) {
+    case 'title':
+    case 'heading1':
+      lines.push(`# ${block.text.replace(/\r?\n/g, ' ').trim()}`)
+      break
+    case 'heading2':
+      lines.push(`## ${block.text.replace(/\r?\n/g, ' ').trim()}`)
+      break
+    case 'heading3':
+      lines.push(`### ${block.text.replace(/\r?\n/g, ' ').trim()}`)
+      break
+    case 'paragraph':
+      lines.push(block.text)
+      break
+    case 'quote':
+      lines.push(
+        block.text
+          .split('\n')
+          .map((l) => `> ${l}`)
+          .join('\n'),
+      )
+      break
+    case 'code': {
+      const fence = block.text.includes('```') ? '~~~~' : '```'
+      lines.push(`${fence}${block.language}`)
+      lines.push(block.text)
+      lines.push(fence)
+      break
+    }
+    case 'bullet_list':
+      lines.push(block.items.map((item) => `- ${item.replace(/\r?\n/g, ' ')}`).join('\n'))
+      break
+    case 'ordered_list':
+      lines.push(
+        block.items.map((item, idx) => `${idx + 1}. ${item.replace(/\r?\n/g, ' ')}`).join('\n'),
+      )
+      break
+    case 'checklist':
+      lines.push(
+        block.items
+          .map((item) => `- [${item.checked ? 'x' : ' '}] ${item.text.replace(/\r?\n/g, ' ')}`)
+          .join('\n'),
+      )
+      break
+    case 'table': {
+      const colCount = Math.max(
+        block.header.length,
+        block.rows.reduce((m, r) => Math.max(m, r.length), 0),
+        1,
+      )
+      const headerRow = Array.from({ length: colCount }, (_, c) => escapeTableCell(block.header[c] ?? ''))
+      const sepRow = Array.from({ length: colCount }, () => '---')
+      lines.push(`| ${headerRow.join(' | ')} |`)
+      lines.push(`| ${sepRow.join(' | ')} |`)
+      for (const row of block.rows) {
+        const cells = Array.from({ length: colCount }, (_, c) => escapeTableCell(row[c] ?? ''))
+        lines.push(`| ${cells.join(' | ')} |`)
+      }
+      break
+    }
+    case 'divider':
+      lines.push('---')
+      break
+  }
+  return lines
+}
+
+/**
+ * Recompute 1-based inclusive `startLine`/`endLine` spans for every block in
+ * `doc` while preserving each block's exact stable `id` and keeping empty
+ * in-progress blocks intact during interactive editing.
+ */
+export function recomputeDocBlockLines(doc: RichDocumentModel): RichDocumentModel {
+  let cursorLine = 1
+  const docHeader = serializeDocStyleHeader(doc.style)
+  if (docHeader) {
+    cursorLine += 2 // header line + separating blank line
+  }
+  const blocks = doc.blocks.map((block) => {
+    const serialized = serializeBlockLines(block).join('\n')
+    const lineCount = Math.max(1, serialized.split('\n').length)
+    const startLine = cursorLine
+    const endLine = startLine + lineCount - 1
+    cursorLine = endLine + 2 // blank line separator between blocks
+    if (block.startLine === startLine && block.endLine === endLine) return block
+    return { ...block, startLine, endLine }
+  })
+  return { ...doc, blocks }
+}
+
 /** Serialize a `RichDocumentModel` back to clean, deterministic Markdown. */
 export function serializeRichDocument(doc: RichDocumentModel): string {
   const parts: string[] = []
@@ -669,75 +764,17 @@ export function serializeRichDocument(doc: RichDocumentModel): string {
   if (docHeader) parts.push(docHeader)
 
   for (const block of doc.blocks) {
-    const lines: string[] = []
-    const blockHeader = serializeBlockMetaHeader(block)
-    if (blockHeader) lines.push(blockHeader)
-
-    switch (block.kind) {
-      case 'title':
-      case 'heading1':
-        lines.push(`# ${block.text.replace(/\r?\n/g, ' ').trim()}`)
-        break
-      case 'heading2':
-        lines.push(`## ${block.text.replace(/\r?\n/g, ' ').trim()}`)
-        break
-      case 'heading3':
-        lines.push(`### ${block.text.replace(/\r?\n/g, ' ').trim()}`)
-        break
-      case 'paragraph':
-        lines.push(block.text)
-        break
-      case 'quote':
-        lines.push(
-          block.text
-            .split('\n')
-            .map((l) => `> ${l}`)
-            .join('\n'),
-        )
-        break
-      case 'code': {
-        const fence = block.text.includes('```') ? '~~~~' : '```'
-        lines.push(`${fence}${block.language}`)
-        lines.push(block.text)
-        lines.push(fence)
-        break
-      }
-      case 'bullet_list':
-        lines.push(block.items.map((item) => `- ${item.replace(/\r?\n/g, ' ')}`).join('\n'))
-        break
-      case 'ordered_list':
-        lines.push(
-          block.items.map((item, idx) => `${idx + 1}. ${item.replace(/\r?\n/g, ' ')}`).join('\n'),
-        )
-        break
-      case 'checklist':
-        lines.push(
-          block.items
-            .map((item) => `- [${item.checked ? 'x' : ' '}] ${item.text.replace(/\r?\n/g, ' ')}`)
-            .join('\n'),
-        )
-        break
-      case 'table': {
-        const colCount = Math.max(
-          block.header.length,
-          block.rows.reduce((m, r) => Math.max(m, r.length), 0),
-          1,
-        )
-        const headerRow = Array.from({ length: colCount }, (_, c) => escapeTableCell(block.header[c] ?? ''))
-        const sepRow = Array.from({ length: colCount }, () => '---')
-        lines.push(`| ${headerRow.join(' | ')} |`)
-        lines.push(`| ${sepRow.join(' | ')} |`)
-        for (const row of block.rows) {
-          const cells = Array.from({ length: colCount }, (_, c) => escapeTableCell(row[c] ?? ''))
-          lines.push(`| ${cells.join(' | ')} |`)
-        }
-        break
-      }
-      case 'divider':
-        lines.push('---')
-        break
+    // Skip transient empty unstyled paragraphs when other blocks exist so saved
+    // Markdown stays spotless while interactive state keeps the block mounted.
+    if (
+      block.kind === 'paragraph' &&
+      block.text.length === 0 &&
+      !serializeBlockMetaHeader(block) &&
+      doc.blocks.length > 1
+    ) {
+      continue
     }
-    parts.push(lines.join('\n'))
+    parts.push(serializeBlockLines(block).join('\n'))
   }
 
   return parts.join('\n\n')

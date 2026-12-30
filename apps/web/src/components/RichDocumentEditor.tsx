@@ -24,6 +24,7 @@ import {
   insertSafeLink,
   parseRichDocument,
   parseRichInlineRuns,
+  recomputeDocBlockLines,
   serializeRichDocument,
   toggleInlineWrap,
   type DocAlign,
@@ -229,9 +230,14 @@ export function RichDocumentEditor({
   onCursorChange,
   remotePeers = [],
 }: RichDocumentEditorProps) {
-  const [markdown, setMarkdown] = useState(content)
-  const [undoStack, setUndoStack] = useState<string[]>([])
-  const [redoStack, setRedoStack] = useState<string[]>([])
+  const [doc, setDoc] = useState<RichDocumentModel>(() =>
+    recomputeDocBlockLines(parseRichDocument(content)),
+  )
+  const [persistedMarkdown, setPersistedMarkdown] = useState(() =>
+    serializeRichDocument(recomputeDocBlockLines(parseRichDocument(content))),
+  )
+  const [undoStack, setUndoStack] = useState<RichDocumentModel[]>([])
+  const [redoStack, setRedoStack] = useState<RichDocumentModel[]>([])
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null)
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null)
   const [selectionAnchor, setSelectionAnchor] = useState<RichDocumentSelectionAnchor | null>(null)
@@ -246,7 +252,7 @@ export function RichDocumentEditor({
   const [linkError, setLinkError] = useState('')
 
   const lastExternalRef = useRef(content)
-  const lastEmittedRef = useRef(content)
+  const lastEmittedRef = useRef(persistedMarkdown)
   const stageRef = useRef<HTMLDivElement>(null)
   const activeTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const selectionRangeRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 })
@@ -256,15 +262,20 @@ export function RichDocumentEditor({
     if (content !== lastExternalRef.current) {
       lastExternalRef.current = content
       if (content !== lastEmittedRef.current) {
-        setMarkdown(content)
+        const reparsed = recomputeDocBlockLines(parseRichDocument(content))
+        const canonical = serializeRichDocument(reparsed)
+        setDoc(reparsed)
+        setPersistedMarkdown(canonical)
+        lastEmittedRef.current = canonical
         setSelectionAnchor(null)
+        setEditingBlockId((cur) => (cur && reparsed.blocks.some((b) => b.id === cur) ? cur : null))
       }
     }
   }, [content])
 
-  const doc: RichDocumentModel = useMemo(() => parseRichDocument(markdown), [markdown])
+  const markdown = useMemo(() => serializeRichDocument(doc), [doc])
   const counts = useMemo(() => countDocumentWordsAndChars(doc), [doc])
-  const isDirty = editable && markdown !== content
+  const isDirty = editable && markdown !== persistedMarkdown
 
   const activeBlock = useMemo(
     () => doc.blocks.find((b) => b.id === activeBlockId) ?? doc.blocks[0] ?? null,
@@ -284,16 +295,18 @@ export function RichDocumentEditor({
     : (readPageMode ?? (compact ? 'full' : doc.style.pageMode))
 
   function commitModel(nextModel: RichDocumentModel, recordUndo = true) {
-    const nextMd = serializeRichDocument(nextModel)
-    if (nextMd === markdown) return
+    const normalized = recomputeDocBlockLines(nextModel)
+    const nextMd = serializeRichDocument(normalized)
     if (recordUndo) {
-      setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_HISTORY - 1)), markdown])
+      setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_HISTORY - 1)), doc])
       setRedoStack([])
     }
-    lastEmittedRef.current = nextMd
-    setMarkdown(nextMd)
+    setDoc(normalized)
     setSaveError('')
-    onLivePatch?.(nextMd)
+    if (nextMd !== lastEmittedRef.current) {
+      lastEmittedRef.current = nextMd
+      onLivePatch?.(nextMd)
+    }
   }
 
   function updateDocStyle(patch: Partial<DocStyleSettings>) {
@@ -323,22 +336,24 @@ export function RichDocumentEditor({
 
   function handleUndo() {
     if (undoStack.length === 0) return
-    const prev = undoStack[undoStack.length - 1]!
+    const prevModel = undoStack[undoStack.length - 1]!
+    const prevMd = serializeRichDocument(prevModel)
     setUndoStack((stack) => stack.slice(0, -1))
-    setRedoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), markdown])
-    lastEmittedRef.current = prev
-    setMarkdown(prev)
-    onLivePatch?.(prev)
+    setRedoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), doc])
+    setDoc(prevModel)
+    lastEmittedRef.current = prevMd
+    onLivePatch?.(prevMd)
   }
 
   function handleRedo() {
     if (redoStack.length === 0) return
-    const next = redoStack[redoStack.length - 1]!
+    const nextModel = redoStack[redoStack.length - 1]!
+    const nextMd = serializeRichDocument(nextModel)
     setRedoStack((stack) => stack.slice(0, -1))
-    setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), markdown])
-    lastEmittedRef.current = next
-    setMarkdown(next)
-    onLivePatch?.(next)
+    setUndoStack((stack) => [...stack.slice(-(MAX_UNDO_HISTORY - 1)), doc])
+    setDoc(nextModel)
+    lastEmittedRef.current = nextMd
+    onLivePatch?.(nextMd)
   }
 
   async function handleSaveClick() {
@@ -348,6 +363,8 @@ export function RichDocumentEditor({
     try {
       await onSave(markdown)
       lastExternalRef.current = markdown
+      lastEmittedRef.current = markdown
+      setPersistedMarkdown(markdown)
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save document')
     } finally {

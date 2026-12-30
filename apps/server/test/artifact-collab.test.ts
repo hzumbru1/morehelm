@@ -1315,4 +1315,104 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
     })
     expect(allowedAskAi.statusCode).toBe(200)
   })
+
+  it('preserves <!-- morehelm-sheet-style --> trailer and multi-sheet delimiters across live cell.set and preserves sheetIndex/pinRef presence', async () => {
+    await boot()
+    const alice = await registerOrgOwner(app, 'alice-sheet-collab@example.com', 'Alice')
+    const bob = await createOrgMember(app, alice, 'bob-sheet-collab@example.com', 'Bob')
+
+    const styleTrailer =
+      '<!-- morehelm-sheet-style: {"v":1,"sheets":{"0":{"freezeHeader":false,"colWidths":{"0":180},"cells":{"B2":{"bold":true,"numFmt":"currency","decimals":2}}}}} -->'
+    const styledMultiSheet = [
+      '--- sheet: Q1 ---',
+      'Item,Cost',
+      'Widget,100',
+      '--- sheet: Q2 ---',
+      'Item,Cost',
+      'Gadget,200',
+      styleTrailer,
+    ].join('\n')
+
+    const sheet = await createArtifact(app, alice, {
+      kind: 'sheet',
+      title: 'Styled Multi Sheet',
+      content: styledMultiSheet,
+    })
+    const enableRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/artifacts/${sheet.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { orgEditable: true },
+    })
+    expect(enableRes.statusCode).toBe(200)
+
+    const aliceWs = await connectCollab(port, sheet.id, { cookie: alice.cookie })
+    const bobWs = await connectCollab(port, sheet.id, { cookie: bob.cookie })
+    try {
+      await aliceWs.waitFor((f) => f.some((m) => m.type === 'init'))
+      await bobWs.waitFor((f) => f.some((m) => m.type === 'init'))
+
+      // Broadcast sheet cursor with sheetIndex + sheetName and verify server preserves them
+      bobWs.send({
+        type: 'presence',
+        status: 'editing',
+        cursor: {
+          kind: 'sheet',
+          row: 1,
+          col: 1,
+          ref: 'B2',
+          sheetIndex: 1,
+          sheetName: 'Q2',
+        } as unknown as ArtifactCollabClientFrame extends { cursor?: infer C } ? NonNullable<C> : never,
+      } as ArtifactCollabClientFrame)
+
+      await aliceWs.waitFor((f) =>
+        f.some(
+          (m) =>
+            m.type === 'presence' &&
+            m.peers.some(
+              (p) =>
+                p.userId === bob.id &&
+                p.cursor?.kind === 'sheet' &&
+                (p.cursor as { sheetIndex?: number; sheetName?: string }).sheetIndex === 1 &&
+                (p.cursor as { sheetIndex?: number; sheetName?: string }).sheetName === 'Q2',
+            ),
+        ),
+      )
+
+      // Send live cell.set edit on row 1, col 1 ("Widget,100" -> "Widget,350")
+      aliceWs.send({
+        type: 'cell.set',
+        row: 1,
+        col: 1,
+        value: '350',
+        ts: Date.now(),
+        clientId: 'alice-client',
+      })
+      await bobWs.waitFor((f) =>
+        f.some((m) => m.type === 'cell.updated' && m.row === 1 && m.col === 1 && m.value === '350'),
+      )
+
+      // Flush checkpoint and verify persisted version preserved BOTH multi-sheet delimiters AND style trailer intact
+      aliceWs.send({ type: 'checkpoint' })
+      await aliceWs.waitFor((f) => f.some((m) => m.type === 'version.persisted'))
+
+      const persistedRes = await app.inject({
+        method: 'GET',
+        url: `/api/artifacts/${sheet.id}`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(persistedRes.statusCode).toBe(200)
+      const persisted = persistedRes.json() as RichArtifact
+      expect(persisted.content).toContain('--- sheet: Q1 ---')
+      expect(persisted.content).toContain('Widget,350')
+      expect(persisted.content).toContain('--- sheet: Q2 ---')
+      expect(persisted.content).toContain('Gadget,200')
+      expect(persisted.content).toContain(styleTrailer)
+      expect(persisted.content).not.toContain('""v""')
+    } finally {
+      await aliceWs.close()
+      await bobWs.close()
+    }
+  })
 })

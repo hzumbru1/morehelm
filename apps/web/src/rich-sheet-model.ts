@@ -699,3 +699,175 @@ export function redoSheetHistory<T>(state: SheetHistoryState<T>): SheetHistorySt
     future: state.future.slice(1),
   }
 }
+
+function parseSimpleCsv(csv: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let inQuotes = false
+  for (let i = 0; i < csv.length; i += 1) {
+    const ch = csv[i]!
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csv[i + 1] === '"') {
+          cell += '"'
+          i += 1
+        } else {
+          inQuotes = false
+        }
+      } else {
+        cell += ch
+      }
+      continue
+    }
+    if (ch === '"') {
+      inQuotes = true
+    } else if (ch === ',') {
+      row.push(cell)
+      cell = ''
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && csv[i + 1] === '\n') i += 1
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+    } else {
+      cell += ch
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell)
+    rows.push(row)
+  }
+  return rows
+}
+
+function serializeSimpleCsv(rows: readonly (readonly string[])[]): string {
+  return rows
+    .map((row) =>
+      row
+        .map((val) => {
+          if (
+            val.includes(',') ||
+            val.includes('"') ||
+            val.includes('\n') ||
+            val.includes('\r')
+          ) {
+            return `"${val.replace(/"/g, '""')}"`
+          }
+          return val
+        })
+        .join(','),
+    )
+    .join('\n')
+}
+
+function parseSheetDelimiterHeader(line: string): string | null {
+  if (line.length > 200) return null
+  const trimmed = line.trim()
+  if (trimmed.length < 10 || !trimmed.startsWith('---') || !trimmed.endsWith('---')) return null
+  let start = 0
+  while (start < trimmed.length && trimmed[start] === '-') start += 1
+  let end = trimmed.length
+  while (end > start && trimmed[end - 1] === '-') end -= 1
+  const inner = trimmed.slice(start, end).trim()
+  if (inner.length < 6 || inner.slice(0, 6).toLowerCase() !== 'sheet:') return null
+  return inner.slice(6).trim()
+}
+
+function updateGridCell(csv: string, row: number, col: number, value: string): string {
+  const grid = parseSimpleCsv(csv).map((r) => [...r])
+  while (grid.length <= row) grid.push([])
+  const colWidth = Math.max(col + 1, grid.reduce((max, r) => Math.max(max, r.length), 0))
+  const padded = grid.map((r, rIdx) => {
+    const nextRow = r.length < colWidth ? [...r, ...Array<string>(colWidth - r.length).fill('')] : r
+    if (rIdx !== row) return nextRow
+    return nextRow.map((cell, cIdx) => (cIdx === col ? value : cell))
+  })
+  return serializeSimpleCsv(padded)
+}
+
+/**
+ * Apply an incoming live `cell.updated` delta onto single-sheet CSV, delimited
+ * multi-sheet `--- sheet: Name ---` text, or JSON workbook content while
+ * strictly preserving any trailing `<!-- morehelm-sheet-style: {...} -->`.
+ */
+export function applySheetCellUpdatePreservingStyles(
+  content: string,
+  row: number,
+  col: number,
+  value: string,
+  sheetIndex = 0,
+): string {
+  const safeRow = Number.isSafeInteger(row) && row >= 0 && row < 10_000 ? Math.trunc(row) : -1
+  const safeCol = Number.isSafeInteger(col) && col >= 0 && col < 1_000 ? Math.trunc(col) : -1
+  if (safeRow < 0 || safeCol < 0) return content
+
+  const { body, style } = splitSheetStyleTrailer(content)
+  const trimmedBody = body.trim()
+
+  // JSON workbook format
+  if (trimmedBody.startsWith('{') && trimmedBody.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmedBody) as { sheets?: Array<{ name?: string; csv?: string; rows?: unknown[][] }> }
+      if (parsed && Array.isArray(parsed.sheets) && parsed.sheets.length > 0) {
+        const idx = Math.max(0, Math.min(sheetIndex, parsed.sheets.length - 1))
+        const target = parsed.sheets[idx]
+        if (target) {
+          const baseCsv =
+            typeof target.csv === 'string'
+              ? target.csv
+              : Array.isArray(target.rows)
+                ? serializeSimpleCsv(target.rows.map((r) => (Array.isArray(r) ? r.map(String) : [])))
+                : ''
+          const nextSheets = parsed.sheets.map((s, sIdx) =>
+            sIdx === idx ? { name: s.name ?? `Sheet ${sIdx + 1}`, csv: updateGridCell(baseCsv, safeRow, safeCol, value) } : s,
+          )
+          return attachSheetStyleTrailer(JSON.stringify({ sheets: nextSheets }, null, 2), style)
+        }
+      }
+    } catch {
+      // fall through to CSV/delimited parsing
+    }
+  }
+
+  // Delimited multi-sheet (`--- sheet: Name ---`) format
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  const sections: Array<{ name: string; lines: string[] }> = []
+  let current: { name: string; lines: string[] } | null = null
+  const preamble: string[] = []
+  let hasDelimiter = false
+
+  for (const line of lines) {
+    const header = parseSheetDelimiterHeader(line)
+    if (header !== null) {
+      hasDelimiter = true
+      if (current) sections.push(current)
+      else if (preamble.some((l) => l.trim() !== '')) {
+        sections.push({ name: 'Sheet 1', lines: preamble.slice() })
+      }
+      current = { name: header || `Sheet ${sections.length + 1}`, lines: [] }
+    } else if (current) {
+      current.lines.push(line)
+    } else {
+      preamble.push(line)
+    }
+  }
+  if (current) sections.push(current)
+
+  if (hasDelimiter && sections.length > 0) {
+    const idx = Math.max(0, Math.min(sheetIndex, sections.length - 1))
+    const rebuilt = sections
+      .map((section, sIdx) => {
+        const csvBody = section.lines.join('\n').trim()
+        const nextCsv = sIdx === idx ? updateGridCell(csvBody, safeRow, safeCol, value) : csvBody
+        return `--- sheet: ${section.name} ---\n${nextCsv}`
+      })
+      .join('\n')
+    return attachSheetStyleTrailer(rebuilt, style)
+  }
+
+  // Plain single-sheet CSV
+  const nextBody = updateGridCell(body, safeRow, safeCol, value)
+  return attachSheetStyleTrailer(nextBody, style)
+}
