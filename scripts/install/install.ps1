@@ -2540,12 +2540,29 @@ function Invoke-Install {
         if ($uvVersion) { Write-Detail $uvVersion }
 
         $toolList = Invoke-NativeCapture $uv @('tool', 'list')
-        if ($toolList -notmatch '(?m)^\s*open-terminal\b') {
+        $installedOtVersion = $null
+        foreach ($toolLine in ($toolList -split "`n")) {
+            if ($toolLine -match '^\s*open-terminal\s+v?([0-9.]+)') {
+                $installedOtVersion = $Matches[1]
+                break
+            }
+        }
+        if (-not $installedOtVersion) {
             Write-Detail "uv tool install open-terminal==$OpenTerminalVersion"
             Invoke-NativeCommand $uv @('tool', 'install', "open-terminal==$OpenTerminalVersion")
             Assert-LastExit "uv tool install open-terminal==$OpenTerminalVersion" 'Check network access; re-run the installer once uv works.'
+        } elseif ($installedOtVersion -ne $OpenTerminalVersion) {
+            Write-Detail "upgrading open-terminal from v$installedOtVersion to v$OpenTerminalVersion"
+            $otTask = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+            if ($otTask -and $otTask.State -eq 'Running') {
+                Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 1200
+            }
+            Stop-OrphanedService -PidPath (Join-Path $root 'run\terminal.pid') -ProcessNames @('open-terminal') -Port $TerminalPort
+            Invoke-NativeCommand $uv @('tool', 'install', '--force', "open-terminal==$OpenTerminalVersion")
+            Assert-LastExit "uv tool install --force open-terminal==$OpenTerminalVersion" 'Check network access; stop MoreHelm Open Terminal and re-run the installer.'
         } else {
-            Write-Detail 'open-terminal is already installed (uv tool list)'
+            Write-Detail "open-terminal v$installedOtVersion is already installed (uv tool list)"
         }
     }
 

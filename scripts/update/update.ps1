@@ -555,6 +555,65 @@ function Find-UvExecutable {
     return $null
 }
 
+function Stop-MoreHelmOpenTerminal {
+    if ($DryRun) {
+        Write-Plan "stop Scheduled Task '$TerminalTaskName' and wait for its child process to exit"
+        return $false
+    }
+    $task = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+    $wasRunning = [bool]($task -and $task.State -eq 'Running')
+    $runDir = Join-Path $script:PrefixPath 'run'
+    $stopSignalPath = Join-Path $runDir 'terminal.stop'
+    $pidPath = Join-Path $runDir 'terminal.pid'
+
+    if ($wasRunning -and (Test-Path -LiteralPath $runDir -PathType Container)) {
+        try { Set-Content -LiteralPath $stopSignalPath -Value 'stop' -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+        for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            Start-Sleep -Milliseconds 500
+            $task = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+            if (-not $task -or $task.State -ne 'Running') { break }
+        }
+    }
+
+    if ($task -and $task.State -eq 'Running') {
+        Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            Start-Sleep -Milliseconds 500
+            $task = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+            if (-not $task -or $task.State -ne 'Running') { break }
+        }
+    }
+
+    # Verify and terminate any orphaned open-terminal/python child process recorded in run\terminal.pid
+    # so Windows releases file locks on open-terminal.exe before uv upgrades or restarts it.
+    if (Test-Path -LiteralPath $pidPath -PathType Leaf) {
+        $rawPid = ("$(Get-Content -LiteralPath $pidPath -TotalCount 1 -ErrorAction SilentlyContinue)").Trim()
+        $childPid = 0
+        if ([int]::TryParse($rawPid, [ref]$childPid) -and $childPid -gt 0) {
+            $proc = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+            if ($proc) {
+                $isOpenTerminal = ($proc.ProcessName -ieq 'open-terminal')
+                if (-not $isOpenTerminal -and $proc.ProcessName -match '^python') {
+                    try {
+                        $native = Get-CimInstance Win32_Process -Filter "ProcessId = $childPid" -ErrorAction SilentlyContinue
+                        if ($native -and "$($native.CommandLine)" -match 'open-terminal') { $isOpenTerminal = $true }
+                    } catch { }
+                }
+                if ($isOpenTerminal) {
+                    $wasRunning = $true
+                    $taskkill = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\taskkill.exe' } else { 'taskkill.exe' }
+                    try { & $taskkill /PID $childPid /T /F 2>$null | Out-Null } catch { }
+                    Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue
+                    try { Wait-Process -Id $childPid -Timeout 5 -ErrorAction SilentlyContinue } catch { }
+                }
+            }
+        }
+    }
+
+    if ($wasRunning) { Start-Sleep -Milliseconds 500 }
+    return $wasRunning
+}
+
 # Deliberate, pinned Open Terminal update - never a silent floating
 # upgrade. The target is the pin in the UPDATED checkout's installer
 # ($OpenTerminalVersion in scripts\install\install.ps1, the source of
@@ -593,37 +652,47 @@ function Update-OpenTerminal {
         return
     }
     if ($DryRun) {
+        [void](Stop-MoreHelmOpenTerminal)
         Write-Plan "uv tool install --force open-terminal==$pin"
-        Write-Plan "restart Scheduled Task '$TerminalTaskName' so v$pin takes effect"
-        return
-    }
-    & $uv tool install --force "open-terminal==$pin"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warn "Open Terminal update to v$pin FAILED - the hub update itself succeeded. Re-run the installer, or update manually: uv tool install 'open-terminal==$pin'"
+        Write-Plan "start Scheduled Task '$TerminalTaskName' so v$pin takes effect"
         return
     }
     $task = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
-    if ($task) {
-        if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue }
-        Start-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
-        Write-Detail "restarted Scheduled Task '$TerminalTaskName'"
+    $wasRunning = Stop-MoreHelmOpenTerminal
+    $installCode = 1
+    try {
+        & $uv tool install --force "open-terminal==$pin"
+        $installCode = $LASTEXITCODE
+    } finally {
+        if ($task -and ($wasRunning -or $installCode -eq 0)) {
+            Start-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+            Write-Detail "started Scheduled Task '$TerminalTaskName'"
+        }
+    }
+    if ($installCode -ne 0) {
+        Write-Warn "Open Terminal update to v$pin FAILED - the hub update itself succeeded. Re-run the installer, or update manually: uv tool install 'open-terminal==$pin'"
+        return
     }
     Write-Detail "Open Terminal updated to v$pin"
 }
 
-# Claude and Codex adapters follow the pins of the updated checkout.
+# Claude, Codex, and Gemini adapters follow the pins of the updated checkout.
 function Update-Agents {
     $agentsScript = Join-Path $script:AppDir 'scripts\install\agents.ps1'
     if ($DryRun -or -not (Test-Path -LiteralPath $agentsScript)) { return }
     . $agentsScript
     $listPath = Join-Path $script:PrefixPath 'acp-agents.json'
-    $before = if (Test-Path -LiteralPath $listPath) { Get-Content -LiteralPath $listPath -Raw } else { '' }
+    $claudePath = Join-Path $script:PrefixPath 'claude-path.txt'
+    $beforeAgents = if (Test-Path -LiteralPath $listPath) { Get-Content -LiteralPath $listPath -Raw } else { '' }
+    $beforeClaude = if (Test-Path -LiteralPath $claudePath) { Get-Content -LiteralPath $claudePath -Raw } else { '' }
     Install-Agents -RootPath $script:PrefixPath -Node $script:NodeExe
-    $after = if (Test-Path -LiteralPath $listPath) { Get-Content -LiteralPath $listPath -Raw } else { '' }
+    $afterAgents = if (Test-Path -LiteralPath $listPath) { Get-Content -LiteralPath $listPath -Raw } else { '' }
+    $afterClaude = if (Test-Path -LiteralPath $claudePath) { Get-Content -LiteralPath $claudePath -Raw } else { '' }
     $task = Get-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
-    if ($task -and $after -ne $before) {
-        if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue }
+    if ($task -and ($afterAgents -ne $beforeAgents -or $afterClaude -ne $beforeClaude)) {
+        [void](Stop-MoreHelmOpenTerminal)
         Start-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
+        Write-Detail "restarted Scheduled Task '$TerminalTaskName' after agent configuration update"
     }
 }
 

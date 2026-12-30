@@ -44,9 +44,29 @@ pub(crate) fn active_runs_count() -> u32 {
     ACTIVE_RUNS_COUNT.load(Ordering::Acquire)
 }
 
+/// Mark an intentional shell-initiated exit/restart (such as installing a
+/// verified update) so Quit-Hold never intercepts or deadlocks it.
+pub(crate) fn confirm_planned_exit() {
+    QUIT_CONFIRMED.store(true, Ordering::Release);
+}
+
 /// True when an OS/menu quit request must be paused for user confirmation.
 pub(crate) fn should_hold_exit_request(active_runs: u32, quit_confirmed: bool) -> bool {
     active_runs > 0 && !quit_confirmed
+}
+
+/// True when a `RunEvent::ExitRequested` must be held by Quit-Hold.
+/// Planned restarts (`tauri::RESTART_EXIT_CODE`, e.g. after applying an update)
+/// are never held, preventing a worker-thread deadlock in `app.restart()`.
+pub(crate) fn should_hold_exit_request_for_code(
+    active_runs: u32,
+    quit_confirmed: bool,
+    exit_code: Option<i32>,
+) -> bool {
+    if exit_code == Some(tauri::RESTART_EXIT_CODE) {
+        return false;
+    }
+    should_hold_exit_request(active_runs, quit_confirmed)
 }
 
 /// Build the user-facing confirmation message when quitting with active runs.
@@ -258,10 +278,11 @@ fn main() {
     // Opened handles macOS .mcpb file associations and morehelm:// links;
     // ExitRequested guards Cmd/Ctrl+Q when agent runs are active.
     app.run(|handle, event| {
-        if let RunEvent::ExitRequested { api, .. } = &event {
-            if should_hold_exit_request(
+        if let RunEvent::ExitRequested { code, api, .. } = &event {
+            if should_hold_exit_request_for_code(
                 active_runs_count(),
                 QUIT_CONFIRMED.load(Ordering::Acquire),
+                *code,
             ) {
                 api.prevent_exit();
                 request_quit_with_active_run_guard(handle);
@@ -285,6 +306,18 @@ mod quit_guard_tests {
         assert!(should_hold_exit_request(4, false));
         assert!(!should_hold_exit_request(1, true));
         assert!(!should_hold_exit_request(4, true));
+    }
+
+    #[test]
+    fn restart_exit_code_bypasses_quit_hold_even_with_active_runs() {
+        assert!(!should_hold_exit_request_for_code(
+            3,
+            false,
+            Some(tauri::RESTART_EXIT_CODE)
+        ));
+        assert!(should_hold_exit_request_for_code(3, false, None));
+        assert!(should_hold_exit_request_for_code(3, false, Some(0)));
+        assert!(!should_hold_exit_request_for_code(3, true, None));
     }
 
     #[test]

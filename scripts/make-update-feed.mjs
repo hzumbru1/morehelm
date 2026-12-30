@@ -89,28 +89,36 @@ function fail(message) {
  */
 function discover(bundleDir, defaultArch) {
   const found = []
-  const scan = (subDir, pattern, platformKey) => {
+  const scan = (subDir, pattern, platformKey, options = {}) => {
     const dir = join(bundleDir, subDir)
     if (!existsSync(dir)) return
     for (const name of readdirSync(dir)) {
       const match = name.match(pattern)
       if (!match) continue
+      const artifact = join(dir, name)
+      if (options.optionalSig && !existsSync(`${artifact}.sig`)) {
+        continue
+      }
       const arch = (match[1] ? normalizeArch(match[1]) : null) ?? defaultArch
       if (arch === null) {
         console.error(`make-update-feed: skipping ${name}: unknown arch in file name`)
         continue
       }
-      found.push({ platform: platformKey(arch), artifact: join(dir, name) })
+      found.push({ platform: platformKey(arch), artifact })
     }
   }
   // Tauri 2.13 names (no version/arch): MoreHelm.app.tar.gz,
   // MoreHelm-setup.exe, MoreHelm.msi, MoreHelm.AppImage. Older or
   // versioned names (MoreHelm_0.2.0_x64-setup.exe) still match, and the
-  // arch in the name wins over --arch.
-  scan('macos', /^(?:MoreHelm_.*_([a-z0-9_]+)|MoreHelm)\.app\.tar\.gz$/, (arch) => `darwin-${arch}`)
-  scan('nsis', /^(?:MoreHelm_.*_([a-z0-9_]+)-|MoreHelm-)setup\.exe$/, (arch) => `windows-${arch}`)
-  scan('msi', /^(?:MoreHelm_.*_(x64|x86_64|aarch64|arm64)(?:_[a-zA-Z0-9-]+)?|MoreHelm)\.msi$/, (arch) => `windows-${arch}-msi`)
-  scan('appimage', /^(?:MoreHelm_.*_([a-z0-9_]+)|MoreHelm)\.AppImage$/, (arch) => `linux-${arch}`)
+  // arch in the name wins over --arch. Key Linux AppImage explicitly as
+  // `linux-<arch>-appimage` so `.deb` installs never falsely download an
+  // AppImage via the generic `linux-<arch>` fallback key.
+  const archGroup = '(x86_64|aarch64|amd64|arm64|x64)'
+  scan('macos', new RegExp(`^(?:MoreHelm_.*_${archGroup}|MoreHelm)\\.app\\.tar\\.gz$`), (arch) => `darwin-${arch}`)
+  scan('nsis', new RegExp(`^(?:MoreHelm_.*_${archGroup}-|MoreHelm-)setup\\.exe$`), (arch) => `windows-${arch}`)
+  scan('msi', new RegExp(`^(?:MoreHelm_.*_${archGroup}(?:_[a-zA-Z0-9-]+)?|MoreHelm)\\.msi$`), (arch) => `windows-${arch}-msi`)
+  scan('appimage', new RegExp(`^(?:MoreHelm_.*_${archGroup}|MoreHelm)\\.AppImage$`), (arch) => `linux-${arch}-appimage`)
+  scan('deb', new RegExp(`^(?:MoreHelm_.*_${archGroup}|MoreHelm)\\.deb$`), (arch) => `linux-${arch}-deb`, { optionalSig: true })
   return found
 }
 
@@ -140,7 +148,8 @@ function main() {
       fail(`${basename(artifact)} has no ${basename(sigPath)} — build with TAURI_SIGNING_PRIVATE_KEY set`)
     }
     if (platforms[platform] !== undefined) {
-      fail(`two artifacts map to ${platform}: ${basename(platforms[platform].file)} and ${basename(artifact)}`)
+      const existingName = basename(new URL(platforms[platform].url).pathname)
+      fail(`two artifacts map to ${platform}: ${existingName} and ${basename(artifact)}`)
     }
     // A later unsigned (or differently-keyed) build can regenerate the
     // artifact while leaving an older .sig behind; pairing them would

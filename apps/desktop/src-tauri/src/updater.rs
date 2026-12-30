@@ -33,6 +33,10 @@ use crate::config::{self, DEV_HUB_URL};
 use crate::deep_link::{emit_or_buffer_event, PendingDesktopEvent};
 use crate::local_agent::assert_authorized_caller;
 
+const GITHUB_STATIC_FEED_URL: &str =
+    "https://github.com/hzumbru1/morehelm/releases/latest/download/latest.json";
+const GITHUB_LATEST_RELEASE_PAGE_URL: &str =
+    "https://github.com/hzumbru1/morehelm/releases/latest";
 const GITHUB_RELEASES_API_URL: &str =
     "https://api.github.com/repos/hzumbru1/morehelm/releases?per_page=5";
 const GITHUB_FEED_PREFIX: &str = "/hzumbru1/morehelm/releases/download/";
@@ -339,6 +343,168 @@ async fn check_endpoint(app: &AppHandle, endpoint: Url) -> Result<ResolvedUpdate
     }
 }
 
+fn is_target_not_found_error(err: &str) -> bool {
+    err.contains("not found in the response `platforms` object")
+        || err.contains("were found in the response `platforms` object")
+}
+
+fn should_fallback_to_github(has_configured_hub: bool, hub_err: &str) -> bool {
+    if !has_configured_hub {
+        return true;
+    }
+    hub_err.contains("Could not fetch a valid release JSON")
+        || hub_err.contains("error decoding response body")
+        || hub_err.contains("expected value at line")
+        || is_target_not_found_error(hub_err)
+}
+
+fn is_allowed_github_redirect_host(host: &str) -> bool {
+    matches!(
+        host,
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    )
+}
+
+fn parse_static_feed_version(body: &serde_json::Value) -> Option<String> {
+    let raw = body.get("version").and_then(|v| v.as_str())?.trim();
+    parse_semver_triplet(raw)?;
+    Some(raw.strip_prefix('v').unwrap_or(raw).to_string())
+}
+
+fn resolve_manual_or_up_to_date(
+    remote_version: &str,
+    current: &str,
+    release_url: Url,
+) -> ResolvedUpdate {
+    if is_newer_version(remote_version, current) {
+        ResolvedUpdate::ManualAvailable {
+            version: remote_version.to_string(),
+            release_url,
+        }
+    } else {
+        ResolvedUpdate::UpToDate {
+            version: current.to_string(),
+        }
+    }
+}
+
+async fn fetch_static_feed_version(feed_url: &Url) -> Option<String> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        let url = attempt.url();
+        if url.scheme() != "https"
+            || url.port().is_some()
+            || !url.host_str().is_some_and(is_allowed_github_redirect_host)
+        {
+            return attempt.error("disallowed redirect host");
+        }
+        attempt.follow()
+    });
+    let client = Client::builder()
+        .timeout(Duration::from_secs(GITHUB_TIMEOUT_SECS))
+        .redirect(redirect_policy)
+        .user_agent(concat!("MoreHelm-Desktop/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .ok()?;
+    let mut response = client
+        .get(feed_url.clone())
+        .header("accept", "application/json")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if let Some(len) = response.content_length() {
+        if len as usize > MAX_GITHUB_RESPONSE_BYTES {
+            return None;
+        }
+    }
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if buf.len().saturating_add(chunk.len()) > MAX_GITHUB_RESPONSE_BYTES {
+            return None;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let json: serde_json::Value = serde_json::from_slice(&buf).ok()?;
+    parse_static_feed_version(&json)
+}
+
+async fn resolve_github_fallback(
+    app: &AppHandle,
+    hub_err: String,
+) -> Result<ResolvedUpdate, String> {
+    let current = app.package_info().version.to_string();
+
+    // Try GitHub's static latest-release download URL first: it does not count
+    // against GitHub's 60 req/hr unauthenticated REST API quota behind shared NAT.
+    if let Ok(static_feed_url) = Url::parse(GITHUB_STATIC_FEED_URL) {
+        match check_endpoint(app, static_feed_url.clone()).await {
+            Ok(result) => return Ok(result),
+            Err(static_err) if is_target_not_found_error(&static_err) => {
+                // This bundle format (e.g., Linux .deb) has no in-app updater
+                // artifact in latest.json: compare the feed version directly so
+                // newer releases point cleanly to GitHub Releases and up-to-date
+                // installs report UpToDate without burning REST API quota.
+                if let Some(remote_version) = fetch_static_feed_version(&static_feed_url).await {
+                    if let Ok(release_url) = Url::parse(GITHUB_LATEST_RELEASE_PAGE_URL) {
+                        return Ok(resolve_manual_or_up_to_date(
+                            &remote_version,
+                            &current,
+                            release_url,
+                        ));
+                    }
+                }
+                if let Some(gh) = resolve_github_release_feed().await {
+                    if let Some(release_url) = gh.release_url {
+                        return Ok(resolve_manual_or_up_to_date(
+                            &gh.version,
+                            &current,
+                            release_url,
+                        ));
+                    }
+                    return Ok(ResolvedUpdate::UpToDate { version: current });
+                }
+                return Err(static_err);
+            }
+            Err(_) => {
+                // Fall through to the GitHub Releases API (e.g. prerelease-only repos).
+            }
+        }
+    }
+
+    let Some(gh) = resolve_github_release_feed().await else {
+        return Err(hub_err);
+    };
+    if let Some(gh_feed_url) = gh.feed_url {
+        match check_endpoint(app, gh_feed_url).await {
+            Ok(result) => return Ok(result),
+            Err(err) if is_target_not_found_error(&err) => {
+                if let Some(release_url) = gh.release_url {
+                    return Ok(resolve_manual_or_up_to_date(
+                        &gh.version,
+                        &current,
+                        release_url,
+                    ));
+                }
+                return Ok(ResolvedUpdate::UpToDate { version: current });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if let Some(release_url) = gh.release_url {
+        return Ok(resolve_manual_or_up_to_date(
+            &gh.version,
+            &current,
+            release_url,
+        ));
+    }
+    Ok(ResolvedUpdate::UpToDate { version: current })
+}
+
 async fn resolve_update(app: &AppHandle) -> Result<ResolvedUpdate, String> {
     if !updater_configured(app) {
         return Ok(ResolvedUpdate::NotConfigured);
@@ -346,28 +512,12 @@ async fn resolve_update(app: &AppHandle) -> Result<ResolvedUpdate, String> {
     let Some(hub_endpoint) = feed_endpoint(app) else {
         return Ok(ResolvedUpdate::NotConfigured);
     };
+    let has_configured_hub = config::resolve_hub_url(app).is_some();
 
     match check_endpoint(app, hub_endpoint).await {
         Ok(result) => Ok(result),
-        Err(hub_err) if hub_err.contains("Could not fetch a valid release JSON") => {
-            // Hub has not published a private feed yet — fall back to the
-            // newest GitHub Release (including Early Alpha prereleases).
-            let Some(gh) = resolve_github_release_feed().await else {
-                return Err(hub_err);
-            };
-            if let Some(gh_feed_url) = gh.feed_url {
-                return check_endpoint(app, gh_feed_url).await;
-            }
-            let current = app.package_info().version.to_string();
-            if is_newer_version(&gh.version, &current) {
-                if let Some(release_url) = gh.release_url {
-                    return Ok(ResolvedUpdate::ManualAvailable {
-                        version: gh.version,
-                        release_url,
-                    });
-                }
-            }
-            Ok(ResolvedUpdate::UpToDate { version: current })
+        Err(hub_err) if should_fallback_to_github(has_configured_hub, &hub_err) => {
+            resolve_github_fallback(app, hub_err).await
         }
         Err(hub_err) => Err(hub_err),
     }
@@ -617,6 +767,7 @@ async fn install_update_checked(app: &AppHandle, endpoint: Url) -> Result<(), St
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|e| format!("update download failed: {e}"))?;
+    crate::confirm_planned_exit();
     app.restart();
 }
 
@@ -774,5 +925,62 @@ mod tests {
     fn background_check_schedule_matches_expected_cadence() {
         assert_eq!(INITIAL_BACKGROUND_CHECK_DELAY_SECS, 15);
         assert_eq!(BACKGROUND_CHECK_INTERVAL_SECS, 6 * 60 * 60);
+    }
+
+    #[test]
+    fn github_fallback_handles_missing_hub_unpublished_feeds_and_target_mismatch() {
+        assert!(should_fallback_to_github(
+            false,
+            "update check failed: error sending request for url (http://127.0.0.1:8787/updates/latest.json)"
+        ));
+        assert!(should_fallback_to_github(
+            true,
+            "update check failed: Could not fetch a valid release JSON from the remote"
+        ));
+        assert!(should_fallback_to_github(
+            true,
+            "update check failed: error decoding response body"
+        ));
+        assert!(should_fallback_to_github(
+            true,
+            "update check failed: None of the fallback platforms `[\"linux-x86_64-deb\", \"linux-x86_64\"]` were found in the response `platforms` object"
+        ));
+        assert!(!should_fallback_to_github(
+            true,
+            "update check failed: error sending request for url (https://hub.example.com/updates/latest.json)"
+        ));
+        assert!(is_target_not_found_error(
+            "the platform `linux-x86_64-deb` was not found in the response `platforms` object"
+        ));
+        assert!(is_target_not_found_error(
+            "None of the fallback platforms `[\"linux-x86_64-deb\", \"linux-x86_64\"]` were found in the response `platforms` object"
+        ));
+        assert_eq!(
+            GITHUB_STATIC_FEED_URL,
+            "https://github.com/hzumbru1/morehelm/releases/latest/download/latest.json"
+        );
+        assert_eq!(
+            parse_static_feed_version(&serde_json::json!({ "version": "v0.14.0" })).as_deref(),
+            Some("0.14.0")
+        );
+        assert_eq!(
+            parse_static_feed_version(&serde_json::json!({ "version": "not-a-semver" })),
+            None
+        );
+        assert!(is_allowed_github_redirect_host("github.com"));
+        assert!(is_allowed_github_redirect_host(
+            "release-assets.githubusercontent.com"
+        ));
+        assert!(!is_allowed_github_redirect_host("evil.example.com"));
+
+        let release_url = Url::parse(GITHUB_LATEST_RELEASE_PAGE_URL).unwrap();
+        assert!(matches!(
+            resolve_manual_or_up_to_date("0.14.0", "0.13.0", release_url.clone()),
+            ResolvedUpdate::ManualAvailable { ref version, .. } if version == "0.14.0"
+        ));
+        assert!(matches!(
+            resolve_manual_or_up_to_date("0.13.0", "0.13.0", release_url),
+            ResolvedUpdate::UpToDate { ref version } if version == "0.13.0"
+        ));
     }
 }

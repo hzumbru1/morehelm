@@ -1581,7 +1581,15 @@ ensure_uv() {
 install_open_terminal() {
   step "Installing Open Terminal (the device runtime)"
   if [ -x "$BIN_DIR/open-terminal" ]; then
-    log "already installed: $BIN_DIR/open-terminal"
+    ot_current="$(UV_TOOL_DIR="$UV_TOOL_DIR" UV_TOOL_BIN_DIR="$UV_TOOL_BIN_DIR" UV_CACHE_DIR="$UV_CACHE_DIR" "$UV_BIN" tool list 2>/dev/null | awk '$1 == "open-terminal" { v = $2; sub(/^v/, "", v); print v; exit }')"
+    if [ "$ot_current" = "$OPEN_TERMINAL_VERSION" ]; then
+      log "already installed: $BIN_DIR/open-terminal (v$ot_current)"
+      return 0
+    fi
+    log "upgrading Open Terminal from v${ot_current:-unknown} to v$OPEN_TERMINAL_VERSION"
+    if ! run env UV_TOOL_DIR="$UV_TOOL_DIR" UV_TOOL_BIN_DIR="$UV_TOOL_BIN_DIR" UV_CACHE_DIR="$UV_CACHE_DIR" "$UV_BIN" tool install --force "open-terminal==$OPEN_TERMINAL_VERSION"; then
+      die "uv tool install --force open-terminal==$OPEN_TERMINAL_VERSION failed. Check network access and re-run; or install it manually: uv tool install --force 'open-terminal==$OPEN_TERMINAL_VERSION'"
+    fi
     return 0
   fi
   if ! run env UV_TOOL_DIR="$UV_TOOL_DIR" UV_TOOL_BIN_DIR="$UV_TOOL_BIN_DIR" UV_CACHE_DIR="$UV_CACHE_DIR" "$UV_BIN" tool install "open-terminal==$OPEN_TERMINAL_VERSION"; then
