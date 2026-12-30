@@ -508,6 +508,28 @@
   margin: 6px 0 4px;
 }
 
+.office-doc-h4 {
+  font-size: 1.0em;
+  font-weight: 650;
+  line-height: 1.38;
+  margin: 6px 0 4px;
+}
+
+.office-doc-h5 {
+  font-size: 0.94em;
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 4px 0 4px;
+}
+
+.office-doc-h6 {
+  font-size: 0.88em;
+  font-weight: 650;
+  line-height: 1.42;
+  color: var(--muted);
+  margin: 4px 0 4px;
+}
+
 .office-doc-p {
   margin: 0;
   white-space: pre-wrap;
@@ -557,6 +579,37 @@
   flex-direction: column;
   gap: 4px;
 }
+
+.office-doc-nested-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.office-doc-nested-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.office-doc-list-marker {
+  min-width: 18px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.office-doc-list-indent-1 { margin-left: 20px; }
+.office-doc-list-indent-2 { margin-left: 40px; }
+.office-doc-list-indent-3 { margin-left: 60px; }
+.office-doc-list-indent-4 { margin-left: 80px; }
+.office-doc-list-indent-5 { margin-left: 100px; }
+.office-doc-list-indent-6 { margin-left: 120px; }
 
 .office-doc-checklist {
   margin: 0;
@@ -675,6 +728,24 @@
   background: var(--layer-02);
   font-weight: 650;
   white-space: nowrap;
+}
+
+.office-doc-table th.office-doc-col-left,
+.office-doc-table td.office-doc-col-left,
+.office-doc-table-cell-input.office-doc-col-left {
+  text-align: left;
+}
+
+.office-doc-table th.office-doc-col-center,
+.office-doc-table td.office-doc-col-center,
+.office-doc-table-cell-input.office-doc-col-center {
+  text-align: center;
+}
+
+.office-doc-table th.office-doc-col-right,
+.office-doc-table td.office-doc-col-right,
+.office-doc-table-cell-input.office-doc-col-right {
+  text-align: right;
 }
 
 .office-doc-table-cell-input {

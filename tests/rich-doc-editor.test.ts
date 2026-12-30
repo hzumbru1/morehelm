@@ -217,3 +217,180 @@ test('RichDocumentEditor keeps editable model in state (no per-keystroke reparse
   assert.notEqual(canonical, unnormalized, 'fixture exercises parser/serializer whitespace normalization')
   assert.equal(markdownFromState, canonical, 'initial derived markdown matches canonical persisted baseline (not dirty)')
 })
+
+test('preserves nested bullet, ordered, mixed, and checklist indentation and custom ordered start numbers across unrelated edits', () => {
+  const source = [
+    '# Architecture Notes',
+    '',
+    'Intro paragraph to edit.',
+    '',
+    '- Parent item',
+    '  - Child A',
+    '    - Grandchild',
+    '  - Child B',
+    '',
+    '5. Fifth step',
+    '   1. Sub-step one',
+    '   2. Sub-step two',
+    '6. Sixth step',
+    '',
+    '4. Release checklist',
+    '   - Build bundle',
+    '   - Sign artifacts',
+    '5. Publish',
+    '',
+    '- [x] Verify staging',
+    '  - [ ] Check logs',
+    '  - [x] Check metrics',
+    '- [ ] Promote prod',
+  ].join('\n')
+
+  const doc = parseRichDocument(source)
+  const edited = recomputeDocBlockLines({
+    ...doc,
+    blocks: doc.blocks.map((block) =>
+      block.kind === 'paragraph' ? { ...block, text: 'Intro paragraph updated.' } : block,
+    ),
+  })
+  const serialized = serializeRichDocument(edited)
+
+  const expected = source.replace('Intro paragraph to edit.', 'Intro paragraph updated.')
+  assert.equal(serialized, expected, 'editing an unrelated paragraph must preserve nested lists and start numbers byte-accurately')
+
+  const reparsed = parseRichDocument(serialized)
+  const ordered = reparsed.blocks.find((b) => b.kind === 'ordered_list')
+  assert.ok(ordered && ordered.kind === 'ordered_list')
+  assert.equal(ordered.startNumber, 5)
+  assert.deepEqual(ordered.itemIndents, [0, 3, 3, 0])
+
+  const checklist = reparsed.blocks.find((b) => b.kind === 'checklist')
+  assert.ok(checklist && checklist.kind === 'checklist')
+  assert.equal(checklist.items[0]?.indent, undefined)
+  assert.equal(checklist.items[1]?.indent, 2)
+  assert.equal(checklist.items[2]?.indent, 2)
+  assert.equal(checklist.items[3]?.indent, undefined)
+})
+
+test('preserves H4, H5, and H6 heading levels without downgrading to H3 across edits and conversions', () => {
+  const source = [
+    '# Level 1',
+    '',
+    '## Level 2',
+    '',
+    '### Level 3',
+    '',
+    '#### Level 4 Detail',
+    '',
+    '##### Level 5 Subdetail',
+    '',
+    '###### Level 6 Footnote',
+    '',
+    'Original body text.',
+  ].join('\n')
+
+  const doc = parseRichDocument(source)
+  assert.deepEqual(
+    doc.blocks.slice(0, 6).map((b) => b.kind),
+    ['heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6'],
+  )
+
+  const edited = recomputeDocBlockLines({
+    ...doc,
+    blocks: doc.blocks.map((b) =>
+      b.kind === 'paragraph' ? { ...b, text: 'Updated body text.' } : b,
+    ),
+  })
+  const serialized = serializeRichDocument(edited)
+  assert.equal(serialized, source.replace('Original body text.', 'Updated body text.'))
+
+  const counts = countDocumentWordsAndChars(edited)
+  assert.equal(counts.words, 18, 'word count must include all H1-H6 headings and body text')
+
+  const h5 = convertBlockKind(edited.blocks[6]!, 'heading5')
+  assert.equal(h5.kind, 'heading5')
+  if (h5.kind === 'heading5') assert.equal(h5.text, 'Updated body text.')
+
+  // Verify nested bullet -> ordered -> checklist conversion preserves indentation
+  const nestedBullet = parseRichDocument('- Top\n  - Sub\n    - Leaf').blocks[0]!
+  const asOrdered = convertBlockKind(nestedBullet, 'ordered_list')
+  assert.equal(asOrdered.kind, 'ordered_list')
+  if (asOrdered.kind === 'ordered_list') {
+    assert.deepEqual(asOrdered.itemIndents, [0, 2, 4])
+  }
+  const asChecklist = convertBlockKind(asOrdered, 'checklist')
+  assert.equal(asChecklist.kind, 'checklist')
+  if (asChecklist.kind === 'checklist') {
+    assert.deepEqual(
+      asChecklist.items.map((i) => i.indent ?? 0),
+      [0, 2, 4],
+    )
+  }
+
+  // Verify bullet list with nested ordered start number and checklist with nested bullets round-trip cleanly
+  const mixedExtra = [
+    '- Main bullet',
+    '  3. Nested three',
+    '  4. Nested four',
+    '- Next bullet',
+    '',
+    '- [x] Checklist root',
+    '  - Plain note',
+    '  2. Numbered note',
+    '- [ ] Checklist tail',
+  ].join('\n')
+  assert.equal(serializeRichDocument(parseRichDocument(mixedExtra)), mixedExtra)
+})
+
+test('preserves Markdown table column alignment (:---, :---:, ---:) across unrelated edits', () => {
+  const source = [
+    '# Benchmarks',
+    '',
+    'Before edit.',
+    '',
+    '| Metric | Left | Center | Right |',
+    '| --- | :--- | :---: | ---: |',
+    '| Latency | p50 | 12ms | 99.9% |',
+    '| Throughput | req/s | 4200 | 100% |',
+  ].join('\n')
+
+  const doc = parseRichDocument(source)
+  const table = doc.blocks.find((b) => b.kind === 'table')
+  assert.ok(table && table.kind === 'table')
+  assert.deepEqual(table.alignments, ['none', 'left', 'center', 'right'])
+
+  const edited = recomputeDocBlockLines({
+    ...doc,
+    blocks: doc.blocks.map((b) => (b.kind === 'paragraph' ? { ...b, text: 'After edit.' } : b)),
+  })
+  const serialized = serializeRichDocument(edited)
+  assert.equal(serialized, source.replace('Before edit.', 'After edit.'))
+
+  // Canonical baseline check: opening structured Markdown must not appear dirty before editing
+  const canonical = serializeRichDocument(recomputeDocBlockLines(parseRichDocument(source)))
+  assert.equal(canonical, source)
+})
+
+test('RichDocumentEditor and office-doc.css wire H4-H6, table column alignment, and nested list indentation cleanly', () => {
+  const tsx = readFileSync(join(ROOT, 'apps/web/src/components/RichDocumentEditor.tsx'), 'utf8')
+  const css = readFileSync(join(ROOT, 'apps/web/src/styles/office-doc.css'), 'utf8')
+
+  for (const kind of ['heading4', 'heading5', 'heading6']) {
+    assert.ok(tsx.includes(`'${kind}'`), `RichDocumentEditor.tsx must handle ${kind}`)
+  }
+  assert.ok(tsx.includes('office-doc-col-'), 'RichDocumentEditor.tsx must apply table column alignment classes')
+  assert.ok(tsx.includes('office-doc-list-indent-'), 'RichDocumentEditor.tsx must apply nested list indent classes')
+  assert.ok(tsx.includes('computeOrderedListItemNumbers'), 'RichDocumentEditor.tsx must compute per-level ordered list numbers')
+
+  for (const cls of [
+    '.office-doc-h4',
+    '.office-doc-h5',
+    '.office-doc-h6',
+    '.office-doc-col-left',
+    '.office-doc-col-center',
+    '.office-doc-col-right',
+    '.office-doc-list-indent-1',
+    '.office-doc-list-indent-6',
+  ]) {
+    assert.ok(css.includes(cls), `office-doc.css must define ${cls}`)
+  }
+})

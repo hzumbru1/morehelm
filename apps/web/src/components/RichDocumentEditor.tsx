@@ -19,6 +19,7 @@ import {
   DOC_HIGHLIGHT_COLORS,
   DOC_TEXT_COLORS,
   clearInlineFormatting,
+  computeOrderedListItemNumbers,
   convertBlockKind,
   countDocumentWordsAndChars,
   insertSafeLink,
@@ -32,6 +33,7 @@ import {
   type DocFontFamily,
   type DocHighlightColor,
   type DocStyleSettings,
+  type DocTableColumnAlign,
   type DocTextColor,
   type InlineWrapCommand,
   type RichDocBlock,
@@ -85,9 +87,48 @@ const BLOCK_STYLE_OPTIONS: readonly { value: RichDocBlockKind; label: string }[]
   { value: 'heading1', label: 'Heading 1' },
   { value: 'heading2', label: 'Heading 2' },
   { value: 'heading3', label: 'Heading 3' },
+  { value: 'heading4', label: 'Heading 4' },
+  { value: 'heading5', label: 'Heading 5' },
+  { value: 'heading6', label: 'Heading 6' },
   { value: 'quote', label: 'Quote' },
   { value: 'code', label: 'Code block' },
 ]
+
+function isHeadingBlockKind(kind: RichDocBlockKind): boolean {
+  return (
+    kind === 'title' ||
+    kind === 'heading1' ||
+    kind === 'heading2' ||
+    kind === 'heading3' ||
+    kind === 'heading4' ||
+    kind === 'heading5' ||
+    kind === 'heading6'
+  )
+}
+
+function isInlineTextBlockKind(kind: RichDocBlockKind): boolean {
+  return isHeadingBlockKind(kind) || kind === 'paragraph' || kind === 'quote'
+}
+
+function tableColumnAlignClass(align: DocTableColumnAlign | undefined): string | undefined {
+  if (align === 'left') return 'office-doc-col-left'
+  if (align === 'center') return 'office-doc-col-center'
+  if (align === 'right') return 'office-doc-col-right'
+  return undefined
+}
+
+function listIndentClass(indent: number | undefined): string | undefined {
+  if (!indent || indent <= 0) return undefined
+  const level = Math.max(1, Math.min(6, Math.round(indent / 2)))
+  return `office-doc-list-indent-${level}`
+}
+
+function bulletGlyphForIndent(indent: number | undefined): string {
+  const level = indent && indent > 0 ? Math.round(indent / 2) : 0
+  if (level === 0) return '•'
+  if (level === 1) return '◦'
+  return '▪'
+}
 
 function nearestFontSizeClass(px: number): string {
   let closest = DOC_FONT_SIZES[0]!
@@ -122,6 +163,9 @@ function blockPlainText(block: RichDocBlock): string {
     case 'heading1':
     case 'heading2':
     case 'heading3':
+    case 'heading4':
+    case 'heading5':
+    case 'heading6':
     case 'paragraph':
     case 'quote':
       return parseRichInlineRuns(block.text)
@@ -374,14 +418,7 @@ export function RichDocumentEditor({
 
   function applyInlineCommand(cmd: InlineWrapCommand) {
     if (!editable || !activeBlock) return
-    if (
-      activeBlock.kind !== 'paragraph' &&
-      activeBlock.kind !== 'title' &&
-      activeBlock.kind !== 'heading1' &&
-      activeBlock.kind !== 'heading2' &&
-      activeBlock.kind !== 'heading3' &&
-      activeBlock.kind !== 'quote'
-    ) {
+    if (!isInlineTextBlockKind(activeBlock.kind) || !('text' in activeBlock)) {
       // Fall back to block-level color/highlight when active block is list/table.
       if (cmd.kind === 'color') updateBlockStyle({ color: cmd.color })
       if (cmd.kind === 'highlight') updateBlockStyle({ highlight: cmd.highlight })
@@ -427,14 +464,7 @@ export function RichDocumentEditor({
     const e = ta ? ta.selectionEnd : 0
     updateBlockById(activeBlock.id, (block) => {
       const cleanedBase = { ...block, style: undefined }
-      if (
-        cleanedBase.kind === 'paragraph' ||
-        cleanedBase.kind === 'title' ||
-        cleanedBase.kind === 'heading1' ||
-        cleanedBase.kind === 'heading2' ||
-        cleanedBase.kind === 'heading3' ||
-        cleanedBase.kind === 'quote'
-      ) {
+      if (isInlineTextBlockKind(cleanedBase.kind) && 'text' in cleanedBase) {
         const res = clearInlineFormatting(cleanedBase.text, s, e)
         return { ...cleanedBase, text: res.text }
       }
@@ -594,11 +624,7 @@ export function RichDocumentEditor({
       setEditingBlockId(null)
       return
     }
-    if (
-      event.key === 'Enter' &&
-      !event.shiftKey &&
-      (block.kind === 'title' || block.kind === 'heading1' || block.kind === 'heading2' || block.kind === 'heading3')
-    ) {
+    if (event.key === 'Enter' && !event.shiftKey && isHeadingBlockKind(block.kind)) {
       event.preventDefault()
       handleInsertBlock('paragraph')
     }
@@ -1208,58 +1234,72 @@ export function RichDocumentEditor({
                     <table className="office-doc-table">
                       <thead>
                         <tr>
-                          {block.header.map((cell, cIdx) => (
-                            <th key={cIdx}>
-                              {isEditing ? (
-                                <input
-                                  type="text"
-                                  className="office-doc-table-cell-input"
-                                  aria-label={`Header column ${cIdx + 1}`}
-                                  value={cell}
-                                  onChange={(e) => {
-                                    const val = e.target.value
-                                    updateBlockById(block.id, (b) => {
-                                      if (b.kind !== 'table') return b
-                                      const nextHeader = [...b.header]
-                                      nextHeader[cIdx] = val
-                                      return { ...b, header: nextHeader }
-                                    })
-                                  }}
-                                />
-                              ) : (
-                                renderInlineRuns(cell)
-                              )}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {block.rows.map((row, rIdx) => (
-                          <tr key={rIdx}>
-                            {row.map((cell, cIdx) => (
-                              <td key={cIdx}>
+                          {block.header.map((cell, cIdx) => {
+                            const alignCls = tableColumnAlignClass(block.alignments?.[cIdx])
+                            return (
+                              <th key={cIdx} className={alignCls}>
                                 {isEditing ? (
                                   <input
                                     type="text"
-                                    className="office-doc-table-cell-input"
-                                    aria-label={`Row ${rIdx + 1} column ${cIdx + 1}`}
+                                    className={
+                                      alignCls
+                                        ? `office-doc-table-cell-input ${alignCls}`
+                                        : 'office-doc-table-cell-input'
+                                    }
+                                    aria-label={`Header column ${cIdx + 1}`}
                                     value={cell}
                                     onChange={(e) => {
                                       const val = e.target.value
                                       updateBlockById(block.id, (b) => {
                                         if (b.kind !== 'table') return b
-                                        const nextRows = b.rows.map((r, ri) =>
-                                          ri === rIdx ? r.map((v, ci) => (ci === cIdx ? val : v)) : r,
-                                        )
-                                        return { ...b, rows: nextRows }
+                                        const nextHeader = [...b.header]
+                                        nextHeader[cIdx] = val
+                                        return { ...b, header: nextHeader }
                                       })
                                     }}
                                   />
                                 ) : (
                                   renderInlineRuns(cell)
                                 )}
-                              </td>
-                            ))}
+                              </th>
+                            )
+                          })}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {block.rows.map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {row.map((cell, cIdx) => {
+                              const alignCls = tableColumnAlignClass(block.alignments?.[cIdx])
+                              return (
+                                <td key={cIdx} className={alignCls}>
+                                  {isEditing ? (
+                                    <input
+                                      type="text"
+                                      className={
+                                        alignCls
+                                          ? `office-doc-table-cell-input ${alignCls}`
+                                          : 'office-doc-table-cell-input'
+                                      }
+                                      aria-label={`Row ${rIdx + 1} column ${cIdx + 1}`}
+                                      value={cell}
+                                      onChange={(e) => {
+                                        const val = e.target.value
+                                        updateBlockById(block.id, (b) => {
+                                          if (b.kind !== 'table') return b
+                                          const nextRows = b.rows.map((r, ri) =>
+                                            ri === rIdx ? r.map((v, ci) => (ci === cIdx ? val : v)) : r,
+                                          )
+                                          return { ...b, rows: nextRows }
+                                        })
+                                      }}
+                                    />
+                                  ) : (
+                                    renderInlineRuns(cell)
+                                  )}
+                                </td>
+                              )
+                            })}
                           </tr>
                         ))}
                       </tbody>
@@ -1289,6 +1329,7 @@ export function RichDocumentEditor({
                                     ...b,
                                     header: [...b.header, `Column ${b.header.length + 1}`],
                                     rows: b.rows.map((r) => [...r, '']),
+                                    ...(b.alignments ? { alignments: [...b.alignments, 'none'] } : {}),
                                   }
                                 : b,
                             )
@@ -1314,15 +1355,17 @@ export function RichDocumentEditor({
                             variant="ghost"
                             size="sm"
                             onClick={() =>
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'table'
-                                  ? {
-                                      ...b,
-                                      header: b.header.slice(0, -1),
-                                      rows: b.rows.map((r) => r.slice(0, -1)),
-                                    }
-                                  : b,
-                              )
+                              updateBlockById(block.id, (b) => {
+                                if (b.kind !== 'table') return b
+                                const nextAligns = b.alignments ? b.alignments.slice(0, -1) : undefined
+                                return {
+                                  ...b,
+                                  header: b.header.slice(0, -1),
+                                  rows: b.rows.map((r) => r.slice(0, -1)),
+                                  alignments:
+                                    nextAligns && nextAligns.some((a) => a !== 'none') ? nextAligns : undefined,
+                                }
+                              })
                             }
                           >
                             − Column
@@ -1334,68 +1377,86 @@ export function RichDocumentEditor({
                 ) : block.kind === 'checklist' ? (
                   isEditing ? (
                     <div className="office-doc-list-edit">
-                      {block.items.map((item, iIdx) => (
-                        <div key={iIdx} className="office-doc-list-edit-row">
-                          <input
-                            type="checkbox"
-                            className="office-doc-checkbox"
-                            checked={item.checked}
-                            aria-label={`Toggle task ${iIdx + 1}`}
-                            onChange={(e) => {
-                              const checked = e.target.checked
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'checklist'
-                                  ? {
-                                      ...b,
-                                      items: b.items.map((it, idx) =>
-                                        idx === iIdx ? { ...it, checked } : it,
-                                      ),
-                                    }
-                                  : b,
-                              )
-                            }}
-                          />
-                          <input
-                            type="text"
-                            className="office-doc-list-input"
-                            aria-label={`Checklist item ${iIdx + 1}`}
-                            value={item.text}
-                            onChange={(e) => {
-                              const val = e.target.value
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'checklist'
-                                  ? {
-                                      ...b,
-                                      items: b.items.map((it, idx) =>
-                                        idx === iIdx ? { ...it, text: val } : it,
-                                      ),
-                                    }
-                                  : b,
-                              )
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="office-doc-tool-btn"
-                            aria-label={`Remove item ${iIdx + 1}`}
-                            onClick={() =>
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'checklist'
-                                  ? {
-                                      ...b,
-                                      items:
-                                        b.items.length > 1
-                                          ? b.items.filter((_, idx) => idx !== iIdx)
-                                          : [{ text: '', checked: false }],
-                                    }
-                                  : b,
-                              )
+                      {block.items.map((item, iIdx) => {
+                        const indentCls = listIndentClass(item.indent)
+                        return (
+                          <div
+                            key={iIdx}
+                            className={
+                              indentCls ? `office-doc-list-edit-row ${indentCls}` : 'office-doc-list-edit-row'
                             }
                           >
-                            <Icon name="x" size={13} />
-                          </button>
-                        </div>
-                      ))}
+                            {item.itemKind === 'bullet' ? (
+                              <span className="office-doc-list-marker" aria-hidden="true">
+                                {bulletGlyphForIndent(item.indent)}
+                              </span>
+                            ) : item.itemKind === 'ordered' ? (
+                              <span className="office-doc-list-marker" aria-hidden="true">
+                                {`${item.itemNumber ?? 1}.`}
+                              </span>
+                            ) : (
+                              <input
+                                type="checkbox"
+                                className="office-doc-checkbox"
+                                checked={item.checked}
+                                aria-label={`Toggle task ${iIdx + 1}`}
+                                onChange={(e) => {
+                                  const checked = e.target.checked
+                                  updateBlockById(block.id, (b) =>
+                                    b.kind === 'checklist'
+                                      ? {
+                                          ...b,
+                                          items: b.items.map((it, idx) =>
+                                            idx === iIdx ? { ...it, checked } : it,
+                                          ),
+                                        }
+                                      : b,
+                                  )
+                                }}
+                              />
+                            )}
+                            <input
+                              type="text"
+                              className="office-doc-list-input"
+                              aria-label={`Checklist item ${iIdx + 1}`}
+                              value={item.text}
+                              onChange={(e) => {
+                                const val = e.target.value
+                                updateBlockById(block.id, (b) =>
+                                  b.kind === 'checklist'
+                                    ? {
+                                        ...b,
+                                        items: b.items.map((it, idx) =>
+                                          idx === iIdx ? { ...it, text: val } : it,
+                                        ),
+                                      }
+                                    : b,
+                                )
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="office-doc-tool-btn"
+                              aria-label={`Remove item ${iIdx + 1}`}
+                              onClick={() =>
+                                updateBlockById(block.id, (b) =>
+                                  b.kind === 'checklist'
+                                    ? {
+                                        ...b,
+                                        items:
+                                          b.items.length > 1
+                                            ? b.items.filter((_, idx) => idx !== iIdx)
+                                            : [{ text: '', checked: false }],
+                                      }
+                                    : b,
+                                )
+                              }
+                            >
+                              <Icon name="x" size={13} />
+                            </button>
+                          </div>
+                        )
+                      })}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -1412,92 +1473,240 @@ export function RichDocumentEditor({
                     </div>
                   ) : (
                     <ul className="office-doc-checklist">
-                      {block.items.map((item, iIdx) => (
-                        <li key={iIdx} className="office-doc-checklist-row">
-                          <input
-                            type="checkbox"
-                            className="office-doc-checkbox"
-                            checked={item.checked}
-                            disabled={!editable}
-                            aria-label={item.text || `Task ${iIdx + 1}`}
-                            onChange={(e) => {
-                              e.stopPropagation()
-                              if (!editable) return
-                              const checked = e.target.checked
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'checklist'
-                                  ? {
-                                      ...b,
-                                      items: b.items.map((it, idx) =>
-                                        idx === iIdx ? { ...it, checked } : it,
-                                      ),
-                                    }
-                                  : b,
-                              )
-                            }}
-                          />
-                          <span className={item.checked ? 'office-doc-checked-text' : undefined}>
-                            {renderInlineRuns(item.text)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )
-                ) : block.kind === 'bullet_list' || block.kind === 'ordered_list' ? (
-                  isEditing ? (
-                    <div className="office-doc-list-edit">
-                      {block.items.map((item, iIdx) => (
-                        <div key={iIdx} className="office-doc-list-edit-row">
-                          <span>{block.kind === 'ordered_list' ? `${iIdx + 1}.` : '•'}</span>
-                          <input
-                            type="text"
-                            className="office-doc-list-input"
-                            aria-label={`List item ${iIdx + 1}`}
-                            value={item}
-                            onChange={(e) => {
-                              const val = e.target.value
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'bullet_list' || b.kind === 'ordered_list'
-                                  ? { ...b, items: b.items.map((it, idx) => (idx === iIdx ? val : it)) }
-                                  : b,
-                              )
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="office-doc-tool-btn"
-                            aria-label={`Remove list item ${iIdx + 1}`}
-                            onClick={() =>
-                              updateBlockById(block.id, (b) =>
-                                b.kind === 'bullet_list' || b.kind === 'ordered_list'
-                                  ? {
-                                      ...b,
-                                      items: b.items.length > 1 ? b.items.filter((_, idx) => idx !== iIdx) : [''],
-                                    }
-                                  : b,
-                              )
+                      {block.items.map((item, iIdx) => {
+                        const indentCls = listIndentClass(item.indent)
+                        return (
+                          <li
+                            key={iIdx}
+                            className={
+                              indentCls ? `office-doc-checklist-row ${indentCls}` : 'office-doc-checklist-row'
                             }
                           >
-                            <Icon name="x" size={13} />
-                          </button>
-                        </div>
-                      ))}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          updateBlockById(block.id, (b) =>
-                            b.kind === 'bullet_list' || b.kind === 'ordered_list'
-                              ? { ...b, items: [...b.items, ''] }
-                              : b,
+                            {item.itemKind === 'bullet' ? (
+                              <>
+                                <span className="office-doc-list-marker" aria-hidden="true">
+                                  {bulletGlyphForIndent(item.indent)}
+                                </span>
+                                <span>{renderInlineRuns(item.text)}</span>
+                              </>
+                            ) : item.itemKind === 'ordered' ? (
+                              <>
+                                <span className="office-doc-list-marker" aria-hidden="true">
+                                  {`${item.itemNumber ?? 1}.`}
+                                </span>
+                                <span>{renderInlineRuns(item.text)}</span>
+                              </>
+                            ) : (
+                              <>
+                                <input
+                                  type="checkbox"
+                                  className="office-doc-checkbox"
+                                  checked={item.checked}
+                                  disabled={!editable}
+                                  aria-label={item.text || `Task ${iIdx + 1}`}
+                                  onChange={(e) => {
+                                    e.stopPropagation()
+                                    if (!editable) return
+                                    const checked = e.target.checked
+                                    updateBlockById(block.id, (b) =>
+                                      b.kind === 'checklist'
+                                        ? {
+                                            ...b,
+                                            items: b.items.map((it, idx) =>
+                                              idx === iIdx ? { ...it, checked } : it,
+                                            ),
+                                          }
+                                        : b,
+                                    )
+                                  }}
+                                />
+                                <span className={item.checked ? 'office-doc-checked-text' : undefined}>
+                                  {renderInlineRuns(item.text)}
+                                </span>
+                              </>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )
+                ) : block.kind === 'bullet_list' || block.kind === 'ordered_list' ? (() => {
+                  const orderedNumbers = computeOrderedListItemNumbers(block)
+                  const hasNestedOrMixed =
+                    Boolean(block.itemIndents?.some((n) => n > 0)) || Boolean(block.itemKinds)
+                  if (isEditing) {
+                    return (
+                      <div className="office-doc-list-edit">
+                        {block.items.map((item, iIdx) => {
+                          const indent = block.itemIndents?.[iIdx] ?? 0
+                          const indentCls = listIndentClass(indent)
+                          const itemKind =
+                            block.itemKinds?.[iIdx] ?? (block.kind === 'ordered_list' ? 'ordered' : 'bullet')
+                          const marker =
+                            itemKind === 'ordered'
+                              ? `${orderedNumbers[iIdx] ?? iIdx + 1}.`
+                              : itemKind === 'checklist'
+                                ? block.itemChecked?.[iIdx]
+                                  ? '☑'
+                                  : '☐'
+                                : bulletGlyphForIndent(indent)
+                          return (
+                            <div
+                              key={iIdx}
+                              className={
+                                indentCls ? `office-doc-list-edit-row ${indentCls}` : 'office-doc-list-edit-row'
+                              }
+                            >
+                              <span className="office-doc-list-marker" aria-hidden="true">
+                                {marker}
+                              </span>
+                              <input
+                                type="text"
+                                className="office-doc-list-input"
+                                aria-label={`List item ${iIdx + 1}`}
+                                value={item}
+                                onChange={(e) => {
+                                  const val = e.target.value
+                                  updateBlockById(block.id, (b) =>
+                                    b.kind === 'bullet_list' || b.kind === 'ordered_list'
+                                      ? { ...b, items: b.items.map((it, idx) => (idx === iIdx ? val : it)) }
+                                      : b,
+                                  )
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="office-doc-tool-btn"
+                                aria-label={`Remove list item ${iIdx + 1}`}
+                                onClick={() =>
+                                  updateBlockById(block.id, (b) => {
+                                    if (b.kind !== 'bullet_list' && b.kind !== 'ordered_list') return b
+                                    if (b.items.length <= 1) {
+                                      return {
+                                        ...b,
+                                        items: [''],
+                                        itemIndents: undefined,
+                                        itemKinds: undefined,
+                                        itemNumbers: undefined,
+                                        itemChecked: undefined,
+                                      }
+                                    }
+                                    const keep = <T,>(arr: T[] | undefined): T[] | undefined =>
+                                      arr ? arr.filter((_, idx) => idx !== iIdx) : undefined
+                                    const nextIndents = keep(b.itemIndents)
+                                    const nextKinds = keep(b.itemKinds)
+                                    const nextNumbers = keep(b.itemNumbers)
+                                    const nextChecked = keep(b.itemChecked)
+                                    return {
+                                      ...b,
+                                      items: b.items.filter((_, idx) => idx !== iIdx),
+                                      itemIndents: nextIndents?.some((n) => n > 0) ? nextIndents : undefined,
+                                      itemKinds: nextKinds,
+                                      itemNumbers: nextNumbers?.some((n) => n !== undefined)
+                                        ? nextNumbers
+                                        : undefined,
+                                      itemChecked: nextChecked?.some((c) => c !== undefined)
+                                        ? nextChecked
+                                        : undefined,
+                                    }
+                                  })
+                                }
+                              >
+                                <Icon name="x" size={13} />
+                              </button>
+                            </div>
                           )
-                        }
-                      >
-                        + Add item
-                      </Button>
-                    </div>
-                  ) : block.kind === 'ordered_list' ? (
-                    <ol className="office-doc-list">
+                        })}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            updateBlockById(block.id, (b) => {
+                              if (b.kind !== 'bullet_list' && b.kind !== 'ordered_list') return b
+                              const rootKind = b.kind === 'ordered_list' ? 'ordered' : 'bullet'
+                              return {
+                                ...b,
+                                items: [...b.items, ''],
+                                ...(b.itemIndents ? { itemIndents: [...b.itemIndents, 0] } : {}),
+                                ...(b.itemKinds ? { itemKinds: [...b.itemKinds, rootKind] } : {}),
+                                ...(b.itemNumbers ? { itemNumbers: [...b.itemNumbers, undefined] } : {}),
+                                ...(b.itemChecked ? { itemChecked: [...b.itemChecked, undefined] } : {}),
+                              }
+                            })
+                          }
+                        >
+                          + Add item
+                        </Button>
+                      </div>
+                    )
+                  }
+                  if (hasNestedOrMixed) {
+                    return (
+                      <ul className="office-doc-nested-list">
+                        {block.items.map((item, iIdx) => {
+                          const indent = block.itemIndents?.[iIdx] ?? 0
+                          const indentCls = listIndentClass(indent)
+                          const itemKind =
+                            block.itemKinds?.[iIdx] ?? (block.kind === 'ordered_list' ? 'ordered' : 'bullet')
+                          return (
+                            <li
+                              key={iIdx}
+                              className={
+                                indentCls ? `office-doc-nested-item ${indentCls}` : 'office-doc-nested-item'
+                              }
+                            >
+                              {itemKind === 'checklist' ? (
+                                <>
+                                  <input
+                                    type="checkbox"
+                                    className="office-doc-checkbox"
+                                    checked={Boolean(block.itemChecked?.[iIdx])}
+                                    disabled={!editable}
+                                    aria-label={item || `Task ${iIdx + 1}`}
+                                    onChange={(e) => {
+                                      e.stopPropagation()
+                                      if (!editable) return
+                                      const checked = e.target.checked
+                                      updateBlockById(block.id, (b) => {
+                                        if (b.kind !== 'bullet_list' && b.kind !== 'ordered_list') return b
+                                        const nextChecked = b.items.map((_, idx) =>
+                                          idx === iIdx ? checked : b.itemChecked?.[idx],
+                                        )
+                                        return { ...b, itemChecked: nextChecked }
+                                      })
+                                    }}
+                                  />
+                                  <span
+                                    className={block.itemChecked?.[iIdx] ? 'office-doc-checked-text' : undefined}
+                                  >
+                                    {renderInlineRuns(item)}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="office-doc-list-marker" aria-hidden="true">
+                                    {itemKind === 'ordered'
+                                      ? `${orderedNumbers[iIdx] ?? iIdx + 1}.`
+                                      : bulletGlyphForIndent(indent)}
+                                  </span>
+                                  <span>{renderInlineRuns(item)}</span>
+                                </>
+                              )}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )
+                  }
+                  return block.kind === 'ordered_list' ? (
+                    <ol
+                      className="office-doc-list"
+                      start={
+                        block.startNumber !== undefined && block.startNumber !== 1
+                          ? block.startNumber
+                          : undefined
+                      }
+                    >
                       {block.items.map((item, iIdx) => (
                         <li key={iIdx}>{renderInlineRuns(item)}</li>
                       ))}
@@ -1509,7 +1718,7 @@ export function RichDocumentEditor({
                       ))}
                     </ul>
                   )
-                ) : isEditing ? (
+                })() : isEditing ? (
                   <textarea
                     ref={(el) => {
                       if (isEditing) activeTextareaRef.current = el
@@ -1540,6 +1749,12 @@ export function RichDocumentEditor({
                   <h2 className="office-doc-h2">{renderInlineRuns(block.text)}</h2>
                 ) : block.kind === 'heading3' ? (
                   <h3 className="office-doc-h3">{renderInlineRuns(block.text)}</h3>
+                ) : block.kind === 'heading4' ? (
+                  <h4 className="office-doc-h4">{renderInlineRuns(block.text)}</h4>
+                ) : block.kind === 'heading5' ? (
+                  <h5 className="office-doc-h5">{renderInlineRuns(block.text)}</h5>
+                ) : block.kind === 'heading6' ? (
+                  <h6 className="office-doc-h6">{renderInlineRuns(block.text)}</h6>
                 ) : block.kind === 'quote' ? (
                   <blockquote className="office-doc-quote">{renderInlineRuns(block.text)}</blockquote>
                 ) : block.kind === 'code' ? (
