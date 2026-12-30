@@ -227,16 +227,10 @@ export function registerOAuthConnectorRoutes(
         typeof body.mcpUrl === 'string' && body.mcpUrl.trim().length > 0
           ? await validateOAuthMcpUrl(body.mcpUrl)
           : null
-      const resourceUrl =
-        typeof body.resourceUrl === 'string' && body.resourceUrl.trim().length > 0
-          ? await validateOAuthMcpUrl(body.resourceUrl)
-          : null
-      const tokenEndpointAuthMethod = parseOptionalTokenEndpointAuthMethod(
-        body.tokenEndpointAuthMethod,
-      ) ?? null
+      const tokenEndpointAuthMethod =
+        parseOptionalTokenEndpointAuthMethod(body.tokenEndpointAuthMethod) ?? null
       const scopesJson = serializeOAuthAppStoredConfig({
         scopes,
-        resourceUrl,
         tokenEndpointAuthMethod,
         mcpUrl,
       })
@@ -572,14 +566,10 @@ export function registerOAuthConnectorRoutes(
             : body.mcpUrl === null || body.mcpUrl === ''
               ? null
               : await validateOAuthMcpUrl(String(body.mcpUrl))
+        // Preserve validated RFC 9728 PRM resourceUrl across non-URL edits (e.g. rename/toggle),
+        // and clear it if mcpUrl changes so tokens never pin to a stale resource identifier.
         const resourceUrl =
-          body.resourceUrl !== undefined
-            ? body.resourceUrl === null || body.resourceUrl === ''
-              ? null
-              : await validateOAuthMcpUrl(String(body.resourceUrl))
-            : (mcpUrl ?? null) !== (existing.mcp_url ?? null)
-              ? null
-              : existingStoredConfig.resourceUrl
+          (mcpUrl ?? null) !== (existing.mcp_url ?? null) ? null : existingStoredConfig.resourceUrl
         const parsedAuthMethod = parseOptionalTokenEndpointAuthMethod(body.tokenEndpointAuthMethod)
         const tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod | null =
           parsedAuthMethod !== undefined

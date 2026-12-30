@@ -936,5 +936,28 @@ describe('POST /api/oauth-connectors/register-mcp route + RFC 8707 resource pinn
     expect(tokenRequests[1]?.form.get('client_id')).toBeNull()
     expect(tokenRequests[1]?.form.get('grant_type')).toBe('refresh_token')
     expect(tokenRequests[1]?.form.get('resource')).toBe('https://mcp.figma.com')
+
+    // Renaming the app via PUT preserves PRM resourceUrl + client_secret_basic without invalidating connections.
+    const renamed = await app.inject({
+      method: 'PUT',
+      url: `/api/oauth-connectors/apps/${appId}`,
+      headers: { cookie: admin.cookie },
+      payload: { name: 'Figma Design MCP' },
+    })
+    expect(renamed.statusCode).toBe(200)
+    const renamedRow = (await db.get<OAuthConnectorAppRow>(
+      `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+              client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
+         FROM oauth_connector_apps WHERE id = $1 AND org_id = $2`,
+      [appId, orgId],
+    ))!
+    const afterRenameStart = await beginOAuthConnectDb(db, {
+      app: renamedRow,
+      userId: admin.userId,
+      redirectUri: HUB_CALLBACK_URI,
+    })
+    expect(new URL(afterRenameStart.authorizeUrl).searchParams.get('resource')).toBe(
+      'https://mcp.figma.com',
+    )
   })
 })
