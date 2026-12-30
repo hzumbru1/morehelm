@@ -551,3 +551,254 @@ export function createSharedModelProxyRegistry(
   liveRegistries.add(new WeakRef(registry))
   return registry
 }
+
+/* ------------------------------------------------------------------------- */
+/* Upstream failure circuit breaker & Unsloth ejected-model preflight logic  */
+/* ------------------------------------------------------------------------- */
+
+export const SHARED_MODEL_FAILURE_WINDOW_MS = 60_000
+export const MAX_TRACKED_SHARED_MODEL_FAILURES = 512
+
+export interface SharedModelFailureTracker {
+  recordFailure(runId: string, orgId: string, slug: string): number
+  recordSuccess(runId: string, orgId: string, slug: string): void
+  clearEndpoint(orgId: string, slug: string): void
+  clearOrg(orgId: string): void
+}
+
+/**
+ * Bounded per-(runId, orgId, slug) consecutive upstream failure counter with
+ * TTL pruning so repeated transport/502/503 failures trip into a non-retryable
+ * 400 instead of triggering a long AI SDK retry storm.
+ */
+export function createSharedModelFailureTracker(options: {
+  windowMs?: number
+  maxEntries?: number
+  now?: () => number
+} = {}): SharedModelFailureTracker {
+  const windowMs = options.windowMs ?? SHARED_MODEL_FAILURE_WINDOW_MS
+  const maxEntries = options.maxEntries ?? MAX_TRACKED_SHARED_MODEL_FAILURES
+  const now = options.now ?? Date.now
+  const entries = new Map<
+    string,
+    { orgId: string; slug: string; count: number; updatedAt: number }
+  >()
+
+  const makeKey = (runId: string, orgId: string, slug: string) =>
+    `${runId}\u0000${orgId}\u0000${slug}`
+
+  function prune(at: number): void {
+    for (const [key, entry] of entries) {
+      if (at - entry.updatedAt > windowMs) entries.delete(key)
+    }
+    while (entries.size > maxEntries) {
+      const oldestKey = entries.keys().next().value
+      if (oldestKey === undefined) break
+      entries.delete(oldestKey)
+    }
+  }
+
+  return {
+    recordFailure(runId, orgId, slug) {
+      const at = now()
+      const key = makeKey(runId, orgId, slug)
+      const prev = entries.get(key)
+      const count = prev && at - prev.updatedAt <= windowMs ? prev.count + 1 : 1
+      entries.delete(key)
+      entries.set(key, { orgId, slug, count, updatedAt: at })
+      if (entries.size > maxEntries) prune(at)
+      return count
+    },
+
+    recordSuccess(runId, orgId, slug) {
+      entries.delete(makeKey(runId, orgId, slug))
+    },
+
+    clearEndpoint(orgId, slug) {
+      for (const [key, entry] of [...entries]) {
+        if (entry.orgId === orgId && entry.slug === slug) entries.delete(key)
+      }
+    },
+
+    clearOrg(orgId) {
+      for (const [key, entry] of [...entries]) {
+        if (entry.orgId === orgId) entries.delete(key)
+      }
+    },
+  }
+}
+
+function sanitizeDisplayLabel(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '').trim()
+  return cleaned.length > 0 ? cleaned.slice(0, 120) : fallback
+}
+
+export function sharedModelUnavailableErrorBody(serverName: string): {
+  error: { message: string; type: 'invalid_request_error'; code: 'model_unavailable' }
+} {
+  const safeName = sanitizeDisplayLabel(serverName, 'Shared model')
+  return {
+    error: {
+      message: `Shared model server "${safeName}" is unreachable or stopped. Start it or load a model, then try again.`,
+      type: 'invalid_request_error',
+      code: 'model_unavailable',
+    },
+  }
+}
+
+export function unslothModelNotLoadedErrorBody(
+  requestedModel?: string,
+  otherModelsLoaded = false,
+): {
+  error: { message: string; type: 'invalid_request_error'; code: 'model_not_loaded' }
+} {
+  const safeModel = requestedModel ? sanitizeDisplayLabel(requestedModel, '') : ''
+  const message =
+    otherModelsLoaded && safeModel
+      ? `Model "${safeModel}" is not currently loaded in Unsloth Studio — load it there before sending prompts.`
+      : 'No model is currently loaded in Unsloth Studio — load a model there before sending prompts.'
+  return {
+    error: {
+      message,
+      type: 'invalid_request_error',
+      code: 'model_not_loaded',
+    },
+  }
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+export function unslothModelEntryMatches(
+  entry: Record<string, unknown>,
+  requestedModel: string,
+): boolean {
+  const rawId = typeof entry.id === 'string' ? entry.id.trim().toLowerCase() : ''
+  const want = requestedModel.trim().toLowerCase()
+  if (!rawId || !want) return false
+  if (rawId === want) return true
+
+  const wantColon = want.lastIndexOf(':')
+  if (wantColon > 0) {
+    const wantBase = want.slice(0, wantColon)
+    const wantQuant = want.slice(wantColon + 1)
+    if (rawId === wantBase) {
+      const entryQuant =
+        typeof entry.quant === 'string' ? entry.quant.trim().toLowerCase() : ''
+      if (!entryQuant || entryQuant === wantQuant) return true
+    }
+  }
+
+  const idColon = rawId.lastIndexOf(':')
+  if (idColon > 0 && rawId.slice(0, idColon) === want) {
+    return true
+  }
+  return false
+}
+
+export function evaluateUnslothLoadedModelsResponse(
+  data: unknown,
+  requestedModel?: string,
+): 'loaded' | 'empty' | 'not_in_loaded' {
+  if (!Array.isArray(data)) return 'not_in_loaded'
+  const records = data
+    .map((item) => asPlainRecord(item))
+    .filter((item): item is Record<string, unknown> => item !== null)
+  if (records.length === 0) return 'empty'
+  if (!requestedModel) return 'loaded'
+  return records.some((entry) => unslothModelEntryMatches(entry, requestedModel))
+    ? 'loaded'
+    : 'not_in_loaded'
+}
+
+function readModelLoadedState(entry: Record<string, unknown>): 'loaded' | 'unloaded' | 'unspecified' {
+  if (typeof entry.loaded === 'boolean') {
+    return entry.loaded ? 'loaded' : 'unloaded'
+  }
+  const status = asPlainRecord(entry.status)
+  if (status) {
+    if (status.value === 'loaded') return 'loaded'
+    if (status.value === 'unloaded') return 'unloaded'
+  }
+  return 'unspecified'
+}
+
+export function evaluateUnslothCatalogResponse(
+  data: unknown,
+  requestedModel: string | undefined,
+  loadedModelsConfirmedEmpty: boolean,
+): 'loaded' | 'not_loaded' | 'unknown' {
+  if (!Array.isArray(data)) return 'unknown'
+  const records = data
+    .map((item) => asPlainRecord(item))
+    .filter((item): item is Record<string, unknown> => item !== null)
+  if (records.length === 0) return 'not_loaded'
+
+  if (requestedModel) {
+    const matches = records.filter((entry) => unslothModelEntryMatches(entry, requestedModel))
+    if (matches.length > 0) {
+      if (matches.some((m) => readModelLoadedState(m) === 'loaded')) return 'loaded'
+      // Connected cloud models forwarded through Unsloth Studio omit residency flags.
+      if (matches.some((m) => readModelLoadedState(m) === 'unspecified')) return 'loaded'
+      return 'not_loaded'
+    }
+    if (loadedModelsConfirmedEmpty) return 'not_loaded'
+    if (records.every((entry) => readModelLoadedState(entry) === 'unloaded')) return 'not_loaded'
+    return 'unknown'
+  }
+
+  if (loadedModelsConfirmedEmpty) return 'not_loaded'
+  if (records.every((entry) => readModelLoadedState(entry) === 'unloaded')) return 'not_loaded'
+  return 'loaded'
+}
+
+const IMMEDIATE_UNREACHABLE_CODES = new Set([
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EHOSTDOWN',
+  'ENETDOWN',
+  'EADDRNOTAVAIL',
+  'ENOTFOUND',
+  'MOREHELM_CONNECT_TIMEOUT',
+])
+
+const RETRYABLE_TRANSPORT_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'EAFNOSUPPORT',
+  'ABORT_ERR',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+])
+
+function readNestedErrorCode(err: unknown): string | null {
+  let cur: unknown = err
+  for (let depth = 0; depth < 3 && cur && typeof cur === 'object'; depth += 1) {
+    const code = (cur as { code?: unknown }).code
+    if (typeof code === 'string' && code.length > 0) return code
+    cur = (cur as { cause?: unknown }).cause
+  }
+  return null
+}
+
+export function classifySharedModelUpstreamError(
+  err: unknown,
+): 'immediate_unreachable' | 'retryable_transport' | 'other' {
+  const code = readNestedErrorCode(err)
+  if (code) {
+    if (IMMEDIATE_UNREACHABLE_CODES.has(code)) return 'immediate_unreachable'
+    if (RETRYABLE_TRANSPORT_CODES.has(code)) return 'retryable_transport'
+  }
+  if (err instanceof Error) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'retryable_transport'
+    const lower = err.message.toLowerCase()
+    if (lower.includes('econnrefused')) return 'immediate_unreachable'
+    if (lower.includes('timed out') || lower.includes('fetch failed')) return 'retryable_transport'
+  }
+  return 'other'
+}

@@ -483,7 +483,9 @@ describe('org-shared models, workspace groups, and hub proxy (schema v54)', () =
     expect(chatRes.statusCode).toBe(200)
     expect(chatRes.headers['content-type']).toContain('text/event-stream')
     expect(chatRes.body).toContain('hello from hub proxy')
-    expect(seenUpstream[1]?.body?.enable_tools).toBeUndefined()
+    const chatPost = seenUpstream.find((entry) => entry.method === 'POST')
+    expect(chatPost).toBeDefined()
+    expect(chatPost?.body?.enable_tools).toBeUndefined()
 
     // Removing Alice from ML Team immediately revokes her active grant!
     const removeFromGroup = await app.inject({
