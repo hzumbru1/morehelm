@@ -42,7 +42,7 @@ import {
   historyBudget,
   readHandoffWatermark,
 } from '../history-handover.js'
-import { setConversationQueueHold } from '../offline-queue.js'
+import { MAX_QUEUE_HOLD_REASON_LENGTH, setConversationQueueHold } from '../offline-queue.js'
 import { checkOpenTerminalAgentHealth } from '../device/agent-health.js'
 import {
   OPEN_TERMINAL_NOT_IMPLEMENTED,
@@ -121,6 +121,16 @@ export const CONVERSATION_HARNESSES: readonly HarnessId[] = [
 const MAX_TITLE_LENGTH = 200
 /** Longest working directory accepted (the device resolves it; this only bounds the request). */
 export const MAX_CWD_LENGTH = 1024
+const WORKTREE_SETUP_IN_PROGRESS_REASON = 'worktree setup in progress'
+const WORKTREE_SETUP_FAILED_PREFIX = 'worktree setup failed:'
+
+function isWorktreeSetupHoldReason(reason: string | null | undefined): boolean {
+  return (
+    typeof reason === 'string' &&
+    (reason === WORKTREE_SETUP_IN_PROGRESS_REASON ||
+      reason.startsWith(WORKTREE_SETUP_FAILED_PREFIX))
+  )
+}
 
 export interface ConversationRow {
   id: string
@@ -1474,11 +1484,32 @@ export function registerConversationRoutes(
         await requireCreatorConversationRow(db, session.org.id, session.user.id, row.id),
       )
     }
+    const hadPriorUserHold =
+      Number(row.queue_held) === 1 && !isWorktreeSetupHoldReason(row.queue_held_reason)
+    /** Release ONLY the temporary worktree-setup hold; never clear a user's explicit pause. */
+    const releaseWorktreeHold = async (): Promise<boolean> => {
+      const released = await db.run(
+        'UPDATE conversations SET queue_held = 0, queue_held_reason = NULL, updated_at = $1 WHERE id = $2 AND org_id = $3 AND user_id = $4 AND queue_held = 1 AND queue_held_reason = $5',
+        [nowIso(), row.id, session.org.id, session.user.id, WORKTREE_SETUP_IN_PROGRESS_REASON],
+      )
+      return released > 0
+    }
+    /** Record a failed worktree hold without clobbering an explicit user hold set mid-flight. */
+    const markWorktreeHoldFailed = async (detail: string): Promise<void> => {
+      const reason = `${WORKTREE_SETUP_FAILED_PREFIX} ${detail}`.slice(0, MAX_QUEUE_HOLD_REASON_LENGTH)
+      await db.run(
+        'UPDATE conversations SET queue_held = 1, queue_held_reason = $1, updated_at = $2 WHERE id = $3 AND org_id = $4 AND user_id = $5 AND (queue_held = 0 OR queue_held_reason = $6)',
+        [reason, nowIso(), row.id, session.org.id, session.user.id, WORKTREE_SETUP_IN_PROGRESS_REASON],
+      )
+    }
     return {
       move,
       session,
       row,
       cwd: row.cwd,
+      hadPriorUserHold,
+      releaseWorktreeHold,
+      markWorktreeHoldFailed,
       assertAllowed,
       host: config ? openTerminalGitHost(config) : localGitHost,
       resolve: (path: string) =>
@@ -1541,27 +1572,26 @@ export function registerConversationRoutes(
     let holdAcquired = false
     try {
       target = await worktreeTarget(request)
-      await setConversationQueueHold(
-        db,
-        target.session.org.id,
-        target.session.user.id,
-        target.row.id,
-        true,
-        'worktree setup in progress',
-      )
-      holdAcquired = true
+      if (!target.hadPriorUserHold) {
+        await setConversationQueueHold(
+          db,
+          target.session.org.id,
+          target.session.user.id,
+          target.row.id,
+          true,
+          WORKTREE_SETUP_IN_PROGRESS_REASON,
+        )
+        holdAcquired = true
+      }
       const made = await addWorktree(target.host, target.cwd, newId().slice(0, 8), target.assertAllowed)
       deps.worktreeSetup?.clear(target.session.org.id, target.row.id)
       const resolvedPath = await target.resolve(made.path)
       await target.move(resolvedPath)
-      await setConversationQueueHold(
-        db,
-        target.session.org.id,
-        target.session.user.id,
-        target.row.id,
-        false,
-      )
-      holdAcquired = false
+      let releasedQueue = false
+      if (holdAcquired) {
+        releasedQueue = await target.releaseWorktreeHold()
+        holdAcquired = false
+      }
       const updated = rowToConversation(
         await requireCreatorConversationRow(
           db,
@@ -1570,19 +1600,14 @@ export function registerConversationRoutes(
           target.row.id,
         ),
       )
-      deps.onQueueReleased?.(target.row.id)
+      if (releasedQueue) {
+        deps.onQueueReleased?.(target.row.id)
+      }
       return reply.send(updated)
     } catch (err) {
       if (target && holdAcquired) {
         const detail = err instanceof Error ? err.message : String(err)
-        await setConversationQueueHold(
-          db,
-          target.session.org.id,
-          target.session.user.id,
-          target.row.id,
-          true,
-          `worktree setup failed: ${detail}`,
-        ).catch(() => undefined)
+        await target.markWorktreeHoldFailed(detail).catch(() => undefined)
       }
       return sendError(reply, err)
     }
@@ -2025,6 +2050,7 @@ export function registerConversationRoutes(
       if (switching && !hasModel && harness === 'opencode') {
         model = (await getOrgGovernancePolicy(db, session.org.id)).allowedModels?.[0] ?? null
       }
+      const updateModel = hasModel || switching
       const planMode = hasPlanMode ? parseConversationPlanMode(body.planMode) : row.plan_mode === 1
       const currentApprovalMode = storedApprovalMode(row.approval_mode)
       const approvalMode: ConversationApprovalMode = hasApprovalMode
@@ -2036,9 +2062,9 @@ export function registerConversationRoutes(
       const browserBridge = hasBrowserBridge
         ? parseConversationBrowserBridge(body.browserBridge)
         : row.browser_bridge === 1
-      if (computerUse || hasModel) {
+      if ((hasComputerUse && computerUse) || hasModel) {
         const governance = await getOrgGovernancePolicy(db, session.org.id)
-        if (computerUse && row.computer_use !== 1 && !governance.allowComputerUse) {
+        if (hasComputerUse && computerUse && row.computer_use !== 1 && !governance.allowComputerUse) {
           throw new ForbiddenError('computer use is disabled by workspace governance policy')
         }
         if (hasModel && governance.allowedModels && governance.allowedModels.length > 0) {
@@ -2052,7 +2078,7 @@ export function registerConversationRoutes(
           }
         }
       }
-      if (computerUse && row.computer_use !== 1) {
+      if (hasComputerUse && computerUse && row.computer_use !== 1) {
         const device = await loadDeviceForUse(db, session.org.id, session.user.id, row.device_id, 'full')
         if (device.kind !== 'open-terminal') {
           throw new BadRequestError('computer use is only supported on open-terminal devices')
@@ -2141,20 +2167,34 @@ export function registerConversationRoutes(
           : null
         : (row.enabled_connectors_json ?? null)
 
+      const titleChanged = hasTitle && title !== row.title
+      const modelChanged = updateModel && model !== row.model
+      const cwdChanged = hasCwd && cwd !== row.cwd
+      const planModeChanged = hasPlanMode && planMode !== (row.plan_mode === 1)
+      const approvalModeChanged = hasApprovalMode && approvalMode !== currentApprovalMode
+      const computerUseChanged = hasComputerUse && computerUse !== (row.computer_use === 1)
+      const browserBridgeChanged = hasBrowserBridge && browserBridge !== (row.browser_bridge === 1)
+      const enabledMcpsChanged =
+        hasEnabledMcps && enabledMcpServersJson !== (row.enabled_mcp_servers_json ?? null)
+      const enabledConnectorsChanged =
+        hasEnabledConnectors && enabledConnectorsJson !== (row.enabled_connectors_json ?? null)
+      const projectIdChanged = hasProjectId && projectId !== row.project_id
+
       if (
         !switching &&
-        title === row.title &&
-        model === row.model &&
-        cwd === row.cwd &&
-        planMode === (row.plan_mode === 1) &&
-        approvalMode === currentApprovalMode &&
-        computerUse === (row.computer_use === 1) &&
-        browserBridge === (row.browser_bridge === 1) &&
-        enabledMcpServersJson === (row.enabled_mcp_servers_json ?? null) &&
-        enabledConnectorsJson === (row.enabled_connectors_json ?? null) &&
-        projectId === row.project_id
+        !titleChanged &&
+        !modelChanged &&
+        !cwdChanged &&
+        !planModeChanged &&
+        !approvalModeChanged &&
+        !computerUseChanged &&
+        !browserBridgeChanged &&
+        !enabledMcpsChanged &&
+        !enabledConnectorsChanged &&
+        !projectIdChanged
       ) {
-        return reply.send(rowToConversation(row))
+        const latest = await requireConversationRow(db, session.org.id, row.id)
+        return reply.send(rowToConversation(latest))
       }
 
       const now = nowIso()
@@ -2163,28 +2203,57 @@ export function registerConversationRoutes(
         throw new ConflictError('cannot change the agent while a run is active')
       }
       if (switching) await noteAgentSwitch(db, row, harness)
+      // Atomically update ONLY the columns supplied in this PATCH (plus model
+      // when switching harnesses) so overlapping slow probes (e.g. remote cwd
+      // resolution) never overwrite concurrent planMode / approvalMode /
+      // computerUse / title updates committed in the meantime.
       await db.run(
-        'UPDATE conversations SET title = $1, model = $2, cwd = $3, plan_mode = $4, approval_mode = $5, computer_use = $6, browser_bridge = $7, enabled_mcp_servers_json = $8, enabled_connectors_json = $9, project_id = $10, updated_at = $11, harness = $14 WHERE id = $12 AND org_id = $13',
+        `UPDATE conversations
+            SET title = CASE WHEN $1 = 1 THEN $2 ELSE title END,
+                model = CASE WHEN $3 = 1 THEN $4 ELSE model END,
+                cwd = CASE WHEN $5 = 1 THEN $6 ELSE cwd END,
+                plan_mode = CASE WHEN $7 = 1 THEN $8 ELSE plan_mode END,
+                approval_mode = CASE WHEN $9 = 1 THEN $10 ELSE approval_mode END,
+                computer_use = CASE WHEN $11 = 1 THEN $12 ELSE computer_use END,
+                browser_bridge = CASE WHEN $13 = 1 THEN $14 ELSE browser_bridge END,
+                enabled_mcp_servers_json = CASE WHEN $15 = 1 THEN $16 ELSE enabled_mcp_servers_json END,
+                enabled_connectors_json = CASE WHEN $17 = 1 THEN $18 ELSE enabled_connectors_json END,
+                project_id = CASE WHEN $19 = 1 THEN $20 ELSE project_id END,
+                harness = CASE WHEN $21 = 1 THEN $22 ELSE harness END,
+                updated_at = $23
+          WHERE id = $24 AND org_id = $25 AND user_id = $26`,
         [
+          hasTitle ? 1 : 0,
           title,
+          updateModel ? 1 : 0,
           model,
+          hasCwd ? 1 : 0,
           cwd,
+          hasPlanMode ? 1 : 0,
           planMode ? 1 : 0,
+          hasApprovalMode ? 1 : 0,
           approvalMode,
+          hasComputerUse ? 1 : 0,
           computerUse ? 1 : 0,
+          hasBrowserBridge ? 1 : 0,
           browserBridge ? 1 : 0,
+          hasEnabledMcps ? 1 : 0,
           enabledMcpServersJson,
+          hasEnabledConnectors ? 1 : 0,
           enabledConnectorsJson,
+          hasProjectId ? 1 : 0,
           projectId,
+          hasHarness ? 1 : 0,
+          harness,
           now,
           row.id,
           session.org.id,
-          harness,
+          session.user.id,
         ],
       )
       // What was allowed for one agent's tools is not allowed for another's.
       if (switching) deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
-      if (hasEnabledConnectors && enabledConnectorsJson !== (row.enabled_connectors_json ?? null)) {
+      if (enabledConnectorsChanged) {
         const previous = parseStoredEnabledConnectors(row.enabled_connectors_json)
         const nextSet = new Set(parseStoredEnabledConnectors(enabledConnectorsJson))
         if (previous.some((key) => !nextSet.has(key))) {
@@ -2203,31 +2272,31 @@ export function registerConversationRoutes(
       // call already held open for approval doesn't sit there until its
       // timeout, or dispatch on an answer given before the owner
       // changed their mind.
-      if (!computerUse && row.computer_use === 1) {
+      if (hasComputerUse && !computerUse) {
         revokeComputerUseGrantsForConversation(session.org.id, row.id)
-      } else if (planMode && row.plan_mode !== 1) {
+      } else if (hasPlanMode && planMode && row.plan_mode !== 1) {
         interruptComputerUseForPlanMode(session.org.id, row.id)
       }
-      if (!browserBridge && row.browser_bridge === 1) {
+      if (hasBrowserBridge && !browserBridge) {
         revokeBrowserBridgeForConversation(session.org.id, row.id)
-      } else if (planMode && row.plan_mode !== 1) {
+      } else if (hasPlanMode && planMode && row.plan_mode !== 1) {
         interruptBrowserBridgeForPlanMode(session.org.id, row.id)
       }
-      if (planMode && row.plan_mode !== 1) {
+      if (hasPlanMode && planMode && row.plan_mode !== 1) {
         revokeCadMcpGrantsForConversation(session.org.id, row.id)
         deps.chatSubscribers?.clearConversationAllowlist?.(session.org.id, row.id)
       }
       const runtimeConfigChanged =
         switching ||
-        model !== row.model ||
-        cwd !== row.cwd ||
-        planMode !== (row.plan_mode === 1) ||
-        approvalMode !== currentApprovalMode ||
-        computerUse !== (row.computer_use === 1) ||
-        browserBridge !== (row.browser_bridge === 1) ||
-        enabledMcpServersJson !== (row.enabled_mcp_servers_json ?? null) ||
-        enabledConnectorsJson !== (row.enabled_connectors_json ?? null) ||
-        projectId !== row.project_id
+        modelChanged ||
+        cwdChanged ||
+        planModeChanged ||
+        approvalModeChanged ||
+        computerUseChanged ||
+        browserBridgeChanged ||
+        enabledMcpsChanged ||
+        enabledConnectorsChanged ||
+        projectIdChanged
       if (runtimeConfigChanged) {
         await deps.acpSessionPool?.disposeForConversation(session.org.id, row.id)
       }
@@ -2238,15 +2307,15 @@ export function registerConversationRoutes(
         targetType: 'conversation',
         targetId: row.id,
         metadata: {
-          ...(title !== row.title ? { titleChanged: true } : {}),
+          ...(titleChanged ? { titleChanged: true } : {}),
           ...(switching ? { harness } : {}),
-          ...(model !== row.model ? { model } : {}),
-          ...(cwd !== row.cwd ? { cwd } : {}),
-          ...(planMode !== (row.plan_mode === 1) ? { planMode } : {}),
-          ...(approvalMode !== currentApprovalMode ? { approvalMode } : {}),
-          ...(computerUse !== (row.computer_use === 1) ? { computerUse } : {}),
-          ...(browserBridge !== (row.browser_bridge === 1) ? { browserBridge } : {}),
-          ...(projectId !== row.project_id ? { projectId } : {}),
+          ...(modelChanged ? { model } : {}),
+          ...(cwdChanged ? { cwd } : {}),
+          ...(planModeChanged ? { planMode } : {}),
+          ...(approvalModeChanged ? { approvalMode } : {}),
+          ...(computerUseChanged ? { computerUse } : {}),
+          ...(browserBridgeChanged ? { browserBridge } : {}),
+          ...(projectIdChanged ? { projectId } : {}),
         },
         ip: clientIp(request),
       })
