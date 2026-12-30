@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
-  parseCsv,
   parseSheetRangeRef,
-  serializeCsv,
   type ArtifactComment,
   type ArtifactCommentAnchorKind,
   type Device,
@@ -50,11 +48,7 @@ import {
   type LiveArtifactPresenceCursor,
   type PptxExportTheme,
 } from '../artifact-collab-client.js'
-import {
-  parseMultiSheetWorkbook,
-  replaceSheetInWorkbook,
-  serializeMultiSheetWorkbook,
-} from '../multi-sheet.js'
+import { applySheetCellUpdatePreservingStyles } from '../rich-sheet-model.js'
 import '../styles/artifacts-studio.css'
 import {
   ArtifactCollabBar,
@@ -69,7 +63,7 @@ import {
   type VisualPinAnchor,
   type VisualPinMarker,
 } from '../artifact-studio.js'
-import { type SlideCommentAnchor } from '../chat-artifact-collab.js'
+import { parseSlideAnchor, type SlideCommentAnchor } from '../chat-artifact-collab.js'
 import {
   DocumentView,
   InteractiveAppView,
@@ -675,26 +669,8 @@ function CreateArtifactForm({
 type EditMode = 'source' | 'preview' | 'split'
 
 function applyCellUpdateToCsv(csv: string, row: number, col: number, value: string): string {
-  const safeRow = Number.isSafeInteger(row) && row >= 0 && row < 10_000 ? Math.trunc(row) : -1
-  const safeCol = Number.isSafeInteger(col) && col >= 0 && col < 1_000 ? Math.trunc(col) : -1
-  if (safeRow < 0 || safeCol < 0) return csv
   try {
-    const wb = parseMultiSheetWorkbook(csv)
-    const targetSheet = wb.sheets[0]
-    if (!targetSheet) return csv
-    const grid = parseCsv(targetSheet.csv).map((r) => [...r])
-    while (grid.length <= safeRow) grid.push([])
-    const colWidth = Math.max(safeCol + 1, grid.reduce((max, r) => Math.max(max, r.length), 0))
-    const nextGrid = grid.map((r, rIdx) => {
-      const padded =
-        r.length < colWidth ? [...r, ...Array<string>(colWidth - r.length).fill('')] : r
-      if (rIdx !== safeRow) return padded
-      return padded.map((cell, cIdx) => (cIdx === safeCol ? value : cell))
-    })
-    const nextCsv = serializeCsv(nextGrid)
-    return wb.format === 'single'
-      ? nextCsv
-      : serializeMultiSheetWorkbook(replaceSheetInWorkbook(wb, 0, nextCsv))
+    return applySheetCellUpdatePreservingStyles(csv, row, col, value)
   } catch {
     return csv
   }
@@ -757,6 +733,7 @@ function ArtifactDetail({
   const [highlightModel3dAnchor, setHighlightModel3dAnchor] = useState<string | null>(null)
   const [highlightModel3dNonce, setHighlightModel3dNonce] = useState(0)
   const [highlightAppPinRef, setHighlightAppPinRef] = useState<string | null>(null)
+  const [jumpToSlide, setJumpToSlide] = useState<{ index: number; nonce: number } | null>(null)
 
   const wsRef = useRef<WebSocket | null>(null)
   const collabRevisionRef = useRef<number>(initialDetail?.currentVersion ?? 1)
@@ -931,10 +908,11 @@ function ArtifactDetail({
           }
           if (frame.type === 'cell.updated') {
             collabRevisionRef.current = frame.revision
+            const fromSelf = frame.clientId === collabClientIdRef.current && !frame.isAi
             setDetail((prev) => {
               if (!prev || prev.kind !== 'sheet') return prev
               const nextCsv = applyCellUpdateToCsv(prev.content, frame.row, frame.col, frame.value)
-              if (viewVersionRef.current === null) {
+              if (!fromSelf && viewVersionRef.current === null) {
                 setViewContent(nextCsv)
               }
               return { ...prev, content: nextCsv }
@@ -1562,8 +1540,13 @@ function ArtifactDetail({
     } else if (anchorKind === 'model3d_point' && anchorRef) {
       setHighlightModel3dAnchor(anchorRef)
       setHighlightModel3dNonce((n) => n + 1)
-    } else if (anchorRef && parseVisualPinAnchor(anchorRef)) {
-      setHighlightAppPinRef(anchorRef)
+    } else if (anchorRef) {
+      const slideIdx = parseSlideAnchor(anchorRef)
+      if (slideIdx !== null) {
+        setJumpToSlide((prev) => ({ index: slideIdx, nonce: (prev?.nonce ?? 0) + 1 }))
+      } else if (parseVisualPinAnchor(anchorRef)) {
+        setHighlightAppPinRef(anchorRef)
+      }
     }
   }
 
@@ -1977,6 +1960,10 @@ function ArtifactDetail({
                         setDetail(updated)
                         setViewVersion(null)
                         setViewContent(updated.content)
+                        collabRevisionRef.current = Math.max(
+                          collabRevisionRef.current,
+                          updated.currentVersion,
+                        )
                         onChanged()
                       }
                     : undefined
@@ -1992,6 +1979,10 @@ function ArtifactDetail({
                         setDetail(updated)
                         setViewVersion(null)
                         setViewContent(updated.content)
+                        collabRevisionRef.current = Math.max(
+                          collabRevisionRef.current,
+                          updated.currentVersion,
+                        )
                         onChanged()
                       }
                     : undefined
@@ -2029,6 +2020,8 @@ function ArtifactDetail({
                 highlightSheetRange={highlightSheetRange}
                 highlightModel3dAnchor={highlightModel3dAnchor}
                 highlightModel3dNonce={highlightModel3dNonce}
+                jumpToSlideIndex={jumpToSlide?.index ?? null}
+                jumpToSlideNonce={jumpToSlide?.nonce ?? 0}
               />
             </div>
           )}
@@ -2187,6 +2180,8 @@ function KindView({
   highlightSheetRange = null,
   highlightModel3dAnchor = null,
   highlightModel3dNonce = 0,
+  jumpToSlideIndex = null,
+  jumpToSlideNonce = 0,
 }: {
   kind: RichArtifactKind
   artifactId?: string
@@ -2219,6 +2214,8 @@ function KindView({
   highlightSheetRange?: { startRow: number; startCol: number; endRow: number; endCol: number } | null
   highlightModel3dAnchor?: string | null
   highlightModel3dNonce?: number
+  jumpToSlideIndex?: number | null
+  jumpToSlideNonce?: number
 }) {
   if (kind === 'document') {
     return (
@@ -2287,6 +2284,8 @@ function KindView({
       remotePeers={remotePeers}
       onCursorChange={onCursorChange}
       onRequestComment={onRequestSlideComment}
+      jumpToSlideIndex={jumpToSlideIndex}
+      jumpToSlideNonce={jumpToSlideNonce}
     />
   )
 }

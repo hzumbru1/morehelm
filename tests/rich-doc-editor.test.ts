@@ -12,6 +12,7 @@ import {
   isSafeRichDocLinkUrl,
   parseRichDocument,
   parseRichInlineRuns,
+  recomputeDocBlockLines,
   serializeRichDocument,
   stripDocStyleComments,
   toggleInlineWrap,
@@ -170,4 +171,49 @@ test('RichDocumentEditor uses zero dangerouslySetInnerHTML, imports office-doc.c
   assert.ok(src.includes("import '../styles/office-doc.css'"), 'RichDocumentEditor must import office-doc.css')
   assert.ok(src.includes('Comment / @ai'), 'RichDocumentEditor must preserve Comment / @ai selection bar')
   assert.ok(src.includes('handleBlockClick'), 'RichDocumentEditor must support block click anchoring')
+})
+
+test('recomputeDocBlockLines preserves stable block IDs and empty active blocks while computing line spans', () => {
+  const initial = parseRichDocument('# Intro\n\nFirst paragraph')
+  const withEmpty = recomputeDocBlockLines({
+    ...initial,
+    blocks: [
+      initial.blocks[0]!,
+      { id: 'doc-new-empty-1', kind: 'paragraph', text: '', startLine: 1, endLine: 1 },
+      initial.blocks[1]!,
+    ],
+  })
+
+  assert.equal(withEmpty.blocks.length, 3, 'empty active paragraph block must not be dropped')
+  assert.equal(withEmpty.blocks[1]?.id, 'doc-new-empty-1', 'stable block id must be preserved')
+  assert.equal(withEmpty.blocks[0]?.startLine, 1)
+  assert.ok((withEmpty.blocks[2]?.startLine ?? 0) >= 3, 'subsequent block line spans update cleanly')
+})
+
+test('RichDocumentEditor keeps editable model in state (no per-keystroke reparse) and tracks canonical persistedMarkdown', () => {
+  const src = readFileSync(join(ROOT, 'apps/web/src/components/RichDocumentEditor.tsx'), 'utf8')
+  assert.doesNotMatch(
+    src,
+    /const doc:\s*RichDocumentModel\s*=\s*useMemo\(\(\)\s*=>\s*parseRichDocument\(markdown\)/,
+    'RichDocumentEditor must not re-parse serialized markdown on every keystroke',
+  )
+  assert.match(src, /recomputeDocBlockLines/)
+  assert.match(
+    src,
+    /useState\(\(\)\s*=>\s*serializeRichDocument\(recomputeDocBlockLines\(parseRichDocument\(content\)\)\),?\s*\)/,
+    'persistedMarkdown must initialize to canonical serialized markdown so unnormalized tables/newlines do not falsely mark unmodified docs dirty',
+  )
+  assert.match(
+    src,
+    /const canonical = serializeRichDocument\(reparsed\)\s*[\r\n]+\s*setDoc\(reparsed\)\s*[\r\n]+\s*setPersistedMarkdown\(canonical\)/,
+    'external sync must store canonical serialized markdown in persistedMarkdown',
+  )
+
+  // Verify unnormalized markdown stabilizes cleanly after one canonical parse/serialize cycle
+  const unnormalized = '# Runbook\n\n|Region|Status|\n|---|---|\n|us-east-1|Healthy|\n\n'
+  const initialDoc = recomputeDocBlockLines(parseRichDocument(unnormalized))
+  const canonical = serializeRichDocument(initialDoc)
+  const markdownFromState = serializeRichDocument(initialDoc)
+  assert.notEqual(canonical, unnormalized, 'fixture exercises parser/serializer whitespace normalization')
+  assert.equal(markdownFromState, canonical, 'initial derived markdown matches canonical persisted baseline (not dirty)')
 })

@@ -135,6 +135,10 @@ interface CollabRoom {
   cellStamps: Map<string, CellLwwStamp>
   /** Parsed sheet grid mirror kept in sync with `content` when kind === 'sheet'. */
   sheetGrid: string[][]
+  /** Preserved trailing `<!-- morehelm-sheet-style: {...} -->` comment for styled sheets. */
+  sheetTrailer: string
+  /** Preserved multi-sheet workbook structure (single CSV, delimited `--- sheet: Name ---`, or JSON). */
+  sheetWorkbook: ParsedSheetCollabWorkbook
   peers: Map<string, RoomPeer>
   /** Virtual AI co-editor sessions active in this room (never hold a WebSocket). */
   aiPeers: Map<string, RoomAiPeer>
@@ -236,6 +240,210 @@ function safeCloseSocket(socket: WebSocket, code: number, reason: string): void 
   }
 }
 
+const SHEET_STYLE_PREFIX = '<!-- morehelm-sheet-style:'
+const SHEET_STYLE_SUFFIX = '-->'
+const MAX_SHEET_STYLE_BYTES = 256 * 1024
+
+interface ParsedSheetCollabWorkbook {
+  format: 'single' | 'delimited' | 'json'
+  sheets: Array<{ name: string; csv: string }>
+}
+
+/** Linear-time split of trailing `<!-- morehelm-sheet-style: {...} -->` preserving exact trailer bytes. */
+function splitSheetStyleTrailerRaw(content: string): { body: string; trailer: string } {
+  let end = content.length
+  while (
+    end > 0 &&
+    (content[end - 1] === ' ' ||
+      content[end - 1] === '\t' ||
+      content[end - 1] === '\n' ||
+      content[end - 1] === '\r')
+  ) {
+    end -= 1
+  }
+  if (end < SHEET_STYLE_PREFIX.length + SHEET_STYLE_SUFFIX.length) {
+    return { body: content, trailer: '' }
+  }
+  if (content.slice(end - SHEET_STYLE_SUFFIX.length, end) !== SHEET_STYLE_SUFFIX) {
+    return { body: content, trailer: '' }
+  }
+  const start = content.lastIndexOf(SHEET_STYLE_PREFIX, end - SHEET_STYLE_SUFFIX.length)
+  if (start === -1) return { body: content, trailer: '' }
+  const jsonText = content
+    .slice(start + SHEET_STYLE_PREFIX.length, end - SHEET_STYLE_SUFFIX.length)
+    .trim()
+  if (jsonText.length === 0 || jsonText.length > MAX_SHEET_STYLE_BYTES) {
+    return { body: content, trailer: '' }
+  }
+  try {
+    const parsed = JSON.parse(jsonText) as { v?: unknown; sheets?: unknown }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== 1) {
+      return { body: content, trailer: '' }
+    }
+    if (!parsed.sheets || typeof parsed.sheets !== 'object' || Array.isArray(parsed.sheets)) {
+      return { body: content, trailer: '' }
+    }
+  } catch {
+    return { body: content, trailer: '' }
+  }
+  let bodyEnd = start
+  if (bodyEnd > 0 && content[bodyEnd - 1] === '\n') bodyEnd -= 1
+  if (bodyEnd > 0 && content[bodyEnd - 1] === '\r') bodyEnd -= 1
+  return {
+    body: content.slice(0, bodyEnd),
+    trailer: content.slice(start, end),
+  }
+}
+
+function reattachSheetStyleTrailerRaw(body: string, trailer: string): string {
+  if (!trailer) return body
+  const sep = body.endsWith('\n') || body.length === 0 ? '' : '\n'
+  return `${body}${sep}${trailer}`
+}
+
+function parseSheetDelimiterHeader(line: string): string | null {
+  if (line.length > 200) return null
+  const trimmed = line.trim()
+  if (trimmed.length < 10 || !trimmed.startsWith('---') || !trimmed.endsWith('---')) return null
+  let start = 0
+  while (start < trimmed.length && trimmed[start] === '-') start += 1
+  let end = trimmed.length
+  while (end > start && trimmed[end - 1] === '-') end -= 1
+  const inner = trimmed.slice(start, end).trim()
+  if (inner.length < 6 || inner.slice(0, 6).toLowerCase() !== 'sheet:') return null
+  return inner.slice(6).trim()
+}
+
+function trimEdgeBlankLines(lines: string[]): string {
+  let first = 0
+  let last = lines.length - 1
+  while (first <= last && lines[first]!.trim() === '') first += 1
+  while (last >= first && lines[last]!.trim() === '') last -= 1
+  if (first > last) return ''
+  return lines.slice(first, last + 1).join('\n')
+}
+
+function parseSheetCollabState(content: string): {
+  workbook: ParsedSheetCollabWorkbook
+  grid: string[][]
+  trailer: string
+} {
+  const { body, trailer } = splitSheetStyleTrailerRaw(content)
+  const trimmed = body.trim()
+
+  // JSON workbook
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { sheets?: Array<{ name?: unknown; csv?: unknown; rows?: unknown }> }
+      if (parsed && Array.isArray(parsed.sheets) && parsed.sheets.length > 0) {
+        const sheets: Array<{ name: string; csv: string }> = []
+        for (let i = 0; i < parsed.sheets.length; i += 1) {
+          const entry = parsed.sheets[i]
+          if (!entry || typeof entry !== 'object') continue
+          const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : `Sheet ${i + 1}`
+          let csv = ''
+          if (typeof entry.csv === 'string') {
+            csv = entry.csv
+          } else if (Array.isArray(entry.rows)) {
+            const rows = entry.rows
+              .filter((r): r is unknown[] => Array.isArray(r))
+              .map((r) => r.map((v) => (v === null || v === undefined ? '' : String(v))))
+            csv = serializeCsv(rows)
+          }
+          sheets.push({ name, csv })
+        }
+        if (sheets.length > 0) {
+          return {
+            workbook: { format: 'json', sheets },
+            grid: buildSheetGrid(sheets[0]!.csv),
+            trailer,
+          }
+        }
+      }
+    } catch {
+      // Fall through to CSV/delimited
+    }
+  }
+
+  // Delimited multi-sheet workbook (`--- sheet: Name ---`)
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  const sections: Array<{ name: string; lines: string[] }> = []
+  let current: { name: string; lines: string[] } | null = null
+  const preamble: string[] = []
+  let hasDelimiter = false
+
+  for (const line of lines) {
+    const header = parseSheetDelimiterHeader(line)
+    if (header !== null) {
+      hasDelimiter = true
+      if (current) sections.push(current)
+      else if (preamble.some((l) => l.trim() !== '')) {
+        sections.push({ name: 'Sheet 1', lines: preamble.slice() })
+      }
+      current = { name: header || `Sheet ${sections.length + 1}`, lines: [] }
+    } else if (current) {
+      current.lines.push(line)
+    } else {
+      preamble.push(line)
+    }
+  }
+  if (current) sections.push(current)
+
+  if (hasDelimiter && sections.length > 0) {
+    const sheets = sections.map((s) => ({ name: s.name, csv: trimEdgeBlankLines(s.lines) }))
+    return {
+      workbook: { format: 'delimited', sheets },
+      grid: buildSheetGrid(sheets[0]!.csv),
+      trailer,
+    }
+  }
+
+  return {
+    workbook: { format: 'single', sheets: [{ name: 'Sheet 1', csv: body }] },
+    grid: buildSheetGrid(body),
+    trailer,
+  }
+}
+
+function serializeSheetCollabState(
+  workbook: ParsedSheetCollabWorkbook,
+  trailer: string,
+  nextGrid: string[][],
+  sheetIndex = 0,
+): { content: string; workbook: ParsedSheetCollabWorkbook } {
+  const updatedCsv = serializeCsv(nextGrid)
+  const clampedIdx = Math.max(0, Math.min(sheetIndex, Math.max(0, workbook.sheets.length - 1)))
+  const nextSheets =
+    workbook.sheets.length > 0
+      ? workbook.sheets.map((s, idx) => (idx === clampedIdx ? { ...s, csv: updatedCsv } : s))
+      : [{ name: 'Sheet 1', csv: updatedCsv }]
+  const nextWorkbook: ParsedSheetCollabWorkbook = {
+    format: workbook.format,
+    sheets: nextSheets,
+  }
+
+  let body: string
+  if (nextWorkbook.format === 'single' && nextSheets.length === 1) {
+    body = updatedCsv
+  } else if (nextWorkbook.format === 'json') {
+    body = JSON.stringify({ sheets: nextSheets }, null, 2)
+  } else {
+    body = nextSheets.map((s) => `--- sheet: ${s.name} ---\n${s.csv}`).join('\n')
+  }
+  return {
+    content: reattachSheetStyleTrailerRaw(body, trailer),
+    workbook: nextWorkbook,
+  }
+}
+
+function syncRoomSheetState(room: CollabRoom, content: string): void {
+  if (room.kind !== 'sheet') return
+  const parsed = parseSheetCollabState(content)
+  room.sheetGrid = parsed.grid
+  room.sheetTrailer = parsed.trailer
+  room.sheetWorkbook = parsed.workbook
+}
+
 function buildSheetGrid(content: string): string[][] {
   try {
     return parseCsv(content)
@@ -313,6 +521,14 @@ export class ArtifactCollabHub {
     const key = this.roomKey(input.orgId, input.artifactId)
     let room = this.rooms.get(key)
     if (!room) {
+      const sheetState =
+        input.kind === 'sheet'
+          ? parseSheetCollabState(input.content)
+          : {
+              grid: [],
+              trailer: '',
+              workbook: { format: 'single' as const, sheets: [] },
+            }
       room = {
         key,
         orgId: input.orgId,
@@ -326,7 +542,9 @@ export class ArtifactCollabHub {
         lastEditorUserId: null,
         history: new Map(),
         cellStamps: new Map(),
-        sheetGrid: input.kind === 'sheet' ? buildSheetGrid(input.content) : [],
+        sheetGrid: sheetState.grid,
+        sheetTrailer: sheetState.trailer,
+        sheetWorkbook: sheetState.workbook,
         peers: new Map(),
         aiPeers: new Map(),
         checkpointTimer: null,
@@ -343,7 +561,7 @@ export class ArtifactCollabHub {
         room.revision = Math.max(room.revision + 1, input.persistedVersion)
         room.content = input.content
         if (room.kind === 'sheet') {
-          room.sheetGrid = buildSheetGrid(input.content)
+          syncRoomSheetState(room, input.content)
           room.cellStamps.clear()
         }
         recordRevisionHistory(room, room.revision, room.content)
@@ -654,12 +872,18 @@ export class ArtifactCollabHub {
         nextGrid[cell.row]![cell.col] = cell.value
       }
 
-      const nextCsv = validateRichArtifactContent('sheet', serializeCsv(nextGrid))
+      const serializedSheet = serializeSheetCollabState(
+        room.sheetWorkbook,
+        room.sheetTrailer,
+        nextGrid,
+      )
+      const nextCsv = validateRichArtifactContent('sheet', serializedSheet.content)
       if (input.validateContent) {
         await input.validateContent(nextCsv)
       }
 
       room.sheetGrid = nextGrid
+      room.sheetWorkbook = serializedSheet.workbook
       room.content = nextCsv
       room.dirty = true
       room.lastEditorUserId = aiPeer.actorUserId
@@ -764,7 +988,7 @@ export class ArtifactCollabHub {
       if (nextContent !== room.content) {
         room.content = nextContent
         if (room.kind === 'sheet') {
-          room.sheetGrid = buildSheetGrid(nextContent)
+          syncRoomSheetState(room, nextContent)
           room.cellStamps.clear()
         }
         room.revision += 1
@@ -805,7 +1029,7 @@ export class ArtifactCollabHub {
       if (nextContent !== room.content) {
         room.content = nextContent
         if (room.kind === 'sheet') {
-          room.sheetGrid = buildSheetGrid(nextContent)
+          syncRoomSheetState(room, nextContent)
           room.cellStamps.clear()
         }
         room.revision += 1
@@ -1013,13 +1237,19 @@ export class ArtifactCollabHub {
     }
     nextGrid[input.row]![input.col] = input.value
 
-    const nextCsv = serializeCsv(nextGrid)
+    const serializedSheet = serializeSheetCollabState(
+      room.sheetWorkbook,
+      room.sheetTrailer,
+      nextGrid,
+    )
+    const nextCsv = serializedSheet.content
     if (nextCsv.length > MAX_RICH_ARTIFACT_CONTENT_LENGTH) {
       sendFrame(peer.socket, { type: 'error', message: 'sheet exceeds maximum content length' })
       return
     }
 
     room.sheetGrid = nextGrid
+    room.sheetWorkbook = serializedSheet.workbook
     room.content = nextCsv
     room.revision += 1
     room.dirty = true
@@ -1143,7 +1373,7 @@ export class ArtifactCollabHub {
 
     room.content = nextContent
     if (room.kind === 'sheet') {
-      room.sheetGrid = buildSheetGrid(nextContent)
+      syncRoomSheetState(room, nextContent)
       room.cellStamps.clear()
     }
     room.revision += 1
@@ -1225,7 +1455,7 @@ export class ArtifactCollabHub {
     room.dirty = false
     room.lastEditorUserId = updatedBy
     if (room.kind === 'sheet') {
-      room.sheetGrid = buildSheetGrid(content)
+      syncRoomSheetState(room, content)
       room.cellStamps.clear()
     }
     recordRevisionHistory(room, room.revision, room.content)

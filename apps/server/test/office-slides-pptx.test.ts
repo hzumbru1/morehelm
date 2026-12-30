@@ -118,4 +118,24 @@ describe('office-slides-pptx styled native PowerPoint export', () => {
     expect(notes1).toContain('Open with the live editing demo &amp; Q&amp;A.')
     expect(notes2).toContain('&lt;safe&gt; &amp; &quot;quoted&quot;')
   })
+
+  it('exports <u>underline</u> as real DrawingML u="sng" formatting without leaking literal <u> tags', async () => {
+    const markdown = [
+      '# <u>Underlined</u> & **Bold** Title',
+      '',
+      '- Emphasize <u>key SLA</u> and ~~legacy~~ items',
+    ].join('\n')
+
+    const buffer = await slidesToPptx(markdown, 'Underline Deck', { theme: 'dark' })
+    const files = unzipEntries(buffer)
+    const slide1 = files.get('ppt/slides/slide1.xml') ?? ''
+
+    expect(slide1).toContain('u="sng"')
+    expect(slide1).toContain('strike="sngStrike"')
+    expect(slide1).toContain('Underlined')
+    expect(slide1).toContain('key SLA')
+    expect(slide1).not.toContain('&lt;u&gt;')
+    expect(slide1).not.toContain('&lt;/u&gt;')
+    expect(slide1).not.toContain('~~legacy~~')
+  })
 })

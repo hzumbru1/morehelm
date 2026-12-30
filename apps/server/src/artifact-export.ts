@@ -195,6 +195,8 @@ export interface InlineRun {
   text: string
   bold?: boolean
   italic?: boolean
+  underline?: boolean
+  strike?: boolean
   code?: boolean
 }
 
@@ -203,14 +205,31 @@ type InlineToken =
   | { type: 'code'; text: string }
   | { type: 'bold'; text: string }
   | { type: 'italic'; text: string }
+  | { type: 'underline'; text: string }
+  | { type: 'strike'; text: string }
+  | { type: 'highlight'; text: string }
+  | { type: 'color'; text: string }
+  | { type: 'hl'; text: string }
   | { type: 'link'; label: string; href: string }
 
-const MAX_INLINE_DEPTH = 4
+const MAX_INLINE_DEPTH = 6
+const VALID_INLINE_TEXT_COLORS = new Set([
+  'default',
+  'muted',
+  'accent',
+  'blue',
+  'green',
+  'amber',
+  'red',
+  'purple',
+])
+const VALID_INLINE_HIGHLIGHTS = new Set(['none', 'yellow', 'green', 'blue', 'pink', 'purple'])
 
 /**
- * Strict O(N) inline markdown scanner (code, bold, italic, links).
+ * Strict O(N) inline markdown scanner (code, bold, italic, underline, strike,
+ * highlight, semantic [color:...]/[hl:...], and links).
  * Uses monotonic forward-scan cursors so adversarial unmatched markers
- * (e.g. repeated `[` or `[a](`) never trigger quadratic backtracking.
+ * (e.g. repeated `[` or `<u>` or `[color:blue]`) never trigger quadratic backtracking.
  */
 function scanInlineTokens(text: string): InlineToken[] {
   const tokens: InlineToken[] = []
@@ -225,6 +244,11 @@ function scanInlineTokens(text: string): InlineToken[] {
   let nextCloseBracket = -2
   let nextCloseParen = -2
   let nextWhitespace = -2
+  let nextCloseUnderline = -2
+  let nextStrike = -2
+  let nextHighlight = -2
+  let nextColorClose = -2
+  let nextHlClose = -2
 
   const findAfter = (cursor: number, needle: string, from: number): number => {
     if (cursor === -1) return -1
@@ -282,7 +306,65 @@ function scanInlineTokens(text: string): InlineToken[] {
           }
         }
       }
+    } else if (ch === '<' && text.startsWith('<u>', i)) {
+      nextCloseUnderline = findAfter(nextCloseUnderline, '</u>', i + 3)
+      if (nextCloseUnderline > i + 3) {
+        flushPlain(i)
+        tokens.push({ type: 'underline', text: text.slice(i + 3, nextCloseUnderline) })
+        i = nextCloseUnderline + 4
+        plainStart = i
+        continue
+      }
+    } else if (ch === '~' && i + 1 < len && text[i + 1] === '~') {
+      nextStrike = findAfter(nextStrike, '~~', i + 2)
+      if (nextStrike > i + 2) {
+        flushPlain(i)
+        tokens.push({ type: 'strike', text: text.slice(i + 2, nextStrike) })
+        i = nextStrike + 2
+        plainStart = i
+        continue
+      }
+    } else if (ch === '=' && i + 1 < len && text[i + 1] === '=') {
+      nextHighlight = findAfter(nextHighlight, '==', i + 2)
+      if (nextHighlight > i + 2) {
+        flushPlain(i)
+        tokens.push({ type: 'highlight', text: text.slice(i + 2, nextHighlight) })
+        i = nextHighlight + 2
+        plainStart = i
+        continue
+      }
     } else if (ch === '[') {
+      if (text.startsWith('[color:', i)) {
+        const closeTagBracket = text.indexOf(']', i + 7)
+        if (closeTagBracket > i + 7 && closeTagBracket - (i + 7) <= 16) {
+          const colorToken = text.slice(i + 7, closeTagBracket)
+          if (VALID_INLINE_TEXT_COLORS.has(colorToken)) {
+            nextColorClose = findAfter(nextColorClose, '[/color]', closeTagBracket + 1)
+            if (nextColorClose > closeTagBracket + 1) {
+              flushPlain(i)
+              tokens.push({ type: 'color', text: text.slice(closeTagBracket + 1, nextColorClose) })
+              i = nextColorClose + '[/color]'.length
+              plainStart = i
+              continue
+            }
+          }
+        }
+      } else if (text.startsWith('[hl:', i)) {
+        const closeTagBracket = text.indexOf(']', i + 4)
+        if (closeTagBracket > i + 4 && closeTagBracket - (i + 4) <= 16) {
+          const hlToken = text.slice(i + 4, closeTagBracket)
+          if (VALID_INLINE_HIGHLIGHTS.has(hlToken)) {
+            nextHlClose = findAfter(nextHlClose, '[/hl]', closeTagBracket + 1)
+            if (nextHlClose > closeTagBracket + 1) {
+              flushPlain(i)
+              tokens.push({ type: 'hl', text: text.slice(closeTagBracket + 1, nextHlClose) })
+              i = nextHlClose + '[/hl]'.length
+              plainStart = i
+              continue
+            }
+          }
+        }
+      }
       nextCloseBracket = findAfter(nextCloseBracket, ']', i + 1)
       if (nextCloseBracket !== -1 && nextCloseBracket + 1 < len && text[nextCloseBracket + 1] === '(') {
         nextOpenBracket = findAfter(nextOpenBracket, '[', i + 1)
@@ -312,7 +394,7 @@ function scanInlineTokens(text: string): InlineToken[] {
   return tokens
 }
 
-/** Parse inline markdown into styled runs (bounded recursion for bold/italic bodies). */
+/** Parse inline markdown into styled runs (bounded recursion for nested styles). */
 export function parseInline(text: string, depth = 0): InlineRun[] {
   if (depth >= MAX_INLINE_DEPTH) return text.length > 0 ? [{ text }] : []
   const runs: InlineRun[] = []
@@ -325,6 +407,12 @@ export function parseInline(text: string, depth = 0): InlineRun[] {
       runs.push(...parseInline(token.text, depth + 1).map((run) => ({ ...run, bold: true })))
     } else if (token.type === 'italic') {
       runs.push(...parseInline(token.text, depth + 1).map((run) => ({ ...run, italic: true })))
+    } else if (token.type === 'underline') {
+      runs.push(...parseInline(token.text, depth + 1).map((run) => ({ ...run, underline: true })))
+    } else if (token.type === 'strike') {
+      runs.push(...parseInline(token.text, depth + 1).map((run) => ({ ...run, strike: true })))
+    } else if (token.type === 'highlight' || token.type === 'color' || token.type === 'hl') {
+      runs.push(...parseInline(token.text, depth + 1))
     } else {
       runs.push({ text: token.label })
     }
@@ -339,7 +427,15 @@ export function inlineToPlainText(text: string, depth = 0): string {
   for (const token of scanInlineTokens(text)) {
     if (token.type === 'text' || token.type === 'code') {
       parts.push(token.text)
-    } else if (token.type === 'bold' || token.type === 'italic') {
+    } else if (
+      token.type === 'bold' ||
+      token.type === 'italic' ||
+      token.type === 'underline' ||
+      token.type === 'strike' ||
+      token.type === 'highlight' ||
+      token.type === 'color' ||
+      token.type === 'hl'
+    ) {
       parts.push(inlineToPlainText(token.text, depth + 1))
     } else {
       const label = inlineToPlainText(token.label, depth + 1)
@@ -634,7 +730,7 @@ function renderPdfNote(doc: PDFKit.PDFDocument, note: string | null): void {
   if (note) doc.font('Helvetica-Oblique').fontSize(10).text(note, { lineGap: 2 })
 }
 
-/** Render markdown content as a PDF document (flowing pages). */
+/** Render markdown content as a PDF document (flowing pages), stripping Rich Doc metadata. */
 export function markdownToPdf(content: string): Promise<Buffer> {
   return withExportSlot(() => new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 56 })
@@ -643,13 +739,24 @@ export function markdownToPdf(content: string): Promise<Buffer> {
     doc.on('end', () => resolve(Buffer.concat(chunks)))
     doc.on('error', reject)
     const render = new ExportRenderBudget()
-    renderBlocksToPdf(doc, render.take(parseMarkdownBlocks(content)), DOCUMENT_STYLE, new ExportTableBudget())
+    const parsedDoc = parseDocxStyleDocument(content)
+    const pdfBlocks: MdBlock[] = parsedDoc.blocks.map((block): MdBlock => {
+      if (block.type === 'checklist') {
+        return {
+          type: 'list',
+          ordered: false,
+          items: block.items.map((item) => `${item.checked ? '[x]' : '[ ]'} ${item.text}`),
+        }
+      }
+      return block
+    })
+    renderBlocksToPdf(doc, render.take(pdfBlocks), DOCUMENT_STYLE, new ExportTableBudget())
     renderPdfNote(doc, render.note())
     doc.end()
   }))
 }
 
-/** Render slides-markdown as a PDF deck: one page per slide. */
+/** Render slides-markdown as a PDF deck: one page per slide, excluding metadata & private speaker notes. */
 export function slidesToPdf(content: string): Promise<Buffer> {
   return withExportSlot(() => new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 56 })
@@ -658,17 +765,23 @@ export function slidesToPdf(content: string): Promise<Buffer> {
     doc.on('end', () => resolve(Buffer.concat(chunks)))
     doc.on('error', reject)
     const all = splitSlides(content)
-    const slides = all.slice(0, MAX_EXPORT_SLIDES)
     const budget = new ExportTableBudget()
     const render = new ExportRenderBudget()
-    slides.forEach((slide, index) => {
-      if (index > 0) doc.addPage()
-      renderBlocksToPdf(doc, render.take(parseMarkdownBlocks(slide)), SLIDE_STYLE, budget)
-    })
-    if (slides.length === 0) doc.text('(empty deck)')
-    if (all.length > slides.length) {
-      doc.addPage()
-      renderPdfNote(doc, `Showing the first ${slides.length} of ${all.length} slides. The full deck is in the artifact itself.`)
+    if (all.length === 0) {
+      doc.text('(empty deck)')
+    } else {
+      const richDeck = parseRichSlidesForPptx(content, MAX_EXPORT_SLIDES)
+      richDeck.slides.forEach((rich, index) => {
+        if (index > 0) doc.addPage()
+        renderBlocksToPdf(doc, render.take(parseMarkdownBlocks(rich.body)), SLIDE_STYLE, budget)
+      })
+      if (all.length > richDeck.slides.length) {
+        doc.addPage()
+        renderPdfNote(
+          doc,
+          `Showing the first ${richDeck.slides.length} of ${all.length} slides. The full deck is in the artifact itself.`,
+        )
+      }
     }
     renderPdfNote(doc, render.note())
     doc.end()
@@ -958,9 +1071,11 @@ function buildPptxRunsXml(text: string, fontSizePt: number, colorHex: string, de
     .map((run) => {
       const b = run.bold || defaultBold ? '1' : '0'
       const i = run.italic ? '1' : '0'
+      const u = run.underline ? ' u="sng"' : ''
+      const strike = run.strike ? ' strike="sngStrike"' : ''
       const face = run.code ? 'Consolas' : fontFace
       return (
-        `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" i="${i}" dirty="0">` +
+        `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" i="${i}"${u}${strike} dirty="0">` +
         `<a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill>` +
         `<a:latin typeface="${face}"/></a:rPr>` +
         `<a:t>${escapePptxXml(run.text)}</a:t></a:r>`

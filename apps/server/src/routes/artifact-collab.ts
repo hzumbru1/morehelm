@@ -330,6 +330,17 @@ function parseCursor(raw: unknown): ArtifactPresenceCursor | null | undefined {
     const endRow = typeof obj.endRow === 'number' && Number.isInteger(obj.endRow) && obj.endRow >= 0 ? obj.endRow : undefined
     const endCol = typeof obj.endCol === 'number' && Number.isInteger(obj.endCol) && obj.endCol >= 0 ? obj.endCol : undefined
     const ref = typeof obj.ref === 'string' ? obj.ref.slice(0, 40) : undefined
+    const sheetIndex =
+      typeof obj.sheetIndex === 'number' &&
+      Number.isInteger(obj.sheetIndex) &&
+      obj.sheetIndex >= 0 &&
+      obj.sheetIndex <= 256
+        ? obj.sheetIndex
+        : undefined
+    const sheetName =
+      typeof obj.sheetName === 'string' && obj.sheetName.trim()
+        ? obj.sheetName.trim().slice(0, 64)
+        : undefined
     return {
       kind: 'sheet',
       row,
@@ -337,7 +348,9 @@ function parseCursor(raw: unknown): ArtifactPresenceCursor | null | undefined {
       ...(endRow !== undefined ? { endRow } : {}),
       ...(endCol !== undefined ? { endCol } : {}),
       ...(ref ? { ref } : {}),
-    }
+      ...(sheetIndex !== undefined ? { sheetIndex } : {}),
+      ...(sheetName ? { sheetName } : {}),
+    } as ArtifactPresenceCursor
   }
   if (obj.kind === 'slides') {
     const slideIndex = typeof obj.slideIndex === 'number' && Number.isInteger(obj.slideIndex) && obj.slideIndex >= 0 ? obj.slideIndex : null
@@ -346,11 +359,21 @@ function parseCursor(raw: unknown): ArtifactPresenceCursor | null | undefined {
   }
   if (obj.kind === 'app') {
     const selector = typeof obj.selector === 'string' && obj.selector.trim() ? obj.selector.trim().slice(0, 160) : undefined
-    return selector ? { kind: 'app', selector } : { kind: 'app' }
+    const pinRef = typeof obj.pinRef === 'string' && obj.pinRef.trim() ? obj.pinRef.trim().slice(0, 80) : undefined
+    return {
+      kind: 'app',
+      ...(selector ? { selector } : {}),
+      ...(pinRef ? { pinRef } : {}),
+    } as ArtifactPresenceCursor
   }
   if (obj.kind === 'svg') {
     const target = typeof obj.target === 'string' && obj.target.trim() ? obj.target.trim().slice(0, 160) : undefined
-    return target ? { kind: 'svg', target } : { kind: 'svg' }
+    const pinRef = typeof obj.pinRef === 'string' && obj.pinRef.trim() ? obj.pinRef.trim().slice(0, 80) : undefined
+    return {
+      kind: 'svg',
+      ...(target ? { target } : {}),
+      ...(pinRef ? { pinRef } : {}),
+    } as ArtifactPresenceCursor
   }
   if (obj.kind === 'chart') {
     const series = typeof obj.series === 'string' && obj.series.trim() ? obj.series.trim().slice(0, 160) : undefined

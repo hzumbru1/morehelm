@@ -641,6 +641,62 @@ export function updateDeckMeta(
   return { ...deck, meta: { ...deck.meta, ...patch } }
 }
 
+/**
+ * Compute the clean slide field patch when switching slide layouts.
+ * Switching to `'blank'` folds any existing title/subtitle/columns into `body`
+ * and clears `title`/`subtitle`/`rightBody` so serializing never duplicates or
+ * resurrects a hidden heading.
+ */
+export function applySlideLayoutChange(
+  slide: SlideItem,
+  nextLayout: SlideLayout,
+): Partial<Omit<SlideItem, 'id'>> {
+  const patch: Partial<Omit<SlideItem, 'id'>> = { layout: nextLayout }
+  if (nextLayout === 'title' || nextLayout === 'callout') {
+    patch.align = 'center'
+    return patch
+  }
+  if (nextLayout === 'blank') {
+    const sections = [
+      slide.title.trim() ? `# ${slide.title.trim()}` : '',
+      slide.subtitle.trim(),
+      slide.body.trim(),
+      slide.rightBody.trim(),
+    ].filter((part) => part.length > 0)
+    patch.title = ''
+    patch.subtitle = ''
+    patch.body = sections.join('\n\n')
+    patch.rightBody = ''
+  }
+  return patch
+}
+
+/** Keep active slide focus pinned to the same slide after deleting a slide in the filmstrip. */
+export function nextSlideIndexAfterDelete(
+  currentIndex: number,
+  deletedIndex: number,
+  nextLength: number,
+): number {
+  const maxIdx = Math.max(0, nextLength - 1)
+  if (deletedIndex < currentIndex) {
+    return Math.max(0, Math.min(currentIndex - 1, maxIdx))
+  }
+  return Math.max(0, Math.min(currentIndex, maxIdx))
+}
+
+/** Keep active slide focus following the active slide when any slide is reordered. */
+export function nextSlideIndexAfterMove(
+  currentIndex: number,
+  fromIndex: number,
+  toIndex: number,
+): number {
+  if (fromIndex === toIndex) return currentIndex
+  if (currentIndex === fromIndex) return toIndex
+  if (fromIndex < currentIndex && toIndex >= currentIndex) return currentIndex - 1
+  if (fromIndex > currentIndex && toIndex <= currentIndex) return currentIndex + 1
+  return currentIndex
+}
+
 /** Wrap a text selection (or full text when collapsed) in bold/italic/underline Markdown syntax. */
 export function applyInlineFormat(
   text: string,

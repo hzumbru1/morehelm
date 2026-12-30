@@ -500,13 +500,42 @@ export function RichSheetEditor({
 
   const lastFormulaCellKeyRef = useRef<string | null>(null)
   const cleanupResizeRef = useRef<(() => void) | null>(null)
+  const lastSavedFullRef = useRef<string | null>(null)
+  const prevSourceRef = useRef(parsedSource)
 
   useEffect(() => {
-    setHistory(createSheetHistory(parsedSource))
+    const prevSource = prevSourceRef.current
+    if (prevSource === parsedSource) return
+    prevSourceRef.current = parsedSource
     setSaveError('')
-    setEditingCell(null)
     lastFormulaCellKeyRef.current = null
-  }, [parsedSource])
+
+    if (lastSavedFullRef.current !== null && content === lastSavedFullRef.current) {
+      // Echo of our own Save version: clear dirty flag while keeping Undo history intact.
+      setHistory((prev) => ({
+        ...prev,
+        present: parsedSource,
+      }))
+      return
+    }
+
+    setHistory((prev) => {
+      const localStyleEdited = prev.present.style !== prevSource.style
+      const incomingStyleUnchanged =
+        JSON.stringify(parsedSource.style) === JSON.stringify(prevSource.style)
+      if (localStyleEdited && incomingStyleUnchanged) {
+        return {
+          ...prev,
+          present: {
+            workbook: parsedSource.workbook,
+            style: prev.present.style,
+          },
+        }
+      }
+      return createSheetHistory(parsedSource)
+    })
+    setEditingCell(null)
+  }, [parsedSource, content])
 
   useEffect(() => {
     return () => {
@@ -864,6 +893,7 @@ export function RichSheetEditor({
       const body = serializeMultiSheetWorkbook(activeWorkbook)
       const fullContent = attachSheetStyleTrailer(body, activeStyle)
       await onSave(fullContent)
+      lastSavedFullRef.current = fullContent
       setEditingCell(null)
       lastFormulaCellKeyRef.current = null
     } catch (err) {

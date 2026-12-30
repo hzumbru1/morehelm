@@ -6,10 +6,13 @@ import { describe, it } from 'node:test'
 import {
   addSlide,
   applyInlineFormat,
+  applySlideLayoutChange,
   createDeckHistory,
   deleteSlide,
   duplicateSlide,
   moveSlide,
+  nextSlideIndexAfterDelete,
+  nextSlideIndexAfterMove,
   parseSlideDeck,
   pushDeckHistory,
   redoDeckHistory,
@@ -152,5 +155,53 @@ describe('RichSlidesEditor UI & offline anti-slop contracts', () => {
   it('SlidesView in RichArtifactViews delegates cleanly to RichSlidesEditor', () => {
     const src = readWeb('components/RichArtifactViews.tsx')
     assert.match(src, /RichSlidesEditor/)
+  })
+
+  it('folds title/subtitle cleanly when switching to blank layout and keeps active index stable on delete/move', () => {
+    const deck = parseSlideDeck('# Agenda\n\n- Item 1\n---\n# Slide 2\n---\n# Slide 3')
+    const patch = applySlideLayoutChange(deck.slides[0]!, 'blank')
+    assert.equal(patch.layout, 'blank')
+    assert.equal(patch.title, '')
+    assert.equal(patch.subtitle, '')
+    assert.match(patch.body ?? '', /Agenda/)
+    assert.match(patch.body ?? '', /Item 1/)
+
+    const updated = updateSlide(deck, 0, patch)
+    const serialized = serializeSlideDeck(updated)
+    assert.equal(serialized.split('Agenda').length - 1, 1, 'blank layout must not duplicate slide title')
+
+    // Clearing blank body must not resurrect the old title
+    const cleared = updateSlide(updated, 0, { body: '' })
+    assert.equal(cleared.slides[0]?.title, '')
+    assert.equal(cleared.slides[0]?.body, '')
+
+    // Deleting an earlier slide shifts currentIndex down to keep editing the same slide
+    assert.equal(nextSlideIndexAfterDelete(2, 0, 2), 1)
+    assert.equal(nextSlideIndexAfterDelete(0, 1, 2), 0)
+    assert.equal(nextSlideIndexAfterDelete(2, 2, 2), 1)
+
+    // Moving an adjacent slide across currentIndex keeps focus on the active slide
+    assert.equal(nextSlideIndexAfterMove(0, 1, 0), 1)
+    assert.equal(nextSlideIndexAfterMove(1, 0, 1), 0)
+    assert.equal(nextSlideIndexAfterMove(1, 1, 0), 0)
+  })
+
+  it('guards canvas click focus, renders inline formatting, preserves undo across save, and wires ArtifactLibrary slide jump', () => {
+    const slidesSrc = readWeb('components/RichSlidesEditor.tsx')
+    const libSrc = readWeb('components/ArtifactLibrary.tsx')
+
+    // Must NOT blindly steal focus from inputs/textareas/editable regions on click
+    assert.doesNotMatch(slidesSrc, /onClick=\{\(\) => rootRef\.current\?\.focus\(\)\}/)
+    assert.doesNotMatch(slidesSrc, /renderBody\('body', slide\.body \|\| slide\.title/)
+    assert.match(slidesSrc, /parseRichInlineRuns/)
+    assert.match(slidesSrc, /applySlideLayoutChange/)
+    assert.match(slidesSrc, /nextSlideIndexAfterDelete/)
+    assert.match(slidesSrc, /nextSlideIndexAfterMove/)
+    assert.match(slidesSrc, /requestAnimationFrame/)
+
+    // ArtifactLibrary must jump to slide anchors from Comments
+    assert.match(libSrc, /parseSlideAnchor/)
+    assert.match(libSrc, /jumpToSlideIndex=/)
+    assert.match(libSrc, /jumpToSlideNonce=/)
   })
 })

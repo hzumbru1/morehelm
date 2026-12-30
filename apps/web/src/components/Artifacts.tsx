@@ -11,11 +11,9 @@ import type {
 import {
   artifactFromFileContent,
   buildSheetXlsxBytes,
-  parseCsv,
   parseModel3dManifest,
   parseSheetRangeRef,
   richArtifactExceedsStorageCaps,
-  serializeCsv,
 } from '@morehelm/shared'
 import {
   addRichArtifactVersion,
@@ -77,11 +75,7 @@ import {
   type SlideCommentAnchor,
 } from '../chat-artifact-collab.js'
 import { getAvailableModel3dExports } from '../model3d-helpers.js'
-import {
-  parseMultiSheetWorkbook,
-  replaceSheetInWorkbook,
-  serializeMultiSheetWorkbook,
-} from '../multi-sheet.js'
+import { applySheetCellUpdatePreservingStyles } from '../rich-sheet-model.js'
 import '../styles/artifacts-studio.css'
 import {
   ArtifactCollabBar,
@@ -210,7 +204,7 @@ function downloadSheetXlsxClient(content: string, title?: string): void {
   }
 }
 
-/** Apply an incoming `cell.updated` frame cleanly onto single-sheet or multi-sheet CSV content. */
+/** Apply an incoming `cell.updated` frame cleanly while preserving styles & multi-sheet tabs. */
 function applyCellUpdateToSheetContent(
   content: string,
   row: number,
@@ -218,18 +212,7 @@ function applyCellUpdateToSheetContent(
   value: string,
 ): string {
   try {
-    const wb = parseMultiSheetWorkbook(content)
-    const first = wb.sheets[0]
-    if (!first) return content
-    const grid = parseCsv(first.csv)
-    while (grid.length <= row) grid.push([])
-    const targetRow = [...(grid[row] ?? [])]
-    while (targetRow.length <= col) targetRow.push('')
-    targetRow[col] = value
-    grid[row] = targetRow
-    const nextCsv = serializeCsv(grid)
-    if (wb.format === 'single') return nextCsv
-    return serializeMultiSheetWorkbook(replaceSheetInWorkbook(wb, 0, nextCsv))
+    return applySheetCellUpdatePreservingStyles(content, row, col, value)
   } catch {
     return content
   }
@@ -430,6 +413,7 @@ function useChatArtifactCollab({
           }
           if (frame.type === 'cell.updated') {
             collabRevisionRef.current = frame.revision
+            const fromSelf = frame.clientId === collabClientIdRef.current && !frame.isAi
             setBackedDetail((prev) => {
               if (!prev || prev.kind !== 'sheet') return prev
               const nextCsv = applyCellUpdateToSheetContent(
@@ -438,7 +422,9 @@ function useChatArtifactCollab({
                 frame.col,
                 frame.value,
               )
-              setLiveContent(nextCsv)
+              if (!fromSelf) {
+                setLiveContent(nextCsv)
+              }
               return { ...prev, content: nextCsv }
             })
             if (frame.isAi) {
