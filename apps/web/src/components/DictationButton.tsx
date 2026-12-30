@@ -79,7 +79,7 @@ function pickAudioMimeType(): string {
       return type
     }
   }
-  return 'audio/webm'
+  return ''
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -301,8 +301,10 @@ export function DictationButton({
       }
       streamRef.current = stream
       startVisualizer(stream)
-      const mimeType = pickAudioMimeType()
-      const recorder = new MediaRecorder(stream, { mimeType })
+      const preferredMimeType = pickAudioMimeType()
+      const recorder = preferredMimeType
+        ? new MediaRecorder(stream, { mimeType: preferredMimeType })
+        : new MediaRecorder(stream)
       chunksRef.current = []
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) chunksRef.current.push(event.data)
@@ -312,7 +314,8 @@ export function DictationButton({
         stream.getTracks().forEach((t) => t.stop())
         streamRef.current = null
         recorderRef.current = null
-        const blob = new Blob(chunksRef.current, { type: mimeType })
+        const resolvedMimeType = recorder.mimeType || preferredMimeType || 'audio/webm'
+        const blob = new Blob(chunksRef.current, { type: resolvedMimeType })
         chunksRef.current = []
         if (!mountedRef.current) return
         if (blob.size === 0) {
@@ -331,7 +334,7 @@ export function DictationButton({
             : blobToBase64(blob).then((audioBase64) =>
                 transcribeAudio({
                   audioBase64,
-                  mimeType,
+                  mimeType: resolvedMimeType,
                   language: navigator.language || undefined,
                 }),
               )

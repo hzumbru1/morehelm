@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -1562,14 +1562,81 @@ pub async fn detect_local_model_servers(
         .collect())
 }
 
+/// Cache TTL for `tailscale ip -4` probes invoked by the tray status poller so
+/// the desktop shell does not spawn a CLI subprocess every 15 seconds.
+pub const TAILSCALE_IPV4_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Default)]
+struct TailscaleIpv4Cache {
+    value: Option<String>,
+    fetched_at: Option<Instant>,
+}
+
+impl TailscaleIpv4Cache {
+    fn get_or_fetch_at(
+        &mut self,
+        now: Instant,
+        force_refresh: bool,
+        fetch: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        if !force_refresh {
+            if let Some(fetched_at) = self.fetched_at {
+                if now.saturating_duration_since(fetched_at) < TAILSCALE_IPV4_CACHE_TTL {
+                    return self.value.clone();
+                }
+            }
+        }
+        let next = fetch();
+        self.value = next.clone();
+        self.fetched_at = Some(now);
+        next
+    }
+
+    fn invalidate(&mut self) {
+        self.fetched_at = None;
+    }
+}
+
+static TAILSCALE_IPV4_CACHE: OnceLock<Mutex<TailscaleIpv4Cache>> = OnceLock::new();
+
+fn tailscale_ipv4_cache() -> &'static Mutex<TailscaleIpv4Cache> {
+    TAILSCALE_IPV4_CACHE.get_or_init(|| Mutex::new(TailscaleIpv4Cache::default()))
+}
+
+/// True when Open Terminal bind-host discovery needs to inspect Tailscale IPv4.
+/// Loopback hubs always bind Open Terminal to `127.0.0.1`, so spawning
+/// `tailscale ip -4` is unnecessary.
+pub fn should_query_tailscale_for_hub(hub: Option<&Url>) -> bool {
+    !hub.is_some_and(is_loopback_hub)
+}
+
+fn cached_tailscale_ipv4(force_refresh: bool) -> Option<String> {
+    let now = Instant::now();
+    match tailscale_ipv4_cache().lock() {
+        Ok(mut cache) => cache.get_or_fetch_at(now, force_refresh, detect_tailscale_ipv4),
+        Err(_) => detect_tailscale_ipv4(),
+    }
+}
+
+fn invalidate_tailscale_ipv4_cache() {
+    if let Ok(mut cache) = tailscale_ipv4_cache().lock() {
+        cache.invalidate();
+    }
+}
+
 /// Probe whether local Open Terminal is answering `/health` on its selected
 /// bind address (or loopback fallback) and update the cached tray status.
 pub async fn probe_local_open_terminal_running(app: &AppHandle) -> (bool, bool) {
     let hub = resolve_hub_url(app);
-    let tailscale_ipv4 = tokio::task::spawn_blocking(detect_tailscale_ipv4)
-        .await
-        .ok()
-        .flatten();
+    let needs_tailscale = should_query_tailscale_for_hub(hub.as_ref());
+    let tailscale_ipv4 = if needs_tailscale {
+        tokio::task::spawn_blocking(|| cached_tailscale_ipv4(false))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let (_, base_url, _) = select_bind_host(
         hub.as_ref(),
         tailscale_ipv4.as_deref(),
@@ -1584,6 +1651,12 @@ pub async fn probe_local_open_terminal_running(app: &AppHandle) -> (bool, bool) 
         healthy = check_health_url(&client, &loopback_url).await;
     }
     let prev = LOCAL_OPEN_TERMINAL_RUNNING.swap(healthy, Ordering::Relaxed);
+    // If a non-loopback probe just transitioned from healthy -> unhealthy,
+    // invalidate the Tailscale cache once so a renewed tailnet IP is picked up
+    // on the next poll without spawning on every offline tick.
+    if needs_tailscale && prev && !healthy {
+        invalidate_tailscale_ipv4_cache();
+    }
     (healthy, prev != healthy)
 }
 
@@ -1894,6 +1967,54 @@ mod tests {
         let windows = candidate_bin_dirs(Some(home), None, None, true);
         assert!(windows.contains(&own.join("node_modules").join("@opencode").join("cli").join("bin")));
         assert!(candidate_bin_dirs(Some(home), None, None, false).contains(&own.join("bin")));
+    }
+
+    #[test]
+    fn tray_poller_skips_tailscale_for_loopback_hubs_and_caches_non_loopback_with_ttl() {
+        let loopback = Url::parse("http://127.0.0.1:8787/").unwrap();
+        let localhost = Url::parse("http://localhost:8787/").unwrap();
+        let remote = Url::parse("https://hub.example.ts.net/").unwrap();
+        assert!(!should_query_tailscale_for_hub(Some(&loopback)));
+        assert!(!should_query_tailscale_for_hub(Some(&localhost)));
+        assert!(should_query_tailscale_for_hub(Some(&remote)));
+        assert!(should_query_tailscale_for_hub(None));
+
+        let mut cache = TailscaleIpv4Cache::default();
+        let t0 = Instant::now();
+        let mut calls = 0usize;
+
+        let first = cache.get_or_fetch_at(t0, false, || {
+            calls += 1;
+            Some("100.64.0.1".to_string())
+        });
+        assert_eq!(first.as_deref(), Some("100.64.0.1"));
+        assert_eq!(calls, 1);
+
+        // Within TTL: returns cached value without spawning tailscale.
+        let cached = cache.get_or_fetch_at(t0 + Duration::from_secs(60), false, || {
+            calls += 1;
+            Some("100.64.0.2".to_string())
+        });
+        assert_eq!(cached.as_deref(), Some("100.64.0.1"));
+        assert_eq!(calls, 1);
+
+        // After TTL: refreshes cleanly.
+        let refreshed = cache.get_or_fetch_at(t0 + TAILSCALE_IPV4_CACHE_TTL, false, || {
+            calls += 1;
+            Some("100.64.0.2".to_string())
+        });
+        assert_eq!(refreshed.as_deref(), Some("100.64.0.2"));
+        assert_eq!(calls, 2);
+
+        // Explicit invalidation triggers refresh on next lookup.
+        cache.invalidate();
+        let after_inval =
+            cache.get_or_fetch_at(t0 + TAILSCALE_IPV4_CACHE_TTL + Duration::from_secs(5), false, || {
+                calls += 1;
+                None
+            });
+        assert_eq!(after_inval, None);
+        assert_eq!(calls, 3);
     }
 
     #[test]

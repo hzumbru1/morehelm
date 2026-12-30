@@ -22,6 +22,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -581,30 +583,79 @@ fn windows_powershell_exe() -> PathBuf {
     PathBuf::from("powershell.exe")
 }
 
+/// Probe timeout for Windows `System.Speech` availability (generous enough for
+/// cold .NET CLR initialization right after boot on x64 and ARM64).
+#[cfg(windows)]
+const WINDOWS_SPEECH_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+/// Cooldown before retrying a failed/timed-out Windows `System.Speech` probe
+/// so a transient cold-start timeout never permanently disables dictation.
+#[cfg(any(windows, test))]
+const WINDOWS_SPEECH_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct WindowsSpeechProbeCache {
+    confirmed_available: bool,
+    last_negative_at: Option<Instant>,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsSpeechProbeCache {
+    fn get_or_probe_at(&mut self, now: Instant, probe: impl FnOnce() -> bool) -> bool {
+        if self.confirmed_available {
+            return true;
+        }
+        if let Some(last_neg) = self.last_negative_at {
+            if now.saturating_duration_since(last_neg) < WINDOWS_SPEECH_RETRY_COOLDOWN {
+                return false;
+            }
+        }
+        let available = probe();
+        if available {
+            self.confirmed_available = true;
+            self.last_negative_at = None;
+        } else {
+            self.last_negative_at = Some(now);
+        }
+        available
+    }
+}
+
+#[cfg(windows)]
+fn windows_speech_probe_cache() -> &'static Mutex<WindowsSpeechProbeCache> {
+    static CACHE: OnceLock<Mutex<WindowsSpeechProbeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(WindowsSpeechProbeCache::default()))
+}
+
+#[cfg(windows)]
+fn probe_windows_offline_speech() -> bool {
+    use std::os::windows::process::CommandExt;
+
+    let mut cmd = Command::new(windows_powershell_exe());
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "try { Add-Type -AssemblyName System.Speech; $c = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers().Count; if ($c -gt 0) { exit 0 } else { exit 1 } } catch { exit 1 }",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .creation_flags(CREATE_NO_WINDOW);
+    run_command_with_timeout(cmd, WINDOWS_SPEECH_PROBE_TIMEOUT, 4096)
+        .map(|(code, _, _)| code == 0)
+        .unwrap_or(false)
+}
+
 #[cfg(windows)]
 fn windows_offline_speech_available() -> bool {
-    use std::os::windows::process::CommandExt;
-    use std::sync::OnceLock;
-
-    static CACHED: OnceLock<bool> = OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let mut cmd = Command::new(windows_powershell_exe());
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "try { Add-Type -AssemblyName System.Speech; $c = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers().Count; if ($c -gt 0) { exit 0 } else { exit 1 } } catch { exit 1 }",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-        run_command_with_timeout(cmd, Duration::from_secs(6), 4096)
-            .map(|(code, _, _)| code == 0)
-            .unwrap_or(false)
-    })
+    let now = Instant::now();
+    match windows_speech_probe_cache().lock() {
+        Ok(mut cache) => cache.get_or_probe_at(now, probe_windows_offline_speech),
+        Err(_) => probe_windows_offline_speech(),
+    }
 }
 
 #[cfg(not(windows))]
@@ -1520,5 +1571,40 @@ mod tests {
         assert!(timed_out.is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn windows_speech_probe_cache_retries_transient_false_and_keeps_confirmed_true() {
+        let mut cache = WindowsSpeechProbeCache::default();
+        let t0 = Instant::now();
+        let mut calls = 0usize;
+
+        // First probe fails (e.g. cold CLR timeout): cached only for cooldown.
+        assert!(!cache.get_or_probe_at(t0, || {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 1);
+
+        // Within cooldown: does not re-spawn PowerShell.
+        assert!(!cache.get_or_probe_at(t0 + Duration::from_secs(10), || {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 1);
+
+        // After cooldown: re-probes and permanently caches confirmed true.
+        assert!(cache.get_or_probe_at(t0 + WINDOWS_SPEECH_RETRY_COOLDOWN, || {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 2);
+
+        // Once confirmed true, stays true without spawning again.
+        assert!(cache.get_or_probe_at(t0 + WINDOWS_SPEECH_RETRY_COOLDOWN * 5, || {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 2);
     }
 }
