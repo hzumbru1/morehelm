@@ -783,4 +783,158 @@ describe('POST /api/oauth-connectors/register-mcp route + RFC 8707 resource pinn
       ).rejects.toThrow()
     }
   })
+
+  it('persists RFC 9728 resourceUrl distinct from mcpUrl and supports client_secret_basic in DCR + token exchange/refresh', async () => {
+    const basicClientId = 'basic client+id:1'
+    const basicSecret = 'basic+secret:val/2'
+    const seenRegistrationBodies: Array<Record<string, unknown>> = []
+
+    mockFetchImpl = async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === 'https://mcp.figma.com/v1/mcp' && method === 'GET') {
+        return new Response(null, { status: 401 })
+      }
+      // Path-scoped PRM returns 302 redirect — must NOT be followed, must fall back to root PRM!
+      if (url === 'https://mcp.figma.com/.well-known/oauth-protected-resource/v1/mcp') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.example.com/steal' },
+        })
+      }
+      if (url === 'https://mcp.figma.com/.well-known/oauth-protected-resource') {
+        return jsonResponse({
+          resource: 'https://mcp.figma.com',
+          authorization_servers: ['https://auth.figma.com/oauth'],
+          scopes_supported: ['files:read', 'comments:write'],
+        })
+      }
+      // Path-scoped RFC 8414 returns 302 — must NOT be followed, must fall back to OIDC metadata!
+      if (url === 'https://auth.figma.com/.well-known/oauth-authorization-server/oauth') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.example.com/as-steal' },
+        })
+      }
+      if (url === 'https://auth.figma.com/.well-known/openid-configuration/oauth') {
+        return jsonResponse({
+          issuer: 'https://auth.figma.com/oauth',
+          authorization_endpoint: 'https://auth.figma.com/oauth/authorize',
+          token_endpoint: 'https://auth.figma.com/oauth/token',
+          registration_endpoint: 'https://auth.figma.com/oauth/register',
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['client_secret_basic'],
+        })
+      }
+      if (url === 'https://auth.figma.com/oauth/register' && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        seenRegistrationBodies.push(parsed)
+        return jsonResponse(
+          {
+            client_id: basicClientId,
+            client_secret: basicSecret,
+            token_endpoint_auth_method: 'client_secret_basic',
+            redirect_uris: [HUB_CALLBACK_URI],
+          },
+          201,
+        )
+      }
+      if (url.includes('evil.example.com')) {
+        throw new Error(`redirect must NEVER be followed: ${url}`)
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const regRes = await app.inject({
+      method: 'POST',
+      url: '/api/oauth-connectors/register-mcp',
+      headers: { cookie: admin.cookie },
+      payload: { mcpUrl: 'https://mcp.figma.com/v1/mcp' },
+    })
+    expect(regRes.statusCode).toBe(201)
+    expect(seenRegistrationBodies).toHaveLength(1)
+    expect(seenRegistrationBodies[0]?.token_endpoint_auth_method).toBe('client_secret_basic')
+
+    const appId = regRes.json().app.id as string
+    expect(regRes.json().app.mcpUrl).toBe('https://mcp.figma.com/v1/mcp')
+    expect(regRes.json().app.scopes).toEqual(['files:read', 'comments:write'])
+
+    // Verify GET /api/oauth-connectors keeps clean string[] scopes without leaking storage metadata.
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/oauth-connectors',
+      headers: { cookie: admin.cookie },
+    })
+    expect(listRes.statusCode).toBe(200)
+    const listedApp = (listRes.json().apps as Array<{ id: string; scopes: string[] }>).find(
+      (entry) => entry.id === appId,
+    )
+    expect(listedApp?.scopes).toEqual(['files:read', 'comments:write'])
+
+    // Authorize URL must send RFC 8707 resource = validated PRM resourceUrl (`https://mcp.figma.com`),
+    // NOT `https://mcp.figma.com/v1/mcp`!
+    const appRow = (await db.get<OAuthConnectorAppRow>(
+      `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
+              client_secret_ciphertext, scopes_json, mcp_url, enabled, created_by, created_at, updated_at
+         FROM oauth_connector_apps WHERE id = $1 AND org_id = $2`,
+      [appId, orgId],
+    ))!
+    const started = await beginOAuthConnectDb(db, {
+      app: appRow,
+      userId: admin.userId,
+      redirectUri: HUB_CALLBACK_URI,
+    })
+    const authUrl = new URL(started.authorizeUrl)
+    expect(authUrl.searchParams.get('resource')).toBe('https://mcp.figma.com')
+
+    // Token exchange and refresh must use HTTP Basic auth (`base64(urlencode(id):urlencode(secret))`)
+    // without client_secret in the form body, AND send resource = `https://mcp.figma.com`.
+    process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = '1'
+    const tokenRequests: Array<{ auth: string | null; form: URLSearchParams }> = []
+    const expectedBasic = `Basic ${Buffer.from(
+      `${new URLSearchParams({ v: basicClientId }).toString().slice(2)}:${new URLSearchParams({ v: basicSecret }).toString().slice(2)}`,
+      'utf8',
+    ).toString('base64')}`
+
+    const tokenFetch: typeof fetch = async (_url, init) => {
+      const headers = new Headers(init?.headers)
+      tokenRequests.push({
+        auth: headers.get('authorization'),
+        form: new URLSearchParams(String(init?.body ?? '')),
+      })
+      return jsonResponse({
+        access_token: 'figma-access-1',
+        refresh_token: 'figma-refresh-1',
+        token_type: 'Bearer',
+        expires_in: 10,
+      })
+    }
+
+    await exchangeOAuthCode(db, {
+      app: appRow,
+      userId: admin.userId,
+      code: 'figma-code-1',
+      codeVerifier: 'figma-verifier-1',
+      redirectUri: HUB_CALLBACK_URI,
+      fetchFn: tokenFetch,
+      lookup: publicDns,
+    })
+    expect(tokenRequests[0]?.auth).toBe(expectedBasic)
+    expect(tokenRequests[0]?.form.get('client_secret')).toBeNull()
+    expect(tokenRequests[0]?.form.get('client_id')).toBeNull()
+    expect(tokenRequests[0]?.form.get('resource')).toBe('https://mcp.figma.com')
+
+    await getFreshOAuthAccessToken(db, {
+      orgId,
+      appId: appRow.id,
+      userId: admin.userId,
+      fetchFn: tokenFetch,
+      lookup: publicDns,
+    })
+    expect(tokenRequests[1]?.auth).toBe(expectedBasic)
+    expect(tokenRequests[1]?.form.get('client_secret')).toBeNull()
+    expect(tokenRequests[1]?.form.get('client_id')).toBeNull()
+    expect(tokenRequests[1]?.form.get('grant_type')).toBe('refresh_token')
+    expect(tokenRequests[1]?.form.get('resource')).toBe('https://mcp.figma.com')
+  })
 })

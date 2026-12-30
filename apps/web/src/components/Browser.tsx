@@ -85,6 +85,19 @@ export function BrowserPanel({
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const cursorTimerRef = useRef<number | null>(null)
+  const prevConversationIdRef = useRef<string | undefined>(conversationId)
+
+  // Reset live Agent Browser state cleanly whenever the bound conversation changes.
+  useEffect(() => {
+    if (prevConversationIdRef.current === conversationId) return
+    prevConversationIdRef.current = conversationId
+    setAbSession(null)
+    setAbFrame(null)
+    setAbCursor(null)
+    setAbConsoleLogs([])
+    setAbError('')
+    setAbUrlInput(initialUrl)
+  }, [conversationId, initialUrl])
 
   // Secondary fallback state: Open Terminal remote iframe mode.
   const [remoteUrlInput, setRemoteUrlInput] = useState(initialUrl)
@@ -124,7 +137,10 @@ export function BrowserPanel({
       void listAgentBrowserSessions(conversationId)
         .then((list) => {
           if (!active) return
-          const first = list[0]
+          const matching = conversationId
+            ? list.filter((entry) => entry.conversationId === conversationId)
+            : list.filter((entry) => !entry.conversationId)
+          const first = matching[0]
           if (first) {
             setAbSession((prev) => (prev?.sessionId === first.sessionId ? prev : first))
             setAbUrlInput((prev) => (prev ? prev : first.url !== 'about:blank' ? first.url : ''))
