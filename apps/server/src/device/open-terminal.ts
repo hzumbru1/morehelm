@@ -60,6 +60,7 @@
 import { trimEndChars } from '@morehelm/shared'
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
+import { joinDevicePath } from '../default-workspace.js'
 import type {
   GitCommitResult,
   GitDiffResult,
@@ -1707,6 +1708,14 @@ async function request(
   pathname: string,
   options: RequestOptions = {},
 ): Promise<Response> {
+  if (options.signal?.aborted) {
+    throw new OpenTerminalRequestError(
+      'upstream',
+      'open-terminal is unreachable: request aborted',
+      undefined,
+      true,
+    )
+  }
   const url = new URL(pathname, `${config.baseUrl}/`)
   for (const [name, value] of Object.entries(options.query ?? {})) {
     url.searchParams.set(name, value)
@@ -2195,9 +2204,9 @@ function toFileEntry(raw: unknown, directory: string): DeviceFileEntry | null {
   return entry
 }
 
-/** Join a remote (POSIX) directory path with an entry name. */
+/** Join a remote directory path with an entry name using platform-appropriate separators. */
 function joinRemotePath(directory: string, name: string): string {
-  return directory.endsWith('/') ? `${directory}${name}` : `${directory}/${name}`
+  return joinDevicePath(directory, name)
 }
 
 /** Directory detection tolerant of `type`, `kind`, `isDirectory`, `is_dir`. */

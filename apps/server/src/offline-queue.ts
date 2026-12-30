@@ -157,6 +157,7 @@ export const checkConversationDeviceHealth: ConversationHealthCheck = async (
   if (!config) return { applicable: false, available: true }
   const health = await checkOpenTerminalAgentHealth(config, {
     owner: orgId,
+    deviceId: device.id,
     ...(isOwnerAgent(conversation.harness) ? { provider: OWNER_AGENTS[conversation.harness].provider } : {}),
   })
   return {

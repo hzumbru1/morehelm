@@ -493,6 +493,17 @@ describe('Agent Browser REST + MCP routes and ephemeral privacy invariants', () 
     ])
     const alice = await seedUser(orgId, 'owner', 'alice')
     const bob = await seedUser(orgId, 'member', 'bob')
+    const deviceId = `dev_${newId()}`
+    await db.run(
+      `INSERT INTO devices (id, org_id, owner_user_id, name, kind, status, capabilities_json, created_at)
+       VALUES ($1, $2, $3, $4, 'local', 'online', '{}', $5)`,
+      [deviceId, orgId, alice.userId, 'Hub', nowIso()],
+    )
+    await db.run(
+      `INSERT INTO conversations (id, org_id, user_id, device_id, harness, plan_mode, title, created_at, updated_at)
+       VALUES ('conv-abc', $1, $2, $3, 'mock', 0, 'Agent Browser Test', $4, $4)`,
+      [orgId, alice.userId, deviceId, nowIso()],
+    )
 
     agentBrowser = createAgentBrowserService({
       lookup: publicLookup,

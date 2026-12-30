@@ -17,7 +17,12 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket from 'ws'
-import { detectHumanBlocker, type HumanBlockerSignal } from './url-guard.js'
+import type { DnsLookupFn } from '../ssrf.js'
+import {
+  detectHumanBlocker,
+  validateAgentBrowserUrl,
+  type HumanBlockerSignal,
+} from './url-guard.js'
 
 export interface BrowserViewport {
   width: number
@@ -120,6 +125,130 @@ export interface AgentBrowserDriverCallbacks {
   onFrame: (frame: BrowserFrameEvent) => void
   onNavigation: (nav: BrowserNavigationState) => void
   onClosed: (reason: string) => void
+  onBlockedNavigation?: (url: string) => void
+}
+
+export interface CdpBrowserDriverOptions {
+  /** Allow explicit `http(s)://localhost`, `127.0.0.1`, or `[::1]` dev previews. Default: false. */
+  allowLocalhostPreview?: boolean
+  /** Optional custom DNS resolver (primarily for deterministic SSRF tests). */
+  lookup?: DnsLookupFn
+}
+
+const CDP_CHILD_FETCH_TARGET_TYPES = new Set([
+  '',
+  'page',
+  'iframe',
+  'worker',
+  'service_worker',
+  'shared_worker',
+  'webview',
+])
+
+/**
+ * Validate a browser network request intercepted via CDP `Fetch.requestPaused`
+ * (or child-frame navigation) BEFORE Chromium connects to the target host.
+ *
+ * Security invariants:
+ * - Every `http:`, `https:`, `ws:`, and `wss:` request is validated through
+ *   `validateAgentBrowserUrl` (blocking IMDS, private LANs, CGNAT, loopback
+ *   unless explicitly enabled for literal localhost preview, and DNS rebinding).
+ * - `about:blank` and `about:srcdoc` are allowed.
+ * - `data:` and `blob:` are blocked for `Document` navigations (and unknown
+ *   resource types); non-document `blob:` URLs validate any embedded http(s)
+ *   origin.
+ * - All other schemes (`file:`, `chrome:`, `chrome-extension:`, `devtools:`,
+ *   `ftp:`, `javascript:`, etc.) are blocked.
+ */
+export async function evaluateBrowserFetchRequest(
+  rawUrl: string,
+  resourceType = '',
+  options: CdpBrowserDriverOptions = {},
+): Promise<{ allowed: boolean; reason?: string }> {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+  if (!trimmed) {
+    return { allowed: false, reason: 'Missing request URL.' }
+  }
+  const lowered = trimmed.toLowerCase()
+  if (lowered === 'about:blank' || lowered === 'about:srcdoc') {
+    return { allowed: true }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { allowed: false, reason: 'Invalid request URL.' }
+  }
+
+  const rt = resourceType.trim().toLowerCase()
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    try {
+      await validateAgentBrowserUrl(trimmed, {
+        allowLocalhostPreview: Boolean(options.allowLocalhostPreview),
+        ...(options.lookup ? { lookup: options.lookup } : {}),
+      })
+      return { allowed: true }
+    } catch (err) {
+      return {
+        allowed: false,
+        reason: err instanceof Error ? err.message : 'Blocked URL.',
+      }
+    }
+  }
+
+  if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+    const asHttp = `${parsed.protocol === 'wss:' ? 'https:' : 'http:'}${trimmed.slice(parsed.protocol.length)}`
+    try {
+      await validateAgentBrowserUrl(asHttp, {
+        allowLocalhostPreview: Boolean(options.allowLocalhostPreview),
+        ...(options.lookup ? { lookup: options.lookup } : {}),
+      })
+      return { allowed: true }
+    } catch (err) {
+      return {
+        allowed: false,
+        reason: err instanceof Error ? err.message : 'Blocked WebSocket URL.',
+      }
+    }
+  }
+
+  if (parsed.protocol === 'data:') {
+    if (!rt || rt === 'document') {
+      return { allowed: false, reason: 'Blocked data: document navigation.' }
+    }
+    return { allowed: true }
+  }
+
+  if (parsed.protocol === 'blob:') {
+    if (!rt || rt === 'document') {
+      return { allowed: false, reason: 'Blocked blob: document navigation.' }
+    }
+    const inner = parsed.pathname.trim()
+    if (inner.startsWith('http://') || inner.startsWith('https://')) {
+      try {
+        await validateAgentBrowserUrl(inner, {
+          allowLocalhostPreview: Boolean(options.allowLocalhostPreview),
+          ...(options.lookup ? { lookup: options.lookup } : {}),
+        })
+        return { allowed: true }
+      } catch (err) {
+        return {
+          allowed: false,
+          reason: err instanceof Error ? err.message : 'Blocked blob: origin.',
+        }
+      }
+    }
+    if (inner.startsWith('null/')) {
+      return { allowed: true }
+    }
+    return { allowed: false, reason: 'Blocked blob: URL.' }
+  }
+
+  return {
+    allowed: false,
+    reason: `Blocked URL scheme "${parsed.protocol}".`,
+  }
 }
 
 /**
@@ -380,10 +509,11 @@ function mapKeyDefinition(key: string): { key: string; code: string; keyCode: nu
 
 export class CdpBrowserDriver implements AgentBrowserDriver {
   readonly viewport: BrowserViewport
-  private readonly child: ChildProcess
-  private readonly userDataDir: string
+  private readonly child: ChildProcess | null
+  private readonly userDataDir: string | null
   private readonly ws: WebSocket
   private readonly callbacks: AgentBrowserDriverCallbacks
+  private readonly options: CdpBrowserDriverOptions
   private readonly pending = new Map<number, PendingCdpCommand>()
   private readonly consoleLogs: BrowserConsoleEntry[] = []
   private readonly lastElements = new Map<string, BrowserPageElement>()
@@ -398,24 +528,63 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
   }
 
   private constructor(
-    child: ChildProcess,
-    userDataDir: string,
+    child: ChildProcess | null,
+    userDataDir: string | null,
     ws: WebSocket,
     viewport: BrowserViewport,
     callbacks: AgentBrowserDriverCallbacks,
+    options: CdpBrowserDriverOptions = {},
   ) {
     this.child = child
     this.userDataDir = userDataDir
     this.ws = ws
     this.viewport = viewport
     this.callbacks = callbacks
+    this.options = options
     this.bindSocket()
+  }
+
+  /**
+   * Connect to an already-running CDP browser WebSocket endpoint, arming
+   * `Fetch.enable` and `Target.setAutoAttach` before returning.
+   */
+  static async connect(
+    wsUrl: string,
+    viewport: BrowserViewport,
+    callbacks: AgentBrowserDriverCallbacks,
+    options: CdpBrowserDriverOptions = {},
+  ): Promise<CdpBrowserDriver> {
+    const ws = await new Promise<WebSocket>((resolveWs, rejectWs) => {
+      const socket = new WebSocket(wsUrl)
+      const timer = setTimeout(() => {
+        socket.terminate()
+        rejectWs(new Error('Timed out connecting to Chromium DevTools WebSocket.'))
+      }, 10_000)
+      socket.once('open', () => {
+        clearTimeout(timer)
+        resolveWs(socket)
+      })
+      socket.once('error', (err) => {
+        clearTimeout(timer)
+        rejectWs(err)
+      })
+    })
+
+    const driver = new CdpBrowserDriver(null, null, ws, viewport, callbacks, options)
+    try {
+      await driver.initializeTarget()
+    } catch (err) {
+      await driver.close()
+      throw err
+    }
+    return driver
   }
 
   static async launch(
     executablePath: string,
     viewport: BrowserViewport,
     callbacks: AgentBrowserDriverCallbacks,
+    options: CdpBrowserDriverOptions = {},
   ): Promise<CdpBrowserDriver> {
     const userDataDir = await mkdtemp(join(tmpdir(), 'morehelm-agent-browser-'))
     const args = [
@@ -519,7 +688,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       throw err
     }
 
-    const driver = new CdpBrowserDriver(child, userDataDir, ws, viewport, callbacks)
+    const driver = new CdpBrowserDriver(child, userDataDir, ws, viewport, callbacks, options)
     try {
       await driver.initializeTarget()
     } catch (err) {
@@ -552,7 +721,8 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       }
       const method = typeof msg.method === 'string' ? msg.method : ''
       const params = (msg.params as Record<string, unknown>) ?? {}
-      this.handleEvent(method, params)
+      const eventSessionId = typeof msg.sessionId === 'string' ? msg.sessionId : this.sessionId
+      this.handleEvent(method, params, eventSessionId)
     })
 
     this.ws.on('close', () => {
@@ -563,7 +733,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       }
     })
 
-    this.child.on('exit', () => {
+    this.child?.on('exit', () => {
       if (!this.closed) {
         this.closed = true
         this.callbacks.onClosed('browser process exited')
@@ -628,6 +798,22 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
     await this.send('Page.enable')
     await this.send('Runtime.enable')
     await this.send('Log.enable')
+    // Arm pre-dispatch network interception BEFORE any navigation or page code
+    // runs so redirects, iframes, XHR/fetch, and subresources cannot reach
+    // IMDS, loopback, private LANs, or disallowed schemes.
+    await this.send('Fetch.enable', {
+      patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+    })
+    await this.sendRaw('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: true,
+    })
+    await this.send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: true,
+    }).catch(() => undefined)
     await this.send('Emulation.setDeviceMetricsOverride', {
       width: this.viewport.width,
       height: this.viewport.height,
@@ -643,6 +829,67 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
     })
   }
 
+  private async attachChildTarget(
+    childSessionId: string,
+    targetType: string,
+    waitingForDebugger: boolean,
+  ): Promise<void> {
+    try {
+      if (CDP_CHILD_FETCH_TARGET_TYPES.has(targetType)) {
+        await this.sendRaw(
+          'Fetch.enable',
+          { patterns: [{ urlPattern: '*', requestStage: 'Request' }] },
+          childSessionId,
+        ).catch(() => undefined)
+        if (targetType === 'page' || targetType === 'iframe') {
+          await this.sendRaw(
+            'Target.setAutoAttach',
+            { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+            childSessionId,
+          ).catch(() => undefined)
+        }
+      }
+    } finally {
+      if (waitingForDebugger && !this.closed) {
+        await this.sendRaw('Runtime.runIfWaitingForDebugger', {}, childSessionId).catch(
+          () => undefined,
+        )
+      }
+    }
+  }
+
+  private async handlePausedRequest(
+    requestId: string,
+    url: string,
+    resourceType: string,
+    targetSessionId: string,
+  ): Promise<void> {
+    let allowed = false
+    try {
+      const verdict = await evaluateBrowserFetchRequest(url, resourceType, this.options)
+      allowed = verdict.allowed
+    } catch {
+      allowed = false
+    }
+    if (this.closed) return
+    if (allowed) {
+      await this.sendRaw('Fetch.continueRequest', { requestId }, targetSessionId).catch(
+        () => undefined,
+      )
+      return
+    }
+    try {
+      this.callbacks.onBlockedNavigation?.(url)
+    } catch {
+      /* ignore callback errors */
+    }
+    await this.sendRaw(
+      'Fetch.failRequest',
+      { requestId, errorReason: 'BlockedByClient' },
+      targetSessionId,
+    ).catch(() => undefined)
+  }
+
   private pushConsole(level: BrowserConsoleEntry['level'], text: string): void {
     const cleaned = text.replace(/\s+/g, ' ').trim().slice(0, MAX_CONSOLE_TEXT_CHARS)
     if (!cleaned) return
@@ -652,7 +899,33 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
     }
   }
 
-  private handleEvent(method: string, params: Record<string, unknown>): void {
+  private handleEvent(
+    method: string,
+    params: Record<string, unknown>,
+    eventSessionId: string,
+  ): void {
+    if (method === 'Target.attachedToTarget') {
+      const childSessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+      const waitingForDebugger = Boolean(params.waitingForDebugger)
+      const targetInfo = (params.targetInfo as Record<string, unknown>) ?? {}
+      const targetType = typeof targetInfo.type === 'string' ? targetInfo.type : ''
+      if (childSessionId && childSessionId !== this.sessionId) {
+        void this.attachChildTarget(childSessionId, targetType, waitingForDebugger)
+      }
+      return
+    }
+
+    if (method === 'Fetch.requestPaused') {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : ''
+      const req = (params.request as Record<string, unknown>) ?? {}
+      const url = typeof req.url === 'string' ? req.url : ''
+      const resourceType = typeof params.resourceType === 'string' ? params.resourceType : ''
+      if (requestId) {
+        void this.handlePausedRequest(requestId, url, resourceType, eventSessionId)
+      }
+      return
+    }
+
     if (method === 'Page.screencastFrame') {
       const data = typeof params.data === 'string' ? params.data : ''
       const sid = typeof params.sessionId === 'number' ? params.sessionId : undefined
@@ -673,8 +946,17 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
 
     if (method === 'Page.frameNavigated') {
       const frame = (params.frame as Record<string, unknown>) ?? {}
-      if (!frame.parentId && typeof frame.url === 'string') {
+      const frameUrl = typeof frame.url === 'string' ? frame.url : ''
+      if (!frame.parentId && frameUrl) {
         void this.refreshNavigationState().catch(() => undefined)
+      } else if (frame.parentId && frameUrl) {
+        void evaluateBrowserFetchRequest(frameUrl, 'Document', this.options)
+          .then((verdict) => {
+            if (!verdict.allowed && !this.closed) {
+              this.callbacks.onBlockedNavigation?.(frameUrl)
+            }
+          })
+          .catch(() => undefined)
       }
       return
     }
@@ -1061,7 +1343,9 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
 
   async close(): Promise<void> {
     if (this.closed) {
-      await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined)
+      if (this.userDataDir) {
+        await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined)
+      }
       return
     }
     this.closed = true
@@ -1071,21 +1355,26 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
     } catch {
       /* ignore */
     }
-    try {
-      if (!this.child.killed && this.child.exitCode === null) {
-        this.child.kill('SIGTERM')
-        const killTimer = setTimeout(() => {
-          try {
-            if (this.child.exitCode === null) this.child.kill('SIGKILL')
-          } catch {
-            /* ignore */
-          }
-        }, 2_000)
-        killTimer.unref()
+    const child = this.child
+    if (child) {
+      try {
+        if (!child.killed && child.exitCode === null) {
+          child.kill('SIGTERM')
+          const killTimer = setTimeout(() => {
+            try {
+              if (child.exitCode === null) child.kill('SIGKILL')
+            } catch {
+              /* ignore */
+            }
+          }, 2_000)
+          killTimer.unref()
+        }
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
     }
-    await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined)
+    if (this.userDataDir) {
+      await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined)
+    }
   }
 }

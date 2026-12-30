@@ -332,6 +332,11 @@ export class AgentBrowserService {
         }
         this.emitStatus(managed)
       },
+      onBlockedNavigation: () => {
+        if (!managed || managed.closed) return
+        managed.lastAction = 'Blocked navigation to restricted URL'
+        this.emitStatus(managed)
+      },
       onClosed: (reason) => {
         if (!managed || managed.closed) return
         void this.finalizeClose(managed, reason)
@@ -348,7 +353,10 @@ export class AgentBrowserService {
           'No local Chrome, Chromium, Brave, or Microsoft Edge browser is installed on this host.',
         )
       }
-      driver = await CdpBrowserDriver.launch(detected.executablePath, viewport, callbacks)
+      driver = await CdpBrowserDriver.launch(detected.executablePath, viewport, callbacks, {
+        allowLocalhostPreview,
+        ...(this.lookup ? { lookup: this.lookup } : {}),
+      })
     }
 
     managed = {

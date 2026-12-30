@@ -49,6 +49,7 @@
 import { Readable, Writable } from 'node:stream'
 import WebSocket from 'ws'
 import type { AcpProcess } from './acp.js'
+import { normalizeDevicePath } from '../default-workspace.js'
 import {
   AGENT_SESSION_OPEN_TIMEOUT_MS,
   connectOpenTerminalAgentSession,
@@ -159,10 +160,14 @@ export const RemoteAcpProcess = {
       if (sessionReleases.get(scopeKey) === myRelease) sessionReleases.delete(scopeKey)
       myRelease.release()
     }
+    const cwd =
+      typeof options.cwd === 'string' && options.cwd.length > 0
+        ? normalizeDevicePath(options.cwd)
+        : options.cwd
     const session = await createOpenTerminalAgentSession(options.config, {
       provider,
       requestId: options.requestId,
-      cwd: options.cwd,
+      cwd,
       owner: options.owner,
       chat: options.chat,
     }).catch((err: unknown) => {
