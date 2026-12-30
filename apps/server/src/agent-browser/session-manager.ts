@@ -90,6 +90,8 @@ export interface CreateAgentBrowserServiceOptions {
   lookup?: DnsLookupFn
   /** Idle timeout in milliseconds (default 10 minutes). */
   idleTimeoutMs?: number
+  /** Background idle reaper check interval in milliseconds (primarily for tests). */
+  reapIntervalMs?: number
   /** Takeover wait timeout in milliseconds (default 10 minutes). */
   takeoverTimeoutMs?: number
   /** Max concurrent sessions per user (default 2). */
@@ -153,6 +155,10 @@ function clampCoordinate(value: number, max: number): number {
 
 export class AgentBrowserService {
   private readonly sessions = new Map<string, ManagedSession>()
+  private readonly pendingByUser = new Map<string, number>()
+  private pendingGlobal = 0
+  private closeGeneration = 0
+  private disposed = false
   private readonly driverFactory?: AgentBrowserDriverFactory
   private readonly detectBinary: () => DetectedBrowserBinary | null
   private readonly lookup?: DnsLookupFn
@@ -170,9 +176,13 @@ export class AgentBrowserService {
     this.takeoverTimeoutMs = options.takeoverTimeoutMs ?? AGENT_BROWSER_TAKEOVER_TIMEOUT_MS
     this.maxSessionsPerUser = options.maxSessionsPerUser ?? MAX_AGENT_BROWSER_SESSIONS_PER_USER
     this.maxSessionsGlobal = options.maxSessionsGlobal ?? MAX_AGENT_BROWSER_SESSIONS_GLOBAL
+    const intervalMs =
+      options.reapIntervalMs !== undefined
+        ? Math.max(10, Math.floor(options.reapIntervalMs))
+        : Math.max(1_000, Math.min(30_000, Math.floor(this.idleTimeoutMs / 4)))
     this.reaperTimer = setInterval(() => {
       void this.reapIdleSessions()
-    }, Math.max(1_000, Math.min(30_000, Math.floor(this.idleTimeoutMs / 4))))
+    }, intervalMs)
     this.reaperTimer.unref()
   }
 
@@ -239,6 +249,12 @@ export class AgentBrowserService {
     return session
   }
 
+  private assertAgentControl(session: ManagedSession): void {
+    if (session.controlState === 'human') {
+      throw new ConflictError('The user currently has manual control of the browser.')
+    }
+  }
+
   listSessions(
     orgId: string,
     userId: string,
@@ -257,28 +273,39 @@ export class AgentBrowserService {
     return this.summarize(this.requireOwned(orgId, userId, sessionId))
   }
 
+  /**
+   * Look up the active session strictly scoped to `(orgId, userId, conversationId)`.
+   * Never falls back to sessions belonging to a different conversation.
+   */
+  findSessionForConversation(
+    orgId: string,
+    userId: string,
+    conversationId: string,
+  ): AgentBrowserSessionSummary | null {
+    return this.findOrLatestSession(orgId, userId, conversationId)
+  }
+
   findOrLatestSession(
     orgId: string,
     userId: string,
     conversationId?: string | null,
   ): AgentBrowserSessionSummary | null {
+    const targetConversationId =
+      typeof conversationId === 'string' && conversationId.length > 0 ? conversationId : null
     let match: ManagedSession | null = null
     for (const session of this.sessions.values()) {
       if (session.closed || session.orgId !== orgId || session.userId !== userId) continue
-      if (conversationId && session.conversationId === conversationId) {
-        if (!match || session.lastActivityMs > match.lastActivityMs) match = session
-      }
-    }
-    if (!match) {
-      for (const session of this.sessions.values()) {
-        if (session.closed || session.orgId !== orgId || session.userId !== userId) continue
-        if (!match || session.lastActivityMs > match.lastActivityMs) match = session
-      }
+      if (session.conversationId !== targetConversationId) continue
+      if (!match || session.lastActivityMs > match.lastActivityMs) match = session
     }
     return match ? this.summarize(match) : null
   }
 
   async createSession(input: CreateSessionInput): Promise<AgentBrowserSessionSummary> {
+    if (this.disposed) {
+      throw new ConflictError('Agent Browser service is shutting down.')
+    }
+
     let validatedUrl: string | null = null
     const allowLocalhostPreview = Boolean(input.allowLocalhostPreview)
     if (input.url && input.url.trim().length > 0) {
@@ -289,17 +316,34 @@ export class AgentBrowserService {
       validatedUrl = checked.url
     }
 
-    let userCount = 0
+    const userKey = `${input.orgId}\n${input.userId}`
+    let activeUserCount = 0
     for (const s of this.sessions.values()) {
-      if (!s.closed && s.orgId === input.orgId && s.userId === input.userId) userCount += 1
+      if (!s.closed && s.orgId === input.orgId && s.userId === input.userId) activeUserCount += 1
     }
-    if (userCount >= this.maxSessionsPerUser) {
+    const pendingUserCount = this.pendingByUser.get(userKey) ?? 0
+    if (activeUserCount + pendingUserCount >= this.maxSessionsPerUser) {
       throw new ConflictError(
         `Maximum of ${this.maxSessionsPerUser} concurrent browser sessions reached. Close an existing session first.`,
       )
     }
-    if (this.sessions.size >= this.maxSessionsGlobal) {
+    if (this.sessions.size + this.pendingGlobal >= this.maxSessionsGlobal) {
       throw new ConflictError('Too many active browser sessions on this hub. Try again shortly.')
+    }
+
+    // Reserve capacity synchronously BEFORE awaiting browser launch so concurrent
+    // bursts cannot exceed per-user or global limits.
+    const launchGeneration = this.closeGeneration
+    this.pendingGlobal += 1
+    this.pendingByUser.set(userKey, pendingUserCount + 1)
+    let reservationHeld = true
+    const releaseReservation = () => {
+      if (!reservationHeld) return
+      reservationHeld = false
+      this.pendingGlobal = Math.max(0, this.pendingGlobal - 1)
+      const current = this.pendingByUser.get(userKey) ?? 0
+      if (current <= 1) this.pendingByUser.delete(userKey)
+      else this.pendingByUser.set(userKey, current - 1)
     }
 
     const viewport = clampViewport(input.viewport)
@@ -344,43 +388,52 @@ export class AgentBrowserService {
     }
 
     let driver: AgentBrowserDriver
-    if (this.driverFactory) {
-      driver = await this.driverFactory(viewport, callbacks)
-    } else {
-      const detected = this.detectBinary()
-      if (!detected) {
-        throw new BadRequestError(
-          'No local Chrome, Chromium, Brave, or Microsoft Edge browser is installed on this host.',
-        )
+    try {
+      if (this.driverFactory) {
+        driver = await this.driverFactory(viewport, callbacks)
+      } else {
+        const detected = this.detectBinary()
+        if (!detected) {
+          throw new BadRequestError(
+            'No local Chrome, Chromium, Brave, or Microsoft Edge browser is installed on this host.',
+          )
+        }
+        driver = await CdpBrowserDriver.launch(detected.executablePath, viewport, callbacks, {
+          allowLocalhostPreview,
+          ...(this.lookup ? { lookup: this.lookup } : {}),
+        })
       }
-      driver = await CdpBrowserDriver.launch(detected.executablePath, viewport, callbacks, {
-        allowLocalhostPreview,
-        ...(this.lookup ? { lookup: this.lookup } : {}),
-      })
-    }
 
-    managed = {
-      id,
-      orgId: input.orgId,
-      userId: input.userId,
-      conversationId: input.conversationId ?? null,
-      allowLocalhostPreview,
-      driver,
-      url: 'about:blank',
-      title: '',
-      canGoBack: false,
-      canGoForward: false,
-      controlState: 'idle',
-      takeoverReason: null,
-      lastAction: null,
-      createdAt: new Date().toISOString(),
-      lastActivityMs: Date.now(),
-      latestFrame: null,
-      subscribers: new Set(),
-      takeoverWaiters: new Set(),
-      closed: false,
+      if (this.disposed || this.closeGeneration !== launchGeneration) {
+        await driver.close().catch(() => undefined)
+        throw new ConflictError('Browser sessions were reset during startup.')
+      }
+
+      managed = {
+        id,
+        orgId: input.orgId,
+        userId: input.userId,
+        conversationId: input.conversationId ?? null,
+        allowLocalhostPreview,
+        driver,
+        url: 'about:blank',
+        title: '',
+        canGoBack: false,
+        canGoForward: false,
+        controlState: 'idle',
+        takeoverReason: null,
+        lastAction: null,
+        createdAt: new Date().toISOString(),
+        lastActivityMs: Date.now(),
+        latestFrame: null,
+        subscribers: new Set(),
+        takeoverWaiters: new Set(),
+        closed: false,
+      }
+      this.sessions.set(id, managed)
+    } finally {
+      releaseReservation()
     }
-    this.sessions.set(id, managed)
 
     if (validatedUrl) {
       try {
@@ -503,10 +556,17 @@ export class AgentBrowserService {
     const session = this.requireOwned(orgId, userId, sessionId)
     this.touch(session)
     const cleanReason = reason.trim().slice(0, 300) || 'Manual action required in browser.'
-    session.controlState = 'needs_human'
-    session.takeoverReason = cleanReason
-    session.lastAction = `Waiting for user: ${cleanReason}`
-    this.emitStatus(session)
+    // Never downgrade an active `'human'` takeover back to `'needs_human'`;
+    // only an explicit human hand-back exits `'human'`.
+    if (session.controlState !== 'human') {
+      session.controlState = 'needs_human'
+      session.takeoverReason = cleanReason
+      session.lastAction = `Waiting for user: ${cleanReason}`
+      this.emitStatus(session)
+    } else if (!session.takeoverReason) {
+      session.takeoverReason = cleanReason
+      this.emitStatus(session)
+    }
 
     return new Promise((resolve) => {
       const waiter: PendingTakeoverWaiter = {
@@ -577,11 +637,13 @@ export class AgentBrowserService {
     sessionId: string,
   ): Promise<BrowserPageSnapshot> {
     const session = this.requireOwned(orgId, userId, sessionId)
+    this.assertAgentControl(session)
     this.touch(session)
     const snap = await session.driver.readPage()
+    this.assertAgentControl(session)
     session.url = snap.url
     session.title = snap.title
-    if (snap.blocker.blockerDetected && session.controlState !== 'human') {
+    if (snap.blocker.blockerDetected) {
       session.controlState = 'needs_human'
       session.takeoverReason = snap.blocker.reason
       session.lastAction = snap.blocker.reason
@@ -694,8 +756,16 @@ export class AgentBrowserService {
     return res
   }
 
-  getConsoleLogs(orgId: string, userId: string, sessionId: string): BrowserConsoleEntry[] {
+  getConsoleLogs(
+    orgId: string,
+    userId: string,
+    sessionId: string,
+    actor: 'agent' | 'human' = 'human',
+  ): BrowserConsoleEntry[] {
     const session = this.requireOwned(orgId, userId, sessionId)
+    if (actor === 'agent' && session.controlState === 'human') {
+      throw new ConflictError('The user currently has manual control of the browser.')
+    }
     this.touch(session)
     return session.driver.getConsoleLogs()
   }
@@ -704,10 +774,14 @@ export class AgentBrowserService {
     orgId: string,
     userId: string,
     sessionId: string,
+    actor: 'agent' | 'human' = 'agent',
   ): Promise<{ dataBase64: string; mimeType: 'image/jpeg'; width: number; height: number }> {
     const session = this.requireOwned(orgId, userId, sessionId)
+    if (actor === 'agent') this.assertAgentControl(session)
     this.touch(session)
-    return session.driver.captureScreenshot()
+    const shot = await session.driver.captureScreenshot()
+    if (actor === 'agent') this.assertAgentControl(session)
+    return shot
   }
 
   async closeSession(orgId: string, userId: string, sessionId: string): Promise<void> {
@@ -755,10 +829,22 @@ export class AgentBrowserService {
     await session.driver.close().catch(() => undefined)
   }
 
-  async disposeAll(): Promise<void> {
-    clearInterval(this.reaperTimer)
+  /**
+   * Close every active browser session (e.g. during backup restore) while
+   * keeping the background idle reaper timer running for future sessions.
+   */
+  async closeAllSessions(reason = 'sessions reset'): Promise<number> {
+    this.closeGeneration += 1
     const all = [...this.sessions.values()]
-    await Promise.allSettled(all.map((s) => this.finalizeClose(s, 'server shutting down')))
+    await Promise.allSettled(all.map((s) => this.finalizeClose(s, reason)))
+    return all.length
+  }
+
+  /** Final server shutdown: stop the idle reaper timer and close every session. */
+  async disposeAll(): Promise<void> {
+    this.disposed = true
+    clearInterval(this.reaperTimer)
+    await this.closeAllSessions('server shutting down')
   }
 }
 

@@ -19,6 +19,10 @@ import { join } from 'node:path'
 import WebSocket from 'ws'
 import type { DnsLookupFn } from '../ssrf.js'
 import {
+  startAgentBrowserEgressProxy,
+  type AgentBrowserEgressProxy,
+} from './egress-proxy.js'
+import {
   detectHumanBlocker,
   validateAgentBrowserUrl,
   type HumanBlockerSignal,
@@ -507,10 +511,59 @@ function mapKeyDefinition(key: string): { key: string; code: string; keyCode: nu
   }
 }
 
+/**
+ * Build hardened Chromium headless launch arguments routing ALL network
+ * traffic (including `localhost` / `127.0.0.1` via `<-loopback>`) through the
+ * hub's single-DNS IP-pinning egress proxy and disabling UDP/QUIC bypasses.
+ */
+export function buildChromiumLaunchArgs(input: {
+  userDataDir: string
+  viewport: BrowserViewport
+  proxyUrl?: string
+  platform?: NodeJS.Platform
+  uid?: number
+}): string[] {
+  const args = [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${input.userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-sync',
+    '--disable-extensions',
+    '--disable-default-apps',
+    '--disable-component-update',
+    '--disable-background-networking',
+    '--disable-features=Translate,MediaRouter',
+    '--disable-quic',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--mute-audio',
+    `--window-size=${input.viewport.width},${input.viewport.height}`,
+  ]
+  if (input.proxyUrl) {
+    args.push(
+      `--proxy-server=${input.proxyUrl}`,
+      '--proxy-bypass-list=<-loopback>',
+      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
+    )
+  }
+  args.push('about:blank')
+
+  const platform = input.platform ?? process.platform
+  const uid =
+    input.uid ??
+    (platform === 'linux' && typeof process.getuid === 'function' ? process.getuid() : undefined)
+  if (platform === 'linux' && uid === 0) {
+    args.unshift('--no-sandbox', '--disable-setuid-sandbox')
+  }
+  return args
+}
+
 export class CdpBrowserDriver implements AgentBrowserDriver {
   readonly viewport: BrowserViewport
   private readonly child: ChildProcess | null
   private readonly userDataDir: string | null
+  private readonly egressProxy: AgentBrowserEgressProxy | null
   private readonly ws: WebSocket
   private readonly callbacks: AgentBrowserDriverCallbacks
   private readonly options: CdpBrowserDriverOptions
@@ -530,6 +583,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
   private constructor(
     child: ChildProcess | null,
     userDataDir: string | null,
+    egressProxy: AgentBrowserEgressProxy | null,
     ws: WebSocket,
     viewport: BrowserViewport,
     callbacks: AgentBrowserDriverCallbacks,
@@ -537,6 +591,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
   ) {
     this.child = child
     this.userDataDir = userDataDir
+    this.egressProxy = egressProxy
     this.ws = ws
     this.viewport = viewport
     this.callbacks = callbacks
@@ -570,7 +625,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       })
     })
 
-    const driver = new CdpBrowserDriver(null, null, ws, viewport, callbacks, options)
+    const driver = new CdpBrowserDriver(null, null, null, ws, viewport, callbacks, options)
     try {
       await driver.initializeTarget()
     } catch (err) {
@@ -587,25 +642,23 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
     options: CdpBrowserDriverOptions = {},
   ): Promise<CdpBrowserDriver> {
     const userDataDir = await mkdtemp(join(tmpdir(), 'morehelm-agent-browser-'))
-    const args = [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${userDataDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-sync',
-      '--disable-extensions',
-      '--disable-default-apps',
-      '--disable-component-update',
-      '--disable-background-networking',
-      '--disable-features=Translate,MediaRouter',
-      '--mute-audio',
-      `--window-size=${viewport.width},${viewport.height}`,
-      'about:blank',
-    ]
-    if (process.platform === 'linux' && typeof process.getuid === 'function' && process.getuid() === 0) {
-      args.unshift('--no-sandbox', '--disable-setuid-sandbox')
+    let egressProxy: AgentBrowserEgressProxy
+    try {
+      egressProxy = await startAgentBrowserEgressProxy({
+        allowLocalhostPreview: options.allowLocalhostPreview,
+        lookup: options.lookup,
+        onBlocked: (target) => callbacks.onBlockedNavigation?.(target),
+      })
+    } catch (err) {
+      await rm(userDataDir, { recursive: true, force: true }).catch(() => undefined)
+      throw err
     }
+
+    const args = buildChromiumLaunchArgs({
+      userDataDir,
+      viewport,
+      proxyUrl: egressProxy.proxyUrl,
+    })
 
     let child: ChildProcess
     try {
@@ -614,6 +667,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
         windowsHide: true,
       })
     } catch (err) {
+      await egressProxy.close().catch(() => undefined)
       await rm(userDataDir, { recursive: true, force: true }).catch(() => undefined)
       throw err
     }
@@ -657,6 +711,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       } catch {
         /* ignore */
       }
+      await egressProxy.close().catch(() => undefined)
       await rm(userDataDir, { recursive: true, force: true }).catch(() => undefined)
       throw err
     }
@@ -684,11 +739,20 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       } catch {
         /* ignore */
       }
+      await egressProxy.close().catch(() => undefined)
       await rm(userDataDir, { recursive: true, force: true }).catch(() => undefined)
       throw err
     }
 
-    const driver = new CdpBrowserDriver(child, userDataDir, ws, viewport, callbacks, options)
+    const driver = new CdpBrowserDriver(
+      child,
+      userDataDir,
+      egressProxy,
+      ws,
+      viewport,
+      callbacks,
+      options,
+    )
     try {
       await driver.initializeTarget()
     } catch (err) {
@@ -781,10 +845,11 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
   }
 
   private async initializeTarget(): Promise<void> {
+    // Chrome 159 `--headless=new` rejects `width`/`height` on `Target.createTarget`
+    // without `newWindow`; viewport dimensions are applied via
+    // `Emulation.setDeviceMetricsOverride` below.
     const created = await this.sendRaw('Target.createTarget', {
       url: 'about:blank',
-      width: this.viewport.width,
-      height: this.viewport.height,
     })
     const targetId = String(created.targetId ?? '')
     if (!targetId) throw new Error('Failed to create browser page target.')
@@ -1343,6 +1408,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
 
   async close(): Promise<void> {
     if (this.closed) {
+      await this.egressProxy?.close().catch(() => undefined)
       if (this.userDataDir) {
         await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined)
       }
@@ -1373,6 +1439,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
         /* ignore */
       }
     }
+    await this.egressProxy?.close().catch(() => undefined)
     if (this.userDataDir) {
       await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined)
     }

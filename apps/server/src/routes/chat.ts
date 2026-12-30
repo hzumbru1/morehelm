@@ -2668,7 +2668,7 @@ export function registerChatRoutes(
         deps.agentBrowser &&
           deps.agentBrowserMcp &&
           deps.agentBrowser.getAvailability().available &&
-          (deps.agentBrowser.findOrLatestSession(actor.orgId, actor.userId, conversation.id) ||
+          (deps.agentBrowser.findSessionForConversation(actor.orgId, actor.userId, conversation.id) ||
             hasAgentBrowserPromptIntent(input.text)),
       )
       const agentBrowserEnabled =
