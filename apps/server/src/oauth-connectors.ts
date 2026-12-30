@@ -17,7 +17,7 @@ import {
   encryptInstanceSecret,
   resolveInstanceSecretKey,
 } from './settings.js'
-import { ssrfSafeFetch, validateOutboundUrl } from './ssrf.js'
+import { ssrfSafeFetch, validateOutboundUrl, type DnsLookupFn } from './ssrf.js'
 import { BadRequestError, ConflictError, HttpError } from './tenancy.js'
 
 export const OAUTH_CONNECTOR_CALLBACK_PATH = '/api/oauth-connectors/callback'
@@ -187,15 +187,95 @@ export function openOAuthUserToken(
   return decryptInstanceSecret(ciphertext, key, legacyOAuthUserTokenAad(orgId, appId, userId))
 }
 
-export function parseOAuthScopes(raw: string): string[] {
+export type OAuthTokenEndpointAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic'
+
+export interface OAuthAppStoredConfig {
+  scopes: string[]
+  resourceUrl: string | null
+  tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod | null
+}
+
+function isValidTokenEndpointAuthMethod(value: unknown): value is OAuthTokenEndpointAuthMethod {
+  return value === 'none' || value === 'client_secret_post' || value === 'client_secret_basic'
+}
+
+/**
+ * Parse `oauth_connector_apps.scopes_json`, supporting both the legacy JSON
+ * array (`["read","write"]`) and the optional metadata object envelope used to
+ * persist RFC 9728 `resourceUrl` and `tokenEndpointAuthMethod` cleanly without
+ * requiring a schema migration.
+ */
+export function parseOAuthAppStoredConfig(raw: string): OAuthAppStoredConfig {
   try {
     const parsed = JSON.parse(raw) as unknown
-    return Array.isArray(parsed)
-      ? parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      : []
+    if (Array.isArray(parsed)) {
+      return {
+        scopes: parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
+        resourceUrl: null,
+        tokenEndpointAuthMethod: null,
+      }
+    }
+    if (parsed && typeof parsed === 'object') {
+      const rec = parsed as Record<string, unknown>
+      const scopes = Array.isArray(rec.scopes)
+        ? rec.scopes.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        : []
+      const resourceUrl =
+        typeof rec.resourceUrl === 'string' && rec.resourceUrl.trim().length > 0
+          ? rec.resourceUrl.trim()
+          : null
+      const tokenEndpointAuthMethod = isValidTokenEndpointAuthMethod(rec.tokenEndpointAuthMethod)
+        ? rec.tokenEndpointAuthMethod
+        : null
+      return { scopes, resourceUrl, tokenEndpointAuthMethod }
+    }
+    return { scopes: [], resourceUrl: null, tokenEndpointAuthMethod: null }
   } catch {
-    return []
+    return { scopes: [], resourceUrl: null, tokenEndpointAuthMethod: null }
   }
+}
+
+export function serializeOAuthAppStoredConfig(input: {
+  scopes: string[]
+  resourceUrl?: string | null
+  tokenEndpointAuthMethod?: OAuthTokenEndpointAuthMethod | null
+  mcpUrl?: string | null
+}): string {
+  const scopes = input.scopes
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((s) => s.trim())
+  const trimmedResource =
+    typeof input.resourceUrl === 'string' && input.resourceUrl.trim().length > 0
+      ? input.resourceUrl.trim()
+      : null
+  const resourceUrl =
+    trimmedResource && trimmedResource !== (input.mcpUrl ?? null) ? trimmedResource : null
+  const tokenEndpointAuthMethod =
+    input.tokenEndpointAuthMethod === 'client_secret_basic' ? 'client_secret_basic' : null
+
+  if (!resourceUrl && !tokenEndpointAuthMethod) {
+    return JSON.stringify(scopes)
+  }
+  return JSON.stringify({
+    scopes,
+    ...(resourceUrl ? { resourceUrl } : {}),
+    ...(tokenEndpointAuthMethod ? { tokenEndpointAuthMethod } : {}),
+  })
+}
+
+export function parseOAuthScopes(raw: string): string[] {
+  return parseOAuthAppStoredConfig(raw).scopes
+}
+
+export function resolveOAuthResourceUrl(
+  app: Pick<OAuthConnectorAppRow, 'mcp_url' | 'scopes_json'>,
+): string | null {
+  return parseOAuthAppStoredConfig(app.scopes_json).resourceUrl ?? app.mcp_url ?? null
+}
+
+/** RFC 6749 §2.3.1 `application/x-www-form-urlencoded` encoding for HTTP Basic client credentials. */
+export function encodeOAuthBasicCredential(value: string): string {
+  return new URLSearchParams({ v: value }).toString().slice(2)
 }
 
 const TOKEN_TYPE_RE = /^[A-Za-z0-9._-]{1,32}$/
@@ -279,9 +359,10 @@ export function beginOAuthConnect(input: {
   url.searchParams.set('state', state)
   url.searchParams.set('code_challenge', codeChallenge)
   url.searchParams.set('code_challenge_method', 'S256')
-  if (input.app.mcp_url) {
-    // RFC 8707 resource indicator pins tokens strictly to the target Remote MCP server.
-    url.searchParams.set('resource', input.app.mcp_url)
+  const resourceUrl = resolveOAuthResourceUrl(input.app)
+  if (resourceUrl) {
+    // RFC 8707 resource indicator pins tokens strictly to the target Remote MCP resource.
+    url.searchParams.set('resource', resourceUrl)
   }
   if (input.app.provider === 'microsoft') {
     url.searchParams.set('response_mode', 'query')
@@ -353,9 +434,10 @@ export async function beginOAuthConnectDb(
   url.searchParams.set('state', state)
   url.searchParams.set('code_challenge', codeChallenge)
   url.searchParams.set('code_challenge_method', 'S256')
-  if (input.app.mcp_url) {
-    // RFC 8707 resource indicator pins tokens strictly to the target Remote MCP server.
-    url.searchParams.set('resource', input.app.mcp_url)
+  const resourceUrl = resolveOAuthResourceUrl(input.app)
+  if (resourceUrl) {
+    // RFC 8707 resource indicator pins tokens strictly to the target Remote MCP resource.
+    url.searchParams.set('resource', resourceUrl)
   }
   if (input.app.provider === 'microsoft') {
     url.searchParams.set('response_mode', 'query')
@@ -451,17 +533,20 @@ async function postTokenForm(
   app: OAuthConnectorAppRow,
   form: URLSearchParams,
   fetchFn: typeof fetch = fetch,
+  lookup?: DnsLookupFn,
 ): Promise<TokenResponsePayload> {
   await validateOutboundUrl(app.token_url, {
     allowPrivate: process.env.MOREHELM_ALLOW_PRIVATE_OAUTH === '1',
     resolveDns: true,
     failOnDnsError: true,
     label: 'tokenUrl',
+    ...(lookup ? { lookup } : {}),
   })
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded',
     accept: 'application/json',
   }
+  const storedConfig = parseOAuthAppStoredConfig(app.scopes_json)
   let requestBody = form.toString()
   if (app.client_secret_ciphertext) {
     let secret: string
@@ -479,6 +564,13 @@ async function postTokenForm(
         jsonPayload[k] = v
       }
       requestBody = JSON.stringify(jsonPayload)
+    } else if (storedConfig.tokenEndpointAuthMethod === 'client_secret_basic') {
+      const encodedId = encodeOAuthBasicCredential(app.client_id)
+      const encodedSecret = encodeOAuthBasicCredential(secret)
+      headers.authorization = `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`, 'utf8').toString('base64')}`
+      form.delete('client_id')
+      form.delete('client_secret')
+      requestBody = form.toString()
     } else {
       form.set('client_secret', secret)
       requestBody = form.toString()
@@ -553,6 +645,7 @@ export async function exchangeOAuthCode(
     redirectUri: string
     expectedAppIdentityHash?: string
     fetchFn?: typeof fetch
+    lookup?: DnsLookupFn
   },
 ): Promise<{ expiresAt: string | null; scope: string | null }> {
   const expectedIdentityHash =
@@ -573,10 +666,11 @@ export async function exchangeOAuthCode(
     redirect_uri: input.redirectUri,
     code_verifier: input.codeVerifier,
   })
-  if (input.app.mcp_url) {
-    form.set('resource', input.app.mcp_url)
+  const resourceUrl = resolveOAuthResourceUrl(input.app)
+  if (resourceUrl) {
+    form.set('resource', resourceUrl)
   }
-  const token = await postTokenForm(input.app, form, input.fetchFn)
+  const token = await postTokenForm(input.app, form, input.fetchFn, input.lookup)
   if (oauthRefreshEpoch !== startEpoch) {
     throw new ConflictError('OAuth authorization was invalidated; please reconnect')
   }
@@ -669,7 +763,13 @@ export async function exchangeOAuthCode(
  */
 export async function getFreshOAuthAccessToken(
   db: Db,
-  input: { orgId: string; appId: string; userId: string; fetchFn?: typeof fetch },
+  input: {
+    orgId: string
+    appId: string
+    userId: string
+    fetchFn?: typeof fetch
+    lookup?: DnsLookupFn
+  },
 ): Promise<{ accessToken: string; tokenType: string; expiresAt: string | null }> {
   const refreshKey = `${input.orgId}:${input.appId}:${input.userId}`
   const existingInFlight = inFlightRefreshes.get(refreshKey)
@@ -768,10 +868,11 @@ export async function getFreshOAuthAccessToken(
       client_id: app.client_id,
       refresh_token: refreshToken,
     })
-    if (app.mcp_url) {
-      form.set('resource', app.mcp_url)
+    const resourceUrl = resolveOAuthResourceUrl(app)
+    if (resourceUrl) {
+      form.set('resource', resourceUrl)
     }
-    const token = await postTokenForm(app, form, input.fetchFn)
+    const token = await postTokenForm(app, form, input.fetchFn, input.lookup)
     if (oauthRefreshEpoch !== startEpoch) {
       throw new ConflictError('OAuth token refresh was invalidated; please retry')
     }

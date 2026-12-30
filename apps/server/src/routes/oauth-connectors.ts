@@ -37,12 +37,15 @@ import {
   computeOAuthAppIdentityHash,
   consumeOAuthStateDb,
   exchangeOAuthCode,
+  parseOAuthAppStoredConfig,
   parseOAuthScopes,
   sealOAuthAppSecret,
+  serializeOAuthAppStoredConfig,
   validateOAuthEndpointUrl,
   validateOAuthMcpUrl,
   type OAuthConnectorAppRow,
   type OAuthConnectorProvider,
+  type OAuthTokenEndpointAuthMethod,
   type OAuthUserConnectionRow,
 } from '../oauth-connectors.js'
 import { enforceUserRateLimit } from '../rate-limit.js'
@@ -95,6 +98,19 @@ function parseProvider(value: unknown): OAuthConnectorProvider {
   }
   throw new BadRequestError(
     "provider must be one of 'microsoft', 'google', 'github', 'slack', 'notion', 'linear', or 'generic'",
+  )
+}
+
+function parseOptionalTokenEndpointAuthMethod(
+  value: unknown,
+): OAuthTokenEndpointAuthMethod | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null || value === '') return null
+  if (value === 'none' || value === 'client_secret_post' || value === 'client_secret_basic') {
+    return value
+  }
+  throw new BadRequestError(
+    "tokenEndpointAuthMethod must be 'none', 'client_secret_post', or 'client_secret_basic'",
   )
 }
 
@@ -211,6 +227,13 @@ export function registerOAuthConnectorRoutes(
         typeof body.mcpUrl === 'string' && body.mcpUrl.trim().length > 0
           ? await validateOAuthMcpUrl(body.mcpUrl)
           : null
+      const tokenEndpointAuthMethod =
+        parseOptionalTokenEndpointAuthMethod(body.tokenEndpointAuthMethod) ?? null
+      const scopesJson = serializeOAuthAppStoredConfig({
+        scopes,
+        tokenEndpointAuthMethod,
+        mcpUrl,
+      })
       const enabled = body.enabled === undefined ? true : Boolean(body.enabled)
       const id = `oapp_${newId()}`
       const secretCipher =
@@ -234,7 +257,7 @@ export function registerOAuthConnectorRoutes(
           tokenUrl,
           clientId,
           secretCipher,
-          JSON.stringify(scopes),
+          scopesJson,
           mcpUrl,
           enabled ? 1 : 0,
           session.user.id,
@@ -312,7 +335,12 @@ export function registerOAuthConnectorRoutes(
         throw new BadRequestError('slug must be lowercase alphanumeric with hyphens (1-63 chars)')
       }
 
-      const nextScopesJson = JSON.stringify(registered.scopes)
+      const nextScopesJson = serializeOAuthAppStoredConfig({
+        scopes: registered.scopes,
+        resourceUrl: registered.resourceUrl,
+        tokenEndpointAuthMethod: registered.tokenEndpointAuthMethod ?? null,
+        mcpUrl: registered.mcpUrl,
+      })
       const now = nowIso()
 
       const upsertResult = await withTransaction(db, async (tx) => {
@@ -529,16 +557,31 @@ export function registerOAuthConnectorRoutes(
           typeof body.clientId === 'string' && body.clientId.trim()
             ? body.clientId.trim()
             : existing.client_id
+        const existingStoredConfig = parseOAuthAppStoredConfig(existing.scopes_json)
         const scopes =
-          body.scopes !== undefined ? parseScopes(body.scopes) : parseOAuthScopes(existing.scopes_json)
+          body.scopes !== undefined ? parseScopes(body.scopes) : existingStoredConfig.scopes
         const mcpUrl =
           body.mcpUrl === undefined
             ? existing.mcp_url
             : body.mcpUrl === null || body.mcpUrl === ''
               ? null
               : await validateOAuthMcpUrl(String(body.mcpUrl))
+        // Preserve validated RFC 9728 PRM resourceUrl across non-URL edits (e.g. rename/toggle),
+        // and clear it if mcpUrl changes so tokens never pin to a stale resource identifier.
+        const resourceUrl =
+          (mcpUrl ?? null) !== (existing.mcp_url ?? null) ? null : existingStoredConfig.resourceUrl
+        const parsedAuthMethod = parseOptionalTokenEndpointAuthMethod(body.tokenEndpointAuthMethod)
+        const tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod | null =
+          parsedAuthMethod !== undefined
+            ? parsedAuthMethod
+            : existingStoredConfig.tokenEndpointAuthMethod
         const enabled = body.enabled === undefined ? existing.enabled === 1 : Boolean(body.enabled)
-        const nextScopesJson = JSON.stringify(scopes)
+        const nextScopesJson = serializeOAuthAppStoredConfig({
+          scopes,
+          resourceUrl,
+          tokenEndpointAuthMethod,
+          mcpUrl,
+        })
 
         // Any change to provider, identity endpoints, client_id, mcp_url, or scopes invalidates
         // every existing user connection so an admin edit cannot harvest tokens (#107).

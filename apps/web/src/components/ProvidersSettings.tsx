@@ -544,15 +544,19 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   }
 
   function handleUseSubscriptionInChat(card: SubscriptionCardModel) {
-    if (typeof window !== 'undefined' && activeSubDeviceId) {
-      window.dispatchEvent(
-        new CustomEvent('morehelm:use-subscription', {
-          detail: { harness: card.id, deviceId: activeSubDeviceId },
-        }),
-      )
+    if (!activeSubDeviceId) return
+    let handled = false
+    if (typeof window !== 'undefined') {
+      const event = new CustomEvent('morehelm:use-subscription', {
+        detail: { harness: card.id, deviceId: activeSubDeviceId },
+        cancelable: true,
+      })
+      handled = !window.dispatchEvent(event)
     }
     setNotice({
-      text: `${card.name} is ready on ${activeSubDevice?.name ?? 'your computer'} — pick it from the model switcher in any chat.`,
+      text: handled
+        ? `Opening chat with ${card.name} on ${activeSubDevice?.name ?? 'your computer'}…`
+        : `${card.name} is ready on ${activeSubDevice?.name ?? 'your computer'} — pick it from the model switcher in any chat.`,
     })
   }
 

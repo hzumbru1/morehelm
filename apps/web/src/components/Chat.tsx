@@ -298,6 +298,10 @@ interface ChatProps {
   desktopAvailable?: boolean
   /** Incremented by the shell keyboard shortcut (Cmd/Ctrl+.) to toggle the workspace panel. */
   workspaceToggleTick?: number
+  /** Focus the composer once on mount when opened via an explicit handoff (e.g. Use in chat). */
+  autoFocusComposer?: boolean
+  /** Called once autoFocusComposer has been applied. */
+  onAutoFocusComposerConsumed?: () => void
 }
 
 interface CitationSource {
@@ -506,6 +510,8 @@ export function Chat({
   browserAvailable = false,
   desktopAvailable = false,
   workspaceToggleTick = 0,
+  autoFocusComposer = false,
+  onAutoFocusComposerConsumed,
 }: ChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   /** The in-flight reply, in order; `replyRef` is the copy the stream handler folds into. */
@@ -2553,6 +2559,12 @@ export function Chat({
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`
   }, [input])
+
+  useEffect(() => {
+    if (!autoFocusComposer) return
+    requestAnimationFrame(() => composerRef.current?.focus())
+    onAutoFocusComposerConsumed?.()
+  }, [autoFocusComposer, onAutoFocusComposerConsumed])
 
   // Consume a desktop screenshot-to-chat handoff (`?screenshot=<id>` or
   // `morehelm:screenshot` CustomEvent) straight into composer attachments (NEW-23).
@@ -5336,8 +5348,9 @@ export function Chat({
               />
             ) : workspaceTab === 'browser' && device && browserAvailable ? (
               <BrowserPanel
-                key={`browser-${device.id}-${previewUrl}`}
+                key={`browser-${conversation.id}-${device.id}-${previewUrl}`}
                 device={device}
+                conversationId={conversation.ephemeral ? undefined : conversation.id}
                 initialUrl={previewUrl}
                 onClose={() => setWorkspaceOpen(false)}
               />
@@ -5371,6 +5384,10 @@ export function Chat({
                         : item,
                     ),
                   )
+                }}
+                onAskAgent={(prompt) => {
+                  setInput((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${prompt}` : prompt))
+                  requestAnimationFrame(() => composerRef.current?.focus())
                 }}
                 onClose={handleCloseWorkspacePanel}
                 onOpenFullScreen={openModel}

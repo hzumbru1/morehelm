@@ -61,6 +61,8 @@ export interface DiscoverAndRegisterMcpOAuthInput {
   fetchFn?: typeof fetch
 }
 
+export type DcrTokenEndpointAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic'
+
 export interface DiscoveredMcpOAuthRegistration {
   clientId: string
   clientSecret?: string
@@ -69,6 +71,7 @@ export interface DiscoveredMcpOAuthRegistration {
   scopes: string[]
   mcpUrl: string
   resourceUrl: string
+  tokenEndpointAuthMethod?: DcrTokenEndpointAuthMethod
 }
 
 interface KnownMcpHostMeta {
@@ -427,18 +430,30 @@ export async function discoverAndRegisterMcpOAuth(
   }
 
   // Step 2: RFC 9728 Protected Resource Metadata discovery.
+  // A 3xx redirect on a path-scoped candidate is NEVER followed, but we continue
+  // trying standard fallback candidates (e.g. root `/.well-known/oauth-protected-resource`).
   const prmCandidates = buildProtectedResourceMetadataCandidates(mcpParsed, headerResourceMetadataUrl)
   let authorizationServers: string[] = []
   let prmScopes: string[] = []
   let resourceUrl = mcpUrl
+  let sawRedirectError: SsrfRedirectError | null = null
 
   for (const prmUrl of prmCandidates) {
-    const res = await dcrFetch(prmUrl, {
-      method: 'GET',
-      label: 'resource_metadata',
-      lookup: input.lookup,
-      fetchFn: input.fetchFn,
-    })
+    let res: { status: number; ok: boolean; headers: Headers; text: string }
+    try {
+      res = await dcrFetch(prmUrl, {
+        method: 'GET',
+        label: 'resource_metadata',
+        lookup: input.lookup,
+        fetchFn: input.fetchFn,
+      })
+    } catch (err) {
+      if (err instanceof SsrfRedirectError) {
+        sawRedirectError ??= err
+        continue
+      }
+      throw err
+    }
     if (!res.ok) continue
     const doc = asJsonObject(res.text)
     if (!doc) continue
@@ -468,6 +483,7 @@ export async function discoverAndRegisterMcpOAuth(
       authorizationServers = validServers
     }
     prmScopes = sanitizeScopes(doc.scopes_supported)
+    sawRedirectError = null
     break
   }
 
@@ -481,12 +497,21 @@ export async function discoverAndRegisterMcpOAuth(
   for (const issuer of authorizationServers) {
     const issuerParsed = new URL(issuer)
     for (const metaUrl of buildAuthServerMetadataCandidates(issuerParsed)) {
-      const res = await dcrFetch(metaUrl, {
-        method: 'GET',
-        label: 'authorization_server_metadata',
-        lookup: input.lookup,
-        fetchFn: input.fetchFn,
-      })
+      let res: { status: number; ok: boolean; headers: Headers; text: string }
+      try {
+        res = await dcrFetch(metaUrl, {
+          method: 'GET',
+          label: 'authorization_server_metadata',
+          lookup: input.lookup,
+          fetchFn: input.fetchFn,
+        })
+      } catch (err) {
+        if (err instanceof SsrfRedirectError) {
+          sawRedirectError ??= err
+          continue
+        }
+        throw err
+      }
       if (!res.ok) continue
       const parsedDoc = asJsonObject(res.text)
       if (parsedDoc && typeof parsedDoc.authorization_endpoint === 'string') {
@@ -498,6 +523,9 @@ export async function discoverAndRegisterMcpOAuth(
   }
 
   if (!asMeta) {
+    if (sawRedirectError) {
+      throw sawRedirectError
+    }
     throw new HttpError(
       502,
       'Could not discover OAuth 2.1 authorization server metadata for this MCP server',
@@ -536,16 +564,19 @@ export async function discoverAndRegisterMcpOAuth(
     input.lookup,
   )
 
-  // Choose public PKCE client (`none`) unless the server explicitly requires `client_secret_post`.
+  // Choose public PKCE client (`none`) unless the server explicitly requires confidential auth
+  // (`client_secret_post` or `client_secret_basic`).
   const supportedAuthMethods = Array.isArray(asMeta.token_endpoint_auth_methods_supported)
     ? asMeta.token_endpoint_auth_methods_supported.filter((m): m is string => typeof m === 'string')
     : []
-  const tokenEndpointAuthMethod =
-    supportedAuthMethods.length > 0 &&
-    !supportedAuthMethods.includes('none') &&
-    supportedAuthMethods.includes('client_secret_post')
-      ? 'client_secret_post'
-      : 'none'
+  const tokenEndpointAuthMethod: DcrTokenEndpointAuthMethod =
+    supportedAuthMethods.length === 0 || supportedAuthMethods.includes('none')
+      ? 'none'
+      : supportedAuthMethods.includes('client_secret_post')
+        ? 'client_secret_post'
+        : supportedAuthMethods.includes('client_secret_basic')
+          ? 'client_secret_basic'
+          : 'none'
 
   const requestedScopes =
     input.scopes && input.scopes.length > 0 ? sanitizeScopes(input.scopes) : prmScopes
@@ -614,6 +645,13 @@ export async function discoverAndRegisterMcpOAuth(
         ? returnedScopes
         : prmScopes
 
+  const returnedAuthMethod: DcrTokenEndpointAuthMethod =
+    regDoc.token_endpoint_auth_method === 'client_secret_basic' ||
+    regDoc.token_endpoint_auth_method === 'client_secret_post' ||
+    regDoc.token_endpoint_auth_method === 'none'
+      ? regDoc.token_endpoint_auth_method
+      : tokenEndpointAuthMethod
+
   return {
     clientId,
     ...(rawClientSecret.length > 0 ? { clientSecret: rawClientSecret } : {}),
@@ -622,5 +660,6 @@ export async function discoverAndRegisterMcpOAuth(
     scopes: finalScopes,
     mcpUrl,
     resourceUrl,
+    ...(returnedAuthMethod !== 'none' ? { tokenEndpointAuthMethod: returnedAuthMethod } : {}),
   }
 }

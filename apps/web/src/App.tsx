@@ -254,6 +254,8 @@ export function App() {
   const [navOpen, setNavOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [workspaceToggleTick, setWorkspaceToggleTick] = useState(0)
+  const [pendingFocusConversationId, setPendingFocusConversationId] = useState<string | null>(null)
+  const useSubscriptionBusyRef = useRef(false)
   const [moreNavOpen, setMoreNavOpen] = useState(false)
   const [newChatEphemeral, setNewChatEphemeral] = useState(false)
   const [pendingDraft, setPendingDraft] = useState<
@@ -751,6 +753,51 @@ export function App() {
   useEffect(() => {
     window.addEventListener('keydown', handleGlobalKeyDown)
     return () => window.removeEventListener('keydown', handleGlobalKeyDown)
+  }, [])
+
+  // Handle Settings -> Providers & models -> Your subscriptions -> "Use in chat"
+  // by closing Settings and opening a chat pre-selected to `{ deviceId, harness }`.
+  const handleUseSubscription = useEffectEvent((event: Event) => {
+    if (!session || !termsAccepted) return
+    const detail = parseUseSubscriptionDetail((event as CustomEvent<unknown>).detail)
+    if (!detail) return
+    event.preventDefault()
+    if (useSubscriptionBusyRef.current) return
+    const targetDevice = runnableDevices.find((device) => device.id === detail.deviceId)
+    if (!targetDevice) {
+      setDataError('That computer is not currently available to start a chat.')
+      return
+    }
+    useSubscriptionBusyRef.current = true
+    setDataError('')
+    void (async () => {
+      try {
+        if (ephemeralConversation) {
+          void closeEphemeralConversation(ephemeralConversation.id).catch(() => {})
+          setEphemeralConversation(null)
+        }
+        const created = await createConversation({
+          deviceId: targetDevice.id,
+          harness: detail.harness,
+        })
+        setConversations((current) => sortConversationsPinnedFirst([created, ...current]))
+        setSelectedDeviceId(created.deviceId)
+        setSelectedConversationId(created.id)
+        setUsageKey((key) => key + 1)
+        setPane(null)
+        setNavOpen(false)
+        setPendingFocusConversationId(created.id)
+      } catch (err: unknown) {
+        setDataError(errorMessage(err))
+      } finally {
+        useSubscriptionBusyRef.current = false
+      }
+    })()
+  })
+
+  useEffect(() => {
+    window.addEventListener('morehelm:use-subscription', handleUseSubscription)
+    return () => window.removeEventListener('morehelm:use-subscription', handleUseSubscription)
   }, [])
 
   function togglePane(tab: PaneTab) {
@@ -2215,6 +2262,8 @@ export function App() {
                 browserAvailable={browserAvailable}
                 desktopAvailable={desktopAvailable}
                 workspaceToggleTick={workspaceToggleTick}
+                autoFocusComposer={pendingFocusConversationId === selectedConversation.id}
+                onAutoFocusComposerConsumed={() => setPendingFocusConversationId(null)}
               />
             ) : popoutMode && (loadingData || pendingConversationId !== null) ? (
               <div className="loading">Loading conversation…</div>
@@ -2812,6 +2861,19 @@ function clearConversationParam(): void {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SAFE_ROUTE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
+const SUBSCRIPTION_HARNESSES = new Set<HarnessId>(['claude', 'codex', 'gemini'])
+
+/** Strictly validate the payload of a `morehelm:use-subscription` window event. */
+function parseUseSubscriptionDetail(
+  detail: unknown,
+): { deviceId: string; harness: 'claude' | 'codex' | 'gemini' } | null {
+  if (!detail || typeof detail !== 'object') return null
+  const rec = detail as Record<string, unknown>
+  const deviceId = typeof rec.deviceId === 'string' ? rec.deviceId.trim() : ''
+  const harness = typeof rec.harness === 'string' ? rec.harness.trim() : ''
+  if (!deviceId || !SUBSCRIPTION_HARNESSES.has(harness as HarnessId)) return null
+  return { deviceId, harness: harness as 'claude' | 'codex' | 'gemini' }
+}
 
 type ParsedDesktopDeepLink =
   | { kind: 'chat'; id?: string }
