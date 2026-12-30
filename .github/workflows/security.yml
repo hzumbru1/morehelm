@@ -148,10 +148,15 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           working-directory: apps/desktop/src-tauri
-          # RUSTSEC-2026-0724 (zbus): a local program can cut the Linux app off from
-          # D-Bus. No fixed 5.x exists, and the Tauri notification, opener and
-          # single-instance plugins still need zbus 5. Remove once they use 6.9+.
-          ignore: RUSTSEC-2026-0724
+          # All four advisories come from the single transitive zbus 5.19.0 copy
+          # still pinned on Linux by tauri-plugin-notification (2.8.1),
+          # tauri-plugin-opener (2.7.3), and tauri-plugin-single-instance (2.5.5)
+          # (tracked upstream in tauri-apps/plugins-workspace#3716):
+          # - RUSTSEC-2026-0724 (zbus): local D-Bus disconnect DoS (no 5.x fix)
+          # - RUSTSEC-2026-0370 / 0371 / 0372 (zvariant, zbus_names,
+          #   zvariant_derive): unmaintained standalone crates merged into zbus 6.
+          # Remove all four once those three Tauri plugins ship zbus 6.9+ releases.
+          ignore: RUSTSEC-2026-0724, RUSTSEC-2026-0370, RUSTSEC-2026-0371, RUSTSEC-2026-0372
 
   container-scan:
     name: Trivy Dockerfile & container scan
