@@ -148,15 +148,13 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           working-directory: apps/desktop/src-tauri
-          # All four advisories come from the single transitive zbus 5.19.0 copy
-          # still pinned on Linux by tauri-plugin-notification (2.8.1),
-          # tauri-plugin-opener (2.7.3), and tauri-plugin-single-instance (2.5.5)
-          # (tracked upstream in tauri-apps/plugins-workspace#3716):
-          # - RUSTSEC-2026-0724 (zbus): local D-Bus disconnect DoS (no 5.x fix)
-          # - RUSTSEC-2026-0370 / 0371 / 0372 (zvariant, zbus_names,
-          #   zvariant_derive): unmaintained standalone crates merged into zbus 6.
-          # Remove all four once those three Tauri plugins ship zbus 6.9+ releases.
-          ignore: RUSTSEC-2026-0724, RUSTSEC-2026-0370, RUSTSEC-2026-0371, RUSTSEC-2026-0372
+          # Unmaintained standalone crates merged into zbus 6.0.0 (zvariant,
+          # zbus_names, zvariant_derive), still pulled transitively by zbus 5.19.x
+          # on Linux via tauri-plugin-notification (2.8.1), tauri-plugin-opener
+          # (2.7.3), and tauri-plugin-single-instance (2.5.5) — tracked upstream
+          # in tauri-apps/plugins-workspace#3716. Remove once all three plugins
+          # ship zbus 6 releases. (Zero security CVEs are ignored.)
+          ignore: RUSTSEC-2026-0370, RUSTSEC-2026-0371, RUSTSEC-2026-0372
 
   container-scan:
     name: Trivy Dockerfile & container scan
