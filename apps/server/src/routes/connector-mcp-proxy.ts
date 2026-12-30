@@ -346,7 +346,7 @@ async function ensureUpstreamMcpSession(input: {
       params: {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: 'morehelm-hub', version: '0.13.0' },
+        clientInfo: { name: 'morehelm-hub', version: '0.13.1' },
       },
     })
     const initRes = await sendUpstreamMcpHttp({
@@ -690,7 +690,7 @@ export function registerConnectorProxyRoutes(
         return rpcOk(reply, id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: `connector-${grant.slug}`, version: '0.13.0' },
+          serverInfo: { name: `connector-${grant.slug}`, version: '0.13.1' },
         })
       case 'ping':
         return rpcOk(reply, id, {})
