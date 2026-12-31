@@ -26,7 +26,7 @@
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { FastifyInstance } from 'fastify'
@@ -590,7 +590,9 @@ export class HostedMcpManager {
   private readonly idleTtlMs: number
   private readonly requestTimeoutMs: number
   private readonly maxLineBytes: number
-  private readonly bundleCacheDir: string
+  private readonly bundleCacheDir: string | null
+  private ownedTempBundleDir: string | null = null
+  private readonly extractedBundleDirs = new Map<string, string>()
   private readonly spawnFn: HostedMcpSpawnFn
   private readonly probeDockerFn: () => Promise<boolean>
   private readonly dockerImageOverride?: string
@@ -603,8 +605,7 @@ export class HostedMcpManager {
     this.idleTtlMs = options.idleTtlMs ?? HOSTED_MCP_DEFAULT_IDLE_TTL_MS
     this.requestTimeoutMs = options.requestTimeoutMs ?? HOSTED_MCP_DEFAULT_TIMEOUT_MS
     this.maxLineBytes = options.maxLineBytes ?? HOSTED_MCP_MAX_LINE_BYTES
-    this.bundleCacheDir =
-      options.bundleCacheDir ?? join(tmpdir(), 'morehelm-hosted-mcpb-cache')
+    this.bundleCacheDir = options.bundleCacheDir ?? null
     this.spawnFn =
       options.spawnFn ??
       ((cmd, args, opts) => spawn(cmd, args, { ...opts, shell: false }))
@@ -651,33 +652,46 @@ export class HostedMcpManager {
     return available
   }
 
+  private getOrCreateBundleRootDir(): string {
+    if (this.bundleCacheDir) {
+      mkdirSync(this.bundleCacheDir, { recursive: true, mode: 0o700 })
+      return this.bundleCacheDir
+    }
+    if (!this.ownedTempBundleDir) {
+      // Unique mode-0700 temp directory per manager instance (never a predictable path in tmpdir).
+      this.ownedTempBundleDir = mkdtempSync(join(tmpdir(), 'morehelm-hosted-mcpb-'))
+    }
+    return this.ownedTempBundleDir
+  }
+
   private ensureBundleExtracted(
     orgId: string,
     bundleSha256: string,
     archive: Buffer,
   ): string {
     const orgHash = createHash('sha256').update(orgId).digest('hex').slice(0, 16)
-    const targetDir = join(this.bundleCacheDir, orgHash, bundleSha256)
-    const markerFile = join(targetDir, '.extracted')
-    if (existsSync(markerFile)) return targetDir
+    const cacheKey = `${orgHash}:${bundleSha256}`
+    const cachedDir = this.extractedBundleDirs.get(cacheKey)
+    if (cachedDir) return cachedDir
 
     const extracted = extractMcpbEntriesFromZip(archive)
-    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
-    for (const entry of extracted.entries) {
-      const dest = resolve(targetDir, entry.relativePath)
-      if (!isInsideDir(targetDir, dest)) {
-        throw new BadRequestError('bundle archive contains an unsafe entry path')
+    const rootDir = this.getOrCreateBundleRootDir()
+    const targetDir = mkdtempSync(join(rootDir, `${orgHash}-${bundleSha256.slice(0, 12)}-`))
+    try {
+      for (const entry of extracted.entries) {
+        const dest = resolve(targetDir, entry.relativePath)
+        if (!isInsideDir(targetDir, dest)) {
+          throw new BadRequestError('bundle archive contains an unsafe entry path')
+        }
+        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 })
+        writeFileSync(dest, entry.content, { mode: 0o700, flag: 'wx' })
       }
-      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 })
-      writeFileSync(dest, entry.content)
-      try {
-        chmodSync(dest, 0o700)
-      } catch {
-        /* ignore chmod on platforms without POSIX exec bits */
-      }
+      this.extractedBundleDirs.set(cacheKey, targetDir)
+      return targetDir
+    } catch (err) {
+      rmSync(targetDir, { recursive: true, force: true })
+      throw err
     }
-    writeFileSync(markerFile, nowIso(), 'utf8')
-    return targetDir
   }
 
   private computeConfigHash(
@@ -745,7 +759,7 @@ export class HostedMcpManager {
     }
 
     const validation = validateHubHostedMcpCommand(resolvedCommand, {
-      bundleCacheDir: bundleDir ?? this.bundleCacheDir,
+      bundleCacheDir: bundleDir ?? this.bundleCacheDir ?? undefined,
       bundleSha256: target.bundleSha256,
     })
     if (!validation.ok) {
@@ -1023,6 +1037,16 @@ export class HostedMcpManager {
       worker.terminate()
     }
     this.serverStatuses.clear()
+    this.extractedBundleDirs.clear()
+    if (this.ownedTempBundleDir) {
+      const dirToRemove = this.ownedTempBundleDir
+      this.ownedTempBundleDir = null
+      try {
+        rmSync(dirToRemove, { recursive: true, force: true })
+      } catch {
+        /* ignore cleanup errors on shutdown */
+      }
+    }
   }
 }
 
