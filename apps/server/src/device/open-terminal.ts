@@ -138,18 +138,22 @@ export class OpenTerminalRequestError extends Error {
   readonly upstreamStatus?: number
   /** True when the failure happened before any HTTP response arrived (DNS/TCP/timeout/abort). */
   readonly unreachable: boolean
+  /** Underlying Node/socket error code when available (e.g. `ECONNRESET`, `ETIMEDOUT`, `UND_ERR_SOCKET`). */
+  readonly causeCode?: string
 
   constructor(
     kind: OpenTerminalErrorKind,
     message: string,
     upstreamStatus?: number,
     unreachable = false,
+    causeCode?: string,
   ) {
     super(message)
     this.name = 'OpenTerminalRequestError'
     this.kind = kind
     this.upstreamStatus = upstreamStatus
     this.unreachable = unreachable
+    this.causeCode = causeCode
   }
 }
 
@@ -160,6 +164,43 @@ export class OpenTerminalRequestError extends Error {
  */
 export function isOpenTerminalUnreachableError(err: unknown): boolean {
   return err instanceof OpenTerminalRequestError && err.unreachable
+}
+
+const TRANSIENT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'EPIPE',
+])
+
+const NON_TRANSIENT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+])
+
+const TRANSIENT_MESSAGE_RE =
+  /\b(?:ECONNRESET|ETIMEDOUT|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT)\b|fetch failed|socket hang up|other side closed/i
+
+const NON_TRANSIENT_MESSAGE_RE =
+  /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH)\b|rejected the device token|\(HTTP \d+\)/i
+
+/**
+ * True when an unreachable Open Terminal error looks like a single transient
+ * transport blip (`ECONNRESET`, `ETIMEDOUT`, `UND_ERR_SOCKET`, `fetch failed`,
+ * `socket hang up`) worth one fast retry for a previously online device —
+ * never for `ECONNREFUSED`, DNS failures, or HTTP auth/status errors.
+ */
+export function isTransientOpenTerminalError(err: unknown): boolean {
+  if (!(err instanceof OpenTerminalRequestError) || !err.unreachable) return false
+  if (err.causeCode) {
+    if (NON_TRANSIENT_ERROR_CODES.has(err.causeCode)) return false
+    if (TRANSIENT_ERROR_CODES.has(err.causeCode)) return true
+  }
+  if (NON_TRANSIENT_MESSAGE_RE.test(err.message)) return false
+  return TRANSIENT_MESSAGE_RE.test(err.message)
 }
 
 /** A directory listing as exposed by the device files proxy. */
@@ -1808,7 +1849,18 @@ function asDeviceConnectError(err: unknown, config: OpenTerminalConfig): OpenTer
     `open-terminal is unreachable: ${errorMessageWithoutUrl(err, config.baseUrl, config.token)}`,
     undefined,
     true,
+    extractTransportErrorCode(err),
   )
+}
+
+function extractTransportErrorCode(err: unknown): string | undefined {
+  let cursor: unknown = err
+  for (let depth = 0; depth < 3 && cursor && typeof cursor === 'object'; depth += 1) {
+    const rec = cursor as { code?: unknown; cause?: unknown }
+    if (typeof rec.code === 'string' && rec.code.length > 0) return rec.code
+    cursor = rec.cause
+  }
+  return undefined
 }
 /** Throw the mapped error for a non-2xx Open Terminal response. */
 async function ensureOk(response: Response, action: string, token = ''): Promise<void> {

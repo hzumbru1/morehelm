@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { Banner, Button, Icon, Popover, Switch, Tag } from '../ui/index.js'
+import type { ComposerDeviceReadiness } from '../device-state.js'
+import { Banner, Button, Icon, Popover, StatusDot, Switch, Tag, Tooltip } from '../ui/index.js'
 
 export type ComposerEffort = 'low' | 'medium' | 'high'
 export type ComposerResponseStyle = 'concise' | 'normal' | 'detailed'
@@ -38,6 +39,9 @@ export interface ComposerControlsProps {
   disabled?: boolean
   /** True while a run is actively streaming (locks tools that cannot change mid-run). */
   running?: boolean
+
+  /** Subtle pre-send computer/model readiness indicator shown before Send. */
+  readiness?: ComposerDeviceReadiness
 
   /** Built-in Web Search capability & toggle. */
   webSearchAvailable?: boolean
@@ -167,6 +171,7 @@ export function ComposerControls({
   actions,
   disabled = false,
   running = false,
+  readiness,
   webSearchAvailable,
   webSearchEnabled = false,
   webSearchBusy = false,
@@ -219,6 +224,22 @@ export function ComposerControls({
 
   return (
     <>
+    {readiness && readiness.state !== 'ready' ? (
+      <Tooltip content={readiness.detail} side="top" align="start">
+        <span
+          className={
+            readiness.state === 'offline'
+              ? 'composer-readiness-indicator composer-readiness-offline'
+              : 'composer-readiness-indicator composer-readiness-waiting'
+          }
+          tabIndex={0}
+          role="status"
+          aria-label={`Computer status: ${readiness.label}. ${readiness.detail}`}
+        >
+          <StatusDot state={readiness.state} size="sm" label={readiness.label} />
+        </span>
+      </Tooltip>
+    ) : null}
     <Popover
       open={addOpen}
       onOpenChange={setAddOpen}

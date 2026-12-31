@@ -902,6 +902,7 @@ export function registerProviderRoutes(
         deviceId: device.id,
         timeoutMs: probeTimeoutMs,
         force,
+        retryTransient: device.status === 'online',
       })
       const body: DeviceAgentHealth = {
         deviceId: device.id,
@@ -1272,6 +1273,8 @@ function forceRequested(request: FastifyRequest): boolean {
 function refreshRequested(request: FastifyRequest): boolean {
   const query = request.query as Record<string, unknown> | null | undefined
   return (
+    query?.fresh === '1' ||
+    query?.fresh === 'true' ||
     query?.refresh === '1' ||
     query?.refresh === 'true' ||
     query?.force === '1' ||

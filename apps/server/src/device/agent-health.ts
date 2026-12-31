@@ -31,6 +31,7 @@ import {
   DEVICE_PROBE_TIMEOUT_MS,
   OpenTerminalRequestError,
   isOpenTerminalUnreachableError,
+  isTransientOpenTerminalError,
   listOpenTerminalAgents,
   type OpenTerminalAgent,
   type OpenTerminalConfig,
@@ -38,6 +39,12 @@ import {
 
 /** Fail-fast timeout for one health probe (~4.5s) so offline/blackholed hosts never stall UI tabs. */
 export const AGENT_HEALTH_PROBE_TIMEOUT_MS = DEVICE_PROBE_TIMEOUT_MS
+
+/** Fast retry delay (600ms) for one transient transport blip on a previously online device. */
+export const AGENT_HEALTH_TRANSIENT_RETRY_DELAY_MS = 600
+
+/** Minimum remaining timeout budget required before attempting a transient retry. */
+const MIN_TRANSIENT_RETRY_ATTEMPT_MS = 200
 
 /** How long a health probe result is reused (success and failure alike). */
 export const AGENT_HEALTH_CACHE_TTL_MS = 60_000
@@ -73,6 +80,15 @@ export interface AgentHealthOptions {
   force?: boolean
   /** Optional abort signal forwarded to the underlying HTTP request. */
   signal?: AbortSignal
+  /**
+   * When true (device was previously `'online'`), perform 1 fast automatic
+   * retry after `transientRetryDelayMs` on transient transport blips
+   * (`ECONNRESET`, `ETIMEDOUT`, `UND_ERR_SOCKET`, `fetch failed`) within the
+   * overall `timeoutMs` budget before marking the device offline.
+   */
+  retryTransient?: boolean
+  /** Override the delay before the single transient retry (default 600ms). */
+  transientRetryDelayMs?: number
 }
 
 export interface DeviceUnreachableKey {
@@ -193,6 +209,8 @@ export function probeOpenTerminalAgents(
     timeoutMs?: number
     force?: boolean
     signal?: AbortSignal
+    /** Internal: defer negative-cache writes while a single transient retry is still pending. */
+    skipNegativeCacheOnError?: boolean
   } = {},
 ): Promise<OpenTerminalAgent[]> {
   const provider = options.provider ?? 'opencode'
@@ -206,7 +224,7 @@ export function probeOpenTerminalAgents(
   }
   const inFlightKey = `${owner}\n${options.deviceId ?? ''}\n${config.baseUrl}\n${provider}\n${fp}`
 
-  if (!options.force && !options.signal) {
+  if (!options.force && !options.signal && !options.skipNegativeCacheOnError) {
     const existing = inFlightAgentProbes.get(inFlightKey)
     if (existing) return existing
   }
@@ -228,10 +246,12 @@ export function probeOpenTerminalAgents(
         throw err
       }
       if (isOpenTerminalUnreachableError(err)) {
-        markDeviceUnreachable(
-          unreachableTarget,
-          err instanceof Error ? err.message : 'open-terminal is unreachable',
-        )
+        if (!options.skipNegativeCacheOnError) {
+          markDeviceUnreachable(
+            unreachableTarget,
+            err instanceof Error ? err.message : 'open-terminal is unreachable',
+          )
+        }
       } else if (err instanceof OpenTerminalRequestError && !err.unreachable) {
         markDeviceReachable(unreachableTarget)
       }
@@ -239,7 +259,7 @@ export function probeOpenTerminalAgents(
     },
   )
 
-  if (!options.force && !options.signal) {
+  if (!options.force && !options.signal && !options.skipNegativeCacheOnError) {
     inFlightAgentProbes.set(inFlightKey, run)
     void run.then(
       () => {
@@ -310,6 +330,8 @@ export async function checkOpenTerminalAgentHealth(
     options.timeoutMs,
     options.force,
     options.signal,
+    options.retryTransient,
+    options.transientRetryDelayMs,
   ).catch(
     (err: unknown): AgentHealth => ({
       available: false,
@@ -349,6 +371,22 @@ export async function checkOpenTerminalAgentHealth(
   return entry.result
 }
 
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false
+  if (ms <= 0) return true
+  return await new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 async function probe(
   config: OpenTerminalConfig,
   provider: string,
@@ -357,38 +395,96 @@ async function probe(
   timeoutMs?: number,
   force?: boolean,
   signal?: AbortSignal,
+  retryTransient = false,
+  transientRetryDelayMs = AGENT_HEALTH_TRANSIENT_RETRY_DELAY_MS,
 ): Promise<AgentHealth> {
-  let agents
+  const budgetMs = timeoutMs ?? AGENT_HEALTH_PROBE_TIMEOUT_MS
+  const startedAt = Date.now()
+  const unreachableTarget: DeviceUnreachableKey = {
+    orgId: owner,
+    deviceId,
+    baseUrl: config.baseUrl,
+    token: config.token,
+  }
+
+  let agents: OpenTerminalAgent[]
   try {
     agents = await probeOpenTerminalAgents(config, {
       provider,
       owner: owner || undefined,
       deviceId,
-      timeoutMs: timeoutMs ?? AGENT_HEALTH_PROBE_TIMEOUT_MS,
+      timeoutMs: budgetMs,
       force,
       signal,
+      skipNegativeCacheOnError: retryTransient,
     })
   } catch (err) {
-    if (isNotFound(err)) {
-      return {
-        available: false,
-        reachable: true,
-        error: 'this device does not support agent discovery (older Open Terminal?)',
+    const elapsedMs = Date.now() - startedAt
+    const retryDelay = Math.max(0, transientRetryDelayMs)
+    const remainingBudgetMs = budgetMs - elapsedMs - retryDelay
+    const canRetryTransient =
+      retryTransient &&
+      !signal?.aborted &&
+      isTransientOpenTerminalError(err) &&
+      remainingBudgetMs >= MIN_TRANSIENT_RETRY_ATTEMPT_MS
+
+    if (canRetryTransient) {
+      const slept = await sleepAbortable(retryDelay, signal)
+      if (slept && !signal?.aborted) {
+        const remainingAfterSleepMs = Math.max(
+          MIN_TRANSIENT_RETRY_ATTEMPT_MS,
+          budgetMs - (Date.now() - startedAt),
+        )
+        try {
+          agents = await probeOpenTerminalAgents(config, {
+            provider,
+            owner: owner || undefined,
+            deviceId,
+            timeoutMs: remainingAfterSleepMs,
+            force: true,
+            signal,
+          })
+          return evaluateAgentHealth(agents, provider)
+        } catch (retryErr) {
+          return formatProbeError(retryErr)
+        }
       }
     }
-    if (err instanceof OpenTerminalRequestError && err.kind === 'bad_request') {
-      return {
-        available: false,
-        reachable: true,
-        error: err.message,
-      }
+
+    if (retryTransient && !signal?.aborted && isOpenTerminalUnreachableError(err)) {
+      markDeviceUnreachable(
+        unreachableTarget,
+        err instanceof Error ? err.message : 'open-terminal is unreachable',
+      )
     }
+    return formatProbeError(err)
+  }
+  return evaluateAgentHealth(agents, provider)
+}
+
+function formatProbeError(err: unknown): AgentHealth {
+  if (isNotFound(err)) {
     return {
       available: false,
-      reachable: false,
-      error: err instanceof Error ? err.message : 'agent discovery failed',
+      reachable: true,
+      error: 'this device does not support agent discovery (older Open Terminal?)',
     }
   }
+  if (err instanceof OpenTerminalRequestError && err.kind === 'bad_request') {
+    return {
+      available: false,
+      reachable: true,
+      error: err.message,
+    }
+  }
+  return {
+    available: false,
+    reachable: false,
+    error: err instanceof Error ? err.message : 'agent discovery failed',
+  }
+}
+
+function evaluateAgentHealth(agents: OpenTerminalAgent[], provider: string): AgentHealth {
   const entry = agents.find((agent) => agent.id === provider)
   if (!entry) {
     return { available: false, reachable: true, error: `agent "${provider}" is not installed on this device` }
