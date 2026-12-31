@@ -63,6 +63,9 @@ import type { PortScannerOptions } from './preview/port-scanner.js'
 import type { SourceControlHttpClient } from './source-control/index.js'
 import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/commit-message.js'
 import { registerDeviceRoutes } from './routes/devices.js'
+import { registerNodeTunnelRoutes } from './routes/node-tunnel.js'
+import { createNodeTunnelManager, type NodeTunnelManager } from './device/node-tunnel-manager.js'
+import { NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } from './device/node-tunnel-protocol.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
 import {
   startDeviceGrantExpirySweeper,
@@ -308,6 +311,8 @@ export interface BuildAppOptions {
   sharedModelProxy?: SharedModelProxyRegistry
   /** Optional warm ACP session pool override (tests). */
   acpSessionPool?: AcpSessionPool<AcpSession>
+  /** Optional outbound reverse-tunnel node manager override (tests). */
+  nodeTunnels?: NodeTunnelManager
   /** Optional injectable fetch for org-shared model proxy tests. */
   sharedModelFetchFn?: typeof fetch
   /** Stands in for GitHub when skills are added from a link (tests); production fetches for real. */
@@ -424,6 +429,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   let stopCadMcp: (() => void) | null = null
   let stopRemoteAccess: (() => Promise<void>) | null = null
   const acpSessionPool = options.acpSessionPool ?? createAcpSessionPool<AcpSession>()
+  const nodeTunnels = options.nodeTunnels ?? createNodeTunnelManager()
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
   void resumeSiemDelivery(db)
@@ -436,6 +442,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopBrowserBridge?.()
     if (stopAgentBrowser) await stopAgentBrowser().catch(() => undefined)
     if (stopRemoteAccess) await stopRemoteAccess().catch(() => undefined)
+    nodeTunnels.disposeAll(1001, 'server shutdown')
     stopCadMcp?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
@@ -456,7 +463,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // Plugins first: the websocket plugin's onRoute hook must exist before the
   // terminal route is added, so feature routes live in a later-scoped plugin.
   void app.register(cookie)
-  void app.register(websocket)
+  void app.register(websocket, { options: { maxPayload: NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } })
   void app.register(rateLimit, {
     global: true,
     max: 10_000,
@@ -538,6 +545,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       enforceLegalAcceptance,
       grantDeps,
       gitLock,
+      nodeTunnels,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
     registerDeviceGrantRoutes(instance, db, grantDeps)
@@ -665,6 +673,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       enforceLegalAcceptance,
       isRestoring: isRestoringBackup,
       acpSessionPool,
+      nodeTunnels,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
     // Replies a previous hub process was still writing (see interrupted-runs.ts).
@@ -715,6 +724,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         agentBrowserMcp.revokeAll()
         await agentBrowser.closeAllSessions('backup restore').catch(() => undefined)
         await remoteAccess.stop().catch(() => undefined)
+        nodeTunnels.closeAllConnections(1001, 'backup restore')
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -739,6 +749,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         agentBrowserMcp.revokeAll()
         await agentBrowser.closeAllSessions('backup restore').catch(() => undefined)
         await remoteAccess.stop().catch(() => undefined)
+        nodeTunnels.closeAllConnections(1001, 'backup restore')
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -765,6 +776,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       clearUserAllowlists: chatHandle.clearOrgUserAllowlists,
       evictHostedMcpForUser: (orgId: string, userId: string) =>
         getSharedHostedMcpManager(db).evictUser(orgId, userId),
+      disconnectNodeTunnelsForUser: (orgId: string, userId: string) =>
+        nodeTunnels.disconnectUser(orgId, userId, 4003, 'member offboarded'),
       ephemeral: {
         disposeSessionsForUser: async (orgId: string, userId: string) => {
           chatHandle.disconnectOrgUser(orgId, userId)
@@ -866,6 +879,12 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // after `@fastify/websocket` (above) and after the screenshot/action desktop
     // proxy (one route per path; the stream adds only its own `/desktop/stream`).
     registerDesktopStreamRoutes(instance, db)
+    registerNodeTunnelRoutes(instance, db, {
+      nodeTunnels,
+      enforceLegalAcceptance,
+      isRestoring: isRestoringBackup,
+      disposeAcpForDevice: (orgId, deviceId) => acpSessionPool.disposeForDevice(orgId, deviceId),
+    })
     registerUsageRoutes(instance, db)
     registerContextInspectorRoutes(instance, db)
     registerActivepiecesRoutes(instance, db)

@@ -61,6 +61,12 @@ export function registerBrowserRoutes(app: FastifyInstance, db: Db): void {
   app.post<{ Params: { id: string } }>(BROWSER_SESSIONS_PATH, async (request, reply) => {
     try {
       const device = await requireBrowserDevice(db, request)
+      if (device.config.transport === 'tunnel') {
+        throw new HttpError(
+          400,
+          'Tunneled devices use the built-in Hub Agent Browser instead of the legacy direct browser pane.',
+        )
+      }
       const url = readOptionalUrl(request.body)
       const sessionKey = browserSessionKey(device)
       const activeGrant =

@@ -103,6 +103,7 @@ export const LEGAL_GATE_ALLOWLIST = new Set([
   '/api/account/legal-acceptance',
   '/api/pair/claim',
   '/api/computer-use/mcp',
+  '/api/nodes/tunnel',
 ])
 
 /**
