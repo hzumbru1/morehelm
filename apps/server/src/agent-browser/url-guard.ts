@@ -15,7 +15,7 @@
  * - Never attempts to solve or bypass CAPTCHAs or 2FA gates; flags them so the
  *   session pauses in `needs_human` for the user to click "Take over".
  */
-import { validateOutboundUrl, type DnsLookupFn } from '../ssrf.js'
+import { validateOutboundUrl, type DnsLookupFn, type ResolvedAddress } from '../ssrf.js'
 import { BadRequestError } from '../tenancy.js'
 
 const MAX_BROWSER_URL_LENGTH = 2_048
@@ -70,7 +70,7 @@ function hasControlChar(value: string): boolean {
 export async function validateAgentBrowserUrl(
   rawUrl: string,
   options: ValidateAgentBrowserUrlOptions = {},
-): Promise<{ url: string; host: string }> {
+): Promise<{ url: string; host: string; addresses: ResolvedAddress[] }> {
   const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
   if (!trimmed) {
     throw new BadRequestError('URL is required.')
@@ -105,9 +105,19 @@ export async function validateAgentBrowserUrl(
   }
 
   if (options.allowLocalhostPreview && EXPLICIT_LOCALHOST_HOSTS.has(host)) {
+    const addresses: ResolvedAddress[] =
+      host === '127.0.0.1'
+        ? [{ address: '127.0.0.1', family: 4 }]
+        : host === '::1'
+          ? [{ address: '::1', family: 6 }]
+          : [
+              { address: '127.0.0.1', family: 4 },
+              { address: '::1', family: 6 },
+            ]
     return {
       url: parsed.toString(),
       host,
+      addresses,
     }
   }
 
@@ -123,6 +133,7 @@ export async function validateAgentBrowserUrl(
   return {
     url: validated.normalizedUrl,
     host: validated.host,
+    addresses: validated.addresses,
   }
 }
 

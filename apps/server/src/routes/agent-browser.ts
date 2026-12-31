@@ -33,6 +33,7 @@ import { isLocalExecutionAllowed } from '../device/local-execution.js'
 import {
   BadRequestError,
   ForbiddenError,
+  NotFoundError,
   UnauthorizedError,
   readSessionToken,
   requireSession,
@@ -53,10 +54,15 @@ import {
 const MCP_PROTOCOL_VERSION = '2025-03-26'
 const DEFAULT_STREAM_REAUTH_INTERVAL_MS = 5_000
 
+/** Drop live SSE frames/cursor events once the viewer socket exceeds 512 KiB buffered. */
+export const AGENT_BROWSER_SSE_MAX_BUFFERED_BYTES = 512 * 1024
+
 export interface AgentBrowserRouteOptions {
   enforceLegalAcceptance?: boolean
   /** Periodic session re-validation interval for live SSE streams. Default: 5000ms. */
   reauthIntervalMs?: number
+  /** High-water mark for dropping droppable SSE frames under slow-viewer backpressure. */
+  maxSseBufferedBytes?: number
 }
 
 /** Read the exact cookie session's absolute expiry after requireSession(). */
@@ -237,9 +243,16 @@ async function resolveOrCreateAgentSession(
 ): Promise<string> {
   if (requestedSessionId) {
     const existing = service.getSession(grant.orgId, grant.userId, requestedSessionId)
+    if (existing.conversationId !== grant.conversationId) {
+      throw new NotFoundError('Browser session not found.')
+    }
     return existing.sessionId
   }
-  const existing = service.findOrLatestSession(grant.orgId, grant.userId, grant.conversationId)
+  const existing = service.findSessionForConversation(
+    grant.orgId,
+    grant.userId,
+    grant.conversationId,
+  )
   if (existing) {
     return existing.sessionId
   }
@@ -265,6 +278,10 @@ export function registerAgentBrowserRoutes(
   const reauthIntervalMs = Math.max(
     10,
     Math.floor(options.reauthIntervalMs ?? DEFAULT_STREAM_REAUTH_INTERVAL_MS),
+  )
+  const maxSseBufferedBytes = Math.max(
+    512,
+    Math.floor(options.maxSseBufferedBytes ?? AGENT_BROWSER_SSE_MAX_BUFFERED_BYTES),
   )
 
   app.get('/api/agent-browser/availability', async (request, reply) => {
@@ -369,8 +386,21 @@ export function registerAgentBrowserRoutes(
 
       let closed = false
       let reauthInFlight = false
-      const writeEvent = (event: string, payload: unknown) => {
+      const bufferedBytes = () =>
+        (raw.writableLength ?? 0) + (raw.socket?.writableLength ?? 0)
+
+      const writeEvent = (
+        event: string,
+        payload: unknown,
+        { droppable = false }: { droppable?: boolean } = {},
+      ) => {
         if (closed || raw.destroyed || raw.writableEnded) return
+        const queued = bufferedBytes()
+        if (droppable && queued > maxSseBufferedBytes) return
+        if (!droppable && queued > maxSseBufferedBytes * 4) {
+          cleanup()
+          return
+        }
         try {
           raw.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
         } catch {
@@ -380,6 +410,7 @@ export function registerAgentBrowserRoutes(
 
       const keepalive = setInterval(() => {
         if (closed || raw.destroyed || raw.writableEnded) return
+        if (bufferedBytes() > maxSseBufferedBytes) return
         try {
           raw.write(': keepalive\n\n')
         } catch {
@@ -435,8 +466,8 @@ export function registerAgentBrowserRoutes(
 
       unsubscribe = service.subscribe(session.org.id, session.user.id, id, (ev) => {
         if (ev.type === 'status') writeEvent('status', ev.session)
-        else if (ev.type === 'frame') writeEvent('frame', ev.frame)
-        else if (ev.type === 'cursor') writeEvent('cursor', ev.cursor)
+        else if (ev.type === 'frame') writeEvent('frame', ev.frame, { droppable: true })
+        else if (ev.type === 'cursor') writeEvent('cursor', ev.cursor, { droppable: true })
         else if (ev.type === 'closed') {
           writeEvent('closed', { sessionId: ev.sessionId, reason: ev.reason })
           cleanup()
@@ -619,9 +650,20 @@ export function registerAgentBrowserRoutes(
       if (toolName === 'browser_open_url') {
         const url = typeof args.url === 'string' ? args.url.trim() : ''
         if (!url) return rpcOk(reply, id, toolError('url is required.'))
-        const existingId = requestedSessionId
-          ? service.getSession(grant.orgId, grant.userId, requestedSessionId).sessionId
-          : service.findOrLatestSession(grant.orgId, grant.userId, grant.conversationId)?.sessionId
+        let existingId: string | undefined
+        if (requestedSessionId) {
+          const existing = service.getSession(grant.orgId, grant.userId, requestedSessionId)
+          if (existing.conversationId !== grant.conversationId) {
+            throw new NotFoundError('Browser session not found.')
+          }
+          existingId = existing.sessionId
+        } else {
+          existingId = service.findSessionForConversation(
+            grant.orgId,
+            grant.userId,
+            grant.conversationId,
+          )?.sessionId
+        }
         const summary = existingId
           ? await service.navigate(grant.orgId, grant.userId, existingId, url, 'agent')
           : await service.createSession({
@@ -742,7 +784,7 @@ export function registerAgentBrowserRoutes(
 
       if (toolName === 'browser_console_logs') {
         const sid = await resolveOrCreateAgentSession(service, grant, requestedSessionId)
-        const entries = service.getConsoleLogs(grant.orgId, grant.userId, sid)
+        const entries = service.getConsoleLogs(grant.orgId, grant.userId, sid, 'agent')
         return rpcOk(reply, id, {
           content: [
             {
@@ -770,7 +812,7 @@ export function registerAgentBrowserRoutes(
 
       if (toolName === 'browser_screenshot') {
         const sid = await resolveOrCreateAgentSession(service, grant, requestedSessionId)
-        const shot = await service.captureScreenshot(grant.orgId, grant.userId, sid)
+        const shot = await service.captureScreenshot(grant.orgId, grant.userId, sid, 'agent')
         return rpcOk(reply, id, {
           content: [
             {
