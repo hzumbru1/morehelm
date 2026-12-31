@@ -535,3 +535,475 @@ export function parseMcpbManifest(rawJson: string): McpImportPreviewResult {
     },
   }
 }
+
+/* ------------------------------------------------------------------------- */
+/* Smart Claude Desktop / Cursor / VS Code JSON snippet importer             */
+/* ------------------------------------------------------------------------- */
+
+const HUB_SAFE_SNIPPET_COMMANDS: ReadonlySet<string> = new Set([
+  'npx',
+  'uvx',
+  'node',
+  'python3',
+  'python',
+  'deno',
+  'bun',
+])
+
+const DANGEROUS_SNIPPET_COMMANDS: ReadonlySet<string> = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'fish',
+  'ksh',
+  'csh',
+  'tcsh',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'curl',
+  'wget',
+  'nc',
+  'netcat',
+  'socat',
+  'eval',
+])
+
+const FORBIDDEN_SNIPPET_ENV_KEYS: ReadonlySet<string> = new Set([
+  'PATH',
+  'PATHEXT',
+  'IFS',
+  'ENV',
+  'BASH_ENV',
+  'CDPATH',
+  'SHELL',
+  'SHELLOPTS',
+  'PS4',
+  'PROMPT_COMMAND',
+  'ZDOTDIR',
+  'FPATH',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_V8_COVERAGE',
+  'NODE_REPL_EXTERNAL_MODULE',
+  'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'PYTHONHOME',
+  'PYTHONUSERBASE',
+  'PYTHONBREAKPOINT',
+  'RUBYOPT',
+  'RUBYLIB',
+  'PERL5OPT',
+  'PERL5LIB',
+  'PERLLIB',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'CLASSPATH',
+  'ELECTRON_RUN_AS_NODE',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_PROXY_COMMAND',
+  'GIT_EXEC_PATH',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'NPM_CONFIG_SCRIPT_SHELL',
+  'COMSPEC',
+  'WINDIR',
+  'SYSTEMROOT',
+])
+
+const FORBIDDEN_SNIPPET_ENV_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_', 'GIT_CONFIG_'] as const
+
+const FORBIDDEN_SNIPPET_HEADERS: ReadonlySet<string> = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'te',
+  'trailer',
+])
+
+export interface ParsedMcpSnippetEntry extends ParsedMcpImportEntry {
+  /** Recommended hosting mode for local entries ('hub' for allowlisted runtimes, else 'device'). */
+  defaultHostingMode?: 'hub' | 'device'
+  /** Non-placeholder initial env values extracted from the pasted JSON (kept separate from schema fields). */
+  initialEnv?: Record<string, string>
+  /** Non-placeholder initial header values extracted from the pasted JSON (kept separate from schema fields). */
+  initialHeaders?: Record<string, string>
+  /** Keys whose pasted values were empty or obvious placeholders requiring user input. */
+  placeholderKeys?: string[]
+}
+
+export interface McpSnippetImportResult {
+  format: 'mcpServers'
+  entries: ParsedMcpSnippetEntry[]
+  errors: McpImportError[]
+}
+
+function isForbiddenSnippetEnvKey(key: string): boolean {
+  const upper = key.toUpperCase()
+  if (FORBIDDEN_SNIPPET_ENV_KEYS.has(upper)) return true
+  return FORBIDDEN_SNIPPET_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
+}
+
+function isPlaceholderConfigValue(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return true
+  if (trimmed.startsWith('<') && trimmed.endsWith('>') && trimmed.length <= 128) return true
+  if (/^\$\{[^}]{1,128}\}$/.test(trimmed)) return true
+  if (/^(?:your[_-]|replace[_-]|insert[_-]|changeme|todo|xxx+)/i.test(trimmed)) return true
+  return false
+}
+
+function normalizeCommandBase(cmd: string): string {
+  const base = commandBasename(cmd).toLowerCase()
+  return base.endsWith('.exe') ? base.slice(0, -4) : base
+}
+
+// Linear-time character trimmers kept local so `mcp-import.ts` stays runnable
+// directly under Node native `--test` without requiring a `.js`->`.ts` resolver.
+function trimEndChars(text: string, chars: string): string {
+  let end = text.length
+  while (end > 0 && chars.includes(text[end - 1]!)) end -= 1
+  return text.slice(0, end)
+}
+
+function trimChars(text: string, chars: string): string {
+  let start = 0
+  while (start < text.length && chars.includes(text[start]!)) start += 1
+  return trimEndChars(text.slice(start), chars)
+}
+
+function sanitizeMcpSlug(raw: string): string {
+  const collapsed = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  const lowered = trimEndChars(trimChars(collapsed, '-').slice(0, 64), '-')
+  return /^[a-z0-9][a-z0-9-]*$/.test(lowered) ? lowered : ''
+}
+
+function inferAnonymousSlug(def: Record<string, unknown>): string {
+  if (typeof def.name === 'string' && def.name.trim()) {
+    const fromName = sanitizeMcpSlug(def.name)
+    if (fromName) return fromName
+  }
+  if (typeof def.url === 'string' && def.url.trim()) {
+    try {
+      const parsed = new URL(def.url.trim())
+      const fromHost = sanitizeMcpSlug(parsed.hostname)
+      if (fromHost) return fromHost
+    } catch {
+      /* ignore */
+    }
+  }
+  if (Array.isArray(def.args)) {
+    for (const arg of def.args) {
+      if (typeof arg !== 'string') continue
+      const trimmed = arg.trim()
+      if (!trimmed || trimmed.startsWith('-')) continue
+      let strippedScope = trimmed
+      if (strippedScope.startsWith('@')) {
+        const slashIdx = strippedScope.indexOf('/')
+        if (slashIdx > 1) strippedScope = strippedScope.slice(slashIdx + 1)
+      }
+      const atIdx = strippedScope.lastIndexOf('@')
+      if (atIdx > 0) strippedScope = strippedScope.slice(0, atIdx)
+      const fromArg = sanitizeMcpSlug(strippedScope)
+      if (fromArg) return fromArg
+    }
+  }
+  if (typeof def.command === 'string' && def.command.trim()) {
+    const fromCmd = sanitizeMcpSlug(normalizeCommandBase(def.command))
+    if (fromCmd) return fromCmd
+  }
+  return 'mcp-server'
+}
+
+function looksLikeSingleServerDef(obj: Record<string, unknown>): boolean {
+  return (
+    (typeof obj.command === 'string' && obj.command.trim().length > 0) ||
+    (typeof obj.url === 'string' && obj.url.trim().length > 0)
+  )
+}
+
+/**
+ * Smart parser for pasted Claude Desktop, Cursor, or VS Code MCP JSON configs:
+ * - Accepts `{ "mcpServers": { ... } }`, `{ "servers": { ... } }`, a map of
+ *   named server objects, or a single server object.
+ * - Sanitizes server names to valid MoreHelm slugs (`[a-z0-9][a-z0-9-]*`).
+ * - Converts `env` / `headers` keys into `userConfig` descriptors while keeping
+ *   real non-placeholder values cleanly separated in `initialEnv` / `initialHeaders`
+ *   so values are never silently dropped or accidentally logged in previews.
+ * - Rejects dangerous shell interpreters, invalid URLs, and forbidden keys per entry.
+ */
+export function parseMcpServersJsonSnippet(rawJson: string): McpSnippetImportResult {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch (err) {
+    return {
+      format: 'mcpServers',
+      entries: [],
+      errors: [{ name: '(document)', message: err instanceof Error ? err.message : 'invalid JSON' }],
+    }
+  }
+
+  if (!isRecord(parsed)) {
+    return {
+      format: 'mcpServers',
+      entries: [],
+      errors: [{ name: '(document)', message: 'expected a JSON object containing mcpServers or a server definition' }],
+    }
+  }
+
+  let pairs: Array<[string, unknown]>
+  if (isRecord(parsed.mcpServers)) {
+    pairs = Object.entries(parsed.mcpServers)
+  } else if (isRecord(parsed.servers)) {
+    pairs = Object.entries(parsed.servers)
+  } else if (looksLikeSingleServerDef(parsed)) {
+    const rawName =
+      typeof parsed.name === 'string' && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : inferAnonymousSlug(parsed)
+    pairs = [[rawName, parsed]]
+  } else {
+    pairs = Object.entries(parsed)
+  }
+
+  const entries: ParsedMcpSnippetEntry[] = []
+  const errors: McpImportError[] = []
+  const usedSlugs = new Set<string>()
+
+  const claimUniqueSlug = (base: string): string => {
+    if (!usedSlugs.has(base)) {
+      usedSlugs.add(base)
+      return base
+    }
+    for (let n = 2; n <= 99; n += 1) {
+      const suffix = `-${n}`
+      const candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`
+      if (!usedSlugs.has(candidate)) {
+        usedSlugs.add(candidate)
+        return candidate
+      }
+    }
+    return base
+  }
+
+  for (const [rawName, rawDef] of pairs) {
+    const baseSlug = sanitizeMcpSlug(rawName)
+    if (!baseSlug) {
+      errors.push({
+        name: rawName || '(unnamed)',
+        message: 'server name cannot be sanitized into a valid slug (use letters, digits, or dashes)',
+      })
+      continue
+    }
+    if (!isRecord(rawDef)) {
+      errors.push({ name: rawName, message: 'server entry must be a JSON object' })
+      continue
+    }
+
+    const warnings: McpImportWarning[] = []
+    const displayName =
+      typeof rawDef.displayName === 'string' && rawDef.displayName.trim().length > 0
+        ? rawDef.displayName.trim().slice(0, 128)
+        : rawName.trim() !== baseSlug
+          ? rawName.trim().slice(0, 128)
+          : undefined
+    const description =
+      typeof rawDef.description === 'string' && rawDef.description.trim().length > 0
+        ? rawDef.description.trim().slice(0, 512)
+        : undefined
+
+    const rawUrl = typeof rawDef.url === 'string' ? rawDef.url.trim() : ''
+    const rawCommand = typeof rawDef.command === 'string' ? rawDef.command.trim() : ''
+
+    if (rawUrl.length > 0) {
+      if (rawUrl.length > MAX_URL_LENGTH) {
+        errors.push({ name: rawName, message: 'URL is too long' })
+        continue
+      }
+      let url: URL
+      try {
+        url = new URL(rawUrl)
+      } catch {
+        errors.push({ name: rawName, message: 'invalid remote MCP URL' })
+        continue
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        errors.push({ name: rawName, message: 'remote MCP URL must use http:// or https://' })
+        continue
+      }
+      if (url.username || url.password) {
+        errors.push({ name: rawName, message: 'remote MCP URL must not contain embedded credentials' })
+        continue
+      }
+      if (url.search.length > 0 || url.hash.length > 0) {
+        url.search = ''
+        url.hash = ''
+        warnings.push({
+          code: 'secret-redacted',
+          message: 'Query string or fragment was stripped from the remote URL; configure credentials via headers.',
+        })
+      }
+
+      const rawHeaders = isRecord(rawDef.headers) ? rawDef.headers : {}
+      const headerKeys: string[] = []
+      const initialHeaders: Record<string, string> = {}
+      const placeholderKeys: string[] = []
+      for (const [k, rawVal] of Object.entries(rawHeaders)) {
+        const key = k.trim()
+        if (!key || FORBIDDEN_PROTO_KEYS.has(key) || !SAFE_CONFIG_KEY_RE.test(key)) continue
+        if (FORBIDDEN_SNIPPET_HEADERS.has(key.toLowerCase())) {
+          warnings.push({
+            code: 'unknown-field',
+            message: `Ignored forbidden HTTP header "${key}".`,
+          })
+          continue
+        }
+        if (typeof rawVal !== 'string' || /[\x00-\x1f\x7f]/.test(rawVal)) {
+          warnings.push({
+            code: 'unknown-field',
+            message: `Ignored invalid value for header "${key}".`,
+          })
+          continue
+        }
+        headerKeys.push(key)
+        if (isPlaceholderConfigValue(rawVal)) {
+          placeholderKeys.push(key)
+        } else {
+          initialHeaders[key] = rawVal
+        }
+      }
+
+      if (headerKeys.some((k) => SECRET_KEY_RE.test(k)) && !warnings.some((w) => w.code === 'secret-redacted')) {
+        warnings.push({
+          code: 'secret-redacted',
+          message: 'Credential headers were separated into write-only initial values and userConfig descriptors.',
+        })
+      }
+      const userConfig = buildConfigFieldsFromKeys(headerKeys).map((field) => ({
+        ...field,
+        required: field.required || placeholderKeys.includes(field.key),
+      }))
+      const slug = claimUniqueSlug(baseSlug)
+      entries.push({
+        name: slug,
+        type: 'remote',
+        url: trimEndChars(url.toString(), '/'),
+        envKeys: [],
+        headerKeys,
+        warnings,
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...(userConfig.length > 0 ? { userConfig } : {}),
+        ...(Object.keys(initialHeaders).length > 0 ? { initialHeaders } : {}),
+        ...(placeholderKeys.length > 0 ? { placeholderKeys } : {}),
+      })
+      continue
+    }
+
+    if (rawCommand.length > 0) {
+      if (rawCommand.includes('\0') || /[\r\n]/.test(rawCommand)) {
+        errors.push({ name: rawName, message: 'command contains invalid control characters' })
+        continue
+      }
+      const baseCmd = normalizeCommandBase(rawCommand)
+      if (DANGEROUS_SNIPPET_COMMANDS.has(baseCmd)) {
+        errors.push({
+          name: rawName,
+          message: `disallowed shell or download command "${rawCommand}"; specify an MCP runtime directly (npx, uvx, node, python3, deno, bun)`,
+        })
+        continue
+      }
+      const rawArgs = Array.isArray(rawDef.args)
+        ? rawDef.args.filter((a): a is string => typeof a === 'string')
+        : []
+      if (rawArgs.some((a) => a.includes('\0') || /[\r\n]/.test(a))) {
+        errors.push({ name: rawName, message: 'command args contain invalid control characters' })
+        continue
+      }
+      const { args, redacted } = redactSecretArgs(rawArgs)
+      if (redacted) {
+        warnings.push({
+          code: 'secret-redacted',
+          message: 'Secret-looking CLI arguments were redacted during import.',
+        })
+      }
+
+      const rawEnv = isRecord(rawDef.env) ? rawDef.env : {}
+      const envKeys: string[] = []
+      const initialEnv: Record<string, string> = {}
+      const placeholderKeys: string[] = []
+      for (const [k, rawVal] of Object.entries(rawEnv)) {
+        const key = k.trim()
+        if (!key || FORBIDDEN_PROTO_KEYS.has(key) || !SAFE_CONFIG_KEY_RE.test(key)) continue
+        if (isForbiddenSnippetEnvKey(key)) {
+          warnings.push({
+            code: 'unknown-field',
+            message: `Ignored restricted process environment variable "${key}".`,
+          })
+          continue
+        }
+        if (typeof rawVal !== 'string' || rawVal.includes('\0')) {
+          warnings.push({
+            code: 'unknown-field',
+            message: `Ignored invalid value for environment variable "${key}".`,
+          })
+          continue
+        }
+        envKeys.push(key)
+        if (isPlaceholderConfigValue(rawVal)) {
+          placeholderKeys.push(key)
+        } else {
+          initialEnv[key] = rawVal
+        }
+      }
+
+      if (envKeys.some((k) => SECRET_KEY_RE.test(k)) && !warnings.some((w) => w.code === 'secret-redacted')) {
+        warnings.push({
+          code: 'secret-redacted',
+          message: 'Secret environment variables were separated into write-only initial values and userConfig descriptors.',
+        })
+      }
+      warnings.push({
+        code: 'local-execution',
+        message: `Runs command "${rawCommand}" when enabled.`,
+      })
+      if (baseCmd === 'npx' && args.some((a) => !a.includes('@') || a.endsWith('@latest'))) {
+        warnings.push({
+          code: 'unpinned-package',
+          message: 'Unpinned npm package detected; prefer an exact version pin.',
+        })
+      }
+      const userConfig = buildConfigFieldsFromKeys(envKeys).map((field) => ({
+        ...field,
+        required: field.required || placeholderKeys.includes(field.key),
+      }))
+      const slug = claimUniqueSlug(baseSlug)
+      entries.push({
+        name: slug,
+        type: 'local',
+        command: rawCommand,
+        args,
+        envKeys,
+        headerKeys: [],
+        warnings,
+        defaultHostingMode: HUB_SAFE_SNIPPET_COMMANDS.has(baseCmd) ? 'hub' : 'device',
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...(userConfig.length > 0 ? { userConfig } : {}),
+        ...(Object.keys(initialEnv).length > 0 ? { initialEnv } : {}),
+        ...(placeholderKeys.length > 0 ? { placeholderKeys } : {}),
+      })
+      continue
+    }
+
+    errors.push({ name: rawName, message: 'entry must specify either a valid "url" or "command"' })
+  }
+
+  return { format: 'mcpServers', entries, errors }
+}
