@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
+import { resolveHubOrigin } from '../src/routes/chat.js'
 import { createDb, newId, nowIso, type Db } from '../src/db.js'
 import { createSession, hashPassword } from '../src/auth.js'
 import { resetRateLimits } from '../src/rate-limit.js'
@@ -830,5 +831,27 @@ describe('Admin remote-access routes, fresh-reauth, MFA/SSO safety gate, and aud
     expect(switched.statusCode).toBe(200)
     expect(tsCalls).toContain('funnel --https=443 off')
     expect(spawned).toHaveLength(1)
+  })
+})
+
+describe('Chat resolveHubOrigin runtime PUBLIC_URL override wiring', () => {
+  afterEach(() => {
+    setRuntimePublicUrlOverride(null)
+  })
+
+  it('prefers setRuntimePublicUrlOverride over env.PUBLIC_URL and falls back cleanly when cleared', () => {
+    const baseEnv: NodeJS.ProcessEnv = {
+      PUBLIC_URL: 'https://static.example.com/subpath',
+      PORT: '8787',
+    }
+    expect(resolveHubOrigin(baseEnv)).toBe('https://static.example.com')
+
+    setRuntimePublicUrlOverride('https://tunnel.example.com')
+    expect(resolveHubOrigin(baseEnv)).toBe('https://tunnel.example.com')
+    expect(resolveHubOrigin({ PORT: '9090' })).toBe('https://tunnel.example.com')
+
+    setRuntimePublicUrlOverride(null)
+    expect(resolveHubOrigin(baseEnv)).toBe('https://static.example.com')
+    expect(resolveHubOrigin({ PORT: '9090' })).toBe('http://127.0.0.1:9090')
   })
 })

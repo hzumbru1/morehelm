@@ -1150,25 +1150,40 @@ p.sidebar-project-chats {
 .sidebar-footer-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+}
+
+.sidebar-footer-tools .sidebar-util-btn {
+  width: 28px;
+  height: 28px;
+  flex: none;
 }
 
 .sidebar-footer-btn {
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
-  padding: 6px 9px;
+  gap: 5px;
+  padding: 6px 6px;
   background: transparent;
   border: 0;
   border-left: 3px solid transparent;
   border-radius: var(--radius);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   text-align: left;
+  white-space: nowrap;
+}
+
+.sidebar-footer-btn svg,
+.sidebar-admin-btn svg {
+  flex: none;
+  flex-shrink: 0;
 }
 
 .sidebar-footer-btn:hover:not(:disabled) {
@@ -1179,6 +1194,35 @@ p.sidebar-project-chats {
 .sidebar-footer-btn.active {
   background: var(--selected);
   border-left-color: var(--accent);
+  color: var(--on-accent-container);
+}
+
+.sidebar-admin-btn {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 7px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sidebar-admin-btn:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.sidebar-admin-btn.active {
+  background: var(--selected);
+  border-color: var(--accent);
   color: var(--on-accent-container);
 }
 
@@ -1572,6 +1616,34 @@ p.sidebar-project-chats {
   flex: 1;
   height: auto;
   min-height: 0;
+}
+
+.connection-recovery-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex: none;
+  padding-top: calc(6px + env(safe-area-inset-top));
+  padding-right: max(14px, env(safe-area-inset-right));
+  padding-bottom: 6px;
+  padding-left: max(14px, env(safe-area-inset-left));
+  background: var(--layer-02);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.connection-recovery-banner-offline {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-bottom-color: var(--warn-border);
+}
+
+.connection-recovery-copy {
+  min-width: 0;
 }
 
 .offline-banner {

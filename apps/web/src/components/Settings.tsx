@@ -86,6 +86,7 @@ import {
 } from '../ui/index.js'
 import {
   filterSettingsSearch,
+  getVisibleSettingsTabGroups,
   isSettingsSearchShortcut,
   type AccountSubTab,
   type SettingsSearchEntry,
@@ -97,6 +98,7 @@ import { AuditPanel } from './Audit.js'
 import { OrgGovernancePanel } from './OrgGovernancePanel.js'
 import { ProvidersSettings } from './ProvidersSettings.js'
 import { AppsTools } from './AppsTools.js'
+import { RemoteAccessPanel } from './RemoteAccessPanel.js'
 import { ScimProvisioningPanel } from './ScimProvisioningPanel.js'
 import { ReauthFields } from './ReauthFields.js'
 import {
@@ -159,8 +161,29 @@ interface SettingsPanelProps {
   onSignedOut?: () => void
 }
 
-/** Top-level sections of the Settings drawer, grouped by purpose. */
-export type SettingsTab = 'account' | 'members' | 'providers' | 'tools' | 'workspace' | 'instance' | 'desktop'
+/** Top-level sections of the Settings drawer, grouped into Personal and Admin & Server. */
+export type SettingsTab = 'account' | 'remote' | 'members' | 'providers' | 'tools' | 'workspace' | 'instance' | 'desktop'
+
+function renderSettingsTabIcon(tabId: SettingsTab) {
+  switch (tabId) {
+    case 'account':
+      return <Icon name="user" size={14} />
+    case 'providers':
+      return <Icon name="cpu" size={14} />
+    case 'tools':
+      return <Icon name="plug" size={14} />
+    case 'desktop':
+      return <Icon name="laptop" size={14} />
+    case 'remote':
+      return <Icon name="globe" size={14} />
+    case 'members':
+      return <Icon name="users" size={14} />
+    case 'workspace':
+      return <Icon name="shield" size={14} />
+    case 'instance':
+      return <Icon name="server" size={14} />
+  }
+}
 
 /** Sub-sections of the Workspace group (quota, governance, SSO defaults, SCIM, audit log). */
 export type WorkspaceTab = 'quota' | 'governance' | 'sso' | 'scim' | 'audit'
@@ -325,16 +348,9 @@ export function SettingsPanel({
   onSignedOut,
 }: SettingsPanelProps) {
   const desktopApp = isMoreHelmDesktop()
-  // Open on the requested tab, else the first tab this account can actually
-  // use: instance-admin-only accounts have no Members tab, so they land on
-  // Instance; non-admin desktop users land on Desktop (or Skills on .mcpb handoff).
-  const defaultTab: SettingsTab = canManageMembers
-    ? 'members'
-    : isInstanceAdmin !== false
-      ? 'instance'
-      : desktopApp
-        ? 'desktop'
-        : 'account'
+  // Open on the requested tab, else Personal preferences ('account') so everyday
+  // settings feel calm while admin/server controls stay one click away.
+  const defaultTab: SettingsTab = 'account'
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? defaultTab)
   useEffect(() => {
     if (initialTab !== undefined) setTab(initialTab)
@@ -489,11 +505,12 @@ export function SettingsPanel({
   // model catalog and the stored credentials are all refetched together.
   const [providersKey, setProvidersKey] = useState(0)
 
-  // Quota and SSO tabs: bumped by the header Refresh so their sections refetch.
+  // Quota, SSO, and Remote access tabs: bumped by the header Refresh so their sections refetch.
   const [quotaKey, setQuotaKey] = useState(0)
   const [governanceKey, setGovernanceKey] = useState(0)
   const [ssoKey, setSsoKey] = useState(0)
   const [scimKey, setScimKey] = useState(0)
+  const [remoteKey, setRemoteKey] = useState(0)
 
   // Probe the instance-admin seat on open: a 403 is expected for org admins and
   // simply hides the tab, so a non-admin sees the same panel as before.
@@ -503,11 +520,7 @@ export function SettingsPanel({
       setInstanceAccess('denied')
       setInstanceLoading(false)
       setInstanceError('')
-      setTab((current) => {
-        if (current !== 'instance') return current
-        if (canManageMembers) return 'members'
-        return desktopApp ? 'desktop' : 'tools'
-      })
+      setTab((current) => (current === 'instance' || current === 'remote' ? 'account' : current))
       return
     }
     let cancelled = false
@@ -524,10 +537,7 @@ export function SettingsPanel({
         setInstanceSettings(null)
         if (err instanceof ApiError && err.status === 403) {
           setInstanceAccess('denied')
-          // Fall back to Members only when this account may manage members;
-          // an instance-admin-only account keeps the Instance tab (it now
-          // explains that the seat is no longer available).
-          setTab((current) => (current === 'instance' && canManageMembers ? 'members' : current))
+          setTab((current) => (current === 'instance' || current === 'remote' ? 'account' : current))
         } else {
           setInstanceAccess('unavailable')
           setInstanceError(instanceLoadErrorMessage(err))
@@ -543,13 +553,11 @@ export function SettingsPanel({
 
   useEffect(() => {
     // If this account loses member-management rights while the panel is open
-    // (e.g. a self-demotion refreshed through onSessionChanged), leave the now
-    // hidden Members tab for Instance (or Desktop on non-admin desktop).
+    // (e.g. a self-demotion refreshed through onSessionChanged), fall back to Account.
     if (!canManageMembers) {
       setTab((current) => {
         if (current === 'members' || current === 'providers' || current === 'workspace') {
-          if (isInstanceAdmin !== false) return 'instance'
-          return desktopApp ? 'desktop' : 'tools'
+          return 'account'
         }
         return current
       })
@@ -596,22 +604,26 @@ export function SettingsPanel({
     setSystemKey((key) => key + 1)
   }
 
-  // The Instance tab only exists for the instance admin. While the probe is in
-  // flight (or after a 403) it is hidden, so no admin control flashes for a
-  // plain org admin.
-  const canSeeInstanceTab = instanceAccess === 'admin' || instanceAccess === 'unavailable'
+  // The Instance & Remote access tabs only exist for the instance admin.
+  // Non-admins receive `isInstanceAdmin === false`, so no admin tab ever flashes;
+  // confirmed instance admins see them immediately on open (reverting cleanly on 403).
+  const canSeeInstanceTab =
+    instanceAccess === 'admin' ||
+    instanceAccess === 'unavailable' ||
+    (instanceAccess === 'checking' && isInstanceAdmin === true)
   const refreshing =
     tab === 'instance'
       ? instanceLoading
       : tab === 'desktop'
         ? desktopPrefsLoading
-        : tab === 'account' || tab === 'providers' || tab === 'workspace' || tab === 'tools'
+        : tab === 'account' || tab === 'remote' || tab === 'providers' || tab === 'workspace' || tab === 'tools'
           ? false
           : loading
 
   function handleRefresh() {
     if (refreshing) return
     if (tab === 'instance') reloadInstance()
+    else if (tab === 'remote') setRemoteKey((key) => key + 1)
     else if (tab === 'desktop') setDesktopPrefsKey((key) => key + 1)
     else if (tab === 'providers' || tab === 'tools') setProvidersKey((key) => key + 1)
     else if (tab === 'workspace') {
@@ -792,9 +804,7 @@ export function SettingsPanel({
   function handleInstanceForbidden() {
     setInstanceAccess('denied')
     setInstanceSettings(null)
-    // Fall back to Members only when this account may use it; an
-    // instance-admin-only account stays on Instance, which explains the state.
-    setTab(canManageMembers ? 'members' : 'instance')
+    setTab('account')
   }
 
   const addForm = (
@@ -1432,31 +1442,39 @@ export function SettingsPanel({
   const headerDetail =
     tab === 'account'
       ? `${session.user.name} · ${session.user.email} · ${session.role}`
-      : tab === 'desktop'
-      ? 'desktop app preferences'
-      : tab === 'instance'
-        ? instanceSettings
-          ? isSsoEnabled(instanceSettings)
-            ? 'instance · SSO enabled'
-            : 'instance · SSO disabled'
-          : 'server-wide configuration'
-        : tab === 'providers'
-          ? 'providers & models'
-          : tab === 'tools'
-            ? 'what your agents can use'
-            : tab === 'workspace'
-              ? workspaceTab === 'quota'
-                ? 'monthly token limit'
-                : workspaceTab === 'governance'
-                  ? 'workspace governance & SIEM'
-                  : workspaceTab === 'sso'
-                    ? 'per-org SSO defaults'
-                    : workspaceTab === 'scim'
-                      ? 'SCIM 2.0 provisioning'
-                      : 'workspace audit log'
-              : members && members.length > 0
-                ? `${members.length} member${members.length === 1 ? '' : 's'}`
-                : 'workspace members'
+      : tab === 'remote'
+        ? 'zero-client HTTPS remote access'
+        : tab === 'desktop'
+          ? 'desktop app preferences'
+          : tab === 'instance'
+            ? instanceSettings
+              ? isSsoEnabled(instanceSettings)
+                ? 'instance · SSO enabled'
+                : 'instance · SSO disabled'
+              : 'server-wide configuration'
+            : tab === 'providers'
+              ? 'providers & models'
+              : tab === 'tools'
+                ? 'what your agents can use'
+                : tab === 'workspace'
+                  ? workspaceTab === 'quota'
+                    ? 'monthly token limit'
+                    : workspaceTab === 'governance'
+                      ? 'workspace governance & SIEM'
+                      : workspaceTab === 'sso'
+                        ? 'per-org SSO defaults'
+                        : workspaceTab === 'scim'
+                          ? 'SCIM 2.0 provisioning'
+                          : 'workspace audit log'
+                  : members && members.length > 0
+                    ? `${members.length} member${members.length === 1 ? '' : 's'}`
+                    : 'workspace members'
+
+  const visibleTabGroups = getVisibleSettingsTabGroups({
+    canManageMembers,
+    canSeeInstance: canSeeInstanceTab,
+    isDesktop: desktopApp,
+  })
 
   const refreshLabel =
     refreshing && (tab === 'instance' ? instanceSettings : members) ? 'Refreshing…' : 'Refresh'
@@ -1511,72 +1529,29 @@ export function SettingsPanel({
           className="settings-tabs-root"
         >
           <TabsList className="settings-tabs-list" aria-label="Settings sections">
-            <TabsTrigger
-              value="account"
-              title="Appearance, default model, password, 2FA, sessions, custom instructions and memory"
-              onClick={() => selectTab('account')}
-            >
-              <Icon name="user" size={14} />
-              <span>Account</span>
-            </TabsTrigger>
-            {canManageMembers ? (
-              <TabsTrigger
-                value="members"
-                title="Workspace members, roles and invitations"
-                onClick={() => selectTab('members')}
-              >
-                <Icon name="users" size={14} />
-                <span>People</span>
-              </TabsTrigger>
-            ) : null}
-            {canManageMembers ? (
-              <TabsTrigger
-                value="providers"
-                title="Models on each computer, local model servers and stored provider API keys"
-                onClick={() => selectTab('providers')}
-              >
-                <Icon name="cpu" size={14} />
-                <span>Providers &amp; models</span>
-              </TabsTrigger>
-            ) : null}
-            <TabsTrigger
-              value="tools"
-              title="Apps, MCP servers, skills and plugins your agents can use"
-              onClick={() => selectTab('tools')}
-            >
-              <Icon name="plug" size={14} />
-              <span>Apps &amp; tools</span>
-            </TabsTrigger>
-            {canManageMembers ? (
-              <TabsTrigger
-                value="workspace"
-                title="This workspace's token quota, SSO defaults and audit log"
-                onClick={() => selectTab('workspace')}
-              >
-                <Icon name="shield" size={14} />
-                <span>Workspace</span>
-              </TabsTrigger>
-            ) : null}
-            {canSeeInstanceTab ? (
-              <TabsTrigger
-                value="instance"
-                title="SSO, audit retention and provisioning for this server (instance admin only)"
-                onClick={() => selectTab('instance')}
-              >
-                <Icon name="server" size={14} />
-                <span>Instance</span>
-              </TabsTrigger>
-            ) : null}
-            {desktopApp ? (
-              <TabsTrigger
-                value="desktop"
-                title="MoreHelm Desktop launch behavior, global keyboard shortcuts, and signed updates"
-                onClick={() => selectTab('desktop')}
-              >
-                <Icon name="laptop" size={14} />
-                <span>Desktop</span>
-              </TabsTrigger>
-            ) : null}
+            {visibleTabGroups.map((group, groupIdx) => (
+              <div key={group.id} className="settings-tab-group" role="presentation">
+                {groupIdx > 0 ? (
+                  <span className="settings-tab-group-divider" aria-hidden="true" />
+                ) : null}
+                {visibleTabGroups.length > 1 ? (
+                  <span className="settings-tab-group-label" aria-hidden="true">
+                    {group.label}
+                  </span>
+                ) : null}
+                {group.tabs.map((entry) => (
+                  <TabsTrigger
+                    key={entry.id}
+                    value={entry.id}
+                    title={entry.title}
+                    onClick={() => selectTab(entry.id)}
+                  >
+                    {renderSettingsTabIcon(entry.id)}
+                    <span>{entry.label}</span>
+                  </TabsTrigger>
+                ))}
+              </div>
+            ))}
           </TabsList>
         </Tabs>
         <span className="spacer" />
@@ -1649,23 +1624,25 @@ export function SettingsPanel({
               title={
                 tab === 'desktop'
                   ? 'Reload desktop app preferences'
-                  : tab === 'instance'
-                    ? 'Reload the instance settings'
-                    : tab === 'providers'
-                      ? 'Reload the providers, models and stored keys'
-                      : tab === 'tools'
-                        ? 'Reload apps and tools'
-                        : tab === 'workspace'
-                          ? workspaceTab === 'quota'
-                            ? 'Reload the quota'
-                            : workspaceTab === 'governance'
-                              ? 'Reload governance policy'
-                              : workspaceTab === 'sso'
-                                ? 'Reload the SSO defaults'
-                                : workspaceTab === 'scim'
-                                  ? 'Reload SCIM tokens and groups'
-                                  : 'Reload the member list'
-                          : 'Reload the member list'
+                  : tab === 'remote'
+                    ? 'Reload remote access status'
+                    : tab === 'instance'
+                      ? 'Reload the instance settings'
+                      : tab === 'providers'
+                        ? 'Reload the providers, models and stored keys'
+                        : tab === 'tools'
+                          ? 'Reload apps and tools'
+                          : tab === 'workspace'
+                            ? workspaceTab === 'quota'
+                              ? 'Reload the quota'
+                              : workspaceTab === 'governance'
+                                ? 'Reload governance policy'
+                                : workspaceTab === 'sso'
+                                  ? 'Reload the SSO defaults'
+                                  : workspaceTab === 'scim'
+                                    ? 'Reload SCIM tokens and groups'
+                                    : 'Reload the member list'
+                            : 'Reload the member list'
               }
             >
               <span className="settings-refresh-text">{refreshLabel}</span>
@@ -1763,7 +1740,9 @@ export function SettingsPanel({
             onStagedMcpbConsumed={onStagedMcpbConsumed}
             onMakeSkill={onMakeSkill}
           />
-        ) : tab === 'instance' || (!canManageMembers && !desktopApp) ? (
+        ) : tab === 'remote' && canSeeInstanceTab ? (
+          <RemoteAccessPanel refreshKey={remoteKey} onForbidden={handleInstanceForbidden} />
+        ) : tab === 'instance' && canSeeInstanceTab ? (
           instanceContent
         ) : tab === 'providers' && canManageMembers ? (
           <ProvidersSettings refreshKey={providersKey} currentUserId={currentUserId} />
@@ -1834,22 +1813,16 @@ export function SettingsPanel({
           </>
         ) : canManageMembers ? (
           membersContent
-        ) : desktopApp ? (
-          <div id="desktop-prefs" className="settings-anchor">
-            <DesktopPrefsCard
-              autostartEnabled={desktopAutostart}
-              loading={desktopPrefsLoading}
-              onToggleAutostart={handleToggleDesktopAutostart}
-              shortcuts={desktopShortcuts}
-              onSaveShortcuts={handleSaveDesktopShortcuts}
-              onResetShortcuts={handleResetDesktopShortcuts}
-              onCheckUpdates={handleCheckDesktopUpdates}
-              onInstallUpdate={() => installDesktopUpdate()}
-              availableUpdate={availableUpdate}
-            />
-          </div>
         ) : (
-          instanceContent
+          <AccountPanel
+            embedded
+            session={session}
+            activeSubTab={accountSubTab}
+            onSubTabChange={setAccountSubTab}
+            onClose={onClose}
+            onSignedOut={() => onSignedOut?.()}
+            onSessionChanged={(nextSession) => onAccountSessionChanged?.(nextSession)}
+          />
         )}
       </div>
     </section>
