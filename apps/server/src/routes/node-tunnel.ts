@@ -14,13 +14,17 @@ import type {} from '@fastify/websocket'
 import type { Db } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { hasAcceptedCurrentTerms } from './legal.js'
-import { enforceRateLimit } from '../rate-limit.js'
+import { enforceRateLimit, enforceUserRateLimit } from '../rate-limit.js'
+import { HttpError, NotFoundError, requireSession, sendError } from '../tenancy.js'
 import type { NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import {
   NODE_TUNNEL_CLOSE_PAUSED,
   NODE_TUNNEL_CLOSE_REVOKED,
+  formatTunnelBaseUrl,
+  generateTunnelSecret,
   verifyTunnelSecret,
 } from '../device/node-tunnel-protocol.js'
+import { OPEN_TERMINAL_DEVICE_CAPABILITIES } from './devices.js'
 
 export const NODE_TUNNEL_PATH = '/api/nodes/tunnel'
 
@@ -169,6 +173,104 @@ export function registerNodeTunnelRoutes(
         targetId: ctx.deviceId,
         ip: clientIp(request),
       }).catch(() => undefined)
+    },
+  )
+
+  // In-place migration: switch an existing Direct open-terminal device to Tunnel
+  // preserving deviceId, conversations, projects, scheduled tasks, and grants.
+  app.post<{ Params: { id: string } }>(
+    '/api/devices/:id/enable-tunnel',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        if (enforceUserRateLimit(request, reply, 'device.tunnel.migrate', session.user.id)) return reply
+        const deviceId = request.params.id?.trim() ?? ''
+        const row = await db.get<TunnelDeviceAuthRow>(
+          `SELECT id, org_id, owner_user_id, disconnected_at, kind, config_json
+             FROM devices
+            WHERE id = $1 AND org_id = $2`,
+          [deviceId, session.org.id],
+        )
+        if (!row || row.owner_user_id !== session.user.id) {
+          throw new NotFoundError('device not found')
+        }
+        if (row.kind !== 'open-terminal') {
+          throw new HttpError(400, 'only open-terminal devices can switch to outbound tunnel mode')
+        }
+        const { token, hash } = generateTunnelSecret()
+        const configJson = JSON.stringify({
+          transport: 'tunnel',
+          baseUrl: formatTunnelBaseUrl(row.id),
+          tunnelSecretHash: hash,
+        })
+        await db.run(
+          `UPDATE devices
+              SET config_json = $1,
+                  capabilities_json = $2
+            WHERE id = $3 AND org_id = $4`,
+          [configJson, JSON.stringify(OPEN_TERMINAL_DEVICE_CAPABILITIES), row.id, session.org.id],
+        )
+        deps.nodeTunnels.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'tunnel reconfigured')
+        await deps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.deviceTunnelEnable,
+          targetType: 'device',
+          targetId: row.id,
+          ip: clientIp(request),
+        })
+        return reply.send({ ok: true, deviceId: row.id, tunnelToken: token })
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
+  // Rotate tunnel token for an existing tunneled device; disconnects active socket with 4003.
+  app.post<{ Params: { id: string } }>(
+    '/api/devices/:id/rotate-tunnel-token',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        if (enforceUserRateLimit(request, reply, 'device.tunnel.rotate', session.user.id)) return reply
+        const deviceId = request.params.id?.trim() ?? ''
+        const row = await db.get<TunnelDeviceAuthRow>(
+          `SELECT id, org_id, owner_user_id, disconnected_at, kind, config_json
+             FROM devices
+            WHERE id = $1 AND org_id = $2`,
+          [deviceId, session.org.id],
+        )
+        if (!row || row.owner_user_id !== session.user.id) {
+          throw new NotFoundError('device not found')
+        }
+        if (row.kind !== 'open-terminal' || !readStoredTunnelConfig(row.config_json)) {
+          throw new HttpError(400, 'device is not configured for outbound tunnel transport')
+        }
+        const { token, hash } = generateTunnelSecret()
+        const configJson = JSON.stringify({
+          transport: 'tunnel',
+          baseUrl: formatTunnelBaseUrl(row.id),
+          tunnelSecretHash: hash,
+        })
+        await db.run(
+          `UPDATE devices SET config_json = $1 WHERE id = $2 AND org_id = $3`,
+          [configJson, row.id, session.org.id],
+        )
+        deps.nodeTunnels.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'token rotated')
+        await deps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.deviceTunnelRotate,
+          targetType: 'device',
+          targetId: row.id,
+          ip: clientIp(request),
+        })
+        return reply.send({ ok: true, tunnelToken: token })
+      } catch (err) {
+        return sendError(reply, err)
+      }
     },
   )
 }

@@ -544,6 +544,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       enforceLegalAcceptance,
       grantDeps,
       gitLock,
+      nodeTunnels,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
     registerDeviceGrantRoutes(instance, db, grantDeps)
@@ -671,6 +672,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       enforceLegalAcceptance,
       isRestoring: isRestoringBackup,
       acpSessionPool,
+      nodeTunnels,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
     // Replies a previous hub process was still writing (see interrupted-runs.ts).

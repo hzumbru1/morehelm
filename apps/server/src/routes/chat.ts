@@ -98,6 +98,7 @@ import {
   loadProjectImageAttachmentRows,
 } from './projects.js'
 import { OPEN_TERMINAL_NOT_IMPLEMENTED, parseOpenTerminalConfig } from '../device/open-terminal.js'
+import { resolveAgentCallbackOrigin, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import { deliverLocalProviderToDevice } from '../device/local-providers.js'
 import { MAX_PDF_TEXT_CHARS, extractPdfText } from '../pdf.js'
 import {
@@ -523,6 +524,8 @@ export interface ChatRouteDeps {
   isRestoring?: () => boolean
   /** Optional periodic SSE re-auth interval override (ms, for tests; default 5000). */
   sseReauthIntervalMs?: number
+  /** Optional outbound reverse-tunnel node manager for CF Access callback proxy routing. */
+  nodeTunnels?: NodeTunnelManager
   /** Holds off sleep while a run is live (tests inject a recorder). */
   keepAwake?: KeepAwake
   /** Optional warm ACP session pool shared across turns of the same conversation. */
@@ -2433,6 +2436,9 @@ export function registerChatRoutes(
         },
         onAutoApprovedTool,
       }
+      const tunnelCb = resolveAgentCallbackOrigin(input.hubOrigin, harnessOptions.remote?.config, deps.nodeTunnels)
+      const callbackHubOrigin = tunnelCb.origin
+      const skipRemoteLoopbackGuard = tunnelCb.viaTunnelCallbackProxy
       const sharedAttachment = await attachSharedModelForRun(db, {
         orgId: actor.orgId,
         userId: actor.userId,
@@ -2442,7 +2448,8 @@ export function registerChatRoutes(
         effectiveModel,
         harnessOptions: effectiveHarnessOptions,
         registry: deps.sharedModelProxy,
-        hubOrigin: input.hubOrigin,
+        hubOrigin: callbackHubOrigin,
+        skipRemoteLoopbackGuard,
         ip: input.ip ?? null,
       })
       if (sharedAttachment) {
@@ -2498,8 +2505,9 @@ export function registerChatRoutes(
       // the code that serves it, and the route refuses the mutating
       // tools itself rather than trusting a name.
       if (computerUseEnabled && deps.computerUse) {
-        const baseUrl = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+        const baseUrl = (callbackHubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
         if (
+          !skipRemoteLoopbackGuard &&
           isLoopbackOrUnspecifiedOrigin(baseUrl) &&
           harnessOptions.remote &&
           !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote.config.baseUrl)
@@ -2531,8 +2539,9 @@ export function registerChatRoutes(
         !input.scheduledTaskFire &&
         Boolean(deps.browserBridge)
       if (browserBridgeEnabled && deps.browserBridge) {
-        const baseUrl = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+        const baseUrl = (callbackHubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
         if (
+          !skipRemoteLoopbackGuard &&
           isLoopbackOrUnspecifiedOrigin(baseUrl) &&
           harnessOptions.remote &&
           !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote.config.baseUrl)
@@ -2559,8 +2568,9 @@ export function registerChatRoutes(
         })
       }
       const webSearchSettings = await loadWebSearchSettingsRow(db, actor.orgId)
-      const webSearchOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+      const webSearchOrigin = (callbackHubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
       const webSearchUnreachableFromRemote =
+        !skipRemoteLoopbackGuard &&
         Boolean(harnessOptions.remote) &&
         isLoopbackOrUnspecifiedOrigin(webSearchOrigin) &&
         !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
@@ -2590,8 +2600,9 @@ export function registerChatRoutes(
         })
       }
 
-      const cadOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+      const cadOrigin = (callbackHubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
       const cadUnreachableFromRemote =
+        !skipRemoteLoopbackGuard &&
         Boolean(harnessOptions.remote) &&
         isLoopbackOrUnspecifiedOrigin(cadOrigin) &&
         !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
@@ -2659,11 +2670,12 @@ export function registerChatRoutes(
         })
       }
 
-      let agentBrowserOrigin = input.hubOrigin ?? resolveHubOrigin()
+      let agentBrowserOrigin = callbackHubOrigin ?? resolveHubOrigin()
       while (agentBrowserOrigin.endsWith('/')) {
         agentBrowserOrigin = agentBrowserOrigin.slice(0, -1)
       }
       const agentBrowserUnreachableFromRemote =
+        !skipRemoteLoopbackGuard &&
         Boolean(harnessOptions.remote) &&
         isLoopbackOrUnspecifiedOrigin(agentBrowserOrigin) &&
         !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
@@ -2710,8 +2722,9 @@ export function registerChatRoutes(
         !input.scheduledTaskFire &&
         deviceSandboxMode !== 'read-only'
       ) {
-        const connectorOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+        const connectorOrigin = (callbackHubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
         if (
+          !skipRemoteLoopbackGuard &&
           isLoopbackOrUnspecifiedOrigin(connectorOrigin) &&
           harnessOptions.remote &&
           !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote.config.baseUrl)
@@ -2801,8 +2814,9 @@ export function registerChatRoutes(
           consents: parseStoredMcpConsents(conversation.enabled_mcp_servers_json),
         })
         if (readyHubServers.length > 0) {
-          const hubOrigin = trimEndChars(input.hubOrigin ?? resolveHubOrigin(), '/')
+          const hubOrigin = trimEndChars(callbackHubOrigin ?? resolveHubOrigin(), '/')
           const remoteNeedsPublicUrl =
+            !skipRemoteLoopbackGuard &&
             isLoopbackOrUnspecifiedOrigin(hubOrigin) &&
             Boolean(harnessOptions.remote) &&
             !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
@@ -4633,6 +4647,7 @@ export async function attachSharedModelForRun(
     harnessOptions: CreateHarnessOptions
     registry?: SharedModelProxyRegistry
     hubOrigin?: string
+    skipRemoteLoopbackGuard?: boolean
     ip?: string | null
   },
 ): Promise<{ harnessOptions: CreateHarnessOptions; revoke: () => void } | null> {
@@ -4656,6 +4671,7 @@ export async function attachSharedModelForRun(
   }
   const hubOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
   if (
+    !input.skipRemoteLoopbackGuard &&
     input.harnessOptions.remote &&
     isLoopbackOrUnspecifiedOrigin(hubOrigin) &&
     !isLoopbackOrUnspecifiedOrigin(input.harnessOptions.remote.config.baseUrl)

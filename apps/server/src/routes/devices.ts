@@ -146,6 +146,8 @@ import {
   resolveCanonicalCheckoutRoot,
   type GitCheckoutLock,
 } from '../git/shared-checkout-guard.js'
+import { isAnyNodeTunnelConnected, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
+import { NODE_TUNNEL_CLOSE_PAUSED, NODE_TUNNEL_CLOSE_REVOKED, formatTunnelBaseUrl, generateTunnelSecret } from '../device/node-tunnel-protocol.js'
 
 export interface DeviceRow {
   id: string
@@ -271,6 +273,8 @@ export function rowToDevice(row: DeviceRow): Device & { isHubLocal: boolean } {
     const stored = inspectOpenTerminalConfig(row.config_json)
     device.config = stored.baseUrl ? { baseUrl: stored.baseUrl } : {}
     device.hasToken = stored.hasToken
+    device.transport = stored.transport ?? 'direct'
+    if (device.transport === 'tunnel') device.tunnelConnected = isAnyNodeTunnelConnected(row.id)
   }
   return device
 }
@@ -421,6 +425,7 @@ export function registerDeviceRoutes(
     enforceLegalAcceptance?: boolean
     grantDeps?: DeviceGrantDeps
     gitLock?: GitCheckoutLock
+    nodeTunnels?: NodeTunnelManager
   } = {},
 ): void {
   const deps = options
@@ -795,9 +800,12 @@ export function registerDeviceRoutes(
         typeof body.name === 'string' && body.name.trim()
           ? body.name.trim().slice(0, MAX_DEVICE_NAME_LENGTH)
           : 'New node'
-      const config = parseCreateConfig(body)
-      if (!config) throw new HttpError(400, 'baseUrl must be an http(s) URL')
-      if (!config.token) throw new HttpError(400, 'token is required')
+      const wantsTunnel = body.transport === 'tunnel'
+      const config = wantsTunnel ? null : parseCreateConfig(body)
+      if (!wantsTunnel) {
+        if (!config) throw new HttpError(400, 'baseUrl must be an http(s) URL')
+        if (!config.token) throw new HttpError(400, 'token is required')
+      }
       const sandbox =
         body.sandbox !== undefined
           ? parseDeviceSandboxPolicy(body.sandbox)
@@ -826,9 +834,12 @@ export function registerDeviceRoutes(
       // name with no usable address says so. The claim rate limit and
       // the code's ten minutes are what bound that, and the person
       // holding the code is the one the minter handed it to.
-      await assertDeviceBaseUrlSaveable(config.baseUrl)
-
+      if (!wantsTunnel && config) await assertDeviceBaseUrlSaveable(config.baseUrl)
       const deviceId = newId()
+      const tunnelSecret = wantsTunnel ? generateTunnelSecret() : null
+      const storedConfigJson = wantsTunnel
+        ? JSON.stringify({ transport: 'tunnel', baseUrl: formatTunnelBaseUrl(deviceId), tunnelSecretHash: tunnelSecret!.hash })
+        : serializeOpenTerminalConfig(config!)
       const claimedAt = nowIso()
       const device: Device & { isHubLocal: boolean } = {
         id: deviceId,
@@ -841,8 +852,9 @@ export function registerDeviceRoutes(
         capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
         sandbox,
         createdAt: claimedAt,
-        config: { baseUrl: config.baseUrl },
+        config: { baseUrl: wantsTunnel ? formatTunnelBaseUrl(deviceId) : config!.baseUrl },
         hasToken: true,
+        transport: wantsTunnel ? 'tunnel' : 'direct',
       }
       // Claim, device insert and audit commit or roll back together. The
       // atomic UPDATE ... WHERE claimed_at IS NULL still decides the race
@@ -882,18 +894,20 @@ export function registerDeviceRoutes(
           [claimedAt, deviceId, row.id],
         )
         if (claimed === 0) throw new HttpError(409, 'pairing code already used')
-        await insertDeviceRow(tx, device, serializeOpenTerminalConfig(config))
+        await insertDeviceRow(tx, device, storedConfigJson)
         await writeAudit(tx, {
           orgId: row.org_id,
           actorUserId: row.created_by,
           action: AUDIT_ACTIONS.devicePairingClaim,
           targetType: 'device',
           targetId: deviceId,
-          metadata: { name, via: 'pairing' },
+          metadata: { name, via: 'pairing', transport: wantsTunnel ? 'tunnel' : 'direct' },
           ip: clientIp(request),
         })
       })
-      return reply.send({ ok: true, deviceId })
+      return reply.send(
+        tunnelSecret ? { ok: true, deviceId, tunnelToken: tunnelSecret.token } : { ok: true, deviceId },
+      )
     } catch (err) {
       return sendError(reply, err)
     }
@@ -1103,6 +1117,7 @@ export function registerDeviceRoutes(
 
         revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_deleted')
         revokeCadMcpGrantsForDevice(session.org.id, row.id)
+        options.nodeTunnels?.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'device deleted')
         await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
         const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
         const runCancelUserIds = row.owner_user_id
@@ -1258,6 +1273,7 @@ export function registerDeviceRoutes(
             row.disconnected_at = at
             revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_disconnected')
             revokeCadMcpGrantsForDevice(session.org.id, row.id)
+            options.nodeTunnels?.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_PAUSED, 'device disconnected')
             await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
             const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
             const runCancelUserIds = row.owner_user_id
@@ -1864,6 +1880,9 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
   let baseUrl = existing.baseUrl
   let token = existing.token
   const connectionUpdate = has('baseUrl') || has('token')
+  if (existing.transport === 'tunnel' && connectionUpdate) {
+    throw new HttpError(400, 'tunneled devices cannot edit baseUrl or token directly; rotate the tunnel token instead')
+  }
 
   if (has('baseUrl')) {
     baseUrl = parseDeviceBaseUrl(body.baseUrl)

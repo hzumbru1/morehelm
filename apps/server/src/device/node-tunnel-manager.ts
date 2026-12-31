@@ -30,6 +30,78 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000
 const MAX_HTTP_REQ_BODY_BYTES = 26 * 1024 * 1024
 
+const activeManagers = new Set<NodeTunnelManager>()
+
+export function findConnectedNodeTunnelManager(deviceId: string): NodeTunnelManager | null {
+  for (const manager of activeManagers) {
+    if (manager.isConnected(deviceId)) return manager
+  }
+  return null
+}
+
+export function isAnyNodeTunnelConnected(deviceId: string): boolean {
+  return findConnectedNodeTunnelManager(deviceId) !== null
+}
+
+export function resolveAgentCallbackOrigin(
+  hubOrigin: string | undefined,
+  remoteConfig: { transport?: 'direct' | 'tunnel'; deviceId?: string } | undefined,
+  nodeTunnels?: NodeTunnelManager,
+): { origin: string | undefined; viaTunnelCallbackProxy: boolean } {
+  if (remoteConfig?.transport === 'tunnel' && remoteConfig.deviceId) {
+    const manager = nodeTunnels ?? findConnectedNodeTunnelManager(remoteConfig.deviceId)
+    const port = manager?.getCallbackProxyPort(remoteConfig.deviceId) ?? null
+    if (port !== null) {
+      return { origin: `http://127.0.0.1:${port}`, viaTunnelCallbackProxy: true }
+    }
+  }
+  return { origin: hubOrigin, viaTunnelCallbackProxy: false }
+}
+
+export function fetchViaNodeTunnel(
+  deviceId: string,
+  pathname: string,
+  query: Record<string, string> | undefined,
+  options: TunnelFetchOptions,
+): Promise<Response> {
+  const tunnelUrl = new URL(pathname, 'http://tunnel.local/')
+  for (const [name, value] of Object.entries(query ?? {})) tunnelUrl.searchParams.set(name, value)
+  const manager = findConnectedNodeTunnelManager(deviceId)
+  if (!manager) {
+    return Promise.reject(
+      new OpenTerminalRequestError(
+        'upstream',
+        'open-terminal is unreachable: device tunnel is offline',
+        undefined,
+        true,
+        'ECONNREFUSED',
+      ),
+    )
+  }
+  return manager.fetch(deviceId, `${tunnelUrl.pathname}${tunnelUrl.search}`, options)
+}
+
+export function openWebSocketViaNodeTunnel(
+  deviceId: string,
+  wsUrl: string,
+  options: { what: string; timeoutMs: number; headers?: Record<string, string> },
+): Promise<WebSocket> {
+  const parsedWs = new URL(wsUrl)
+  const manager = findConnectedNodeTunnelManager(deviceId)
+  if (!manager) {
+    return Promise.reject(
+      new OpenTerminalRequestError(
+        'upstream',
+        `open-terminal is unreachable: device tunnel is offline (${options.what})`,
+        undefined,
+        true,
+        'ECONNREFUSED',
+      ),
+    )
+  }
+  return manager.openWebSocket(deviceId, `${parsedWs.pathname}${parsedWs.search}`, options)
+}
+
 export interface TunnelFetchOptions {
   method?: string
   headers?: Record<string, string>
@@ -157,7 +229,7 @@ export function createNodeTunnelManager(options?: {
   }, heartbeatIntervalMs)
   heartbeatTimer.unref()
 
-  return {
+  const manager: NodeTunnelManager = {
     registerConnection(deviceId, orgId, ownerUserId, socket) {
       const generation = nextGeneration++
       const existing = connections.get(deviceId)
@@ -500,10 +572,13 @@ export function createNodeTunnelManager(options?: {
     },
 
     disposeAll(closeCode = 1001, reason = 'shutdown') {
+      activeManagers.delete(manager)
       clearInterval(heartbeatTimer)
       for (const conn of [...connections.values()]) {
         teardownConnection(conn, closeCode, reason, true)
       }
     },
   }
+  activeManagers.add(manager)
+  return manager
 }

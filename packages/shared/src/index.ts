@@ -162,6 +162,10 @@ export interface Device {
   capabilities: { terminal: boolean; files: boolean; browser: boolean; desktop: boolean; harnesses: HarnessId[] }
   config?: { baseUrl?: string }
   hasToken?: boolean
+  /** Device connection transport (`direct` HTTP/Tailscale or outbound `tunnel`). */
+  transport?: 'direct' | 'tunnel'
+  /** Live outbound tunnel connectivity when `transport === 'tunnel'`. */
+  tunnelConnected?: boolean
   /** Access level when this device is shared with the current user via a grant. */
   accessLevel?: DeviceAccessLevel
   /** Active grant id when accessed via a delegated grant. */

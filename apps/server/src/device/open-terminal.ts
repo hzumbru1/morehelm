@@ -58,6 +58,8 @@
  * a private address; that's a posture question, not an address one.
  */
 import { trimEndChars } from '@morehelm/shared'
+import { extractTunnelDeviceId } from './node-tunnel-protocol.js'
+import { fetchViaNodeTunnel, openWebSocketViaNodeTunnel } from './node-tunnel-manager.js'
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { joinDevicePath } from '../default-workspace.js'
@@ -127,6 +129,8 @@ export interface OpenTerminalConfig {
   dnsLookup?: DnsLookupFn
   /** Bearer API key (`''` when the server runs without an API key). */
   token: string
+  transport?: 'direct' | 'tunnel'
+  deviceId?: string
 }
 
 export type OpenTerminalErrorKind = 'not_found' | 'bad_request' | 'too_large' | 'upstream'
@@ -300,6 +304,8 @@ export interface OpenTerminalStoredConfig {
   hasToken: boolean
   /** True when a sealed token could not be opened with the current key. */
   tokenUnavailable: boolean
+  transport?: 'direct' | 'tunnel'
+  deviceId?: string
 }
 
 /**
@@ -323,6 +329,13 @@ export function inspectOpenTerminalConfig(
     return empty
   }
   if (!isRecord(parsed)) return empty
+  if (parsed.transport === 'tunnel' && typeof parsed.baseUrl === 'string') {
+    const deviceId = extractTunnelDeviceId(parsed.baseUrl)
+    if (deviceId && typeof parsed.tunnelSecretHash === 'string' && parsed.tunnelSecretHash.length === 64) {
+      return { baseUrl: parsed.baseUrl, token: '', hasToken: true, tokenUnavailable: false, transport: 'tunnel', deviceId }
+    }
+    return empty
+  }
   const baseUrl = normaliseOpenTerminalBaseUrl(parsed.baseUrl)
 
   // Ciphertext takes precedence if both fields exist, preventing a hand-edited
@@ -359,7 +372,7 @@ export function parseOpenTerminalConfig(
 ): OpenTerminalConfig | null {
   const stored = inspectOpenTerminalConfig(raw, env)
   if (!stored.baseUrl || stored.tokenUnavailable) return null
-  return { baseUrl: stored.baseUrl, token: stored.token }
+  return { baseUrl: stored.baseUrl, token: stored.token, ...(stored.transport ? { transport: stored.transport, deviceId: stored.deviceId } : {}) }
 }
 
 /**
@@ -1757,6 +1770,14 @@ async function request(
       true,
     )
   }
+  if (config.transport === 'tunnel' && config.deviceId) {
+    return fetchViaNodeTunnel(config.deviceId, pathname, options.query, {
+      ...options,
+      method: options.method ?? 'GET',
+      timeoutMs: options.timeoutMs ?? OPEN_TERMINAL_TIMEOUT_MS,
+      maxResponseBytes: options.maxResponseBytes ?? MAX_OPEN_TERMINAL_JSON_BYTES,
+    })
+  }
   const url = new URL(pathname, `${config.baseUrl}/`)
   for (const [name, value] of Object.entries(options.query ?? {})) {
     url.searchParams.set(name, value)
@@ -2052,6 +2073,7 @@ async function openPinnedWebSocket(
   wsUrl: string,
   options: { what: string; timeoutMs: number; headers?: Record<string, string> },
 ): Promise<WebSocket> {
+  if (config.transport === 'tunnel' && config.deviceId) return openWebSocketViaNodeTunnel(config.deviceId, wsUrl, options)
   let validated: ValidatedOutboundUrl
   try {
     validated = await validateOpenTerminalBaseUrl(config.baseUrl, { lookup: config.dnsLookup })
