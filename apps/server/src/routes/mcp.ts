@@ -37,9 +37,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   parseMcpbManifest,
   type DeviceMcpStatus,
+  type HostedMcpStatusResponse,
+  type HostedMcpTestResponse,
   type McpDelivery,
   type McpDeviceScope,
   type McpExtensionEnableResult,
+  type McpHostingMode,
+  type McpSandboxMode,
   type McpServer,
   type McpServerType,
   type McpSyncResult,
@@ -130,6 +134,11 @@ import {
 import { InstanceSecretKeyMissingError } from '../settings.js'
 import { validateOutboundUrl } from '../ssrf.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
+import {
+  registerHostedMcpCloseHook,
+  sanitizeHostedMcpEnv,
+  validateHubHostedMcpCommand,
+} from '../hosted-mcp-runner.js'
 
 /** Device row as needed to resolve an MCP lookup. */
 interface McpDeviceRow {
@@ -150,6 +159,24 @@ function normalizeDeviceScope(raw: string | null | undefined): McpDeviceScope {
   return raw === 'selected' ? 'selected' : 'all'
 }
 
+function normalizeHostingMode(raw: string | null | undefined, type: McpServerType): McpHostingMode {
+  return type === 'local' && raw === 'hub' ? 'hub' : 'device'
+}
+
+function normalizeSandboxMode(raw: string | null | undefined, hostingMode: McpHostingMode): McpSandboxMode {
+  return hostingMode === 'hub' && raw === 'docker' ? 'docker' : 'process'
+}
+
+function parseHostingModeField(value: unknown): McpHostingMode {
+  if (value === 'device' || value === 'hub') return value
+  throw new BadRequestError('hostingMode must be "device" or "hub"')
+}
+
+function parseSandboxModeField(value: unknown): McpSandboxMode {
+  if (value === 'process' || value === 'docker') return value
+  throw new BadRequestError('sandboxMode must be "process" or "docker"')
+}
+
 /** A hub MCP server as the API exposes it (no secrets, ever). */
 function toMcpServer(view: {
   name: string
@@ -160,6 +187,8 @@ function toMcpServer(view: {
   hasEnvironment: boolean
   hasHeaders: boolean
   updatedAt: string
+  hostingMode?: McpHostingMode
+  sandboxMode?: McpSandboxMode
   deviceScope: McpDeviceScope
   allowedDeviceIds: string[]
   bundle?: { sha256: string; sizeBytes: number; filename: string } | null
@@ -168,6 +197,8 @@ function toMcpServer(view: {
   userConfig?: McpUserConfigField[]
 }): McpServer {
   const bundle = view.bundle ?? null
+  const hostingMode = normalizeHostingMode(view.hostingMode, view.type)
+  const sandboxMode = normalizeSandboxMode(view.sandboxMode, hostingMode)
   return {
     name: view.name,
     type: view.type,
@@ -177,6 +208,8 @@ function toMcpServer(view: {
     hasEnvironment: view.hasEnvironment,
     hasHeaders: view.hasHeaders,
     updatedAt: view.updatedAt,
+    hostingMode,
+    sandboxMode,
     deviceScope: view.deviceScope,
     allowedDeviceIds: view.deviceScope === 'selected' ? [...view.allowedDeviceIds] : [],
     hasBundle: bundle !== null,
@@ -190,8 +223,8 @@ function toMcpServer(view: {
     // tells it what policy says. Computed on every read, so flipping
     // the operator flag and restarting is enough — nothing is cached
     // in a row.
-    ...(hubLocalMcpUnavailableReason(view) !== null
-      ? { hubLocalUnavailableReason: hubLocalMcpUnavailableReason(view) as string }
+    ...(hubLocalMcpUnavailableReason({ ...view, hostingMode }) !== null
+      ? { hubLocalUnavailableReason: hubLocalMcpUnavailableReason({ ...view, hostingMode }) as string }
       : {}),
   }
 }
@@ -452,13 +485,15 @@ export interface McpRouteDeps {
 }
 
 export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDeps = {}): void {
+  const hostedMcp = registerHostedMcpCloseHook(app, db)
+
   app.get('/api/mcp/servers', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
       const isAdmin = session.role === 'owner' || session.role === 'admin'
       const [rows, bundleRows, permitRows] = await Promise.all([
         db.all<McpServerRow>(
-          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+          `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, hosting_mode, sandbox_mode, created_at, updated_at
              FROM mcp_servers
             WHERE org_id = $1
             ORDER BY name ASC`,
@@ -513,6 +548,11 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             hasEnvironment: row.environment_ciphertext !== null,
             hasHeaders: row.headers_ciphertext !== null,
             updatedAt: row.updated_at,
+            hostingMode: normalizeHostingMode(row.hosting_mode, type),
+            sandboxMode: normalizeSandboxMode(
+              row.sandbox_mode,
+              normalizeHostingMode(row.hosting_mode, type),
+            ),
             deviceScope,
             allowedDeviceIds:
               deviceScope === 'selected' ? (permitsByName.get(row.name) ?? []) : [],
@@ -564,6 +604,105 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
     }
   })
 
+  app.get('/api/mcp/hosted/status', async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const session = await requireSession(db, request)
+      const [dockerAvailable, rows] = await Promise.all([
+        hostedMcp.isDockerAvailable(),
+        db.all<{ name: string; hosting_mode: string | null; sandbox_mode: string | null }>(
+          `SELECT name, hosting_mode, sandbox_mode
+             FROM mcp_servers
+            WHERE org_id = $1 AND type = 'local' AND hosting_mode = 'hub'
+            ORDER BY name ASC`,
+          [session.org.id],
+        ),
+      ])
+      const normalized = rows.map((row) => {
+        const hostingMode: McpHostingMode = row.hosting_mode === 'hub' ? 'hub' : 'device'
+        const sandboxMode: McpSandboxMode = normalizeSandboxMode(row.sandbox_mode, hostingMode)
+        return { name: row.name, hostingMode, sandboxMode }
+      })
+      const payload: HostedMcpStatusResponse = {
+        dockerAvailable,
+        servers: hostedMcp.getOrgServerStatuses(session.org.id, normalized),
+      }
+      return reply.send(payload)
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+
+  app.post(
+    '/api/mcp/servers/:name/test-hosted',
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const session = await requireSession(db, request)
+        requireMcpManager(session.role)
+        if (enforceUserRateLimit(request, reply, 'mcp.hosted.test', session.user.id)) {
+          return reply
+        }
+        const name = mcpNameParam(request)
+        const row = await db.get<McpServerRow>(
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, s.hosting_mode, s.sandbox_mode, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+             FROM mcp_servers s
+             LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
+            WHERE s.org_id = $1 AND s.name = $2`,
+          [session.org.id, name],
+        )
+        if (!row) throw new NotFoundError('no MCP server is defined with this name')
+        if (row.type !== 'local' || row.hosting_mode !== 'hub') {
+          throw new BadRequestError('this MCP server is not configured with hostingMode "hub"')
+        }
+        if (row.enabled !== 1) {
+          throw new BadRequestError('this MCP server is currently disabled')
+        }
+        const base = openMcpServerDefinition(row)
+        if (!base || !base.command) {
+          throw new HttpError(502, 'stored MCP server secrets could not be decrypted')
+        }
+        const credRow = await db.get<UserMcpCredentialRow>(
+          `SELECT org_id, user_id, server_name, environment_ciphertext, headers_ciphertext, definition_sha256, updated_at
+             FROM user_mcp_credentials
+            WHERE org_id = $1 AND user_id = $2 AND server_name = $3`,
+          [session.org.id, session.user.id, name],
+        )
+        const merged = mergeUserMcpCredentials(base, credRow)
+        if (!merged) {
+          throw new HttpError(502, 'your stored personal MCP credentials could not be decrypted')
+        }
+        const bundle = base.bundleSha256 ? await loadBundlePayload(db, session.org.id, name) : null
+        const result: HostedMcpTestResponse = await hostedMcp.testHostedServer({
+          orgId: session.org.id,
+          userId: session.user.id,
+          serverName: name,
+          command: merged.command ?? base.command,
+          environment: sanitizeHostedMcpEnv(merged.environment),
+          sandboxMode: base.sandboxMode ?? 'process',
+          bundleSha256: base.bundleSha256 ?? null,
+          bundleArchive: bundle?.archive ?? null,
+        })
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.mcpServerCheck,
+          targetType: 'mcp_server',
+          targetId: name,
+          metadata: {
+            name,
+            hostingMode: 'hub',
+            sandboxMode: base.sandboxMode ?? 'process',
+            ok: result.ok,
+            toolCount: result.tools.length,
+          },
+          ip: clientIp(request),
+        })
+        return reply.send(result)
+      } catch (err) {
+        return sendError(reply, err)
+      }
+    },
+  )
+
   app.put('/api/mcp/servers/:name', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const session = await requireSession(db, request)
@@ -571,7 +710,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       const name = mcpNameParam(request)
       const body = asRecord(request.body)
       const existing = await db.get<McpServerRow>(
-        `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+        `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, s.hosting_mode, s.sandbox_mode, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
            FROM mcp_servers s
            LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
           WHERE s.org_id = $1 AND s.name = $2`,
@@ -798,6 +937,33 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
       }
       const permitsUpdating = hasDeviceScopeField || hasAllowedDeviceIdsField
 
+      // Optional hub-hosted execution & sandbox modes (local stdio servers only).
+      const hasHostingModeField = Object.prototype.hasOwnProperty.call(body, 'hostingMode')
+      const hasSandboxModeField = Object.prototype.hasOwnProperty.call(body, 'sandboxMode')
+      const prevHostingMode = normalizeHostingMode(existing?.hosting_mode, existingType)
+      const prevSandboxMode = normalizeSandboxMode(existing?.sandbox_mode, prevHostingMode)
+      const nextHostingMode: McpHostingMode = hasHostingModeField
+        ? parseHostingModeField(body.hostingMode)
+        : typeChanged
+          ? 'device'
+          : prevHostingMode
+      if (nextHostingMode === 'hub' && type !== 'local') {
+        throw new BadRequestError('hostingMode "hub" only applies to local stdio MCP servers')
+      }
+      const nextSandboxMode: McpSandboxMode = hasSandboxModeField
+        ? parseSandboxModeField(body.sandboxMode)
+        : nextHostingMode === 'hub'
+          ? prevSandboxMode
+          : 'process'
+      if (nextHostingMode === 'hub') {
+        const cmdCheck = validateHubHostedMcpCommand(command ?? [], {
+          bundleSha256: type === 'local' ? (existing?.bundle_sha256 ?? null) : null,
+        })
+        if (!cmdCheck.ok) {
+          throw new BadRequestError(cmdCheck.error)
+        }
+      }
+
       const nextBundleSha256 = type === 'local' ? (existing?.bundle_sha256 ?? null) : null
       const targetChanged =
         existing !== undefined &&
@@ -836,7 +1002,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         // target comparison above would be answering about a server
         // that no longer exists.
         const current = await tx.get<McpServerRow>(
-          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+          `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.user_config_json, s.device_scope, s.hosting_mode, s.sandbox_mode, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
              FROM mcp_servers s
              LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
             WHERE s.org_id = $1 AND s.name = $2`,
@@ -854,6 +1020,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             current.enabled === existing.enabled &&
             (current.user_config_json ?? null) === (existing.user_config_json ?? null) &&
             normalizeDeviceScope(current.device_scope) === normalizeDeviceScope(existing.device_scope) &&
+            (current.hosting_mode ?? 'device') === (existing.hosting_mode ?? 'device') &&
+            (current.sandbox_mode ?? 'process') === (existing.sandbox_mode ?? 'process') &&
             (current.bundle_sha256 ?? null) === (existing.bundle_sha256 ?? null) &&
             current.updated_at === existing.updated_at)
         if (!unchanged) {
@@ -871,8 +1039,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           )
         }
         await tx.run(
-          `INSERT INTO mcp_servers (org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          `INSERT INTO mcp_servers (org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, hosting_mode, sandbox_mode, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
              ON CONFLICT (org_id, name) DO UPDATE
                SET type = EXCLUDED.type,
                    command_json = EXCLUDED.command_json,
@@ -882,6 +1050,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
                    enabled = EXCLUDED.enabled,
                    user_config_json = EXCLUDED.user_config_json,
                    device_scope = EXCLUDED.device_scope,
+                   hosting_mode = EXCLUDED.hosting_mode,
+                   sandbox_mode = EXCLUDED.sandbox_mode,
                    updated_at = EXCLUDED.updated_at`,
           [
             session.org.id,
@@ -894,6 +1064,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             enabled ? 1 : 0,
             userConfigJson,
             nextDeviceScope,
+            nextHostingMode,
+            nextSandboxMode,
             now,
             now,
           ],
@@ -965,6 +1137,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
               txOutcome.revokedDeliveredDeviceIds,
             )
           : undefined
+      hostedMcp.evictServer(session.org.id, name)
       await deps.acpSessionPool?.disposeForOrg(session.org.id)
       await writeAudit(db, {
         orgId: session.org.id,
@@ -976,6 +1149,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           name,
           type,
           enabled,
+          hostingMode: nextHostingMode,
+          sandboxMode: nextSandboxMode,
           deviceScope: nextDeviceScope,
           ...(deviceStrip
             ? {
@@ -996,6 +1171,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
           hasEnvironment,
           hasHeaders,
           updatedAt: now,
+          hostingMode: nextHostingMode,
+          sandboxMode: nextSandboxMode,
           deviceScope: nextDeviceScope,
           allowedDeviceIds: txOutcome.allowedDeviceIds,
           bundle: txOutcome.bundle,
@@ -1030,7 +1207,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         const txResult = await withTransaction(db, async (tx) => {
           await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
           const serverRow = await tx.get<McpServerRow>(
-            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, hosting_mode, sandbox_mode, created_at, updated_at
                FROM mcp_servers
               WHERE org_id = $1 AND name = $2`,
             [session.org.id, name],
@@ -1090,6 +1267,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
 
         const row = txResult.serverRow
         const type: McpServerType = row.type === 'remote' ? 'remote' : 'local'
+        const hostingMode = normalizeHostingMode(row.hosting_mode, type)
         return reply.send({
           ...toMcpServer({
             name: row.name,
@@ -1100,6 +1278,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             hasEnvironment: row.environment_ciphertext !== null,
             hasHeaders: row.headers_ciphertext !== null,
             updatedAt: now,
+            hostingMode,
+            sandboxMode: normalizeSandboxMode(row.sandbox_mode, hostingMode),
             deviceScope,
             allowedDeviceIds: txResult.validatedDeviceIds,
             bundle: txResult.bundle,
@@ -1158,7 +1338,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         const txResult = await withTransaction(db, async (tx) => {
           await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
           const serverRow = await tx.get<McpServerRow>(
-            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, hosting_mode, sandbox_mode, created_at, updated_at
                FROM mcp_servers
               WHERE org_id = $1 AND name = $2`,
             [session.org.id, name],
@@ -1229,6 +1409,9 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
               bundleUpdateStripReason,
             )
           : undefined
+        if (txResult.bundleChanged) {
+          hostedMcp.evictServer(session.org.id, name)
+        }
         await deps.acpSessionPool?.disposeForOrg(session.org.id)
         await writeAudit(db, {
           orgId: session.org.id,
@@ -1253,6 +1436,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         })
 
         const row = txResult.serverRow
+        const hostingMode = normalizeHostingMode(row.hosting_mode, 'local')
         return reply.send({
           ...toMcpServer({
             name: row.name,
@@ -1263,6 +1447,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             hasEnvironment: row.environment_ciphertext !== null,
             hasHeaders: row.headers_ciphertext !== null,
             updatedAt: now,
+            hostingMode,
+            sandboxMode: normalizeSandboxMode(row.sandbox_mode, hostingMode),
             deviceScope: txResult.deviceScope,
             allowedDeviceIds: txResult.allowedDeviceIds,
             bundle: {
@@ -1294,7 +1480,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         const txResult = await withTransaction(db, async (tx) => {
           await tx.get('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [session.org.id])
           const serverRow = await tx.get<McpServerRow>(
-            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, created_at, updated_at
+            `SELECT org_id, name, type, command_json, url, environment_ciphertext, headers_ciphertext, enabled, user_config_json, device_scope, hosting_mode, sandbox_mode, created_at, updated_at
                FROM mcp_servers
               WHERE org_id = $1 AND name = $2`,
             [session.org.id, name],
@@ -1337,6 +1523,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
               bundleDeleteStripReason,
             )
           : undefined
+        hostedMcp.evictServer(session.org.id, name)
         await deps.acpSessionPool?.disposeForOrg(session.org.id)
         await writeAudit(db, {
           orgId: session.org.id,
@@ -1359,6 +1546,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
 
         const row = txResult.serverRow
         const type: McpServerType = row.type === 'remote' ? 'remote' : 'local'
+        const hostingMode = normalizeHostingMode(row.hosting_mode, type)
         return reply.send({
           ...toMcpServer({
             name: row.name,
@@ -1369,6 +1557,8 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
             hasEnvironment: row.environment_ciphertext !== null,
             hasHeaders: row.headers_ciphertext !== null,
             updatedAt: now,
+            hostingMode,
+            sandboxMode: normalizeSandboxMode(row.sandbox_mode, hostingMode),
             deviceScope: txResult.deviceScope,
             allowedDeviceIds: txResult.allowedDeviceIds,
             bundle: null,
@@ -1412,6 +1602,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         name,
         'the server definition was deleted',
       )
+      hostedMcp.evictServer(session.org.id, name)
       await deps.acpSessionPool?.disposeForOrg(session.org.id)
       await writeAudit(db, {
         orgId: session.org.id,
@@ -2551,6 +2742,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
         })
 
         const deviceSync = await resyncUserMcpServerDevices(db, session.org.id, session.user.id, name, deps)
+        hostedMcp.evictUser(session.org.id, session.user.id, name)
         await deps.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
 
         await writeAudit(db, {
@@ -2633,6 +2825,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, deps: McpRouteDe
               consentedTargetSha256: existing.definition_sha256,
             })
           : { updated: [], pending: [] }
+        hostedMcp.evictUser(session.org.id, session.user.id, name)
         await deps.acpSessionPool?.disposeForUser(session.org.id, session.user.id)
         await writeAudit(db, {
           orgId: session.org.id,

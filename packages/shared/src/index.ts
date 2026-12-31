@@ -747,6 +747,37 @@ export interface OrgPermitDevice {
   disconnectedAt: string | null
 }
 
+export type McpHostingMode = 'device' | 'hub'
+export type McpSandboxMode = 'process' | 'docker'
+export type HostedMcpProcessState = 'stopped' | 'running' | 'error'
+
+export interface HostedMcpServerStatus {
+  name: string
+  hostingMode: McpHostingMode
+  sandboxMode: McpSandboxMode
+  state: HostedMcpProcessState
+  toolCount: number
+  lastError?: string
+  updatedAt?: string
+}
+
+export interface HostedMcpStatusResponse {
+  dockerAvailable: boolean
+  servers: HostedMcpServerStatus[]
+}
+
+export interface HostedMcpTestTool {
+  name: string
+  description?: string
+}
+
+export interface HostedMcpTestResponse {
+  ok: boolean
+  tools: HostedMcpTestTool[]
+  durationMs: number
+  error?: string
+}
+
 /**
  * A hub-managed MCP server definition as the API exposes it: the command
  * (local) or URL (remote) is shown, but environment variables and headers
@@ -766,6 +797,10 @@ export interface McpServer {
   /** Whether any headers (remote) are stored for this server. */
   hasHeaders: boolean
   updatedAt: string
+  /** Whether a local stdio MCP server runs on paired devices ('device') or directly on the hub ('hub'). */
+  hostingMode?: McpHostingMode
+  /** Isolation mode for hub-hosted stdio servers ('process' or 'docker'). */
+  sandboxMode?: McpSandboxMode
   /** Whether any workspace device may run this server ('all') or only permitted devices ('selected'). */
   deviceScope: McpDeviceScope
   /**

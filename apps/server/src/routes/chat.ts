@@ -40,6 +40,7 @@ import {
   isPromptResponseStyle,
   reduceReplyTimeline,
   timelineHasSteps,
+  trimEndChars,
   type ContextBlockInput,
   type KnowledgeEntry,
   stripMemoryFences,
@@ -202,6 +203,7 @@ import {
   type ConnectorProxyRegistry,
   type IssuedConnectorProxyGrant,
 } from '../connector-mcp-proxy.js'
+import { resolveReadyHubHostedMcpServers } from '../hosted-mcp-runner.js'
 import {
   BROWSER_BRIDGE_MCP_PATH,
   BROWSER_BRIDGE_MCP_SERVER_NAME,
@@ -2778,6 +2780,51 @@ export function registerChatRoutes(
               name: `connector-${appRow.slug}`,
               url: `${connectorOrigin}${CONNECTOR_MCP_PATH}`,
               headers: [{ name: 'Authorization', value: `Bearer ${grant.token}` }],
+            })
+          }
+        }
+      }
+
+      // Bridge enabled hub-hosted MCP servers (`hosting_mode = 'hub'`) to EVERY
+      // device (local Mac, remote Windows/Linux PC, or phone browser) through
+      // the hub connector proxy (`POST /api/connectors/mcp`) with the same
+      // Plan-mode block, write-tool approval gate, and per-user credential isolation.
+      if (
+        deps.connectorProxy &&
+        !input.scheduledTaskFire &&
+        deviceSandboxMode !== 'read-only'
+      ) {
+        const readyHubServers = await resolveReadyHubHostedMcpServers(db, {
+          orgId: actor.orgId,
+          userId: actor.userId,
+          consents: parseStoredMcpConsents(conversation.enabled_mcp_servers_json),
+        })
+        if (readyHubServers.length > 0) {
+          const hubOrigin = trimEndChars(input.hubOrigin ?? resolveHubOrigin(), '/')
+          const remoteNeedsPublicUrl =
+            isLoopbackOrUnspecifiedOrigin(hubOrigin) &&
+            Boolean(harnessOptions.remote) &&
+            !isLoopbackOrUnspecifiedOrigin(harnessOptions.remote!.config.baseUrl)
+          if (!remoteNeedsPublicUrl) {
+            const hubGrant = deps.connectorProxy.issueGrant({
+              orgId: actor.orgId,
+              userId: actor.userId,
+              conversationId: conversation.id,
+              runId,
+              connectorKey: 'hub-mcp',
+              targetKind: 'hub_mcp',
+              hubMcpServerNames: readyHubServers.map((s) => s.definition.name),
+              slug: 'hub-mcp',
+              label: 'Hub MCP',
+              planMode: effectiveReadOnlyMode,
+              ip: input.ip ?? null,
+            })
+            issuedConnectorGrants.push(hubGrant)
+            runMcpServers.push({
+              type: 'http',
+              name: 'morehelm-hub-mcp',
+              url: `${hubOrigin}${CONNECTOR_MCP_PATH}`,
+              headers: [{ name: 'Authorization', value: `Bearer ${hubGrant.token}` }],
             })
           }
         }

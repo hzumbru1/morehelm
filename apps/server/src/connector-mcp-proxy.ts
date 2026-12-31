@@ -81,7 +81,27 @@ export function parseConversationEnabledConnectors(raw: unknown): string[] | nul
   return out
 }
 
-export type ConnectorTargetKind = 'activepieces' | 'oauth'
+export type ConnectorTargetKind = 'activepieces' | 'oauth' | 'hub_mcp'
+
+export const HUB_MCP_TOOL_PREFIX = 'hubmcp__'
+const HUB_MCP_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+export function formatHubMcpToolName(serverSlug: string, rawToolName: string): string {
+  return `${HUB_MCP_TOOL_PREFIX}${serverSlug}__${rawToolName}`
+}
+
+export function parseHubMcpToolName(
+  prefixedName: string,
+): { serverName: string; toolName: string } | null {
+  if (!prefixedName.startsWith(HUB_MCP_TOOL_PREFIX)) return null
+  const rest = prefixedName.slice(HUB_MCP_TOOL_PREFIX.length)
+  const sep = rest.indexOf('__')
+  if (sep <= 0) return null
+  const serverName = rest.slice(0, sep)
+  const toolName = rest.slice(sep + 2)
+  if (!HUB_MCP_SLUG_RE.test(serverName) || toolName.length === 0) return null
+  return { serverName, toolName }
+}
 
 export interface ConnectorProxyGrantInput {
   orgId: string
@@ -91,6 +111,7 @@ export interface ConnectorProxyGrantInput {
   connectorKey: string
   targetKind: ConnectorTargetKind
   appId?: string
+  hubMcpServerNames?: string[]
   slug: string
   label: string
   planMode: boolean
@@ -106,6 +127,7 @@ export interface ConnectorProxyGrant {
   connectorKey: string
   targetKind: ConnectorTargetKind
   appId?: string
+  hubMcpServerNames?: string[]
   slug: string
   label: string
   planMode: boolean
@@ -295,6 +317,9 @@ export function createConnectorProxyRegistry(
           connectorKey: input.connectorKey,
           targetKind: input.targetKind,
           ...(input.appId ? { appId: input.appId } : {}),
+          ...(input.hubMcpServerNames && input.hubMcpServerNames.length > 0
+            ? { hubMcpServerNames: [...input.hubMcpServerNames] }
+            : {}),
           slug: input.slug,
           label: input.label,
           planMode: input.planMode,

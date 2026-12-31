@@ -422,8 +422,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
 
   // routes/mcp.ts
   session('GET', '/api/mcp/servers', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.'),
+  session('GET', '/api/mcp/hosted/status', 'Status of hub-hosted MCP servers in the caller\'s org plus Docker availability, readable by any org member.'),
   session('GET', '/api/mcp/permit-devices', 'Workspace open-terminal devices with owner name/email for admin MCP device-permit selection; owners/admins only.', ['org-admin']),
   session('PUT', '/api/mcp/servers/:name', 'The org MCP catalogue, readable by members and changed only by admins, with sealed values never returning.', ['org-admin']),
+  session('POST', '/api/mcp/servers/:name/test-hosted', 'Spawn or reuse the caller\'s isolated hub-hosted MCP worker to verify initialize and tools/list; owners/admins only.', ['org-admin']),
   session('PUT', '/api/mcp/servers/:name/device-permits', 'Update org-wide vs per-device permit scope for an MCP server and revoke unpermitted devices; owners/admins only.', ['org-admin']),
   session('PUT', '/api/mcp/servers/:name/bundle', 'Upload a validated .mcpb ZIP archive bundle (up to 25 MiB) for an org MCP server; owners/admins only.', ['org-admin']),
   session('DELETE', '/api/mcp/servers/:name/bundle', 'Delete the stored .mcpb ZIP archive bundle from an org MCP server; owners/admins only.', ['org-admin']),

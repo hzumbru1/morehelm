@@ -24,10 +24,17 @@ import {
 } from '../activepieces.js'
 import {
   CONNECTOR_MCP_PATH,
+  formatHubMcpToolName,
+  parseHubMcpToolName,
   parseStoredEnabledConnectors,
   type ConnectorProxyGrant,
   type ConnectorProxyRegistry,
 } from '../connector-mcp-proxy.js'
+import {
+  registerHostedMcpCloseHook,
+  resolveReadyHubHostedMcpServers,
+} from '../hosted-mcp-runner.js'
+import { parseStoredMcpConsents, type McpServerConsent } from '../mcp.js'
 import {
   callNativeConnectorTool,
   findNativeConnectorTool,
@@ -503,7 +510,7 @@ function sanitizeProxyError(err: unknown): string {
 }
 
 type LiveCheckResult =
-  | { ok: true; planMode: boolean }
+  | { ok: true; planMode: boolean; mcpConsents: McpServerConsent[] | null }
   | { ok: false; error: ReturnType<typeof toolError> }
 
 async function loadConnectorOAuthAppRow(
@@ -574,17 +581,22 @@ async function runLiveConnectorChecks(
     plan_mode: number
     archived_at: string | null
     enabled_connectors_json: string | null
+    enabled_mcp_servers_json: string | null
   }>(
-    `SELECT user_id, plan_mode, archived_at, enabled_connectors_json
+    `SELECT user_id, plan_mode, archived_at, enabled_connectors_json, enabled_mcp_servers_json
        FROM conversations
       WHERE id = $1 AND org_id = $2`,
     [grant.conversationId, grant.orgId],
   )
+  const connectorAllowed =
+    grant.targetKind === 'hub_mcp'
+      ? true
+      : parseStoredEnabledConnectors(conversation?.enabled_connectors_json).includes(grant.connectorKey)
   if (
     !conversation ||
     conversation.user_id !== grant.userId ||
     conversation.archived_at ||
-    !parseStoredEnabledConnectors(conversation.enabled_connectors_json).includes(grant.connectorKey)
+    !connectorAllowed
   ) {
     registry.revokeGrant(token)
     return { ok: false, error: toolError('Connector is no longer enabled for this conversation; access revoked.') }
@@ -592,7 +604,11 @@ async function runLiveConnectorChecks(
   if (!registry.resolveGrant(token)) {
     return { ok: false, error: toolError('This run was cancelled; connector access revoked.') }
   }
-  return { ok: true, planMode: grant.planMode || conversation.plan_mode === 1 }
+  return {
+    ok: true,
+    planMode: grant.planMode || conversation.plan_mode === 1,
+    mcpConsents: parseStoredMcpConsents(conversation.enabled_mcp_servers_json),
+  }
 }
 
 export interface ConnectorProxyRouteOptions {
@@ -610,6 +626,7 @@ export function registerConnectorProxyRoutes(
   const enforceLegalAcceptance =
     options.enforceLegalAcceptance ?? legalAcceptanceEnforcedByDefault()
   const sessionStore = createUpstreamMcpSessionStore()
+  const hostedMcp = registerHostedMcpCloseHook(app, db)
 
   app.delete(CONNECTOR_MCP_PATH, async (request: FastifyRequest, reply: FastifyReply) => {
     if (enforceRateLimit(request, reply, 'connectors.mcp.delete')) return reply
@@ -696,6 +713,53 @@ export function registerConnectorProxyRoutes(
         return rpcOk(reply, id, {})
       case 'tools/list': {
         try {
+          if (grant.targetKind === 'hub_mcp') {
+            const readyServers = await resolveReadyHubHostedMcpServers(db, {
+              orgId: grant.orgId,
+              userId: grant.userId,
+              consents: live.mcpConsents,
+              ...(grant.hubMcpServerNames ? { allowedNames: grant.hubMcpServerNames } : {}),
+              includeBundles: true,
+            })
+            const mergedTools: Array<{
+              name: string
+              description?: string
+              inputSchema?: Record<string, unknown>
+            }> = []
+            const remembered: Array<{ name: string; description?: string; access: 'read' | 'write' }> = []
+            for (const entry of readyServers) {
+              if (!entry.definition.command) continue
+              try {
+                const serverTools = await hostedMcp.listTools({
+                  orgId: grant.orgId,
+                  userId: grant.userId,
+                  serverName: entry.definition.name,
+                  command: entry.definition.command,
+                  environment: entry.definition.environment,
+                  sandboxMode: entry.sandboxMode,
+                  bundleSha256: entry.bundleSha256,
+                  bundleArchive: entry.bundleArchive,
+                })
+                for (const tool of serverTools) {
+                  const prefixed = formatHubMcpToolName(entry.definition.name, tool.name)
+                  const access = classifyActivepiecesTool(tool.name, tool.description)
+                  mergedTools.push({
+                    name: prefixed,
+                    ...(tool.description ? { description: `[${entry.definition.name}] ${tool.description}` } : {}),
+                    ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
+                  })
+                  remembered.push({ name: prefixed, description: tool.description, access })
+                  if (mergedTools.length >= ACTIVEPIECES_MAX_TOOLS) break
+                }
+              } catch {
+                /* isolate one unhealthy plugin so remaining hub-hosted tools still list */
+              }
+              if (mergedTools.length >= ACTIVEPIECES_MAX_TOOLS) break
+            }
+            registry.rememberTools(token, remembered)
+            return rpcOk(reply, id, { tools: mergedTools })
+          }
+
           if (grant.targetKind === 'activepieces') {
             const orgConfig = await loadActivepiecesOrgConfig(db, grant.orgId)
             if (!orgConfig.enabled) return rpcOk(reply, id, { tools: [] })
@@ -797,7 +861,22 @@ export function registerConnectorProxyRoutes(
 
       // Determine read vs write access (fail-closed -> 'write').
       let access: 'read' | 'write' = registry.classifyTool(token, toolName)
-      if (grant.targetKind === 'oauth') {
+      let parsedHubTool: { serverName: string; toolName: string } | null = null
+      if (grant.targetKind === 'hub_mcp') {
+        parsedHubTool = parseHubMcpToolName(toolName)
+        if (!parsedHubTool) {
+          return rpcOk(reply, id, toolError(`Invalid hub-hosted MCP tool name: ${toolName}`))
+        }
+        if (
+          grant.hubMcpServerNames &&
+          !grant.hubMcpServerNames.includes(parsedHubTool.serverName)
+        ) {
+          return rpcOk(reply, id, toolError(`Hub-hosted MCP server "${parsedHubTool.serverName}" is not granted for this run.`))
+        }
+        if (access === 'read') {
+          access = classifyActivepiecesTool(parsedHubTool.toolName) === 'read' ? 'read' : 'write'
+        }
+      } else if (grant.targetKind === 'oauth') {
         const preAppRow = await loadConnectorOAuthAppRow(db, grant.orgId, grant.appId ?? '')
         if (!preAppRow) {
           return rpcOk(reply, id, toolError('OAuth connector app is disabled or removed.'))
@@ -820,6 +899,7 @@ export function registerConnectorProxyRoutes(
         access = classifyActivepiecesTool(toolName) === 'read' ? 'read' : 'write'
       }
 
+      let activeMcpConsents = live.mcpConsents
       if (access === 'write') {
         if (live.planMode) {
           return rpcOk(
@@ -918,6 +998,7 @@ export function registerConnectorProxyRoutes(
           if (isClientGone()) {
             return rpcOk(reply, id, toolError('Connection closed before dispatch; nothing was sent.'))
           }
+          activeMcpConsents = afterApproval.mcpConsents
         } finally {
           reply.raw.removeListener('close', onClose)
           request.socket.removeListener('close', onClose)
@@ -926,7 +1007,38 @@ export function registerConnectorProxyRoutes(
 
       try {
         let payload: unknown
-        if (grant.targetKind === 'activepieces') {
+        if (grant.targetKind === 'hub_mcp') {
+          if (!parsedHubTool) {
+            return rpcOk(reply, id, toolError(`Invalid hub-hosted MCP tool name: ${toolName}`))
+          }
+          const readyServers = await resolveReadyHubHostedMcpServers(db, {
+            orgId: grant.orgId,
+            userId: grant.userId,
+            consents: activeMcpConsents,
+            allowedNames: [parsedHubTool.serverName],
+            includeBundles: true,
+          })
+          const targetServer = readyServers[0]
+          if (!targetServer || !targetServer.definition.command) {
+            return rpcOk(
+              reply,
+              id,
+              toolError(`Hub-hosted MCP server "${parsedHubTool.serverName}" is disabled, removed, or missing required credentials.`),
+            )
+          }
+          payload = await hostedMcp.callTool({
+            orgId: grant.orgId,
+            userId: grant.userId,
+            serverName: targetServer.definition.name,
+            command: targetServer.definition.command,
+            environment: targetServer.definition.environment,
+            sandboxMode: targetServer.sandboxMode,
+            bundleSha256: targetServer.bundleSha256,
+            bundleArchive: targetServer.bundleArchive,
+            toolName: parsedHubTool.toolName,
+            args,
+          })
+        } else if (grant.targetKind === 'activepieces') {
           const orgConfig = await loadActivepiecesOrgConfig(db, grant.orgId)
           if (!orgConfig.enabled) {
             return rpcOk(reply, id, toolError('Activepieces is disabled for this workspace.'))

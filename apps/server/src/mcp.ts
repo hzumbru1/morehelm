@@ -22,7 +22,7 @@
  */
 import { createHash, createHmac } from 'node:crypto'
 import type { McpServer as AcpMcpServer } from '@agentclientprotocol/sdk'
-import type { McpUserConfigField } from '@morehelm/shared'
+import type { McpHostingMode, McpSandboxMode, McpUserConfigField } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import {
@@ -239,6 +239,8 @@ export interface McpServerRow {
   enabled: number
   user_config_json?: string | null
   device_scope?: string | null
+  hosting_mode?: string | null
+  sandbox_mode?: string | null
   /** Optional joined `mcp_server_bundles.sha256` for target-hash & consent binding. */
   bundle_sha256?: string | null
   created_at: string
@@ -442,6 +444,10 @@ export interface McpServerDefinition {
   environment: Record<string, string>
   headers: Record<string, string>
   enabled: boolean
+  /** Execution location for local stdio servers ('device' or 'hub'). */
+  hostingMode?: McpHostingMode
+  /** Sandbox isolation for hub-hosted stdio servers ('process' or 'docker'). */
+  sandboxMode?: McpSandboxMode
   /** Device permit policy ('all' or 'selected'). */
   deviceScope?: 'all' | 'selected'
   /** SHA-256 of the attached `.mcpb` bundle (local servers only), bound into target hashes. */
@@ -735,6 +741,10 @@ export function openMcpServerDefinition(
     row.type === 'local' && typeof row.bundle_sha256 === 'string' && row.bundle_sha256.length > 0
       ? row.bundle_sha256
       : null
+  const hostingMode: McpHostingMode =
+    row.type === 'local' && row.hosting_mode === 'hub' ? 'hub' : 'device'
+  const sandboxMode: McpSandboxMode =
+    hostingMode === 'hub' && row.sandbox_mode === 'docker' ? 'docker' : 'process'
   return {
     name: row.name,
     type: row.type,
@@ -743,6 +753,8 @@ export function openMcpServerDefinition(
     environment,
     headers,
     enabled: row.enabled === 1,
+    hostingMode,
+    sandboxMode,
     deviceScope: row.device_scope === 'selected' ? 'selected' : 'all',
     ...(bundleSha256 ? { bundleSha256 } : {}),
   }
@@ -935,12 +947,18 @@ export function hubLocalMcpUnavailableReason(
   server: {
     type: string
     enabled: boolean
+    hostingMode?: string | null
+    hosting_mode?: string | null
     deviceScope?: string | null
     device_scope?: string | null
   },
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   if (!server.enabled) return 'disabled by a workspace admin'
+  const hostingMode = server.hostingMode ?? server.hosting_mode ?? 'device'
+  if (server.type === 'local' && hostingMode === 'hub') {
+    return null
+  }
   const deviceScope = server.deviceScope ?? server.device_scope ?? 'all'
   if (deviceScope === 'selected') {
     return 'restricted to specific permitted open-terminal devices by a workspace admin'
@@ -1251,7 +1269,7 @@ export async function resolveEffectiveMcpDefinitionsDetailed(
 
   const [serverRows, credRows] = await Promise.all([
     db.all<McpServerRow>(
-      `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
+      `SELECT s.org_id, s.name, s.type, s.command_json, s.url, s.environment_ciphertext, s.headers_ciphertext, s.enabled, s.device_scope, s.hosting_mode, s.sandbox_mode, b.sha256 AS bundle_sha256, s.created_at, s.updated_at
          FROM mcp_servers s
          LEFT JOIN mcp_server_bundles b ON b.org_id = s.org_id AND b.server_name = s.name
         WHERE s.org_id = $1
@@ -1376,6 +1394,12 @@ export async function buildChatOrgMcpServers(
   const refused = [...unavailable]
   const attachable: McpServerDefinition[] = []
   for (const def of definitions) {
+    // Hub-hosted local MCP servers attach through the hub connector proxy
+    // (`POST /api/connectors/mcp`) with Plan-mode & write-approval enforcement
+    // rather than as raw stdio commands on OpenCode.
+    if (def.type === 'local' && def.hostingMode === 'hub') {
+      continue
+    }
     const reason = hubLocalMcpUnavailableReason(def, env)
     if (reason !== null) {
       refused.push({ name: def.name, reason })
