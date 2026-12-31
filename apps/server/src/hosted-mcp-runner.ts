@@ -502,7 +502,7 @@ class HostedMcpWorkerProcess {
       await this.request('initialize', {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: 'morehelm-hub', version: '0.13.2' },
+        clientInfo: { name: 'morehelm-hub', version: '0.14.0' },
       })
       this.notify('notifications/initialized', {})
     })()
