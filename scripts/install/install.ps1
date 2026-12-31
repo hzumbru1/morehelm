@@ -160,6 +160,13 @@ param(
 
     [string]$PairCode = '',
 
+    [ValidateSet('auto', 'tunnel', 'direct')]
+    [string]$Transport = 'auto',
+
+    [string]$DeviceId = '',
+
+    [string]$TunnelToken = '',
+
     [string]$OpenTerminalApiKey = '',
 
     [string]$OpenTerminalCorsOrigins = '',
@@ -453,7 +460,9 @@ function Get-AdminPrerequisitePlan {
         [string]$NodePreference,
         [string]$TerminalBindHost,
         [int]$TerminalPort,
-        [string]$HubUrl
+        [string]$HubUrl,
+        [bool]$SkipFirewall = $false,
+        [bool]$NeedsNode = $false
     )
     $steps = @()
     $winget = Get-CommandPath 'winget.exe'
@@ -476,7 +485,7 @@ function Get-AdminPrerequisitePlan {
         }
     }
 
-    $needsNode = ($IsHub -or $ServerTaskExists -or ($SandboxMode -eq 'none' -and -not (Find-OpenCodeExe $RootPath))) -and (-not (Find-NodeExe -RootPath $RootPath))
+    $needsNode = ($IsHub -or $ServerTaskExists -or $NeedsNode -or ($SandboxMode -eq 'none' -and -not (Find-OpenCodeExe $RootPath))) -and (-not (Find-NodeExe -RootPath $RootPath))
     $wantsWingetNode = ($NodePreference -eq 'winget') -or ($NodePreference -eq 'auto' -and [bool]$winget)
     if ($needsNode -and $wantsWingetNode) {
         if ($winget) {
@@ -495,7 +504,7 @@ function Get-AdminPrerequisitePlan {
         }
     }
 
-    if (-not $IsHub) {
+    if (-not $IsHub -and -not $SkipFirewall) {
         $fwPlan = Get-TerminalFirewallRulePlan -BindHost $TerminalBindHost -Port $TerminalPort -HubUrl $HubUrl
         if ($fwPlan) {
             $steps += [pscustomobject]@{
@@ -598,6 +607,8 @@ function Invoke-AdminPrerequisites {
         [string]$TerminalBindHost,
         [int]$TerminalPort,
         [string]$HubUrl,
+        [bool]$SkipFirewall = $false,
+        [bool]$NeedsNode = $false,
         [bool]$CanPrompt = $true,
         [switch]$PlanOnly
     )
@@ -610,7 +621,9 @@ function Invoke-AdminPrerequisites {
         -NodePreference $NodePreference `
         -TerminalBindHost $TerminalBindHost `
         -TerminalPort $TerminalPort `
-        -HubUrl $HubUrl)
+        -HubUrl $HubUrl `
+        -SkipFirewall $SkipFirewall `
+        -NeedsNode $NeedsNode)
 
     $warnings = @($plan | Where-Object { $_.Kind -eq 'warning' })
     $actionable = @($plan | Where-Object { $_.Kind -in @('winget', 'firewall') })
@@ -641,7 +654,7 @@ function Invoke-AdminPrerequisites {
     }
 
     foreach ($w in $warnings) { Write-Warn $w.Label }
-    if (-not $IsHub -and -not (Test-TailnetAddress $TerminalBindHost) -and -not [string]::IsNullOrWhiteSpace($HubUrl)) {
+    if (-not $IsHub -and -not $SkipFirewall -and -not (Test-TailnetAddress $TerminalBindHost) -and -not [string]::IsNullOrWhiteSpace($HubUrl)) {
         $isLoopbackHub = $false
         try { $isLoopbackHub = ([Uri]$HubUrl).IsLoopback } catch { }
         if (-not $isLoopbackHub) {
@@ -649,7 +662,9 @@ function Invoke-AdminPrerequisites {
         }
     }
     if ($actionable.Count -eq 0) {
-        if (-not $IsHub -and (Test-TailnetAddress $TerminalBindHost)) {
+        if (-not $IsHub -and $SkipFirewall) {
+            Write-Detail 'firewall: skipped in outbound tunnel mode (zero inbound ports required)'
+        } elseif (-not $IsHub -and (Test-TailnetAddress $TerminalBindHost)) {
             Write-Detail "firewall: existing 'MoreHelm Open Terminal' rule already allows TCP $TerminalPort on Tailscale"
         } elseif (-not $IsHub) {
             Write-Detail "firewall: skipped because Open Terminal binds $TerminalBindHost (not a Tailscale address)"
@@ -2145,14 +2160,82 @@ function Write-SandboxedTerminalLauncher {
         '    $argLine = (@($dockerArgs | ForEach-Object { ConvertTo-WinArg ([string]$_) })) -join '' ''',
         '    Write-SandboxLog ("starting sandboxed container morehelm-open-terminal on {0}:{1} (mode={2})" -f $publishHost, $TerminalPort, $sbMode)',
         '    $proc = Start-Process -FilePath $sbRuntime -ArgumentList $argLine -WorkingDirectory $sbNorm -NoNewWindow -PassThru -RedirectStandardOutput $logPath -RedirectStandardError $errorLogPath',
+        '    try { $null = $proc.Handle } catch { }',
+        '    $tunnelProc = $null',
+        '    $tunnelPidPath = Join-Path $runDir ''tunnel.pid''',
+        '    $tunnelKeyFile = Join-Path $Root ''tunnel.key''',
+        '    $tunnelEnvFile = Join-Path $Root ''etc\tunnel.env''',
+        '    $tunnelClient = Join-Path $Root ''bin\node-tunnel.mjs''',
+        '    $tunnelRevoked = $false',
+        '    $tunnelFails = 0',
+        '    $tunnelNextRestart = $null',
+        '    $tunnelStartedAt = Get-Date',
+        '    $startSandboxedTunnel = {',
+        '        if (-not (Test-Path -LiteralPath $tunnelKeyFile -PathType Leaf)) { return $null }',
+        '        if (-not (Test-Path -LiteralPath $tunnelEnvFile -PathType Leaf)) { return $null }',
+        '        if (-not (Test-Path -LiteralPath $tunnelClient -PathType Leaf)) { return $null }',
+        '        $nodeExe = Join-Path $Root ''node\node.exe''',
+        '        if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) {',
+        '            $nc = Get-Command node.exe -ErrorAction SilentlyContinue',
+        '            if ($nc -and $nc.Source) { $nodeExe = $nc.Source } else { return $null }',
+        '        }',
+        '        $env:MOREHELM_TUNNEL_ENV_FILE = $tunnelEnvFile',
+        '        $env:MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyFile',
+        '        $env:MOREHELM_OPEN_TERMINAL_KEY_FILE = $keyPath',
+        '        $env:MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"',
+        '        $tOut = Join-Path $logDir ''tunnel.log''',
+        '        $tErr = Join-Path $logDir ''tunnel.error.log''',
+        '        try {',
+        '            $tp = Start-Process -FilePath $nodeExe -ArgumentList (ConvertTo-WinArg $tunnelClient) -WorkingDirectory $Root -NoNewWindow -PassThru -RedirectStandardOutput $tOut -RedirectStandardError $tErr',
+        '            try { $null = $tp.Handle } catch { }',
+        '            Set-Content -LiteralPath $tunnelPidPath -Value "$($tp.Id)" -Encoding ASCII',
+        '            return $tp',
+        '        } catch {',
+        '            Write-SandboxLog ("outbound tunnel launch failed: {0}" -f $_.Exception.Message)',
+        '            return $null',
+        '        }',
+        '    }',
         '    try {',
         '        Set-Content -LiteralPath $pidPath -Value "$($proc.Id)" -Encoding ASCII',
-        '        $proc.WaitForExit()',
+        '        $tunnelProc = & $startSandboxedTunnel',
+        '        $tunnelStartedAt = Get-Date',
+        '        while (-not $proc.WaitForExit(1000)) {',
+        '            if ($tunnelRevoked) { continue }',
+        '            if ($null -ne $tunnelProc -and $tunnelProc.HasExited) {',
+        '                $tCode = $tunnelProc.ExitCode',
+        '                if ($null -eq $tCode) { $tCode = 1 }',
+        '                Remove-Item -LiteralPath $tunnelPidPath -Force -ErrorAction SilentlyContinue',
+        '                $tunnelProc = $null',
+        '                if ([int]$tCode -eq 0) {',
+        '                    $tunnelRevoked = $true',
+        '                    Write-SandboxLog ''outbound tunnel client exited cleanly (0; revoked or stopped)''',
+        '                } else {',
+        '                    if (((Get-Date) - $tunnelStartedAt).TotalSeconds -ge 60) { $tunnelFails = 1 } else { $tunnelFails++ }',
+        '                    $tDelay = [Math]::Min(30, [int]([Math]::Pow(2, [Math]::Min(5, $tunnelFails))))',
+        '                    $tunnelNextRestart = (Get-Date).AddSeconds($tDelay)',
+        '                    Write-SandboxLog ("outbound tunnel exited with code {0}; restarting in {1}s" -f $tCode, $tDelay)',
+        '                }',
+        '            } elseif ($null -eq $tunnelProc -and $null -ne $tunnelNextRestart -and (Get-Date) -ge $tunnelNextRestart) {',
+        '                $tunnelProc = & $startSandboxedTunnel',
+        '                if ($null -ne $tunnelProc) {',
+        '                    $tunnelStartedAt = Get-Date',
+        '                    $tunnelNextRestart = $null',
+        '                } else {',
+        '                    $tunnelFails++',
+        '                    $tDelay = [Math]::Min(30, [int]([Math]::Pow(2, [Math]::Min(5, $tunnelFails))))',
+        '                    $tunnelNextRestart = (Get-Date).AddSeconds($tDelay)',
+        '                }',
+        '            }',
+        '        }',
         '        $exitCode = $proc.ExitCode',
         '        if ($null -eq $exitCode) { $exitCode = 0 }',
         '        Write-SandboxLog ("container exited with code {0}" -f $exitCode)',
         '        exit ([int]$exitCode)',
         '    } finally {',
+        '        if ($null -ne $tunnelProc -and -not $tunnelProc.HasExited) {',
+        '            try { & taskkill.exe /PID $tunnelProc.Id /T /F 2>$null | Out-Null } catch { }',
+        '        }',
+        '        Remove-Item -LiteralPath $tunnelPidPath -Force -ErrorAction SilentlyContinue',
         '        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue',
         '    }',
         '} catch {',
@@ -2279,19 +2362,66 @@ function Invoke-Install {
         }
     }
 
-    # A node's Open Terminal must be reachable by the hub. Default node mode to
-    # the Tailscale IPv4 when available; the hub's own terminal stays loopback.
+    # Resolve node transport (auto | tunnel | direct).
+    # Accept MOREHELM_TUNNEL_TOKEN from environment so one-liners avoid putting secrets in CLI argv.
+    if ([string]::IsNullOrWhiteSpace($TunnelToken) -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_TUNNEL_TOKEN)) {
+        $TunnelToken = $env:MOREHELM_TUNNEL_TOKEN.Trim()
+    }
+    $hasMigrationFlags = (-not [string]::IsNullOrWhiteSpace($DeviceId)) -or (-not [string]::IsNullOrWhiteSpace($TunnelToken))
+    if ($hasMigrationFlags) {
+        if ($isHub) { throw '-DeviceId and -TunnelToken only apply to -Mode node.' }
+        if ([string]::IsNullOrWhiteSpace($DeviceId) -or [string]::IsNullOrWhiteSpace($TunnelToken) -or [string]::IsNullOrWhiteSpace($Hub)) {
+            throw '-DeviceId and -TunnelToken (or MOREHELM_TUNNEL_TOKEN) must be supplied together with -Hub <hub base URL>.'
+        }
+    }
+    $cfAccessClientId = if ($env:CF_ACCESS_CLIENT_ID) { $env:CF_ACCESS_CLIENT_ID.Trim() } else { '' }
+    $cfAccessClientSecret = if ($env:CF_ACCESS_CLIENT_SECRET) { $env:CF_ACCESS_CLIENT_SECRET.Trim() } else { '' }
+    $cfAccessHeaders = @{}
+    if ($cfAccessClientId -and $cfAccessClientSecret) {
+        $cfAccessHeaders['CF-Access-Client-Id'] = $cfAccessClientId
+        $cfAccessHeaders['CF-Access-Client-Secret'] = $cfAccessClientSecret
+    }
+
+    $detectedTailnetIp = if (-not $isHub) { Find-TailscaleIpv4 } else { $null }
+    $hubScheme = ''
+    $hubIsTailnet = $false
+    if (-not [string]::IsNullOrWhiteSpace($Hub)) {
+        try {
+            $hubUri = [Uri]$Hub.Trim()
+            $hubScheme = $hubUri.Scheme.ToLowerInvariant()
+            $hubHost = $hubUri.Host.ToLowerInvariant()
+            $hubIsTailnet = ($hubHost -like '*.ts.net') -or (Test-TailnetAddress $hubHost) -or $hubUri.IsLoopback
+        } catch { }
+    }
+    $effectiveTransport = 'direct'
+    if (-not $isHub) {
+        if ($hasMigrationFlags -or $Transport -eq 'tunnel') {
+            $effectiveTransport = 'tunnel'
+        } elseif ($Transport -eq 'direct') {
+            $effectiveTransport = 'direct'
+        } elseif ($hubScheme -eq 'https' -and ((-not $hubIsTailnet) -or (-not $detectedTailnetIp))) {
+            $effectiveTransport = 'tunnel'
+        }
+    }
+    $isTunnelNode = (-not $isHub) -and ($effectiveTransport -eq 'tunnel')
+    if ($isTunnelNode -and $hubScheme -eq 'http' -and (-not $hubIsTailnet) -and ($env:MOREHELM_ALLOW_INSECURE_TUNNEL_WS -ne '1')) {
+        throw '-Transport tunnel requires an https:// hub URL (e.g. Cloudflare Tunnel) or a loopback/Tailscale hub; pass -Transport direct for plain HTTP LAN.'
+    }
+
+    # A direct node's Open Terminal must be reachable by the hub (Tailscale IPv4);
+    # a tunneled node stays strictly on 127.0.0.1 with zero inbound firewall rules.
     $terminalBindHost = $TerminalBind.Trim()
     if ([string]::IsNullOrWhiteSpace($terminalBindHost)) {
         $terminalBindHost = '127.0.0.1'
-        if (-not $isHub) {
-            $detectedTailnetIp = Find-TailscaleIpv4
+        if (-not $isHub -and -not $isTunnelNode) {
             if ($detectedTailnetIp) { $terminalBindHost = $detectedTailnetIp }
             if ($terminalBindHost -eq '127.0.0.1') {
                 Write-Warn 'Tailscale IPv4 not found; Open Terminal stays on 127.0.0.1 and the hub will not reach it. Install Tailscale or pass -TerminalBind <tailnet-ip>.'
             } else {
                 Write-Detail "node mode: binding Open Terminal to the Tailscale address $terminalBindHost"
             }
+        } elseif ($isTunnelNode) {
+            Write-Detail 'node mode (tunnel): binding Open Terminal strictly to 127.0.0.1 (zero inbound firewall rules)'
         }
     }
     $terminalUrlHost = if ($terminalBindHost -in @('0.0.0.0', '::', '*')) {
@@ -2376,6 +2506,8 @@ function Invoke-Install {
             -TerminalBindHost $terminalBindHost `
             -TerminalPort $TerminalPort `
             -HubUrl $Hub `
+            -SkipFirewall $isTunnelNode `
+            -NeedsNode $isTunnelNode `
             -CanPrompt ([Environment]::UserInteractive) `
             -PlanOnly:$DryRun
     }
@@ -2431,6 +2563,7 @@ function Invoke-Install {
             Stop-ScheduledTask -TaskName $TerminalTaskName -ErrorAction SilentlyContinue
         }
         Stop-OrphanedService -PidPath (Join-Path $root 'run\server.pid') -ProcessNames @('node') -Port $ServerPort
+        Stop-OrphanedService -PidPath (Join-Path $root 'run\tunnel.pid') -ProcessNames @('node') -Port 0
         Stop-OrphanedService -PidPath (Join-Path $root 'run\terminal.pid') -ProcessNames @('open-terminal', 'docker', 'podman') -Port $TerminalPort
         Stop-StaleOpenTerminalContainer
     }
@@ -2491,7 +2624,7 @@ function Invoke-Install {
     # minutes on non-admin workstations.
     # ------------------------------------------------------------------
     $node = $null
-    if ($isHub -or $serverTaskExists) {
+    if ($isHub -or $serverTaskExists -or $isTunnelNode) {
         Write-Step 'Ensuring Node.js 24.9 or newer'
         if ($DryRun) {
             $existingNode = Get-ExistingNodeInfo
@@ -2512,7 +2645,8 @@ function Invoke-Install {
             $env:Path = "$(Split-Path -Parent $node.Exe);$env:Path"
             Set-Content -LiteralPath (Join-Path $root 'node-path.txt') -Value $node.Exe -Encoding ASCII
         }
-
+    }
+    if ($isHub -or $serverTaskExists) {
         Write-Step 'Installing npm dependencies (npm ci)'
         if ($DryRun) {
             Write-Plan "cd `"$appDir`"; npm ci --include=dev"
@@ -2547,8 +2681,54 @@ function Invoke-Install {
             }
             Write-Detail 'web bundle built'
         }
-    } elseif (-not $DryRun) {
+    } elseif (-not $DryRun -and -not $isTunnelNode) {
         Write-Detail 'node mode: skipping Node.js, npm ci, and web bundle build (Open Terminal only)'
+    } elseif (-not $DryRun) {
+        Write-Detail 'node mode (tunnel): Node.js ready for outbound tunnel client; skipping npm ci and web build'
+    }
+
+    $tunnelKeyPath = Join-Path $root 'tunnel.key'
+    $tunnelEnvPath = Join-Path $etcDir 'tunnel.env'
+    $tunnelClientDest = Join-Path $root 'bin\node-tunnel.mjs'
+    if ($isTunnelNode) {
+        if ($DryRun) {
+            Write-Plan "install outbound tunnel client at $tunnelClientDest"
+            if ($hasMigrationFlags) {
+                Write-Plan "write ACL-protected $tunnelKeyPath and $tunnelEnvPath for device $DeviceId -> $Hub"
+            }
+        } else {
+            $tunnelClientSrc = Join-Path $appDir 'scripts\install\node-tunnel.mjs'
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tunnelClientDest) | Out-Null
+            if (Test-Path -LiteralPath $tunnelClientSrc -PathType Leaf) {
+                Copy-Item -LiteralPath $tunnelClientSrc -Destination $tunnelClientDest -Force
+            } elseif (-not [string]::IsNullOrWhiteSpace($Hub)) {
+                $dlUrl = $Hub.TrimEnd('/') + '/install/node-tunnel.mjs'
+                $dlParams = @{ Uri = $dlUrl; UseBasicParsing = $true; MaximumRedirection = 0 }
+                if ($cfAccessHeaders.Count -gt 0) { $dlParams['Headers'] = $cfAccessHeaders }
+                $dlResp = Invoke-WebRequest @dlParams
+                $dlText = [string]$dlResp.Content
+                if ($dlText -notmatch 'createNodeTunnelClient') {
+                    throw "Hub at $dlUrl did not return a valid MoreHelm node-tunnel.mjs client (update the hub first)."
+                }
+                Write-ProtectedTextFile -Path $tunnelClientDest -Lines @($dlText)
+            }
+            if ($hasMigrationFlags) {
+                Write-ProtectedTextFile -Path $tunnelKeyPath -Lines @($TunnelToken.Trim())
+                $tunnelEnvValues = [ordered]@{
+                    MOREHELM_HUB_URL = $Hub.Trim().TrimEnd('/')
+                    MOREHELM_DEVICE_ID = $DeviceId.Trim()
+                    MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"
+                    MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyPath
+                    MOREHELM_OPEN_TERMINAL_KEY_FILE = $keyPath
+                }
+                if ($cfAccessClientId -and $cfAccessClientSecret) {
+                    $tunnelEnvValues['CF_ACCESS_CLIENT_ID'] = $cfAccessClientId
+                    $tunnelEnvValues['CF_ACCESS_CLIENT_SECRET'] = $cfAccessClientSecret
+                }
+                Write-MergedEnvFile -Path $tunnelEnvPath -Values $tunnelEnvValues
+                Write-Detail "configured outbound tunnel credentials in $tunnelEnvPath and $tunnelKeyPath (current-user ACL)"
+            }
+        }
     }
 
     # ------------------------------------------------------------------
@@ -2889,9 +3069,11 @@ function Invoke-Install {
         }
         Assert-TerminalKey -Url $terminalUrl -Key $apiKey -TimeoutSeconds $terminalWaitTimeout
         Write-Detail 'Open Terminal is listening and accepts the key'
-        if (-not $isHub) {
+        if (-not $isHub -and -not $isTunnelNode) {
             $canPromptFirewall = (-not $NonInteractive) -and (-not $adminBatch.Attempted) -and [Environment]::UserInteractive
             Add-TerminalFirewallRule -BindHost $terminalBindHost -Port $TerminalPort -HubUrl $Hub -CanPrompt:$canPromptFirewall
+        } elseif ($isTunnelNode) {
+            Write-Detail 'outbound tunnel mode: skipping Windows Firewall rule (zero inbound ports required)'
         }
     }
 
@@ -2956,11 +3138,16 @@ function Invoke-Install {
         if ($sandboxMode -ne 'none' -and -not [string]::IsNullOrWhiteSpace($resolvedSandboxRoot)) {
             $sandboxPayload['workspaceRoot'] = $resolvedSandboxRoot
         }
-        $pairPayload = [ordered]@{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-        $pairingString = 'morehelm-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
-        Write-Host '  Pairing:'
-        Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
-        Write-Detail '  Paste it in the hub Devices panel (Pair a new node) to register without the form.'
+        if (-not $isTunnelNode) {
+            $pairPayload = [ordered]@{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+            $pairingString = 'morehelm-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
+            Write-Host '  Pairing:'
+            Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
+            Write-Detail '  Paste it in the hub Devices panel (Pair a new node) to register without the form.'
+        } else {
+            Write-Host '  Outbound Tunnel:'
+            Write-Detail "Transport: outbound HTTPS tunnel (local Open Terminal stays on $terminalUrl; no inbound firewall rules)."
+        }
         if ($PairCode -and -not $Hub) {
             Write-Warn '-PairCode needs -Hub <hub base URL>; skipping automatic pairing.'
         } elseif ($PairCode) {
@@ -2972,11 +3159,49 @@ function Invoke-Install {
                 } catch { }
             }
             try {
-                $claimBody = [ordered]@{ code = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-                Invoke-RestMethod -Method Post -Uri ($Hub.TrimEnd('/') + '/api/pair/claim') -ContentType 'application/json' -Body $claimBody -MaximumRedirection 0 | Out-Null
-                Write-Host "  Paired with $Hub - this device now appears in the hub's Devices panel." -ForegroundColor Green
+                if ($isTunnelNode) {
+                    $claimBody = [ordered]@{ code = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                } else {
+                    $claimBody = [ordered]@{ code = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                }
+                $claimParams = @{
+                    Method = 'Post'
+                    Uri = ($Hub.TrimEnd('/') + '/api/pair/claim')
+                    ContentType = 'application/json'
+                    Body = $claimBody
+                    MaximumRedirection = 0
+                }
+                if ($cfAccessHeaders.Count -gt 0) { $claimParams['Headers'] = $cfAccessHeaders }
+                $claimResp = Invoke-RestMethod @claimParams
+                if ($isTunnelNode -and $claimResp -and $claimResp.deviceId -and $claimResp.tunnelToken) {
+                    Write-ProtectedTextFile -Path $tunnelKeyPath -Lines @("$($claimResp.tunnelToken)".Trim())
+                    $tunnelEnvValues = [ordered]@{
+                        MOREHELM_HUB_URL = $Hub.Trim().TrimEnd('/')
+                        MOREHELM_DEVICE_ID = "$($claimResp.deviceId)".Trim()
+                        MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"
+                        MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyPath
+                        MOREHELM_OPEN_TERMINAL_KEY_FILE = $keyPath
+                    }
+                    if ($cfAccessClientId -and $cfAccessClientSecret) {
+                        $tunnelEnvValues['CF_ACCESS_CLIENT_ID'] = $cfAccessClientId
+                        $tunnelEnvValues['CF_ACCESS_CLIENT_SECRET'] = $cfAccessClientSecret
+                    }
+                    Write-MergedEnvFile -Path $tunnelEnvPath -Values $tunnelEnvValues
+                    Stop-OrphanedService -PidPath (Join-Path $root 'run\tunnel.pid') -ProcessNames @('node') -Port 0
+                    Restart-MoreHelmTask -TaskName $TerminalTaskName `
+                        -PidPath (Join-Path $root 'run\terminal.pid') `
+                        -ProcessNames @('open-terminal', 'docker', 'podman') `
+                        -Port $TerminalPort
+                    Write-Host "  Paired with $Hub (outbound tunnel) - this device now appears in the hub's Devices panel." -ForegroundColor Green
+                } else {
+                    Write-Host "  Paired with $Hub - this device now appears in the hub's Devices panel." -ForegroundColor Green
+                }
             } catch {
-                Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). The install itself succeeded - use the pairing string above instead."
+                if ($isTunnelNode) {
+                    Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). Create a fresh pairing code in Devices and re-run this command."
+                } else {
+                    Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). The install itself succeeded - use the pairing string above instead."
+                }
             }
         }
         Write-Host ''
@@ -2989,6 +3214,13 @@ function Invoke-Install {
         Write-Detail '   Select that Open Terminal device for Terminal/Files/Browser/Desktop; local PTY is disabled.'
         Write-Detail '3. For HTTPS on this loopback hub, re-run with -PublicUrl <the https origin> (a Tailscale Serve URL or your Cloudflare Tunnel hostname).'
         Write-Detail '   The protected env stores PUBLIC_URL and TRUST_PROXY=loopback; no secret enters task arguments.'
+    } elseif ($isTunnelNode) {
+        Write-Detail '1. This computer connects out to your MoreHelm hub over HTTPS (zero inbound firewall rules or client VPN).'
+        Write-Detail "   Local Open Terminal listens strictly on $terminalUrl (key file: $keyPath stays on this PC)."
+        Write-Detail '2. If pairing did not complete, create a new pairing code or use Switch to Tunnel / Rotate tunnel key in Devices and re-run the generated command.'
+        if ($serverTaskWasRunning) {
+            Write-Detail "3. The existing MoreHelm server was restarted and answers on $serverUrl."
+        }
     } else {
         Write-Detail '1. If automatic pairing did not run, open Devices in your MoreHelm account and paste the pairing string above (or enter the URL and key manually).'
         Write-Detail "   base URL: $terminalUrl, token file: $keyPath"

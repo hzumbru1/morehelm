@@ -568,6 +568,30 @@ export function reconnectDevice(deviceId: string): Promise<Device> {
   return post<Device>(`/api/devices/${encodeURIComponent(deviceId)}/reconnect`, {})
 }
 
+export interface EnableDeviceTunnelResult {
+  ok: true
+  deviceId: string
+  tunnelToken: string
+}
+
+export interface RotateDeviceTunnelTokenResult {
+  ok: true
+  tunnelToken: string
+}
+
+/** `POST /api/devices/:id/enable-tunnel` — migrate a Direct open-terminal device to Outbound Tunnel in place. */
+export function enableDeviceTunnel(deviceId: string): Promise<EnableDeviceTunnelResult> {
+  return post<EnableDeviceTunnelResult>(`/api/devices/${encodeURIComponent(deviceId)}/enable-tunnel`, {})
+}
+
+/** `POST /api/devices/:id/rotate-tunnel-token` — issue a fresh one-time tunnel token and revoke the old one. */
+export function rotateDeviceTunnelToken(deviceId: string): Promise<RotateDeviceTunnelTokenResult> {
+  return post<RotateDeviceTunnelTokenResult>(
+    `/api/devices/${encodeURIComponent(deviceId)}/rotate-tunnel-token`,
+    {},
+  )
+}
+
 /** `GET /api/devices/hub-terminal` — instance-admin status of the hub's own Open Terminal. */
 export function getHubOpenTerminalStatus(): Promise<HubOpenTerminalStatus> {
   return request<HubOpenTerminalStatus>('/api/devices/hub-terminal')

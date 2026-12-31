@@ -4,9 +4,7 @@ Tracked feature and reliability work for MoreHelm. Each entry maps 1:1 to a GitH
 
 ## Up Next (Reliability & Connectivity)
 
-| Priority | Item | Issue | Status |
-|---|---|---|---|
-| **P1** | Outbound reverse-tunnel nodes (zero inbound ports, firewall rules, or client Tailscale; works over Cloudflare Tunnel, Tailscale, LAN, or any HTTPS proxy) | [#147](https://github.com/hzumbru1/morehelm/issues/147) | In Design |
+None currently open — recent reliability items have shipped (see Planned Features below).
 
 ## Planned Features & Architecture
 

@@ -976,6 +976,7 @@ export const INSTALL_ASSETS = [
   { route: '/install.ps1', file: 'install.ps1' },
   { route: '/install/launchd.plist.template', file: 'launchd.plist.template' },
   { route: '/install/systemd.service.template', file: 'systemd.service.template' },
+  { route: '/install/node-tunnel.mjs', file: 'node-tunnel.mjs' },
 ] as const
 
 type InstallAssetFile = (typeof INSTALL_ASSETS)[number]['file']

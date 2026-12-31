@@ -32,7 +32,10 @@ __ENVIRONMENT_VARIABLES__
   <true/>
 
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
 
   <key>ThrottleInterval</key>
   <integer>__THROTTLE_INTERVAL__</integer>
