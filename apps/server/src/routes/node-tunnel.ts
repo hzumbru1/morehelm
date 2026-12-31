@@ -188,10 +188,10 @@ export function registerNodeTunnelRoutes(
         const row = await db.get<TunnelDeviceAuthRow>(
           `SELECT id, org_id, owner_user_id, disconnected_at, kind, config_json
              FROM devices
-            WHERE id = $1 AND org_id = $2`,
-          [deviceId, session.org.id],
+            WHERE id = $1 AND org_id = $2 AND owner_user_id = $3`,
+          [deviceId, session.org.id, session.user.id],
         )
-        if (!row || row.owner_user_id !== session.user.id) {
+        if (!row) {
           throw new NotFoundError('device not found')
         }
         if (row.kind !== 'open-terminal') {
@@ -207,8 +207,14 @@ export function registerNodeTunnelRoutes(
           `UPDATE devices
               SET config_json = $1,
                   capabilities_json = $2
-            WHERE id = $3 AND org_id = $4`,
-          [configJson, JSON.stringify(OPEN_TERMINAL_DEVICE_CAPABILITIES), row.id, session.org.id],
+            WHERE id = $3 AND org_id = $4 AND owner_user_id = $5`,
+          [
+            configJson,
+            JSON.stringify(OPEN_TERMINAL_DEVICE_CAPABILITIES),
+            row.id,
+            session.org.id,
+            session.user.id,
+          ],
         )
         deps.nodeTunnels.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'tunnel reconfigured')
         await deps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
@@ -238,10 +244,10 @@ export function registerNodeTunnelRoutes(
         const row = await db.get<TunnelDeviceAuthRow>(
           `SELECT id, org_id, owner_user_id, disconnected_at, kind, config_json
              FROM devices
-            WHERE id = $1 AND org_id = $2`,
-          [deviceId, session.org.id],
+            WHERE id = $1 AND org_id = $2 AND owner_user_id = $3`,
+          [deviceId, session.org.id, session.user.id],
         )
-        if (!row || row.owner_user_id !== session.user.id) {
+        if (!row) {
           throw new NotFoundError('device not found')
         }
         if (row.kind !== 'open-terminal' || !readStoredTunnelConfig(row.config_json)) {
@@ -254,8 +260,8 @@ export function registerNodeTunnelRoutes(
           tunnelSecretHash: hash,
         })
         await db.run(
-          `UPDATE devices SET config_json = $1 WHERE id = $2 AND org_id = $3`,
-          [configJson, row.id, session.org.id],
+          `UPDATE devices SET config_json = $1 WHERE id = $2 AND org_id = $3 AND owner_user_id = $4`,
+          [configJson, row.id, session.org.id, session.user.id],
         )
         deps.nodeTunnels.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'token rotated')
         await deps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)

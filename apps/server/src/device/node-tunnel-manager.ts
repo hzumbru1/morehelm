@@ -109,7 +109,7 @@ export interface TunnelFetchOptions {
   timeoutMs?: number
   signal?: AbortSignal
   discardResponseBody?: boolean
-  maxResponseBytes?: number | ((contentType: string) => number)
+  maxResponseBytes?: number | ((contentType: string) => number | 'discard')
 }
 
 export interface NodeTunnelConnectionSummary {

@@ -25,7 +25,7 @@ export interface PendingHttpRequest {
   totalBytes: number
   limitBytes: number | 'discard'
   discardResponseBody: boolean
-  maxResponseBytes: number | ((contentType: string) => number)
+  maxResponseBytes: number | ((contentType: string) => number | 'discard')
   settled: boolean
   timer: ReturnType<typeof setTimeout>
   cleanupAbort?: () => void

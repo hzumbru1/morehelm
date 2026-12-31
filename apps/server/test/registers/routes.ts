@@ -42,6 +42,7 @@ export type RoutePrincipal =
   | 'webhook-secret'
   | 'oidc'
   | 'recovery-token'
+  | 'device-tunnel'
 
 /** Extra gates a route carries beyond its principal and object rule. */
 export type RouteModifier = 'fresh-reauth' | 'org-admin' | 'instance-admin' | 'legal-exempt'

@@ -181,7 +181,7 @@ describe('Outbound reverse-tunnel devices: pairing, migration, rotation, health,
     // Callback origin helper routes through the advertised loopback callback proxy port.
     const callback = resolveAgentCallbackOrigin(
       'https://ai.example.com',
-      { baseUrl: `tunnel://${claimed.deviceId}`, token: '', transport: 'tunnel', deviceId: claimed.deviceId },
+      { transport: 'tunnel', deviceId: claimed.deviceId },
       nodeTunnels,
     )
     expect(callback).toEqual({ origin: 'http://127.0.0.1:55123', viaTunnelCallbackProxy: true })

@@ -36,6 +36,7 @@ const KNOWN_APP_STATEFUL_FACTORIES = new Set<string>([
   'createComputerUseRegistry',
   'createConnectorProxyRegistry',
   'createGitCheckoutLock',
+  'createNodeTunnelManager',
   'createRemoteAccessManager',
   'createRunRegistry',
   'createSharedModelProxyRegistry',
@@ -229,6 +230,9 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
   if (!appCloseText.includes('acpSessionPool.close')) {
     violations.push('onClose in app.ts must close acpSessionPool via acpSessionPool.close()')
   }
+  if (!appCloseText.includes('nodeTunnels.disposeAll')) {
+    violations.push('onClose in app.ts must dispose nodeTunnels via nodeTunnels.disposeAll()')
+  }
 
   const ephemeralCloseText = extractOnCloseHookBodies('routes/ephemeral.ts', input.ephemeralRouteSource).join('\n')
   if (!ephemeralCloseText.includes('disposeSession')) {
@@ -271,6 +275,9 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
     if (countMatching(/\bremoteAccess\.stop$/) < 2) {
       violations.push('beforeRestore in app.ts must stop remoteAccess in both drain passes')
     }
+    if (countMatching(/\bnodeTunnels\.closeAllConnections$/) < 2) {
+      violations.push('beforeRestore in app.ts must close all nodeTunnels connections in both drain passes')
+    }
     if (countMatching(/\bagentBrowser\.closeAllSessions$/) < 2) {
       violations.push('beforeRestore in app.ts must close all agentBrowser sessions in both drain passes')
     }
@@ -298,6 +305,11 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
     if (!memberOffboardingInit.includes('getSharedHostedMcpManager(db).evictUser')) {
       violations.push(
         'app.ts memberOffboarding must wire evictHostedMcpForUser -> getSharedHostedMcpManager(db).evictUser',
+      )
+    }
+    if (!memberOffboardingInit.includes('nodeTunnels.disconnectUser')) {
+      violations.push(
+        'app.ts memberOffboarding must wire disconnectNodeTunnelsForUser -> nodeTunnels.disconnectUser',
       )
     }
     if (!memberOffboardingInit.includes('agentBrowser.closeSessionsForUser')) {
@@ -330,6 +342,9 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
   } else {
     if (!offboardBody.includes('evictHostedMcpForUser')) {
       violations.push('offboardLiveMemberWork() must call deps.evictHostedMcpForUser')
+    }
+    if (!offboardBody.includes('disconnectNodeTunnelsForUser')) {
+      violations.push('offboardLiveMemberWork() must call deps.disconnectNodeTunnelsForUser')
     }
     if (!offboardBody.includes('disposeSessionsForUser')) {
       violations.push('offboardLiveMemberWork() must call deps.ephemeral.disposeSessionsForUser')
@@ -370,6 +385,17 @@ describe('Stateful runtime lifecycle hooks contract', () => {
       appSource: baseline.appSource.replaceAll('remoteAccess.stop()', 'Promise.resolve()'),
     })
     expect(missingRemoteRestore.some((v) => v.includes('beforeRestore') && v.includes('remoteAccess'))).toBe(
+      true,
+    )
+
+    const missingTunnelRestore = auditLifecycleContracts({
+      ...baseline,
+      appSource: baseline.appSource.replaceAll(
+        "nodeTunnels.closeAllConnections(1001, 'backup restore')",
+        'undefined',
+      ),
+    })
+    expect(missingTunnelRestore.some((v) => v.includes('beforeRestore') && v.includes('nodeTunnels'))).toBe(
       true,
     )
 

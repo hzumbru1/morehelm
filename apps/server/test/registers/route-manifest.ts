@@ -523,6 +523,11 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // routes/desktop-stream.ts
   socket('GET', '/api/devices/:id/desktop/stream', 'The caller\'s own device, re-authorized on a timer so logout, removal or disconnect closes an open stream.'),
 
+  // routes/node-tunnel.ts
+  route('GET', '/api/nodes/tunnel', 'device-tunnel', 'Outbound workstation reverse tunnel authenticated via X-MoreHelm-Device-Id + Bearer tunnel token verified against tunnelSecretHash; enforces membership, disconnect state, and owner legal acceptance.', ['legal-exempt'], true),
+  session('POST', '/api/devices/:id/enable-tunnel', 'Owner-only in-place migration of an existing Direct open-terminal device to outbound tunnel transport; preserves deviceId and returns a one-time tunnel token.'),
+  session('POST', '/api/devices/:id/rotate-tunnel-token', 'Owner-only rotation of an outbound tunnel device\'s secret; disconnects any live tunnel with 4003 and returns a one-time replacement token.'),
+
   // app.ts
   session('GET', '/api/usage', 'Usage in the caller\'s org, narrowed to a conversation only when the caller may see that conversation.'),
   session('GET', '/api/conversations/:id/context', 'The last recorded run\'s context reading in a conversation the caller created or was shared; a stranger gets the same 404 as for a missing one.'),
