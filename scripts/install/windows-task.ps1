@@ -205,6 +205,11 @@ function Step-TunnelSupervisorState($State) {
         if ($restarted) {
             $State.Process = $restarted.Process
             $State.StartedAt = $restarted.StartedAt
+        } else {
+            $State.ConsecutiveFailures++
+            $delay = Get-TerminalRestartDelaySeconds -ConsecutiveFailures $State.ConsecutiveFailures
+            $State.NextRestartAt = (Get-Date).AddSeconds($delay)
+            Write-TaskLog ("outbound tunnel client restart returned null; retrying in {0}s" -f $delay)
         }
     }
 }
@@ -615,12 +620,12 @@ function Start-LoggedProcess {
     # $process.Handle is accessed while the child handle is still open.
     try { $null = $process.Handle } catch { }
     $tunnelState = $null
-    if ($EnableTray -and -not [string]::IsNullOrWhiteSpace($TunnelRootPath)) {
-        $tunnelState = Start-TunnelSupervisorChild -RootPath $TunnelRootPath -Port $TunnelPort
-    }
     $stoppedByUser = $false
     try {
         Set-Content -LiteralPath $PidPath -Value "$($process.Id)" -Encoding ASCII
+        if ($EnableTray -and -not [string]::IsNullOrWhiteSpace($TunnelRootPath)) {
+            $tunnelState = Start-TunnelSupervisorChild -RootPath $TunnelRootPath -Port $TunnelPort
+        }
 
         $sessionCtx = Get-DesktopSessionContext
         $trayLoaded = $false
@@ -791,6 +796,9 @@ function Start-LoggedProcess {
         return [int]$exitCode
     } finally {
         Stop-TunnelSupervisorState $tunnelState
+        if ($null -ne $process -and -not $process.HasExited) {
+            Stop-ProcessTree -ProcessId $process.Id
+        }
         Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
         if ($EnableTray) {
             Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue

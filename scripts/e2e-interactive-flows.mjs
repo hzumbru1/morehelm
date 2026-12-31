@@ -414,10 +414,10 @@ async function runFlows(page) {
   await page.waitFor(`document.querySelector('[role="dialog"]')?.textContent?.includes('Switch Alice Workstation to Outbound Tunnel')`, 'Switch to Tunnel dialog')
   await saveShot(page, 'tunnel-modal-confirm-desktop')
   await page.clickText('[role="dialog"] button', 'Switch to Tunnel')
-  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('--tunnel-token')`, 'One-time tunnel migration command')
+  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('MOREHELM_TUNNEL_TOKEN=')`, 'One-time tunnel migration command')
 
   const firstUnixCmd = await page.eval(`document.querySelector('[role="dialog"] .pair-command')?.textContent || ''`)
-  check('Migration modal renders quoted Unix tunnel command with device ID and one-time token', firstUnixCmd.includes('--transport tunnel') && firstUnixCmd.includes('--device-id') && firstUnixCmd.includes('--tunnel-token'), firstUnixCmd)
+  check('Migration modal renders quoted Unix tunnel command with device ID and env tunnel token', firstUnixCmd.includes('--transport tunnel') && firstUnixCmd.includes('--device-id') && firstUnixCmd.includes('MOREHELM_TUNNEL_TOKEN='), firstUnixCmd)
 
   await page.realClickText('[role="dialog"] [role="tab"]', 'Windows')
   await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('-Transport tunnel')`, 'Windows tunnel command')
@@ -446,7 +446,7 @@ async function runFlows(page) {
   await page.clickText('[role="dialog"] button', 'Rotate tunnel key')
   await page.waitFor(`Boolean(document.querySelector('[role="dialog"] .pair-command'))`, 'Rotated tunnel command')
   await page.realClickText('[role="dialog"] [role="tab"]', 'macOS / Linux')
-  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('--tunnel-token')`, 'Rotated Unix tunnel command')
+  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('MOREHELM_TUNNEL_TOKEN=')`, 'Rotated Unix tunnel command')
   const rotatedUnixCmd = await page.eval(`document.querySelector('[role="dialog"] .pair-command')?.textContent || ''`)
   check('Key rotation issues a distinct fresh tunnel token', Boolean(rotatedUnixCmd) && rotatedUnixCmd !== firstUnixCmd)
   await page.clickText('[role="dialog"] button', 'Done')

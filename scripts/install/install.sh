@@ -152,7 +152,7 @@ PAIR_CODE=""
 TRANSPORT="${MOREHELM_TRANSPORT:-auto}"
 EFFECTIVE_TRANSPORT="direct"
 TUNNEL_DEVICE_ID=""
-TUNNEL_TOKEN=""
+TUNNEL_TOKEN="${MOREHELM_TUNNEL_TOKEN:-}"
 TUNNEL_KEY_FILE=""
 TUNNEL_ENV_FILE=""
 TUNNEL_CLIENT_SCRIPT=""
@@ -1049,56 +1049,71 @@ detect_existing_hub() {
 resolve_effective_transport() {
   EFFECTIVE_TRANSPORT="direct"
   [ "$MODE" = "node" ] || return 0
+  local hub_host="" hub_is_tailnet=0 has_ts=0 ts_bin_auto=""
+  if [ -n "$PAIR_HUB_URL" ]; then
+    hub_host="${PAIR_HUB_URL#*://}"
+    hub_host="${hub_host%%/*}"
+    case "$hub_host" in
+      '['*) hub_host="${hub_host%%]*}]" ;;
+      *) hub_host="${hub_host%%:*}" ;;
+    esac
+    case "$hub_host" in
+      *.ts.net|127.*|localhost|*.localhost|::1|'[::1]') hub_is_tailnet=1 ;;
+      100.*)
+        local oct2="${hub_host#100.}"
+        oct2="${oct2%%.*}"
+        if [ "$oct2" -ge 64 ] 2>/dev/null && [ "$oct2" -le 127 ] 2>/dev/null; then
+          hub_is_tailnet=1
+        fi
+        ;;
+    esac
+  fi
   if [ -n "$TUNNEL_DEVICE_ID" ] && [ -n "$TUNNEL_TOKEN" ]; then
     EFFECTIVE_TRANSPORT="tunnel"
-    return 0
+  else
+    case "$TRANSPORT" in
+      tunnel) EFFECTIVE_TRANSPORT="tunnel" ;;
+      direct) EFFECTIVE_TRANSPORT="direct" ;;
+      *)
+        # auto: prefer outbound tunnel ONLY for https:// hubs (non-tailnet or when Tailscale is absent).
+        if [ -n "$PAIR_HUB_URL" ]; then
+          ts_bin_auto="$(command -v tailscale 2>/dev/null || true)"
+          if [ -z "$ts_bin_auto" ] && [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
+            ts_bin_auto="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+          fi
+          if [ -n "$ts_bin_auto" ] && [ -n "$("$ts_bin_auto" ip -4 2>/dev/null | head -n 1 || true)" ]; then
+            has_ts=1
+          fi
+          case "$PAIR_HUB_URL" in
+            https://*)
+              if [ "$hub_is_tailnet" -eq 0 ] || [ "$has_ts" -eq 0 ]; then
+                EFFECTIVE_TRANSPORT="tunnel"
+              fi
+              ;;
+          esac
+        fi
+        ;;
+    esac
   fi
-  case "$TRANSPORT" in
-    tunnel) EFFECTIVE_TRANSPORT="tunnel"; return 0 ;;
-    direct) EFFECTIVE_TRANSPORT="direct"; return 0 ;;
-  esac
-  # auto: prefer outbound tunnel for non-Tailscale https:// hubs or when Tailscale is absent.
-  [ -n "$PAIR_HUB_URL" ] || return 0
-  local hub_host hub_is_tailnet=0 has_ts=0 ts_bin_auto=""
-  hub_host="${PAIR_HUB_URL#*://}"
-  hub_host="${hub_host%%/*}"
-  hub_host="${hub_host%%:*}"
-  case "$hub_host" in
-    *.ts.net|127.*|localhost|*.localhost|::1|'[::1]') hub_is_tailnet=1 ;;
-    100.*)
-      local oct2="${hub_host#100.}"
-      oct2="${oct2%%.*}"
-      if [ "$oct2" -ge 64 ] 2>/dev/null && [ "$oct2" -le 127 ] 2>/dev/null; then
-        hub_is_tailnet=1
-      fi
-      ;;
-  esac
-  ts_bin_auto="$(command -v tailscale 2>/dev/null || true)"
-  if [ -z "$ts_bin_auto" ] && [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
-    ts_bin_auto="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ] && [ -n "$PAIR_HUB_URL" ]; then
+    case "$PAIR_HUB_URL" in
+      http://*)
+        if [ "$hub_is_tailnet" -eq 0 ] && [ "${MOREHELM_ALLOW_INSECURE_TUNNEL_WS:-0}" != "1" ]; then
+          die "--transport tunnel requires an https:// hub URL (e.g. Cloudflare Tunnel) or a loopback/Tailscale hub; pass --transport direct for plain HTTP LAN."
+        fi
+        ;;
+    esac
   fi
-  if [ -n "$ts_bin_auto" ] && [ -n "$("$ts_bin_auto" ip -4 2>/dev/null | head -n 1 || true)" ]; then
-    has_ts=1
-  fi
-  case "$PAIR_HUB_URL" in
-    https://*)
-      if [ "$hub_is_tailnet" -eq 0 ] || [ "$has_ts" -eq 0 ]; then
-        EFFECTIVE_TRANSPORT="tunnel"
-      fi
-      ;;
-    *)
-      if [ "$has_ts" -eq 0 ]; then
-        EFFECTIVE_TRANSPORT="tunnel"
-      fi
-      ;;
-  esac
 }
 
 # Emit optional Cloudflare Access service-token headers in curl `-K -` format (never in argv).
 emit_cf_access_curl_config() {
   if [ -n "$CF_ACCESS_CLIENT_ID" ] && [ -n "$CF_ACCESS_CLIENT_SECRET" ]; then
-    printf 'header = "CF-Access-Client-Id: %s"\n' "$(json_escape "$CF_ACCESS_CLIENT_ID")"
-    printf 'header = "CF-Access-Client-Secret: %s"\n' "$(json_escape "$CF_ACCESS_CLIENT_SECRET")"
+    local clean_id clean_sec
+    clean_id="$(printf '%s' "$CF_ACCESS_CLIENT_ID" | tr -d '\r\n')"
+    clean_sec="$(printf '%s' "$CF_ACCESS_CLIENT_SECRET" | tr -d '\r\n')"
+    printf 'header = "CF-Access-Client-Id: %s"\n' "$(json_escape "$clean_id")"
+    printf 'header = "CF-Access-Client-Secret: %s"\n' "$(json_escape "$clean_sec")"
   fi
 }
 
@@ -2117,13 +2132,9 @@ SB_BACKEND="${MOREHELM_SANDBOX_BACKEND:-auto}"
 SB_NETWORK="${MOREHELM_SANDBOX_NETWORK:-none}"
 SB_ROOT="${MOREHELM_SANDBOX_ROOT:-}"
 
-# First-class No Sandbox mode (required for direct host tools / local CAD COM).
-if [ "$SB_MODE" = "none" ]; then
-  if [ ! -x "$OT_BIN" ]; then
-    echo "morehelm-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
-    exit 1
-  fi
-  # Co-supervise outbound reverse-tunnel connector when configured (tunnel.key + etc/tunnel.env).
+# Co-supervise outbound reverse-tunnel connector OUTSIDE any sandbox whenever
+# tunnel.key + etc/tunnel.env + bin/node-tunnel.mjs exist; otherwise exec directly.
+run_with_optional_tunnel() {
   TUNNEL_KEY="$OT_PREFIX/tunnel.key"
   TUNNEL_ENV="$OT_PREFIX/etc/tunnel.env"
   TUNNEL_MJS="$OT_PREFIX/bin/node-tunnel.mjs"
@@ -2139,36 +2150,68 @@ if [ "$SB_MODE" = "none" ]; then
       export MOREHELM_TUNNEL_KEY_FILE="$TUNNEL_KEY"
       export MOREHELM_OPEN_TERMINAL_KEY_FILE="$OT_KEY_FILE"
       export MOREHELM_OPEN_TERMINAL_PORT="$OT_PORT"
-      "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT" &
+      "$@" &
       OT_PID=$!
       (
+        set +e
+        NODE_PID=""
+        SLEEP_PID=""
+        cleanup_sup() {
+          trap - TERM INT
+          if [ -n "$NODE_PID" ]; then kill "$NODE_PID" 2>/dev/null || true; fi
+          if [ -n "$SLEEP_PID" ]; then kill "$SLEEP_PID" 2>/dev/null || true; fi
+          exit 0
+        }
+        trap cleanup_sup TERM INT
         backoff=2
         while kill -0 "$OT_PID" 2>/dev/null; do
-          "$NODE_EXEC" "$TUNNEL_MJS"
+          started_at="$(date +%s)"
+          "$NODE_EXEC" "$TUNNEL_MJS" &
+          NODE_PID=$!
+          wait "$NODE_PID"
           rc=$?
+          NODE_PID=""
           if [ "$rc" -eq 0 ]; then
             echo "morehelm-terminal: outbound tunnel client exited cleanly (0; revoked or stopped)" >&2
             exit 0
           fi
-          sleep "$backoff"
+          now_s="$(date +%s)"
+          if [ $((now_s - started_at)) -ge 60 ]; then backoff=2; fi
+          sleep "$backoff" &
+          SLEEP_PID=$!
+          wait "$SLEEP_PID"
+          SLEEP_PID=""
           if [ "$backoff" -lt 30 ]; then backoff=$((backoff * 2)); fi
         done
       ) &
       TUNNEL_SUP_PID=$!
       cleanup_tunnel_children() {
+        trap - TERM INT EXIT
         kill "$TUNNEL_SUP_PID" 2>/dev/null || true
         kill "$OT_PID" 2>/dev/null || true
         wait "$TUNNEL_SUP_PID" 2>/dev/null || true
+        wait "$OT_PID" 2>/dev/null || true
       }
       trap cleanup_tunnel_children TERM INT EXIT
-      wait "$OT_PID"
-      exit $?
+      ot_rc=0
+      wait "$OT_PID" || ot_rc=$?
+      cleanup_tunnel_children
+      exit "$ot_rc"
     fi
+  fi
+  exec "$@"
+}
+
+# First-class No Sandbox mode (required for direct host tools / local CAD COM).
+if [ "$SB_MODE" = "none" ]; then
+  if [ ! -x "$OT_BIN" ]; then
+    echo "morehelm-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
+    exit 1
   fi
   # The API key travels in the environment (exported from the env file above):
   # Open Terminal reads OPEN_TERMINAL_API_KEY itself. It is deliberately NOT
   # passed as a command-line flag, where any local process could read it.
-  exec "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
+  run_with_optional_tunnel "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
 fi
 
 case "$SB_MODE" in
@@ -2404,7 +2447,7 @@ if [ "$CHOSEN" = "container" ]; then
   export OPEN_TERMINAL_HOST="$CONTAINER_HOST"
   export OPEN_TERMINAL_PORT="$OT_PORT"
   c_args+=("${OPEN_TERMINAL_IMAGE:-ghcr.io/open-webui/open-terminal:latest}" run --host "$CONTAINER_HOST" --port "$OT_PORT")
-  exec "$CONTAINER_BIN" "${c_args[@]}"
+  run_with_optional_tunnel "$CONTAINER_BIN" "${c_args[@]}"
 fi
 
 if [ ! -x "$OT_BIN" ]; then
@@ -2566,7 +2609,7 @@ if [ "$CHOSEN" = "seatbelt" ]; then
   export XDG_STATE_HOME="$SB_XDG_BASE/state"
   export XDG_CACHE_HOME="$SB_XDG_BASE/cache"
   cd "$SB_ROOT"
-  exec /usr/bin/sandbox-exec -f "$SB_PROFILE" "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
+  run_with_optional_tunnel /usr/bin/sandbox-exec -f "$SB_PROFILE" "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT"
 fi
 
 if [ "$CHOSEN" = "bwrap" ]; then
@@ -2657,7 +2700,7 @@ if [ "$CHOSEN" = "bwrap" ]; then
   export XDG_DATA_HOME="/tmp/morehelm-sandbox-xdg/data"
   export XDG_STATE_HOME="/tmp/morehelm-sandbox-xdg/state"
   export XDG_CACHE_HOME="/tmp/morehelm-sandbox-xdg/cache"
-  exec "$BWRAP_BIN" "${bwrap_args[@]}"
+  run_with_optional_tunnel "$BWRAP_BIN" "${bwrap_args[@]}"
 fi
 
 echo "morehelm-terminal: internal error resolving sandbox backend; refusing to start unsandboxed" >&2
@@ -3346,6 +3389,35 @@ EOF
      bash "$APP_DIR/scripts/update/update.sh"
      Backups remain in $PREFIX/backups. Details: scripts/update/README.md.
      Installer repair/configuration and uninstall: scripts/install/README.md.
+
+EOF
+    return 0
+  fi
+  if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
+    cat <<EOF
+
+  ${C_BOLD}Open Terminal installed as a MoreHelm device host (Outbound Tunnel).${C_RESET}
+
+  mode            node (outbound tunnel — zero inbound ports or client VPN)
+  prefix          $PREFIX
+  local bind      $TERMINAL_BIND:$TERMINAL_PORT (loopback only)
+  hub URL         ${PAIR_HUB_URL:-not set}
+  sandbox         $SANDBOX_MODE (backend: $SANDBOX_EFFECTIVE_BACKEND, network: $SANDBOX_NETWORK${SANDBOX_ROOT:+, root: $SANDBOX_ROOT})
+  tunnel config   $ETC_DIR/tunnel.env (key stored in $PREFIX/tunnel.key, mode 600)
+  logs            $LOG_DIR/open-terminal.log
+
+  services:
+$(service_summary)
+
+  Next steps:
+  1. If this install printed "Paired with ..." or configured outbound tunnel
+     credentials above, this computer is connecting out to your hub now and
+     will appear in Devices with a Tunnel badge.
+  2. If pairing failed (for example, an expired code), create a new pairing
+     code or use Switch to Tunnel / Rotate tunnel key in the hub's Devices
+     panel and re-run the generated command.
+  3. This machine's local Open Terminal API key stays strictly on this
+     computer and never leaves 127.0.0.1:$TERMINAL_PORT.
 
 EOF
     return 0

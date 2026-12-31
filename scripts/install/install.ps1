@@ -2160,14 +2160,82 @@ function Write-SandboxedTerminalLauncher {
         '    $argLine = (@($dockerArgs | ForEach-Object { ConvertTo-WinArg ([string]$_) })) -join '' ''',
         '    Write-SandboxLog ("starting sandboxed container morehelm-open-terminal on {0}:{1} (mode={2})" -f $publishHost, $TerminalPort, $sbMode)',
         '    $proc = Start-Process -FilePath $sbRuntime -ArgumentList $argLine -WorkingDirectory $sbNorm -NoNewWindow -PassThru -RedirectStandardOutput $logPath -RedirectStandardError $errorLogPath',
+        '    try { $null = $proc.Handle } catch { }',
+        '    $tunnelProc = $null',
+        '    $tunnelPidPath = Join-Path $runDir ''tunnel.pid''',
+        '    $tunnelKeyFile = Join-Path $Root ''tunnel.key''',
+        '    $tunnelEnvFile = Join-Path $Root ''etc\tunnel.env''',
+        '    $tunnelClient = Join-Path $Root ''bin\node-tunnel.mjs''',
+        '    $tunnelRevoked = $false',
+        '    $tunnelFails = 0',
+        '    $tunnelNextRestart = $null',
+        '    $tunnelStartedAt = Get-Date',
+        '    $startSandboxedTunnel = {',
+        '        if (-not (Test-Path -LiteralPath $tunnelKeyFile -PathType Leaf)) { return $null }',
+        '        if (-not (Test-Path -LiteralPath $tunnelEnvFile -PathType Leaf)) { return $null }',
+        '        if (-not (Test-Path -LiteralPath $tunnelClient -PathType Leaf)) { return $null }',
+        '        $nodeExe = Join-Path $Root ''node\node.exe''',
+        '        if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) {',
+        '            $nc = Get-Command node.exe -ErrorAction SilentlyContinue',
+        '            if ($nc -and $nc.Source) { $nodeExe = $nc.Source } else { return $null }',
+        '        }',
+        '        $env:MOREHELM_TUNNEL_ENV_FILE = $tunnelEnvFile',
+        '        $env:MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyFile',
+        '        $env:MOREHELM_OPEN_TERMINAL_KEY_FILE = $keyPath',
+        '        $env:MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"',
+        '        $tOut = Join-Path $logDir ''tunnel.log''',
+        '        $tErr = Join-Path $logDir ''tunnel.error.log''',
+        '        try {',
+        '            $tp = Start-Process -FilePath $nodeExe -ArgumentList (ConvertTo-WinArg $tunnelClient) -WorkingDirectory $Root -NoNewWindow -PassThru -RedirectStandardOutput $tOut -RedirectStandardError $tErr',
+        '            try { $null = $tp.Handle } catch { }',
+        '            Set-Content -LiteralPath $tunnelPidPath -Value "$($tp.Id)" -Encoding ASCII',
+        '            return $tp',
+        '        } catch {',
+        '            Write-SandboxLog ("outbound tunnel launch failed: {0}" -f $_.Exception.Message)',
+        '            return $null',
+        '        }',
+        '    }',
         '    try {',
         '        Set-Content -LiteralPath $pidPath -Value "$($proc.Id)" -Encoding ASCII',
-        '        $proc.WaitForExit()',
+        '        $tunnelProc = & $startSandboxedTunnel',
+        '        $tunnelStartedAt = Get-Date',
+        '        while (-not $proc.WaitForExit(1000)) {',
+        '            if ($tunnelRevoked) { continue }',
+        '            if ($null -ne $tunnelProc -and $tunnelProc.HasExited) {',
+        '                $tCode = $tunnelProc.ExitCode',
+        '                if ($null -eq $tCode) { $tCode = 1 }',
+        '                Remove-Item -LiteralPath $tunnelPidPath -Force -ErrorAction SilentlyContinue',
+        '                $tunnelProc = $null',
+        '                if ([int]$tCode -eq 0) {',
+        '                    $tunnelRevoked = $true',
+        '                    Write-SandboxLog ''outbound tunnel client exited cleanly (0; revoked or stopped)''',
+        '                } else {',
+        '                    if (((Get-Date) - $tunnelStartedAt).TotalSeconds -ge 60) { $tunnelFails = 1 } else { $tunnelFails++ }',
+        '                    $tDelay = [Math]::Min(30, [int]([Math]::Pow(2, [Math]::Min(5, $tunnelFails))))',
+        '                    $tunnelNextRestart = (Get-Date).AddSeconds($tDelay)',
+        '                    Write-SandboxLog ("outbound tunnel exited with code {0}; restarting in {1}s" -f $tCode, $tDelay)',
+        '                }',
+        '            } elseif ($null -eq $tunnelProc -and $null -ne $tunnelNextRestart -and (Get-Date) -ge $tunnelNextRestart) {',
+        '                $tunnelProc = & $startSandboxedTunnel',
+        '                if ($null -ne $tunnelProc) {',
+        '                    $tunnelStartedAt = Get-Date',
+        '                    $tunnelNextRestart = $null',
+        '                } else {',
+        '                    $tunnelFails++',
+        '                    $tDelay = [Math]::Min(30, [int]([Math]::Pow(2, [Math]::Min(5, $tunnelFails))))',
+        '                    $tunnelNextRestart = (Get-Date).AddSeconds($tDelay)',
+        '                }',
+        '            }',
+        '        }',
         '        $exitCode = $proc.ExitCode',
         '        if ($null -eq $exitCode) { $exitCode = 0 }',
         '        Write-SandboxLog ("container exited with code {0}" -f $exitCode)',
         '        exit ([int]$exitCode)',
         '    } finally {',
+        '        if ($null -ne $tunnelProc -and -not $tunnelProc.HasExited) {',
+        '            try { & taskkill.exe /PID $tunnelProc.Id /T /F 2>$null | Out-Null } catch { }',
+        '        }',
+        '        Remove-Item -LiteralPath $tunnelPidPath -Force -ErrorAction SilentlyContinue',
         '        Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue',
         '    }',
         '} catch {',
@@ -2295,11 +2363,15 @@ function Invoke-Install {
     }
 
     # Resolve node transport (auto | tunnel | direct).
+    # Accept MOREHELM_TUNNEL_TOKEN from environment so one-liners avoid putting secrets in CLI argv.
+    if ([string]::IsNullOrWhiteSpace($TunnelToken) -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_TUNNEL_TOKEN)) {
+        $TunnelToken = $env:MOREHELM_TUNNEL_TOKEN.Trim()
+    }
     $hasMigrationFlags = (-not [string]::IsNullOrWhiteSpace($DeviceId)) -or (-not [string]::IsNullOrWhiteSpace($TunnelToken))
     if ($hasMigrationFlags) {
         if ($isHub) { throw '-DeviceId and -TunnelToken only apply to -Mode node.' }
         if ([string]::IsNullOrWhiteSpace($DeviceId) -or [string]::IsNullOrWhiteSpace($TunnelToken) -or [string]::IsNullOrWhiteSpace($Hub)) {
-            throw '-DeviceId and -TunnelToken must be supplied together with -Hub <hub base URL>.'
+            throw '-DeviceId and -TunnelToken (or MOREHELM_TUNNEL_TOKEN) must be supplied together with -Hub <hub base URL>.'
         }
     }
     $cfAccessClientId = if ($env:CF_ACCESS_CLIENT_ID) { $env:CF_ACCESS_CLIENT_ID.Trim() } else { '' }
@@ -2311,26 +2383,30 @@ function Invoke-Install {
     }
 
     $detectedTailnetIp = if (-not $isHub) { Find-TailscaleIpv4 } else { $null }
+    $hubScheme = ''
+    $hubIsTailnet = $false
+    if (-not [string]::IsNullOrWhiteSpace($Hub)) {
+        try {
+            $hubUri = [Uri]$Hub.Trim()
+            $hubScheme = $hubUri.Scheme.ToLowerInvariant()
+            $hubHost = $hubUri.Host.ToLowerInvariant()
+            $hubIsTailnet = ($hubHost -like '*.ts.net') -or (Test-TailnetAddress $hubHost) -or $hubUri.IsLoopback
+        } catch { }
+    }
     $effectiveTransport = 'direct'
     if (-not $isHub) {
         if ($hasMigrationFlags -or $Transport -eq 'tunnel') {
             $effectiveTransport = 'tunnel'
         } elseif ($Transport -eq 'direct') {
             $effectiveTransport = 'direct'
-        } elseif (-not [string]::IsNullOrWhiteSpace($Hub)) {
-            $hubIsPublicHttps = $false
-            try {
-                $hubUri = [Uri]$Hub.Trim()
-                $hubHost = $hubUri.Host.ToLowerInvariant()
-                $hubIsTailnet = ($hubHost -like '*.ts.net') -or (Test-TailnetAddress $hubHost) -or $hubUri.IsLoopback
-                if ($hubUri.Scheme -eq 'https' -and -not $hubIsTailnet) { $hubIsPublicHttps = $true }
-            } catch { }
-            if ($hubIsPublicHttps -or (-not $detectedTailnetIp)) {
-                $effectiveTransport = 'tunnel'
-            }
+        } elseif ($hubScheme -eq 'https' -and ((-not $hubIsTailnet) -or (-not $detectedTailnetIp))) {
+            $effectiveTransport = 'tunnel'
         }
     }
     $isTunnelNode = (-not $isHub) -and ($effectiveTransport -eq 'tunnel')
+    if ($isTunnelNode -and $hubScheme -eq 'http' -and (-not $hubIsTailnet) -and ($env:MOREHELM_ALLOW_INSECURE_TUNNEL_WS -ne '1')) {
+        throw '-Transport tunnel requires an https:// hub URL (e.g. Cloudflare Tunnel) or a loopback/Tailscale hub; pass -Transport direct for plain HTTP LAN.'
+    }
 
     # A direct node's Open Terminal must be reachable by the hub (Tailscale IPv4);
     # a tunneled node stays strictly on 127.0.0.1 with zero inbound firewall rules.
@@ -2627,9 +2703,14 @@ function Invoke-Install {
                 Copy-Item -LiteralPath $tunnelClientSrc -Destination $tunnelClientDest -Force
             } elseif (-not [string]::IsNullOrWhiteSpace($Hub)) {
                 $dlUrl = $Hub.TrimEnd('/') + '/install/node-tunnel.mjs'
-                $dlParams = @{ Uri = $dlUrl; OutFile = $tunnelClientDest; UseBasicParsing = $true; MaximumRedirection = 0 }
+                $dlParams = @{ Uri = $dlUrl; UseBasicParsing = $true; MaximumRedirection = 0 }
                 if ($cfAccessHeaders.Count -gt 0) { $dlParams['Headers'] = $cfAccessHeaders }
-                Invoke-WebRequest @dlParams | Out-Null
+                $dlResp = Invoke-WebRequest @dlParams
+                $dlText = [string]$dlResp.Content
+                if ($dlText -notmatch 'createNodeTunnelClient') {
+                    throw "Hub at $dlUrl did not return a valid MoreHelm node-tunnel.mjs client (update the hub first)."
+                }
+                Write-ProtectedTextFile -Path $tunnelClientDest -Lines @($dlText)
             }
             if ($hasMigrationFlags) {
                 Write-ProtectedTextFile -Path $tunnelKeyPath -Lines @($TunnelToken.Trim())
@@ -3057,11 +3138,16 @@ function Invoke-Install {
         if ($sandboxMode -ne 'none' -and -not [string]::IsNullOrWhiteSpace($resolvedSandboxRoot)) {
             $sandboxPayload['workspaceRoot'] = $resolvedSandboxRoot
         }
-        $pairPayload = [ordered]@{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-        $pairingString = 'morehelm-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
-        Write-Host '  Pairing:'
-        Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
-        Write-Detail '  Paste it in the hub Devices panel (Pair a new node) to register without the form.'
+        if (-not $isTunnelNode) {
+            $pairPayload = [ordered]@{ v = 1; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+            $pairingString = 'morehelm-pair:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pairPayload))
+            Write-Host '  Pairing:'
+            Write-Detail "Pairing string (SECRET - it contains the API token; treat it like a password): $pairingString"
+            Write-Detail '  Paste it in the hub Devices panel (Pair a new node) to register without the form.'
+        } else {
+            Write-Host '  Outbound Tunnel:'
+            Write-Detail "Transport: outbound HTTPS tunnel (local Open Terminal stays on $terminalUrl; no inbound firewall rules)."
+        }
         if ($PairCode -and -not $Hub) {
             Write-Warn '-PairCode needs -Hub <hub base URL>; skipping automatic pairing.'
         } elseif ($PairCode) {
@@ -3111,7 +3197,11 @@ function Invoke-Install {
                     Write-Host "  Paired with $Hub - this device now appears in the hub's Devices panel." -ForegroundColor Green
                 }
             } catch {
-                Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). The install itself succeeded - use the pairing string above instead."
+                if ($isTunnelNode) {
+                    Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). Create a fresh pairing code in Devices and re-run this command."
+                } else {
+                    Write-Warn "Could not pair with $Hub ($($_.Exception.Message)). The install itself succeeded - use the pairing string above instead."
+                }
             }
         }
         Write-Host ''
@@ -3124,6 +3214,13 @@ function Invoke-Install {
         Write-Detail '   Select that Open Terminal device for Terminal/Files/Browser/Desktop; local PTY is disabled.'
         Write-Detail '3. For HTTPS on this loopback hub, re-run with -PublicUrl <the https origin> (a Tailscale Serve URL or your Cloudflare Tunnel hostname).'
         Write-Detail '   The protected env stores PUBLIC_URL and TRUST_PROXY=loopback; no secret enters task arguments.'
+    } elseif ($isTunnelNode) {
+        Write-Detail '1. This computer connects out to your MoreHelm hub over HTTPS (zero inbound firewall rules or client VPN).'
+        Write-Detail "   Local Open Terminal listens strictly on $terminalUrl (key file: $keyPath stays on this PC)."
+        Write-Detail '2. If pairing did not complete, create a new pairing code or use Switch to Tunnel / Rotate tunnel key in Devices and re-run the generated command.'
+        if ($serverTaskWasRunning) {
+            Write-Detail "3. The existing MoreHelm server was restarted and answers on $serverUrl."
+        }
     } else {
         Write-Detail '1. If automatic pairing did not run, open Devices in your MoreHelm account and paste the pairing string above (or enter the URL and key manually).'
         Write-Detail "   base URL: $terminalUrl, token file: $keyPath"

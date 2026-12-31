@@ -142,6 +142,16 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
     assert.equal(parsed.CF_ACCESS_CLIENT_ID, 'cid-12345.access')
     assert.equal(parsed.CF_ACCESS_CLIENT_SECRET, 'csec-super=secret+val')
     assert.equal(parsed['$(rm -rf /)'], undefined)
+
+    // Review #6: single-quoted shell escapes ('\'') written by install.sh / install.ps1 decode cleanly.
+    const quoted = parseTunnelEnvFile([
+      "MOREHELM_TUNNEL_KEY_FILE='/Users/o'\\''brien/.morehelm/tunnel.key'",
+      "CF_ACCESS_CLIENT_SECRET='sec'\\''ret'",
+      'MOREHELM_HUB_URL="https://hub.example.com/\\"quoted\\""',
+    ].join('\n'))
+    assert.equal(quoted.MOREHELM_TUNNEL_KEY_FILE, "/Users/o'brien/.morehelm/tunnel.key")
+    assert.equal(quoted.CF_ACCESS_CLIENT_SECRET, "sec'ret")
+    assert.equal(quoted.MOREHELM_HUB_URL, 'https://hub.example.com/"quoted"')
   })
 
   it('chunkUtf8Text splits multibyte UTF-8 text cleanly without U+FFFD corruption', () => {

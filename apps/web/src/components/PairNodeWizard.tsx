@@ -490,7 +490,7 @@ export function PairNodeWizard({
             <button
               type="button"
               className="primary"
-              disabled={minting || !hub}
+              disabled={minting || !hub || tunnelNeedsHttps}
               onClick={() => void handleMint()}
             >
               {minting ? 'Creating…' : 'Create pairing code'}

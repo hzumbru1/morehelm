@@ -80,8 +80,8 @@ export function buildPairNodeCommand(opts: BuildPairNodeCommandOptions): string 
     if (!opts.includeCfAccessPlaceholders) return base
     return (
       `(export CF_ACCESS_CLIENT_ID='<client-id>' CF_ACCESS_CLIENT_SECRET='<client-secret>'; ` +
-      `curl -fsSL -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" ` +
-      `${quotePosixSingle(`${hub}/install.sh`)} | bash -s -- ` +
+      `printf 'header = "CF-Access-Client-Id: %s"\\nheader = "CF-Access-Client-Secret: %s"\\n' "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" | ` +
+      `curl -fsSL -K - ${quotePosixSingle(`${hub}/install.sh`)} | bash -s -- ` +
       `--mode node --hub ${quotePosixSingle(hub)} --pair-code ${quotePosixSingle(code)} ` +
       `--transport ${opts.transport}${sandboxArgs})`
     )
@@ -99,10 +99,11 @@ export function buildPairNodeCommand(opts: BuildPairNodeCommandOptions): string 
     return `irm ${quotePowerShellSingle(`${hub}/install.ps1`)} -OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller}`
   }
   return (
-    `$env:CF_ACCESS_CLIENT_ID = '<client-id>'; $env:CF_ACCESS_CLIENT_SECRET = '<client-secret>'; ` +
+    `try { $env:CF_ACCESS_CLIENT_ID = '<client-id>'; $env:CF_ACCESS_CLIENT_SECRET = '<client-secret>'; ` +
     `irm ${quotePowerShellSingle(`${hub}/install.ps1`)} ` +
     `-Headers @{ 'CF-Access-Client-Id' = $env:CF_ACCESS_CLIENT_ID; 'CF-Access-Client-Secret' = $env:CF_ACCESS_CLIENT_SECRET } ` +
-    `-OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller}`
+    `-OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller} ` +
+    `} finally { Remove-Item Env:CF_ACCESS_CLIENT_ID, Env:CF_ACCESS_CLIENT_SECRET -ErrorAction SilentlyContinue }`
   )
 }
 
@@ -123,28 +124,37 @@ export function buildTunnelCredentialsCommand(opts: BuildTunnelCredentialsComman
   if (opts.os === 'unix') {
     const args =
       `--mode node --hub ${quotePosixSingle(hub)} --transport tunnel ` +
-      `--device-id ${quotePosixSingle(deviceId)} --tunnel-token ${quotePosixSingle(token)}`
+      `--device-id ${quotePosixSingle(deviceId)}`
     if (!opts.includeCfAccessPlaceholders) {
-      return `curl -fsSL ${quotePosixSingle(`${hub}/install.sh`)} | bash -s -- ${args}`
+      return (
+        `(export MOREHELM_TUNNEL_TOKEN=${quotePosixSingle(token)}; ` +
+        `curl -fsSL ${quotePosixSingle(`${hub}/install.sh`)} | bash -s -- ${args})`
+      )
     }
     return (
-      `(export CF_ACCESS_CLIENT_ID='<client-id>' CF_ACCESS_CLIENT_SECRET='<client-secret>'; ` +
-      `curl -fsSL -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" ` +
-      `${quotePosixSingle(`${hub}/install.sh`)} | bash -s -- ${args})`
+      `(export MOREHELM_TUNNEL_TOKEN=${quotePosixSingle(token)} CF_ACCESS_CLIENT_ID='<client-id>' CF_ACCESS_CLIENT_SECRET='<client-secret>'; ` +
+      `printf 'header = "CF-Access-Client-Id: %s"\\nheader = "CF-Access-Client-Secret: %s"\\n' "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" | ` +
+      `curl -fsSL -K - ${quotePosixSingle(`${hub}/install.sh`)} | bash -s -- ${args})`
     )
   }
 
   const runInstaller =
     `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\morehelm-install.ps1" ` +
     `-Mode node -Hub ${quotePowerShellSingle(hub)} -Transport tunnel ` +
-    `-DeviceId ${quotePowerShellSingle(deviceId)} -TunnelToken ${quotePowerShellSingle(token)}`
+    `-DeviceId ${quotePowerShellSingle(deviceId)}`
   if (!opts.includeCfAccessPlaceholders) {
-    return `irm ${quotePowerShellSingle(`${hub}/install.ps1`)} -OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller}`
+    return (
+      `try { $env:MOREHELM_TUNNEL_TOKEN = ${quotePowerShellSingle(token)}; ` +
+      `irm ${quotePowerShellSingle(`${hub}/install.ps1`)} -OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller} ` +
+      `} finally { Remove-Item Env:MOREHELM_TUNNEL_TOKEN -ErrorAction SilentlyContinue }`
+    )
   }
   return (
+    `try { $env:MOREHELM_TUNNEL_TOKEN = ${quotePowerShellSingle(token)}; ` +
     `$env:CF_ACCESS_CLIENT_ID = '<client-id>'; $env:CF_ACCESS_CLIENT_SECRET = '<client-secret>'; ` +
     `irm ${quotePowerShellSingle(`${hub}/install.ps1`)} ` +
     `-Headers @{ 'CF-Access-Client-Id' = $env:CF_ACCESS_CLIENT_ID; 'CF-Access-Client-Secret' = $env:CF_ACCESS_CLIENT_SECRET } ` +
-    `-OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller}`
+    `-OutFile "$env:TEMP\\morehelm-install.ps1"; ${runInstaller} ` +
+    `} finally { Remove-Item Env:MOREHELM_TUNNEL_TOKEN, Env:CF_ACCESS_CLIENT_ID, Env:CF_ACCESS_CLIENT_SECRET -ErrorAction SilentlyContinue }`
   )
 }

@@ -58,7 +58,10 @@ export function deviceState(
   const error = health?.error ?? ''
   const problem = agentProblem(error, mine)
   if (problem) return { dot: 'unknown', label: 'Needs attention', ...problem }
-  if (health ? !ANSWERED.test(error) && !(health.reachable ?? device.status !== 'offline') : device.status === 'offline') {
+  if (
+    (device.transport === 'tunnel' && device.tunnelConnected === false) ||
+    (health ? !ANSWERED.test(error) && !(health.reachable ?? device.status !== 'offline') : device.status === 'offline')
+  ) {
     const offlineNext =
       device.transport === 'tunnel'
         ? 'Its outbound tunnel is disconnected. Check that the computer is on and the MoreHelm service is running.'
@@ -155,7 +158,7 @@ export interface SidebarComputerSummary {
  * setup, attention, reconnection, or read-only opens Devices.
  */
 export function sidebarComputerSummary(
-  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>,
+  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected'>,
   health: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'> | undefined,
   runnable: boolean,
 ): SidebarComputerSummary {
@@ -199,7 +202,7 @@ export function dotToStatusDotState(dot: string | undefined): StatusDotState {
  * and Composer device chips so one computer never shows conflicting dot colors.
  */
 export function deviceStatusDotState(
-  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>,
+  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected'>,
   health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,
 ): StatusDotState {
   return dotToStatusDotState(deviceState(device, health).dot)
@@ -207,7 +210,7 @@ export function deviceStatusDotState(
 
 /** Live ready/total count and issue flag for the sidebar Devices nav & Settings warning dot. */
 export function countReadyDevices(
-  devices: readonly Pick<Device, 'id' | 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>[],
+  devices: readonly Pick<Device, 'id' | 'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected'>[],
   healthById: Readonly<Record<string, Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'> | undefined>>,
 ): { ready: number; total: number; hasIssues: boolean } {
   let ready = 0
@@ -244,7 +247,7 @@ export interface ComposerDeviceReadiness {
  * `<Tooltip>` so users see connection or model readiness before hitting Send.
  */
 export function composerDeviceReadiness(
-  device: (Pick<Device, 'name' | 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'> & {
+  device: (Pick<Device, 'name' | 'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected'> & {
     isHubLocal?: boolean
   }) | null,
   health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,

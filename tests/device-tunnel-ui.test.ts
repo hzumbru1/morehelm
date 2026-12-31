@@ -66,14 +66,16 @@ test('buildPairNodeCommand generates quoted macOS/Linux and Windows commands wit
   assert.match(unixDirect, /--transport direct --sandbox none/)
 })
 
-test('buildTunnelCredentialsCommand generates migration/rotation commands with optional CF Access placeholders', () => {
+test('buildTunnelCredentialsCommand passes tunnel token via env (not argv) and keeps CF Access secrets out of curl argv & caller PowerShell env', () => {
   const unix = buildTunnelCredentialsCommand({
     os: 'unix',
     hubUrl: 'https://hub.example.com/',
     deviceId: 'dev_abc123',
     tunnelToken: 'tok_secret_value',
   })
-  assert.match(unix, /--mode node --hub 'https:\/\/hub\.example\.com' --transport tunnel --device-id 'dev_abc123' --tunnel-token 'tok_secret_value'/)
+  assert.match(unix, /MOREHELM_TUNNEL_TOKEN='tok_secret_value'/)
+  assert.match(unix, /--mode node --hub 'https:\/\/hub\.example\.com' --transport tunnel --device-id 'dev_abc123'/)
+  assert.doesNotMatch(unix, /--tunnel-token/, 'tunnel token must not be passed in installer CLI argv')
   assert.doesNotMatch(unix, /CF_ACCESS_CLIENT_ID/)
 
   const unixCf = buildTunnelCredentialsCommand({
@@ -85,8 +87,8 @@ test('buildTunnelCredentialsCommand generates migration/rotation commands with o
   })
   assert.match(unixCf, /CF_ACCESS_CLIENT_ID='<client-id>'/)
   assert.match(unixCf, /CF_ACCESS_CLIENT_SECRET='<client-secret>'/)
-  assert.match(unixCf, /CF-Access-Client-Id/)
-  assert.match(unixCf, /CF-Access-Client-Secret/)
+  assert.match(unixCf, /curl -fsSL -K -/)
+  assert.doesNotMatch(unixCf, /-H "CF-Access-Client-Secret/, 'CF Access secret must travel via curl -K - stdin, never argv')
 
   const win = buildTunnelCredentialsCommand({
     os: 'windows',
@@ -95,13 +97,16 @@ test('buildTunnelCredentialsCommand generates migration/rotation commands with o
     tunnelToken: "tok'quote",
     includeCfAccessPlaceholders: true,
   })
+  assert.match(win, /\$env:MOREHELM_TUNNEL_TOKEN = 'tok''quote'/)
+  assert.doesNotMatch(win, /-TunnelToken/, 'tunnel token must not be passed in PowerShell CLI argv')
   assert.match(win, /\$env:CF_ACCESS_CLIENT_ID = '<client-id>'/)
   assert.match(win, /\$env:CF_ACCESS_CLIENT_SECRET = '<client-secret>'/)
-  assert.match(win, /-Transport tunnel -DeviceId 'dev_abc123' -TunnelToken 'tok''quote'/)
+  assert.match(win, /finally\s*\{\s*Remove-Item Env:MOREHELM_TUNNEL_TOKEN/)
+  assert.match(win, /-Transport tunnel -DeviceId 'dev_abc123'/)
   assert.match(win, /-Headers @\{/)
 })
 
-test('deviceState gives tunnel-specific offline guidance without mentioning firewalls', () => {
+test('deviceState gives tunnel-specific offline guidance and immediately reflects tunnelConnected=false even with stale online status', () => {
   const tunnelOffline = deviceState({
     kind: 'open-terminal',
     status: 'offline',
@@ -113,6 +118,16 @@ test('deviceState gives tunnel-specific offline guidance without mentioning fire
   assert.match(tunnelOffline.next, /outbound tunnel/i)
   assert.doesNotMatch(tunnelOffline.next, /firewall/i)
 
+  // Review #18: stale status='online' must not show Online when tunnelConnected is false.
+  const tunnelStaleOnline = deviceState({
+    kind: 'open-terminal',
+    status: 'online',
+    transport: 'tunnel',
+    tunnelConnected: false,
+  })
+  assert.equal(tunnelStaleOnline.dot, 'offline')
+  assert.equal(tunnelStaleOnline.label, 'Offline')
+
   const directOffline = deviceState({
     kind: 'open-terminal',
     status: 'offline',
@@ -121,7 +136,7 @@ test('deviceState gives tunnel-specific offline guidance without mentioning fire
   assert.match(directOffline.next, /firewall/i)
 })
 
-test('DeviceTunnelModal, Devices.tsx, and api.ts meet Task 9 UI contract and primitive rules', () => {
+test('DeviceTunnelModal, Devices.tsx, PairNodeWizard.tsx, and api.ts meet Task 9 UI contract, race safety, and HTTPS gating', () => {
   const modalPath = resolve(REPO_ROOT, 'apps/web/src/components/DeviceTunnelModal.tsx')
   assert.equal(existsSync(modalPath), true, 'DeviceTunnelModal.tsx must exist')
   const modalSource = readFileSync(modalPath, 'utf8')
@@ -133,6 +148,10 @@ test('DeviceTunnelModal, Devices.tsx, and api.ts meet Task 9 UI contract and pri
   assert.match(modalSource, /enableDeviceTunnel/)
   assert.match(modalSource, /rotateDeviceTunnelToken/)
   assert.match(modalSource, /setTunnelToken\(''\)/)
+  // Review #8: stale async request cancellation guard.
+  assert.match(modalSource, /requestSeqRef/)
+  // Review #9: Confirm button gated on hubHttpsOk.
+  assert.match(modalSource, /disabled=\{busy \|\| !normalizedHub \|\| !hubHttpsOk\}/)
 
   const apiSource = readFileSync(resolve(REPO_ROOT, 'apps/web/src/api.ts'), 'utf8')
   assert.match(apiSource, /export function enableDeviceTunnel\(/)
@@ -151,4 +170,6 @@ test('DeviceTunnelModal, Devices.tsx, and api.ts meet Task 9 UI contract and pri
   assert.match(pairSource, /defaultPairTransport/)
   assert.match(pairSource, /buildPairNodeCommand/)
   assert.match(pairSource, /pair-transport/)
+  // Review #9: Create pairing code gated on !tunnelNeedsHttps.
+  assert.match(pairSource, /disabled=\{minting \|\| !hub \|\| tunnelNeedsHttps\}/)
 })

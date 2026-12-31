@@ -251,11 +251,11 @@ export function parseTunnelEnvFile(content) {
     const key = line.slice(0, eqIdx).trim()
     if (!ENV_KEY_RE.test(key)) continue
     let val = line.slice(eqIdx + 1).trim()
-    if (
-      val.length >= 2 &&
-      ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
-    ) {
-      val = val.slice(1, -1)
+    if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
+      // Decode POSIX/PowerShell single-quoted escapes ('\'') written by install.sh / install.ps1.
+      val = val.slice(1, -1).replace(/'\\''/g, "'")
+    } else if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+      val = val.slice(1, -1).replace(/\\(["\\])/g, '$1')
     }
     entries.push([key, val])
   }

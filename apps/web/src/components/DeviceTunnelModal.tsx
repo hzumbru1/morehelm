@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Device } from '@morehelm/shared'
 import {
   enableDeviceTunnel,
@@ -45,8 +45,10 @@ export function DeviceTunnelModal({
   const [tunnelToken, setTunnelToken] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const requestSeqRef = useRef(0)
 
   useEffect(() => {
+    requestSeqRef.current += 1
     setTunnelToken('')
     setError('')
     setBusy(false)
@@ -57,6 +59,7 @@ export function DeviceTunnelModal({
   }, [device?.id, mode])
 
   function handleClose() {
+    requestSeqRef.current += 1
     setTunnelToken('')
     setError('')
     setBusy(false)
@@ -65,21 +68,22 @@ export function DeviceTunnelModal({
 
   async function handleConfirm() {
     if (!device || busy) return
+    const seq = ++requestSeqRef.current
     setBusy(true)
     setError('')
     try {
-      if (mode === 'enable') {
-        const res = await enableDeviceTunnel(device.id)
-        setTunnelToken(res.tunnelToken)
-      } else {
-        const res = await rotateDeviceTunnelToken(device.id)
-        setTunnelToken(res.tunnelToken)
-      }
+      const res =
+        mode === 'enable'
+          ? await enableDeviceTunnel(device.id)
+          : await rotateDeviceTunnelToken(device.id)
+      if (seq !== requestSeqRef.current) return
+      setTunnelToken(res.tunnelToken)
       onUpdated?.()
     } catch (err) {
+      if (seq !== requestSeqRef.current) return
       setError(errorMessage(err))
     } finally {
-      setBusy(false)
+      if (seq === requestSeqRef.current) setBusy(false)
     }
   }
 
@@ -129,7 +133,7 @@ export function DeviceTunnelModal({
             </Button>
             <Button
               variant="primary"
-              disabled={busy || !normalizedHub}
+              disabled={busy || !normalizedHub || !hubHttpsOk}
               onClick={() => void handleConfirm()}
             >
               {busy
