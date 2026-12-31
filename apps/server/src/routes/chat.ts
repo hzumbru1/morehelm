@@ -52,6 +52,7 @@ import {
   type ReplyTimeline,
 } from '@morehelm/shared'
 import { saveContextSnapshot } from '../context-blocks.js'
+import { getEffectivePublicUrl } from '../public-url.js'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -4734,7 +4735,7 @@ export async function attachSharedModelForRun(
  * `Host` headers.
  */
 export function resolveHubOrigin(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.PUBLIC_URL?.trim()
+  const configured = getEffectivePublicUrl(env)
   if (configured) {
     try {
       const parsed = new URL(configured)

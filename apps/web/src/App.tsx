@@ -40,6 +40,9 @@ import {
 } from './api.js'
 import { clearDrafts } from './drafts.js'
 import type { CreateDeviceInput } from './api.js'
+import { useConnectionRecovery, type HubConnectionStatus } from './connection-recovery.js'
+import { OPEN_SETTINGS_TAB_EVENT, type SettingsNavigationTarget } from './error-recovery.js'
+import { getFreshDeviceHealth } from './remote-access-api.js'
 import {
   installDesktopUpdate,
   isMoreHelmDesktop,
@@ -246,9 +249,13 @@ export function App() {
   const [pane, setPane] = useState<PaneTab | null>(() =>
     openErrorCode === null ? null : 'workspaces',
   )
-  // Which Settings section to land on when the shell opens it (Help's admin
-  // shortcuts point at the Audit tab, now inside Settings).
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('members')
+  // Which Settings section to land on when the shell opens it: default to
+  // Personal preferences ('account') while deep links and the Admin shortcut
+  // can jump directly to admin/server tabs.
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('account')
+  const [settingsEntrySource, setSettingsEntrySource] = useState<
+    'settings' | 'account' | 'admin' | 'other'
+  >('settings')
   const [settingsInitialWorkspaceTab, setSettingsInitialWorkspaceTab] =
     useState<WorkspaceTab>('quota')
   const [navOpen, setNavOpen] = useState(false)
@@ -282,9 +289,15 @@ export function App() {
   const [pendingMcpbFile, setPendingMcpbFile] = useState<File | null>(null)
   const [pendingDroppedFolder, setPendingDroppedFolder] = useState<string | null>(null)
   const desktopApp = isMoreHelmDesktop()
-  // Offline banner: the app shell can load from the service-worker cache while
-  // the API is unreachable, so say so instead of looking mysteriously broken.
-  const online = useOnlineStatus()
+  // Global sleep/wake, tab-resume, and network-switch connection recovery engine.
+  const handleConnectionResumed = useEffectEvent(() => {
+    if (!session || !termsAccepted) return
+    void refreshDevicesAndFreshHealth()
+  })
+  const connectionRecovery = useConnectionRecovery({
+    enabled: true,
+    onResumed: handleConnectionResumed,
+  })
   // Dynamic HCT surface mode & accent theme engine (synced across tabs/windows).
   const [themeState, setThemeState] = useState<{ mode: SurfaceMode; accent: string }>(() =>
     initTheme(),
@@ -634,35 +647,45 @@ export function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  const defaultSettingsTab: SettingsTab = canViewAudit
-    ? 'members'
-    : session?.instanceAdmin
-      ? 'instance'
-      : desktopApp
-        ? 'desktop'
-        : 'tools'
+  const defaultSettingsTab: SettingsTab = 'account'
+  const canOpenAdminShortcut = canViewAudit || session?.instanceAdmin === true
+  const adminShortcutTab: SettingsTab = session?.instanceAdmin === true ? 'remote' : 'members'
 
-  function openSettingsTab(targetTab?: SettingsTab) {
+  function openSettingsTab(
+    targetTab?: SettingsTab,
+    source: 'settings' | 'account' | 'admin' | 'other' = 'other',
+  ) {
     setSettingsInitialTab(targetTab ?? defaultSettingsTab)
+    setSettingsEntrySource(source)
     setPane('settings')
     setNavOpen(false)
   }
 
   function handleToggleSettings() {
-    if (pane === 'settings' && settingsInitialTab !== 'account') {
+    if (pane === 'settings' && settingsEntrySource === 'settings') {
       setPane(null)
       setNavOpen(false)
     } else {
-      openSettingsTab(defaultSettingsTab)
+      openSettingsTab(defaultSettingsTab, 'settings')
+    }
+  }
+
+  function handleToggleAdmin() {
+    if (!canOpenAdminShortcut) return
+    if (pane === 'settings' && settingsEntrySource === 'admin') {
+      setPane(null)
+      setNavOpen(false)
+    } else {
+      openSettingsTab(adminShortcutTab, 'admin')
     }
   }
 
   function handleToggleAccount() {
-    if (pane === 'settings' && settingsInitialTab === 'account') {
+    if (pane === 'settings' && settingsInitialTab === 'account' && settingsEntrySource === 'account') {
       setPane(null)
       setNavOpen(false)
     } else {
-      openSettingsTab('account')
+      openSettingsTab('account', 'account')
     }
   }
 
@@ -798,6 +821,31 @@ export function App() {
   useEffect(() => {
     window.addEventListener('morehelm:use-subscription', handleUseSubscription)
     return () => window.removeEventListener('morehelm:use-subscription', handleUseSubscription)
+  }, [])
+
+  // Handle actionable error-recovery Settings deep links dispatched by Chat or panes.
+  const handleOpenSettingsEvent = useEffectEvent((event: Event) => {
+    if (!session || !termsAccepted) return
+    const detail = (event as CustomEvent<{ tab?: SettingsNavigationTarget } | undefined>).detail
+    const target = detail?.tab
+    if (!target) return
+    if (target === 'devices') {
+      setPane('devices')
+      setNavOpen(false)
+      return
+    }
+    if (target === 'subscriptions' || target === 'models') {
+      openSettingsTab(canViewAudit ? 'providers' : 'account')
+      return
+    }
+    if (target === 'remote-access') {
+      openSettingsTab(session.instanceAdmin === true ? 'remote' : 'account')
+    }
+  })
+
+  useEffect(() => {
+    window.addEventListener(OPEN_SETTINGS_TAB_EVENT, handleOpenSettingsEvent)
+    return () => window.removeEventListener(OPEN_SETTINGS_TAB_EVENT, handleOpenSettingsEvent)
   }, [])
 
   function togglePane(tab: PaneTab) {
@@ -1130,9 +1178,39 @@ export function App() {
           null
         return fallback?.id ?? null
       })
+      return loaded
     } catch (err: unknown) {
       setDataError(errorMessage(err))
+      return null
     }
+  }
+
+  /**
+   * Called when connectivity resumes after sleep/wake or network recovery:
+   * refreshes devices and probes remote Open Terminal health with `?fresh=1`
+   * so stale offline indicators clear immediately.
+   */
+  async function refreshDevicesAndFreshHealth() {
+    if (!session) return
+    const loaded = (await refreshDevices()) ?? devices
+    const remote = loaded.filter(
+      (device) =>
+        device.kind === 'open-terminal' &&
+        !device.disconnectedAt &&
+        Boolean(device.config?.baseUrl) &&
+        (Boolean(device.accessLevel) || !device.ownerUserId || device.ownerUserId === session.user.id),
+    )
+    if (remote.length === 0) return
+    await Promise.all(
+      remote.map(async (device) => {
+        try {
+          const result = await getFreshDeviceHealth(device.id)
+          setDeviceHealth((current) => ({ ...current, [device.id]: result }))
+        } catch {
+          /* preserve last known health */
+        }
+      }),
+    )
   }
 
   /**
@@ -1543,9 +1621,9 @@ export function App() {
         }
         const section = parsed.section?.toLowerCase()
         if (!section) {
-          setSettingsInitialTab(
-            canViewAudit ? 'members' : session.instanceAdmin ? 'instance' : 'desktop',
-          )
+          setSettingsInitialTab('account')
+        } else if ((section === 'remote' || section === 'remote-access') && session.instanceAdmin === true) {
+          setSettingsInitialTab('remote')
         } else if ((section === 'members' || section === 'people') && canViewAudit) {
           setSettingsInitialTab('members')
         } else if ((section === 'providers' || section === 'models') && canViewAudit) {
@@ -1653,7 +1731,11 @@ export function App() {
     return (
       <TooltipProvider>
         <div className="auth-shell">
-          <OfflineBanner online={online} />
+          <ConnectionRecoveryBanner
+            status={connectionRecovery.status}
+            attempt={connectionRecovery.reconnectAttempt}
+            onRetry={() => void connectionRecovery.checkNow()}
+          />
           <UpdateBanner />
           {desktopUpdateBanner}
           <Login onAuthenticated={handleSignedIn} />
@@ -1668,7 +1750,11 @@ export function App() {
   return (
     <TooltipProvider delayDuration={150} skipDelayDuration={300}>
       <div className="app">
-      <OfflineBanner online={online} />
+      <ConnectionRecoveryBanner
+        status={connectionRecovery.status}
+        attempt={connectionRecovery.reconnectAttempt}
+        onRetry={() => void connectionRecovery.checkNow()}
+      />
       <UpdateBanner />
       {desktopUpdateBanner}
       <SsoLinkBanner />
@@ -2003,12 +2089,12 @@ export function App() {
               <button
                 type="button"
                 className={
-                  pane === 'settings' && settingsInitialTab !== 'account'
+                  pane === 'settings' && settingsEntrySource === 'settings'
                     ? 'sidebar-footer-btn active'
                     : 'sidebar-footer-btn'
                 }
                 aria-label="Settings"
-                aria-pressed={pane === 'settings' && settingsInitialTab !== 'account'}
+                aria-pressed={pane === 'settings' && settingsEntrySource === 'settings'}
                 title={
                   devicesLoaded && deviceCounts.hasIssues
                     ? 'Settings (⌘,) — one or more devices need attention'
@@ -2027,6 +2113,28 @@ export function App() {
                   />
                 ) : null}
               </button>
+
+              {canOpenAdminShortcut ? (
+                <button
+                  type="button"
+                  className={
+                    pane === 'settings' && settingsEntrySource === 'admin'
+                      ? 'sidebar-admin-btn active'
+                      : 'sidebar-admin-btn'
+                  }
+                  aria-label="Admin"
+                  aria-pressed={pane === 'settings' && settingsEntrySource === 'admin'}
+                  title={
+                    session.instanceAdmin === true
+                      ? 'Admin & Server settings (Remote access, People, Workspace, Instance)'
+                      : 'Admin settings (People & Workspace)'
+                  }
+                  onClick={handleToggleAdmin}
+                >
+                  <Icon name="shield" size={14} />
+                  <span>Admin</span>
+                </button>
+              ) : null}
 
               <Popover
                 trigger={
@@ -2249,6 +2357,11 @@ export function App() {
                 onExitPopout={popoutMode ? handleExitPopout : undefined}
                 onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
                 onOpenDevices={() => setPane('devices')}
+                onOpenSubscriptions={() => openSettingsTab(canViewAudit ? 'providers' : 'account')}
+                onOpenModels={() => openSettingsTab(canViewAudit ? 'providers' : 'account')}
+                onOpenRemoteAccess={() =>
+                  openSettingsTab(session.instanceAdmin === true ? 'remote' : 'account')
+                }
                 onOpenResearch={() => setPane('research')}
                 droppedFolderPath={pendingDroppedFolder}
                 onDroppedFolderConsumed={() => setPendingDroppedFolder(null)}
@@ -2604,7 +2717,9 @@ export function App() {
             setDevices((current) => [created, ...current.filter((d) => d.id !== created.id)])
             setSelectedDeviceId(created.id)
           }}
-          onDevicesChanged={refreshDevices}
+          onDevicesChanged={() => {
+            void refreshDevices()
+          }}
           onComplete={({ deviceId, modelId }) => {
             setFirstRunWizardOpen(false)
             if (modelId) setNewChatInitialModel(modelId)
@@ -2618,22 +2733,44 @@ export function App() {
   )
 }
 
-/** Live `navigator.onLine` flag (the app is client-rendered; default to online). */
-function useOnlineStatus(): boolean {
-  const [online, setOnline] = useState(() =>
-    typeof navigator === 'undefined' ? true : navigator.onLine,
+/**
+ * Slim global connection recovery bar shown only while reconnecting after
+ * sleep/wake or while offline, with a 1-click "Retry now" action.
+ */
+function ConnectionRecoveryBanner({
+  status,
+  attempt,
+  onRetry,
+}: {
+  status: HubConnectionStatus
+  attempt: number
+  onRetry: () => void
+}) {
+  if (status === 'connected') return null
+  const isOffline = status === 'offline'
+  return (
+    <div
+      className={
+        isOffline
+          ? 'connection-recovery-banner connection-recovery-banner-offline'
+          : 'connection-recovery-banner'
+      }
+      role="status"
+      aria-live="polite"
+    >
+      <StatusDot state={isOffline ? 'offline' : 'waiting'} size="sm" pulse={!isOffline} />
+      <span className="connection-recovery-copy">
+        {isOffline
+          ? 'You are offline — waiting for network connection.'
+          : attempt > 1
+            ? `Reconnecting to MoreHelm hub… (attempt ${attempt})`
+            : 'Reconnecting to MoreHelm hub…'}
+      </span>
+      <Button variant="secondary" size="sm" onClick={onRetry}>
+        Retry now
+      </Button>
+    </div>
   )
-  useEffect(() => {
-    const goOnline = () => setOnline(true)
-    const goOffline = () => setOnline(false)
-    window.addEventListener('online', goOnline)
-    window.addEventListener('offline', goOffline)
-    return () => {
-      window.removeEventListener('online', goOnline)
-      window.removeEventListener('offline', goOffline)
-    }
-  }, [])
-  return online
 }
 
 /**
@@ -2720,18 +2857,6 @@ function SsoLinkBanner() {
       >
         ×
       </button>
-    </div>
-  )
-}
-
-/** Thin banner above the shell/login when the browser reports the network is down. */
-function OfflineBanner({ online }: { online: boolean }) {
-  if (online) return null
-  return (
-    <div className="offline-banner" role="status" aria-live="polite">
-      <span aria-hidden="true">⚠</span>
-      You are offline — MoreHelm needs a connection to the server. Actions will fail until the
-      network returns.
     </div>
   )
 }

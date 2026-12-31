@@ -7,12 +7,118 @@
 
 export type SettingsSearchTab =
   | 'account'
+  | 'remote'
   | 'members'
   | 'providers'
   | 'tools'
   | 'workspace'
   | 'instance'
   | 'desktop'
+
+export type SettingsTabGroupId = 'personal' | 'admin'
+
+export interface SettingsTabDefinition {
+  id: SettingsSearchTab
+  label: string
+  title: string
+  group: SettingsTabGroupId
+  requiresManageMembers?: boolean
+  requiresInstanceAdmin?: boolean
+  requiresDesktop?: boolean
+}
+
+export interface SettingsTabGroup {
+  id: SettingsTabGroupId
+  label: string
+  tabs: readonly SettingsTabDefinition[]
+}
+
+export const SETTINGS_TAB_GROUPS: readonly SettingsTabGroup[] = [
+  {
+    id: 'personal',
+    label: 'Personal',
+    tabs: [
+      {
+        id: 'account',
+        label: 'Account',
+        title: 'Appearance, default model, password, 2FA, sessions, custom instructions and memory',
+        group: 'personal',
+      },
+      {
+        id: 'providers',
+        label: 'Providers & models',
+        title: 'Models on each computer, local model servers and stored provider API keys',
+        group: 'personal',
+        requiresManageMembers: true,
+      },
+      {
+        id: 'tools',
+        label: 'Apps & tools',
+        title: 'Apps, MCP servers, skills and plugins your agents can use',
+        group: 'personal',
+      },
+      {
+        id: 'desktop',
+        label: 'Desktop',
+        title: 'MoreHelm Desktop launch behavior, global keyboard shortcuts, and signed updates',
+        group: 'personal',
+        requiresDesktop: true,
+      },
+    ],
+  },
+  {
+    id: 'admin',
+    label: 'Admin & Server',
+    tabs: [
+      {
+        id: 'remote',
+        label: 'Remote access',
+        title: 'Zero-client HTTPS remote access via Tailscale Funnel or Cloudflare Tunnel (instance admin only)',
+        group: 'admin',
+        requiresInstanceAdmin: true,
+      },
+      {
+        id: 'members',
+        label: 'People',
+        title: 'Workspace members, roles and invitations',
+        group: 'admin',
+        requiresManageMembers: true,
+      },
+      {
+        id: 'workspace',
+        label: 'Workspace',
+        title: "This workspace's token quota, governance, SSO defaults, SCIM and audit log",
+        group: 'admin',
+        requiresManageMembers: true,
+      },
+      {
+        id: 'instance',
+        label: 'Instance',
+        title: 'SSO, audit retention, backups and provisioning for this server (instance admin only)',
+        group: 'admin',
+        requiresInstanceAdmin: true,
+      },
+    ],
+  },
+]
+
+export function getVisibleSettingsTabGroups(
+  visibility: SettingsSearchVisibility,
+): SettingsTabGroup[] {
+  const groups: SettingsTabGroup[] = []
+  for (const group of SETTINGS_TAB_GROUPS) {
+    const visibleTabs = group.tabs.filter((tab) => {
+      if (tab.requiresManageMembers && !visibility.canManageMembers) return false
+      if (tab.requiresInstanceAdmin && !visibility.canSeeInstance) return false
+      if (tab.requiresDesktop && !visibility.isDesktop) return false
+      return true
+    })
+    if (visibleTabs.length > 0) {
+      groups.push({ id: group.id, label: group.label, tabs: visibleTabs })
+    }
+  }
+  return groups
+}
 
 export type AccountSubTab = 'preferences' | 'security' | 'browser'
 export type ToolsSubTab = 'apps' | 'mcp' | 'skills' | 'plugins'
@@ -353,6 +459,28 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ['mcp', 'mcpb', 'extensions', 'tools', 'servers', 'allowlist'],
   },
   {
+    id: 'tools-hub-hosted-plugins',
+    title: 'Hub-hosted plugins & MCP servers',
+    subtitle: 'Self-host stdio MCP plugins on your hub so they work on phone and every device',
+    tab: 'tools',
+    tabLabel: 'Apps & tools',
+    subTab: 'mcp',
+    subTabLabel: 'MCP servers',
+    targetId: 'tools-mcp',
+    keywords: [
+      'hub-hosted',
+      'hub hosted',
+      'hub-hosted plugins',
+      'self-hosted',
+      'plugins',
+      'mcp',
+      'docker',
+      'phone',
+      'mobile',
+      'json snippet',
+    ],
+  },
+  {
     id: 'tools-skills',
     title: 'Skills',
     subtitle: 'Reusable SKILL.md agent instructions invoked with @',
@@ -459,6 +587,51 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     targetId: 'workspace-audit',
     keywords: ['audit', 'log', 'events', 'export', 'compliance'],
     requiresManageMembers: true,
+  },
+
+  // Remote access (instance admin)
+  {
+    id: 'remote-access-overview',
+    title: 'Remote access (Cloudflare Tunnel & Tailscale Funnel)',
+    subtitle: 'Reach your hub over HTTPS from phones and laptops without a client VPN',
+    tab: 'remote',
+    tabLabel: 'Remote access',
+    targetId: 'remote-access-status',
+    keywords: [
+      'remote access',
+      'cloudflare',
+      'cloudflare tunnel',
+      'cloudflared',
+      'tailscale',
+      'tailscale funnel',
+      'funnel',
+      'https',
+      'phone',
+      'mobile',
+      'no vpn',
+      'zero client',
+    ],
+    requiresInstanceAdmin: true,
+  },
+  {
+    id: 'remote-access-public-url',
+    title: 'Public URL & tunnel mode',
+    subtitle: 'Configure custom https:// domain, Cloudflare tunnel token, or quick test URL',
+    tab: 'remote',
+    tabLabel: 'Remote access',
+    targetId: 'remote-access-mode',
+    keywords: [
+      'public url',
+      'custom domain',
+      'trycloudflare',
+      'quick tunnel',
+      'named tunnel',
+      'tunnel token',
+      'cloudflare',
+      'tailscale funnel',
+      'remote access',
+    ],
+    requiresInstanceAdmin: true,
   },
 
   // Instance
