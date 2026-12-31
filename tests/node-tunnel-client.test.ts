@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import wsPkg from '../node_modules/ws/index.js'
+const { WebSocketServer } = wsPkg
 import {
   chunkUtf8Text,
+  createNodeTunnelClient,
   isAllowedCallbackPath,
   isSafeLocalPath,
   parseTunnelEnvFile,
@@ -64,6 +67,10 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
     assert.equal(isSafeLocalPath('/agents\r\nX-Evil: 1'), false)
     assert.equal(isSafeLocalPath('/agents\0null'), false)
     assert.equal(isSafeLocalPath('/files\\evil'), false)
+    // Review #6: tab and C0/DEL control chars must be rejected so WHATWG URL normalization cannot turn /\t/evil into //evil.
+    assert.equal(isSafeLocalPath('/\t/evil.example'), false)
+    assert.equal(isSafeLocalPath('/agents\x1ftest'), false)
+    assert.equal(isSafeLocalPath('/agents\x7ftest'), false)
   })
 
   it('isAllowedCallbackPath strictly allows only the 6 MCP endpoints and shared-model v1 proxy routes', () => {
@@ -211,6 +218,200 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
     } finally {
       await proxy.close()
       await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    }
+  })
+
+  it('startCallbackProxy aborts upstream on mid-SSE client disconnect, resolves close() with active SSE, and rejects oversize bodies (413)', async () => {
+    let upstreamAborted = false
+    const upstream = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"chunk":1}\n\n')
+      req.on('close', () => {
+        upstreamAborted = true
+      })
+      // Intentionally keep stream open indefinitely.
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    const upAddr = upstream.address()
+    assert.ok(upAddr && typeof upAddr !== 'string')
+
+    const proxy = await startCallbackProxy({
+      hubUrl: `http://127.0.0.1:${upAddr.port}`,
+      cfAccessClientId: 'id.access',
+      cfAccessClientSecret: 'sec',
+      maxBodyBytes: 64,
+    })
+    try {
+      // Review #8: oversize request body returns 413 cleanly.
+      const bigRes = await fetch(`http://127.0.0.1:${proxy.port}/api/computer-use/mcp`, {
+        method: 'POST',
+        body: 'x'.repeat(256),
+      })
+      assert.equal(bigRes.status, 413)
+
+      // Review #2: destroying client mid-SSE aborts the upstream request promptly.
+      const req1 = http.request({
+        host: '127.0.0.1',
+        port: proxy.port,
+        path: '/api/shared-models/demo/v1/chat/completions',
+        method: 'POST',
+      })
+      req1.end('{}')
+      await new Promise<void>((resolve, reject) => {
+        req1.on('response', (res1) => {
+          res1.once('data', () => {
+            req1.destroy()
+            resolve()
+          })
+        })
+        req1.on('error', reject)
+      })
+      const deadline = Date.now() + 1000
+      while (!upstreamAborted && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.equal(upstreamAborted, true, 'expected upstream SSE request to abort when client disconnects')
+
+      // Review #3: proxy.close() resolves promptly even while an SSE stream is actively open.
+      const req2 = http.request({
+        host: '127.0.0.1',
+        port: proxy.port,
+        path: '/api/shared-models/demo/v1/chat/completions',
+        method: 'POST',
+      })
+      req2.on('error', () => {})
+      req2.end('{}')
+      await new Promise<void>((resolve) => {
+        req2.on('response', (res2) => {
+          res2.once('data', () => resolve())
+        })
+      })
+      const closeStart = Date.now()
+      await Promise.race([
+        proxy.close(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('proxy.close() hung on active SSE')), 1000)),
+      ])
+      assert.ok(Date.now() - closeStart < 1000)
+      req2.destroy()
+    } finally {
+      await proxy.close().catch(() => {})
+      upstream.closeAllConnections?.()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    }
+  })
+
+  it('createNodeTunnelClient validates port, strips sec-websocket-*, closes local WS on 1006/multibyte reason & 4004, and reconnects on watchdog timeout', async () => {
+    // Review #10: invalid openTerminalPort throws synchronously.
+    assert.throws(
+      () =>
+        createNodeTunnelClient({
+          hubUrl: 'http://127.0.0.1:8787',
+          deviceId: 'dev-1',
+          tunnelToken: 'tok-1',
+          openTerminalPort: Number.NaN,
+        }),
+      /openTerminalPort/i,
+    )
+    assert.throws(
+      () =>
+        createNodeTunnelClient({
+          hubUrl: 'http://127.0.0.1:8787',
+          deviceId: 'dev-1',
+          tunnelToken: 'tok-1',
+          openTerminalPort: 70000,
+        }),
+      /openTerminalPort/i,
+    )
+
+    // Mock local Open Terminal WS server tracking connections and close events.
+    const localSrv = http.createServer()
+    const localWss = new WebSocketServer({ server: localSrv })
+    let localClosedCount = 0
+    localWss.on('connection', (lws) => {
+      lws.on('close', () => {
+        localClosedCount += 1
+      })
+    })
+    await new Promise<void>((resolve) => localSrv.listen(0, '127.0.0.1', resolve))
+    const localPort = (localSrv.address() as { port: number }).port
+
+    // Mock Hub WS server controlling frames and testing watchdog silence.
+    const hubSrv = http.createServer()
+    const hubWss = new WebSocketServer({ server: hubSrv })
+    let hubConnCount = 0
+    let activeHubWs: InstanceType<typeof WebSocketServer>['clients'] extends Set<infer T> ? T | null : never = null
+    const hubReceived: Array<Record<string, unknown>> = []
+    hubWss.on('connection', (hws) => {
+      hubConnCount += 1
+      activeHubWs = hws
+      hws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+        hubReceived.push(msg)
+        // Intentionally do NOT reply to `ping` so the watchdog triggers!
+      })
+    })
+    await new Promise<void>((resolve) => hubSrv.listen(0, '127.0.0.1', resolve))
+    const hubPort = (hubSrv.address() as { port: number }).port
+
+    const client = createNodeTunnelClient({
+      hubUrl: `http://127.0.0.1:${hubPort}`,
+      deviceId: 'dev-unit-1',
+      tunnelToken: 'tok-unit-1',
+      openTerminalPort: localPort,
+      openTerminalKey: 'local-k',
+      backoffMs: [25],
+      pausedBackoffRangeMs: [25, 35],
+      watchdogMs: 250,
+      logger: () => {},
+    })
+    try {
+      await client.start()
+      const wait = async (fn: () => boolean, ms = 1500) => {
+        const end = Date.now() + ms
+        while (!fn() && Date.now() < end) await new Promise((r) => setTimeout(r, 15))
+        assert.equal(fn(), true, 'wait timed out')
+      }
+      await wait(() => hubConnCount === 1 && hubReceived.some((m) => m.type === 'hello'))
+
+      // Review #6: ws_open carrying injected sec-websocket-key still connects cleanly!
+      activeHubWs!.send(
+        JSON.stringify({
+          type: 'ws_open',
+          id: 's-1',
+          path: '/api/terminals/t1',
+          headers: { 'sec-websocket-key': 'injected-bad-key', 'x-custom': 'ok' },
+        }),
+      )
+      await wait(() => hubReceived.some((m) => m.type === 'ws_opened' && m.id === 's-1'))
+
+      // Review #1: Hub ws_close with invalid WHATWG code 1006 AND >123 UTF-8 byte reason MUST still close localWs!
+      activeHubWs!.send(
+        JSON.stringify({
+          type: 'ws_close',
+          id: 's-1',
+          code: 1006,
+          reason: 'é'.repeat(80),
+        }),
+      )
+      await wait(() => localClosedCount === 1)
+
+      // Open a second local WS, then have Hub close tunnel with 4004 -> cleanupSessionResources MUST close localWs!
+      activeHubWs!.send(JSON.stringify({ type: 'ws_open', id: 's-2', path: '/api/terminals/t2' }))
+      await wait(() => hubReceived.some((m) => m.type === 'ws_opened' && m.id === 's-2'))
+      activeHubWs!.close(4004, 'paused')
+      await wait(() => localClosedCount === 2)
+
+      // Client reconnects after 4004 pause -> connection #2 opens, then silent Hub triggers watchdog -> connection #3!
+      await wait(() => hubConnCount >= 2)
+      await wait(() => hubConnCount >= 3, 2000)
+    } finally {
+      await client.stop()
+      for (const c of hubWss.clients) c.terminate()
+      for (const c of localWss.clients) c.terminate()
+      await new Promise<void>((resolve) => hubWss.close(() => resolve()))
+      await new Promise<void>((resolve) => localWss.close(() => resolve()))
+      await new Promise<void>((resolve) => hubSrv.close(() => resolve()))
+      await new Promise<void>((resolve) => localSrv.close(() => resolve()))
     }
   })
 })

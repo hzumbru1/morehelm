@@ -123,13 +123,54 @@ export function resolveTunnelWsUrl(hubUrl, options = {}) {
   return parsed.toString()
 }
 
-/** Strict relative path check for local Open Terminal forwarding (no scheme/host/traversal/CRLF). */
+function safeClientCloseCode(code) {
+  return typeof code === 'number' && (code === 1000 || (code >= 3000 && code <= 4999)) ? code : 1000
+}
+
+function truncateUtf8Bytes(str, maxBytes = 123) {
+  const buf = Buffer.from(String(str ?? ''), 'utf8')
+  if (buf.length <= maxBytes) return buf.toString('utf8')
+  let end = maxBytes
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1
+  return buf.subarray(0, end).toString('utf8')
+}
+
+function safeCloseWs(sock, code = 1000, reason = '') {
+  if (!sock) return
+  try {
+    sock.close(safeClientCloseCode(code), truncateUtf8Bytes(reason, 123))
+  } catch {
+    // Already closing or closed.
+  }
+}
+
+function copySafeForwardHeaders(rawHeaders, skipSet) {
+  const extraSkip = new Set()
+  const connHeader = rawHeaders?.connection ?? rawHeaders?.Connection
+  if (typeof connHeader === 'string') {
+    for (const part of connHeader.split(',')) {
+      const name = part.trim().toLowerCase()
+      if (name) extraSkip.add(name)
+    }
+  }
+  const out = {}
+  for (const [k, v] of Object.entries(rawHeaders ?? {})) {
+    const lk = k.toLowerCase()
+    if (v === undefined || skipSet.has(lk) || extraSkip.has(lk) || lk.startsWith('sec-websocket-')) {
+      continue
+    }
+    out[lk] = Array.isArray(v) ? v.join(', ') : v
+  }
+  return out
+}
+
+/** Strict relative path check for local Open Terminal forwarding (no scheme/host/traversal/controls). */
 export function isSafeLocalPath(rawPath) {
   if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > 128 * 1024) {
     return false
   }
   if (!rawPath.startsWith('/') || rawPath.startsWith('//')) return false
-  if (/[\r\n\0\\]/.test(rawPath)) return false
+  if (/[\x00-\x1f\x7f\\]/.test(rawPath)) return false
   const pathname = rawPath.split('?')[0] ?? ''
   if (pathname.split('/').some((seg) => seg === '..')) return false
   try {
@@ -248,6 +289,7 @@ function readStreamBody(req, maxBytes) {
       total += chunk.length
       if (total > maxBytes) {
         done = true
+        req.resume()
         reject(Object.assign(new Error('request body too large'), { statusCode: 413 }))
         return
       }
@@ -288,19 +330,20 @@ export async function startCallbackProxy({
       return
     }
     const ac = new AbortController()
-    const onClose = () => ac.abort()
-    res.on('close', onClose)
+    let nodeStream = null
+    const onClose = () => {
+      if (!res.writableEnded) {
+        ac.abort()
+        nodeStream?.destroy()
+      }
+    }
+    res.once('close', onClose)
     try {
       const method = (req.method ?? 'GET').toUpperCase()
       const hasBody = method !== 'GET' && method !== 'HEAD'
       const bodyBuf = hasBody ? await readStreamBody(req, maxBodyBytes) : null
       const target = new URL(`${basePath}${rawUrl}`, baseHub.origin)
-      const fwdHeaders = {}
-      for (const [k, v] of Object.entries(req.headers)) {
-        const lk = k.toLowerCase()
-        if (HOP_BY_HOP_CALLBACK_REQ.has(lk) || v === undefined) continue
-        fwdHeaders[lk] = Array.isArray(v) ? v.join(', ') : v
-      }
+      const fwdHeaders = copySafeForwardHeaders(req.headers, HOP_BY_HOP_CALLBACK_REQ)
       fwdHeaders['cf-access-client-id'] = cfAccessClientId
       fwdHeaders['cf-access-client-secret'] = cfAccessClientSecret
 
@@ -311,27 +354,46 @@ export async function startCallbackProxy({
         redirect: 'manual',
         signal: ac.signal,
       })
+      if (res.destroyed || res.writableEnded) {
+        void upstream.body?.cancel().catch(() => {})
+        return
+      }
       const outHeaders = {}
       upstream.headers.forEach((val, key) => {
         if (!HOP_BY_HOP_RES.has(key.toLowerCase())) outHeaders[key] = val
       })
       res.writeHead(upstream.status, outHeaders)
-      if (!upstream.body || method === 'HEAD' || upstream.status === 204 || upstream.status === 304) {
+      if (
+        !upstream.body ||
+        method === 'HEAD' ||
+        upstream.status === 204 ||
+        upstream.status === 205 ||
+        upstream.status === 304
+      ) {
+        res.off('close', onClose)
         res.end()
         return
       }
-      const nodeStream = Readable.fromWeb(upstream.body)
+      nodeStream = Readable.fromWeb(upstream.body)
+      res.once('finish', () => res.off('close', onClose))
       nodeStream.on('error', () => {
-        if (!res.writableEnded) res.end()
+        if (!res.writableEnded && !res.destroyed) res.end()
       })
       nodeStream.pipe(res)
     } catch (err) {
-      if (res.writableEnded) return
-      const status = err && typeof err === 'object' && err.statusCode === 413 ? 413 : 502
-      res.writeHead(status, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: status === 413 ? 'payload too large' : 'upstream callback failed' }))
-    } finally {
       res.off('close', onClose)
+      if (res.writableEnded || res.destroyed) return
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      const status = err && typeof err === 'object' && err.statusCode === 413 ? 413 : 502
+      const errHeaders =
+        status === 413
+          ? { 'content-type': 'application/json', connection: 'close' }
+          : { 'content-type': 'application/json' }
+      res.writeHead(status, errHeaders)
+      res.end(JSON.stringify({ error: status === 413 ? 'payload too large' : 'upstream callback failed' }))
     }
   })
 
@@ -351,6 +413,7 @@ export async function startCallbackProxy({
     port: addr.port,
     close: () =>
       new Promise((resolve) => {
+        server.closeAllConnections?.()
         server.close(() => resolve())
       }),
   }
@@ -380,7 +443,13 @@ export function createNodeTunnelClient(config) {
     throw new Error('MOREHELM_DEVICE_ID and tunnelToken are required')
   }
   const openTerminalPort = Number(config.openTerminalPort ?? 18080)
-  const openTerminalKey = String(config.openTerminalKey ?? '').trim()
+  if (!Number.isInteger(openTerminalPort) || openTerminalPort < 1 || openTerminalPort > 65535) {
+    throw new Error(`Invalid openTerminalPort: ${String(config.openTerminalPort)}`)
+  }
+  const openTerminalKeyFile = String(config.openTerminalKeyFile ?? '').trim()
+  const tunnelKeyFile = String(config.tunnelKeyFile ?? '').trim()
+  let openTerminalKey = String(config.openTerminalKey ?? '').trim()
+  let activeTunnelToken = tunnelToken
   const cfId = String(config.cfAccessClientId ?? '').trim()
   const cfSec = String(config.cfAccessClientSecret ?? '').trim()
   const backoffSteps = config.backoffMs ?? [1000, 2000, 5000, 10000, 30000]
@@ -389,8 +458,20 @@ export function createNodeTunnelClient(config) {
   const maxConsecutive401 = config.maxConsecutive401 ?? 5
   const log = config.logger ?? ((msg) => process.stderr.write(`[node-tunnel] ${msg}\n`))
 
+  const refreshSecretsFromDisk = () => {
+    if (tunnelKeyFile) {
+      const fresh = readSecretFile(tunnelKeyFile)
+      if (fresh) activeTunnelToken = fresh
+    }
+    if (openTerminalKeyFile) {
+      const freshOt = readSecretFile(openTerminalKeyFile)
+      if (freshOt) openTerminalKey = freshOt
+    }
+  }
+
   let stopped = false
   let connected = false
+  let sessionGen = 0
   let ws = null
   let callbackProxy = null
   let reconnectTimer = null
@@ -404,7 +485,7 @@ export function createNodeTunnelClient(config) {
 
   const buildHubHeaders = () => {
     const h = {
-      Authorization: `Bearer ${tunnelToken}`,
+      Authorization: `Bearer ${activeTunnelToken}`,
       'X-MoreHelm-Device-Id': deviceId,
     }
     if (cfId && cfSec) {
@@ -434,11 +515,7 @@ export function createNodeTunnelClient(config) {
     }
     inflightHttp.clear()
     for (const stream of openWsStreams.values()) {
-      try {
-        stream.localWs?.close(1001, 'tunnel closed')
-      } catch {
-        // Ignore close errors.
-      }
+      safeCloseWs(stream.localWs, 1000, 'tunnel closed')
     }
     openWsStreams.clear()
   }
@@ -448,12 +525,7 @@ export function createNodeTunnelClient(config) {
     if (!entry) return
     const controller = entry.controller
     try {
-      const headers = {}
-      for (const [k, v] of Object.entries(head.headers ?? {})) {
-        const lk = k.toLowerCase()
-        if (HOP_BY_HOP_REQ.has(lk)) continue
-        headers[lk] = v
-      }
+      const headers = copySafeForwardHeaders(head.headers, HOP_BY_HOP_REQ)
       if (openTerminalKey) headers.authorization = `Bearer ${openTerminalKey}`
 
       const res = await fetch(`http://127.0.0.1:${openTerminalPort}${head.path}`, {
@@ -522,12 +594,7 @@ export function createNodeTunnelClient(config) {
       sendHub({ type: 'ws_open_err', id: frame.id, status: 503, message: 'too many open streams' })
       return
     }
-    const localHeaders = {}
-    for (const [k, v] of Object.entries(frame.headers ?? {})) {
-      const lk = k.toLowerCase()
-      if (HOP_BY_HOP_REQ.has(lk)) continue
-      localHeaders[lk] = v
-    }
+    const localHeaders = copySafeForwardHeaders(frame.headers, HOP_BY_HOP_REQ)
     if (openTerminalKey) localHeaders.Authorization = `Bearer ${openTerminalKey}`
 
     const localWs = new WebSocket(`ws://127.0.0.1:${openTerminalPort}${frame.path}`, {
@@ -553,9 +620,7 @@ export function createNodeTunnelClient(config) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return
       if (ws.bufferedAmount > MAX_STREAM_OUTBOUND_BUFFERED_BYTES) {
         openWsStreams.delete(frame.id)
-        try {
-          localWs.close(1013, 'tunnel backpressure')
-        } catch {}
+        safeCloseWs(localWs, 1000, 'tunnel backpressure')
         sendHub({ type: 'ws_close', id: frame.id, code: 1013, reason: 'tunnel backpressure' })
         return
       }
@@ -683,9 +748,7 @@ export function createNodeTunnelClient(config) {
         stream.rxBytes += piece.length
         if (stream.rxBytes > MAX_WS_MESSAGE_BYTES) {
           openWsStreams.delete(frame.id)
-          try {
-            stream.localWs.close(1009, 'message too big')
-          } catch {}
+          safeCloseWs(stream.localWs, 1000, 'message too big')
           sendHub({ type: 'ws_close', id: frame.id, code: 1009, reason: 'message too big' })
           return
         }
@@ -694,15 +757,27 @@ export function createNodeTunnelClient(config) {
         const full = stream.rxChunks.length === 1 ? stream.rxChunks[0] : Buffer.concat(stream.rxChunks)
         stream.rxChunks.length = 0
         stream.rxBytes = 0
-        if (stream.rxBinary) {
-          stream.localWs.send(full)
-        } else {
-          let text = full.toString('utf8')
-          if (!stream.firstTextHandled) {
-            stream.firstTextHandled = true
-            text = rewriteTerminalAuthFrame(stream.path, text, openTerminalKey)
+        if (stream.localWs.bufferedAmount > MAX_STREAM_OUTBOUND_BUFFERED_BYTES) {
+          openWsStreams.delete(frame.id)
+          safeCloseWs(stream.localWs, 1000, 'local backpressure')
+          sendHub({ type: 'ws_close', id: frame.id, code: 1013, reason: 'local backpressure' })
+          return
+        }
+        try {
+          if (stream.rxBinary) {
+            stream.localWs.send(full)
+          } else {
+            let text = full.toString('utf8')
+            if (!stream.firstTextHandled) {
+              stream.firstTextHandled = true
+              text = rewriteTerminalAuthFrame(stream.path, text, openTerminalKey)
+            }
+            stream.localWs.send(text)
           }
-          stream.localWs.send(text)
+        } catch {
+          openWsStreams.delete(frame.id)
+          safeCloseWs(stream.localWs, 1000, 'local send failed')
+          sendHub({ type: 'ws_close', id: frame.id, code: 1011, reason: 'local send failed' })
         }
         return
       }
@@ -710,12 +785,7 @@ export function createNodeTunnelClient(config) {
         const stream = openWsStreams.get(frame.id)
         if (!stream) return
         openWsStreams.delete(frame.id)
-        try {
-          const code = typeof frame.code === 'number' && frame.code >= 1000 && frame.code <= 4999 ? frame.code : 1000
-          stream.localWs.close(code, String(frame.reason ?? '').slice(0, 123))
-        } catch {
-          // Already closed.
-        }
+        safeCloseWs(stream.localWs, frame.code, frame.reason)
         return
       }
     }
@@ -735,12 +805,12 @@ export function createNodeTunnelClient(config) {
     }
   }
 
-  const scheduleReconnect = (delayMs) => {
-    if (stopped) return
+  const scheduleReconnect = (delayMs, myGen) => {
+    if (stopped || myGen !== sessionGen) return
     if (reconnectTimer) clearTimeout(reconnectTimer)
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
-      connectOnce()
+      connectOnce(myGen)
     }, delayMs)
     reconnectTimer.unref?.()
   }
@@ -757,18 +827,18 @@ export function createNodeTunnelClient(config) {
     config.onPermanentRevoke?.(reason)
   }
 
-  const connectOnce = () => {
-    if (stopped) return
+  const connectOnce = (myGen) => {
+    if (stopped || myGen !== sessionGen) return
+    refreshSecretsFromDisk()
     let opened = false
+    let abandoned = false
     const socket = new WebSocket(wsUrl, { headers: buildHubHeaders() })
     socket.binaryType = 'arraybuffer'
     ws = socket
 
     socket.addEventListener('open', () => {
-      if (stopped || ws !== socket) {
-        try {
-          socket.close(1000, 'stopped')
-        } catch {}
+      if (stopped || abandoned || myGen !== sessionGen || ws !== socket) {
+        safeCloseWs(socket, 1000, 'stopped')
         return
       }
       opened = true
@@ -787,15 +857,21 @@ export function createNodeTunnelClient(config) {
       config.onStateChange?.('connected')
 
       if (watchdogTimer) clearInterval(watchdogTimer)
-      const checkMs = Math.max(1000, Math.floor(watchdogMs / 3))
+      const checkMs = Math.max(50, Math.floor(watchdogMs / 3))
       watchdogTimer = setInterval(() => {
-        if (ws !== socket || socket.readyState !== WebSocket.OPEN) return
+        if (abandoned || ws !== socket || socket.readyState !== WebSocket.OPEN) return
         const idle = Date.now() - lastActivityAt
         if (idle > watchdogMs) {
+          abandoned = true
+          ws = null
+          connected = false
           log(`tunnel silent for ${idle}ms; reconnecting`)
-          try {
-            socket.close(1001, 'watchdog timeout')
-          } catch {}
+          cleanupSessionResources()
+          safeCloseWs(socket, 1000, 'watchdog timeout')
+          const base = backoffSteps[Math.min(attempt, backoffSteps.length - 1)] ?? 30_000
+          attempt += 1
+          config.onStateChange?.('reconnecting')
+          scheduleReconnect(jitter(base), myGen)
           return
         }
         sendHub({ type: 'ping', ts: Date.now() })
@@ -804,12 +880,15 @@ export function createNodeTunnelClient(config) {
     })
 
     socket.addEventListener('message', (ev) => {
+      if (abandoned || myGen !== sessionGen) return
       const text =
         typeof ev.data === 'string'
           ? ev.data
           : ev.data instanceof ArrayBuffer
             ? Buffer.from(ev.data).toString('utf8')
-            : Buffer.from(String(ev.data), 'utf8').toString('utf8')
+            : ArrayBuffer.isView(ev.data)
+              ? Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength).toString('utf8')
+              : Buffer.from(String(ev.data), 'utf8').toString('utf8')
       let parsed
       try {
         parsed = JSON.parse(text)
@@ -826,6 +905,7 @@ export function createNodeTunnelClient(config) {
     })
 
     socket.addEventListener('close', (ev) => {
+      if (abandoned || myGen !== sessionGen) return
       if (ws === socket) ws = null
       connected = false
       cleanupSessionResources()
@@ -841,13 +921,13 @@ export function createNodeTunnelClient(config) {
         const [minMs, maxMs] = pausedRange
         const delay = minMs + Math.round(Math.random() * Math.max(0, maxMs - minMs))
         config.onStateChange?.('paused')
-        scheduleReconnect(delay)
+        scheduleReconnect(delay, myGen)
         return
       }
       if (!opened) {
         void (async () => {
           const status = await probeHandshakeFailureStatus()
-          if (stopped) return
+          if (stopped || myGen !== sessionGen) return
           if (status === 401) {
             consecutive401 += 1
             log(`tunnel handshake returned 401 (${consecutive401}/${maxConsecutive401})`)
@@ -856,27 +936,29 @@ export function createNodeTunnelClient(config) {
               return
             }
             const [minMs, maxMs] = pausedRange
-            scheduleReconnect(minMs + Math.round(Math.random() * Math.max(0, maxMs - minMs)))
+            scheduleReconnect(minMs + Math.round(Math.random() * Math.max(0, maxMs - minMs)), myGen)
             return
           }
           consecutive401 = 0
           const base = backoffSteps[Math.min(attempt, backoffSteps.length - 1)] ?? 30_000
           attempt += 1
           config.onStateChange?.('reconnecting')
-          scheduleReconnect(jitter(base))
+          scheduleReconnect(jitter(base), myGen)
         })()
         return
       }
       const base = backoffSteps[Math.min(attempt, backoffSteps.length - 1)] ?? 30_000
       attempt += 1
       config.onStateChange?.('reconnecting')
-      scheduleReconnect(jitter(base))
+      scheduleReconnect(jitter(base), myGen)
     })
   }
 
   return {
     async start() {
       stopped = false
+      sessionGen += 1
+      const myGen = sessionGen
       if (cfId && cfSec && !callbackProxy) {
         callbackProxy = await startCallbackProxy({
           hubUrl: config.hubUrl,
@@ -884,10 +966,11 @@ export function createNodeTunnelClient(config) {
           cfAccessClientSecret: cfSec,
         })
       }
-      connectOnce()
+      connectOnce(myGen)
     },
     async stop() {
       stopped = true
+      sessionGen += 1
       connected = false
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
@@ -897,9 +980,7 @@ export function createNodeTunnelClient(config) {
       if (ws) {
         const cur = ws
         ws = null
-        try {
-          cur.close(1000, 'client shutdown')
-        } catch {}
+        safeCloseWs(cur, 1000, 'client shutdown')
       }
       if (callbackProxy) {
         await callbackProxy.close().catch(() => {})
@@ -936,14 +1017,26 @@ async function runCli() {
     process.exit(2)
   }
   const openTerminalPort = Number(merged.MOREHELM_OPEN_TERMINAL_PORT || 18080)
-  const openTerminalKey = readSecretFile(merged.MOREHELM_OPEN_TERMINAL_KEY_FILE ?? '')
+  if (!Number.isInteger(openTerminalPort) || openTerminalPort < 1 || openTerminalPort > 65535) {
+    process.stderr.write(`[node-tunnel] Invalid MOREHELM_OPEN_TERMINAL_PORT: ${merged.MOREHELM_OPEN_TERMINAL_PORT}\n`)
+    process.exit(2)
+  }
+  const openTerminalKeyFile = merged.MOREHELM_OPEN_TERMINAL_KEY_FILE ?? ''
+  const openTerminalKey = readSecretFile(openTerminalKeyFile)
+  if (openTerminalKeyFile && !openTerminalKey) {
+    process.stderr.write(
+      `[node-tunnel] Warning: MOREHELM_OPEN_TERMINAL_KEY_FILE (${openTerminalKeyFile}) is missing or empty; local Open Terminal requests may return 401 until created.\n`,
+    )
+  }
 
   const client = createNodeTunnelClient({
     hubUrl,
     deviceId,
     tunnelToken,
+    tunnelKeyFile,
     openTerminalPort,
     openTerminalKey,
+    openTerminalKeyFile,
     cfAccessClientId: merged.CF_ACCESS_CLIENT_ID ?? '',
     cfAccessClientSecret: merged.CF_ACCESS_CLIENT_SECRET ?? '',
     allowInsecureWs: merged.MOREHELM_ALLOW_INSECURE_TUNNEL_WS === '1',
@@ -962,8 +1055,19 @@ async function runCli() {
   await client.start()
 }
 
+function canonicalPath(p) {
+  let resolved
+  try {
+    resolved = fs.realpathSync(p)
+  } catch {
+    resolved = path.resolve(p)
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
 const isDirectExec =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+  Boolean(process.argv[1]) &&
+  canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(import.meta.url))
 if (isDirectExec) {
   void runCli().catch((err) => {
     process.stderr.write(`[node-tunnel] Fatal: ${err instanceof Error ? err.message : String(err)}\n`)
