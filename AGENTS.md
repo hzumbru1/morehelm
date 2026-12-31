@@ -8,6 +8,7 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 - **Internal Desktop Code Signing (zero paid certs):** [`docs/AGENT-INTERNAL-SIGNING.md`](docs/AGENT-INTERNAL-SIGNING.md) — step-by-step instructions for signing macOS/Windows/Linux Tauri desktop releases with a company's internal PKI/CA + MDM/GPO and hosting Tauri Ed25519 updates via `MOREHELM_UPDATES_DIR`.
 - **HexOS / TrueNAS SCALE Deployment:** [`docs/hexos.md`](docs/hexos.md) and [`deploy/hexos/`](deploy/hexos/).
 - **UI Design System & Layout Contract:** [`docs/DESIGN.md`](docs/DESIGN.md) — softened precision radius scale (`6px`/`8px`/`12px`, pill for tags/switches/meters), 3 surface modes (`dark`, `oled`, `light`), dynamic HCT single-accent engine, `apps/web/src/ui/` primitive catalog, z-index scale, and automated anti-regression guards.
+- **Pre-Release Adversarial Audit Prompt:** [`docs/RELEASE-AUDIT-PROMPT.md`](docs/RELEASE-AUDIT-PROMPT.md) — reusable, read-only security, concurrency, and live-UI release audit checklist to run before cutting any minor/major release.
 - **Deployment Health Check (`doctor`):** `npm run doctor -- --json` (checks `INSTANCE_SECRET_KEY`, `DATABASE_URL`, TLS/proxy safety, OIDC, updates feed, legal files, and optional `--url <hub-url>` probe).
 - **Legal & Licensing:** [`LICENSE`](LICENSE) (Apache-2.0), [`NOTICE`](NOTICE), [`TERMS.md`](TERMS.md), [`DISCLAIMER.md`](DISCLAIMER.md).
 
@@ -15,7 +16,7 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 - Typecheck: `npm run typecheck`
 - Web build: `npm run build -w apps/web` (on Node 26+, pass `--configLoader native` to `vite`/`vitest` if config bundling stalls)
 - Server tests: `npm test -w apps/server` (or `cd apps/server && npx vitest run --configLoader native`)
-- Root & CSS tests: `node --test tests/*.test.ts` (includes `tests/web-layout-css.test.ts` anti-slop & undefined-class guards, `tests/theme-engine.test.ts`, `tests/ui-primitives-contract.test.ts`, and `tests/update-scripts.test.ts`)
+- Root & CSS tests: `node --test tests/*.test.ts` (includes `tests/web-layout-css.test.ts` anti-slop & undefined-class guards, `tests/file-size-budget.test.ts` module-size ratchet, `tests/public-hygiene.test.ts`, `tests/theme-engine.test.ts`, `tests/ui-primitives-contract.test.ts`, and `tests/update-scripts.test.ts`)
 - Live Chrome UI layout & WCAG AA contrast audit: `npm run test:ui:layout` (pass `-- --screenshots /tmp/ui-shots` to capture desktop, laptop, tablet, mobile, `dark`/`oled`/`light`, and alternate accent PNGs)
 - Enterprise UI E2E smoke: `npm run test:smoke:ui`
 - Desktop Rust tests: `cd apps/desktop/src-tauri && cargo test`
@@ -26,6 +27,19 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 - **Static anti-slop & offline guards (CI-enforced by `tests/web-layout-css.test.ts`):** Every JSX `className` and `var(--*)` must be defined across `apps/web/src/styles/*.css`; hardcoded `#hex` color literals in JSX `style={{ ... }}` (outside `theme/` and `ui/AppearanceControls.tsx`), arbitrary inline `zIndex` / `borderRadius` overrides, and external font/CDN URLs (`fonts.googleapis.com`, `fonts.gstatic.com`, `cdn.jsdelivr.net`, `unpkg.com`) are forbidden.
 - **No blind UI merges & WCAG AA contrast:** `tsc` and `vite build` do not catch overlapping controls, clipped popovers, or low contrast. After modifying `apps/web`, build (`npm run build -w apps/web`), run `node --test tests/*.test.ts`, run the Chrome layout audit (`npm run test:ui:layout`, enforcing WCAG AA `4.5:1` normal / `3.0:1` large text across `dark`, `oled`, `light`, and alternate accent seeds), and inspect rendered screenshots at desktop (`1440x900`), narrow desktop (`1024x768`), tablet (`820x1180`), and mobile (`390x844` & `375x667`) for every surface you touched.
 - **Defensive layout rules:** Put `min-width: 0` on flex/grid containers holding text or `<select>`, set `flex: none` on scrollable list rows, wrap dense action bars (`flex-wrap: wrap` with `>= 8px` gaps), keep mobile slide-over drawers cleanly bounded at `left: 0` above `--z-backdrop`, use opaque `--muted` text + `<Tag>` instead of `opacity < 1` on non-disabled dimmed states, and never place `text-transform: uppercase` on wrappers containing body copy or forms.
+
+## Engineering Quality & Reliability Contract
+- **CI architectural contract guards (mandatory — do not bypass):**
+  - `apps/server/test/lifecycle-hooks.test.ts` — every stateful runtime/session/tunnel/worker manager instantiated in `apps/server/src/app.ts` must tear down cleanly in `onClose`, both drain passes of `beforeRestore`, and `offboardLiveMemberWork` (manual removal + SCIM).
+  - `apps/server/test/safe-spawn-guard.test.ts` — forbids `shell: true`, `exec`/`execSync`, and `!child.killed` inside `setTimeout` `SIGKILL` escalation timers across `apps/server/src/`, and enforces an explicit audited allowlist for `node:child_process` imports.
+  - `apps/server/test/rate-limit-coverage.test.ts` — requires explicit per-route rate limiting on new mutating `/api/admin/*` endpoints and cache-bypassing read probes (`?fresh=1` / `?refresh=1` / `?force=1`).
+  - `apps/server/test/sql-owner-predicates.test.ts` & `apps/server/test/route-manifest.test.ts` — tenant/owner SQL isolation and explicit route manifest tracking.
+  - `tests/file-size-budget.test.ts` — new source files under `apps/server/src`, `apps/web/src`, and `packages/shared/src` must be `<= 600` lines; legacy files are ratcheted to their ceiling so monoliths only shrink over time.
+- **Small-PR & modular discipline:** Keep PRs single-purpose and easy to review. Extract cohesive `<= 600`-line modules instead of appending to monoliths (`Settings.tsx`, `Chat.tsx`, `App.tsx`, `routes/chat.ts`, `routes/mcp.ts`).
+- **Explicit state machines over ad-hoc booleans:** Model multi-step async flows (tunnels, connection recovery, worker lifecycles, OAuth/reauth flows) with discriminated unions (e.g., `'ok' | 'auth_required' | 'unreachable'`) and generation tokens so `start()`/`stop()` races and infinite retry loops are structurally impossible.
+- **Failing-first TDD:** Write a failing unit or integration test that reproduces the bug or specifies the new contract BEFORE writing the fix, then confirm it turns green.
+- **Click-through E2E & visual verification:** Whenever UI flows change, verify interactive end-to-end flows (`npm run test:smoke:ui` and `npm run test:ui:layout` — plus real click-through validation/modal/search assertions) alongside unit tests.
+- **Pre-release adversarial audit:** Before tagging any `v0.X.0` release, run the read-only adversarial audit rubric in [`docs/RELEASE-AUDIT-PROMPT.md`](docs/RELEASE-AUDIT-PROMPT.md) on a clean checkout against ephemeral temp DB/ports.
 
 ## Security & Secret Hygiene
 - Never commit `.env`, `.p12`, `.pfx`, `.key`, `INSTANCE_SECRET_KEY`, `TAURI_SIGNING_PRIVATE_KEY`, SCIM bearer tokens, or provider API keys.
