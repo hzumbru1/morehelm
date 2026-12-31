@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Icon, Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/index.js'
+import { Banner, Button, Icon, Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/index.js'
 import {
   listMcpServers,
   listOrgPlugins,
@@ -14,6 +14,7 @@ import { McpExtensionsGallery } from './McpExtensionsGallery.js'
 import { OAuthConnectorsPanel } from './OAuthConnectorsPanel.js'
 import { OrgImportDialog } from './OrgImportDialog.js'
 import { OrgPlugins, OrgSkills } from './OrgSkillsPlugins.js'
+import { UnifiedPluginInstaller } from './UnifiedPluginInstaller.js'
 import { WebSearchPanel } from './WebSearchPanel.js'
 
 export interface AppsToolsProps {
@@ -68,6 +69,8 @@ export function AppsTools({
   // Turning a server on or off changes what each computer holds, and the other way round.
   const [changes, setChanges] = useState(0)
   const [importing, setImporting] = useState<OrgImportRequest | null>(null)
+  const [installerOpen, setInstallerOpen] = useState(false)
+  const [installerNotice, setInstallerNotice] = useState('')
   // A `.mcpb` file read from a release link gets the same review as one from disk.
   const [linkedMcpbFile, setLinkedMcpbFile] = useState<File | null>(null)
   const [counts, setCounts] = useState<ToolCounts>({
@@ -111,77 +114,141 @@ export function AppsTools({
   const checkLink = (url: string) => setImporting({ url })
 
   return (
-    <>
-    <Tabs value={tab} onValueChange={(next) => selectTab(next as ToolsSubTab)} className="settings-subtabs">
-      <TabsList className="settings-subtabs-list" aria-label="Apps and tools">
-        <TabsTrigger value="apps" onClick={() => selectTab('apps')}>
-          <Icon name="grid" size={14} />
-          <span>Apps</span>
-          {counts.apps !== null ? <span className="settings-tab-count">{counts.apps}</span> : null}
-        </TabsTrigger>
-        <TabsTrigger value="mcp" onClick={() => selectTab('mcp')}>
-          <Icon name="plug" size={14} />
-          <span>MCP servers</span>
-          {counts.mcp !== null ? <span className="settings-tab-count">{counts.mcp}</span> : null}
-        </TabsTrigger>
-        <TabsTrigger value="skills" onClick={() => selectTab('skills')}>
-          <Icon name="sparkles" size={14} />
-          <span>Skills</span>
-          {counts.skills !== null ? <span className="settings-tab-count">{counts.skills}</span> : null}
-        </TabsTrigger>
-        <TabsTrigger value="plugins" onClick={() => selectTab('plugins')}>
-          <Icon name="package" size={14} />
-          <span>Plugins</span>
-          {counts.plugins !== null ? <span className="settings-tab-count">{counts.plugins}</span> : null}
-        </TabsTrigger>
-      </TabsList>
-      <TabsContent value="apps" className="settings-stack" key={`apps:${refreshKey}`}>
-        <div id="tools-apps" className="settings-anchor">
-          <OAuthConnectorsPanel canManageOrg={canManage} onChanged={changed} />
+    <div className="settings-stack">
+      {canManage ? (
+        <div className="plugin-tools-topbar">
+          <p className="plugin-tools-topbar-copy">
+            Install any GitHub plugin, Remote MCP URL, Claude/Cursor/VS Code JSON snippet, or .mcpb
+            bundle in one place.
+          </p>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              setInstallerNotice('')
+              setInstallerOpen(true)
+            }}
+          >
+            <Icon name="plus" size={14} />
+            <span>Add plugin or connector</span>
+          </Button>
         </div>
-        <div id="tools-activepieces" className="settings-anchor">
-          <ActivepiecesPanel canManageOrg={canManage} />
-        </div>
-        <div id="tools-web-search" className="settings-anchor">
-          <WebSearchPanel canManageOrg={canManage} />
-        </div>
-      </TabsContent>
-      <TabsContent value="mcp" className="settings-stack">
-        <McpExtensionsGallery
-          currentUserId={currentUserId}
-          canManageAllowlist={canManage}
-          refreshKey={key}
-          stagedMcpbFile={linkedMcpbFile ?? stagedMcpbFile}
-          onStagedMcpbConsumed={linkedMcpbFile ? () => setLinkedMcpbFile(null) : onStagedMcpbConsumed}
-          onChanged={changed}
+      ) : null}
+
+      {installerNotice ? (
+        <Banner
+          tone="ok"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => setInstallerNotice('')}>
+              Dismiss
+            </Button>
+          }
+        >
+          {installerNotice}
+        </Banner>
+      ) : null}
+
+      <Tabs
+        value={tab}
+        onValueChange={(next) => selectTab(next as ToolsSubTab)}
+        className="settings-subtabs"
+      >
+        <TabsList className="settings-subtabs-list" aria-label="Apps and tools">
+          <TabsTrigger value="apps" onClick={() => selectTab('apps')}>
+            <Icon name="grid" size={14} />
+            <span>Apps</span>
+            {counts.apps !== null ? <span className="settings-tab-count">{counts.apps}</span> : null}
+          </TabsTrigger>
+          <TabsTrigger value="mcp" onClick={() => selectTab('mcp')}>
+            <Icon name="plug" size={14} />
+            <span>MCP servers</span>
+            {counts.mcp !== null ? <span className="settings-tab-count">{counts.mcp}</span> : null}
+          </TabsTrigger>
+          <TabsTrigger value="skills" onClick={() => selectTab('skills')}>
+            <Icon name="sparkles" size={14} />
+            <span>Skills</span>
+            {counts.skills !== null ? (
+              <span className="settings-tab-count">{counts.skills}</span>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger value="plugins" onClick={() => selectTab('plugins')}>
+            <Icon name="package" size={14} />
+            <span>Plugins</span>
+            {counts.plugins !== null ? (
+              <span className="settings-tab-count">{counts.plugins}</span>
+            ) : null}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="apps" className="settings-stack" key={`apps:${refreshKey}`}>
+          <div id="tools-apps" className="settings-anchor">
+            <OAuthConnectorsPanel canManageOrg={canManage} onChanged={changed} />
+          </div>
+          <div id="tools-activepieces" className="settings-anchor">
+            <ActivepiecesPanel canManageOrg={canManage} />
+          </div>
+          <div id="tools-web-search" className="settings-anchor">
+            <WebSearchPanel canManageOrg={canManage} />
+          </div>
+        </TabsContent>
+        <TabsContent value="mcp" className="settings-stack">
+          <McpExtensionsGallery
+            currentUserId={currentUserId}
+            canManageAllowlist={canManage}
+            refreshKey={key}
+            stagedMcpbFile={linkedMcpbFile ?? stagedMcpbFile}
+            onStagedMcpbConsumed={
+              linkedMcpbFile ? () => setLinkedMcpbFile(null) : onStagedMcpbConsumed
+            }
+            onChanged={changed}
+          />
+          <McpDeviceSync currentUserId={currentUserId} refreshKey={key} onChanged={changed} />
+        </TabsContent>
+        <TabsContent value="skills" className="settings-stack">
+          {canManage ? <AddFromLink onCheck={checkLink} /> : null}
+          <div id="tools-skills" className="settings-anchor">
+            <OrgSkills
+              key={key}
+              canManage={canManage}
+              onCheckLink={checkLink}
+              onMakeSkill={onMakeSkill}
+            />
+          </div>
+        </TabsContent>
+        <TabsContent value="plugins" className="settings-stack">
+          {canManage ? <AddFromLink onCheck={checkLink} /> : null}
+          <div id="tools-plugins" className="settings-anchor">
+            <OrgPlugins key={key} canManage={canManage} onCheckLink={checkLink} />
+          </div>
+        </TabsContent>
+      </Tabs>
+
+      {canManage ? (
+        <UnifiedPluginInstaller
+          open={installerOpen}
+          onOpenChange={setInstallerOpen}
+          onCheckLink={checkLink}
+          onInstalled={(message, options) => {
+            setInstallerNotice(message)
+            changed()
+            if (options?.openMcpTab) {
+              selectTab('mcp')
+            }
+          }}
         />
-        <McpDeviceSync currentUserId={currentUserId} refreshKey={key} onChanged={changed} />
-      </TabsContent>
-      <TabsContent value="skills" className="settings-stack">
-        {canManage ? <AddFromLink onCheck={checkLink} /> : null}
-        <div id="tools-skills" className="settings-anchor">
-          <OrgSkills key={key} canManage={canManage} onCheckLink={checkLink} onMakeSkill={onMakeSkill} />
-        </div>
-      </TabsContent>
-      <TabsContent value="plugins" className="settings-stack">
-        {canManage ? <AddFromLink onCheck={checkLink} /> : null}
-        <div id="tools-plugins" className="settings-anchor">
-          <OrgPlugins key={key} canManage={canManage} onCheckLink={checkLink} />
-        </div>
-      </TabsContent>
-    </Tabs>
-    {importing ? (
-      <OrgImportDialog
-        request={importing}
-        onClose={() => setImporting(null)}
-        onAdded={changed}
-        onMcpbFile={(file) => {
-          setImporting(null)
-          setLinkedMcpbFile(file)
-          selectTab('mcp')
-        }}
-      />
-    ) : null}
-    </>
+      ) : null}
+
+      {importing ? (
+        <OrgImportDialog
+          request={importing}
+          onClose={() => setImporting(null)}
+          onAdded={changed}
+          onMcpbFile={(file) => {
+            setImporting(null)
+            setLinkedMcpbFile(file)
+            selectTab('mcp')
+          }}
+        />
+      ) : null}
+    </div>
   )
 }

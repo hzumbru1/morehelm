@@ -9,7 +9,7 @@ export interface BrandIconProps {
   fallback?: BrandIconKey
   /** Icon width and height in pixels (default 18). */
   size?: number
-  /** Render inside a sharp 0px framed tile container. */
+  /** Render inside a framed tile container. */
   framed?: boolean
   /** Optional extra class name(s). */
   className?: string
@@ -17,9 +17,26 @@ export interface BrandIconProps {
 
 const OPENAI_ROTATIONS = [0, 60, 120, 180, 240, 300] as const
 
-type ExtraRemoteMcpIconKey = 'figma' | 'atlassian' | 'sentry' | 'stripe'
+export type ExtraCatalogIconKey =
+  | 'figma'
+  | 'atlassian'
+  | 'sentry'
+  | 'stripe'
+  | 'cloudflare'
+  | 'supabase'
+  | 'vercel'
+  | 'postgres'
+  | 'sqlite'
+  | 'home-assistant'
+  | 'playwright'
+  | 'fetch'
+  | 'memory'
+  | 'thinking'
+  | 'context7'
+  | 'huggingface'
+  | 'solidworks'
 
-function resolveExtraRemoteMcpIconKey(name: string): ExtraRemoteMcpIconKey | null {
+export function resolveExtraCatalogIconKey(name: string): ExtraCatalogIconKey | null {
   const raw = name.trim().toLowerCase()
   if (!raw) return null
   if (raw.includes('figma')) return 'figma'
@@ -28,10 +45,29 @@ function resolveExtraRemoteMcpIconKey(name: string): ExtraRemoteMcpIconKey | nul
   }
   if (raw.includes('sentry')) return 'sentry'
   if (raw.includes('stripe')) return 'stripe'
+  if (raw.includes('cloudflare')) return 'cloudflare'
+  if (raw.includes('supabase')) return 'supabase'
+  if (raw.includes('vercel')) return 'vercel'
+  if (raw.includes('postgres')) return 'postgres'
+  if (raw.includes('sqlite')) return 'sqlite'
+  if (raw.includes('home-assistant') || raw.includes('home assistant')) return 'home-assistant'
+  if (raw.includes('playwright')) return 'playwright'
+  if (raw === 'fetch' || raw.includes('web pages') || raw.includes('web-pages') || raw.includes('server-fetch')) {
+    return 'fetch'
+  }
+  if (raw === 'memory' || raw.includes('server-memory')) return 'memory'
+  if (raw.includes('sequential-thinking') || raw.includes('thinking') || raw.includes('step-by-step')) {
+    return 'thinking'
+  }
+  if (raw.includes('context7')) return 'context7'
+  if (raw.includes('huggingface') || raw.includes('hugging face')) return 'huggingface'
+  if (raw.includes('solidworks') || raw.includes('cad-bridge') || raw.includes('cad bridge')) {
+    return 'solidworks'
+  }
   return null
 }
 
-function renderExtraRemoteMcpGlyph(icon: ExtraRemoteMcpIconKey) {
+function renderExtraCatalogGlyph(icon: ExtraCatalogIconKey) {
   switch (icon) {
     case 'figma':
       return (
@@ -69,6 +105,113 @@ function renderExtraRemoteMcpGlyph(icon: ExtraRemoteMcpIconKey) {
           <path d="M5 7.2 19 4.2v3.6L5 10.8z" />
           <path d="M5 13.2 19 10.2v3.6L5 16.8z" />
           <path d="M5 18.4 14.5 16.4v3.4L5 21.8z" />
+        </g>
+      )
+    case 'cloudflare':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6.8 17.5h10.8a3.2 3.2 0 0 0 .4-6.38A5 5 0 0 0 8.3 9.5a3.7 3.7 0 0 0-1.5 8z" />
+          <path d="M16.2 7.2l2.3-1.4M18.4 9.5h2.6" strokeWidth="1.5" />
+        </g>
+      )
+    case 'supabase':
+      return (
+        <path
+          fill="currentColor"
+          d="M13.3 2.8c.5-.6 1.5-.2 1.5.6v7.1h5.1c.9 0 1.4 1 .8 1.7l-9.9 9.6c-.5.6-1.5.2-1.5-.6v-7.1H4.2c-.9 0-1.4-1-.8-1.7z"
+        />
+      )
+    case 'vercel':
+      return <path fill="currentColor" d="M12 4.2 21 19.6H3z" />
+    case 'postgres':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M7.2 14.5V8.6a4.8 4.8 0 0 1 9.6 0v3.9c0 2.5-1.4 4.2-3.3 4.7" />
+          <path d="M7.2 8.8C5 8.8 3.6 10.5 3.6 12.6c0 1.8 1.2 3 2.8 3" />
+          <path d="M16.8 8.8c2.2 0 3.6 1.7 3.6 3.8 0 1.8-1.2 3-2.8 3" />
+          <path d="M11.6 13.5v4.3c0 1.4.8 2.4 2.1 2.4 1.1 0 1.9-.7 1.9-1.8" />
+          <circle cx="10.2" cy="10.4" r="0.9" fill="currentColor" stroke="none" />
+        </g>
+      )
+    case 'sqlite':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <ellipse cx="10.4" cy="6.2" rx="5.8" ry="2.3" />
+          <path d="M4.6 6.2v11.4c0 1.3 2.6 2.3 5.8 2.3 1.3 0 2.5-.2 3.5-.6" />
+          <path d="M4.6 11.8c0 1.2 2.4 2.2 5.4 2.3" />
+          <path d="M16.2 6.2v4.3" />
+          <path d="M18.8 11.2 13.8 19.6l4.6-2.4 2.1-4.2z" fill="currentColor" stroke="none" />
+        </g>
+      )
+    case 'home-assistant':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3.5 11.2 12 4l8.5 7.2" />
+          <path d="M5.5 9.8V19.5h13V9.8" />
+          <path d="M12 19.5v-6.8M12 15.8l-3-2.5M12 14.2l3-2.5" />
+          <circle cx="12" cy="11.2" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="8.6" cy="12.8" r="1.1" fill="currentColor" stroke="none" />
+          <circle cx="15.4" cy="11.2" r="1.1" fill="currentColor" stroke="none" />
+        </g>
+      )
+    case 'playwright':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 6.5c2.2-1 5.2-1 7.4 0v5.1c0 2.4-1.6 4.4-3.7 4.9C5.6 16 4 14 4 11.6z" />
+          <path d="M6.4 9.8h1M8.8 9.8h1M6.4 12.6c.8.6 1.8.6 2.6 0" />
+          <path d="M12.6 8.2c2.2-1 5.2-1 7.4 0v5.1c0 2.4-1.6 4.4-3.7 4.9-2.1-.5-3.7-2.5-3.7-4.9z" />
+          <path d="M15 11.6h1M17.4 11.6h1M15 14.5c.8.6 1.8.6 2.6 0" />
+        </g>
+      )
+    case 'fetch':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="11" cy="12" r="7.5" />
+          <path d="M3.8 12h14.4M11 4.5a11 11 0 0 1 0 15M11 4.5a11 11 0 0 0 0 15" />
+          <path d="M17.5 16.5l3 3M20.5 16.5v3h-3" />
+        </g>
+      )
+    case 'memory':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="6.2" r="2.2" />
+          <circle cx="6.2" cy="16.5" r="2.2" />
+          <circle cx="17.8" cy="16.5" r="2.2" />
+          <circle cx="12" cy="12.2" r="1.6" fill="currentColor" stroke="none" />
+          <path d="M12 8.4v2.2M10.7 13.1l-3 2M13.3 13.1l3 2M8.4 16.5h7.2" />
+        </g>
+      )
+    case 'thinking':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3.5" y="4.5" width="5" height="5" rx="1" />
+          <rect x="9.5" y="9.5" width="5" height="5" rx="1" />
+          <rect x="15.5" y="14.5" width="5" height="5" rx="1" />
+          <path d="M8.5 7h3.5v2.5M14.5 12H18v2.5" />
+        </g>
+      )
+    case 'context7':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4.2 5.2h15.6v13.6H4.2z" />
+          <path d="M9.2 8.6h5.8l-3.6 7" />
+        </g>
+      )
+    case 'huggingface':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="11.6" r="7.4" />
+          <circle cx="9.4" cy="10.2" r="1" fill="currentColor" stroke="none" />
+          <circle cx="14.6" cy="10.2" r="1" fill="currentColor" stroke="none" />
+          <path d="M9.2 13.4c.8 1.1 2 1.6 2.8 1.6s2-.5 2.8-1.6" />
+          <path d="M5.2 16.8c-.9.7-1.1 1.8-.3 2.5.7.6 1.8.4 2.6-.3M18.8 16.8c.9.7 1.1 1.8.3 2.5-.7.6-1.8.4-2.6-.3" />
+        </g>
+      )
+    case 'solidworks':
+      return (
+        <g fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3.6 19.6 7.8v8.4L12 20.4 4.4 16.2V7.8z" />
+          <path d="M12 12 19.6 7.8M12 12 4.4 7.8M12 12v8.4" />
         </g>
       )
   }
@@ -495,7 +638,7 @@ export function BrandIcon({
   framed = false,
   className,
 }: BrandIconProps) {
-  const extraKey = resolveExtraRemoteMcpIconKey(name)
+  const extraKey = resolveExtraCatalogIconKey(name)
   const key = resolveBrandIconKey(name, fallback)
   const svg = (
     <svg
@@ -506,7 +649,7 @@ export function BrandIcon({
       aria-hidden="true"
       focusable="false"
     >
-      {extraKey ? renderExtraRemoteMcpGlyph(extraKey) : renderBrandGlyph(key)}
+      {extraKey ? renderExtraCatalogGlyph(extraKey) : renderBrandGlyph(key)}
     </svg>
   )
 
