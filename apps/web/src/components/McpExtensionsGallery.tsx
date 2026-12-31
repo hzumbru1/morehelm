@@ -3,9 +3,13 @@ import type { FormEvent } from 'react'
 import type {
   Device,
   DeviceMcpStatus,
+  HostedMcpServerStatus,
+  HostedMcpTestResponse,
   McpBundleStats,
+  McpHostingMode,
   McpImportError,
   McpCheckResult,
+  McpSandboxMode,
   McpServer,
   McpUserConfigField,
   OrgPermitDevice,
@@ -26,12 +30,26 @@ import {
   listMcpServers,
   listUserMcpCredentials,
   previewMcpImport,
-  saveMcpServer,
   syncDeviceMcpServers,
   updateDeviceMcpSelection,
   updateMcpServerDevicePermits,
   uploadMcpServerBundle,
 } from '../api.js'
+import {
+  getHostedMcpStatus,
+  isStandardHubRuntime,
+  listOAuthConnectorApps,
+  registerRemoteOAuthMcp,
+  resolveCatalogHostingDefaults,
+  saveHostedMcpServer,
+  startOAuthConnectorConnect,
+  testHostedMcpServer,
+  type OAuthConnectorSummary,
+} from '../hosted-mcp-api.js'
+import {
+  extractRegisteredConnectorResult,
+  normalizeMcpUrlKey,
+} from '../oauth-setup-links.js'
 import {
   Banner,
   Button,
@@ -81,12 +99,22 @@ interface OwnerDeviceGroup {
 }
 
 function normalizeMcpSlug(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64)
+  let out = ''
+  let prevDash = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!.toLowerCase()
+    const isAlnum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+    if (isAlnum) {
+      out += ch
+      prevDash = false
+    } else if (!prevDash && out.length > 0) {
+      out += '-'
+      prevDash = true
+    }
+    if (out.length >= 64) break
+  }
+  while (out.endsWith('-')) out = out.slice(0, -1)
+  return out
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -171,11 +199,44 @@ function McpCheckReport({ device, check }: { device: string; check: McpCheckResu
   )
 }
 
+/** What the last Hub-hosted test discovered for a hub-hosted MCP worker. */
+function HostedMcpTestReport({ result }: { result: HostedMcpTestResponse | 'busy' | undefined }) {
+  if (!result) return null
+  if (result === 'busy') {
+    return (
+      <p className="muted small settings-zero-margin" role="status">
+        Starting hub worker and discovering tools…
+      </p>
+    )
+  }
+  if (!result.ok) {
+    return (
+      <Banner tone="danger">
+        <span className="settings-break-all">
+          Hub test failed: {result.error || 'Could not start the hub-hosted MCP server. Check that the runtime or required key is available.'}
+        </span>
+      </Banner>
+    )
+  }
+  return (
+    <Banner tone="ok">
+      Hub worker ready ({result.durationMs} ms).{' '}
+      {result.tools.length === 1 ? '1 tool' : `${result.tools.length} tools`}
+      {result.tools.length > 0 ? (
+        <span className="settings-break-all">
+          : {result.tools.map((tool) => tool.name).join(', ')}
+        </span>
+      ) : (
+        '.'
+      )}
+    </Banner>
+  )
+}
+
 /**
- * The workspace's MCP servers, one row each: turn it on for your computer, save
- * your own key and, for owners and admins, edit, delete and limit it to some
- * computers. Admins add servers below the list from the ready-made ones, a
- * `.mcpb` or JSON file, pasted JSON, or a command or address.
+ * The workspace's MCP servers, one row each: turn it on for your computer,
+ * run it self-hosted on the Hub across phones and all devices, save your own
+ * key and, for owners and admins, edit, test, delete, and limit device access.
  */
 export function McpExtensionsGallery({
   currentUserId,
@@ -186,7 +247,9 @@ export function McpExtensionsGallery({
   canManageAllowlist = false,
 }: McpExtensionsGalleryProps) {
   const stagedScopeRadioName = useId()
+  const stagedHostingRadioName = useId()
   const stagedDeviceSearchId = useId()
+  const hostingDialogRadioName = useId()
 
   const [servers, setServers] = useState<McpServer[]>([])
   const [creds, setCreds] = useState<UserMcpCredentialSummary[]>([])
@@ -196,6 +259,23 @@ export function McpExtensionsGallery({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+
+  // Live Hub-hosted status & OAuth connector status
+  const [dockerAvailable, setDockerAvailable] = useState(false)
+  const [hostedServers, setHostedServers] = useState<HostedMcpServerStatus[]>([])
+  const [oauthApps, setOauthApps] = useState<OAuthConnectorSummary[]>([])
+  const [hostedTests, setHostedTests] = useState<
+    Record<string, HostedMcpTestResponse | 'busy'>
+  >({})
+  const [togglingEnabled, setTogglingEnabled] = useState<string | null>(null)
+  const [dcrFallbackItem, setDcrFallbackItem] = useState<StarterCatalogItem | null>(null)
+
+  // Hosting & isolation modal state (for installed local MCP servers)
+  const [hostingServer, setHostingServer] = useState<McpServer | null>(null)
+  const [hostingDraftMode, setHostingDraftMode] = useState<McpHostingMode>('hub')
+  const [hostingDraftSandbox, setHostingDraftSandbox] = useState<McpSandboxMode>('process')
+  const [hostingSaving, setHostingSaving] = useState(false)
+  const [hostingError, setHostingError] = useState('')
 
   // Staged file from either local dropzone upload or desktop OS file handoff.
   const [uploadedFile, setUploadedFile] = useState<File | null>(null)
@@ -208,6 +288,8 @@ export function McpExtensionsGallery({
   const [stagedSaveBusy, setStagedSaveBusy] = useState(false)
   const [stagedForbidden, setStagedForbidden] = useState(false)
   const [stagedError, setStagedError] = useState('')
+  const [stagedHostingMode, setStagedHostingMode] = useState<McpHostingMode>('hub')
+  const [stagedUseDocker, setStagedUseDocker] = useState(false)
   const [stagedScope, setStagedScope] = useState<McpDevicePermitScope>('all')
   const [stagedAllowedDeviceIds, setStagedAllowedDeviceIds] = useState<string[]>([])
   const [stagedDeviceSearch, setStagedDeviceSearch] = useState('')
@@ -243,13 +325,20 @@ export function McpExtensionsGallery({
 
   const reload = useCallback(async () => {
     try {
-      const [srvList, credList, devList] = await Promise.all([
+      const [srvList, credList, devList, hostedStatus, oauthList] = await Promise.all([
         listMcpServers(),
         listUserMcpCredentials(),
         listDevices(),
+        getHostedMcpStatus().catch(() => null),
+        listOAuthConnectorApps().catch(() => []),
       ])
       setServers(canManageAllowlist ? srvList : srvList.filter((s) => s.enabled))
       setCreds(credList)
+      if (hostedStatus) {
+        setDockerAvailable(Boolean(hostedStatus.dockerAvailable))
+        setHostedServers(Array.isArray(hostedStatus.servers) ? hostedStatus.servers : [])
+      }
+      setOauthApps(oauthList)
       const syncable = devList.filter(
         (d) =>
           isOwnedDevice(d, currentUserId) &&
@@ -318,6 +407,8 @@ export function McpExtensionsGallery({
     setStagedIsArchive(false)
     setStagedError('')
     setStagedForbidden(false)
+    setStagedHostingMode('hub')
+    setStagedUseDocker(false)
     setStagedScope('all')
     setStagedAllowedDeviceIds([])
     setStagedDeviceSearch('')
@@ -450,6 +541,8 @@ export function McpExtensionsGallery({
     setStagedIsArchive(false)
     setStagedError('')
     setStagedForbidden(false)
+    setStagedHostingMode('hub')
+    setStagedUseDocker(false)
     setStagedScope('all')
     setStagedAllowedDeviceIds([])
     setStagedDeviceSearch('')
@@ -483,6 +576,9 @@ export function McpExtensionsGallery({
             deviceScope: 'all' as const,
           }
 
+    const stagedSandboxMode: McpSandboxMode =
+      stagedHostingMode === 'hub' && dockerAvailable && stagedUseDocker ? 'docker' : 'process'
+
     for (const item of chosen) {
       try {
         const metaPayload = {
@@ -497,7 +593,7 @@ export function McpExtensionsGallery({
             saveErrors.push({ name: item.slug, message: 'remote MCP entry is missing url' })
             continue
           }
-          await saveMcpServer(item.slug, {
+          await saveHostedMcpServer(item.slug, {
             type: 'remote',
             url: item.entry.url,
             enabled: true,
@@ -511,10 +607,19 @@ export function McpExtensionsGallery({
             saveErrors.push({ name: item.slug, message: 'local MCP entry is missing command' })
             continue
           }
-          await saveMcpServer(item.slug, {
+          const wantsHub = stagedHostingMode === 'hub'
+          const needsPostBundleHubFlip =
+            wantsHub &&
+            stagedIsArchive &&
+            Boolean(stagedArchiveBase64) &&
+            !isStandardHubRuntime(cmd[0])
+
+          await saveHostedMcpServer(item.slug, {
             type: 'local',
             command: cmd,
             enabled: true,
+            hostingMode: needsPostBundleHubFlip ? 'device' : stagedHostingMode,
+            sandboxMode: needsPostBundleHubFlip ? 'process' : stagedSandboxMode,
             ...metaPayload,
             ...scopePayload,
           })
@@ -526,6 +631,12 @@ export function McpExtensionsGallery({
                 archiveBase64: stagedArchiveBase64,
                 filename: activeStagedFile?.name ?? `${item.slug}.mcpb`,
               })
+              if (needsPostBundleHubFlip) {
+                await saveHostedMcpServer(item.slug, {
+                  hostingMode: 'hub',
+                  sandboxMode: stagedSandboxMode,
+                })
+              }
             } catch (bundleErr: unknown) {
               if (bundleErr instanceof ApiError && bundleErr.status === 403) {
                 setStagedForbidden(true)
@@ -559,7 +670,7 @@ export function McpExtensionsGallery({
     }
 
     if (fullyApprovedSlugs.length > 0) {
-      setNotice(`Added ${fullyApprovedSlugs.join(', ')}. Choose Turn on to use it.`)
+      setNotice(`Added ${fullyApprovedSlugs.join(', ')}.`)
       if (saveErrors.length === 0) {
         const wasDesktop = stagedSource === 'desktop'
         setUploadedFile(null)
@@ -568,6 +679,8 @@ export function McpExtensionsGallery({
         setStagedBundleStats(null)
         setStagedArchiveBase64(null)
         setStagedIsArchive(false)
+        setStagedHostingMode('hub')
+        setStagedUseDocker(false)
         setStagedScope('all')
         setStagedAllowedDeviceIds([])
         setStagedDeviceSearch('')
@@ -592,6 +705,44 @@ export function McpExtensionsGallery({
     setError('')
     setNotice('')
     void loadPermitDevices()
+  }
+
+  function openHostingDialog(server: McpServer) {
+    if (!canManageAllowlist || server.type !== 'local') return
+    setHostingServer(server)
+    setHostingDraftMode(server.hostingMode === 'hub' ? 'hub' : 'device')
+    setHostingDraftSandbox(server.sandboxMode === 'docker' ? 'docker' : 'process')
+    setHostingError('')
+    setError('')
+    setNotice('')
+  }
+
+  async function handleSaveHosting(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!hostingServer || hostingSaving) return
+    setHostingSaving(true)
+    setHostingError('')
+    const nextSandbox: McpSandboxMode =
+      hostingDraftMode === 'hub' && dockerAvailable && hostingDraftSandbox === 'docker'
+        ? 'docker'
+        : 'process'
+    try {
+      await saveHostedMcpServer(hostingServer.name, {
+        hostingMode: hostingDraftMode,
+        sandboxMode: nextSandbox,
+      })
+      const label = hostingServer.displayName ?? hostingServer.name
+      setHostingServer(null)
+      await handleSaved(
+        hostingDraftMode === 'hub'
+          ? `${label} now runs self-hosted on the Hub (${nextSandbox === 'docker' ? 'Docker' : 'Process'}) across all devices and phones.`
+          : `${label} now runs on paired computers.`,
+      )
+    } catch (err: unknown) {
+      setHostingError(errorMessage(err))
+    } finally {
+      setHostingSaving(false)
+    }
   }
 
   async function handleSaveDevicePermits(scope: McpDevicePermitScope, deviceIds: string[]) {
@@ -621,25 +772,110 @@ export function McpExtensionsGallery({
     }
   }
 
-  async function handleAddStarter({ mcp, name, description }: StarterCatalogItem) {
+  async function handleAddStarter(item: StarterCatalogItem) {
+    const { mcp, name, description } = item
+    const hostingDefaults = resolveCatalogHostingDefaults(item)
     setStarterBusySlug(mcp.slug)
     setError('')
     setNotice('')
+    setDcrFallbackItem(null)
     try {
-      await saveMcpServer(mcp.slug, {
+      await saveHostedMcpServer(mcp.slug, {
         ...(mcp.type === 'remote'
           ? { type: 'remote' as const, url: mcp.url }
           : { type: 'local' as const, command: [mcp.command, ...mcp.args] }),
         enabled: true,
         displayName: name,
         description,
+        ...hostingDefaults,
         ...(mcp.userConfig ? { userConfig: mcp.userConfig } : {}),
       })
-      await handleSaved(`Added ${name}. Choose Turn on to use it.`)
+      await handleSaved(
+        hostingDefaults.hostingMode === 'hub'
+          ? `Added ${name} self-hosted on the Hub. Ready to use on phones and all devices.`
+          : `Added ${name}. Choose Turn on to use it.`,
+      )
     } catch (err: unknown) {
       setError(errorMessage(err))
     } finally {
       setStarterBusySlug(null)
+    }
+  }
+
+  async function handleConnectOAuthStarter(item: StarterCatalogItem) {
+    if (item.mcp.type !== 'remote') return
+    setStarterBusySlug(item.mcp.slug)
+    setError('')
+    setNotice('')
+    setDcrFallbackItem(null)
+    try {
+      const urlKey = normalizeMcpUrlKey(item.mcp.url)
+      const existingApp = oauthApps.find(
+        (app) => app.mcpUrl && normalizeMcpUrlKey(app.mcpUrl) === urlKey,
+      )
+      let appId = existingApp?.id ?? null
+      if (!appId) {
+        const registered = await registerRemoteOAuthMcp({
+          mcpUrl: item.mcp.url,
+          name: item.name,
+          slug: item.mcp.slug,
+        })
+        appId = extractRegisteredConnectorResult(registered).appId
+      }
+      if (appId) {
+        const { authorizeUrl } = await startOAuthConnectorConnect(appId)
+        const parsedAuth = new URL(authorizeUrl)
+        if (parsedAuth.protocol !== 'https:' && parsedAuth.protocol !== 'http:') {
+          throw new Error('Server returned an invalid OAuth authorization URL.')
+        }
+        window.location.assign(parsedAuth.toString())
+        return
+      }
+      await handleSaved(`Registered ${item.name}. Choose Sign in under Apps to finish connecting.`)
+    } catch (err: unknown) {
+      setDcrFallbackItem(item)
+      setError(
+        `Could not start 1-click OAuth for ${item.name}: ${errorMessage(err)}. You can still add it as a Remote MCP server.`,
+      )
+    } finally {
+      setStarterBusySlug(null)
+    }
+  }
+
+  async function handleTestHosted(server: McpServer) {
+    setHostedTests((prev) => ({ ...prev, [server.name]: 'busy' }))
+    let result: HostedMcpTestResponse
+    try {
+      result = await testHostedMcpServer(server.name)
+    } catch (err: unknown) {
+      result = { ok: false, tools: [], durationMs: 0, error: errorMessage(err) }
+    }
+    setHostedTests((prev) => ({ ...prev, [server.name]: result }))
+    // Refresh live worker state after testing.
+    void getHostedMcpStatus()
+      .then((status) => {
+        setDockerAvailable(Boolean(status.dockerAvailable))
+        setHostedServers(Array.isArray(status.servers) ? status.servers : [])
+      })
+      .catch(() => {})
+  }
+
+  async function handleToggleHubEnabled(server: McpServer, nextEnabled: boolean) {
+    if (!canManageAllowlist || togglingEnabled !== null) return
+    setTogglingEnabled(server.name)
+    setError('')
+    setNotice('')
+    try {
+      await saveHostedMcpServer(server.name, { enabled: nextEnabled })
+      await handleSaved(
+        nextEnabled
+          ? `${server.displayName ?? server.name} is enabled on the Hub.`
+          : `${server.displayName ?? server.name} is paused on the Hub.`,
+      )
+    } catch (err: unknown) {
+      setError(errorMessage(err))
+    } finally {
+      setTogglingEnabled(null)
     }
   }
 
@@ -708,6 +944,31 @@ export function McpExtensionsGallery({
     () => new Set(servers.map((server) => server.name)),
     [servers],
   )
+
+  const hostedByName = useMemo(
+    () => new Map(hostedServers.map((item) => [item.name, item])),
+    [hostedServers],
+  )
+
+  const connectedOAuthUrls = useMemo(() => {
+    const urls = new Set<string>()
+    for (const app of oauthApps) {
+      if (app.mcpUrl && app.connection?.connected) {
+        urls.add(normalizeMcpUrlKey(app.mcpUrl))
+      }
+    }
+    return urls
+  }, [oauthApps])
+
+  const registeredOAuthUrls = useMemo(() => {
+    const urls = new Set<string>()
+    for (const app of oauthApps) {
+      if (app.mcpUrl) {
+        urls.add(normalizeMcpUrlKey(app.mcpUrl))
+      }
+    }
+    return urls
+  }, [oauthApps])
 
   const sortedPermitDevices = useMemo(
     () => [...permitDevices].sort(comparePermitDevices),
@@ -834,9 +1095,7 @@ export function McpExtensionsGallery({
       } else if (skippedEntry) {
         setModalError(`Saved, but ${activeDevice.name} did not take it: ${skippedEntry.reason}`)
       } else {
-        setNotice(
-          `${displayName} is on for ${activeDevice.name}.`,
-        )
+        setNotice(`${displayName} is on for ${activeDevice.name}.`)
         setActiveServer(null)
         setFieldValues({})
       }
@@ -863,21 +1122,26 @@ export function McpExtensionsGallery({
     stagedAllowedSet.has(device.id),
   )
 
+  const hasLocalStagedEntry = stagedEntries.some((item) => item.entry.type === 'local')
+
   return (
     <SettingsGroup
       id="tools-mcp"
       icon="plug"
       title="MCP servers"
-      description="Extra tools for agents on your computers."
+      description="Extra tools for agents — self-hosted on the Hub across phones & all devices, or synced to paired computers."
       hint={
-        <Hint text="Turn a server on for your paired computer, or select it in a single chat under Tools. Workspace admins manage the allowlist and device access." />
+        <Hint text="Hub-hosted MCP servers run directly on the MoreHelm hub so they work on phones and every device automatically. Device-hosted servers sync to your paired computer." />
       }
       actions={
         canManageAllowlist ? (
           <Button
             variant={servers.length === 0 ? 'primary' : 'secondary'}
             size="sm"
-            onClick={() => setAdding(true)}
+            onClick={() => {
+              setDcrFallbackItem(null)
+              setAdding(true)
+            }}
           >
             <Icon name="plus" size={14} />
             <span>Add MCP servers</span>
@@ -885,7 +1149,25 @@ export function McpExtensionsGallery({
         ) : null
       }
     >
-      {error ? <Banner tone="danger">{error}</Banner> : null}
+      {error ? (
+        <Banner
+          tone="danger"
+          action={
+            dcrFallbackItem ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={starterBusySlug !== null}
+                onClick={() => void handleAddStarter(dcrFallbackItem)}
+              >
+                Add as Remote MCP instead
+              </Button>
+            ) : undefined
+          }
+        >
+          {error}
+        </Banner>
+      ) : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
       {pendingKeyDevices.length > 0 ? (
@@ -916,7 +1198,8 @@ export function McpExtensionsGallery({
 
       {!loading && devices.length === 0 ? (
         <Banner tone="accent">
-          Connect a computer under Devices to turn these on for it.
+          Connect a computer under Devices to run device-local MCP servers. Hub-hosted and cloud
+          plugins work immediately across phones and all devices.
         </Banner>
       ) : null}
 
@@ -927,7 +1210,7 @@ export function McpExtensionsGallery({
           title="No MCP servers yet"
           description={
             canManageAllowlist
-              ? 'Add ready-made starters for Files, GitHub, and Browser, or drop an .mcpb bundle.'
+              ? 'Add 1-click cloud OAuth apps, self-hosted Hub plugins, or drop an .mcpb bundle.'
               : 'An owner or admin adds MCP servers, and then they appear here.'
           }
         />
@@ -936,6 +1219,10 @@ export function McpExtensionsGallery({
           {servers.map((server) => {
             const cred = creds.find((c) => c.serverName === server.name)
             const hasPersonal = Boolean(cred && (cred.hasEnvironment || cred.hasHeaders))
+            const isHubHosted = server.type === 'local' && server.hostingMode === 'hub'
+            const hostedStatus = isHubHosted ? hostedByName.get(server.name) : undefined
+            const hostedTestResult = isHubHosted ? hostedTests[server.name] : undefined
+
             const devStatus = activeDeviceStatuses.find((s) => s.name === server.name)
             const devicePermitted = isServerPermittedOnDevice(server, activeDevice?.id, devStatus)
             const isActiveOnDevice = Boolean(
@@ -955,7 +1242,29 @@ export function McpExtensionsGallery({
             const checkKey = activeDevice ? `${activeDevice.id}:${server.name}` : ''
             const checkResult = checkKey ? checks[checkKey] : undefined
 
-            const statusNode = (
+            const statusNode = isHubHosted ? (
+              <span className="settings-inline-row">
+                {!server.enabled ? (
+                  <StatusDot state="offline" label="Disabled" />
+                ) : hostedStatus?.state === 'running' ? (
+                  <StatusDot
+                    state="ready"
+                    label={`Running · ${hostedStatus.toolCount} ${
+                      hostedStatus.toolCount === 1 ? 'tool' : 'tools'
+                    }`}
+                  />
+                ) : hostedStatus?.state === 'error' ? (
+                  <StatusDot state="offline" label="Error" />
+                ) : needsKey ? (
+                  <StatusDot state="waiting" label="Needs your key" />
+                ) : (
+                  <StatusDot state="idle" label="Stopped" />
+                )}
+                <Tag tone="accent">Self-hosted on Hub</Tag>
+                <Tag tone="neutral">{server.sandboxMode === 'docker' ? 'Docker' : 'Process'}</Tag>
+                {hasPersonal ? <Tag tone="ok">Key saved</Tag> : null}
+              </span>
+            ) : (
               <span className="settings-inline-row">
                 {!server.enabled ? (
                   <StatusDot state="offline" label="Disabled" />
@@ -978,7 +1287,29 @@ export function McpExtensionsGallery({
               </span>
             )
 
-            const primaryCta = needsKey ? (
+            const primaryCta = isHubHosted ? (
+              <>
+                {needsKey ? (
+                  <Button variant="primary" size="sm" onClick={() => setKeyServer(server)}>
+                    Your key
+                  </Button>
+                ) : null}
+                {canManageAllowlist ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!server.enabled || hostedTestResult === 'busy'}
+                    onClick={() => void handleTestHosted(server)}
+                  >
+                    {hostedTestResult === 'busy' ? 'Testing…' : 'Test'}
+                  </Button>
+                ) : !needsKey ? (
+                  <Button variant="secondary" size="sm" onClick={() => setKeyServer(server)}>
+                    Configure
+                  </Button>
+                ) : null}
+              </>
+            ) : needsKey ? (
               <Button variant="primary" size="sm" onClick={() => setKeyServer(server)}>
                 Your key
               </Button>
@@ -997,6 +1328,22 @@ export function McpExtensionsGallery({
               </Button>
             )
 
+            const rowTone = !server.enabled
+              ? 'warn'
+              : isHubHosted
+                ? hostedStatus?.state === 'error'
+                  ? 'danger'
+                  : hostedStatus?.state === 'running'
+                    ? 'ok'
+                    : needsKey
+                      ? 'warn'
+                      : 'default'
+                : isActiveOnDevice
+                  ? 'ok'
+                  : needsKey
+                    ? 'warn'
+                    : 'default'
+
             return (
               <div key={server.name} className="mcp-server-entry">
                 <SettingsItemRow
@@ -1010,33 +1357,38 @@ export function McpExtensionsGallery({
                   title={displayName}
                   status={statusNode}
                   detail={server.description || undefined}
-                  active={isActiveOnDevice}
-                  tone={
-                    !server.enabled
-                      ? 'warn'
-                      : isActiveOnDevice
-                        ? 'ok'
-                        : needsKey
-                          ? 'warn'
-                          : 'default'
-                  }
+                  active={isHubHosted ? hostedStatus?.state === 'running' : isActiveOnDevice}
+                  tone={rowTone}
                   control={
                     <>
-                      <Switch
-                        checked={isActiveOnDevice}
-                        ariaLabel={`Enable ${displayName}`}
-                        disabled={
-                          !activeDevice ||
-                          !devicePermitted ||
-                          !server.enabled ||
-                          turningOff !== null
-                        }
-                        onCheckedChange={(checked) => {
-                          if (!activeDevice) return
-                          if (checked) openEnableModal(server)
-                          else void handleTurnOff(server, activeDevice)
-                        }}
-                      />
+                      {isHubHosted ? (
+                        canManageAllowlist ? (
+                          <Switch
+                            checked={server.enabled}
+                            ariaLabel={`Enable ${displayName} on Hub`}
+                            disabled={togglingEnabled !== null}
+                            onCheckedChange={(checked) =>
+                              void handleToggleHubEnabled(server, checked)
+                            }
+                          />
+                        ) : null
+                      ) : (
+                        <Switch
+                          checked={isActiveOnDevice}
+                          ariaLabel={`Enable ${displayName}`}
+                          disabled={
+                            !activeDevice ||
+                            !devicePermitted ||
+                            !server.enabled ||
+                            turningOff !== null
+                          }
+                          onCheckedChange={(checked) => {
+                            if (!activeDevice) return
+                            if (checked) openEnableModal(server)
+                            else void handleTurnOff(server, activeDevice)
+                          }}
+                        />
+                      )}
                       {primaryCta}
                     </>
                   }
@@ -1054,7 +1406,15 @@ export function McpExtensionsGallery({
                         </Button>
                       }
                     >
-                      {!server.hasBundle ? (
+                      {isHubHosted && canManageAllowlist ? (
+                        <DropdownMenuItem
+                          disabled={!server.enabled || hostedTestResult === 'busy'}
+                          onClick={() => void handleTestHosted(server)}
+                        >
+                          <Icon name="activity" size={14} />
+                          <span>Test on Hub</span>
+                        </DropdownMenuItem>
+                      ) : !isHubHosted && !server.hasBundle ? (
                         <DropdownMenuItem
                           disabled={
                             !activeDevice ||
@@ -1078,6 +1438,12 @@ export function McpExtensionsGallery({
                       </DropdownMenuItem>
                       {canManageAllowlist ? (
                         <>
+                          {server.type === 'local' ? (
+                            <DropdownMenuItem onClick={() => openHostingDialog(server)}>
+                              <Icon name="server" size={14} />
+                              <span>Hosting &amp; isolation…</span>
+                            </DropdownMenuItem>
+                          ) : null}
                           <DropdownMenuItem onClick={() => openPermitsDialog(server)}>
                             <Icon name="laptop" size={14} />
                             <span>Device access…</span>
@@ -1125,7 +1491,17 @@ export function McpExtensionsGallery({
                   </Banner>
                 ) : null}
 
-                {activeDevice && confirmingCheck === server.name ? (
+                {isHubHosted && hostedStatus?.state === 'error' && hostedStatus.lastError ? (
+                  <Banner tone="danger">
+                    <span className="settings-break-all">
+                      Hub worker error: {hostedStatus.lastError}
+                    </span>
+                  </Banner>
+                ) : null}
+
+                {isHubHosted ? <HostedMcpTestReport result={hostedTestResult} /> : null}
+
+                {!isHubHosted && activeDevice && confirmingCheck === server.name ? (
                   <Banner
                     tone="accent"
                     action={
@@ -1151,7 +1527,7 @@ export function McpExtensionsGallery({
                   </Banner>
                 ) : null}
 
-                {activeDevice && !devicePermitted ? (
+                {!isHubHosted && activeDevice && !devicePermitted ? (
                   <div className="mcp-gallery-permit-note">
                     {canManageAllowlist
                       ? `Not allowed on ${activeDevice.name} yet. Choose Device access in the menu to allow it.`
@@ -1159,7 +1535,7 @@ export function McpExtensionsGallery({
                   </div>
                 ) : null}
 
-                {activeDevice ? (
+                {!isHubHosted && activeDevice ? (
                   <McpCheckReport device={activeDevice.name} check={checkResult} />
                 ) : null}
 
@@ -1171,16 +1547,30 @@ export function McpExtensionsGallery({
                     className="mcp-cmd-folded"
                   >
                     <code className="settings-code-block">{commandSummary}</code>
-                    {server.bundleSizeBytes ? (
-                      <span className="muted small">
-                        Slug: <code>{server.name}</code> · {formatByteSize(server.bundleSizeBytes)}{' '}
-                        bundle
-                      </span>
-                    ) : (
+                    <div className="settings-inline-row-between">
                       <span className="muted small">
                         Slug: <code>{server.name}</code>
+                        {server.type === 'local'
+                          ? isHubHosted
+                            ? ` · Self-hosted on Hub (${
+                                server.sandboxMode === 'docker' ? 'Docker' : 'Process'
+                              })`
+                            : ' · Paired computers'
+                          : ''}
+                        {server.bundleSizeBytes
+                          ? ` · ${formatByteSize(server.bundleSizeBytes)} bundle`
+                          : ''}
                       </span>
-                    )}
+                      {canManageAllowlist && server.type === 'local' ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openHostingDialog(server)}
+                        >
+                          Change hosting
+                        </Button>
+                      ) : null}
+                    </div>
                   </FoldedSection>
                 ) : null}
               </div>
@@ -1194,7 +1584,7 @@ export function McpExtensionsGallery({
           open={adding}
           onOpenChange={setAdding}
           title="Add MCP servers"
-          description="Pick a ready-made starter, paste mcpServers JSON, or drop an .mcpb bundle."
+          description="Pick a 1-click cloud OAuth app or self-hosted Hub plugin, paste mcpServers JSON, or drop an .mcpb bundle."
           size="lg"
           footer={
             <ButtonGroup align="between" className="mcp-add-dialog-footer">
@@ -1215,10 +1605,33 @@ export function McpExtensionsGallery({
           }
         >
           <div className="settings-stack">
+            {error ? (
+              <Banner
+                tone="danger"
+                action={
+                  dcrFallbackItem ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={starterBusySlug !== null}
+                      onClick={() => void handleAddStarter(dcrFallbackItem)}
+                    >
+                      Add as Remote MCP instead
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {error}
+              </Banner>
+            ) : null}
             <McpStarterCatalogGrid
               existingSlugs={existingSlugs}
               busySlug={starterBusySlug}
+              hostedStatuses={hostedByName}
+              connectedOAuthUrls={connectedOAuthUrls}
+              registeredOAuthUrls={registeredOAuthUrls}
               onAdd={(item) => void handleAddStarter(item)}
+              onConnectOAuthDcr={(item) => void handleConnectOAuthStarter(item)}
             />
             <Field
               label="Or paste a config"
@@ -1268,16 +1681,14 @@ export function McpExtensionsGallery({
               </Button>
             }
           >
-            Only an owner or admin can add <code>{activeStagedFile.name}</code>. Send them the file, and it
-            shows up here once they add it.
+            Only an owner or admin can add <code>{activeStagedFile.name}</code>. Send them the file,
+            and it shows up here once they add it.
           </Banner>
         ) : (
           <div className="settings-subbox" role="region" aria-label="Staged .mcpb bundle review">
             <div className="settings-inline-row-between">
               <div className="settings-item-title-row">
-                <strong className="small">
-                  Check before adding: {activeStagedFile.name}
-                </strong>
+                <strong className="small">Check before adding: {activeStagedFile.name}</strong>
                 <Tag tone="accent">
                   {formatByteSize(stagedBundleStats?.sizeBytes ?? activeStagedFile.size)}
                 </Tag>
@@ -1362,221 +1773,299 @@ export function McpExtensionsGallery({
                   ))}
                 </div>
 
-                <div className="settings-stack-sm">
-                  <span className="small">
-                    <strong>Who can use it</strong>{' '}
-                    <span className="muted">(you can change this later)</span>
-                  </span>
-                  <div
-                    className="mcp-permits-scope-group"
-                    role="radiogroup"
-                    aria-label="Who can use it"
-                  >
-                    <label
-                      className={[
-                        'mcp-permits-scope-option',
-                        stagedScope === 'all' ? 'mcp-permits-scope-option-active' : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
+                {hasLocalStagedEntry ? (
+                  <div className="settings-stack-sm">
+                    <span className="small">
+                      <strong>Where it runs</strong>
+                    </span>
+                    <div
+                      className="plugin-hosting-grid"
+                      role="radiogroup"
+                      aria-label="Where staged MCP runs"
                     >
-                      <input
-                        type="radio"
-                        className="sr-only"
-                        name={stagedScopeRadioName}
-                        value="all"
-                        checked={stagedScope === 'all'}
-                        disabled={stagedSaveBusy}
-                        onChange={() => handleStagedScopeChange('all')}
-                      />
-                      <span className="mcp-permits-scope-title">Every computer</span>
-                      <span className="muted small">
-                        Everyone in the workspace can turn it on.
-                      </span>
-                    </label>
-
-                    <label
-                      className={[
-                        'mcp-permits-scope-option',
-                        stagedScope === 'selected' ? 'mcp-permits-scope-option-active' : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                    >
-                      <input
-                        type="radio"
-                        className="sr-only"
-                        name={stagedScopeRadioName}
-                        value="selected"
-                        checked={stagedScope === 'selected'}
-                        disabled={stagedSaveBusy}
-                        onChange={() => handleStagedScopeChange('selected')}
-                      />
-                      <span className="mcp-permits-scope-title">Only some computers</span>
-                      <span className="muted small">
-                        Pick them below.
-                      </span>
-                    </label>
-                  </div>
-
-                  {stagedScope === 'selected' ? (
-                    <div className="settings-stack-sm">
-                      {permitDevicesError ? (
-                        <Banner tone="danger">{permitDevicesError}</Banner>
-                      ) : null}
-
-                      {!permitDevicesLoading &&
-                      permitDevices.length > 0 &&
-                      stagedAllowedDeviceIds.length === 0 ? (
-                        <Banner tone="warn">
-                          No devices are selected yet. You can approve now and grant device access
-                          later, or pick permitted devices below.
-                        </Banner>
-                      ) : null}
-
-                      <div className="mcp-permits-toolbar">
-                        <div className="mcp-permits-search">
-                          <label className="sr-only" htmlFor={stagedDeviceSearchId}>
-                            Filter workspace devices
-                          </label>
-                          <Input
-                            id={stagedDeviceSearchId}
-                            type="search"
-                            placeholder="Search by owner, email, or device name…"
-                            value={stagedDeviceSearch}
-                            disabled={permitDevicesLoading || stagedSaveBusy}
-                            onChange={(e) => setStagedDeviceSearch(e.target.value)}
-                          />
-                        </div>
-                        <ButtonGroup>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={
-                              permitDevicesLoading ||
-                              stagedSaveBusy ||
-                              filteredStagedPermitDevices.length === 0 ||
-                              allVisibleStagedSelected
-                            }
-                            onClick={handleSelectAllVisibleStagedDevices}
-                          >
-                            Select all
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={
-                              permitDevicesLoading || stagedSaveBusy || !anyVisibleStagedSelected
-                            }
-                            onClick={handleClearVisibleStagedDevices}
-                          >
-                            Clear
-                          </Button>
-                        </ButtonGroup>
-                      </div>
-
-                      <div className="mcp-permits-summary" aria-live="polite">
-                        <span>
-                          Permitted on {stagedAllowedDeviceIds.length} of {permitDevices.length}{' '}
-                          device{permitDevices.length === 1 ? '' : 's'}
-                        </span>
-                        {trimmedStagedSearch ? (
-                          <span>Showing {filteredStagedPermitDevices.length} matching</span>
-                        ) : null}
-                      </div>
-
-                      {permitDevicesLoading ? (
-                        <p className="muted small settings-zero-margin">
-                          Loading workspace devices…
-                        </p>
-                      ) : permitDevices.length === 0 ? (
-                        <EmptyState
-                          title="No workspace devices found"
-                          description="Pair at least one desktop device before granting device-specific permits."
+                      <label
+                        className={[
+                          'plugin-hosting-option',
+                          stagedHostingMode === 'hub' ? 'plugin-hosting-option-active' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        <input
+                          type="radio"
+                          className="sr-only"
+                          name={stagedHostingRadioName}
+                          value="hub"
+                          checked={stagedHostingMode === 'hub'}
+                          disabled={stagedSaveBusy}
+                          onChange={() => setStagedHostingMode('hub')}
                         />
-                      ) : filteredStagedPermitDevices.length === 0 ? (
-                        <EmptyState
-                          title="No matching devices"
-                          description={`No workspace devices match "${stagedDeviceSearch.trim()}".`}
-                          action={
+                        <span className="plugin-hosting-title">
+                          Self-host on Hub (works on phone &amp; all devices)
+                        </span>
+                        <span className="plugin-hosting-desc">
+                          Runs directly on the MoreHelm hub with zero desktop setup.
+                        </span>
+                      </label>
+
+                      <label
+                        className={[
+                          'plugin-hosting-option',
+                          stagedHostingMode === 'device' ? 'plugin-hosting-option-active' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        <input
+                          type="radio"
+                          className="sr-only"
+                          name={stagedHostingRadioName}
+                          value="device"
+                          checked={stagedHostingMode === 'device'}
+                          disabled={stagedSaveBusy}
+                          onChange={() => setStagedHostingMode('device')}
+                        />
+                        <span className="plugin-hosting-title">Run on paired computers</span>
+                        <span className="plugin-hosting-desc">
+                          Syncs to permitted desktop devices.
+                        </span>
+                      </label>
+                    </div>
+
+                    {stagedHostingMode === 'hub' ? (
+                      <div className="plugin-docker-box">
+                        <Switch
+                          id="staged-docker-isolation"
+                          checked={dockerAvailable && stagedUseDocker}
+                          disabled={stagedSaveBusy || !dockerAvailable}
+                          onCheckedChange={setStagedUseDocker}
+                          label="Docker container isolation"
+                          description={
+                            dockerAvailable
+                              ? 'Run inside a hardened Docker container (--network=none, dropped capabilities).'
+                              : 'Docker is not installed or running on this hub host. Runs as an isolated child process.'
+                          }
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {stagedHostingMode === 'device' || !hasLocalStagedEntry ? (
+                  <div className="settings-stack-sm">
+                    <span className="small">
+                      <strong>Who can use it</strong>{' '}
+                      <span className="muted">(you can change this later)</span>
+                    </span>
+                    <div
+                      className="mcp-permits-scope-group"
+                      role="radiogroup"
+                      aria-label="Who can use it"
+                    >
+                      <label
+                        className={[
+                          'mcp-permits-scope-option',
+                          stagedScope === 'all' ? 'mcp-permits-scope-option-active' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        <input
+                          type="radio"
+                          className="sr-only"
+                          name={stagedScopeRadioName}
+                          value="all"
+                          checked={stagedScope === 'all'}
+                          disabled={stagedSaveBusy}
+                          onChange={() => handleStagedScopeChange('all')}
+                        />
+                        <span className="mcp-permits-scope-title">Every computer</span>
+                        <span className="muted small">
+                          Everyone in the workspace can turn it on.
+                        </span>
+                      </label>
+
+                      <label
+                        className={[
+                          'mcp-permits-scope-option',
+                          stagedScope === 'selected' ? 'mcp-permits-scope-option-active' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        <input
+                          type="radio"
+                          className="sr-only"
+                          name={stagedScopeRadioName}
+                          value="selected"
+                          checked={stagedScope === 'selected'}
+                          disabled={stagedSaveBusy}
+                          onChange={() => handleStagedScopeChange('selected')}
+                        />
+                        <span className="mcp-permits-scope-title">Only some computers</span>
+                        <span className="muted small">Pick them below.</span>
+                      </label>
+                    </div>
+
+                    {stagedScope === 'selected' ? (
+                      <div className="settings-stack-sm">
+                        {permitDevicesError ? (
+                          <Banner tone="danger">{permitDevicesError}</Banner>
+                        ) : null}
+
+                        {!permitDevicesLoading &&
+                        permitDevices.length > 0 &&
+                        stagedAllowedDeviceIds.length === 0 ? (
+                          <Banner tone="warn">
+                            No devices are selected yet. You can approve now and grant device access
+                            later, or pick permitted devices below.
+                          </Banner>
+                        ) : null}
+
+                        <div className="mcp-permits-toolbar">
+                          <div className="mcp-permits-search">
+                            <label className="sr-only" htmlFor={stagedDeviceSearchId}>
+                              Filter workspace devices
+                            </label>
+                            <Input
+                              id={stagedDeviceSearchId}
+                              type="search"
+                              placeholder="Search by owner, email, or device name…"
+                              value={stagedDeviceSearch}
+                              disabled={permitDevicesLoading || stagedSaveBusy}
+                              onChange={(e) => setStagedDeviceSearch(e.target.value)}
+                            />
+                          </div>
+                          <ButtonGroup>
                             <Button
                               variant="secondary"
                               size="sm"
-                              onClick={() => setStagedDeviceSearch('')}
+                              disabled={
+                                permitDevicesLoading ||
+                                stagedSaveBusy ||
+                                filteredStagedPermitDevices.length === 0 ||
+                                allVisibleStagedSelected
+                              }
+                              onClick={handleSelectAllVisibleStagedDevices}
                             >
-                              Reset filter
+                              Select all
                             </Button>
-                          }
-                        />
-                      ) : (
-                        <div
-                          className="mcp-permits-list"
-                          role="group"
-                          aria-label="Initial permitted workspace devices"
-                        >
-                          {groupedStagedPermitDevices.map((group) => {
-                            const groupSelectedCount = group.devices.filter((d) =>
-                              stagedAllowedSet.has(d.id),
-                            ).length
-                            return (
-                              <div key={group.ownerUserId} className="mcp-permits-owner-group">
-                                <div className="mcp-permits-owner-header">
-                                  <div className="settings-inline-row">
-                                    <span>{group.ownerName}</span>
-                                    {group.ownerEmail ? (
-                                      <span className="muted">{group.ownerEmail}</span>
-                                    ) : null}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={
+                                permitDevicesLoading || stagedSaveBusy || !anyVisibleStagedSelected
+                              }
+                              onClick={handleClearVisibleStagedDevices}
+                            >
+                              Clear
+                            </Button>
+                          </ButtonGroup>
+                        </div>
+
+                        <div className="mcp-permits-summary" aria-live="polite">
+                          <span>
+                            Permitted on {stagedAllowedDeviceIds.length} of {permitDevices.length}{' '}
+                            device{permitDevices.length === 1 ? '' : 's'}
+                          </span>
+                          {trimmedStagedSearch ? (
+                            <span>Showing {filteredStagedPermitDevices.length} matching</span>
+                          ) : null}
+                        </div>
+
+                        {permitDevicesLoading ? (
+                          <p className="muted small settings-zero-margin">
+                            Loading workspace devices…
+                          </p>
+                        ) : permitDevices.length === 0 ? (
+                          <EmptyState
+                            title="No workspace devices found"
+                            description="Pair at least one desktop device before granting device-specific permits."
+                          />
+                        ) : filteredStagedPermitDevices.length === 0 ? (
+                          <EmptyState
+                            title="No matching devices"
+                            description={`No workspace devices match "${stagedDeviceSearch.trim()}".`}
+                            action={
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setStagedDeviceSearch('')}
+                              >
+                                Reset filter
+                              </Button>
+                            }
+                          />
+                        ) : (
+                          <div
+                            className="mcp-permits-list"
+                            role="group"
+                            aria-label="Initial permitted workspace devices"
+                          >
+                            {groupedStagedPermitDevices.map((group) => {
+                              const groupSelectedCount = group.devices.filter((d) =>
+                                stagedAllowedSet.has(d.id),
+                              ).length
+                              return (
+                                <div key={group.ownerUserId} className="mcp-permits-owner-group">
+                                  <div className="mcp-permits-owner-header">
+                                    <div className="settings-inline-row">
+                                      <span>{group.ownerName}</span>
+                                      {group.ownerEmail ? (
+                                        <span className="muted">{group.ownerEmail}</span>
+                                      ) : null}
+                                    </div>
+                                    <span>
+                                      {groupSelectedCount} / {group.devices.length}
+                                    </span>
                                   </div>
-                                  <span>
-                                    {groupSelectedCount} / {group.devices.length}
-                                  </span>
-                                </div>
-                                {group.devices.map((device) => {
-                                  const checked = stagedAllowedSet.has(device.id)
-                                  const disconnected = Boolean(device.disconnectedAt)
-                                  return (
-                                    <label
-                                      key={device.id}
-                                      className={[
-                                        'mcp-permits-device-row',
-                                        checked ? 'mcp-permits-device-row-selected' : '',
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' ')}
-                                    >
-                                      <span className="mcp-permits-device-label">
-                                        <input
-                                          type="checkbox"
-                                          className="native-check"
-                                          checked={checked}
-                                          disabled={stagedSaveBusy}
-                                          onChange={() => toggleStagedPermitDevice(device.id)}
-                                        />
-                                        <span className="mcp-permits-device-meta">
-                                          <span className="settings-item-title-row">
-                                            <strong>
-                                              {device.ownerName} — {device.name}
-                                            </strong>
-                                            <span className="muted small">({device.kind})</span>
+                                  {group.devices.map((device) => {
+                                    const checked = stagedAllowedSet.has(device.id)
+                                    const disconnected = Boolean(device.disconnectedAt)
+                                    return (
+                                      <label
+                                        key={device.id}
+                                        className={[
+                                          'mcp-permits-device-row',
+                                          checked ? 'mcp-permits-device-row-selected' : '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' ')}
+                                      >
+                                        <span className="mcp-permits-device-label">
+                                          <input
+                                            type="checkbox"
+                                            className="native-check"
+                                            checked={checked}
+                                            disabled={stagedSaveBusy}
+                                            onChange={() => toggleStagedPermitDevice(device.id)}
+                                          />
+                                          <span className="mcp-permits-device-meta">
+                                            <span className="settings-item-title-row">
+                                              <strong>
+                                                {device.ownerName} — {device.name}
+                                              </strong>
+                                              <span className="muted small">({device.kind})</span>
+                                            </span>
                                           </span>
                                         </span>
-                                      </span>
-                                      {disconnected ? (
-                                        <Tag tone="warn">Disconnected</Tag>
-                                      ) : (
-                                        <Tag tone="ok">Connected</Tag>
-                                      )}
-                                    </label>
-                                  )
-                                })}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
+                                        {disconnected ? (
+                                          <Tag tone="warn">Disconnected</Tag>
+                                        ) : (
+                                          <Tag tone="ok">Connected</Tag>
+                                        )}
+                                      </label>
+                                    )
+                                  })}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 <ButtonGroup>
                   <Button
@@ -1617,6 +2106,127 @@ export function McpExtensionsGallery({
             ) : null}
           </div>
         )
+      ) : null}
+
+      {canManageAllowlist && hostingServer ? (
+        <Dialog
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !hostingSaving) {
+              setHostingServer(null)
+              setHostingError('')
+            }
+          }}
+          title={`Hosting for ${hostingServer.displayName ?? hostingServer.name}`}
+          description="Choose whether this local MCP server runs directly on the MoreHelm hub or on each member's paired computer."
+          size="md"
+          dismissible={!hostingSaving}
+          footer={
+            <ButtonGroup align="end">
+              <Button
+                variant="ghost"
+                disabled={hostingSaving}
+                onClick={() => {
+                  setHostingServer(null)
+                  setHostingError('')
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                type="submit"
+                form="mcp-hosting-mode-form"
+                disabled={hostingSaving}
+              >
+                {hostingSaving ? 'Saving…' : 'Save hosting'}
+              </Button>
+            </ButtonGroup>
+          }
+        >
+          <form
+            id="mcp-hosting-mode-form"
+            className="settings-stack"
+            onSubmit={(event) => void handleSaveHosting(event)}
+          >
+            {hostingError ? <Banner tone="danger">{hostingError}</Banner> : null}
+
+            <div
+              className="plugin-hosting-grid"
+              role="radiogroup"
+              aria-label="MCP server hosting location"
+            >
+              <label
+                className={[
+                  'plugin-hosting-option',
+                  hostingDraftMode === 'hub' ? 'plugin-hosting-option-active' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                <input
+                  type="radio"
+                  className="sr-only"
+                  name={hostingDialogRadioName}
+                  value="hub"
+                  checked={hostingDraftMode === 'hub'}
+                  disabled={hostingSaving}
+                  onChange={() => setHostingDraftMode('hub')}
+                />
+                <span className="plugin-hosting-title">
+                  Hub-hosted (all devices &amp; phone)
+                </span>
+                <span className="plugin-hosting-desc">
+                  Runs per-user isolated workers on the MoreHelm hub — works from phones and laptops
+                  with zero local installs.
+                </span>
+              </label>
+
+              <label
+                className={[
+                  'plugin-hosting-option',
+                  hostingDraftMode === 'device' ? 'plugin-hosting-option-active' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                <input
+                  type="radio"
+                  className="sr-only"
+                  name={hostingDialogRadioName}
+                  value="device"
+                  checked={hostingDraftMode === 'device'}
+                  disabled={hostingSaving}
+                  onChange={() => setHostingDraftMode('device')}
+                />
+                <span className="plugin-hosting-title">Paired computers</span>
+                <span className="plugin-hosting-desc">
+                  Runs on each member&apos;s paired workstation — best for local files and desktop
+                  apps.
+                </span>
+              </label>
+            </div>
+
+            {hostingDraftMode === 'hub' ? (
+              <div className="plugin-docker-box">
+                <Switch
+                  id="mcp-hosting-docker-switch"
+                  checked={dockerAvailable && hostingDraftSandbox === 'docker'}
+                  disabled={hostingSaving || !dockerAvailable}
+                  onCheckedChange={(checked) =>
+                    setHostingDraftSandbox(checked ? 'docker' : 'process')
+                  }
+                  label="Docker container isolation"
+                  description={
+                    dockerAvailable
+                      ? 'Run inside a hardened Docker container (--network=none, dropped capabilities, 512 MiB memory cap).'
+                      : 'Docker is not installed or running on this hub host. Hub-hosted servers run as isolated child processes.'
+                  }
+                />
+              </div>
+            ) : null}
+          </form>
+        </Dialog>
       ) : null}
 
       {editing ? (
@@ -1706,8 +2316,8 @@ export function McpExtensionsGallery({
 
             {activeDevice && !activeServerPermittedOnDevice ? (
               <Banner tone="warn">
-                Not allowed on <strong>{activeDevice.name}</strong>. Choose another computer, or ask an
-                owner or admin for access.
+                Not allowed on <strong>{activeDevice.name}</strong>. Choose another computer, or ask
+                an owner or admin for access.
               </Banner>
             ) : null}
 
