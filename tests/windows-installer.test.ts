@@ -824,3 +824,62 @@ $pSvc = Test-InteractiveTaskPrincipal -LogonType 'ServiceAccount' -UserId 'LOCAL
     assert.match(res.stdout, /psvc=False:True/)
   },
 )
+
+test('windows-task.ps1 preserves PowerShell 5.1 exit codes, waits for bind IP, and supervises unexpected Open Terminal exits', () => {
+  const taskSource = readFileSync(WINDOWS_TASK_PS1, 'utf8')
+
+  // PowerShell 5.1 drops $process.ExitCode unless $process.Handle is cached before exit.
+  assert.match(taskSource, /\$null\s*=\s*\$process\.Handle/)
+  assert.match(taskSource, /if\s*\(\$null\s*-eq\s*\$exitCode\)\s*\{\s*\$exitCode\s*=\s*1\s*\}/)
+
+  // Wait for Tailscale/custom bind IP to appear at logon/wake and supervise crashes with bounded backoff.
+  assert.match(taskSource, /function Test-LocalBindAddressReady\b/)
+  assert.match(taskSource, /function Wait-ForBindAddress\b/)
+  assert.match(taskSource, /function Get-TerminalRestartDelaySeconds\b/)
+  assert.match(taskSource, /\$script:LastLoggedProcessStoppedByUser/)
+  assert.match(taskSource, /terminal\.user-stopped/)
+
+  const terminalStart = taskSource.indexOf('function Invoke-TerminalRole')
+  assert.ok(terminalStart >= 0)
+  const terminalBody = taskSource.slice(terminalStart)
+  assert.match(terminalBody, /Wait-ForBindAddress\b/)
+  assert.match(terminalBody, /Get-TerminalRestartDelaySeconds\b/)
+  assert.match(terminalBody, /LastLoggedProcessStoppedByUser/)
+})
+
+test(
+  'Windows: Test-LocalBindAddressReady and Get-TerminalRestartDelaySeconds behave predictably',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'morehelm-bind-backoff-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const script = join(dir, 'check.ps1')
+    writeFileSync(
+      script,
+      `param([string]$TaskScript)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($TaskScript, [ref]$null, [ref]$null)
+foreach ($name in 'Test-LocalBindAddressReady', 'Get-TerminalRestartDelaySeconds') {
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    if (-not $fn) { throw "Missing function $name" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$rLoop = Test-LocalBindAddressReady '127.0.0.1'
+$rAny = Test-LocalBindAddressReady '0.0.0.0'
+$rMissing = Test-LocalBindAddressReady '100.64.250.251'
+$delays = @(1, 2, 3, 4, 5, 9) | ForEach-Object { Get-TerminalRestartDelaySeconds -ConsecutiveFailures $_ }
+[Console]::Out.WriteLine("loop=$rLoop any=$rAny missing=$rMissing delays=$($delays -join ',')")
+`,
+    )
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath'),
+    )
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, WINDOWS_TASK_PS1],
+      { encoding: 'utf8', timeout: 60_000, env },
+    )
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`)
+    assert.match(res.stdout, /loop=True any=True missing=False delays=2,5,10,20,30,30/)
+  },
+)
