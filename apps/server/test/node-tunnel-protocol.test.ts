@@ -131,6 +131,32 @@ describe('node-tunnel-protocol', () => {
     expect(parseNodeToHubFrame(JSON.stringify({ type: 'hello', version: 2 }))).toBeNull()
     expect(parseNodeToHubFrame(JSON.stringify({ type: 'unknown' }))).toBeNull()
     expect(parseNodeToHubFrame(JSON.stringify({ type: 'http_res_head', id: '', status: 999 }))).toBeNull()
+    // Review #1: 1xx statuses throw RangeError in undici Response(); invalid header names/non-Latin1 values throw TypeError.
+    expect(
+      parseNodeToHubFrame(JSON.stringify({ type: 'http_res_head', id: 'req-101', status: 101, headers: {} })),
+    ).toBeNull()
+    expect(
+      parseNodeToHubFrame(
+        JSON.stringify({
+          type: 'http_res_head',
+          id: 'req-hdr',
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            ':pseudo': 'bad',
+            'bad name': 'bad',
+            'x-latin1': 'café',
+            'x-nonlatin1': '日本語',
+            'x-emoji': '🚀',
+          },
+        }),
+      ),
+    ).toEqual({
+      type: 'http_res_head',
+      id: 'req-hdr',
+      status: 200,
+      headers: { 'content-type': 'application/json', 'x-latin1': 'café' },
+    })
   })
 
   it('parses valid hub->node frames and rejects unsafe paths', () => {
@@ -200,14 +226,20 @@ describe('node-tunnel-protocol', () => {
     expect(isAllowedCallbackProxyPath('/api/cad/mcp')).toBe(true)
     expect(isAllowedCallbackProxyPath('/api/browser-bridge/mcp')).toBe(true)
     expect(isAllowedCallbackProxyPath('/api/connectors/mcp')).toBe(true)
-    expect(isAllowedCallbackProxyPath('/api/shared-models/proxy/my-model/v1/chat/completions')).toBe(true)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/my-model/v1/models')).toBe(true)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/my-model/v1/chat/completions')).toBe(true)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/my-model/v1/responses')).toBe(true)
 
+    expect(isAllowedCallbackProxyPath('/api/shared-models')).toBe(false)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/my-model')).toBe(false)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/my-model/discover')).toBe(false)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/proxy/my-model/v1/chat/completions')).toBe(false)
     expect(isAllowedCallbackProxyPath('/api/admin/remote-access')).toBe(false)
     expect(isAllowedCallbackProxyPath('/api/auth/login')).toBe(false)
     expect(isAllowedCallbackProxyPath('/api/devices')).toBe(false)
     expect(isAllowedCallbackProxyPath('/api/connectors/mcp/../admin')).toBe(false)
     expect(isAllowedCallbackProxyPath('/api/connectors/mcp%2f..%2fadmin')).toBe(false)
-    expect(isAllowedCallbackProxyPath('/api/shared-models/proxy/../admin')).toBe(false)
+    expect(isAllowedCallbackProxyPath('/api/shared-models/my-model/v1/../../admin')).toBe(false)
   })
 
   it('chunks large buffers into <= 256 KiB slices and verifies hashed secrets in constant time', () => {

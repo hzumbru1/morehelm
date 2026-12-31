@@ -287,4 +287,136 @@ describe('NodeTunnelManager', () => {
     expect(await closeCCode).toBe(NODE_TUNNEL_CLOSE_REVOKED)
     expect(manager.isConnected('dev-race')).toBe(false)
   })
+
+  it('preserves multibyte UTF-8 text across 256 KiB WS boundaries, handles 205/Buffer[], and supports abort/timeout/ws_open_err/16 MiB cap', async () => {
+    const manager = createNodeTunnelManager()
+    cleanups.push(async () => manager.disposeAll())
+
+    const pair = await createSocketPair()
+    cleanups.push(pair.close)
+    manager.registerConnection('dev-edge', 'org-1', 'user-1', pair.serverWs)
+
+    // Invalid callbackProxyPort in hello must be ignored.
+    sendFrame(pair.clientWs, { type: 'hello', version: 1, callbackProxyPort: 80 })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(manager.getCallbackProxyPort('dev-edge')).toBeNull()
+
+    const rxText = new Map<string, string[]>()
+    const cancels: string[] = []
+    pair.clientWs.on('message', (raw) => {
+      const frame = parseHubToNodeFrame(raw.toString('utf8'))
+      if (!frame) return
+      if (frame.type === 'http_req_head') {
+        if (frame.path === '/reset-205') {
+          sendFrame(pair.clientWs, { type: 'http_res_head', id: frame.id, status: 205, headers: {} })
+          sendFrame(pair.clientWs, {
+            type: 'http_res_chunk',
+            id: frame.id,
+            dataBase64: Buffer.from('ignored', 'utf8').toString('base64'),
+          })
+          sendFrame(pair.clientWs, { type: 'http_res_end', id: frame.id })
+        }
+        // /hang intentionally never responds so AbortSignal and timeoutMs fire.
+      } else if (frame.type === 'http_cancel') {
+        cancels.push(frame.id)
+      } else if (frame.type === 'ws_open') {
+        if (frame.path === '/fail-open') {
+          sendFrame(pair.clientWs, { type: 'ws_open_err', id: frame.id, status: 403, message: 'denied' })
+        } else {
+          sendFrame(pair.clientWs, { type: 'ws_opened', id: frame.id })
+        }
+      } else if (frame.type === 'ws_data' && !frame.binary) {
+        const list = rxText.get(frame.id) ?? []
+        list.push(frame.data)
+        rxText.set(frame.id, list)
+        if (frame.fin) {
+          const full = list.join('')
+          rxText.delete(frame.id)
+          if (full === 'trigger-16m-overflow') {
+            // Stream 17 MiB in 256 KiB chunks to exceed 16 MiB message cap on this virtual stream only.
+            const bigChunk = Buffer.alloc(NODE_TUNNEL_CHUNK_RAW_BYTES, 0x42).toString('base64')
+            for (let i = 0; i < 68; i += 1) {
+              sendFrame(pair.clientWs, {
+                type: 'ws_data',
+                id: frame.id,
+                binary: true,
+                data: bigChunk,
+                fin: i === 67,
+              })
+            }
+          } else {
+            sendFrame(pair.clientWs, { type: 'ws_data', id: frame.id, binary: false, data: full, fin: true })
+          }
+        }
+      }
+    })
+
+    // Review #1: status 205 with body must NOT throw TypeError in Response() or crash the hub.
+    const res205 = await manager.fetch('dev-edge', '/reset-205', { timeoutMs: 2000 })
+    expect(res205.status).toBe(205)
+    expect(await res205.text()).toBe('')
+
+    // Review #9: Buffer[] frame delivered on serverWs parses without throwing.
+    const pongPromise = new Promise<string>((resolve) =>
+      pair.clientWs.once('message', (raw) => resolve(raw.toString('utf8'))),
+    )
+    pair.serverWs.emit('message', [Buffer.from('{"type":"ping",'), Buffer.from('"ts":99}')], false)
+    expect(JSON.parse(await pongPromise)).toEqual({ type: 'pong', ts: 99 })
+
+    // Review #3: 4-byte UTF-8 emojis straddling the 256 KiB WS text chunk boundary must NOT become U+FFFD.
+    const vws = await manager.openWebSocket('dev-edge', '/agents/sessions/s1/connect', {
+      what: 'acp session',
+      timeoutMs: 2000,
+    })
+    const unicodePayload = 'a'.repeat(NODE_TUNNEL_CHUNK_RAW_BYTES - 2) + '🚀🔥日本語—end'
+    const echoedText = new Promise<string>((resolve) => {
+      vws.once('message', (data) => resolve(Buffer.isBuffer(data) ? data.toString('utf8') : String(data)))
+    })
+    vws.send(unicodePayload)
+    const gotText = await echoedText
+    expect(gotText).toBe(unicodePayload)
+    expect(gotText.includes('\uFFFD')).toBe(false)
+
+    // 16 MiB virtual WS message overflow closes ONLY the virtual stream, leaving tunnel connected.
+    const vwsClosed = new Promise<number>((resolve) => vws.once('close', (code) => resolve(code)))
+    vws.send('trigger-16m-overflow')
+    expect(await vwsClosed).toBe(1009)
+    expect(manager.isConnected('dev-edge')).toBe(true)
+
+    // ws_open_err rejects openWebSocket cleanly.
+    await expect(
+      manager.openWebSocket('dev-edge', '/fail-open', { what: 'bad ws', timeoutMs: 2000 }),
+    ).rejects.toMatchObject({ name: 'OpenTerminalRequestError' })
+
+    // AbortSignal and timeoutMs both emit http_cancel and reject unreachable.
+    const ac = new AbortController()
+    const abortP = manager.fetch('dev-edge', '/hang', { signal: ac.signal, timeoutMs: 5000 })
+    setTimeout(() => ac.abort(), 15)
+    await expect(abortP).rejects.toMatchObject({ name: 'OpenTerminalRequestError', unreachable: true })
+
+    await expect(manager.fetch('dev-edge', '/hang', { timeoutMs: 40 })).rejects.toMatchObject({
+      name: 'OpenTerminalRequestError',
+      unreachable: true,
+    })
+    await new Promise((r) => setTimeout(r, 25))
+    expect(cancels.length).toBe(2)
+
+    // Review #9: sendFrame failure mid-upload rejects promptly instead of hanging until timeoutMs.
+    const origSend = pair.serverWs.send.bind(pair.serverWs)
+    let sendCount = 0
+    ;(pair.serverWs as unknown as { send: typeof origSend }).send = ((data: unknown, ...rest: unknown[]) => {
+      sendCount += 1
+      if (sendCount === 2) throw new Error('simulated mid-upload drop')
+      return (origSend as (...a: unknown[]) => void)(data, ...rest)
+    }) as typeof origSend
+    const start = Date.now()
+    await expect(
+      manager.fetch('dev-edge', '/upload-drop', {
+        method: 'POST',
+        body: Buffer.alloc(600 * 1024, 0x33),
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toMatchObject({ name: 'OpenTerminalRequestError', unreachable: true })
+    expect(Date.now() - start).toBeLessThan(2000)
+  })
 })

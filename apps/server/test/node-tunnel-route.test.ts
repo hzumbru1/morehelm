@@ -6,11 +6,14 @@ import { createNodeTunnelManager } from '../src/device/node-tunnel-manager.js'
 import {
   NODE_TUNNEL_CLOSE_PAUSED,
   NODE_TUNNEL_CLOSE_REVOKED,
+  NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES,
   formatTunnelBaseUrl,
   generateTunnelSecret,
 } from '../src/device/node-tunnel-protocol.js'
 import { resetRateLimits } from '../src/rate-limit.js'
-import { NODE_TUNNEL_PATH } from '../src/routes/node-tunnel.js'
+import { NODE_TUNNEL_PATH, registerNodeTunnelRoutes } from '../src/routes/node-tunnel.js'
+import Fastify from 'fastify'
+import websocket from '@fastify/websocket'
 
 async function seedUserAndDevice(
   db: Db,
@@ -207,5 +210,131 @@ describe('GET /api/nodes/tunnel', () => {
     })
     expect(revokedRes.kind).toBe('closed')
     if (revokedRes.kind === 'closed') expect(revokedRes.code).toBe(NODE_TUNNEL_CLOSE_REVOKED)
+
+    // Direct (non-tunnel) device -> 401.
+    const db3 = await createDb(':memory:')
+    const app3 = buildApp(db3, { updatesDir: null, enforceLegalAcceptance: false })
+    const addr3 = await app3.listen({ host: '127.0.0.1', port: 0 })
+    cleanups.push(async () => {
+      await app3.close()
+      await db3.close()
+    })
+    const direct = await seedUserAndDevice(db3, { direct: true })
+    const directRes = await connectWs(`${addr3.replace(/^http/, 'ws')}${NODE_TUNNEL_PATH}`, {
+      'x-morehelm-device-id': direct.deviceId,
+      authorization: `Bearer ${direct.tunnelToken}`,
+    })
+    expect(directRes).toEqual({ kind: 'rejected', statusCode: 401 })
+
+    // Unaccepted legal terms -> 4004 (paused until owner accepts terms).
+    const db4 = await createDb(':memory:')
+    const app4 = buildApp(db4, { updatesDir: null, enforceLegalAcceptance: true })
+    const addr4 = await app4.listen({ host: '127.0.0.1', port: 0 })
+    cleanups.push(async () => {
+      await app4.close()
+      await db4.close()
+    })
+    const termsPending = await seedUserAndDevice(db4)
+    const termsRes = await connectWs(`${addr4.replace(/^http/, 'ws')}${NODE_TUNNEL_PATH}`, {
+      'x-morehelm-device-id': termsPending.deviceId,
+      authorization: `Bearer ${termsPending.tunnelToken}`,
+    })
+    expect(termsRes.kind).toBe('closed')
+    if (termsRes.kind === 'closed') expect(termsRes.code).toBe(NODE_TUNNEL_CLOSE_PAUSED)
+  })
+
+  it('enforces 2 MiB WS maxPayload, 30/min node.tunnel rate limit, and 503 during backup restore', async () => {
+    const db = await createDb(':memory:')
+    const nodeTunnels = createNodeTunnelManager()
+    const app = buildApp(db, { nodeTunnels, updatesDir: null, enforceLegalAcceptance: false })
+    const address = await app.listen({ host: '127.0.0.1', port: 0 })
+    cleanups.push(async () => {
+      await app.close()
+      await db.close()
+    })
+    const wsBase = address.replace(/^http/, 'ws')
+    const { deviceId, tunnelToken } = await seedUserAndDevice(db)
+
+    // Review #5: ws server enforces 2 MiB maxPayload at the frame-header parser level (drops immediately with 1009/RST).
+    expect(app.websocketServer.options.maxPayload).toBe(NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES)
+    const ok = await connectWs(`${wsBase}${NODE_TUNNEL_PATH}`, {
+      'x-morehelm-device-id': deviceId,
+      authorization: `Bearer ${tunnelToken}`,
+    })
+    expect(ok.kind).toBe('open')
+    if (ok.kind === 'open') {
+      cleanups.push(async () => ok.ws.terminate())
+      const closeCode = new Promise<number>((resolve) => ok.ws.once('close', (code) => resolve(code)))
+      ok.ws.send('x'.repeat(NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES + 4096))
+      expect([1009, 1006]).toContain(await closeCode)
+      await new Promise((r) => setTimeout(r, 25))
+      expect(nodeTunnels.isConnected(deviceId)).toBe(false)
+    }
+
+    // Review #7: node.tunnel allows 30 attempts/min (not 20/5min) and throttles the 31st with 429.
+    resetRateLimits()
+    let allowed = 0
+    let throttled = 0
+    for (let i = 0; i < 31; i += 1) {
+      const r = await connectWs(`${wsBase}${NODE_TUNNEL_PATH}`)
+      if (r.kind === 'rejected' && r.statusCode === 401) allowed += 1
+      if (r.kind === 'rejected' && r.statusCode === 429) throttled += 1
+    }
+    expect(allowed).toBe(30)
+    expect(throttled).toBe(1)
+
+    // 503 during backup restore.
+    const mini = Fastify()
+    await mini.register(websocket)
+    registerNodeTunnelRoutes(mini, db, {
+      nodeTunnels,
+      enforceLegalAcceptance: false,
+      isRestoring: () => true,
+    })
+    const miniAddr = await mini.listen({ host: '127.0.0.1', port: 0 })
+    cleanups.push(async () => {
+      await mini.close()
+    })
+    resetRateLimits()
+    const restoringRes = await connectWs(`${miniAddr.replace(/^http/, 'ws')}${NODE_TUNNEL_PATH}`, {
+      'x-morehelm-device-id': deviceId,
+      authorization: `Bearer ${tunnelToken}`,
+    })
+    expect(restoringRes).toEqual({ kind: 'rejected', statusCode: 503 })
+
+    // Review #6 (TOCTOU): if the device is disconnected right after preValidation's SELECT
+    // and before the WS upgrade handler completes, the upgrade handler MUST re-verify and close 4004.
+    const dbRace = await createDb(':memory:')
+    const seeded = await seedUserAndDevice(dbRace)
+    let injectedDisconnect = false
+    const raceDb: Db = {
+      ...dbRace,
+      get: async <T>(sql: string, params?: unknown[]) => {
+        const res = await dbRace.get<T>(sql, params)
+        if (!injectedDisconnect && sql.includes('FROM devices') && sql.includes('WHERE id = $1')) {
+          injectedDisconnect = true
+          await dbRace.run('UPDATE devices SET disconnected_at = $1 WHERE id = $2', [
+            new Date().toISOString(),
+            seeded.deviceId,
+          ])
+        }
+        return res
+      },
+    }
+    const raceTunnels = createNodeTunnelManager()
+    const raceApp = buildApp(raceDb, { nodeTunnels: raceTunnels, updatesDir: null, enforceLegalAcceptance: false })
+    const raceAddr = await raceApp.listen({ host: '127.0.0.1', port: 0 })
+    cleanups.push(async () => {
+      await raceApp.close()
+      await dbRace.close()
+    })
+    resetRateLimits()
+    const raceRes = await connectWs(`${raceAddr.replace(/^http/, 'ws')}${NODE_TUNNEL_PATH}`, {
+      'x-morehelm-device-id': seeded.deviceId,
+      authorization: `Bearer ${seeded.tunnelToken}`,
+    })
+    expect(raceRes.kind).toBe('closed')
+    if (raceRes.kind === 'closed') expect(raceRes.code).toBe(NODE_TUNNEL_CLOSE_PAUSED)
+    expect(raceTunnels.isConnected(seeded.deviceId)).toBe(false)
   })
 })

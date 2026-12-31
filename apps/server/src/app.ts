@@ -65,6 +65,7 @@ import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/c
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerNodeTunnelRoutes } from './routes/node-tunnel.js'
 import { createNodeTunnelManager, type NodeTunnelManager } from './device/node-tunnel-manager.js'
+import { NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } from './device/node-tunnel-protocol.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
 import {
   startDeviceGrantExpirySweeper,
@@ -462,7 +463,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // Plugins first: the websocket plugin's onRoute hook must exist before the
   // terminal route is added, so feature routes live in a later-scoped plugin.
   void app.register(cookie)
-  void app.register(websocket)
+  void app.register(websocket, { options: { maxPayload: NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } })
   void app.register(rateLimit, {
     global: true,
     max: 10_000,

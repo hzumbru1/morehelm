@@ -246,8 +246,8 @@
   Cover:
   - `resolveTunnelWsUrl` rejects plain `http://` for public hosts unless `MOREHELM_ALLOW_INSECURE_TUNNEL_WS=1`, allows `https://` → `wss://` and loopback/Tailscale `http://` → `ws://`.
   - `isSafeLocalPath` rejects `http://`, `//`, `..`, `\r`, `\n`, `\0`.
-  - `isAllowedCallbackPath` allows only the 7 MoreHelm agent callback prefixes and rejects everything else (including traversal `/api/connectors/mcp/../admin`).
-  - `rewriteTerminalAuthFrame`: for `/api/terminals/abc` first text frame `{"type":"auth","token":""}`, substitutes local `open-terminal.key`; leaves non-empty tokens and other paths untouched.
+  - `isAllowedCallbackPath` allows only the 6 MCP callback endpoints plus `/api/shared-models/<slug>/v1/(models|chat/completions|responses)` and rejects everything else (including traversal `/api/connectors/mcp/../admin` and `/api/shared-models/<slug>/discover`).
+  - `rewriteTerminalAuthFrame`: for `/api/terminals/`, `/desktop/stream`, and `/agents/sessions/` first text frame with `{"type":"auth","token":""}`, substitutes local `open-terminal.key` while preserving extra fields such as `cursor`; leaves non-empty tokens and other paths untouched.
   - `parseTunnelEnvFile`: parses `KEY=VALUE` and quoted values without executing code; extracts `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`.
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -260,7 +260,7 @@
   - Chunked HTTP request body reassembly (`http_req_head` / `http_req_chunk` / `http_req_end`), local `fetch('http://127.0.0.1:<port><path>', { redirect: 'manual', headers: { Authorization: 'Bearer <localKey>' } })`, chunked `<= 256 KiB` response streaming, `http_cancel` abort handling.
   - Multiplexed local WebSocket bridge to `ws://127.0.0.1:<port><path>` with fragmented `ws_data` (`fin: false/true`), PTY auth injection, and 4 MiB backpressure cap.
   - Allowlisted `127.0.0.1:0` HTTP callback forwarder (started when both `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are configured), advertising `callbackProxyPort` in `hello`, streaming SSE/JSON bodies to `MOREHELM_HUB_URL` with `CF-Access-*` headers and `redirect: 'manual'`.
-  - Jittered exponential backoff (`1s -> 2s -> 5s -> 10s -> 30s`), slow 30s–60s backoff on close `4004`, clean `process.exit(0)` on close `4003` or `SIGTERM`/`SIGINT`, and 45s dead-socket watchdog.
+  - Jittered exponential backoff (`1s -> 2s -> 5s -> 10s -> 30s`), slow 30s–60s backoff on close `4004`, clean `process.exit(0)` on close `4003`, persistent 5x HTTP `401` upgrade rejection (offline delete/rotation, distinct from `403`/`5xx`), or `SIGTERM`/`SIGINT`, and 45s dead-socket watchdog.
 
 - [ ] **Step 4: Run test to verify it passes**
   Run: `node --test tests/node-tunnel-client.test.ts`

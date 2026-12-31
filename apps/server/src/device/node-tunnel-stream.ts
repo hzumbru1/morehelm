@@ -4,11 +4,12 @@
  * registry, heartbeat, and outbound dispatch cleanly under the 600-line budget.
  */
 import { EventEmitter } from 'node:events'
-import WebSocket from 'ws'
+import WebSocket, { type RawData } from 'ws'
 import { OpenTerminalRequestError } from './open-terminal.js'
 import {
   NODE_TUNNEL_CHUNK_RAW_BYTES,
   NODE_TUNNEL_MAX_WS_MESSAGE_BYTES,
+  NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES,
   chunkBuffer,
   type HubToNodeFrame,
   type NodeToHubFrame,
@@ -16,6 +17,45 @@ import {
 
 const MAX_STREAM_OUTBOUND_BUFFERED_BYTES = 4 * 1024 * 1024
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024
+
+export function decodeWsRawMessage(raw: RawData): string | null {
+  const byteLen =
+    typeof raw === 'string'
+      ? Buffer.byteLength(raw, 'utf8')
+      : Buffer.isBuffer(raw)
+        ? raw.length
+        : raw instanceof ArrayBuffer
+          ? raw.byteLength
+          : Array.isArray(raw)
+            ? raw.reduce((sum, b) => sum + b.length, 0)
+            : 0
+  if (byteLen > NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES) return null
+  if (typeof raw === 'string') return raw
+  if (Buffer.isBuffer(raw)) return raw.toString('utf8')
+  if (Array.isArray(raw)) return Buffer.concat(raw).toString('utf8')
+  return Buffer.from(raw).toString('utf8')
+}
+
+export function chunkUtf8Text(
+  text: string,
+  maxBytes: number = NODE_TUNNEL_CHUNK_RAW_BYTES,
+): string[] {
+  const buf = Buffer.from(text, 'utf8')
+  if (buf.length <= maxBytes) return [text]
+  const out: string[] = []
+  let offset = 0
+  while (offset < buf.length) {
+    let end = Math.min(offset + maxBytes, buf.length)
+    if (end < buf.length) {
+      // Step back over UTF-8 continuation bytes (10xxxxxx) so every chunk ends on a code-point boundary.
+      while (end > offset && (buf[end]! & 0xc0) === 0x80) end -= 1
+    }
+    if (end === offset) end = Math.min(offset + maxBytes, buf.length)
+    out.push(buf.subarray(offset, end).toString('utf8'))
+    offset = end
+  }
+  return out
+}
 
 export interface PendingHttpRequest {
   id: string
@@ -88,26 +128,39 @@ export class VirtualTunnelWebSocket extends EventEmitter {
       return
     }
     const isBinary = typeof data !== 'string'
-    const rawBuf =
-      typeof data === 'string'
-        ? Buffer.from(data, 'utf8')
-        : Buffer.isBuffer(data)
-          ? data
-          : ArrayBuffer.isView(data)
-            ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-            : Buffer.from(data)
-
-    const slices =
-      rawBuf.length === 0 ? [Buffer.alloc(0)] : chunkBuffer(rawBuf, NODE_TUNNEL_CHUNK_RAW_BYTES)
-    for (let i = 0; i < slices.length; i += 1) {
-      const slice = slices[i]!
-      const fin = i === slices.length - 1
+    if (isBinary) {
+      const rawBuf = Buffer.isBuffer(data)
+        ? data
+        : ArrayBuffer.isView(data)
+          ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+          : Buffer.from(data)
+      const slices =
+        rawBuf.length === 0 ? [Buffer.alloc(0)] : chunkBuffer(rawBuf, NODE_TUNNEL_CHUNK_RAW_BYTES)
+      for (let i = 0; i < slices.length; i += 1) {
+        const ok = this.sendToTunnel({
+          type: 'ws_data',
+          id: this.streamId,
+          binary: true,
+          data: slices[i]!.toString('base64'),
+          fin: i === slices.length - 1,
+        })
+        if (!ok) {
+          this.handleRemoteClose(1006, 'tunnel disconnected')
+          cb?.(new Error('tunnel disconnected'))
+          return
+        }
+      }
+      cb?.()
+      return
+    }
+    const textSlices = chunkUtf8Text(data, NODE_TUNNEL_CHUNK_RAW_BYTES)
+    for (let i = 0; i < textSlices.length; i += 1) {
       const ok = this.sendToTunnel({
         type: 'ws_data',
         id: this.streamId,
-        binary: isBinary,
-        data: isBinary ? slice.toString('base64') : slice.toString('utf8'),
-        fin,
+        binary: false,
+        data: textSlices[i]!,
+        fin: i === textSlices.length - 1,
       })
       if (!ok) {
         this.handleRemoteClose(1006, 'tunnel disconnected')
@@ -241,10 +294,20 @@ export function dispatchNodeToHubFrame(
       conn.httpRequests.delete(frame.id)
       const status = pending.status ?? 502
       const body =
-        pending.limitBytes === 'discard' || status === 204 || status === 304
+        pending.limitBytes === 'discard' || status === 204 || status === 205 || status === 304
           ? null
           : Buffer.concat(pending.chunks)
-      pending.resolve(new Response(body, { status, headers: pending.headers }))
+      try {
+        pending.resolve(new Response(body, { status, headers: pending.headers }))
+      } catch (err) {
+        pending.reject(
+          new OpenTerminalRequestError(
+            'upstream',
+            `open-terminal returned an invalid HTTP response: ${err instanceof Error ? err.message : 'invalid response'}`,
+            status,
+          ),
+        )
+      }
       return
     }
     case 'http_res_err': {

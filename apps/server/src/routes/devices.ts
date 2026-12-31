@@ -247,7 +247,7 @@ interface PairingCodeRow {
   device_id: string | null
 }
 
-export function rowToDevice(row: DeviceRow): Device & { isHubLocal: boolean } {
+export function rowToDevice(row: DeviceRow, nodeTunnels?: NodeTunnelManager): Device & { isHubLocal: boolean } {
   const device: Device & { isHubLocal: boolean } = {
     id: row.id,
     orgId: row.org_id,
@@ -274,7 +274,9 @@ export function rowToDevice(row: DeviceRow): Device & { isHubLocal: boolean } {
     device.config = stored.baseUrl ? { baseUrl: stored.baseUrl } : {}
     device.hasToken = stored.hasToken
     device.transport = stored.transport ?? 'direct'
-    if (device.transport === 'tunnel') device.tunnelConnected = isAnyNodeTunnelConnected(row.id)
+    if (device.transport === 'tunnel') {
+      device.tunnelConnected = nodeTunnels ? nodeTunnels.isConnected(row.id) : isAnyNodeTunnelConnected(row.id)
+    }
   }
   return device
 }
@@ -443,7 +445,7 @@ export function registerDeviceRoutes(
           ORDER BY created_at DESC, ctid DESC`,
         [session.org.id, session.user.id],
       )
-      const devices = own.map(rowToDevice)
+      const devices = own.map((row) => rowToDevice(row, options.nodeTunnels))
       const seenIds = new Set(devices.map((d) => d.id))
 
       // Devices actively shared with the caller via device_grants.
@@ -596,7 +598,7 @@ export function registerDeviceRoutes(
           [session.org.id, session.user.id],
         )
         const existing = matchHubOpenTerminalRow(rows, cfg.baseUrl)
-        if (existing) return reply.send(rowToDevice(existing))
+        if (existing) return reply.send(rowToDevice(existing, options.nodeTunnels))
 
         const device = await connectHubOpenTerminalDevice(
           db,
@@ -999,7 +1001,7 @@ export function registerDeviceRoutes(
           })
         }
 
-        return reply.send(rowToDevice(updated))
+        return reply.send(rowToDevice(updated, options.nodeTunnels))
       } catch (err) {
         return sendError(reply, err)
       }
@@ -1312,7 +1314,7 @@ export function registerDeviceRoutes(
             }
           }
         }
-        return reply.send(isDeviceOwner ? rowToDevice(row) : rowToDeviceSummary(row))
+        return reply.send(isDeviceOwner ? rowToDevice(row, options.nodeTunnels) : rowToDeviceSummary(row))
       } catch (err) {
         return sendError(reply, err)
       }
@@ -1357,7 +1359,7 @@ export function registerDeviceRoutes(
             ip: clientIp(request),
           })
         }
-        return reply.send(rowToDevice(row))
+        return reply.send(rowToDevice(row, options.nodeTunnels))
       } catch (err) {
         return sendError(reply, err)
       }

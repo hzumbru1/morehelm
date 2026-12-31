@@ -32,8 +32,12 @@ export const NODE_TUNNEL_CALLBACK_PATH_PREFIXES = [
   '/api/cad/mcp',
   '/api/browser-bridge/mcp',
   '/api/connectors/mcp',
-  '/api/shared-models/proxy/',
 ] as const
+
+const SHARED_MODEL_CALLBACK_PATH_RE =
+  /^\/api\/shared-models\/[A-Za-z0-9._-]{1,64}\/v1\/(?:models|chat\/completions|responses)$/
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/
+const HTTP_HEADER_VALUE_LATIN1_RE = /^[\t\x20-\x7e\x80-\xff]*$/
 
 const ALLOWED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'])
 const ALLOWED_HTTP_ERR_CODES = new Set(['ECONNREFUSED', 'TIMEOUT', 'BAD_PATH', 'UPSTREAM'])
@@ -96,7 +100,8 @@ function asStringHeaders(value: unknown): Record<string, string> | null {
   for (const [k, v] of Object.entries(value)) {
     if (typeof v !== 'string') continue
     const key = k.trim().toLowerCase()
-    if (!key || key.length > 128 || /[\r\n\0]/.test(key) || /[\r\n\0]/.test(v)) continue
+    if (!key || key.length > 128 || !HTTP_HEADER_NAME_RE.test(key)) continue
+    if (!HTTP_HEADER_VALUE_LATIN1_RE.test(v)) continue
     out[key] = v
     count += 1
     if (count >= 128) break
@@ -142,12 +147,9 @@ export function isAllowedCallbackProxyPath(rawPath: string): boolean {
   }
   if (decoded.startsWith('//') || decoded.includes('\\')) return false
   if (decoded.split('/').some((seg) => seg === '..' || seg === '.')) return false
+  if (SHARED_MODEL_CALLBACK_PATH_RE.test(decoded)) return true
   for (const prefix of NODE_TUNNEL_CALLBACK_PATH_PREFIXES) {
-    if (prefix.endsWith('/')) {
-      if (decoded.startsWith(prefix) && decoded.length > prefix.length) return true
-    } else if (decoded === prefix) {
-      return true
-    }
+    if (decoded === prefix) return true
   }
   return false
 }
@@ -197,7 +199,7 @@ export function parseNodeToHubFrame(raw: string): NodeToHubFrame | null {
         !headers ||
         typeof parsed.status !== 'number' ||
         !Number.isInteger(parsed.status) ||
-        parsed.status < 100 ||
+        parsed.status < 200 ||
         parsed.status > 599
       ) {
         return null

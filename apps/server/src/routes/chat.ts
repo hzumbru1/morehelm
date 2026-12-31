@@ -4648,6 +4648,7 @@ export async function attachSharedModelForRun(
     registry?: SharedModelProxyRegistry
     hubOrigin?: string
     skipRemoteLoopbackGuard?: boolean
+    nodeTunnels?: NodeTunnelManager
     ip?: string | null
   },
 ): Promise<{ harnessOptions: CreateHarnessOptions; revoke: () => void } | null> {
@@ -4669,9 +4670,14 @@ export async function attachSharedModelForRun(
       `model "${ref.modelId}" is not enabled on shared endpoint "${sharedRow.name}"`,
     )
   }
-  const hubOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+  const baseHubOrigin = (input.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
+  const resolvedCallback =
+    input.skipRemoteLoopbackGuard || !input.harnessOptions.remote
+      ? { origin: baseHubOrigin, viaTunnelCallbackProxy: Boolean(input.skipRemoteLoopbackGuard) }
+      : resolveAgentCallbackOrigin(baseHubOrigin, input.harnessOptions.remote.config, input.nodeTunnels)
+  const hubOrigin = (resolvedCallback.origin ?? baseHubOrigin).replace(/\/+$/, '')
   if (
-    !input.skipRemoteLoopbackGuard &&
+    !resolvedCallback.viaTunnelCallbackProxy &&
     input.harnessOptions.remote &&
     isLoopbackOrUnspecifiedOrigin(hubOrigin) &&
     !isLoopbackOrUnspecifiedOrigin(input.harnessOptions.remote.config.baseUrl)

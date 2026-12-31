@@ -14,13 +14,13 @@ import {
   NODE_TUNNEL_CLOSE_REPLACED,
   NODE_TUNNEL_MAX_INFLIGHT_HTTP,
   NODE_TUNNEL_MAX_OPEN_WS,
-  NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES,
   chunkBuffer,
   isSafeRelativeTunnelPath,
   parseNodeToHubFrame,
   type HubToNodeFrame,
 } from './node-tunnel-protocol.js'
 import {
+  decodeWsRawMessage,
   dispatchNodeToHubFrame,
   type PendingHttpRequest,
   type TunnelConnectionState,
@@ -257,35 +257,26 @@ export function createNodeTunnelManager(options?: {
         conn.lastActivityAt = Date.now()
       })
       socket.on('message', (raw) => {
-        const byteLen =
-          typeof raw === 'string'
-            ? Buffer.byteLength(raw, 'utf8')
-            : Buffer.isBuffer(raw)
-              ? raw.length
-              : raw instanceof ArrayBuffer
-                ? raw.byteLength
-                : Array.isArray(raw)
-                  ? raw.reduce((sum, b) => sum + b.length, 0)
-                  : 0
-        if (byteLen > NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES) {
+        const text = decodeWsRawMessage(raw)
+        if (text === null) {
           teardownConnection(conn, 1009, 'frame too large', true)
           return
         }
-        const text =
-          typeof raw === 'string'
-            ? raw
-            : Buffer.isBuffer(raw)
-              ? raw.toString('utf8')
-              : Buffer.from(raw as ArrayBuffer).toString('utf8')
-        const frame = parseNodeToHubFrame(text)
-        if (frame) dispatchNodeToHubFrame(conn, frame, sendFrame)
+        try {
+          const frame = parseNodeToHubFrame(text)
+          if (frame) dispatchNodeToHubFrame(conn, frame, sendFrame)
+        } catch {
+          teardownConnection(conn, 1002, 'malformed tunnel frame', true)
+        }
       })
       socket.on('close', (_code, reason) => {
         const text = reason?.length ? reason.toString('utf8') : 'socket closed'
         teardownConnection(conn, 1000, text, false)
       })
-      socket.on('error', () => {
-        teardownConnection(conn, 1006, 'socket error', true)
+      socket.on('error', (err) => {
+        const isTooBig = (err as { code?: string })?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'
+        // When ws rejects a > maxPayload frame, let ws flush its own 1009 close frame without calling terminate().
+        teardownConnection(conn, isTooBig ? 1009 : 1006, isTooBig ? 'frame too large' : 'socket error', !isTooBig)
       })
       return { generation }
     },
@@ -436,17 +427,7 @@ export function createNodeTunnelManager(options?: {
         }
         conn.httpRequests.set(reqId, pending)
 
-        const hasBody = Boolean(bodyBuf && bodyBuf.length > 0)
-        if (
-          !sendFrame(conn, {
-            type: 'http_req_head',
-            id: reqId,
-            method: (fetchOpts.method ?? 'GET').toUpperCase(),
-            path: pathname,
-            headers,
-            hasBody,
-          })
-        ) {
+        const failSend = () => {
           pending.settled = true
           clearTimeout(timer)
           cleanupAbort?.()
@@ -460,17 +441,38 @@ export function createNodeTunnelManager(options?: {
               'ECONNRESET',
             ),
           )
+        }
+        const hasBody = Boolean(bodyBuf && bodyBuf.length > 0)
+        if (
+          !sendFrame(conn, {
+            type: 'http_req_head',
+            id: reqId,
+            method: (fetchOpts.method ?? 'GET').toUpperCase(),
+            path: pathname,
+            headers,
+            hasBody,
+          })
+        ) {
+          failSend()
           return
         }
         if (hasBody && bodyBuf) {
           for (const chunk of chunkBuffer(bodyBuf, NODE_TUNNEL_CHUNK_RAW_BYTES)) {
-            sendFrame(conn, {
-              type: 'http_req_chunk',
-              id: reqId,
-              dataBase64: chunk.toString('base64'),
-            })
+            if (
+              !sendFrame(conn, {
+                type: 'http_req_chunk',
+                id: reqId,
+                dataBase64: chunk.toString('base64'),
+              })
+            ) {
+              failSend()
+              return
+            }
           }
-          sendFrame(conn, { type: 'http_req_end', id: reqId })
+          if (!sendFrame(conn, { type: 'http_req_end', id: reqId })) {
+            failSend()
+            return
+          }
         }
       })
     },

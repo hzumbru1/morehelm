@@ -11,6 +11,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type {} from '@fastify/websocket'
+import WebSocket, { type RawData } from 'ws'
 import type { Db } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { hasAcceptedCurrentTerms } from './legal.js'
@@ -46,12 +47,71 @@ interface TunnelDeviceAuthRow {
 
 interface TunnelUpgradeContext {
   deviceId: string
+  token: string
   orgId: string
   ownerUserId: string
   closeImmediately?: { code: number; reason: string }
 }
 
+type TunnelAuthOutcome =
+  | { kind: 'unauthorized' }
+  | { kind: 'close'; code: number; reason: string; deviceId: string; orgId: string; ownerUserId: string }
+  | { kind: 'ok'; deviceId: string; orgId: string; ownerUserId: string }
+
 const upgradeContext = new WeakMap<FastifyRequest, TunnelUpgradeContext>()
+
+async function verifyTunnelDeviceAccess(
+  db: Db,
+  deviceId: string,
+  token: string,
+  enforceLegalAcceptance: boolean,
+): Promise<TunnelAuthOutcome> {
+  const row = await db.get<TunnelDeviceAuthRow>(
+    `SELECT id, org_id, owner_user_id, disconnected_at, kind, config_json
+       FROM devices
+      WHERE id = $1`,
+    [deviceId],
+  )
+  const stored = row && row.kind === 'open-terminal' ? readStoredTunnelConfig(row.config_json) : null
+  if (!row || !row.owner_user_id || !stored || !verifyTunnelSecret(token, stored.hash)) {
+    return { kind: 'unauthorized' }
+  }
+  const member = await db.get<{ role: string }>(
+    'SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2',
+    [row.org_id, row.owner_user_id],
+  )
+  if (!member) {
+    return {
+      kind: 'close',
+      code: NODE_TUNNEL_CLOSE_REVOKED,
+      reason: 'owner offboarded',
+      deviceId: row.id,
+      orgId: row.org_id,
+      ownerUserId: row.owner_user_id,
+    }
+  }
+  if (row.disconnected_at) {
+    return {
+      kind: 'close',
+      code: NODE_TUNNEL_CLOSE_PAUSED,
+      reason: 'device disconnected',
+      deviceId: row.id,
+      orgId: row.org_id,
+      ownerUserId: row.owner_user_id,
+    }
+  }
+  if (enforceLegalAcceptance && !(await hasAcceptedCurrentTerms(db, row.owner_user_id))) {
+    return {
+      kind: 'close',
+      code: NODE_TUNNEL_CLOSE_PAUSED,
+      reason: 'terms acceptance required',
+      deviceId: row.id,
+      orgId: row.org_id,
+      ownerUserId: row.owner_user_id,
+    }
+  }
+  return { kind: 'ok', deviceId: row.id, orgId: row.org_id, ownerUserId: row.owner_user_id }
+}
 
 function readHeaderString(request: FastifyRequest, name: string): string {
   const raw = request.headers[name]
@@ -100,56 +160,25 @@ export function registerNodeTunnelRoutes(
           return reply.code(401).send({ error: 'missing device tunnel credentials' })
         }
 
-        const row = await db.get<TunnelDeviceAuthRow>(
-          `SELECT id, org_id, owner_user_id, disconnected_at, kind, config_json
-             FROM devices
-            WHERE id = $1`,
-          [deviceId],
-        )
-        const stored = row && row.kind === 'open-terminal' ? readStoredTunnelConfig(row.config_json) : null
-        if (!row || !row.owner_user_id || !stored || !verifyTunnelSecret(token, stored.hash)) {
+        const auth = await verifyTunnelDeviceAccess(db, deviceId, token, deps.enforceLegalAcceptance)
+        if (auth.kind === 'unauthorized') {
           return reply.code(401).send({ error: 'invalid device tunnel credentials' })
         }
-
-        // Token verified: distinguish permanent revocation (4003) vs temporary pause (4004).
-        const member = await db.get<{ role: string }>(
-          'SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2',
-          [row.org_id, row.owner_user_id],
-        )
-        if (!member) {
+        if (auth.kind === 'close') {
           upgradeContext.set(request, {
-            deviceId: row.id,
-            orgId: row.org_id,
-            ownerUserId: row.owner_user_id,
-            closeImmediately: { code: NODE_TUNNEL_CLOSE_REVOKED, reason: 'owner offboarded' },
+            deviceId: auth.deviceId,
+            token,
+            orgId: auth.orgId,
+            ownerUserId: auth.ownerUserId,
+            closeImmediately: { code: auth.code, reason: auth.reason },
           })
           return
         }
-
-        if (row.disconnected_at) {
-          upgradeContext.set(request, {
-            deviceId: row.id,
-            orgId: row.org_id,
-            ownerUserId: row.owner_user_id,
-            closeImmediately: { code: NODE_TUNNEL_CLOSE_PAUSED, reason: 'device disconnected' },
-          })
-          return
-        }
-
-        if (deps.enforceLegalAcceptance && !(await hasAcceptedCurrentTerms(db, row.owner_user_id))) {
-          upgradeContext.set(request, {
-            deviceId: row.id,
-            orgId: row.org_id,
-            ownerUserId: row.owner_user_id,
-            closeImmediately: { code: NODE_TUNNEL_CLOSE_PAUSED, reason: 'terms acceptance required' },
-          })
-          return
-        }
-
         upgradeContext.set(request, {
-          deviceId: row.id,
-          orgId: row.org_id,
-          ownerUserId: row.owner_user_id,
+          deviceId: auth.deviceId,
+          token,
+          orgId: auth.orgId,
+          ownerUserId: auth.ownerUserId,
         })
       },
     },
@@ -164,15 +193,63 @@ export function registerNodeTunnelRoutes(
         socket.close(ctx.closeImmediately.code, ctx.closeImmediately.reason)
         return
       }
-      deps.nodeTunnels.registerConnection(ctx.deviceId, ctx.orgId, ctx.ownerUserId, socket)
-      void writeAudit(db, {
-        orgId: ctx.orgId,
-        actorUserId: ctx.ownerUserId,
-        action: AUDIT_ACTIONS.deviceTunnelConnect,
-        targetType: 'device',
-        targetId: ctx.deviceId,
-        ip: clientIp(request),
-      }).catch(() => undefined)
+      // Buffer any immediate frames (e.g. `hello`) while re-verifying DB state post-upgrade
+      // so concurrent disconnect/delete/rotation/offboarding cannot race past preValidation.
+      const buffered: Array<[RawData, boolean]> = []
+      const onEarlyMessage = (raw: RawData, isBinary: boolean) => {
+        if (buffered.length < 16) buffered.push([raw, isBinary])
+      }
+      socket.on('message', onEarlyMessage)
+      void (async () => {
+        try {
+          if (deps.isRestoring()) {
+            socket.off('message', onEarlyMessage)
+            socket.close(1001, 'backup restore')
+            return
+          }
+          const verified = await verifyTunnelDeviceAccess(
+            db,
+            ctx.deviceId,
+            ctx.token,
+            deps.enforceLegalAcceptance,
+          )
+          socket.off('message', onEarlyMessage)
+          if (socket.readyState !== WebSocket.OPEN) return
+          if (verified.kind === 'unauthorized') {
+            socket.close(NODE_TUNNEL_CLOSE_REVOKED, 'revoked')
+            return
+          }
+          if (verified.kind === 'close') {
+            socket.close(verified.code, verified.reason)
+            return
+          }
+          deps.nodeTunnels.registerConnection(
+            verified.deviceId,
+            verified.orgId,
+            verified.ownerUserId,
+            socket,
+          )
+          for (const [raw, isBinary] of buffered) {
+            socket.emit('message', raw, isBinary)
+          }
+          buffered.length = 0
+          void writeAudit(db, {
+            orgId: verified.orgId,
+            actorUserId: verified.ownerUserId,
+            action: AUDIT_ACTIONS.deviceTunnelConnect,
+            targetType: 'device',
+            targetId: verified.deviceId,
+            ip: clientIp(request),
+          }).catch(() => undefined)
+        } catch {
+          socket.off('message', onEarlyMessage)
+          try {
+            socket.close(1011, 'tunnel verification error')
+          } catch {
+            // Already closed.
+          }
+        }
+      })()
     },
   )
 

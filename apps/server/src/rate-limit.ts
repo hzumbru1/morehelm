@@ -148,8 +148,16 @@ export class FixedWindowRateLimiter {
   }
 }
 
+/** Per-route fixed-window budgets that override the default auth limiter (e.g., tunnel reconnect bursts). */
+const ROUTE_RATE_LIMIT_OVERRIDES: Readonly<Record<string, RateLimitConfig>> = {
+  'node.tunnel': { max: 30, windowMs: 60_000 },
+  'device.tunnel.migrate': { max: 5, windowMs: 300_000 },
+  'device.tunnel.rotate': { max: 5, windowMs: 300_000 },
+}
+
 /** The process-wide limiter, created lazily from the environment. */
 let defaultLimiter: FixedWindowRateLimiter | null = null
+const routeLimiters = new Map<string, FixedWindowRateLimiter>()
 
 function defaultRateLimiter(): FixedWindowRateLimiter {
   if (defaultLimiter === null) {
@@ -158,12 +166,24 @@ function defaultRateLimiter(): FixedWindowRateLimiter {
   return defaultLimiter
 }
 
+function limiterForRoute(routeKey: string): FixedWindowRateLimiter {
+  const override = ROUTE_RATE_LIMIT_OVERRIDES[routeKey]
+  if (!override) return defaultRateLimiter()
+  let limiter = routeLimiters.get(routeKey)
+  if (!limiter) {
+    limiter = new FixedWindowRateLimiter(override)
+    routeLimiters.set(routeKey, limiter)
+  }
+  return limiter
+}
+
 /**
  * Drop every counter and re-read `AUTH_RATE_LIMIT_*` on the next request.
  * Exported for tests (and any admin action that wants a clean slate).
  */
 export function resetRateLimits(): void {
   defaultLimiter = null
+  routeLimiters.clear()
 }
 
 /** Count one request for `routeKey` against the caller's IP. */
@@ -173,7 +193,7 @@ export function checkRateLimit(
   now: number = Date.now(),
 ): RateLimitDecision {
   const ip = typeof request.ip === 'string' && request.ip.trim().length > 0 ? request.ip.trim() : 'unknown'
-  return defaultRateLimiter().check(`${ip}|${routeKey}`, now)
+  return limiterForRoute(routeKey).check(`${ip}|${routeKey}`, now)
 }
 
 /**
@@ -213,7 +233,7 @@ export function enforceUserRateLimit(
   now: number = Date.now(),
 ): boolean {
   const ipDecision = checkRateLimit(routeKey, request, now)
-  const userDecision = defaultRateLimiter().check(`user:${userId}|${routeKey}`, now)
+  const userDecision = limiterForRoute(routeKey).check(`user:${userId}|${routeKey}`, now)
   if (ipDecision.allowed && userDecision.allowed) return false
   const retryAfterSeconds = Math.max(
     ipDecision.allowed ? 0 : ipDecision.retryAfterSeconds,
