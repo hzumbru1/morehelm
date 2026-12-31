@@ -10,11 +10,12 @@ import {
 } from '../api.js'
 import type { DesktopStreamInputFrame, DesktopStreamPacket } from '../api.js'
 import { Banner, Button, ButtonGroup, Tag } from '../ui/index.js'
+import { onConnectionResumed } from '../connection-recovery.js'
 
 /** How many automatic reconnect attempts before the pane asks for a manual one. */
 const MAX_RETRIES = 5
-/** Max time to wait for the first binary JPEG frame before showing an actionable fallback. */
-const FIRST_FRAME_TIMEOUT_MS = 10_000
+/** Max time (8s) to wait while connecting / before first binary JPEG frame before offering Screenshots fallback. */
+const FIRST_FRAME_TIMEOUT_MS = 8_000
 /** Upper bound on undecoded packets; the protocol allows one in flight. */
 const MAX_QUEUED_PACKETS = 8
 /** Window used to compute the displayed frame rate. */
@@ -148,12 +149,15 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
   const pointerRef = useRef<PointerState>({ buttons: 0, x: 0, y: 0, moveFrame: 0 })
 
   const [status, setStatus] = useState<StreamStatus>('connecting')
+  const [stalled, setStalled] = useState(false)
   const [error, setError] = useState('')
   const [screen, setScreen] = useState<ScreenSize | null>(null)
   const [stats, setStats] = useState<StreamStats>({ frames: 0, fps: 0, videos: 0 })
   const [attempt, setAttempt] = useState(0)
   const [pasteText, setPasteText] = useState('')
   const [focused, setFocused] = useState(false)
+  const statusRef = useRef<StreamStatus>(status)
+  statusRef.current = status
 
   /* ------------------------------------------------------------ sending ---- */
 
@@ -322,6 +326,7 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
     let socket: WebSocket | undefined
 
     setStatus('connecting')
+    setStalled(false)
     setError('')
     receivedFrameRef.current = false
     terminalErrorRef.current = false
@@ -344,9 +349,8 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
         if (cancelled || receivedFrameRef.current || terminalErrorRef.current) return
         terminalErrorRef.current = true
         setStatus('error')
-        setError(
-          'Live desktop stream timed out waiting for frames from this computer. Check Open Terminal desktop capture / permissions (macOS Screen Recording or Windows interactive desktop session), or switch to Screenshots.',
-        )
+        setStalled(true)
+        setError('')
         try {
           target.close(1000, 'first frame timeout')
         } catch {
@@ -416,6 +420,7 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
           if (!receivedFrameRef.current) {
             receivedFrameRef.current = true
             retriesRef.current = 0
+            setStalled(false)
             clearFirstFrameWatchdog()
           }
           enqueuePacket(data)
@@ -617,10 +622,21 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
     }
   }, [releaseInput])
 
-  function reconnect() {
+  const reconnect = useCallback(() => {
     retriesRef.current = 0
+    setStalled(false)
+    setError('')
     setAttempt((value) => value + 1)
-  }
+  }, [])
+
+  // Auto-retry cleanly when connectivity returns or the computer wakes from sleep.
+  useEffect(() => {
+    return onConnectionResumed(() => {
+      if (statusRef.current === 'closed' || statusRef.current === 'error' || !receivedFrameRef.current) {
+        reconnect()
+      }
+    })
+  }, [reconnect])
 
   const statusLabel = streamStatusLabel(status)
   const dotClass = status === 'open' ? 'online' : status === 'connecting' ? 'unknown' : 'offline'
@@ -671,7 +687,24 @@ export function DesktopLive({ device, onUseScreenshots }: DesktopLiveProps) {
         </button>
       </div>
 
-      {error ? (
+      {stalled ? (
+        <Banner
+          tone="warn"
+          className="pane-banner desktop-stall-banner"
+          action={
+            <ButtonGroup>
+              <Button variant="primary" size="sm" onClick={onUseScreenshots}>
+                Use Screenshots instead
+              </Button>
+              <Button variant="secondary" size="sm" onClick={reconnect}>
+                Retry
+              </Button>
+            </ButtonGroup>
+          }
+        >
+          Live desktop is taking too long to connect — on Windows, background services cannot capture the desktop screen.
+        </Banner>
+      ) : error ? (
         <Banner
           tone="danger"
           className="pane-banner"

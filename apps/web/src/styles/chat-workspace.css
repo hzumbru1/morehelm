@@ -8221,3 +8221,76 @@ button.search-hit:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ------------------------------------------- connection & error recovery ---- */
+
+.chat-error-recovery {
+  margin-top: var(--space-2);
+}
+
+.chat-error-recovery-title {
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.4;
+}
+
+.chat-error-recovery-detail {
+  margin: var(--space-1) 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.chat-error-details {
+  margin-top: var(--space-2);
+}
+
+.chat-error-details-pre {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.composer-readiness-indicator {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.composer-readiness-waiting {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
+.composer-readiness-offline {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+}
+
+.composer-readiness-indicator:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.desktop-stall-banner {
+  min-width: 0;
+}

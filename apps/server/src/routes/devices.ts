@@ -245,12 +245,13 @@ interface PairingCodeRow {
   device_id: string | null
 }
 
-export function rowToDevice(row: DeviceRow): Device {
-  const device: Device = {
+export function rowToDevice(row: DeviceRow): Device & { isHubLocal: boolean } {
+  const device: Device & { isHubLocal: boolean } = {
     id: row.id,
     orgId: row.org_id,
     name: row.name,
     kind: row.kind,
+    isHubLocal: row.kind === 'local',
     status: row.status,
     capabilities:
       row.kind === 'local' ? localDeviceCapabilities() : parseCapabilities(row.capabilities_json),
@@ -279,7 +280,7 @@ export function rowToDevice(row: DeviceRow): Device {
  * identity, owner and severed state — enough to disconnect it, never its
  * connection settings or credential flags.
  */
-export function rowToDeviceSummary(row: DeviceRow): Device {
+export function rowToDeviceSummary(row: DeviceRow): Device & { isHubLocal: boolean } {
   const device = rowToDevice({ ...row, config_json: null, sandbox_workspace_root: null })
   delete device.config
   delete device.hasToken
@@ -386,12 +387,13 @@ export async function connectHubOpenTerminalDevice(
 
   await assertDeviceBaseUrlSaveable(cfg.baseUrl)
   const configJson = serializeOpenTerminalConfig({ baseUrl: cfg.baseUrl, token: cfg.token })
-  const device: Device = {
+  const device: Device & { isHubLocal: boolean } = {
     id: newId(),
     orgId,
     ownerUserId: userId,
     name: cfg.name,
     kind: 'open-terminal',
+    isHubLocal: false,
     status: 'unknown',
     capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
     config: { baseUrl: cfg.baseUrl },
@@ -657,12 +659,13 @@ export function registerDeviceRoutes(
             ? OPEN_TERMINAL_DEVICE_CAPABILITIES
             : NON_LOCAL_DEVICE_CAPABILITIES
 
-      const device: Device = {
+      const device: Device & { isHubLocal: boolean } = {
         id: newId(),
         orgId: session.org.id,
         ownerUserId: session.user.id,
         name,
         kind,
+        isHubLocal: kind === 'local',
         status: kind === 'local' ? 'online' : 'unknown',
         capabilities,
         sandbox,
@@ -827,12 +830,13 @@ export function registerDeviceRoutes(
 
       const deviceId = newId()
       const claimedAt = nowIso()
-      const device: Device = {
+      const device: Device & { isHubLocal: boolean } = {
         id: deviceId,
         orgId: row.org_id,
         ownerUserId: row.created_by,
         name,
         kind: 'open-terminal',
+        isHubLocal: false,
         status: 'unknown',
         capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
         sandbox,

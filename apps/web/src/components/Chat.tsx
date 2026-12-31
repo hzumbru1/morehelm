@@ -121,13 +121,22 @@ import {
   type WorkspacePanelTab,
 } from '../chat-behavior.js'
 import { appendSideChatToComposer } from '../side-chat.js'
-import { deviceStatusDotState, modelListNote } from '../device-state.js'
+import { onConnectionResumed, useConnectionRecovery } from '../connection-recovery.js'
+import {
+  composerDeviceReadiness,
+  deviceStatusDotState,
+  modelListNote,
+} from '../device-state.js'
+import {
+  classifyActionableError,
+  dispatchSettingsNavigation,
+  type ErrorRecoveryActionKind,
+} from '../error-recovery.js'
 import {
   STOP_LANDED_CLICK_GUARD_MS,
   extractAutoSavedMemoriesFromEvent,
   isStopClickGuarded,
   reorderQueueItems,
-  translateDeviceOfflineError,
   type AutoSavedMemoryChipItem,
 } from '../ux-wave2.js'
 import { AtAutocompleteMenu, SlashAutocompleteMenu } from './ComposerAutocomplete.js'
@@ -283,6 +292,10 @@ interface ChatProps {
   onStartNewChatOnDevice?: (deviceId: string) => void
   /** Open the Devices management view. */
   onOpenDevices?: () => void
+  /** Optional Settings deep-link callbacks for actionable error recovery cards. */
+  onOpenSubscriptions?: () => void
+  onOpenModels?: () => void
+  onOpenRemoteAccess?: () => void
   /** Open the Deep Research panel from the composer Tools menu. */
   onOpenResearch?: () => void
   /** Native OS folder dropped onto the desktop app awaiting explicit user confirmation. */
@@ -501,6 +514,9 @@ export function Chat({
   onExitPopout,
   onStartNewChatOnDevice,
   onOpenDevices,
+  onOpenSubscriptions,
+  onOpenModels,
+  onOpenRemoteAccess,
   onOpenResearch,
   droppedFolderPath = null,
   onDroppedFolderConsumed,
@@ -2856,6 +2872,93 @@ export function Chat({
     if (loaded?.at(-1)?.role === 'user') setError('The connection was lost and no reply was saved.')
   }
 
+  // Detect sleep/wake gaps and network recovery; re-attach active runs immediately on resume.
+  useConnectionRecovery({ enabled: true })
+
+  const handleConnectionResumed = useEffectEvent(() => {
+    if (conversation.ephemeral) return
+    if (runningRef.current) {
+      setError('')
+      followActiveRun(0)
+      return
+    }
+    if (/connection was lost/i.test(error)) {
+      setError('')
+      followActiveRun(0)
+    }
+  })
+
+  useEffect(() => {
+    return onConnectionResumed(() => {
+      handleConnectionResumed()
+    })
+  }, [conversation.id, conversation.ephemeral])
+
+  async function handleErrorRecoveryAction(kind: ErrorRecoveryActionKind) {
+    if (kind === 'open_subscriptions') {
+      if (onOpenSubscriptions) onOpenSubscriptions()
+      else dispatchSettingsNavigation('subscriptions')
+      return
+    }
+    if (kind === 'open_models') {
+      if (onOpenModels) onOpenModels()
+      else dispatchSettingsNavigation('models')
+      return
+    }
+    if (kind === 'open_remote_access') {
+      if (onOpenRemoteAccess) onOpenRemoteAccess()
+      else dispatchSettingsNavigation('remote-access')
+      return
+    }
+    if (kind === 'open_devices') {
+      if (onOpenDevices) onOpenDevices()
+      else dispatchSettingsNavigation('devices')
+      return
+    }
+    if (kind === 'use_screenshots') {
+      openWorkspaceTab('desktop')
+      return
+    }
+    // kind === 'retry'
+    setError('')
+    if (runningRef.current) {
+      if (!conversation.ephemeral) followActiveRun(0)
+      return
+    }
+    const draftText = input.trim()
+    if (draftText.length > 0 && !conversation.archivedAt && !conversation.sharedWithMe) {
+      const attachments = pendingAttachments
+      setInput('')
+      setPendingAttachments([])
+      await submitPromptText(draftText, attachments)
+      return
+    }
+    if (!conversation.ephemeral && !conversation.archivedAt && !conversation.sharedWithMe) {
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !m.rewound)
+      const targetMessageId = lastUser
+        ? lastUser.id.startsWith('local-user-')
+          ? promptIdRef.current
+          : lastUser.id
+        : null
+      if (lastUser && targetMessageId) {
+        try {
+          const result = await regenerateConversationMessage(conversation.id, targetMessageId)
+          const userIdx = messages.findIndex((m) => m.id === lastUser.id)
+          if (userIdx >= 0) setMessages((current) => current.slice(0, userIdx))
+          void reloadCheckpoints()
+          await submitPromptText(result.restoredText, result.restoredAttachments ?? [], {
+            startedPromptId: result.messageId,
+          })
+          return
+        } catch (err) {
+          setError(errorMessage(err))
+          return
+        }
+      }
+    }
+    composerRef.current?.focus()
+  }
+
   async function handleStop() {
     if (!runningRef.current) return
     const turn = turnSeqRef.current
@@ -3425,6 +3528,11 @@ export function Chat({
   const activeDeviceDotState = device
     ? deviceStatusDotState(device, deviceHealth[device.id])
     : 'idle'
+  const composerReadiness = composerDeviceReadiness(
+    device,
+    device ? deviceHealth[device.id] : undefined,
+    modelNote && !modelsLoading && !conversation.archivedAt ? modelNote.text : null,
+  )
   const terminalIsActive = terminalActivated || commandTerms.length > 0
   const browserIsActive = browserActivated || Boolean(previewUrl)
 
@@ -4418,25 +4526,52 @@ export function Chat({
         {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
 
         {error ? (() => {
-          const offline = translateDeviceOfflineError(error, device?.name)
-          if (offline) {
-            return (
-              <Banner
-                tone="warn"
-                role="alert"
-                action={
-                  onOpenDevices ? (
-                    <Button variant="secondary" size="sm" onClick={onOpenDevices}>
-                      Open Devices
-                    </Button>
-                  ) : undefined
-                }
-              >
-                {offline.friendly}
-              </Banner>
-            )
-          }
-          return <div className="error">{error}</div>
+          const classified = classifyActionableError(error, {
+            deviceName: device?.name,
+            harness: conversation.harness,
+            model: model ?? undefined,
+          })
+          const hasActions = Boolean(classified.primaryAction || classified.secondaryAction)
+          return (
+            <Banner
+              tone={classified.tone}
+              role="alert"
+              className="chat-error-recovery"
+              action={
+                hasActions ? (
+                  <ButtonGroup>
+                    {classified.primaryAction ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => void handleErrorRecoveryAction(classified.primaryAction!.kind)}
+                      >
+                        {classified.primaryAction.label}
+                      </Button>
+                    ) : null}
+                    {classified.secondaryAction ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void handleErrorRecoveryAction(classified.secondaryAction!.kind)}
+                      >
+                        {classified.secondaryAction.label}
+                      </Button>
+                    ) : null}
+                  </ButtonGroup>
+                ) : undefined
+              }
+            >
+              <div className="chat-error-recovery-title">{classified.title}</div>
+              <p className="chat-error-recovery-detail">{classified.detail}</p>
+              {classified.technicalDetails ? (
+                <details className="disclosure chat-error-details">
+                  <summary>Technical details</summary>
+                  <pre className="chat-error-details-pre">{classified.technicalDetails}</pre>
+                </details>
+              ) : null}
+            </Banner>
+          )
         })() : null}
 
         <div ref={bottomRef} />
@@ -4775,6 +4910,7 @@ export function Chat({
             <ComposerControls
               disabled={Boolean(conversation.archivedAt)}
               running={running}
+              readiness={composerReadiness}
               actions={composerActions}
               webSearchAvailable={webSearchConfigured}
               webSearchEnabled={webSearchConfigured && !planMode}
@@ -4819,7 +4955,7 @@ export function Chat({
               disabled={Boolean(conversation.archivedAt)}
               where={{
                 name: device?.name ?? 'Unknown device',
-                status: activeDeviceDotState,
+                status: composerReadiness.state,
                 sandbox: deviceSandbox,
                 computers: runnableForkDevices.map((candidate) => ({
                   id: candidate.id,

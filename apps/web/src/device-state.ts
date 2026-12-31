@@ -215,3 +215,78 @@ export function countReadyDevices(
   }
   return { ready, total: devices.length, hasIssues }
 }
+
+export type DeviceKindHint = Pick<Device, 'kind'> & { isHubLocal?: boolean }
+
+/** True when a device represents the hub machine itself rather than a paired computer. */
+export function isHubLocalDevice(device: DeviceKindHint): boolean {
+  return typeof device.isHubLocal === 'boolean' ? device.isHubLocal : device.kind === 'local'
+}
+
+/** Plain-English origin label distinguishing the hub itself from paired computers. */
+export function deviceKindLabel(device: DeviceKindHint): 'This hub' | 'Paired computer' {
+  return isHubLocalDevice(device) ? 'This hub' : 'Paired computer'
+}
+
+export interface ComposerDeviceReadiness {
+  state: StatusDotState
+  label: string
+  detail: string
+  kindLabel: 'This hub' | 'Paired computer'
+}
+
+/**
+ * Concise pre-send readiness summary shown by the composer's `<StatusDot>` +
+ * `<Tooltip>` so users see connection or model readiness before hitting Send.
+ */
+export function composerDeviceReadiness(
+  device: (Pick<Device, 'name' | 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'> & {
+    isHubLocal?: boolean
+  }) | null,
+  health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,
+  modelWarning?: string | null,
+): ComposerDeviceReadiness {
+  if (!device) {
+    return {
+      state: 'offline',
+      label: 'No computer',
+      detail: 'Choose a computer before sending a message.',
+      kindLabel: 'Paired computer',
+    }
+  }
+  const kindLabel = deviceKindLabel(device)
+  const state = deviceState(device, health)
+  const dot = dotToStatusDotState(state.dot)
+  if (dot === 'ready' && modelWarning?.trim()) {
+    return {
+      state: 'waiting',
+      label: 'Needs attention',
+      detail: `${device.name} (${kindLabel}): ${modelWarning.trim()}`,
+      kindLabel,
+    }
+  }
+  if (dot === 'ready') {
+    return {
+      state: 'ready',
+      label: 'Ready',
+      detail: `${device.name} (${kindLabel}) is connected and ready.`,
+      kindLabel,
+    }
+  }
+  if (dot === 'offline') {
+    return {
+      state: 'offline',
+      label: state.label,
+      detail: `${device.name} (${kindLabel}) is offline. ${state.next}`,
+      kindLabel,
+    }
+  }
+  return {
+    state: 'waiting',
+    label: state.label,
+    detail: state.next
+      ? `${device.name} (${kindLabel}): ${state.next}`
+      : `${device.name} (${kindLabel}) has not been checked yet.`,
+    kindLabel,
+  }
+}
