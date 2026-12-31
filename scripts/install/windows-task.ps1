@@ -414,23 +414,39 @@ function Test-LocalBindAddressReady([string]$BindHost) {
     return $false
 }
 
+# Return $true when either a one-shot stop signal or a persistent user-stop
+# marker is present so transient stop files are never missed during waits.
+function Test-TerminalStopRequested {
+    param(
+        [string]$StopSignalPath = '',
+        [string]$UserStoppedPath = ''
+    )
+    if ($StopSignalPath -and (Test-Path -LiteralPath $StopSignalPath)) { return $true }
+    if ($UserStoppedPath -and (Test-Path -LiteralPath $UserStoppedPath)) { return $true }
+    return $false
+}
+
 # Wait until a configured non-loopback bind IP (e.g. Tailscale IPv4) is ready
 # before launching Open Terminal. Returns $false if a stop signal was written.
 function Wait-ForBindAddress {
     param(
         [string]$BindHost,
         [string]$StopSignalPath = '',
+        [string]$UserStoppedPath = '',
         [int]$MaxWaitSeconds = 180,
-        [int]$PollSeconds = 2
+        [int]$PollMilliseconds = 500
     )
+    if (Test-TerminalStopRequested -StopSignalPath $StopSignalPath -UserStoppedPath $UserStoppedPath) {
+        return $false
+    }
     if (Test-LocalBindAddressReady $BindHost) { return $true }
     Write-TaskLog ("waiting for bind address {0} to come up (for example, Tailscale after logon or wake)..." -f $BindHost)
     $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
     while ((Get-Date) -lt $deadline) {
-        if ($StopSignalPath -and (Test-Path -LiteralPath $StopSignalPath)) {
+        if (Test-TerminalStopRequested -StopSignalPath $StopSignalPath -UserStoppedPath $UserStoppedPath) {
             return $false
         }
-        Start-Sleep -Seconds $PollSeconds
+        Start-Sleep -Milliseconds $PollMilliseconds
         if (Test-LocalBindAddressReady $BindHost) {
             Write-TaskLog ("bind address {0} is now ready" -f $BindHost)
             return $true
@@ -468,10 +484,10 @@ function Start-LoggedProcess {
     $script:LastLoggedProcessStoppedByUser = $false
     $stopSignalPath = Join-Path (Split-Path -Parent $PidPath) 'terminal.stop'
     $userStoppedPath = Join-Path (Split-Path -Parent $PidPath) 'terminal.user-stopped'
-    if ($EnableTray -and (Test-Path -LiteralPath $stopSignalPath)) {
+    if ($EnableTray -and (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath)) {
         $script:LastLoggedProcessStoppedByUser = $true
         Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
-        Write-TaskLog 'Open Terminal stop signal present before launch (exiting 0)'
+        Write-TaskLog 'Open Terminal stop signal or user-stopped marker present before launch (exiting 0)'
         return 0
     }
     $process = Start-Process `
@@ -909,54 +925,65 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
     $runDir = Split-Path -Parent $PidPath
     $stopSignalPath = Join-Path $runDir 'terminal.stop'
     $userStoppedPath = Join-Path $runDir 'terminal.user-stopped'
+    $supervisorPidPath = Join-Path $runDir 'terminal.supervisor.pid'
+    if (Test-Path -LiteralPath $userStoppedPath) {
+        Write-TaskLog 'Open Terminal is paused by user stop marker (exiting 0 until explicitly started)'
+        return 0
+    }
     Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $userStoppedPath -Force -ErrorAction SilentlyContinue
+    try { Set-Content -LiteralPath $supervisorPidPath -Value "$PID" -Encoding ASCII } catch { }
 
     $trayStatus = ("MoreHelm Open Terminal - Running ({0}:{1})" -f $BindHost, $Port)
     $attempt = 0
     $consecutiveFailures = 0
-    while ($true) {
-        $attempt++
-        $ready = Wait-ForBindAddress -BindHost $BindHost -StopSignalPath $stopSignalPath
-        if (-not $ready) {
-            Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
-            Write-TaskLog 'Open Terminal stop requested while waiting for bind address (exiting 0)'
-            return 0
-        }
-        if ($attempt -gt 1) {
-            Move-PreviousLog $LogPath
-            Move-PreviousLog $ErrorLogPath
-        }
-        Write-TaskLog ("starting Open Terminal on http://{0}:{1} (attempt {2})" -f $BindHost, $Port, $attempt)
-        $startedAt = Get-Date
-        $exitCode = Start-LoggedProcess `
-            -Executable $openTerminalExe `
-            -ArgumentLine $argumentLine `
-            -OutLog $LogPath `
-            -ErrLog $ErrorLogPath `
-            -PidPath $PidPath `
-            -WorkingDirectory $workingDirectory `
-            -EnableTray `
-            -TrayStatus $trayStatus
-        if ($script:LastLoggedProcessStoppedByUser) {
-            return 0
-        }
-        $uptimeSeconds = ((Get-Date) - $startedAt).TotalSeconds
-        if ($uptimeSeconds -ge 60) {
-            $consecutiveFailures = 1
-        } else {
-            $consecutiveFailures++
-        }
-        $delaySeconds = Get-TerminalRestartDelaySeconds -ConsecutiveFailures $consecutiveFailures
-        Write-TaskLog ("Open Terminal exited unexpectedly (code {0}, uptime {1}s); restarting in {2}s (consecutive failures: {3})" -f $exitCode, [int]$uptimeSeconds, $delaySeconds, $consecutiveFailures)
-        for ($elapsed = 0; $elapsed -lt $delaySeconds; $elapsed++) {
-            if (Test-Path -LiteralPath $stopSignalPath) {
+    try {
+        while ($true) {
+            $attempt++
+            $ready = Wait-ForBindAddress -BindHost $BindHost -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath
+            if (-not $ready) {
                 Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
-                Write-TaskLog 'Open Terminal stop requested during restart backoff (exiting 0)'
+                Write-TaskLog 'Open Terminal stop requested while waiting for bind address (exiting 0)'
                 return 0
             }
-            Start-Sleep -Seconds 1
+            if ($attempt -gt 1) {
+                Move-PreviousLog $LogPath
+                Move-PreviousLog $ErrorLogPath
+            }
+            Write-TaskLog ("starting Open Terminal on http://{0}:{1} (attempt {2})" -f $BindHost, $Port, $attempt)
+            $startedAt = Get-Date
+            $exitCode = Start-LoggedProcess `
+                -Executable $openTerminalExe `
+                -ArgumentLine $argumentLine `
+                -OutLog $LogPath `
+                -ErrLog $ErrorLogPath `
+                -PidPath $PidPath `
+                -WorkingDirectory $workingDirectory `
+                -EnableTray `
+                -TrayStatus $trayStatus
+            if ($script:LastLoggedProcessStoppedByUser -or (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath)) {
+                Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+                return 0
+            }
+            $uptimeSeconds = ((Get-Date) - $startedAt).TotalSeconds
+            if ($uptimeSeconds -ge 60) {
+                $consecutiveFailures = 1
+            } else {
+                $consecutiveFailures++
+            }
+            $delaySeconds = Get-TerminalRestartDelaySeconds -ConsecutiveFailures $consecutiveFailures
+            Write-TaskLog ("Open Terminal exited unexpectedly (code {0}, uptime {1}s); restarting in {2}s (consecutive failures: {3})" -f $exitCode, [int]$uptimeSeconds, $delaySeconds, $consecutiveFailures)
+            $backoffDeadline = (Get-Date).AddSeconds($delaySeconds)
+            while ((Get-Date) -lt $backoffDeadline) {
+                if (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath) {
+                    Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+                    Write-TaskLog 'Open Terminal stop requested during restart backoff (exiting 0)'
+                    return 0
+                }
+                Start-Sleep -Milliseconds 500
+            }
         }
+    } finally {
+        Remove-Item -LiteralPath $supervisorPidPath -Force -ErrorAction SilentlyContinue
     }
 }
 

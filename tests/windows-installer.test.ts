@@ -827,6 +827,7 @@ $pSvc = Test-InteractiveTaskPrincipal -LogonType 'ServiceAccount' -UserId 'LOCAL
 
 test('windows-task.ps1 preserves PowerShell 5.1 exit codes, waits for bind IP, and supervises unexpected Open Terminal exits', () => {
   const taskSource = readFileSync(WINDOWS_TASK_PS1, 'utf8')
+  const installSource = readFileSync(INSTALL_PS1, 'utf8')
 
   // PowerShell 5.1 drops $process.ExitCode unless $process.Handle is cached before exit.
   assert.match(taskSource, /\$null\s*=\s*\$process\.Handle/)
@@ -834,10 +835,12 @@ test('windows-task.ps1 preserves PowerShell 5.1 exit codes, waits for bind IP, a
 
   // Wait for Tailscale/custom bind IP to appear at logon/wake and supervise crashes with bounded backoff.
   assert.match(taskSource, /function Test-LocalBindAddressReady\b/)
+  assert.match(taskSource, /function Test-TerminalStopRequested\b/)
   assert.match(taskSource, /function Wait-ForBindAddress\b/)
   assert.match(taskSource, /function Get-TerminalRestartDelaySeconds\b/)
   assert.match(taskSource, /\$script:LastLoggedProcessStoppedByUser/)
   assert.match(taskSource, /terminal\.user-stopped/)
+  assert.match(taskSource, /terminal\.supervisor\.pid/)
 
   const terminalStart = taskSource.indexOf('function Invoke-TerminalRole')
   assert.ok(terminalStart >= 0)
@@ -845,6 +848,14 @@ test('windows-task.ps1 preserves PowerShell 5.1 exit codes, waits for bind IP, a
   assert.match(terminalBody, /Wait-ForBindAddress\b/)
   assert.match(terminalBody, /Get-TerminalRestartDelaySeconds\b/)
   assert.match(terminalBody, /LastLoggedProcessStoppedByUser/)
+  // Honors persistent user-stopped marker on automatic logon instead of clearing it.
+  assert.match(terminalBody, /if\s*\(Test-Path\s+-LiteralPath\s+\$userStoppedPath\)\s*\{/)
+  assert.doesNotMatch(terminalBody, /Remove-Item\s+-LiteralPath\s+\$userStoppedPath/)
+
+  // install.ps1 clears user-stopped marker on explicit install/restart and stops old supervisor in Startup fallback mode.
+  assert.match(installSource, /function Stop-TerminalSupervisor\b/)
+  assert.match(installSource, /Stop-TerminalSupervisor\s+-PidPath\s+\$PidPath/)
+  assert.match(installSource, /terminal\.user-stopped/)
 })
 
 test(

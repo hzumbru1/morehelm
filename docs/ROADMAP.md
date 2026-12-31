@@ -6,8 +6,7 @@ Tracked feature and reliability work for MoreHelm. Each entry maps 1:1 to a GitH
 
 | Priority | Item | Issue | Status |
 |---|---|---|---|
-| **P1** | Fix Windows `MoreHelm Open Terminal` auto-restart, Tailscale bind wait, and MoreHelm Desktop auto-start | [#146](https://github.com/hzumbru1/morehelm/issues/146) | Planned |
-| **P1** | Outbound reverse-tunnel nodes (zero inbound ports, firewall rules, or client Tailscale; works over Cloudflare Tunnel, Tailscale, LAN, or any HTTPS proxy) | [#147](https://github.com/hzumbru1/morehelm/issues/147) | Planned |
+| **P1** | Outbound reverse-tunnel nodes (zero inbound ports, firewall rules, or client Tailscale; works over Cloudflare Tunnel, Tailscale, LAN, or any HTTPS proxy) | [#147](https://github.com/hzumbru1/morehelm/issues/147) | In Design |
 
 ## Planned Features & Architecture
 
