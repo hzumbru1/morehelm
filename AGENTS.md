@@ -9,6 +9,7 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 - **HexOS / TrueNAS SCALE Deployment:** [`docs/hexos.md`](docs/hexos.md) and [`deploy/hexos/`](deploy/hexos/).
 - **UI Design System & Layout Contract:** [`docs/DESIGN.md`](docs/DESIGN.md) — softened precision radius scale (`6px`/`8px`/`12px`, pill for tags/switches/meters), 3 surface modes (`dark`, `oled`, `light`), dynamic HCT single-accent engine, `apps/web/src/ui/` primitive catalog, z-index scale, and automated anti-regression guards.
 - **Pre-Release Adversarial Audit Prompt:** [`docs/RELEASE-AUDIT-PROMPT.md`](docs/RELEASE-AUDIT-PROMPT.md) — reusable, read-only security, concurrency, and live-UI release audit checklist to run before cutting any minor/major release.
+- **Roadmap & Feature Backlog:** [`docs/ROADMAP.md`](docs/ROADMAP.md) — prioritized index of planned work linked 1:1 to GitHub Issues (`gh issue list`).
 - **Deployment Health Check (`doctor`):** `npm run doctor -- --json` (checks `INSTANCE_SECRET_KEY`, `DATABASE_URL`, TLS/proxy safety, OIDC, updates feed, legal files, and optional `--url <hub-url>` probe).
 - **Legal & Licensing:** [`LICENSE`](LICENSE) (Apache-2.0), [`NOTICE`](NOTICE), [`TERMS.md`](TERMS.md), [`DISCLAIMER.md`](DISCLAIMER.md).
 
@@ -40,6 +41,7 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 - **Failing-first TDD:** Write a failing unit or integration test that reproduces the bug or specifies the new contract BEFORE writing the fix, then confirm it turns green.
 - **Click-through E2E & visual verification:** Whenever UI flows change, verify interactive end-to-end flows (`npm run test:smoke:ui` and `npm run test:ui:layout` — plus real click-through validation/modal/search assertions) alongside unit tests.
 - **Pre-release adversarial audit:** Before tagging any `v0.X.0` release, run the read-only adversarial audit rubric in [`docs/RELEASE-AUDIT-PROMPT.md`](docs/RELEASE-AUDIT-PROMPT.md) on a clean checkout against ephemeral temp DB/ports.
+- **Backlog & roadmap discipline:** Whenever a feature idea or bug fix is deferred instead of built immediately, create a GitHub Issue (`gh issue create`) and add a 1-line link in [`docs/ROADMAP.md`](docs/ROADMAP.md). Every PR resolving a tracked item must include `Closes #<number>` (or `Refs #<number>`) and update `docs/ROADMAP.md` in the same PR.
 
 ## Security & Secret Hygiene
 - Never commit `.env`, `.p12`, `.pfx`, `.key`, `INSTANCE_SECRET_KEY`, `TAURI_SIGNING_PRIVATE_KEY`, SCIM bearer tokens, or provider API keys.
