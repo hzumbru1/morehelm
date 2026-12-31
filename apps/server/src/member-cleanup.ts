@@ -534,6 +534,8 @@ export interface MemberOffboardingDeps {
   acpSessionPool?: Pick<AcpSessionPool, 'disposeForUser' | 'disposeForUserOnDevice' | 'disposeForDevice'>
   /** Clears in-memory per-chat permission allowlists for the offboarded/held member. */
   clearUserAllowlists?: (orgId: string, userId: string) => void
+  /** Evicts running hub-hosted MCP worker processes owned by the offboarded/held member. */
+  evictHostedMcpForUser?: (orgId: string, userId: string) => number | void
   /** Bound on waiting for cancelled runs' device teardown (tests shorten it). */
   cancelGraceMs?: number
   /** Best-effort browser tab closer used post-commit when removing a member. */
@@ -587,6 +589,7 @@ export async function offboardLiveMemberWork(
   revokeConnectorGrantsForUser(orgId, userId)
   revokeSharedModelGrantsForUser(orgId, userId)
   deps.clearUserAllowlists?.(orgId, userId)
+  deps.evictHostedMcpForUser?.(orgId, userId)
   revokeBrowserBridgeForUser(orgId, userId)
   revokeCadMcpGrantsForUser(orgId, userId)
   const [runResult, ephemeralSessionsDisposed] = await Promise.all([

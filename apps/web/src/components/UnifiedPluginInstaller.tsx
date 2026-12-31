@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   parseMcpServersJsonSnippet,
+  stripJsonComments,
   type McpBundleStats,
   type McpHostingMode,
   type McpImportError,
@@ -94,6 +95,63 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary)
 }
 
+function containsRedactedPlaceholder(value: string): boolean {
+  return value.toUpperCase().includes('[REDACTED]')
+}
+
+function resolveSnippetEntryArgs(
+  entry: ParsedMcpSnippetEntry,
+  overrides: Record<number, string> | undefined,
+): string[] {
+  const rawArgs = entry.args ?? []
+  const redactedSet = new Set(entry.redactedArgIndices ?? [])
+  return rawArgs.map((arg, idx) => {
+    if (!redactedSet.has(idx) && !containsRedactedPlaceholder(arg)) {
+      return arg
+    }
+    const replacement = (overrides?.[idx] ?? '').trim()
+    if (!replacement) return arg
+    if (arg.endsWith('=[REDACTED]')) {
+      const prefix = arg.slice(0, arg.length - '[REDACTED]'.length)
+      return `${prefix}${replacement}`
+    }
+    return replacement
+  })
+}
+
+function entryHasUnresolvedRedactedArgs(
+  entry: ParsedMcpSnippetEntry,
+  overrides: Record<number, string> | undefined,
+): boolean {
+  if (entry.type !== 'local') return false
+  return resolveSnippetEntryArgs(entry, overrides).some(containsRedactedPlaceholder)
+}
+
+function describeRedactedArgField(args: readonly string[], idx: number): { label: string; hint: string; placeholder: string } {
+  const arg = args[idx] ?? ''
+  if (arg.endsWith('=[REDACTED]')) {
+    const flag = arg.slice(0, arg.length - '=[REDACTED]'.length)
+    return {
+      label: `Value for ${flag}`,
+      hint: `Replaces ${arg}`,
+      placeholder: 'Enter actual value (do not leave [REDACTED])',
+    }
+  }
+  if (arg === '[REDACTED]') {
+    const prev = idx > 0 ? args[idx - 1] ?? '' : ''
+    return {
+      label: prev ? `Value for ${prev}` : `CLI argument #${idx + 1}`,
+      hint: `Replaces redacted argument #${idx + 1}`,
+      placeholder: 'Enter actual secret or flag value',
+    }
+  }
+  return {
+    label: `CLI argument #${idx + 1}`,
+    hint: `Replaces ${arg}`,
+    placeholder: 'Enter full argument without [REDACTED]',
+  }
+}
+
 function formatByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
@@ -137,6 +195,9 @@ export function UnifiedPluginInstaller({
   const [snippetFieldValues, setSnippetFieldValues] = useState<
     Record<string, Record<string, string>>
   >({})
+  const [snippetArgOverrides, setSnippetArgOverrides] = useState<
+    Record<string, Record<number, string>>
+  >({})
 
   // Bundle drop tab state
   const [bundleFile, setBundleFile] = useState<File | null>(null)
@@ -173,7 +234,16 @@ export function UnifiedPluginInstaller({
     }
   }, [open])
 
-  const detection = useMemo(() => detectPluginPasteInput(pasteInput), [pasteInput])
+  const detection = useMemo(() => {
+    const direct = detectPluginPasteInput(pasteInput)
+    if (direct.kind !== 'invalid') return direct
+    const stripped = stripJsonComments(pasteInput).trim()
+    if (stripped && stripped !== pasteInput.trim()) {
+      const retried = detectPluginPasteInput(stripped)
+      if (retried.kind === 'json_snippet') return retried
+    }
+    return direct
+  }, [pasteInput])
 
   const parsedSnippet = useMemo(() => {
     if (detection.kind !== 'json_snippet') return null
@@ -200,12 +270,14 @@ export function UnifiedPluginInstaller({
       setSnippetHosting({})
       setSnippetDocker({})
       setSnippetFieldValues({})
+      setSnippetArgOverrides({})
       return
     }
     const nextSelected: Record<string, boolean> = {}
     const nextHosting: Record<string, McpHostingMode> = {}
     const nextDocker: Record<string, boolean> = {}
     const nextFields: Record<string, Record<string, string>> = {}
+    const nextArgOverrides: Record<string, Record<number, string>> = {}
     for (const entry of parsedSnippet.entries) {
       nextSelected[entry.name] = true
       nextHosting[entry.name] = resolveSnippetDefaultHostingMode(entry)
@@ -216,11 +288,19 @@ export function UnifiedPluginInstaller({
         values[field.key] = initial?.[field.key] ?? ''
       }
       nextFields[entry.name] = values
+      if (entry.redactedArgIndices && entry.redactedArgIndices.length > 0) {
+        const argMap: Record<number, string> = {}
+        for (const idx of entry.redactedArgIndices) {
+          argMap[idx] = ''
+        }
+        nextArgOverrides[entry.name] = argMap
+      }
     }
     setSnippetSelected(nextSelected)
     setSnippetHosting(nextHosting)
     setSnippetDocker(nextDocker)
     setSnippetFieldValues(nextFields)
+    setSnippetArgOverrides(nextArgOverrides)
     setError('')
   }, [parsedSnippet])
 
@@ -451,9 +531,16 @@ export function UnifiedPluginInstaller({
             ...(Object.keys(cleanSecrets).length > 0 ? { headers: cleanSecrets } : {}),
           })
         } else {
-          const command = [entry.command ?? '', ...(entry.args ?? [])].filter(Boolean)
+          const resolvedArgs = resolveSnippetEntryArgs(entry, snippetArgOverrides[entry.name])
+          const command = [entry.command ?? '', ...resolvedArgs].filter(Boolean)
           if (command.length === 0) {
             failures.push(`${entry.name}: missing command`)
+            continue
+          }
+          if (command.some(containsRedactedPlaceholder)) {
+            failures.push(
+              `${entry.name}: replace redacted [REDACTED] CLI arguments before saving`,
+            )
             continue
           }
           const hostingMode: McpHostingMode =
@@ -535,6 +622,12 @@ export function UnifiedPluginInstaller({
             failures.push(`${item.slug}: missing command`)
             continue
           }
+          if (command.some(containsRedactedPlaceholder)) {
+            failures.push(
+              `${item.slug}: command contains redacted [REDACTED] CLI arguments; replace them via Paste URL or JSON instead`,
+            )
+            continue
+          }
           const wantsHub = bundleHostingMode === 'hub'
           const needsPostBundleHubFlip =
             wantsHub &&
@@ -589,7 +682,21 @@ export function UnifiedPluginInstaller({
     ? parsedSnippet.entries.filter((entry) => snippetSelected[entry.name] !== false).length
     : 0
 
+  const selectedSnippetHasRedactedArgs = parsedSnippet
+    ? parsedSnippet.entries.some(
+        (entry) =>
+          snippetSelected[entry.name] !== false &&
+          entryHasUnresolvedRedactedArgs(entry, snippetArgOverrides[entry.name]),
+      )
+    : false
+
   const selectedBundleCount = bundleEntries.filter((item) => item.selected).length
+  const selectedBundleHasRedactedArgs = bundleEntries.some(
+    (item) =>
+      item.selected &&
+      item.entry.type === 'local' &&
+      (item.entry.args ?? []).some(containsRedactedPlaceholder),
+  )
 
   let primaryFooterButton: ReactNode = null
   if (tab === 'paste') {
@@ -619,7 +726,7 @@ export function UnifiedPluginInstaller({
       primaryFooterButton = (
         <Button
           variant="primary"
-          disabled={busy || selectedSnippetCount === 0}
+          disabled={busy || selectedSnippetCount === 0 || selectedSnippetHasRedactedArgs}
           onClick={() => void handleInstallSnippetEntries()}
         >
           {busy
@@ -634,7 +741,9 @@ export function UnifiedPluginInstaller({
     primaryFooterButton = (
       <Button
         variant="primary"
-        disabled={busy || bundlePreviewBusy || selectedBundleCount === 0}
+        disabled={
+          busy || bundlePreviewBusy || selectedBundleCount === 0 || selectedBundleHasRedactedArgs
+        }
         onClick={() => void handleInstallBundleEntries()}
       >
         {busy ? 'Installing…' : 'Add to workspace'}
@@ -697,11 +806,11 @@ export function UnifiedPluginInstaller({
           <TabsList aria-label="Install method">
             <TabsTrigger value="paste">
               <Icon name="plug" size={14} />
-              <span>Paste link, URL, or JSON</span>
+              <span>Paste URL or JSON</span>
             </TabsTrigger>
             <TabsTrigger value="bundle">
               <Icon name="upload" size={14} />
-              <span>Drop .mcpb bundle</span>
+              <span>Upload .mcpb</span>
             </TabsTrigger>
           </TabsList>
 
@@ -900,6 +1009,12 @@ export function UnifiedPluginInstaller({
                       const useDocker = Boolean(snippetDocker[entry.name])
                       const fields = entry.userConfig ?? []
                       const fieldValues = snippetFieldValues[entry.name] ?? {}
+                      const argOverrides = snippetArgOverrides[entry.name] ?? {}
+                      const redactedIndices = entry.redactedArgIndices ?? []
+                      const hasUnresolvedRedacted = entryHasUnresolvedRedactedArgs(
+                        entry,
+                        argOverrides,
+                      )
                       const radioName = `snippet-hosting-${entry.name}`
 
                       return (
@@ -926,6 +1041,9 @@ export function UnifiedPluginInstaller({
                               <Tag tone={entry.type === 'remote' ? 'accent' : 'neutral'}>
                                 {entry.type === 'remote' ? 'Remote HTTPS' : 'Local stdio'}
                               </Tag>
+                              {hasUnresolvedRedacted ? (
+                                <Tag tone="warn">Redacted arg required</Tag>
+                              ) : null}
                               {entry.placeholderKeys && entry.placeholderKeys.length > 0 ? (
                                 <Tag tone="warn">
                                   {entry.placeholderKeys.length} key
@@ -940,6 +1058,49 @@ export function UnifiedPluginInstaller({
                               ? entry.url
                               : [entry.command, ...(entry.args ?? [])].join(' ')}
                           </code>
+
+                          {redactedIndices.length > 0 ? (
+                            <div className="settings-stack-sm">
+                              <Banner tone="warn">
+                                Secret-looking CLI arguments were redacted during preview. Enter a
+                                replacement value below before installing (literal [REDACTED]
+                                values cannot be saved).
+                              </Banner>
+                              <div className="plugin-snippet-fields">
+                                {redactedIndices.map((argIdx) => {
+                                  const meta = describeRedactedArgField(entry.args ?? [], argIdx)
+                                  const inputId = `snippet-arg-${entry.name}-${argIdx}`
+                                  return (
+                                    <Field
+                                      key={argIdx}
+                                      label={meta.label}
+                                      htmlFor={inputId}
+                                      hint={meta.hint}
+                                    >
+                                      <Input
+                                        id={inputId}
+                                        type="password"
+                                        autoComplete="off"
+                                        disabled={busy}
+                                        placeholder={meta.placeholder}
+                                        value={argOverrides[argIdx] ?? ''}
+                                        onChange={(event) => {
+                                          const nextVal = event.target.value
+                                          setSnippetArgOverrides((prev) => ({
+                                            ...prev,
+                                            [entry.name]: {
+                                              ...(prev[entry.name] ?? {}),
+                                              [argIdx]: nextVal,
+                                            },
+                                          }))
+                                        }}
+                                      />
+                                    </Field>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          ) : null}
 
                           {entry.type === 'local' ? (
                             <div className="settings-stack-sm">
@@ -1258,6 +1419,14 @@ export function UnifiedPluginInstaller({
                       </div>
                     ))}
                   </div>
+                ) : null}
+
+                {selectedBundleHasRedactedArgs ? (
+                  <Banner tone="warn">
+                    One or more selected entries contain redacted [REDACTED] CLI arguments and
+                    cannot be installed from a file directly. Paste the JSON in the Paste URL or
+                    JSON tab to enter replacement values safely.
+                  </Banner>
                 ) : null}
 
                 {bundleErrors.length > 0 ? (

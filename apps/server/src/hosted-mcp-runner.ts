@@ -138,11 +138,515 @@ export interface HostedMcpManagerOptions {
   idleTtlMs?: number
   idleSweepIntervalMs?: number
   requestTimeoutMs?: number
+  forceKillDelayMs?: number
   maxLineBytes?: number
   bundleCacheDir?: string
   spawnFn?: HostedMcpSpawnFn
   probeDocker?: () => Promise<boolean>
   dockerImageOverride?: string
+}
+
+export const ALLOW_HUB_HOSTED_PROCESS_MCP_ENV = 'MOREHELM_ALLOW_HUB_HOSTED_PROCESS_MCP'
+
+const DISALLOWED_HOSTED_PACKAGE_NAMES: ReadonlySet<string> = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ash',
+  'ksh',
+  'csh',
+  'fish',
+  'cmd',
+  'cmd.exe',
+  'powershell',
+  'powershell.exe',
+  'pwsh',
+  'node',
+  'deno',
+  'bun',
+  'python',
+  'python3',
+  'pip',
+  'pip3',
+  'uv',
+  'curl',
+  'wget',
+])
+
+const DISALLOWED_PYTHON_MODULES: ReadonlySet<string> = new Set([
+  'code',
+  'codeop',
+  'pdb',
+  'bdb',
+  'http',
+  'http.server',
+  'webbrowser',
+  'runpy',
+  'venv',
+  'pip',
+  'ensurepip',
+  'pydoc',
+  'shutil',
+  'tarfile',
+  'zipfile',
+  'smtpd',
+  'ftplib',
+  'telnetlib',
+  'os',
+  'subprocess',
+  'pty',
+  'cmd',
+  'ctypes',
+  'idlelib',
+  'tkinter',
+  'doctest',
+  'unittest',
+  'timeit',
+  'cprofile',
+  'profile',
+  'trace',
+  'compileall',
+  'py_compile',
+  'site',
+  'sysconfig',
+  'asyncio',
+])
+
+const SAFE_NPM_UNSCOPED_RE = /^[a-z0-9][a-z0-9._-]{0,127}(?:@[a-z0-9._~^<>=*+-]{1,64})?$/i
+const SAFE_NPM_SCOPED_RE =
+  /^@[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,127}(?:@[a-z0-9._~^<>=*+-]{1,64})?$/i
+const SAFE_PYPI_SPEC_RE =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:\[[A-Za-z0-9._,-]{1,64}\])?(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9._*+-]{1,64})?$/
+const SAFE_PY_MODULE_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+const SAFE_BIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+const ALLOWED_NPX_FLAGS: ReadonlySet<string> = new Set([
+  '-y',
+  '--yes',
+  '--no',
+  '--prefer-offline',
+  '--prefer-online',
+  '--offline',
+  '-q',
+  '--quiet',
+  '--silent',
+  '--no-install',
+])
+
+const ALLOWED_UVX_FLAGS: ReadonlySet<string> = new Set([
+  '-q',
+  '--quiet',
+  '--offline',
+  '--refresh',
+  '--no-cache',
+  '--isolated',
+  '--no-config',
+])
+
+const ALLOWED_NODE_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
+  '--no-warnings',
+  '--no-deprecation',
+  '--enable-source-maps',
+  '--experimental-strip-types',
+  '--experimental-transform-types',
+  '--no-experimental-strip-types',
+  '--experimental-vm-modules',
+  '--experimental-sqlite',
+  '--experimental-websocket',
+  '--use-system-ca',
+])
+
+const ALLOWED_DENO_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
+  '-q',
+  '--quiet',
+  '--no-prompt',
+  '--no-check',
+  '--no-lock',
+  '--cached-only',
+  '--reload',
+  '--allow-net',
+  '--allow-read',
+  '--allow-write',
+  '--allow-env',
+  '--allow-sys',
+  '--allow-hrtime',
+])
+
+const ALLOWED_DENO_EQUALS_FLAG_PREFIXES: readonly string[] = [
+  '--allow-net=',
+  '--allow-read=',
+  '--allow-write=',
+  '--allow-env=',
+  '--allow-sys=',
+]
+
+const ALLOWED_BUN_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
+  '--silent',
+  '--smol',
+  '--no-install',
+  '--prefer-offline',
+  '--bun',
+])
+
+const DISALLOWED_DENO_BUN_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'eval',
+  'repl',
+  'x',
+  'exec',
+  'install',
+  'add',
+  'remove',
+  'link',
+  'unlink',
+  'upgrade',
+  'init',
+  'create',
+  'pm',
+])
+
+const ALLOWED_PYTHON_SHORT_FLAGS: ReadonlySet<string> = new Set([
+  'u',
+  'B',
+  'E',
+  'I',
+  's',
+  'S',
+  'O',
+  'q',
+])
+
+const SAFE_NODE_MAX_OLD_SPACE_RE = /^--max-old-space-size=[1-9][0-9]{1,5}$/
+
+function isAllowedJsRuntimeFlag(base: string, arg: string): boolean {
+  const lower = arg.toLowerCase()
+  if (base === 'node') {
+    return ALLOWED_NODE_VALUELESS_FLAGS.has(lower) || SAFE_NODE_MAX_OLD_SPACE_RE.test(lower)
+  }
+  if (base === 'deno') {
+    if (ALLOWED_DENO_VALUELESS_FLAGS.has(lower)) return true
+    return ALLOWED_DENO_EQUALS_FLAG_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  }
+  if (base === 'bun') {
+    return ALLOWED_BUN_VALUELESS_FLAGS.has(lower)
+  }
+  return false
+}
+
+function isHubHostedProcessMcpDisabled(env: NodeJS.ProcessEnv): boolean {
+  const raw = (env[ALLOW_HUB_HOSTED_PROCESS_MCP_ENV] ?? '').trim().toLowerCase()
+  return raw === '0' || raw === 'false' || raw === 'off' || raw === 'no'
+}
+
+function hasUnsafeUrlOrPathSyntax(raw: string): boolean {
+  const s = raw.trim().toLowerCase()
+  if (!s) return true
+  if (s.includes('://')) return true
+  if (
+    s.startsWith('git+') ||
+    s.startsWith('file:') ||
+    s.startsWith('github:') ||
+    s.startsWith('gitlab:') ||
+    s.startsWith('bitbucket:') ||
+    s.startsWith('gist:') ||
+    s.startsWith('npm:') ||
+    s.startsWith('jsr:') ||
+    s.startsWith('link:') ||
+    s.startsWith('workspace:') ||
+    s.startsWith('data:')
+  ) {
+    return true
+  }
+  if (
+    s.startsWith('/') ||
+    s.startsWith('\\') ||
+    s.startsWith('./') ||
+    s.startsWith('../') ||
+    s.startsWith('.\\') ||
+    s.startsWith('..\\') ||
+    s.startsWith('~') ||
+    s === '.' ||
+    s === '..' ||
+    /^[a-z]:[\\/]/i.test(s)
+  ) {
+    return true
+  }
+  if (
+    s.endsWith('.tgz') ||
+    s.endsWith('.tar.gz') ||
+    s.endsWith('.tar') ||
+    s.endsWith('.whl') ||
+    s.endsWith('.zip') ||
+    s.endsWith('.tar.bz2') ||
+    s.endsWith('.tar.xz')
+  ) {
+    return true
+  }
+  return false
+}
+
+function isSafeNpmPackageSpec(spec: string): boolean {
+  const trimmed = spec.trim()
+  if (hasUnsafeUrlOrPathSyntax(trimmed)) return false
+  if (!SAFE_NPM_UNSCOPED_RE.test(trimmed) && !SAFE_NPM_SCOPED_RE.test(trimmed)) return false
+  const atIdx = trimmed.startsWith('@') ? trimmed.indexOf('@', 1) : trimmed.indexOf('@')
+  const pkgName = (atIdx > 0 ? trimmed.slice(0, atIdx) : trimmed).toLowerCase()
+  if (DISALLOWED_HOSTED_PACKAGE_NAMES.has(pkgName)) return false
+  return true
+}
+
+function isSafePythonPackageSpec(spec: string): boolean {
+  const trimmed = spec.trim()
+  if (hasUnsafeUrlOrPathSyntax(trimmed)) return false
+  if (trimmed.includes('@') || trimmed.includes('/') || trimmed.includes('\\')) return false
+  if (!SAFE_PYPI_SPEC_RE.test(trimmed)) return false
+  const nameEnd = trimmed.search(/[\[\]=<>~!]/u)
+  const pkgName = (nameEnd >= 0 ? trimmed.slice(0, nameEnd) : trimmed).toLowerCase()
+  if (DISALLOWED_HOSTED_PACKAGE_NAMES.has(pkgName)) return false
+  return true
+}
+
+function validateJsRuntimeArgs(base: string, args: readonly string[]): { ok: true } | { ok: false; error: string } {
+  if (args.length === 0) {
+    return { ok: false, error: `${base} command must specify a local script path in hub-hosted process mode` }
+  }
+  let seenRun = false
+  let foundScript = false
+  for (let idx = 0; idx < args.length; idx += 1) {
+    const arg = args[idx]!.trim()
+    if (!arg) continue
+    if (arg === '-') {
+      return { ok: false, error: `${base} stdin execution ("-") is not allowed in hub-hosted process mode` }
+    }
+    if (arg === '--') {
+      const nextScript = args[idx + 1]?.trim() ?? ''
+      if (
+        !nextScript ||
+        nextScript === '-' ||
+        hasRemoteScriptScheme(nextScript) ||
+        ((base === 'deno' || base === 'bun') &&
+          DISALLOWED_DENO_BUN_SUBCOMMANDS.has(nextScript.toLowerCase()))
+      ) {
+        return { ok: false, error: `${base} requires a local script path after "--"` }
+      }
+      foundScript = true
+      break
+    }
+    if (arg.startsWith('-')) {
+      if (!isAllowedJsRuntimeFlag(base, arg)) {
+        return { ok: false, error: `${base} flag "${arg}" is not allowed in hub-hosted process mode` }
+      }
+      continue
+    }
+    const lowerPos = arg.toLowerCase()
+    if ((base === 'deno' || base === 'bun') && !seenRun && lowerPos === 'run') {
+      seenRun = true
+      continue
+    }
+    if ((base === 'deno' || base === 'bun') && DISALLOWED_DENO_BUN_SUBCOMMANDS.has(lowerPos)) {
+      return { ok: false, error: `"${base} ${lowerPos}" is not allowed in hub-hosted process mode` }
+    }
+    if (hasRemoteScriptScheme(arg)) {
+      return { ok: false, error: `${base} remote script URL "${arg}" is not allowed in hub-hosted process mode` }
+    }
+    foundScript = true
+    break
+  }
+  if (!foundScript) {
+    return { ok: false, error: `${base} command must specify a local script path in hub-hosted process mode` }
+  }
+  return { ok: true }
+}
+
+function hasRemoteScriptScheme(arg: string): boolean {
+  const lower = arg.trim().toLowerCase()
+  return (
+    lower.startsWith('http://') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('data:') ||
+    lower.startsWith('npm:') ||
+    lower.startsWith('jsr:')
+  )
+}
+
+function validatePythonArgs(base: string, args: readonly string[]): { ok: true } | { ok: false; error: string } {
+  if (args.length === 0) {
+    return { ok: false, error: `${base} command must specify a local script path or safe module in hub-hosted process mode` }
+  }
+  let foundTarget = false
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!.trim()
+    if (!arg) continue
+    if (arg === '-') {
+      return { ok: false, error: `${base} stdin execution ("-") is not allowed in hub-hosted process mode` }
+    }
+    if (arg === '--') {
+      const nextScript = args[i + 1]?.trim() ?? ''
+      if (!nextScript || nextScript === '-' || hasRemoteScriptScheme(nextScript)) {
+        return { ok: false, error: `${base} requires a local script path after "--"` }
+      }
+      foundTarget = true
+      break
+    }
+    if (arg.startsWith('--')) {
+      return { ok: false, error: `${base} flag "${arg}" is not allowed in hub-hosted process mode` }
+    }
+    if (arg.startsWith('-')) {
+      const flags = arg.slice(1)
+      if (!flags) {
+        return { ok: false, error: `${base} stdin execution ("-") is not allowed in hub-hosted process mode` }
+      }
+      const mIdx = flags.indexOf('m')
+      if (mIdx >= 0) {
+        for (const ch of flags.slice(0, mIdx)) {
+          if (!ALLOWED_PYTHON_SHORT_FLAGS.has(ch)) {
+            return { ok: false, error: `${base} flag "-${ch}" is not allowed in hub-hosted process mode` }
+          }
+        }
+        const inlineMod = flags.slice(mIdx + 1)
+        const modName = (inlineMod || (args[i + 1] ?? '')).trim()
+        if (!modName || !SAFE_PY_MODULE_RE.test(modName)) {
+          return { ok: false, error: `${base} "-m" requires a valid module name` }
+        }
+        const lowerMod = modName.toLowerCase()
+        const topPkg = lowerMod.split('.')[0] ?? lowerMod
+        if (DISALLOWED_PYTHON_MODULES.has(lowerMod) || DISALLOWED_PYTHON_MODULES.has(topPkg)) {
+          return { ok: false, error: `${base} module "${modName}" is not allowed in hub-hosted process mode` }
+        }
+        foundTarget = true
+        break
+      }
+      for (const ch of flags) {
+        if (!ALLOWED_PYTHON_SHORT_FLAGS.has(ch)) {
+          return { ok: false, error: `${base} flag "${arg}" is not allowed in hub-hosted process mode` }
+        }
+      }
+      continue
+    }
+    if (hasRemoteScriptScheme(arg)) {
+      return { ok: false, error: `${base} remote URL "${arg}" is not allowed in hub-hosted process mode` }
+    }
+    foundTarget = true
+    break
+  }
+  if (!foundTarget) {
+    return { ok: false, error: `${base} command must specify a local script path or safe module in hub-hosted process mode` }
+  }
+  return { ok: true }
+}
+
+function validateNpxArgs(args: readonly string[]): { ok: true } | { ok: false; error: string } {
+  if (args.length === 0) {
+    return { ok: false, error: 'npx command must specify an npm package name' }
+  }
+  const explicitPackages: string[] = []
+  let i = 0
+  let afterDoubleDash = false
+  for (; i < args.length; i += 1) {
+    const arg = args[i]!.trim()
+    if (!arg) continue
+    if (arg === '--') {
+      afterDoubleDash = true
+      i += 1
+      break
+    }
+    if (!arg.startsWith('-')) break
+
+    const eqIdx = arg.indexOf('=')
+    const flagName = (eqIdx >= 0 ? arg.slice(0, eqIdx) : arg).toLowerCase()
+
+    if (flagName === '-p' || flagName === '--package') {
+      const spec = (eqIdx >= 0 ? arg.slice(eqIdx + 1) : (args[i + 1] ?? '')).trim()
+      if (eqIdx < 0) i += 1
+      if (!spec || !isSafeNpmPackageSpec(spec)) {
+        return { ok: false, error: `npx package "${spec}" is not allowed in hub-hosted process mode` }
+      }
+      explicitPackages.push(spec)
+      continue
+    }
+    if (ALLOWED_NPX_FLAGS.has(flagName) && eqIdx < 0) {
+      continue
+    }
+    return { ok: false, error: `npx flag "${flagName}" is not allowed in hub-hosted process mode` }
+  }
+
+  const target = args[i]?.trim() ?? ''
+  if (!target) {
+    return { ok: false, error: 'npx command must specify an npm package name' }
+  }
+  if (explicitPackages.length > 0) {
+    if (
+      !SAFE_BIN_NAME_RE.test(target) ||
+      DISALLOWED_HOSTED_PACKAGE_NAMES.has(target.toLowerCase()) ||
+      (afterDoubleDash && target.startsWith('-'))
+    ) {
+      return { ok: false, error: `npx command target "${target}" is not allowed in hub-hosted process mode` }
+    }
+    return { ok: true }
+  }
+  if (!isSafeNpmPackageSpec(target)) {
+    return { ok: false, error: `npx package "${target}" is not allowed in hub-hosted process mode` }
+  }
+  return { ok: true }
+}
+
+function validateUvxArgs(args: readonly string[]): { ok: true } | { ok: false; error: string } {
+  if (args.length === 0) {
+    return { ok: false, error: 'uvx command must specify a Python MCP package name' }
+  }
+  let i = 0
+  for (; i < args.length; i += 1) {
+    const arg = args[i]!.trim()
+    if (!arg) continue
+    if (arg === '--') {
+      i += 1
+      break
+    }
+    if (!arg.startsWith('-')) break
+
+    const eqIdx = arg.indexOf('=')
+    const flagName = (eqIdx >= 0 ? arg.slice(0, eqIdx) : arg).toLowerCase()
+
+    if (flagName === '--from' || flagName === '--with') {
+      const spec = (eqIdx >= 0 ? arg.slice(eqIdx + 1) : (args[i + 1] ?? '')).trim()
+      if (eqIdx < 0) i += 1
+      if (!spec || !isSafePythonPackageSpec(spec)) {
+        return { ok: false, error: `uvx ${flagName} package "${spec}" is not allowed in hub-hosted process mode` }
+      }
+      continue
+    }
+    if (ALLOWED_UVX_FLAGS.has(flagName) && eqIdx < 0) {
+      continue
+    }
+    return { ok: false, error: `uvx flag "${flagName}" is not allowed in hub-hosted process mode` }
+  }
+
+  const target = args[i]?.trim() ?? ''
+  if (!target || !isSafePythonPackageSpec(target)) {
+    return { ok: false, error: `uvx package "${target}" is not allowed in hub-hosted process mode` }
+  }
+  return { ok: true }
+}
+
+function validateHubHostedRuntimeArgs(
+  base: string,
+  args: readonly string[],
+): { ok: true } | { ok: false; error: string } {
+  switch (base) {
+    case 'node':
+    case 'deno':
+    case 'bun':
+      return validateJsRuntimeArgs(base, args)
+    case 'python':
+    case 'python3':
+      return validatePythonArgs(base, args)
+    case 'npx':
+      return validateNpxArgs(args)
+    case 'uvx':
+      return validateUvxArgs(args)
+    default:
+      return { ok: true }
+  }
 }
 
 function commandBasenameNormalized(cmd: string): string {
@@ -161,11 +665,18 @@ function isInsideDir(baseDir: string, candidatePath: string): boolean {
 
 /**
  * Validate a hub-hosted local MCP server's executable and arguments against the
- * strict allowlist (or an extracted `.mcpb` bundle executable inside `bundleCacheDir`).
+ * strict allowlist (or an extracted `.mcpb` bundle executable inside `bundleCacheDir`),
+ * plus per-runtime argument smuggling guards and the `MOREHELM_ALLOW_HUB_HOSTED_PROCESS_MCP`
+ * kill-switch in `process` mode.
  */
 export function validateHubHostedMcpCommand(
   command: readonly string[],
-  options: { bundleCacheDir?: string; bundleSha256?: string | null } = {},
+  options: {
+    bundleCacheDir?: string
+    bundleSha256?: string | null
+    sandboxMode?: McpSandboxMode
+    env?: NodeJS.ProcessEnv
+  } = {},
 ): { ok: true; basename: string } | { ok: false; error: string } {
   if (!Array.isArray(command) || command.length === 0) {
     return { ok: false, error: 'hub-hosted MCP command must be a non-empty array' }
@@ -179,8 +690,21 @@ export function validateHubHostedMcpCommand(
       return { ok: false, error: 'hub-hosted MCP command contains invalid control characters' }
     }
   }
+  if (
+    options.sandboxMode === 'process' &&
+    isHubHostedProcessMcpDisabled(options.env ?? process.env)
+  ) {
+    return {
+      ok: false,
+      error: `hub-hosted MCP process mode is disabled (${ALLOW_HUB_HOSTED_PROCESS_MCP_ENV}=0); switch sandboxMode to "docker"`,
+    }
+  }
   const base = commandBasenameNormalized(executable)
   if (ALLOWED_HUB_MCP_COMMANDS.has(base)) {
+    if (options.sandboxMode !== 'docker') {
+      const argCheck = validateHubHostedRuntimeArgs(base, command.slice(1))
+      if (!argCheck.ok) return argCheck
+    }
     return { ok: true, basename: base }
   }
   if (
@@ -343,10 +867,14 @@ class HostedMcpWorkerProcess {
   private readonly pending = new Map<number, PendingRpc>()
   private readonly stderrLines: string[] = []
   private readonly requestTimeoutMs: number
+  private readonly forceKillDelayMs: number
   private readonly maxLineBytes: number
   private nextId = 1
   private stdoutBuf: Buffer = Buffer.alloc(0)
   private closed = false
+  private exited = false
+  private terminating = false
+  private forceKillTimer: ReturnType<typeof setTimeout> | null = null
   private closedReason: string | null = null
   private initPromise: Promise<void> | null = null
   cachedTools: HostedMcpToolInfo[] | null = null
@@ -361,6 +889,7 @@ class HostedMcpWorkerProcess {
     child: ChildProcessWithoutNullStreams
     secretValues: string[]
     requestTimeoutMs: number
+    forceKillDelayMs: number
     maxLineBytes: number
     onExit: () => void
   }) {
@@ -371,8 +900,19 @@ class HostedMcpWorkerProcess {
     this.child = input.child
     this.secretValues = input.secretValues
     this.requestTimeoutMs = input.requestTimeoutMs
+    this.forceKillDelayMs = input.forceKillDelayMs
     this.maxLineBytes = input.maxLineBytes
     this.onExitCallback = input.onExit
+
+    const markExited = () => {
+      this.exited = true
+      if (this.forceKillTimer) {
+        clearTimeout(this.forceKillTimer)
+        this.forceKillTimer = null
+      }
+    }
+    this.child.once('exit', markExited)
+    this.child.once('close', markExited)
 
     this.child.stdout.on('data', (chunk: Buffer) => this.handleStdoutChunk(chunk))
     this.child.stderr.on('data', (chunk: Buffer) => this.handleStderrChunk(chunk))
@@ -388,6 +928,14 @@ class HostedMcpWorkerProcess {
       const reason = `hosted MCP process exited (code=${String(code)}, signal=${String(signal)})${detail}`
       this.failAll(reason)
     })
+  }
+
+  private hasExited(): boolean {
+    return (
+      this.exited ||
+      (this.child.exitCode !== null && this.child.exitCode !== undefined) ||
+      (this.child.signalCode !== null && this.child.signalCode !== undefined)
+    )
   }
 
   get isClosed(): boolean {
@@ -563,32 +1111,46 @@ class HostedMcpWorkerProcess {
     if (!this.closed) {
       this.failAll('hosted MCP process terminated')
     }
-    if (this.child.killed) return
+    if (this.hasExited() || this.terminating) return
+    this.terminating = true
     try {
       this.child.kill('SIGTERM')
     } catch {
       /* already dead */
     }
-    const forceTimer = setTimeout(() => {
-      if (!this.child.killed) {
+    this.forceKillTimer = setTimeout(() => {
+      this.forceKillTimer = null
+      if (!this.hasExited()) {
         try {
           this.child.kill('SIGKILL')
         } catch {
           /* already dead */
         }
       }
-    }, 1_500)
-    forceTimer.unref?.()
+    }, this.forceKillDelayMs)
+    this.forceKillTimer.unref?.()
   }
+}
+
+interface ActiveSpawnRecord {
+  orgId: string
+  userId: string
+  serverName: string
+  aborted: boolean
 }
 
 export class HostedMcpManager {
   private readonly workers = new Map<string, HostedMcpWorkerProcess>()
+  private readonly inFlightSpawns = new Map<string, Promise<HostedMcpWorkerProcess>>()
+  private readonly activeSpawns = new Set<ActiveSpawnRecord>()
+  private pendingGlobalSpawns = 0
+  private readonly pendingUserSpawns = new Map<string, number>()
   private readonly serverStatuses = new Map<string, ServerStatusRecord>()
   private readonly maxGlobalProcesses: number
   private readonly maxUserProcesses: number
   private readonly idleTtlMs: number
   private readonly requestTimeoutMs: number
+  private readonly forceKillDelayMs: number
   private readonly maxLineBytes: number
   private readonly bundleCacheDir: string | null
   private ownedTempBundleDir: string | null = null
@@ -604,6 +1166,7 @@ export class HostedMcpManager {
     this.maxUserProcesses = options.maxUserProcesses ?? HOSTED_MCP_DEFAULT_MAX_PER_USER
     this.idleTtlMs = options.idleTtlMs ?? HOSTED_MCP_DEFAULT_IDLE_TTL_MS
     this.requestTimeoutMs = options.requestTimeoutMs ?? HOSTED_MCP_DEFAULT_TIMEOUT_MS
+    this.forceKillDelayMs = options.forceKillDelayMs ?? 1_500
     this.maxLineBytes = options.maxLineBytes ?? HOSTED_MCP_MAX_LINE_BYTES
     this.bundleCacheDir = options.bundleCacheDir ?? null
     this.spawnFn =
@@ -716,11 +1279,25 @@ export class HostedMcpManager {
       .slice(0, 24)
   }
 
+  private userKey(orgId: string, userId: string): string {
+    return `${orgId}\u0000${userId}`
+  }
+
+  private releasePendingSpawn(orgId: string, userId: string): void {
+    this.pendingGlobalSpawns = Math.max(0, this.pendingGlobalSpawns - 1)
+    const key = this.userKey(orgId, userId)
+    const next = (this.pendingUserSpawns.get(key) ?? 0) - 1
+    if (next <= 0) this.pendingUserSpawns.delete(key)
+    else this.pendingUserSpawns.set(key, next)
+  }
+
   private enforceCapacity(orgId: string, userId: string): void {
+    const userKey = this.userKey(orgId, userId)
+    const pendingForUser = this.pendingUserSpawns.get(userKey) ?? 0
     const userWorkers = [...this.workers.values()]
       .filter((w) => w.orgId === orgId && w.userId === userId)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-    if (userWorkers.length >= this.maxUserProcesses) {
+    if (userWorkers.length + pendingForUser >= this.maxUserProcesses) {
       const victim = userWorkers.find((w) => !w.hasInFlightRequests)
       if (!victim) {
         throw new BadRequestError(
@@ -731,7 +1308,7 @@ export class HostedMcpManager {
       victim.terminate()
     }
 
-    if (this.workers.size >= this.maxGlobalProcesses) {
+    if (this.workers.size + this.pendingGlobalSpawns >= this.maxGlobalProcesses) {
       const allWorkers = [...this.workers.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)
       const victim = allWorkers.find((w) => !w.hasInFlightRequests)
       if (!victim) {
@@ -761,6 +1338,7 @@ export class HostedMcpManager {
     const validation = validateHubHostedMcpCommand(resolvedCommand, {
       bundleCacheDir: bundleDir ?? this.bundleCacheDir ?? undefined,
       bundleSha256: target.bundleSha256,
+      sandboxMode: target.sandboxMode,
     })
     if (!validation.ok) {
       throw new BadRequestError(validation.error)
@@ -774,100 +1352,150 @@ export class HostedMcpManager {
       existing.lastUsedAt = Date.now()
       return existing
     }
-
-    this.enforceCapacity(target.orgId, target.userId)
-
-    let spawnCmd = resolvedCommand[0]!
-    let spawnArgs = resolvedCommand.slice(1)
-    const childEnv = buildMinimalChildEnv(safeEnvironment)
-
-    if (target.sandboxMode === 'docker') {
-      const dockerReady = await this.isDockerAvailable()
-      if (!dockerReady) {
-        const msg =
-          `Docker sandbox requested for hub-hosted MCP server "${target.serverName}", ` +
-          'but Docker is not installed or the Docker daemon is not running. ' +
-          'Start Docker or switch sandboxMode to "process".'
-        this.recordStatus(target.orgId, target.serverName, { state: 'error', lastError: msg })
-        throw new BadRequestError(msg)
-      }
-      const dockerArgs: string[] = [
-        'run',
-        '--rm',
-        '-i',
-        '--network=none',
-        '--cap-drop=ALL',
-        '--security-opt=no-new-privileges',
-        '--pids-limit=128',
-        '--memory=512m',
-      ]
-      if (bundleDir) {
-        dockerArgs.push('-v', `${bundleDir}:${bundleDir}:ro`)
-      }
-      // Pass ONLY sanitized env var names in argv (`-e KEY`); secret values live strictly in `childEnv`.
-      for (const key of Object.keys(safeEnvironment)) {
-        if (!SAFE_HOSTED_ENV_KEY_RE.test(key) || isForbiddenHostedMcpEnvKey(key)) continue
-        dockerArgs.push('-e', key)
-      }
-      dockerArgs.push(
-        defaultDockerImageForRuntime(validation.basename, this.dockerImageOverride),
-        ...resolvedCommand,
-      )
-      spawnCmd = 'docker'
-      spawnArgs = dockerArgs
+    const existingInFlight = this.inFlightSpawns.get(poolKey)
+    if (existingInFlight) {
+      return existingInFlight
     }
 
-    const secretValues = Object.values(safeEnvironment).filter((v) => v.length >= 4)
-    const child = this.spawnFn(spawnCmd, spawnArgs, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: childEnv,
-      ...(bundleDir && target.sandboxMode === 'process' ? { cwd: bundleDir } : {}),
-    })
+    // Reserve capacity synchronously BEFORE any await so concurrent spawns can never exceed limits.
+    this.enforceCapacity(target.orgId, target.userId)
+    const userKey = this.userKey(target.orgId, target.userId)
+    this.pendingGlobalSpawns += 1
+    this.pendingUserSpawns.set(userKey, (this.pendingUserSpawns.get(userKey) ?? 0) + 1)
 
-    const worker = new HostedMcpWorkerProcess({
-      poolKey,
+    const spawnRecord: ActiveSpawnRecord = {
       orgId: target.orgId,
       userId: target.userId,
       serverName: target.serverName,
-      child,
-      secretValues,
-      requestTimeoutMs: this.requestTimeoutMs,
-      maxLineBytes: this.maxLineBytes,
-      onExit: () => {
-        if (this.workers.get(poolKey) === worker) {
-          this.workers.delete(poolKey)
-        }
-        const stillHasRunning = [...this.workers.values()].some(
-          (w) => w.orgId === target.orgId && w.serverName === target.serverName && !w.isClosed,
-        )
-        if (!stillHasRunning) {
-          const prev = this.serverStatuses.get(this.statusKey(target.orgId, target.serverName))
-          if (prev?.state === 'running') {
-            this.recordStatus(target.orgId, target.serverName, {
-              state: 'stopped',
-              toolCount: prev.toolCount,
-            })
-          }
-        }
-      },
-    })
-
-    this.workers.set(poolKey, worker)
-    try {
-      await worker.ensureInitialized()
-    } catch (err) {
-      this.workers.delete(poolKey)
-      worker.terminate()
-      const msg = scrubHostedMcpOutput(
-        err instanceof Error ? err.message : 'failed to initialize hub-hosted MCP server',
-        secretValues,
-      )
-      this.recordStatus(target.orgId, target.serverName, { state: 'error', lastError: msg })
-      throw new Error(msg)
+      aborted: false,
     }
+    this.activeSpawns.add(spawnRecord)
 
-    this.recordStatus(target.orgId, target.serverName, { state: 'running' })
-    return worker
+    let spawnPromise!: Promise<HostedMcpWorkerProcess>
+    spawnPromise = (async (): Promise<HostedMcpWorkerProcess> => {
+      let reservationReleased = false
+      const releaseReservation = () => {
+        if (reservationReleased) return
+        reservationReleased = true
+        this.releasePendingSpawn(target.orgId, target.userId)
+      }
+      try {
+        let spawnCmd = resolvedCommand[0]!
+        let spawnArgs = resolvedCommand.slice(1)
+        const childEnv = buildMinimalChildEnv(safeEnvironment)
+
+        if (target.sandboxMode === 'docker') {
+          const dockerReady = await this.isDockerAvailable()
+          if (!dockerReady) {
+            const msg =
+              `Docker sandbox requested for hub-hosted MCP server "${target.serverName}", ` +
+              'but Docker is not installed or the Docker daemon is not running. ' +
+              'Start Docker or switch sandboxMode to "process".'
+            this.recordStatus(target.orgId, target.serverName, { state: 'error', lastError: msg })
+            throw new BadRequestError(msg)
+          }
+          const dockerArgs: string[] = [
+            'run',
+            '--rm',
+            '-i',
+            '--network=none',
+            '--cap-drop=ALL',
+            '--security-opt=no-new-privileges',
+            '--pids-limit=128',
+            '--memory=512m',
+          ]
+          if (bundleDir) {
+            dockerArgs.push('-v', `${bundleDir}:${bundleDir}:ro`)
+          }
+          // Pass ONLY sanitized env var names in argv (`-e KEY`); secret values live strictly in `childEnv`.
+          for (const key of Object.keys(safeEnvironment)) {
+            if (!SAFE_HOSTED_ENV_KEY_RE.test(key) || isForbiddenHostedMcpEnvKey(key)) continue
+            dockerArgs.push('-e', key)
+          }
+          dockerArgs.push(
+            defaultDockerImageForRuntime(validation.basename, this.dockerImageOverride),
+            ...resolvedCommand,
+          )
+          spawnCmd = 'docker'
+          spawnArgs = dockerArgs
+        }
+
+        if (spawnRecord.aborted) {
+          throw new Error('hosted MCP server was evicted while starting')
+        }
+
+        const secretValues = Object.values(safeEnvironment).filter((v) => v.length >= 4)
+        const child = this.spawnFn(spawnCmd, spawnArgs, {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: childEnv,
+          ...(bundleDir && target.sandboxMode === 'process' ? { cwd: bundleDir } : {}),
+        })
+
+        const worker = new HostedMcpWorkerProcess({
+          poolKey,
+          orgId: target.orgId,
+          userId: target.userId,
+          serverName: target.serverName,
+          child,
+          secretValues,
+          requestTimeoutMs: this.requestTimeoutMs,
+          forceKillDelayMs: this.forceKillDelayMs,
+          maxLineBytes: this.maxLineBytes,
+          onExit: () => {
+            if (this.workers.get(poolKey) === worker) {
+              this.workers.delete(poolKey)
+            }
+            const stillHasRunning = [...this.workers.values()].some(
+              (w) => w.orgId === target.orgId && w.serverName === target.serverName && !w.isClosed,
+            )
+            if (!stillHasRunning) {
+              const prev = this.serverStatuses.get(this.statusKey(target.orgId, target.serverName))
+              if (prev?.state === 'running') {
+                this.recordStatus(target.orgId, target.serverName, {
+                  state: 'stopped',
+                  toolCount: prev.toolCount,
+                })
+              }
+            }
+          },
+        })
+
+        this.workers.set(poolKey, worker)
+        releaseReservation()
+        try {
+          await worker.ensureInitialized()
+        } catch (err) {
+          this.workers.delete(poolKey)
+          worker.terminate()
+          const msg = scrubHostedMcpOutput(
+            err instanceof Error ? err.message : 'failed to initialize hub-hosted MCP server',
+            secretValues,
+          )
+          this.recordStatus(target.orgId, target.serverName, { state: 'error', lastError: msg })
+          throw new Error(msg)
+        }
+
+        if (spawnRecord.aborted) {
+          if (this.workers.get(poolKey) === worker) {
+            this.workers.delete(poolKey)
+          }
+          worker.terminate()
+          throw new Error('hosted MCP server was evicted while initializing')
+        }
+
+        this.recordStatus(target.orgId, target.serverName, { state: 'running' })
+        return worker
+      } finally {
+        releaseReservation()
+        this.activeSpawns.delete(spawnRecord)
+        if (this.inFlightSpawns.get(poolKey) === spawnPromise) {
+          this.inFlightSpawns.delete(poolKey)
+        }
+      }
+    })()
+
+    this.inFlightSpawns.set(poolKey, spawnPromise)
+    return spawnPromise
   }
 
   async listTools(target: HostedMcpInvokeTarget, options: { forceRefresh?: boolean } = {}): Promise<HostedMcpToolInfo[]> {
@@ -989,6 +1617,11 @@ export class HostedMcpManager {
   }
 
   evictServer(orgId: string, serverName: string): number {
+    for (const spawnRec of this.activeSpawns) {
+      if (spawnRec.orgId === orgId && spawnRec.serverName === serverName) {
+        spawnRec.aborted = true
+      }
+    }
     let count = 0
     for (const [key, worker] of [...this.workers]) {
       if (worker.orgId === orgId && worker.serverName === serverName) {
@@ -1002,6 +1635,15 @@ export class HostedMcpManager {
   }
 
   evictUser(orgId: string, userId: string, serverName?: string): number {
+    for (const spawnRec of this.activeSpawns) {
+      if (
+        spawnRec.orgId === orgId &&
+        spawnRec.userId === userId &&
+        (!serverName || spawnRec.serverName === serverName)
+      ) {
+        spawnRec.aborted = true
+      }
+    }
     let count = 0
     for (const [key, worker] of [...this.workers]) {
       if (
@@ -1031,6 +1673,9 @@ export class HostedMcpManager {
     if (this.reaperTimer) {
       clearInterval(this.reaperTimer)
       this.reaperTimer = null
+    }
+    for (const spawnRec of this.activeSpawns) {
+      spawnRec.aborted = true
     }
     for (const [key, worker] of [...this.workers]) {
       this.workers.delete(key)
@@ -1158,6 +1803,8 @@ export async function resolveReadyHubHostedMcpServers(
 
     const cmdCheck = validateHubHostedMcpCommand(merged.command ?? [], {
       bundleSha256: base.bundleSha256 ?? null,
+      sandboxMode: base.sandboxMode ?? 'process',
+      env,
     })
     if (!cmdCheck.ok) continue
 

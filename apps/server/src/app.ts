@@ -108,6 +108,7 @@ import { registerActivepiecesRoutes } from './routes/activepieces.js'
 import { registerOAuthConnectorRoutes } from './routes/oauth-connectors.js'
 import { registerToolSearchRoutes } from './routes/tool-search.js'
 import { registerMcpImportRoutes } from './routes/mcp-import.js'
+import { getSharedHostedMcpManager } from './hosted-mcp-runner.js'
 import { registerWebSearchRoutes, revokeAllWebSearchGrants } from './routes/web-search.js'
 import { invalidateInFlightOAuthRefreshes } from './oauth-connectors.js'
 import { registerPendingSlicesRoutes } from './routes/pending-slices.js'
@@ -728,6 +729,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
           runs.cancelAll(),
           ephemeral.disposeAllSessions(),
           acpSessionPool.disposeAll(),
+          getSharedHostedMcpManager(db).disposeAll(),
         ])
         // Runs finishing during drain may re-populate recent buffers or pool; clear again.
         artifactCollab.disconnectAll()
@@ -748,6 +750,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         chatHandle.clearRecent()
         clearPlanUsageCache()
         await acpSessionPool.disposeAll().catch(() => 0)
+        await getSharedHostedMcpManager(db).disposeAll().catch(() => undefined)
       },
       afterRestore: () => {
         restoringBackup = false
@@ -760,6 +763,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       runs,
       acpSessionPool,
       clearUserAllowlists: chatHandle.clearOrgUserAllowlists,
+      evictHostedMcpForUser: (orgId: string, userId: string) =>
+        getSharedHostedMcpManager(db).evictUser(orgId, userId),
       ephemeral: {
         disposeSessionsForUser: async (orgId: string, userId: string) => {
           chatHandle.disconnectOrgUser(orgId, userId)

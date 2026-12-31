@@ -50,6 +50,8 @@ export interface ParsedMcpImportEntry {
   description?: string
   /** Declared per-user configuration fields (keys/metadata only; never secret values). */
   userConfig?: McpUserConfigField[]
+  /** Zero-based indices in `args` where secret-looking CLI arguments were replaced with `[REDACTED]`. */
+  redactedArgIndices?: number[]
 }
 
 export interface McpImportError {
@@ -170,13 +172,73 @@ function sanitizeUrlsInArg(arg: string): { value: string; redacted: boolean } {
 }
 
 /**
+ * Strictly linear O(N) JSONC comment stripper: removes `//` line comments and
+ * `/* ... *\/` block comments ONLY outside double-quoted JSON strings,
+ * respecting backslash escapes (`\"`, `\\`) so URLs (`https://...`) and comment
+ * markers inside strings are never modified.
+ */
+export function stripJsonComments(raw: string): string {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!
+    if (inString) {
+      out += ch
+      if (ch === '\\' && i + 1 < raw.length) {
+        out += raw[i + 1]!
+        i += 1
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === '/' && i + 1 < raw.length && raw[i + 1] === '/') {
+      i += 1
+      while (i + 1 < raw.length && raw[i + 1] !== '\n' && raw[i + 1] !== '\r') {
+        i += 1
+      }
+      continue
+    }
+    if (ch === '/' && i + 1 < raw.length && raw[i + 1] === '*') {
+      i += 2
+      let closed = false
+      while (i < raw.length) {
+        if (raw[i] === '*' && i + 1 < raw.length && raw[i + 1] === '/') {
+          i += 1
+          closed = true
+          break
+        }
+        if (raw[i] === '\n' || raw[i] === '\r') {
+          out += raw[i]!
+        }
+        i += 1
+      }
+      if (closed) out += ' '
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+/**
  * Redact secret-looking CLI argument values in previews:
  * - `--flag=value` / `api_key=value`
  * - `--flag value` / `-flag value`
  * - inline `http(s)://` URLs with embedded credentials, query params, or fragments
  */
-function redactSecretArgs(rawArgs: string[]): { args: string[]; redacted: boolean } {
+function redactSecretArgs(rawArgs: string[]): {
+  args: string[]
+  redacted: boolean
+  redactedIndices: number[]
+} {
   const args: string[] = []
+  const redactedIndices: number[] = []
   let redacted = false
   for (let i = 0; i < rawArgs.length; i++) {
     const rawArg = rawArgs[i]!
@@ -190,6 +252,7 @@ function redactSecretArgs(rawArgs: string[]): { args: string[]; redacted: boolea
       const keyPart = arg.slice(0, eqIdx)
       const valPart = arg.slice(eqIdx + 1)
       if (SECRET_KEY_RE.test(keyPart) && valPart.length > 0) {
+        redactedIndices.push(args.length)
         args.push(`${keyPart}=[REDACTED]`)
         redacted = true
         continue
@@ -197,14 +260,18 @@ function redactSecretArgs(rawArgs: string[]): { args: string[]; redacted: boolea
     }
     if (/^--?[a-zA-Z0-9_-]+$/.test(arg) && SECRET_KEY_RE.test(arg) && i + 1 < rawArgs.length) {
       args.push(arg)
+      redactedIndices.push(args.length)
       args.push('[REDACTED]')
       redacted = true
       i += 1
       continue
     }
+    if (urlSanitized.redacted && arg.includes('[REDACTED]')) {
+      redactedIndices.push(args.length)
+    }
     args.push(arg)
   }
-  return { args, redacted }
+  return { args, redacted, redactedIndices }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -227,7 +294,7 @@ function isSafeRelativePath(p: string): boolean {
 export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = JSON.parse(stripJsonComments(rawJson))
   } catch (err) {
     return {
       format: 'mcpServers',
@@ -244,11 +311,24 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
     }
   }
 
-  const container = isRecord(parsed.mcpServers) ? parsed.mcpServers : parsed
+  let pairs: Array<[string, unknown]>
+  if (isRecord(parsed.mcpServers)) {
+    pairs = Object.entries(parsed.mcpServers)
+  } else if (isRecord(parsed.servers)) {
+    pairs = Object.entries(parsed.servers)
+  } else if (looksLikeSingleServerDef(parsed)) {
+    const rawName =
+      typeof parsed.name === 'string' && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : inferAnonymousSlug(parsed)
+    pairs = [[rawName, parsed]]
+  } else {
+    pairs = Object.entries(parsed)
+  }
   const entries: ParsedMcpImportEntry[] = []
   const errors: McpImportError[] = []
 
-  for (const [rawName, rawDef] of Object.entries(container)) {
+  for (const [rawName, rawDef] of pairs) {
     const name = rawName.trim()
     if (!SAFE_NAME_RE.test(name)) {
       errors.push({ name: rawName, message: 'invalid server name (use letters, digits, ., _, -)' })
@@ -314,7 +394,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
       entries.push({
         name,
         type: 'remote',
-        url: url.toString().replace(/\/+$/, ''),
+        url: trimEndChars(url.toString(), '/'),
         envKeys,
         headerKeys,
         warnings,
@@ -328,7 +408,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
       const rawArgs = Array.isArray(rawDef.args)
         ? rawDef.args.filter((a): a is string => typeof a === 'string')
         : []
-      const { args, redacted } = redactSecretArgs(rawArgs)
+      const { args, redacted, redactedIndices } = redactSecretArgs(rawArgs)
       if (redacted && !warnings.some((w) => w.code === 'secret-redacted')) {
         warnings.push({
           code: 'secret-redacted',
@@ -355,6 +435,7 @@ export function parseMcpServersJson(rawJson: string): McpImportPreviewResult {
         headerKeys,
         warnings,
         ...(userConfig.length > 0 ? { userConfig } : {}),
+        ...(redactedIndices.length > 0 ? { redactedArgIndices: redactedIndices } : {}),
       })
       continue
     }
@@ -740,7 +821,7 @@ function looksLikeSingleServerDef(obj: Record<string, unknown>): boolean {
 export function parseMcpServersJsonSnippet(rawJson: string): McpSnippetImportResult {
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = JSON.parse(stripJsonComments(rawJson))
   } catch (err) {
     return {
       format: 'mcpServers',
@@ -926,7 +1007,7 @@ export function parseMcpServersJsonSnippet(rawJson: string): McpSnippetImportRes
         errors.push({ name: rawName, message: 'command args contain invalid control characters' })
         continue
       }
-      const { args, redacted } = redactSecretArgs(rawArgs)
+      const { args, redacted, redactedIndices } = redactSecretArgs(rawArgs)
       if (redacted) {
         warnings.push({
           code: 'secret-redacted',
@@ -998,6 +1079,7 @@ export function parseMcpServersJsonSnippet(rawJson: string): McpSnippetImportRes
         ...(userConfig.length > 0 ? { userConfig } : {}),
         ...(Object.keys(initialEnv).length > 0 ? { initialEnv } : {}),
         ...(placeholderKeys.length > 0 ? { placeholderKeys } : {}),
+        ...(redactedIndices.length > 0 ? { redactedArgIndices: redactedIndices } : {}),
       })
       continue
     }
