@@ -12,7 +12,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { SESSION_COOKIE, SESSION_TTL_MS, SESSION_TTL_SECONDS, getSessionUser } from './auth.js'
-import { getEffectivePublicUrl } from './public-url.js'
+import { getEffectivePublicUrl, getRuntimePublicUrlOverride } from './public-url.js'
 
 export { SESSION_COOKIE, SESSION_TTL_MS, SESSION_TTL_SECONDS, getSessionUser }
 export type { Db }
@@ -160,23 +160,81 @@ export async function requireOrgMember(
 /** Env flag that forces `Secure` on the session cookie (`1` = on). */
 export const COOKIE_SECURE_ENV = 'COOKIE_SECURE'
 
+function parseHttpsOriginHost(
+  raw: string | undefined,
+): { host: string; hostname: string } | null {
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'https:') return null
+    return {
+      host: parsed.host.toLowerCase(),
+      hostname: parsed.hostname.toLowerCase(),
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * True when `request`'s Host matches the given `https://` origin (case-insensitive,
+ * normalizing implicit `:443`).
+ */
+export function isRequestToHttpsOrigin(
+  request: FastifyRequest,
+  rawOrigin: string | undefined,
+): boolean {
+  const target = parseHttpsOriginHost(rawOrigin)
+  if (!target) return false
+  const rawHost = (request.host || request.headers?.host || '').trim().toLowerCase()
+  if (!rawHost) return false
+  if (rawHost === target.host) return true
+  if (rawHost === `${target.hostname}:443` && target.host === target.hostname) return true
+  if (rawHost === target.hostname && target.host === `${target.hostname}:443`) return true
+  return false
+}
+
 /**
  * True when the session cookie must carry the `Secure` attribute.
  *
- * Enabled by `COOKIE_SECURE=1` (an explicit override for deployments that know
- * they are behind HTTPS) or automatically when `PUBLIC_URL` is an `https://`
- * URL. Defaults to off, so plain-HTTP local development and the test suite keep
- * working (a `Secure` cookie is not sent back over HTTP).
+ * Enabled by `COOKIE_SECURE=1` (explicit override), by an HTTPS request
+ * (`request.protocol === 'https'`), or by an `https://` `PUBLIC_URL`.
+ * When a live managed HTTPS tunnel override is active and `request` is
+ * supplied, plain-HTTP loopback/LAN requests whose Host does not match the
+ * HTTPS public origin stay non-`Secure` so local/LAN admins are never locked
+ * out of signing in or stopping the tunnel.
  */
-export function isSessionCookieSecure(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isSessionCookieSecure(
+  env: NodeJS.ProcessEnv = process.env,
+  request?: FastifyRequest,
+): boolean {
   const flag = (env[COOKIE_SECURE_ENV] ?? '').trim().toLowerCase()
   if (flag === '1' || flag === 'true' || flag === 'yes' || flag === 'on') return true
-  const publicUrl = (getEffectivePublicUrl(env) ?? '').toLowerCase()
-  return publicUrl.startsWith('https://')
+  if (request?.protocol === 'https') return true
+
+  const runtimeOverride = getRuntimePublicUrlOverride()
+  const staticPublicUrl = env.PUBLIC_URL?.trim()
+
+  if (!request) {
+    const publicUrl = (getEffectivePublicUrl(env) ?? '').toLowerCase()
+    return publicUrl.startsWith('https://')
+  }
+
+  if (runtimeOverride !== null) {
+    if (isRequestToHttpsOrigin(request, runtimeOverride)) return true
+    if (isRequestToHttpsOrigin(request, staticPublicUrl)) return true
+    return false
+  }
+
+  return (staticPublicUrl ?? '').toLowerCase().startsWith('https://')
 }
 
 /** Cookie `Set-Cookie` value for a session token. */
-export function serializeSessionCookie(token: string, maxAgeSeconds = SESSION_TTL_SECONDS): string {
+export function serializeSessionCookie(
+  token: string,
+  maxAgeSeconds = SESSION_TTL_SECONDS,
+  request?: FastifyRequest,
+): string {
   const parts = [
     `${SESSION_COOKIE}=${token}`,
     'Path=/',
@@ -184,13 +242,18 @@ export function serializeSessionCookie(token: string, maxAgeSeconds = SESSION_TT
     'SameSite=Lax',
     `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ]
-  if (isSessionCookieSecure()) parts.push('Secure')
+  if (isSessionCookieSecure(process.env, request)) parts.push('Secure')
   return parts.join('; ')
 }
 
 /** Set the HttpOnly SameSite=Lax session cookie (plugin or plain header). */
-export function attachSessionCookie(reply: FastifyReply, token: string): void {
-  const secure = isSessionCookieSecure()
+export function attachSessionCookie(
+  reply: FastifyReply,
+  token: string,
+  request?: FastifyRequest,
+): void {
+  const effectiveRequest = request ?? (reply as Partial<FastifyReply>).request
+  const secure = isSessionCookieSecure(process.env, effectiveRequest)
   const cookieReply = reply as FastifyReply & {
     setCookie?: (name: string, value: string, options: Record<string, unknown>) => unknown
   }
@@ -204,12 +267,13 @@ export function attachSessionCookie(reply: FastifyReply, token: string): void {
     })
     return
   }
-  reply.header('set-cookie', serializeSessionCookie(token))
+  reply.header('set-cookie', serializeSessionCookie(token, SESSION_TTL_SECONDS, effectiveRequest))
 }
 
 /** Expire the session cookie. Does not touch the sessions table. */
-export function clearSessionCookie(reply: FastifyReply): void {
-  const secure = isSessionCookieSecure()
+export function clearSessionCookie(reply: FastifyReply, request?: FastifyRequest): void {
+  const effectiveRequest = request ?? (reply as Partial<FastifyReply>).request
+  const secure = isSessionCookieSecure(process.env, effectiveRequest)
   const cookieReply = reply as FastifyReply & {
     clearCookie?: (name: string, options: Record<string, unknown>) => unknown
   }
@@ -217,7 +281,7 @@ export function clearSessionCookie(reply: FastifyReply): void {
     cookieReply.clearCookie(SESSION_COOKIE, { path: '/', httpOnly: true, sameSite: 'lax', secure })
     return
   }
-  reply.header('set-cookie', serializeSessionCookie('', 0))
+  reply.header('set-cookie', serializeSessionCookie('', 0, effectiveRequest))
 }
 
 function orderDbRequest(a: Db | FastifyRequest, b: FastifyRequest | Db): [Db, FastifyRequest] {

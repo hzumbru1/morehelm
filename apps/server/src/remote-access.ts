@@ -202,12 +202,12 @@ export function resolveCloudflaredBinaryCandidates(
 
 function cloudflaredInstallHint(platform: NodeJS.Platform): string {
   if (platform === 'darwin') {
-    return 'Install with `brew install cloudflared`.'
+    return 'Install with: brew install cloudflared'
   }
   if (platform === 'win32') {
-    return 'Install with `winget install Cloudflare.cloudflared`.'
+    return 'Install with: winget install Cloudflare.cloudflared'
   }
-  return 'Install `cloudflared` from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/.'
+  return 'Install cloudflared from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
 }
 
 /**
@@ -216,7 +216,7 @@ function cloudflaredInstallHint(platform: NodeJS.Platform): string {
  */
 export function scrubRemoteAccessMessage(raw: string): string {
   const cleaned = raw
-    .replace(/eyJ[A-Za-z0-9_.-]{8,}/g, '[redacted-token]')
+    .replace(/eyJ[A-Za-z0-9_.=-]{8,}/g, '[redacted-token]')
     .replace(/tskey-[A-Za-z0-9_-]{4,}/gi, '[redacted-key]')
     .replace(/TUNNEL_TOKEN=[^\s"']+/gi, 'TUNNEL_TOKEN=[redacted]')
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [redacted]')
@@ -374,9 +374,12 @@ export class RemoteAccessManager {
 
   /** Stop any currently active tunnel, then start using the persisted config. */
   async applyConfigAndStart(): Promise<void> {
-    await this.stop()
+    const stopGen = await this.stopInternal()
+    if (stopGen !== this.generation || this.disposed) return
     const stored = await loadRemoteAccessConfig(this.db, this.env)
-    if (!stored.config.enabled || stored.config.mode === 'none') return
+    if (stopGen !== this.generation || this.disposed || !stored.config.enabled || stored.config.mode === 'none') {
+      return
+    }
     await this.start()
   }
 
@@ -385,14 +388,17 @@ export class RemoteAccessManager {
     if (this.disposed) {
       throw new ConflictError('Remote access manager is shutting down.')
     }
+    const entryGen = this.generation
     const stored = await loadRemoteAccessConfig(this.db, this.env)
+    if (entryGen !== this.generation || this.disposed) return
     const { mode, publicUrl } = stored.config
     if (mode === 'none') {
       throw new BadRequestError('Select a remote access mode before starting.')
     }
 
     // Stop any previous running mode first (e.g. switching modes cleanly).
-    await this.stop()
+    const stopGen = await this.stopInternal()
+    if (stopGen !== this.generation || this.disposed) return
 
     this.generation += 1
     const runGen = this.generation
@@ -406,6 +412,7 @@ export class RemoteAccessManager {
     }
 
     const cf = await this.detectCloudflared()
+    if (runGen !== this.generation || this.disposed) return
     if (!cf.installed || !cf.binaryPath) {
       const message = `cloudflared is not installed on this host. ${cf.hint}`
       this.state = 'error'
@@ -415,13 +422,16 @@ export class RemoteAccessManager {
 
     if (mode === 'cloudflare_named') {
       if (!publicUrl) {
+        this.startedAt = null
         throw new BadRequestError(
           'A valid https:// public URL is required for Cloudflare Named Tunnel mode.',
         )
       }
       const validatedPublicUrl = this.assertValidPublicOrigin(publicUrl)
       const token = await loadDecryptedCloudflareToken(this.db, this.env)
+      if (runGen !== this.generation || this.disposed) return
       if (!token) {
+        this.startedAt = null
         throw new BadRequestError(
           'A Cloudflare tunnel token must be saved before starting Cloudflare Named Tunnel mode.',
         )
@@ -461,15 +471,23 @@ export class RemoteAccessManager {
     }
 
     const port = resolveHubLocalPort(this.env)
+    // Mark activeMode BEFORE awaiting `tailscale funnel --bg` so a concurrent
+    // stop() knows Funnel was attempted, and if stop()/dispose() raced while
+    // `--bg` was in flight immediately tear Funnel down once it settles.
+    this.activeMode = 'tailscale_funnel'
     const outcome = await this.tailscaleRunner(binary, [
       'funnel',
       '--bg',
       '--https=443',
       `http://127.0.0.1:${port}`,
     ])
-    if (runGen !== this.generation || this.disposed) return
+    if (runGen !== this.generation || this.disposed) {
+      await this.tailscaleRunner(binary, ['funnel', '--https=443', 'off']).catch(() => undefined)
+      return
+    }
 
     if (outcome.code !== 0) {
+      this.activeMode = 'none'
       const detail = scrubRemoteAccessMessage(
         outcome.stderr || outcome.stdout || 'tailscale funnel failed to start.',
       )
@@ -479,7 +497,6 @@ export class RemoteAccessManager {
     }
 
     const origin = this.assertValidPublicOrigin(diag.httpsOrigin)
-    this.activeMode = 'tailscale_funnel'
     this.state = 'connected'
     this.livePublicUrl = origin
     this.lastError = null
@@ -492,6 +509,7 @@ export class RemoteAccessManager {
     token: string,
     runGen: number,
   ): void {
+    if (runGen !== this.generation || this.disposed) return
     this.state = 'starting'
     this.livePublicUrl = null
     setRuntimePublicUrlOverride(null)
@@ -521,6 +539,7 @@ export class RemoteAccessManager {
   }
 
   private spawnCloudflaredQuick(binaryPath: string, runGen: number): void {
+    if (runGen !== this.generation || this.disposed) return
     this.state = 'starting'
     this.livePublicUrl = null
     setRuntimePublicUrlOverride(null)
@@ -658,13 +677,19 @@ export class RemoteAccessManager {
 
   /** Stop any active tunnel, turn off Tailscale Funnel if active, and clear live PUBLIC_URL. */
   async stop(): Promise<void> {
+    await this.stopInternal()
+  }
+
+  private async stopInternal(): Promise<number> {
     this.generation += 1
+    const stopGen = this.generation
     this.clearRestartTimer()
     this.restartAttempts = 0
 
     const prevMode = this.activeMode
     this.activeMode = 'none'
     this.livePublicUrl = null
+    this.lastError = null
     this.startedAt = null
     this.state = 'stopped'
     setRuntimePublicUrlOverride(null)
@@ -681,6 +706,7 @@ export class RemoteAccessManager {
         await this.tailscaleRunner(binary, ['funnel', '--https=443', 'off']).catch(() => undefined)
       }
     }
+    return stopGen
   }
 
   /**
@@ -693,6 +719,7 @@ export class RemoteAccessManager {
     this.generation += 1
     this.clearRestartTimer()
     this.livePublicUrl = null
+    this.lastError = null
     this.startedAt = null
     this.state = 'stopped'
     setRuntimePublicUrlOverride(null)
