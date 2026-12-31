@@ -20,14 +20,14 @@ Install MoreHelm on one machine (Docker, HexOS/TrueNAS, or native macOS/Linux/Wi
 
 | Capability | MoreHelm | Open WebUI | Claude Desktop | OpenClaw |
 | --- | :---: | :---: | :---: | :---: |
-| Self-hosted & Apache-2.0 open source | Yes | Yes | No | Yes |
-| Multi-user accounts + per-user device isolation | Yes | Chat only | Single-user | Single-user |
-| Cross-OS computer control (shell, files, diffs, GUI desktop) | Yes | No | Local only | Local only |
-| Built-in ephemeral Agent Browser + human takeover | Yes | No | Partial | Partial |
-| Local model hub (Unsloth, Ollama, LM Studio, vLLM shared across PCs) | Yes | Yes | No | Local only |
-| Collaborative Docs, Sheets (`.xlsx`), Slides & Parametric 3D CAD | Yes | No | Artifacts (single-user) | No |
-| Zero-VPN outbound tunnels (Cloudflare Tunnel / Tailscale, no open ports) | Yes | Manual proxy | Cloud-hosted | Manual |
-| Enterprise OIDC SSO, SCIM 2.0, TOTP 2FA, quotas & audit logs | Yes | Partial | Paid Enterprise | No |
+| Self-hosted & permissive open source | Yes (Apache-2.0) | Source-available | No | Yes (MIT) |
+| Multi-user accounts + per-user device isolation | Yes | Chat only (no devices) | Team / Enterprise (cloud) | Shared UI (no isolation) |
+| Remote cross-OS computer control (shell, files, diffs, GUI) | Yes (paired PCs) | Code sandbox only | Local machine only | Single host / gateway |
+| Built-in ephemeral Agent Browser + human takeover | Yes | No | Local computer use | Vision / browser automation |
+| Local model hub (Unsloth, Ollama, LM Studio, vLLM) | Yes (shared across PCs) | Yes | No | Yes (single host) |
+| Collaborative Docs (`.docx`), Sheets (`.xlsx`), Slides (`.pptx`) & 3D CAD | Yes | HTML / code only | Single-user artifacts | No |
+| Built-in zero-VPN outbound tunnels (Cloudflare Tunnel / Tailscale) | Yes | Manual proxy | Cloud-hosted | Messaging / manual proxy |
+| Enterprise OIDC SSO, SCIM 2.0, TOTP 2FA, quotas & audit logs | Yes | Yes (SSO + SCIM) | Paid Enterprise | No |
 
 ## What you can do
 
