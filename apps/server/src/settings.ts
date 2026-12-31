@@ -89,6 +89,7 @@ import { SCHEMA_VERSION, nowIso, withTransaction } from './db.js'
 import { resolveAuditRetentionDays } from './audit.js'
 import { OPENCHAMBER_IMAGE, OPENCHAMBER_IMAGE_ENV } from './openchamber-provisioner.js'
 import { OPEN_TERMINAL_IMAGE, OPEN_TERMINAL_IMAGE_ENV } from './open-terminal-provisioner.js'
+import { getEffectivePublicUrl, validateHttpsPublicOrigin } from './public-url.js'
 import { HttpError, requireSession } from './tenancy.js'
 
 /** Env var holding the AES-256-GCM key for the stored OIDC client secret. */
@@ -124,6 +125,8 @@ export const SETTING_KEYS = {
   openTerminalImage: 'openTerminalImage',
   vapid: 'vapid',
   vapidPrivateKey: 'vapid.privateKey',
+  remoteAccess: 'remoteAccess',
+  remoteAccessCloudflareToken: 'remoteAccess.cloudflareToken',
 } as const
 
 /** Prefix of the sealed-secret ciphertext format (`v1.iv.tag.ciphertext`). */
@@ -178,6 +181,37 @@ export const WORKSPACE_SECRET_KEY_MISSING_MESSAGE =
 /** Message returned (as a 503) when an email password would need to be sealed. */
 export const EMAIL_PASSWORD_KEY_MISSING_MESSAGE =
   'INSTANCE_SECRET_KEY is not configured (32 bytes as hex or base64), so the email password cannot be stored; set it and retry, or configure SMTP_URL in the environment'
+
+/** Message returned (as a 503) when a Cloudflare tunnel token would need to be sealed. */
+export const REMOTE_ACCESS_TOKEN_KEY_MISSING_MESSAGE =
+  'INSTANCE_SECRET_KEY is not configured (32 bytes as hex or base64), so the Cloudflare tunnel token cannot be stored; set it and retry'
+
+/** GCM v2 AAD binding sealed Cloudflare tunnel tokens to their exact setting key. */
+export const REMOTE_ACCESS_TOKEN_AAD = 'instance_settings:remoteAccess.cloudflareToken'
+
+export const MAX_REMOTE_ACCESS_TOKEN_LENGTH = 4096
+
+export type RemoteAccessMode =
+  | 'none'
+  | 'cloudflare_named'
+  | 'cloudflare_quick'
+  | 'tailscale_funnel'
+
+export interface StoredRemoteAccessConfig {
+  mode: RemoteAccessMode
+  publicUrl?: string
+  enabled: boolean
+  allowWithoutMfa?: boolean
+}
+
+export interface RemoteAccessConfigPatch {
+  mode?: RemoteAccessMode
+  publicUrl?: string | null
+  enabled?: boolean
+  allowWithoutMfa?: boolean
+  /** Write-only: non-empty string seals a new token, omitted/empty keeps stored, null clears. */
+  cloudflareToken?: string | null
+}
 
 /** 503: the request needs `INSTANCE_SECRET_KEY` but it is missing/invalid. */
 export class InstanceSecretKeyMissingError extends HttpError {
@@ -290,7 +324,7 @@ export interface InstanceSettingsPatch {
 /** Callback URL used when neither `OIDC_REDIRECT_URI` nor a DB value exists. */
 export function defaultOidcRedirectUri(env: NodeJS.ProcessEnv = process.env): string {
   const publicUrl =
-    envString(env, PUBLIC_URL_ENV) || `http://127.0.0.1:${envString(env, PORT_ENV) || DEFAULT_PORT}`
+    getEffectivePublicUrl(env) || `http://127.0.0.1:${envString(env, PORT_ENV) || DEFAULT_PORT}`
   return `${publicUrl.replace(/\/+$/, '')}${DEFAULT_OIDC_CALLBACK_PATH}`
 }
 
@@ -1667,6 +1701,209 @@ export async function writeSettingJson(db: Db, key: string, value: unknown): Pro
 /** Remove one setting row (falls back to env/default). */
 export async function deleteSetting(db: Db, key: string): Promise<void> {
   await db.run('DELETE FROM instance_settings WHERE key = $1', [key])
+}
+
+/* ------------------------------------------------------------------------- */
+/* Zero-client remote access settings (encrypted tunnel token, v2 AAD)       */
+/* ------------------------------------------------------------------------- */
+
+const REMOTE_ACCESS_MODES = new Set<RemoteAccessMode>([
+  'none',
+  'cloudflare_named',
+  'cloudflare_quick',
+  'tailscale_funnel',
+])
+
+function isRemoteAccessMode(value: unknown): value is RemoteAccessMode {
+  return typeof value === 'string' && REMOTE_ACCESS_MODES.has(value as RemoteAccessMode)
+}
+
+/** Load persisted remote-access config and whether a sealed Cloudflare token is stored. */
+export async function loadRemoteAccessConfig(
+  db: Db,
+  _env: NodeJS.ProcessEnv = process.env,
+): Promise<{
+  config: StoredRemoteAccessConfig
+  hasCloudflareToken: boolean
+  updatedAt: string | null
+}> {
+  const [configRow, tokenRow] = await Promise.all([
+    db.get<{ value_json: string; updated_at: string }>(
+      'SELECT value_json, updated_at FROM instance_settings WHERE key = $1',
+      [SETTING_KEYS.remoteAccess],
+    ),
+    db.get<{ value_json: string; updated_at: string }>(
+      'SELECT value_json, updated_at FROM instance_settings WHERE key = $1',
+      [SETTING_KEYS.remoteAccessCloudflareToken],
+    ),
+  ])
+
+  let parsedRecord: Record<string, unknown> = {}
+  if (configRow?.value_json) {
+    try {
+      parsedRecord = asRecord(JSON.parse(configRow.value_json))
+    } catch {
+      parsedRecord = {}
+    }
+  }
+
+  const mode: RemoteAccessMode = isRemoteAccessMode(parsedRecord.mode) ? parsedRecord.mode : 'none'
+  let publicUrl: string | undefined
+  if (typeof parsedRecord.publicUrl === 'string' && parsedRecord.publicUrl.trim().length > 0) {
+    try {
+      publicUrl = validateHttpsPublicOrigin(parsedRecord.publicUrl)
+    } catch {
+      publicUrl = undefined
+    }
+  }
+  const enabled = typeof parsedRecord.enabled === 'boolean' && mode !== 'none' ? parsedRecord.enabled : false
+  const allowWithoutMfa =
+    typeof parsedRecord.allowWithoutMfa === 'boolean' ? parsedRecord.allowWithoutMfa : undefined
+
+  let hasCloudflareToken = false
+  if (tokenRow?.value_json) {
+    try {
+      const parsedToken = JSON.parse(tokenRow.value_json) as unknown
+      hasCloudflareToken = typeof parsedToken === 'string' && parsedToken.length > 0
+    } catch {
+      hasCloudflareToken = false
+    }
+  }
+
+  const timestamps = [configRow?.updated_at, tokenRow?.updated_at].filter(
+    (t): t is string => typeof t === 'string' && t.length > 0,
+  )
+  const updatedAt = timestamps.length > 0 ? timestamps.sort().at(-1) ?? null : null
+
+  return {
+    config: {
+      mode,
+      ...(publicUrl ? { publicUrl } : {}),
+      enabled,
+      ...(allowWithoutMfa !== undefined ? { allowWithoutMfa } : {}),
+    },
+    hasCloudflareToken,
+    updatedAt,
+  }
+}
+
+/**
+ * Decrypt the stored Cloudflare tunnel token in memory only (strict v2 AAD).
+ * Returns `null` when absent, key missing, or decryption fails.
+ */
+export async function loadDecryptedCloudflareToken(
+  db: Db,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
+  const ciphertext = await readSettingJson(db, SETTING_KEYS.remoteAccessCloudflareToken)
+  if (typeof ciphertext !== 'string' || ciphertext.length === 0) return null
+  const key = resolveInstanceSecretKey(env)
+  if (!key) return null
+  try {
+    return decryptInstanceSecret(ciphertext, key, REMOTE_ACCESS_TOKEN_AAD)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Validate and persist remote-access settings and optional Cloudflare tunnel
+ * token (sealed with AES-256-GCM v2 AAD). Throws `503` before writing anything
+ * when saving a token without a valid `INSTANCE_SECRET_KEY`.
+ */
+export async function saveRemoteAccessConfig(
+  db: Db,
+  patch: RemoteAccessConfigPatch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{
+  config: StoredRemoteAccessConfig
+  hasCloudflareToken: boolean
+  updatedAt: string | null
+}> {
+  const current = await loadRemoteAccessConfig(db, env)
+
+  let mode: RemoteAccessMode = current.config.mode
+  if (patch.mode !== undefined) {
+    if (!isRemoteAccessMode(patch.mode)) {
+      throw new SettingsValidationError(
+        'mode must be one of: none, cloudflare_named, cloudflare_quick, tailscale_funnel',
+      )
+    }
+    mode = patch.mode
+  }
+
+  let publicUrl: string | undefined = current.config.publicUrl
+  if (patch.publicUrl !== undefined) {
+    if (patch.publicUrl === null || patch.publicUrl.trim().length === 0) {
+      publicUrl = undefined
+    } else {
+      try {
+        publicUrl = validateHttpsPublicOrigin(patch.publicUrl)
+      } catch (err) {
+        throw new SettingsValidationError(
+          err instanceof Error ? err.message : 'publicUrl must be a valid https:// origin',
+        )
+      }
+    }
+  }
+
+  const enabled =
+    mode === 'none'
+      ? false
+      : patch.enabled !== undefined
+        ? Boolean(patch.enabled)
+        : current.config.enabled
+
+  const allowWithoutMfa =
+    patch.allowWithoutMfa !== undefined
+      ? Boolean(patch.allowWithoutMfa)
+      : current.config.allowWithoutMfa
+
+  // Validate and seal token BEFORE opening transaction so 503 writes nothing.
+  let tokenAction: { kind: 'keep' } | { kind: 'clear' } | { kind: 'set'; ciphertext: string } = {
+    kind: 'keep',
+  }
+  if (patch.cloudflareToken === null) {
+    tokenAction = { kind: 'clear' }
+  } else if (typeof patch.cloudflareToken === 'string') {
+    const trimmed = patch.cloudflareToken.trim()
+    if (trimmed.length > 0) {
+      if (trimmed.length > MAX_REMOTE_ACCESS_TOKEN_LENGTH) {
+        throw new SettingsValidationError(
+          `cloudflareToken must be ${MAX_REMOTE_ACCESS_TOKEN_LENGTH} characters or fewer`,
+        )
+      }
+      if (/\s/.test(trimmed)) {
+        throw new SettingsValidationError('cloudflareToken must not contain whitespace')
+      }
+      const key = resolveInstanceSecretKey(env)
+      if (!key) {
+        throw new InstanceSecretKeyMissingError(REMOTE_ACCESS_TOKEN_KEY_MISSING_MESSAGE)
+      }
+      tokenAction = {
+        kind: 'set',
+        ciphertext: encryptInstanceSecret(trimmed, key, REMOTE_ACCESS_TOKEN_AAD),
+      }
+    }
+  }
+
+  const storedConfig: StoredRemoteAccessConfig = {
+    mode,
+    ...(publicUrl ? { publicUrl } : {}),
+    enabled,
+    ...(allowWithoutMfa !== undefined ? { allowWithoutMfa } : {}),
+  }
+
+  await withTransaction(db, async (tx) => {
+    await writeSettingJson(tx, SETTING_KEYS.remoteAccess, storedConfig)
+    if (tokenAction.kind === 'clear') {
+      await deleteSetting(tx, SETTING_KEYS.remoteAccessCloudflareToken)
+    } else if (tokenAction.kind === 'set') {
+      await writeSettingJson(tx, SETTING_KEYS.remoteAccessCloudflareToken, tokenAction.ciphertext)
+    }
+  })
+
+  return loadRemoteAccessConfig(db, env)
 }
 
 /** Latest instance-settings write time, or null when no row exists. */

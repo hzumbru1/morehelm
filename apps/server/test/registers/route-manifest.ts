@@ -166,6 +166,12 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('PUT', '/api/admin/settings', 'Instance settings; repointing the email provider additionally needs fresh re-authentication.', ['instance-admin', 'fresh-reauth']),
   session('POST', '/api/admin/settings/email/test', 'Instance email configuration, tested without exposing its secrets.', ['instance-admin']),
 
+  // routes/remote-access.ts
+  session('GET', '/api/admin/remote-access', 'Instance-wide zero-client remote access tunnel status and binary availability (never returns tunnel tokens).', ['instance-admin']),
+  session('PUT', '/api/admin/remote-access', 'Instance-wide zero-client remote access configuration behind fresh re-authentication and MFA/SSO safety gate.', ['instance-admin', 'fresh-reauth']),
+  session('POST', '/api/admin/remote-access/start', 'Start the configured zero-client remote access tunnel behind fresh re-authentication.', ['instance-admin', 'fresh-reauth']),
+  session('POST', '/api/admin/remote-access/stop', 'Stop the active zero-client remote access tunnel behind fresh re-authentication.', ['instance-admin', 'fresh-reauth']),
+
   // routes/instance-admins.ts
   session('GET', '/api/admin/admins', 'The instance-admin seats themselves, guarded against removing the last one.', ['instance-admin']),
   session('POST', '/api/admin/admins', 'The instance-admin seats themselves, behind fresh re-authentication and guarded against removing the last one.', ['instance-admin', 'fresh-reauth']),

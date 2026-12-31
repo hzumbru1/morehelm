@@ -12,6 +12,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import type { Role, SessionUser } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { SESSION_COOKIE, SESSION_TTL_MS, SESSION_TTL_SECONDS, getSessionUser } from './auth.js'
+import { getEffectivePublicUrl } from './public-url.js'
 
 export { SESSION_COOKIE, SESSION_TTL_MS, SESSION_TTL_SECONDS, getSessionUser }
 export type { Db }
@@ -170,7 +171,7 @@ export const COOKIE_SECURE_ENV = 'COOKIE_SECURE'
 export function isSessionCookieSecure(env: NodeJS.ProcessEnv = process.env): boolean {
   const flag = (env[COOKIE_SECURE_ENV] ?? '').trim().toLowerCase()
   if (flag === '1' || flag === 'true' || flag === 'yes' || flag === 'on') return true
-  const publicUrl = (env.PUBLIC_URL ?? '').trim().toLowerCase()
+  const publicUrl = (getEffectivePublicUrl(env) ?? '').toLowerCase()
   return publicUrl.startsWith('https://')
 }
 

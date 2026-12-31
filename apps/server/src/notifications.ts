@@ -69,6 +69,7 @@ import type {
 } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso, withTransaction } from './db.js'
+import { getEffectivePublicUrl } from './public-url.js'
 import {
   PUBLIC_URL_ENV,
   SETTING_KEYS,
@@ -950,7 +951,7 @@ async function resolveVapidConfigUncached(
 export function resolveVapidSubject(env: NodeJS.ProcessEnv): string {
   const subject = env[VAPID_SUBJECT_ENV]?.trim()
   if (subject && (subject.startsWith('mailto:') || subject.startsWith('https://'))) return subject
-  const publicUrl = env[PUBLIC_URL_ENV]?.trim()
+  const publicUrl = getEffectivePublicUrl(env)
   if (publicUrl) {
     if (publicUrl.startsWith('https://')) return publicUrl
     // web-push accepts only an https: URL or a mailto: as the VAPID subject,

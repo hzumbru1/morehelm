@@ -19,6 +19,7 @@ import { SCHEMA_VERSION, isPostgresUrl, nowIso, resolveDatabaseUrl } from '../db
 import { resolveAppVersion } from '../app-version.js'
 import { isLocalTerminalEnabled } from '../device/local.js'
 import { getOrgGovernancePolicy } from '../org-governance.js'
+import { getEffectivePublicUrl } from '../public-url.js'
 import { loadInstanceSettings, resolveInstanceSecretKey } from '../settings.js'
 import {
   probeTailscaleHttps,
@@ -161,7 +162,7 @@ export function registerDiagnosticsRoutes(
       if (isInstanceAdmin) {
         const oidcEffective = await loadInstanceSettings(db, process.env)
         const instanceSecretKeyValid = resolveInstanceSecretKey(process.env) !== null
-        const publicUrlProtocol = classifyPublicUrl(process.env.PUBLIC_URL)
+        const publicUrlProtocol = classifyPublicUrl(getEffectivePublicUrl(process.env))
         const localTerminalDisabled = !isLocalTerminalEnabled(process.env)
         const tlsEnabled = resolveTlsConfig(process.env).enabled
         oidcConfigured = Boolean(oidcEffective.oidc.issuer && oidcEffective.oidc.clientId)

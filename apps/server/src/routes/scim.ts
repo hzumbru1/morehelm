@@ -29,6 +29,7 @@ import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
+import { getEffectivePublicUrl } from '../public-url.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { SSO_ONLY_PASSWORD_HASH, destroyUserSessions } from '../auth.js'
 import { isSsoOnlyPasswordHash } from '../account-recovery.js'
@@ -143,7 +144,7 @@ async function isInstanceAdmin(db: Db, userId: string): Promise<boolean> {
 }
 
 function scimBaseUrl(request: FastifyRequest): string {
-  const configured = (process.env.PUBLIC_URL ?? '').trim()
+  const configured = getEffectivePublicUrl(process.env) ?? ''
   if (configured) {
     try {
       const parsed = new URL(configured)
