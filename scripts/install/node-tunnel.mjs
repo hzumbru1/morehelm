@@ -144,6 +144,9 @@ function safeCloseWs(sock, code = 1000, reason = '') {
   }
 }
 
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/
+const FORBIDDEN_PROP_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+
 function copySafeForwardHeaders(rawHeaders, skipSet) {
   const extraSkip = new Set()
   const connHeader = rawHeaders?.connection ?? rawHeaders?.Connection
@@ -153,15 +156,22 @@ function copySafeForwardHeaders(rawHeaders, skipSet) {
       if (name) extraSkip.add(name)
     }
   }
-  const out = {}
+  const entries = []
   for (const [k, v] of Object.entries(rawHeaders ?? {})) {
     const lk = k.toLowerCase()
-    if (v === undefined || skipSet.has(lk) || extraSkip.has(lk) || lk.startsWith('sec-websocket-')) {
+    if (
+      v === undefined ||
+      !HTTP_HEADER_NAME_RE.test(lk) ||
+      FORBIDDEN_PROP_NAMES.has(lk) ||
+      skipSet.has(lk) ||
+      extraSkip.has(lk) ||
+      lk.startsWith('sec-websocket-')
+    ) {
       continue
     }
-    out[lk] = Array.isArray(v) ? v.join(', ') : v
+    entries.push([lk, Array.isArray(v) ? v.join(', ') : String(v)])
   }
-  return out
+  return entries
 }
 
 /** Strict relative path check for local Open Terminal forwarding (no scheme/host/traversal/controls). */
@@ -230,8 +240,8 @@ export function rewriteTerminalAuthFrame(wsPath, text, localKey) {
 
 /** Parse a KEY=VALUE env file safely without executing shell commands. */
 export function parseTunnelEnvFile(content) {
-  const out = {}
-  if (typeof content !== 'string') return out
+  const entries = []
+  if (typeof content !== 'string') return {}
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmed = rawLine.trim()
     if (!trimmed || trimmed.startsWith('#')) continue
@@ -247,9 +257,9 @@ export function parseTunnelEnvFile(content) {
     ) {
       val = val.slice(1, -1)
     }
-    out[key] = val
+    entries.push([key, val])
   }
-  return out
+  return Object.fromEntries(entries)
 }
 
 /** Split UTF-8 text into byte-bounded chunks without splitting multibyte code points. */
@@ -343,9 +353,9 @@ export async function startCallbackProxy({
       const hasBody = method !== 'GET' && method !== 'HEAD'
       const bodyBuf = hasBody ? await readStreamBody(req, maxBodyBytes) : null
       const target = new URL(`${basePath}${rawUrl}`, baseHub.origin)
-      const fwdHeaders = copySafeForwardHeaders(req.headers, HOP_BY_HOP_CALLBACK_REQ)
-      fwdHeaders['cf-access-client-id'] = cfAccessClientId
-      fwdHeaders['cf-access-client-secret'] = cfAccessClientSecret
+      const fwdHeaders = new Headers(copySafeForwardHeaders(req.headers, HOP_BY_HOP_CALLBACK_REQ))
+      fwdHeaders.set('cf-access-client-id', cfAccessClientId)
+      fwdHeaders.set('cf-access-client-secret', cfAccessClientSecret)
 
       const upstream = await fetch(target.toString(), {
         method,
@@ -358,11 +368,12 @@ export async function startCallbackProxy({
         void upstream.body?.cancel().catch(() => {})
         return
       }
-      const outHeaders = {}
+      const outHeaderEntries = []
       upstream.headers.forEach((val, key) => {
-        if (!HOP_BY_HOP_RES.has(key.toLowerCase())) outHeaders[key] = val
+        const lk = key.toLowerCase()
+        if (!HOP_BY_HOP_RES.has(lk) && !FORBIDDEN_PROP_NAMES.has(lk)) outHeaderEntries.push([key, val])
       })
-      res.writeHead(upstream.status, outHeaders)
+      res.writeHead(upstream.status, Object.fromEntries(outHeaderEntries))
       if (
         !upstream.body ||
         method === 'HEAD' ||
@@ -525,8 +536,8 @@ export function createNodeTunnelClient(config) {
     if (!entry) return
     const controller = entry.controller
     try {
-      const headers = copySafeForwardHeaders(head.headers, HOP_BY_HOP_REQ)
-      if (openTerminalKey) headers.authorization = `Bearer ${openTerminalKey}`
+      const headers = new Headers(copySafeForwardHeaders(head.headers, HOP_BY_HOP_REQ))
+      if (openTerminalKey) headers.set('authorization', `Bearer ${openTerminalKey}`)
 
       const res = await fetch(`http://127.0.0.1:${openTerminalPort}${head.path}`, {
         method: head.method,
@@ -537,11 +548,12 @@ export function createNodeTunnelClient(config) {
       })
       if (controller.signal.aborted) return
 
-      const resHeaders = {}
+      const resHeaderEntries = []
       res.headers.forEach((v, k) => {
-        if (!HOP_BY_HOP_RES.has(k.toLowerCase())) resHeaders[k.toLowerCase()] = v
+        const lk = k.toLowerCase()
+        if (!HOP_BY_HOP_RES.has(lk) && !FORBIDDEN_PROP_NAMES.has(lk)) resHeaderEntries.push([lk, v])
       })
-      if (!sendHub({ type: 'http_res_head', id, status: res.status, headers: resHeaders })) return
+      if (!sendHub({ type: 'http_res_head', id, status: res.status, headers: Object.fromEntries(resHeaderEntries) })) return
 
       if (res.body && head.method !== 'HEAD' && res.status !== 204 && res.status !== 205 && res.status !== 304) {
         const reader = res.body.getReader()
@@ -594,8 +606,9 @@ export function createNodeTunnelClient(config) {
       sendHub({ type: 'ws_open_err', id: frame.id, status: 503, message: 'too many open streams' })
       return
     }
-    const localHeaders = copySafeForwardHeaders(frame.headers, HOP_BY_HOP_REQ)
-    if (openTerminalKey) localHeaders.Authorization = `Bearer ${openTerminalKey}`
+    const localHeaderEntries = copySafeForwardHeaders(frame.headers, HOP_BY_HOP_REQ)
+    if (openTerminalKey) localHeaderEntries.push(['Authorization', `Bearer ${openTerminalKey}`])
+    const localHeaders = Object.fromEntries(localHeaderEntries)
 
     const localWs = new WebSocket(`ws://127.0.0.1:${openTerminalPort}${frame.path}`, {
       headers: localHeaders,
