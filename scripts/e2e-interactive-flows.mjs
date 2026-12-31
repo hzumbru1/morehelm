@@ -184,6 +184,25 @@ class CdpPage {
     await sleep(200)
   }
 
+  async realClickText(selector, text) {
+    const pt = await this.eval(`(() => {
+      const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => {
+        const s = getComputedStyle(e)
+        if (s.display === 'none' || s.visibility === 'hidden') return false
+        const r = e.getBoundingClientRect()
+        return r.width > 0 && r.height > 0 && (e.textContent || '').trim().includes(${JSON.stringify(text)})
+      })
+      if (!el) return null
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = el.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    if (!pt) throw new Error(`Could not find visible ${selector} containing "${text}" for pointer click`)
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 })
+    await sleep(200)
+  }
+
   async setValue(selector, value) {
     const ok = await this.eval(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)})
@@ -240,6 +259,17 @@ class CdpPage {
       }
     })()`)
   }
+}
+
+const SHOTS_FLAG = process.argv.indexOf('--screenshots')
+const SHOTS_DIR = SHOTS_FLAG !== -1 ? process.argv[SHOTS_FLAG + 1] : null
+
+async function saveShot(page, name) {
+  if (!SHOTS_DIR) return
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  await mkdir(SHOTS_DIR, { recursive: true })
+  const res = await page.send('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(SHOTS_DIR, `${name}.png`), Buffer.from(res.data, 'base64'))
 }
 
 async function runFlows(page) {
@@ -350,8 +380,94 @@ async function runFlows(page) {
   await page.clickText('[role="dialog"] button', 'Close')
   await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'Legal modal closed')
 
-  // Flow 6: Clean console & page health
-  console.log('\nFlow 6: Clean console & page health')
+  // Flow 6: Outbound Tunnel device migration, key rotation, and tunnel edit guard
+  console.log('\nFlow 6: Outbound Tunnel device migration, key rotation, and tunnel edit guard')
+  await page.setViewport(1280, 900, false)
+  const createdDevice = await page.eval(`(async () => {
+    const csrfRes = await fetch('/api/auth/csrf', { credentials: 'same-origin' })
+    const { csrfToken } = await csrfRes.json()
+    const res = await fetch('/api/devices', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+      body: JSON.stringify({
+        name: 'Alice Workstation',
+        kind: 'open-terminal',
+        baseUrl: 'http://100.64.0.10:18080',
+        token: 'direct-test-token-1234',
+      }),
+    })
+    return { status: res.status, body: await res.json() }
+  })()`)
+  check('Seeded Direct open-terminal device via API', createdDevice?.status === 200 && createdDevice.body?.transport !== 'tunnel', JSON.stringify(createdDevice))
+
+  await page.send('Page.reload')
+  await page.waitFor(`!!document.querySelector('button[aria-label="Settings"]')`, 'app reloaded with seeded device')
+  await page.clickText('nav button, aside button', 'Devices')
+  await page.waitFor(`document.body.textContent.includes('Alice Workstation')`, 'Alice Workstation visible in Devices')
+  const hasDirectTag = await page.eval(`[...document.querySelectorAll('.device-card .ui-tag')].some((t) => t.textContent?.trim() === 'Direct')`)
+  check('Direct device card displays Direct tag', hasDirectTag)
+
+  await page.realClickSelector('button[aria-label="Device actions for Alice Workstation"]')
+  await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'Device actions menu')
+  await page.clickText('[role="menuitem"]', 'Switch to Tunnel')
+  await page.waitFor(`document.querySelector('[role="dialog"]')?.textContent?.includes('Switch Alice Workstation to Outbound Tunnel')`, 'Switch to Tunnel dialog')
+  await saveShot(page, 'tunnel-modal-confirm-desktop')
+  await page.clickText('[role="dialog"] button', 'Switch to Tunnel')
+  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('--tunnel-token')`, 'One-time tunnel migration command')
+
+  const firstUnixCmd = await page.eval(`document.querySelector('[role="dialog"] .pair-command')?.textContent || ''`)
+  check('Migration modal renders quoted Unix tunnel command with device ID and one-time token', firstUnixCmd.includes('--transport tunnel') && firstUnixCmd.includes('--device-id') && firstUnixCmd.includes('--tunnel-token'), firstUnixCmd)
+
+  await page.realClickText('[role="dialog"] [role="tab"]', 'Windows')
+  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('-Transport tunnel')`, 'Windows tunnel command')
+  await page.clickSelector('[role="dialog"] [role="switch"]')
+  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('CF_ACCESS_CLIENT_ID')`, 'CF Access placeholders')
+  await saveShot(page, 'tunnel-modal-command-desktop')
+
+  await page.setViewport(390, 844, true)
+  await sleep(150)
+  const tunnelModalTabs = await page.measureDialogTabs()
+  check('390x844 DeviceTunnelModal OS tabs fit strictly within viewport', tunnelModalTabs.length >= 2 && tunnelModalTabs.every((t) => t.fits), JSON.stringify(tunnelModalTabs))
+  await saveShot(page, 'tunnel-modal-command-mobile')
+
+  await page.setViewport(1280, 900, false)
+  await page.clickText('[role="dialog"] button', 'Done')
+  await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'Switch to Tunnel dialog closed')
+  await page.waitFor(`[...document.querySelectorAll('.device-card .ui-tag')].some((t) => (t.textContent || '').includes('Tunnel'))`, 'Device card updated to Tunnel tag')
+  check('Migrated device card updates to Tunnel tag', true)
+
+  await page.realClickSelector('button[aria-label="Device actions for Alice Workstation"]')
+  await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'Tunnel device actions menu')
+  await page.clickText('[role="menuitem"]', 'Rotate tunnel key')
+  await page.waitFor(`document.querySelector('[role="dialog"]')?.textContent?.includes('Rotate tunnel key for Alice Workstation')`, 'Rotate tunnel key dialog')
+  const staleCmdBeforeRotate = await page.eval(`Boolean(document.querySelector('[role="dialog"] .pair-command'))`)
+  check('Reopening DeviceTunnelModal starts clean with previous one-time token cleared', !staleCmdBeforeRotate)
+  await page.clickText('[role="dialog"] button', 'Rotate tunnel key')
+  await page.waitFor(`Boolean(document.querySelector('[role="dialog"] .pair-command'))`, 'Rotated tunnel command')
+  await page.realClickText('[role="dialog"] [role="tab"]', 'macOS / Linux')
+  await page.waitFor(`document.querySelector('[role="dialog"] .pair-command')?.textContent?.includes('--tunnel-token')`, 'Rotated Unix tunnel command')
+  const rotatedUnixCmd = await page.eval(`document.querySelector('[role="dialog"] .pair-command')?.textContent || ''`)
+  check('Key rotation issues a distinct fresh tunnel token', Boolean(rotatedUnixCmd) && rotatedUnixCmd !== firstUnixCmd)
+  await page.clickText('[role="dialog"] button', 'Done')
+  await page.waitFor(`!document.querySelector('[role="dialog"]')`, 'Rotate dialog closed')
+
+  await page.realClickSelector('button[aria-label="Device actions for Alice Workstation"]')
+  await page.waitFor(`!!document.querySelector('[role="menu"]')`, 'Tunnel device edit menu')
+  await page.clickText('[role="menuitem"]', 'Edit')
+  await page.waitFor(`!!document.querySelector('.device-edit-form')`, 'Tunnel device edit form')
+  const tunnelEditClean = await page.eval(`(() => {
+    const form = document.querySelector('.device-edit-form')
+    return Boolean(form) && !form.querySelector('input[placeholder*=":18080"]') && (form.textContent || '').includes('Rotate tunnel key')
+  })()`)
+  check('Editing a tunneled device hides direct Base URL/Token inputs and allows renaming', tunnelEditClean)
+  await page.setValue('.device-edit-form input[aria-label="Device name"]', 'Alice Tunnel PC')
+  await page.clickText('.device-edit-form button[type="submit"]', 'Save')
+  await page.waitFor(`!document.querySelector('.device-edit-form') && document.body.textContent.includes('Alice Tunnel PC')`, 'Tunneled device renamed')
+  check('Renaming a tunneled device saves cleanly without Base URL error', true)
+
+  // Flow 7: Clean console & page health
+  console.log('\nFlow 7: Clean console & page health')
   check('Zero browser console.error messages', consoleErrors.length === 0, consoleErrors.join('; '))
   check('Zero uncaught pageerror exceptions', pageErrors.length === 0, pageErrors.join('; '))
 }

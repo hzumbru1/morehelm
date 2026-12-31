@@ -42,7 +42,7 @@ function agentProblem(error: string, mine: boolean): Pick<DeviceState, 'next' | 
  * the hub last saved is all there is.
  */
 export function deviceState(
-  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel'>,
+  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected'>,
   health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,
 ): DeviceState {
   const mine = !device.accessLevel
@@ -59,7 +59,11 @@ export function deviceState(
   const problem = agentProblem(error, mine)
   if (problem) return { dot: 'unknown', label: 'Needs attention', ...problem }
   if (health ? !ANSWERED.test(error) && !(health.reachable ?? device.status !== 'offline') : device.status === 'offline') {
-    return { dot: 'offline', label: 'Offline', next: 'MoreHelm can’t reach it. Check that it is on, connected, and that its firewall lets the hub in.' }
+    const offlineNext =
+      device.transport === 'tunnel'
+        ? 'Its outbound tunnel is disconnected. Check that the computer is on and the MoreHelm service is running.'
+        : 'MoreHelm can’t reach it. Check that it is on, connected, and that its firewall lets the hub in.'
+    return { dot: 'offline', label: 'Offline', next: offlineNext }
   }
   if (health) {
     return { dot: 'unknown', label: 'Needs attention', next: `${NOT_WORKING}. Open Details to see why.` }
