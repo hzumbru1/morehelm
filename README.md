@@ -14,7 +14,7 @@
 
 Install MoreHelm on one machine (Docker, HexOS/TrueNAS, or native macOS/Linux/Windows), pair your workstations, and drive [OpenCode](https://opencode.ai) — plus your own [Claude, Codex, or Gemini](docs/claude-codex.md) sign-ins — from any browser, phone, or the native desktop app.
 
-![MoreHelm chat workspace, with pickers for the computer, model and mode](docs/guides/images/04-chat-workspace.png)
+![MoreHelm demo — local Unsloth/Ollama models, cross-OS computer control, live desktop, built-in browser, collaborative Docs/Sheets/3D CAD, and zero-VPN Cloudflare Tunnels](docs/guides/images/morehelm-demo.gif)
 
 ## Why MoreHelm?
 
