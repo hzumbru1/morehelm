@@ -835,11 +835,11 @@ export function App() {
       return
     }
     if (target === 'subscriptions' || target === 'models') {
-      openSettingsTab(canViewAudit ? 'providers' : 'account')
+      if (canViewAudit) openSettingsTab('providers')
       return
     }
     if (target === 'remote-access') {
-      openSettingsTab(session.instanceAdmin === true ? 'remote' : 'account')
+      if (session.instanceAdmin === true) openSettingsTab('remote')
     }
   })
 
@@ -2357,11 +2357,13 @@ export function App() {
                 onExitPopout={popoutMode ? handleExitPopout : undefined}
                 onStartNewChatOnDevice={(deviceId) => handleOpenNewChat(deviceId)}
                 onOpenDevices={() => setPane('devices')}
-                onOpenSubscriptions={() => openSettingsTab(canViewAudit ? 'providers' : 'account')}
-                onOpenModels={() => openSettingsTab(canViewAudit ? 'providers' : 'account')}
-                onOpenRemoteAccess={() =>
-                  openSettingsTab(session.instanceAdmin === true ? 'remote' : 'account')
+                onOpenSubscriptions={canViewAudit ? () => openSettingsTab('providers') : undefined}
+                onOpenModels={canViewAudit ? () => openSettingsTab('providers') : undefined}
+                onOpenRemoteAccess={
+                  session.instanceAdmin === true ? () => openSettingsTab('remote') : undefined
                 }
+                canManageProviders={canViewAudit}
+                canManageRemoteAccess={session.instanceAdmin === true}
                 onOpenResearch={() => setPane('research')}
                 droppedFolderPath={pendingDroppedFolder}
                 onDroppedFolderConsumed={() => setPendingDroppedFolder(null)}
@@ -2747,6 +2749,21 @@ function ConnectionRecoveryBanner({
   onRetry: () => void
 }) {
   if (status === 'connected') return null
+  if (status === 'auth_required') {
+    return (
+      <div
+        className="connection-recovery-banner connection-recovery-banner-offline"
+        role="alert"
+        aria-live="assertive"
+      >
+        <StatusDot state="waiting" size="sm" pulse={false} />
+        <span className="connection-recovery-copy">Your session needs to be refreshed.</span>
+        <Button variant="primary" size="sm" onClick={() => window.location.reload()}>
+          Reload to sign in
+        </Button>
+      </div>
+    )
+  }
   const isOffline = status === 'offline'
   return (
     <div

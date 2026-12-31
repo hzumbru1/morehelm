@@ -121,7 +121,7 @@ import {
   type WorkspacePanelTab,
 } from '../chat-behavior.js'
 import { appendSideChatToComposer } from '../side-chat.js'
-import { onConnectionResumed, useConnectionRecovery } from '../connection-recovery.js'
+import { onConnectionResumed } from '../connection-recovery.js'
 import {
   composerDeviceReadiness,
   deviceStatusDotState,
@@ -296,6 +296,9 @@ interface ChatProps {
   onOpenSubscriptions?: () => void
   onOpenModels?: () => void
   onOpenRemoteAccess?: () => void
+  /** Role permissions used to keep actionable error recovery buttons accurate for members vs admins. */
+  canManageProviders?: boolean
+  canManageRemoteAccess?: boolean
   /** Open the Deep Research panel from the composer Tools menu. */
   onOpenResearch?: () => void
   /** Native OS folder dropped onto the desktop app awaiting explicit user confirmation. */
@@ -517,6 +520,8 @@ export function Chat({
   onOpenSubscriptions,
   onOpenModels,
   onOpenRemoteAccess,
+  canManageProviders = true,
+  canManageRemoteAccess = true,
   onOpenResearch,
   droppedFolderPath = null,
   onDroppedFolderConsumed,
@@ -2872,9 +2877,7 @@ export function Chat({
     if (loaded?.at(-1)?.role === 'user') setError('The connection was lost and no reply was saved.')
   }
 
-  // Detect sleep/wake gaps and network recovery; re-attach active runs immediately on resume.
-  useConnectionRecovery({ enabled: true })
-
+  // App.tsx owns the single global connection recovery heartbeat; re-attach active runs on resume.
   const handleConnectionResumed = useEffectEvent(() => {
     if (conversation.ephemeral) return
     if (runningRef.current) {
@@ -2897,17 +2900,17 @@ export function Chat({
   async function handleErrorRecoveryAction(kind: ErrorRecoveryActionKind) {
     if (kind === 'open_subscriptions') {
       if (onOpenSubscriptions) onOpenSubscriptions()
-      else dispatchSettingsNavigation('subscriptions')
+      else if (canManageProviders) dispatchSettingsNavigation('subscriptions')
       return
     }
     if (kind === 'open_models') {
       if (onOpenModels) onOpenModels()
-      else dispatchSettingsNavigation('models')
+      else if (canManageProviders) dispatchSettingsNavigation('models')
       return
     }
     if (kind === 'open_remote_access') {
       if (onOpenRemoteAccess) onOpenRemoteAccess()
-      else dispatchSettingsNavigation('remote-access')
+      else if (canManageRemoteAccess) dispatchSettingsNavigation('remote-access')
       return
     }
     if (kind === 'open_devices') {
@@ -2935,24 +2938,35 @@ export function Chat({
     }
     if (!conversation.ephemeral && !conversation.archivedAt && !conversation.sharedWithMe) {
       const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !m.rewound)
-      const targetMessageId = lastUser
-        ? lastUser.id.startsWith('local-user-')
-          ? promptIdRef.current
-          : lastUser.id
-        : null
-      if (lastUser && targetMessageId) {
-        try {
-          const result = await regenerateConversationMessage(conversation.id, targetMessageId)
-          const userIdx = messages.findIndex((m) => m.id === lastUser.id)
-          if (userIdx >= 0) setMessages((current) => current.slice(0, userIdx))
-          void reloadCheckpoints()
-          await submitPromptText(result.restoredText, result.restoredAttachments ?? [], {
-            startedPromptId: result.messageId,
-          })
-          return
-        } catch (err) {
-          setError(errorMessage(err))
-          return
+      if (lastUser) {
+        const resendText = lastUser.content.trim()
+        const resendAttachments = lastUser.attachments ?? []
+        const canResendDirectly = resendText.length > 0 || resendAttachments.length > 0
+        if (lastUser.id.startsWith('local-user-')) {
+          if (canResendDirectly) {
+            setMessages((current) => current.filter((m) => m.id !== lastUser.id))
+            await submitPromptText(lastUser.content, resendAttachments)
+            return
+          }
+        } else {
+          try {
+            const result = await regenerateConversationMessage(conversation.id, lastUser.id)
+            const userIdx = messages.findIndex((m) => m.id === lastUser.id)
+            if (userIdx >= 0) setMessages((current) => current.slice(0, userIdx))
+            void reloadCheckpoints()
+            await submitPromptText(result.restoredText, result.restoredAttachments ?? [], {
+              startedPromptId: result.messageId,
+            })
+            return
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 404 && canResendDirectly) {
+              setMessages((current) => current.filter((m) => m.id !== lastUser.id))
+              await submitPromptText(lastUser.content, resendAttachments)
+              return
+            }
+            setError(errorMessage(err))
+            return
+          }
         }
       }
     }
@@ -4530,6 +4544,8 @@ export function Chat({
             deviceName: device?.name,
             harness: conversation.harness,
             model: model ?? undefined,
+            canManageProviders,
+            canManageRemoteAccess,
           })
           const hasActions = Boolean(classified.primaryAction || classified.secondaryAction)
           return (
