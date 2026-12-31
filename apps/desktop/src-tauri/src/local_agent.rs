@@ -95,6 +95,59 @@ pub fn local_open_terminal_stop_signal_path(home: &Path) -> PathBuf {
     home.join(".morehelm").join("run").join("terminal.stop")
 }
 
+pub fn local_open_terminal_user_stopped_path(home: &Path) -> PathBuf {
+    home.join(".morehelm")
+        .join("run")
+        .join("terminal.user-stopped")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenTerminalAutostartPlan {
+    SkipAlreadyRunning,
+    SkipUserStopped,
+    SkipNotConfigured,
+    StartInstalledService,
+}
+
+/// Decide whether launching MoreHelm Desktop should automatically start a
+/// previously installed OS-service Open Terminal on this computer.
+/// Automatic startup only starts installed OS services (Scheduled Task /
+/// LaunchAgent / systemd user unit) because they preserve the paired bind
+/// address, token, and sandbox configuration; desktop-managed unsandboxed
+/// spawns always require explicit user action.
+pub fn resolve_autostart_plan(
+    home: &Path,
+    is_running: bool,
+    service_installed: bool,
+) -> OpenTerminalAutostartPlan {
+    if is_running {
+        return OpenTerminalAutostartPlan::SkipAlreadyRunning;
+    }
+    if local_open_terminal_user_stopped_path(home).exists() {
+        return OpenTerminalAutostartPlan::SkipUserStopped;
+    }
+    if service_installed {
+        return OpenTerminalAutostartPlan::StartInstalledService;
+    }
+    OpenTerminalAutostartPlan::SkipNotConfigured
+}
+
+fn write_local_open_terminal_user_stopped_marker() {
+    if let Some(home) = current_home_dir() {
+        let marker = local_open_terminal_user_stopped_path(&home);
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&marker, b"stopped\n");
+    }
+}
+
+fn clear_local_open_terminal_user_stopped_marker() {
+    if let Some(home) = current_home_dir() {
+        let _ = std::fs::remove_file(local_open_terminal_user_stopped_path(&home));
+    }
+}
+
 pub fn is_local_open_terminal_running_cached() -> bool {
     LOCAL_OPEN_TERMINAL_RUNNING.load(Ordering::Relaxed)
 }
@@ -1328,6 +1381,8 @@ pub async fn start_local_agent(
         }
     };
 
+    clear_local_open_terminal_user_stopped_marker();
+
     let client = loopback_client(HEALTH_REQUEST_TIMEOUT_MS)?;
     if sandbox_cfg.mode == SandboxMode::None {
         if let Some(existing) = check_already_running_agent(
@@ -1661,10 +1716,16 @@ pub async fn probe_local_open_terminal_running(app: &AppHandle) -> (bool, bool) 
 }
 
 /// Periodically refresh Open Terminal status and Windows taskbar theme in the tray.
+/// On initial startup, if this computer already has an installed Open Terminal
+/// service (or desktop-managed pairing) that is stopped and was not explicitly
+/// stopped by the user, start it automatically so the workstation comes online.
 pub fn spawn_local_agent_status_poller(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let (_, changed) = probe_local_open_terminal_running(&app).await;
+        let (running, mut changed) = probe_local_open_terminal_running(&app).await;
+        if !running && maybe_autostart_local_open_terminal(&app).await {
+            changed = true;
+        }
         crate::tray::refresh_tray_icon_for_theme(&app);
         if changed {
             crate::tray::refresh_tray_menu(&app);
@@ -1798,11 +1859,189 @@ fn stop_linux_systemd_open_terminal() {
         .status();
 }
 
+fn is_open_terminal_service_installed(home: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = home;
+        use std::os::windows::process::CommandExt;
+        // Query Task Scheduler directly instead of checking run\task-terminal.vbs,
+        // which also exists on Startup-folder fallback installs where no Scheduled
+        // Task is registered (and where Task Scheduler's IgnoreNew single-instance
+        // guarantee does not apply).
+        let mut query = Command::new("schtasks.exe");
+        query
+            .args(["/Query", "/TN", "MoreHelm Open Terminal"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        return query.status().is_ok_and(|s| s.success());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return home
+            .join("Library")
+            .join("LaunchAgents")
+            .join("dev.morehelm.open-terminal.plist")
+            .is_file();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return home
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join("morehelm-open-terminal.service")
+            .is_file();
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = home;
+        false
+    }
+}
+
+fn try_start_installed_open_terminal_service(force_restart: bool) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = force_restart;
+        use std::os::windows::process::CommandExt;
+        if let Some(home) = current_home_dir() {
+            let _ = std::fs::remove_file(local_open_terminal_stop_signal_path(&home));
+        }
+        let mut schtasks = Command::new("schtasks.exe");
+        schtasks
+            .args(["/Run", "/TN", "MoreHelm Open Terminal"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        if schtasks.status().is_ok_and(|s| s.success()) {
+            return true;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let (Some(home), Some(uid)) = (current_home_dir(), crate::sandbox::current_process_uid())
+        {
+            let plist = home
+                .join("Library")
+                .join("LaunchAgents")
+                .join("dev.morehelm.open-terminal.plist");
+            if plist.is_file() {
+                let domain = format!("gui/{uid}");
+                let _ = Command::new("/bin/launchctl")
+                    .args(["bootstrap", &domain])
+                    .arg(&plist)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let label = format!("gui/{uid}/dev.morehelm.open-terminal");
+                let mut kickstart = Command::new("/bin/launchctl");
+                if force_restart {
+                    kickstart.args(["kickstart", "-k", &label]);
+                } else {
+                    kickstart.args(["kickstart", &label]);
+                }
+                let _ = kickstart
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                return true;
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = force_restart;
+        if Command::new("systemctl")
+            .args(["--user", "start", "morehelm-open-terminal.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn spawn_managed_open_terminal_blocking(
+    hub: Option<Url>,
+    cors_origin: Option<String>,
+) -> Result<(), String> {
+    let dirs = current_candidate_bin_dirs();
+    let Some(binary) = find_tool_in_dirs("open-terminal", &dirs, cfg!(windows)) else {
+        return Err("Open Terminal is not installed on this computer.".to_string());
+    };
+    let token = get_or_create_local_agent_token()?;
+    let tailscale_ipv4 = detect_tailscale_ipv4();
+    let (bind_host, _, _) = select_bind_host(
+        hub.as_ref(),
+        tailscale_ipv4.as_deref(),
+        DEFAULT_LOCAL_AGENT_PORT,
+    );
+    let spec = OpenTerminalLaunchSpec {
+        binary,
+        host: bind_host,
+        port: DEFAULT_LOCAL_AGENT_PORT,
+        token,
+        cors_origin,
+        augmented_path: build_augmented_path(&dirs),
+    };
+    let mut cmd = build_open_terminal_command(&spec);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start Open Terminal: {e}"))?;
+    store_managed_open_terminal(child, None);
+    Ok(())
+}
+
+async fn maybe_autostart_local_open_terminal(app: &AppHandle) -> bool {
+    let started = tokio::task::spawn_blocking(|| -> bool {
+        let Some(home) = current_home_dir() else {
+            return false;
+        };
+        let service_installed = is_open_terminal_service_installed(&home);
+        // Serialize against stop_local_open_terminal_from_tray so a concurrent
+        // Stop click writing terminal.user-stopped cannot be raced by autostart.
+        let _guard = managed_open_terminal_slot().lock().ok();
+        match resolve_autostart_plan(&home, false, service_installed) {
+            OpenTerminalAutostartPlan::StartInstalledService => {
+                try_start_installed_open_terminal_service(false)
+            }
+            OpenTerminalAutostartPlan::SkipAlreadyRunning
+            | OpenTerminalAutostartPlan::SkipUserStopped
+            | OpenTerminalAutostartPlan::SkipNotConfigured => false,
+        }
+    })
+    .await
+    .unwrap_or(false);
+
+    if !started {
+        return false;
+    }
+
+    for _ in 0..16 {
+        let (running, _) = probe_local_open_terminal_running(app).await;
+        if running {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
+
 /// Stop any desktop-managed or user-service Open Terminal running on this
 /// computer and refresh the system tray menu.
 pub async fn stop_local_open_terminal_from_tray(app: AppHandle) -> Result<(), String> {
     tokio::task::spawn_blocking(|| {
         if let Ok(mut guard) = managed_open_terminal_slot().lock() {
+            write_local_open_terminal_user_stopped_marker();
             if let Some(mut managed) = guard.take() {
                 let _ = managed.child.kill();
                 let _ = managed.child.wait();
@@ -1810,6 +2049,8 @@ pub async fn stop_local_open_terminal_from_tray(app: AppHandle) -> Result<(), St
                     cleanup_stale_open_terminal_container(rt);
                 }
             }
+        } else {
+            write_local_open_terminal_user_stopped_marker();
         }
         #[cfg(windows)]
         stop_windows_scheduled_open_terminal();
@@ -1837,6 +2078,7 @@ pub async fn stop_local_open_terminal_from_tray(app: AppHandle) -> Result<(), St
 /// Scheduled Task / launchd / systemd service when present, otherwise spawning
 /// the local binary silently).
 pub async fn start_local_open_terminal_from_tray(app: AppHandle) -> Result<(), String> {
+    clear_local_open_terminal_user_stopped_marker();
     let hub = resolve_hub_url(&app);
     let cors_origin = hub.as_ref().map(|u| {
         let mut origin = format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""));
@@ -1846,97 +2088,15 @@ pub async fn start_local_open_terminal_from_tray(app: AppHandle) -> Result<(), S
         origin
     });
 
-    let started_via_service = tokio::task::spawn_blocking(move || -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            if let Some(home) = current_home_dir() {
-                let _ = std::fs::remove_file(local_open_terminal_stop_signal_path(&home));
-            }
-            let mut schtasks = Command::new("schtasks.exe");
-            schtasks
-                .args(["/Run", "/TN", "MoreHelm Open Terminal"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW);
-            if schtasks.status().is_ok_and(|s| s.success()) {
-                return true;
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if let (Some(home), Some(uid)) = (current_home_dir(), crate::sandbox::current_process_uid()) {
-                let plist = home
-                    .join("Library")
-                    .join("LaunchAgents")
-                    .join("dev.morehelm.open-terminal.plist");
-                if plist.is_file() {
-                    let domain = format!("gui/{uid}");
-                    let _ = Command::new("/bin/launchctl")
-                        .args(["bootstrap", &domain])
-                        .arg(&plist)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                    let label = format!("gui/{uid}/dev.morehelm.open-terminal");
-                    let _ = Command::new("/bin/launchctl")
-                        .args(["kickstart", "-k", &label])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                    return true;
-                }
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if Command::new("systemctl")
-                .args(["--user", "start", "morehelm-open-terminal.service"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-            {
-                return true;
-            }
-        }
-        false
-    })
-    .await
-    .map_err(|e| format!("cannot start Open Terminal service: {e}"))?;
+    let started_via_service =
+        tokio::task::spawn_blocking(|| try_start_installed_open_terminal_service(true))
+            .await
+            .map_err(|e| format!("cannot start Open Terminal service: {e}"))?;
 
     if !started_via_service {
         let hub_clone = hub.clone();
-        let spawn_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let dirs = current_candidate_bin_dirs();
-            let Some(binary) = find_tool_in_dirs("open-terminal", &dirs, cfg!(windows)) else {
-                return Err("Open Terminal is not installed on this computer.".to_string());
-            };
-            let token = get_or_create_local_agent_token()?;
-            let tailscale_ipv4 = detect_tailscale_ipv4();
-            let (bind_host, _, _) = select_bind_host(
-                hub_clone.as_ref(),
-                tailscale_ipv4.as_deref(),
-                DEFAULT_LOCAL_AGENT_PORT,
-            );
-            let spec = OpenTerminalLaunchSpec {
-                binary,
-                host: bind_host,
-                port: DEFAULT_LOCAL_AGENT_PORT,
-                token,
-                cors_origin,
-                augmented_path: build_augmented_path(&dirs),
-            };
-            let mut cmd = build_open_terminal_command(&spec);
-            let child = cmd
-                .spawn()
-                .map_err(|e| format!("cannot start Open Terminal: {e}"))?;
-            store_managed_open_terminal(child, None);
-            Ok(())
+        let spawn_res = tokio::task::spawn_blocking(move || {
+            spawn_managed_open_terminal_blocking(hub_clone, cors_origin)
         })
         .await
         .map_err(|e| format!("cannot spawn Open Terminal: {e}"))?;
@@ -2400,6 +2560,44 @@ mod tests {
             local_open_terminal_stop_signal_path(home),
             PathBuf::from("/Users/alice/.morehelm/run/terminal.stop")
         );
+        assert_eq!(
+            local_open_terminal_user_stopped_path(home),
+            PathBuf::from("/Users/alice/.morehelm/run/terminal.user-stopped")
+        );
+    }
+
+    #[test]
+    fn autostart_plan_starts_installed_service_and_respects_user_stopped_marker() {
+        let tmp = std::env::temp_dir().join(format!(
+            "morehelm-autostart-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".morehelm").join("run")).unwrap();
+
+        // Already running -> skip.
+        assert_eq!(
+            resolve_autostart_plan(&tmp, true, true),
+            OpenTerminalAutostartPlan::SkipAlreadyRunning
+        );
+        // No installed OS service -> skip (never bypass desktop sandbox settings).
+        assert_eq!(
+            resolve_autostart_plan(&tmp, false, false),
+            OpenTerminalAutostartPlan::SkipNotConfigured
+        );
+        // Installed OS service -> start installed service.
+        assert_eq!(
+            resolve_autostart_plan(&tmp, false, true),
+            OpenTerminalAutostartPlan::StartInstalledService
+        );
+        // Explicit user-stopped marker always wins over auto-start.
+        std::fs::write(local_open_terminal_user_stopped_path(&tmp), "stopped\n").unwrap();
+        assert_eq!(
+            resolve_autostart_plan(&tmp, false, true),
+            OpenTerminalAutostartPlan::SkipUserStopped
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

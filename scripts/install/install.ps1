@@ -1578,6 +1578,39 @@ function Stop-OrphanedService {
     if ($stoppedAny) { Start-Sleep -Milliseconds 700 }
 }
 
+function Stop-TerminalSupervisor {
+    param(
+        [string]$PidPath
+    )
+    if (-not $PidPath) { return }
+    $runDir = Split-Path -Parent $PidPath
+    if (-not $runDir -or -not (Test-Path -LiteralPath $runDir -PathType Container)) { return }
+    $stopSignalPath = Join-Path $runDir 'terminal.stop'
+    $supervisorPidPath = Join-Path $runDir 'terminal.supervisor.pid'
+    $supervisorPid = 0
+    if (Test-Path -LiteralPath $supervisorPidPath -PathType Leaf) {
+        $rawSup = ("$(Get-Content -LiteralPath $supervisorPidPath -TotalCount 1 -ErrorAction SilentlyContinue)").Trim()
+        [void][int]::TryParse($rawSup, [ref]$supervisorPid)
+    }
+    try { Set-Content -LiteralPath $stopSignalPath -Value 'stop' -Encoding ASCII -ErrorAction SilentlyContinue } catch { }
+    if ($supervisorPid -gt 0) {
+        for ($i = 0; $i -lt 10; $i++) {
+            $proc = Get-Process -Id $supervisorPid -ErrorAction SilentlyContinue
+            if (-not $proc) { break }
+            Start-Sleep -Milliseconds 400
+        }
+        $stillRunning = Get-Process -Id $supervisorPid -ErrorAction SilentlyContinue
+        if ($stillRunning -and $stillRunning.ProcessName -match '^(?i)(powershell|pwsh)$') {
+            Stop-Process -Id $supervisorPid -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 400
+        }
+    } else {
+        Start-Sleep -Milliseconds 1200
+    }
+    Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $supervisorPidPath -Force -ErrorAction SilentlyContinue
+}
+
 function Restart-MoreHelmTask {
     param(
         [Parameter(Mandatory = $true)][string]$TaskName,
@@ -1591,6 +1624,9 @@ function Restart-MoreHelmTask {
         return
     }
     if ($script:StartupFallbacks.ContainsKey($TaskName)) {
+        if ($TaskName -eq $TerminalTaskName) {
+            Stop-TerminalSupervisor -PidPath $PidPath
+        }
         Stop-OrphanedService -PidPath $PidPath -ProcessNames $ProcessNames -Port $Port
         $fallback = $script:StartupFallbacks[$TaskName]
         $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
@@ -2814,6 +2850,7 @@ function Invoke-Install {
     if (-not $DryRun) {
         Stop-StaleOpenTerminalContainer
         Clear-TerminalPort -Url $terminalUrl -Key $apiKey -PidPath (Join-Path $root 'run\terminal.pid') -Port $TerminalPort
+        Remove-Item -LiteralPath (Join-Path $root 'run\terminal.user-stopped') -Force -ErrorAction SilentlyContinue
     }
     Restart-MoreHelmTask -TaskName $TerminalTaskName `
         -PidPath (Join-Path $root 'run\terminal.pid') `

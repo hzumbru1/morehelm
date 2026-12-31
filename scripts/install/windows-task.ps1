@@ -383,6 +383,92 @@ function Test-InteractiveTaskPrincipal {
 }
 
 $script:TrayState = $null
+$script:LastLoggedProcessStoppedByUser = $false
+
+# Return $true when $BindHost is loopback/wildcard/hostname or is currently
+# assigned to an active local network interface (such as Tailscale after boot).
+function Test-LocalBindAddressReady([string]$BindHost) {
+    $trimmed = "$BindHost".Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed)) { return $true }
+    if ($trimmed -in @('127.0.0.1', '::1', 'localhost', '0.0.0.0', '::', '*')) {
+        return $true
+    }
+    $targetIp = $null
+    if (-not [System.Net.IPAddress]::TryParse($trimmed, [ref]$targetIp)) {
+        return $true
+    }
+    try {
+        foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) {
+                continue
+            }
+            foreach ($uni in $nic.GetIPProperties().UnicastAddresses) {
+                if ($uni.Address -and $uni.Address.Equals($targetIp)) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        return $true
+    }
+    return $false
+}
+
+# Return $true when either a one-shot stop signal or a persistent user-stop
+# marker is present so transient stop files are never missed during waits.
+function Test-TerminalStopRequested {
+    param(
+        [string]$StopSignalPath = '',
+        [string]$UserStoppedPath = ''
+    )
+    if ($StopSignalPath -and (Test-Path -LiteralPath $StopSignalPath)) { return $true }
+    if ($UserStoppedPath -and (Test-Path -LiteralPath $UserStoppedPath)) { return $true }
+    return $false
+}
+
+# Wait until a configured non-loopback bind IP (e.g. Tailscale IPv4) is ready
+# before launching Open Terminal. Returns $false if a stop signal was written.
+function Wait-ForBindAddress {
+    param(
+        [string]$BindHost,
+        [string]$StopSignalPath = '',
+        [string]$UserStoppedPath = '',
+        [int]$MaxWaitSeconds = 180,
+        [int]$PollMilliseconds = 500
+    )
+    if (Test-TerminalStopRequested -StopSignalPath $StopSignalPath -UserStoppedPath $UserStoppedPath) {
+        return $false
+    }
+    if (Test-LocalBindAddressReady $BindHost) { return $true }
+    Write-TaskLog ("waiting for bind address {0} to come up (for example, Tailscale after logon or wake)..." -f $BindHost)
+    $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-TerminalStopRequested -StopSignalPath $StopSignalPath -UserStoppedPath $UserStoppedPath) {
+            return $false
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+        if (Test-LocalBindAddressReady $BindHost) {
+            Write-TaskLog ("bind address {0} is now ready" -f $BindHost)
+            return $true
+        }
+    }
+    Write-TaskLog ("bind address {0} was still unavailable after {1}s; attempting launch anyway" -f $BindHost, $MaxWaitSeconds)
+    return $true
+}
+
+# Bounded exponential backoff (seconds) between unexpected Open Terminal exits.
+function Get-TerminalRestartDelaySeconds {
+    param(
+        [int]$ConsecutiveFailures = 1
+    )
+    switch ($ConsecutiveFailures) {
+        { $_ -le 1 } { return 2 }
+        2 { return 5 }
+        3 { return 10 }
+        4 { return 20 }
+        default { return 30 }
+    }
+}
 
 function Start-LoggedProcess {
     param(
@@ -395,9 +481,14 @@ function Start-LoggedProcess {
         [switch]$EnableTray,
         [string]$TrayStatus = ''
     )
+    $script:LastLoggedProcessStoppedByUser = $false
     $stopSignalPath = Join-Path (Split-Path -Parent $PidPath) 'terminal.stop'
-    if ($EnableTray -and (Test-Path -LiteralPath $stopSignalPath)) {
+    $userStoppedPath = Join-Path (Split-Path -Parent $PidPath) 'terminal.user-stopped'
+    if ($EnableTray -and (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath)) {
+        $script:LastLoggedProcessStoppedByUser = $true
         Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+        Write-TaskLog 'Open Terminal stop signal or user-stopped marker present before launch (exiting 0)'
+        return 0
     }
     $process = Start-Process `
         -FilePath $Executable `
@@ -407,6 +498,9 @@ function Start-LoggedProcess {
         -PassThru `
         -RedirectStandardOutput $OutLog `
         -RedirectStandardError $ErrLog
+    # Windows PowerShell 5.1 returns $null for $process.ExitCode unless
+    # $process.Handle is accessed while the child handle is still open.
+    try { $null = $process.Handle } catch { }
     $stoppedByUser = $false
     try {
         Set-Content -LiteralPath $PidPath -Value "$($process.Id)" -Encoding ASCII
@@ -435,6 +529,7 @@ function Start-LoggedProcess {
                     StopRequested = $false
                     Process = $process
                     StopSignalPath = $stopSignalPath
+                    UserStoppedPath = $userStoppedPath
                     OutLog = $OutLog
                     LightTaskbar = $isLight
                     TickCount = 0
@@ -464,6 +559,9 @@ function Start-LoggedProcess {
                 $stopItem.Add_Click({
                     if ($script:TrayState) {
                         $script:TrayState.StopRequested = $true
+                        if ($script:TrayState.UserStoppedPath) {
+                            try { Set-Content -LiteralPath $script:TrayState.UserStoppedPath -Value 'stopped' -Encoding ASCII } catch { }
+                        }
                         if ($script:TrayState.Timer) { $script:TrayState.Timer.Stop() }
                         if ($script:TrayState.Process -and -not $script:TrayState.Process.HasExited) {
                             Stop-ProcessTree -ProcessId $script:TrayState.Process.Id
@@ -556,14 +654,16 @@ function Start-LoggedProcess {
         }
 
         if ($stoppedByUser) {
+            $script:LastLoggedProcessStoppedByUser = $true
             if (-not $process.HasExited) {
                 [void]$process.WaitForExit(3000)
             }
             Write-TaskLog 'Open Terminal stopped cleanly by user request (exiting 0 so Task Scheduler does not restart it)'
             return 0
         }
+        try { [void]$process.WaitForExit(3000) } catch { }
         $exitCode = $process.ExitCode
-        if ($null -eq $exitCode) { $exitCode = 0 }
+        if ($null -eq $exitCode) { $exitCode = 1 }
         return [int]$exitCode
     } finally {
         Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
@@ -822,19 +922,69 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
         # Ignore when ScheduledTasks module is unavailable or restricted.
     }
 
-    Write-TaskLog ("starting Open Terminal on http://{0}:{1}" -f $BindHost, $Port)
+    $runDir = Split-Path -Parent $PidPath
+    $stopSignalPath = Join-Path $runDir 'terminal.stop'
+    $userStoppedPath = Join-Path $runDir 'terminal.user-stopped'
+    $supervisorPidPath = Join-Path $runDir 'terminal.supervisor.pid'
+    if (Test-Path -LiteralPath $userStoppedPath) {
+        Write-TaskLog 'Open Terminal is paused by user stop marker (exiting 0 until explicitly started)'
+        return 0
+    }
+    Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+    try { Set-Content -LiteralPath $supervisorPidPath -Value "$PID" -Encoding ASCII } catch { }
+
     $trayStatus = ("MoreHelm Open Terminal - Running ({0}:{1})" -f $BindHost, $Port)
-    $exitCode = Start-LoggedProcess `
-        -Executable $openTerminalExe `
-        -ArgumentLine $argumentLine `
-        -OutLog $LogPath `
-        -ErrLog $ErrorLogPath `
-        -PidPath $PidPath `
-        -WorkingDirectory $workingDirectory `
-        -EnableTray `
-        -TrayStatus $trayStatus
-    Write-TaskLog ("Open Terminal exited with code {0}" -f $exitCode)
-    return $exitCode
+    $attempt = 0
+    $consecutiveFailures = 0
+    try {
+        while ($true) {
+            $attempt++
+            $ready = Wait-ForBindAddress -BindHost $BindHost -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath
+            if (-not $ready) {
+                Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+                Write-TaskLog 'Open Terminal stop requested while waiting for bind address (exiting 0)'
+                return 0
+            }
+            if ($attempt -gt 1) {
+                Move-PreviousLog $LogPath
+                Move-PreviousLog $ErrorLogPath
+            }
+            Write-TaskLog ("starting Open Terminal on http://{0}:{1} (attempt {2})" -f $BindHost, $Port, $attempt)
+            $startedAt = Get-Date
+            $exitCode = Start-LoggedProcess `
+                -Executable $openTerminalExe `
+                -ArgumentLine $argumentLine `
+                -OutLog $LogPath `
+                -ErrLog $ErrorLogPath `
+                -PidPath $PidPath `
+                -WorkingDirectory $workingDirectory `
+                -EnableTray `
+                -TrayStatus $trayStatus
+            if ($script:LastLoggedProcessStoppedByUser -or (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath)) {
+                Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+                return 0
+            }
+            $uptimeSeconds = ((Get-Date) - $startedAt).TotalSeconds
+            if ($uptimeSeconds -ge 60) {
+                $consecutiveFailures = 1
+            } else {
+                $consecutiveFailures++
+            }
+            $delaySeconds = Get-TerminalRestartDelaySeconds -ConsecutiveFailures $consecutiveFailures
+            Write-TaskLog ("Open Terminal exited unexpectedly (code {0}, uptime {1}s); restarting in {2}s (consecutive failures: {3})" -f $exitCode, [int]$uptimeSeconds, $delaySeconds, $consecutiveFailures)
+            $backoffDeadline = (Get-Date).AddSeconds($delaySeconds)
+            while ((Get-Date) -lt $backoffDeadline) {
+                if (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath) {
+                    Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+                    Write-TaskLog 'Open Terminal stop requested during restart backoff (exiting 0)'
+                    return 0
+                }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $supervisorPidPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 try {

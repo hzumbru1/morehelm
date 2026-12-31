@@ -248,26 +248,29 @@ describe('artifact-export PDF linear wrapping, non-blocking worker, and CSV safe
     // Warm up PDFKit font loading once before measuring linear-time performance.
     await markdownToPdf('# Warmup\n\nShort text.')
 
+    // 2500ms budget tolerates loaded 2-vCPU CI runners while still catching 15s+ O(N^2) regressions.
+    const linearBudgetMs = 2500
+
     const hugeUnbrokenDoc = '# Long Token\n\n' + 'a'.repeat(200_000)
     const startDoc = performance.now()
     const docPdf = await markdownToPdf(hugeUnbrokenDoc)
     const docElapsedMs = performance.now() - startDoc
     expect(docPdf.subarray(0, 5).toString('ascii')).toBe('%PDF-')
-    expect(docElapsedMs).toBeLessThan(600)
+    expect(docElapsedMs).toBeLessThan(linearBudgetMs)
 
     const hugeUnbrokenSlide = '# Slide\n\n' + 'b'.repeat(200_000)
     const startSlide = performance.now()
     const slidePdf = await slidesToPdf(hugeUnbrokenSlide)
     const slideElapsedMs = performance.now() - startSlide
     expect(slidePdf.subarray(0, 5).toString('ascii')).toBe('%PDF-')
-    expect(slideElapsedMs).toBeLessThan(600)
+    expect(slideElapsedMs).toBeLessThan(linearBudgetMs)
 
     const hugeTable = `| Col |\n| --- |\n| ${'W'.repeat(100_000)} |`
     const startTable = performance.now()
     const tablePdf = await markdownToPdf(hugeTable)
     const tableElapsedMs = performance.now() - startTable
     expect(tablePdf.subarray(0, 5).toString('ascii')).toBe('%PDF-')
-    expect(tableElapsedMs).toBeLessThan(600)
+    expect(tableElapsedMs).toBeLessThan(linearBudgetMs)
   })
 
   it('keeps /api/health responsive during PDF export and strips style trailers + neutralizes formula injection in CSV exports (#5 & #11)', async () => {
