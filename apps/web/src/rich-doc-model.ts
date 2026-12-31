@@ -86,6 +86,9 @@ export type RichDocBlockKind =
   | 'heading1'
   | 'heading2'
   | 'heading3'
+  | 'heading4'
+  | 'heading5'
+  | 'heading6'
   | 'paragraph'
   | 'quote'
   | 'code'
@@ -95,9 +98,18 @@ export type RichDocBlockKind =
   | 'table'
   | 'divider'
 
+export type DocTableColumnAlign = 'none' | 'left' | 'center' | 'right'
+export type RichDocListItemKind = 'bullet' | 'ordered' | 'checklist'
+
 export interface RichDocChecklistItem {
   text: string
   checked: boolean
+  /** Optional leading-space indentation for nested checklist items (omitted when 0). */
+  indent?: number
+  /** Optional nested non-checklist child kind (omitted for standard checklist rows). */
+  itemKind?: 'bullet' | 'ordered'
+  /** Optional explicit ordered number when `itemKind === 'ordered'`. */
+  itemNumber?: number
 }
 
 interface RichDocBlockBase {
@@ -110,7 +122,16 @@ interface RichDocBlockBase {
 
 export type RichDocBlock =
   | (RichDocBlockBase & {
-      kind: 'title' | 'heading1' | 'heading2' | 'heading3' | 'paragraph' | 'quote'
+      kind:
+        | 'title'
+        | 'heading1'
+        | 'heading2'
+        | 'heading3'
+        | 'heading4'
+        | 'heading5'
+        | 'heading6'
+        | 'paragraph'
+        | 'quote'
       text: string
     })
   | (RichDocBlockBase & {
@@ -121,10 +142,19 @@ export type RichDocBlock =
   | (RichDocBlockBase & {
       kind: 'bullet_list'
       items: string[]
+      itemIndents?: number[]
+      itemKinds?: RichDocListItemKind[]
+      itemNumbers?: (number | undefined)[]
+      itemChecked?: (boolean | undefined)[]
     })
   | (RichDocBlockBase & {
       kind: 'ordered_list'
       items: string[]
+      startNumber?: number
+      itemIndents?: number[]
+      itemKinds?: RichDocListItemKind[]
+      itemNumbers?: (number | undefined)[]
+      itemChecked?: (boolean | undefined)[]
     })
   | (RichDocBlockBase & {
       kind: 'checklist'
@@ -134,6 +164,7 @@ export type RichDocBlock =
       kind: 'table'
       header: string[]
       rows: string[][]
+      alignments?: DocTableColumnAlign[]
     })
   | (RichDocBlockBase & {
       kind: 'divider'
@@ -320,52 +351,177 @@ function isFenceCloser(line: string, char: '`' | '~', minLen: number): boolean {
   return line.slice(i + len).trim().length === 0
 }
 
-function parseHeadingLine(line: string): { level: number; text: string } | null {
+function parseTableAlignments(line: string, colCount: number): DocTableColumnAlign[] | undefined {
+  const cells = splitTableCells(line)
+  const alignments: DocTableColumnAlign[] = Array.from({ length: colCount }, (_, idx) => {
+    const raw = (cells[idx] ?? '').trim()
+    const startsColon = raw.startsWith(':')
+    const endsColon = raw.endsWith(':') && raw.length >= 2
+    if (startsColon && endsColon) return 'center'
+    if (startsColon) return 'left'
+    if (endsColon) return 'right'
+    return 'none'
+  })
+  return alignments.some((a) => a !== 'none') ? alignments : undefined
+}
+
+function countLeadingSpaces(line: string): number {
+  let spaces = 0
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (ch === ' ') {
+      spaces += 1
+    } else if (ch === '\t') {
+      spaces += 2
+    } else {
+      break
+    }
+  }
+  return Math.min(spaces, 24)
+}
+
+function parseHeadingLine(line: string): { level: 1 | 2 | 3 | 4 | 5 | 6; text: string } | null {
   let hashes = 0
   while (hashes < line.length && hashes < 6 && line[hashes] === '#') hashes += 1
-  if (hashes === 0 || line[hashes] !== ' ') return null
-  return { level: hashes, text: line.slice(hashes + 1).trim() }
+  if (hashes === 0 || (line[hashes] !== ' ' && line[hashes] !== '\t')) return null
+  return { level: hashes as 1 | 2 | 3 | 4 | 5 | 6, text: line.slice(hashes + 1).trim() }
 }
 
-function parseChecklistLine(line: string): RichDocChecklistItem | null {
+function parseChecklistLine(line: string): { text: string; checked: boolean; indent: number } | null {
+  const indent = countLeadingSpaces(line)
   const trimmed = line.trimStart()
   if (
-    (trimmed.startsWith('- [ ] ') || trimmed.startsWith('* [ ] ')) ||
+    trimmed.startsWith('- [ ] ') ||
+    trimmed.startsWith('* [ ] ') ||
+    trimmed.startsWith('+ [ ] ') ||
     trimmed === '- [ ]' ||
-    trimmed === '* [ ]'
+    trimmed === '* [ ]' ||
+    trimmed === '+ [ ]'
   ) {
-    return { checked: false, text: trimmed.slice(5).trim() }
+    return { checked: false, text: trimmed.slice(5).trim(), indent }
   }
   if (
-    (trimmed.startsWith('- [x] ') ||
-      trimmed.startsWith('- [X] ') ||
-      trimmed.startsWith('* [x] ') ||
-      trimmed.startsWith('* [X] ')) ||
+    trimmed.startsWith('- [x] ') ||
+    trimmed.startsWith('- [X] ') ||
+    trimmed.startsWith('* [x] ') ||
+    trimmed.startsWith('* [X] ') ||
+    trimmed.startsWith('+ [x] ') ||
+    trimmed.startsWith('+ [X] ') ||
     trimmed === '- [x]' ||
-    trimmed === '- [X]'
+    trimmed === '- [X]' ||
+    trimmed === '* [x]' ||
+    trimmed === '* [X]' ||
+    trimmed === '+ [x]' ||
+    trimmed === '+ [X]'
   ) {
-    return { checked: true, text: trimmed.slice(5).trim() }
+    return { checked: true, text: trimmed.slice(5).trim(), indent }
   }
   return null
 }
 
-function parseBulletLine(line: string): string | null {
+function parseBulletLine(line: string): { text: string; indent: number } | null {
+  const indent = countLeadingSpaces(line)
   const trimmed = line.trimStart()
-  if ((trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('+ ')) && !parseChecklistLine(line)) {
-    return trimmed.slice(2).trim()
+  if (
+    (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('+ ')) &&
+    !parseChecklistLine(line)
+  ) {
+    return { text: trimmed.slice(2).trim(), indent }
   }
   return null
 }
 
-function parseOrderedLine(line: string): string | null {
+function parseOrderedLine(line: string): { text: string; indent: number; number: number } | null {
+  const indent = countLeadingSpaces(line)
   const trimmed = line.trimStart()
   let i = 0
   while (i < trimmed.length && i < 6 && trimmed[i]! >= '0' && trimmed[i]! <= '9') i += 1
   if (i === 0) return null
   if ((trimmed[i] === '.' || trimmed[i] === ')') && trimmed[i + 1] === ' ') {
-    return trimmed.slice(i + 2).trim()
+    const number = Number.parseInt(trimmed.slice(0, i), 10)
+    return { text: trimmed.slice(i + 2).trim(), indent, number: Number.isFinite(number) ? number : 1 }
   }
   return null
+}
+
+function headingKindForLevel(
+  level: 1 | 2 | 3 | 4 | 5 | 6,
+  role?: 'title',
+): 'title' | 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'heading5' | 'heading6' {
+  if (role === 'title') return 'title'
+  switch (level) {
+    case 1:
+      return 'heading1'
+    case 2:
+      return 'heading2'
+    case 3:
+      return 'heading3'
+    case 4:
+      return 'heading4'
+    case 5:
+      return 'heading5'
+    case 6:
+      return 'heading6'
+  }
+}
+
+/**
+ * Compute per-item display / serialization numbers for ordered items inside a
+ * `bullet_list` or `ordered_list` block, respecting custom `startNumber`,
+ * nested `itemIndents`, mixed `itemKinds`, and explicit per-level start
+ * numbers in `itemNumbers`.
+ */
+export function computeOrderedListItemNumbers(block: {
+  kind: 'bullet_list' | 'ordered_list'
+  items: string[]
+  startNumber?: number
+  itemIndents?: number[]
+  itemKinds?: RichDocListItemKind[]
+  itemNumbers?: (number | undefined)[]
+}): (number | undefined)[] {
+  const counters = new Map<number, number>()
+  const baseIndent = block.itemIndents?.[0] ?? 0
+  const result: (number | undefined)[] = []
+
+  for (let i = 0; i < block.items.length; i += 1) {
+    const indent = block.itemIndents?.[i] ?? 0
+    const itemKind: RichDocListItemKind =
+      block.itemKinds?.[i] ?? (block.kind === 'ordered_list' ? 'ordered' : 'bullet')
+
+    for (const key of Array.from(counters.keys())) {
+      if (key > indent) counters.delete(key)
+    }
+
+    if (itemKind !== 'ordered') {
+      result.push(undefined)
+      continue
+    }
+
+    const prev = counters.get(indent)
+    let num: number
+    if (prev === undefined) {
+      const explicit = block.itemNumbers?.[i]
+      if (explicit !== undefined && Number.isFinite(explicit) && explicit >= 0) {
+        num = Math.floor(explicit)
+      } else if (
+        indent === baseIndent &&
+        block.kind === 'ordered_list' &&
+        block.startNumber !== undefined &&
+        Number.isFinite(block.startNumber) &&
+        block.startNumber >= 0
+      ) {
+        num = Math.floor(block.startNumber)
+      } else {
+        num = 1
+      }
+    } else {
+      num = prev + 1
+    }
+    counters.set(indent, num)
+    result.push(num)
+  }
+
+  return result
 }
 
 /**
@@ -459,6 +615,7 @@ export function parseRichDocument(source: string): RichDocumentModel {
     if (trimmed.startsWith('|') && idx + 1 < lines.length && isTableSeparatorLine(lines[idx + 1]!)) {
       const meta = consumeMeta()
       const header = splitTableCells(line)
+      const separatorLine = lines[idx + 1]!
       const rows: string[][] = []
       idx += 2
       while (idx < lines.length && lines[idx]!.trim().startsWith('|')) {
@@ -478,11 +635,13 @@ export function parseRichDocument(source: string): RichDocumentModel {
         while (next.length < colCount) next.push('')
         return next
       })
+      const alignments = parseTableAlignments(separatorLine, colCount)
       blocks.push({
         id: makeId(),
         kind: 'table',
         header,
         rows: normalizedRows,
+        ...(alignments ? { alignments } : {}),
         ...(meta?.style ? { style: meta.style } : {}),
         startLine,
         endLine: idx,
@@ -494,14 +653,7 @@ export function parseRichDocument(source: string): RichDocumentModel {
     const heading = parseHeadingLine(line)
     if (heading) {
       const meta = consumeMeta()
-      const kind: 'title' | 'heading1' | 'heading2' | 'heading3' =
-        meta?.role === 'title'
-          ? 'title'
-          : heading.level === 1
-            ? 'heading1'
-            : heading.level === 2
-              ? 'heading2'
-              : 'heading3'
+      const kind = headingKindForLevel(heading.level, meta?.role)
       blocks.push({
         id: makeId(),
         kind,
@@ -538,13 +690,49 @@ export function parseRichDocument(source: string): RichDocumentModel {
     const firstCheck = parseChecklistLine(line)
     if (firstCheck) {
       const meta = consumeMeta()
-      const items: RichDocChecklistItem[] = [firstCheck]
+      const rootIndent = firstCheck.indent
+      const items: RichDocChecklistItem[] = [
+        firstCheck.indent > 0
+          ? { text: firstCheck.text, checked: firstCheck.checked, indent: firstCheck.indent }
+          : { text: firstCheck.text, checked: firstCheck.checked },
+      ]
       idx += 1
       while (idx < lines.length) {
-        const nextCheck = parseChecklistLine(lines[idx]!)
-        if (!nextCheck) break
-        items.push(nextCheck)
-        idx += 1
+        const nextLine = lines[idx]!
+        const nextCheck = parseChecklistLine(nextLine)
+        if (nextCheck) {
+          items.push(
+            nextCheck.indent > 0
+              ? { text: nextCheck.text, checked: nextCheck.checked, indent: nextCheck.indent }
+              : { text: nextCheck.text, checked: nextCheck.checked },
+          )
+          idx += 1
+          continue
+        }
+        const nextBullet = parseBulletLine(nextLine)
+        if (nextBullet && nextBullet.indent > rootIndent) {
+          items.push({
+            text: nextBullet.text,
+            checked: false,
+            indent: nextBullet.indent,
+            itemKind: 'bullet',
+          })
+          idx += 1
+          continue
+        }
+        const nextOrdered = parseOrderedLine(nextLine)
+        if (nextOrdered && nextOrdered.indent > rootIndent) {
+          items.push({
+            text: nextOrdered.text,
+            checked: false,
+            indent: nextOrdered.indent,
+            itemKind: 'ordered',
+            itemNumber: nextOrdered.number,
+          })
+          idx += 1
+          continue
+        }
+        break
       }
       blocks.push({
         id: makeId(),
@@ -561,18 +749,59 @@ export function parseRichDocument(source: string): RichDocumentModel {
     const firstBullet = parseBulletLine(line)
     if (firstBullet !== null) {
       const meta = consumeMeta()
-      const items: string[] = [firstBullet]
+      const rootIndent = firstBullet.indent
+      const items: string[] = [firstBullet.text]
+      const itemIndents: number[] = [firstBullet.indent]
+      const itemKinds: RichDocListItemKind[] = ['bullet']
+      const itemNumbers: (number | undefined)[] = [undefined]
+      const itemChecked: (boolean | undefined)[] = [undefined]
       idx += 1
       while (idx < lines.length) {
-        const nextBullet = parseBulletLine(lines[idx]!)
-        if (nextBullet === null) break
-        items.push(nextBullet)
-        idx += 1
+        const nextLine = lines[idx]!
+        const nextBullet = parseBulletLine(nextLine)
+        if (nextBullet !== null) {
+          items.push(nextBullet.text)
+          itemIndents.push(nextBullet.indent)
+          itemKinds.push('bullet')
+          itemNumbers.push(undefined)
+          itemChecked.push(undefined)
+          idx += 1
+          continue
+        }
+        const nextOrdered = parseOrderedLine(nextLine)
+        if (nextOrdered !== null && nextOrdered.indent > rootIndent) {
+          items.push(nextOrdered.text)
+          itemIndents.push(nextOrdered.indent)
+          itemKinds.push('ordered')
+          itemNumbers.push(nextOrdered.number)
+          itemChecked.push(undefined)
+          idx += 1
+          continue
+        }
+        const nextCheck = parseChecklistLine(nextLine)
+        if (nextCheck !== null && nextCheck.indent > rootIndent) {
+          items.push(nextCheck.text)
+          itemIndents.push(nextCheck.indent)
+          itemKinds.push('checklist')
+          itemNumbers.push(undefined)
+          itemChecked.push(nextCheck.checked)
+          idx += 1
+          continue
+        }
+        break
       }
+      const hasIndents = itemIndents.some((n) => n > 0)
+      const hasMixedKinds = itemKinds.some((k) => k !== 'bullet')
+      const hasNumbers = itemNumbers.some((n) => n !== undefined)
+      const hasChecked = itemChecked.some((c) => c !== undefined)
       blocks.push({
         id: makeId(),
         kind: 'bullet_list',
         items,
+        ...(hasIndents ? { itemIndents } : {}),
+        ...(hasMixedKinds ? { itemKinds } : {}),
+        ...(hasNumbers ? { itemNumbers } : {}),
+        ...(hasChecked ? { itemChecked } : {}),
         ...(meta?.style ? { style: meta.style } : {}),
         startLine,
         endLine: idx,
@@ -584,18 +813,68 @@ export function parseRichDocument(source: string): RichDocumentModel {
     const firstOrdered = parseOrderedLine(line)
     if (firstOrdered !== null) {
       const meta = consumeMeta()
-      const items: string[] = [firstOrdered]
+      const rootIndent = firstOrdered.indent
+      const items: string[] = [firstOrdered.text]
+      const itemIndents: number[] = [firstOrdered.indent]
+      const itemKinds: RichDocListItemKind[] = ['ordered']
+      const itemNumbers: (number | undefined)[] = [firstOrdered.number]
+      const itemChecked: (boolean | undefined)[] = [undefined]
       idx += 1
       while (idx < lines.length) {
-        const nextOrdered = parseOrderedLine(lines[idx]!)
-        if (nextOrdered === null) break
-        items.push(nextOrdered)
-        idx += 1
+        const nextLine = lines[idx]!
+        const nextOrdered = parseOrderedLine(nextLine)
+        if (nextOrdered !== null) {
+          items.push(nextOrdered.text)
+          itemIndents.push(nextOrdered.indent)
+          itemKinds.push('ordered')
+          itemNumbers.push(nextOrdered.number)
+          itemChecked.push(undefined)
+          idx += 1
+          continue
+        }
+        const nextBullet = parseBulletLine(nextLine)
+        if (nextBullet !== null && nextBullet.indent > rootIndent) {
+          items.push(nextBullet.text)
+          itemIndents.push(nextBullet.indent)
+          itemKinds.push('bullet')
+          itemNumbers.push(undefined)
+          itemChecked.push(undefined)
+          idx += 1
+          continue
+        }
+        const nextCheck = parseChecklistLine(nextLine)
+        if (nextCheck !== null && nextCheck.indent > rootIndent) {
+          items.push(nextCheck.text)
+          itemIndents.push(nextCheck.indent)
+          itemKinds.push('checklist')
+          itemNumbers.push(undefined)
+          itemChecked.push(nextCheck.checked)
+          idx += 1
+          continue
+        }
+        break
       }
+      const hasIndents = itemIndents.some((n) => n > 0)
+      const hasMixedKinds = itemKinds.some((k) => k !== 'ordered')
+      const hasChecked = itemChecked.some((c) => c !== undefined)
+      const startNumber = firstOrdered.number !== 1 ? firstOrdered.number : undefined
+      const defaultNumbers = computeOrderedListItemNumbers({
+        kind: 'ordered_list',
+        items,
+        ...(startNumber !== undefined ? { startNumber } : {}),
+        ...(hasIndents ? { itemIndents } : {}),
+        ...(hasMixedKinds ? { itemKinds } : {}),
+      })
+      const needsExplicitNumbers = itemNumbers.some((n, i) => n !== undefined && n !== defaultNumbers[i])
       blocks.push({
         id: makeId(),
         kind: 'ordered_list',
         items,
+        ...(startNumber !== undefined ? { startNumber } : {}),
+        ...(hasIndents ? { itemIndents } : {}),
+        ...(hasMixedKinds ? { itemKinds } : {}),
+        ...(needsExplicitNumbers ? { itemNumbers } : {}),
+        ...(hasChecked ? { itemChecked } : {}),
         ...(meta?.style ? { style: meta.style } : {}),
         startLine,
         endLine: idx,
@@ -678,6 +957,15 @@ function serializeBlockLines(block: RichDocBlock): string[] {
     case 'heading3':
       lines.push(`### ${block.text.replace(/\r?\n/g, ' ').trim()}`)
       break
+    case 'heading4':
+      lines.push(`#### ${block.text.replace(/\r?\n/g, ' ').trim()}`)
+      break
+    case 'heading5':
+      lines.push(`##### ${block.text.replace(/\r?\n/g, ' ').trim()}`)
+      break
+    case 'heading6':
+      lines.push(`###### ${block.text.replace(/\r?\n/g, ' ').trim()}`)
+      break
     case 'paragraph':
       lines.push(block.text)
       break
@@ -697,20 +985,58 @@ function serializeBlockLines(block: RichDocBlock): string[] {
       break
     }
     case 'bullet_list':
-      lines.push(block.items.map((item) => `- ${item.replace(/\r?\n/g, ' ')}`).join('\n'))
-      break
-    case 'ordered_list':
-      lines.push(
-        block.items.map((item, idx) => `${idx + 1}. ${item.replace(/\r?\n/g, ' ')}`).join('\n'),
-      )
-      break
-    case 'checklist':
+    case 'ordered_list': {
+      const numbers = computeOrderedListItemNumbers(block)
       lines.push(
         block.items
-          .map((item) => `- [${item.checked ? 'x' : ' '}] ${item.text.replace(/\r?\n/g, ' ')}`)
+          .map((item, idx) => {
+            const pad = ' '.repeat(Math.max(0, Math.min(24, block.itemIndents?.[idx] ?? 0)))
+            const cleanText = item.replace(/\r?\n/g, ' ')
+            const kind = block.itemKinds?.[idx] ?? (block.kind === 'ordered_list' ? 'ordered' : 'bullet')
+            if (kind === 'ordered') {
+              return `${pad}${numbers[idx] ?? idx + 1}. ${cleanText}`
+            }
+            if (kind === 'checklist') {
+              const checked = block.itemChecked?.[idx] ? 'x' : ' '
+              return `${pad}- [${checked}] ${cleanText}`
+            }
+            return `${pad}- ${cleanText}`
+          })
           .join('\n'),
       )
       break
+    }
+    case 'checklist': {
+      const counters = new Map<number, number>()
+      lines.push(
+        block.items
+          .map((item) => {
+            const indent = Math.max(0, Math.min(24, item.indent ?? 0))
+            const pad = ' '.repeat(indent)
+            const cleanText = item.text.replace(/\r?\n/g, ' ')
+            for (const key of Array.from(counters.keys())) {
+              if (key > indent) counters.delete(key)
+            }
+            if (item.itemKind === 'bullet') {
+              return `${pad}- ${cleanText}`
+            }
+            if (item.itemKind === 'ordered') {
+              const prev = counters.get(indent)
+              const num =
+                prev === undefined
+                  ? item.itemNumber !== undefined && Number.isFinite(item.itemNumber) && item.itemNumber >= 0
+                    ? Math.floor(item.itemNumber)
+                    : 1
+                  : prev + 1
+              counters.set(indent, num)
+              return `${pad}${num}. ${cleanText}`
+            }
+            return `${pad}- [${item.checked ? 'x' : ' '}] ${cleanText}`
+          })
+          .join('\n'),
+      )
+      break
+    }
     case 'table': {
       const colCount = Math.max(
         block.header.length,
@@ -718,7 +1044,13 @@ function serializeBlockLines(block: RichDocBlock): string[] {
         1,
       )
       const headerRow = Array.from({ length: colCount }, (_, c) => escapeTableCell(block.header[c] ?? ''))
-      const sepRow = Array.from({ length: colCount }, () => '---')
+      const sepRow = Array.from({ length: colCount }, (_, c) => {
+        const align = block.alignments?.[c] ?? 'none'
+        if (align === 'left') return ':---'
+        if (align === 'center') return ':---:'
+        if (align === 'right') return '---:'
+        return '---'
+      })
       lines.push(`| ${headerRow.join(' | ')} |`)
       lines.push(`| ${sepRow.join(' | ')} |`)
       for (const row of block.rows) {
@@ -1155,6 +1487,9 @@ export function convertBlockKind(block: RichDocBlock, nextKind: RichDocBlockKind
       case 'heading1':
       case 'heading2':
       case 'heading3':
+      case 'heading4':
+      case 'heading5':
+      case 'heading6':
       case 'paragraph':
       case 'quote':
       case 'code':
@@ -1171,7 +1506,19 @@ export function convertBlockKind(block: RichDocBlock, nextKind: RichDocBlockKind
     }
   }
 
+  const extractIndents = (): number[] | undefined => {
+    if (block.kind === 'bullet_list' || block.kind === 'ordered_list') {
+      return block.itemIndents ? [...block.itemIndents] : undefined
+    }
+    if (block.kind === 'checklist') {
+      const indents = block.items.map((i) => i.indent ?? 0)
+      return indents.some((n) => n > 0) ? indents : undefined
+    }
+    return undefined
+  }
+
   const lines = extractLines()
+  const preservedIndents = extractIndents()
   const base = {
     id: block.id,
     ...(block.style ? { style: block.style } : {}),
@@ -1184,6 +1531,9 @@ export function convertBlockKind(block: RichDocBlock, nextKind: RichDocBlockKind
     case 'heading1':
     case 'heading2':
     case 'heading3':
+    case 'heading4':
+    case 'heading5':
+    case 'heading6':
       return { ...base, kind: nextKind, text: lines.join(' ').trim() }
     case 'paragraph':
     case 'quote':
@@ -1191,13 +1541,27 @@ export function convertBlockKind(block: RichDocBlock, nextKind: RichDocBlockKind
     case 'code':
       return { ...base, kind: 'code', language: '', text: lines.join('\n') }
     case 'bullet_list':
-    case 'ordered_list':
-      return { ...base, kind: nextKind, items: lines.length > 0 ? lines : [''] }
+    case 'ordered_list': {
+      const nextItems = lines.length > 0 ? lines : ['']
+      const indents =
+        preservedIndents && preservedIndents.length === nextItems.length && preservedIndents.some((n) => n > 0)
+          ? preservedIndents
+          : undefined
+      return {
+        ...base,
+        kind: nextKind,
+        items: nextItems,
+        ...(indents ? { itemIndents: indents } : {}),
+      }
+    }
     case 'checklist':
       return {
         ...base,
         kind: 'checklist',
-        items: (lines.length > 0 ? lines : ['']).map((text) => ({ text, checked: false })),
+        items: (lines.length > 0 ? lines : ['']).map((text, idx) => {
+          const indent = preservedIndents?.[idx] ?? 0
+          return indent > 0 ? { text, checked: false, indent } : { text, checked: false }
+        }),
       }
     case 'table':
       return {
@@ -1237,6 +1601,9 @@ export function countDocumentWordsAndChars(doc: RichDocumentModel): { words: num
       case 'heading1':
       case 'heading2':
       case 'heading3':
+      case 'heading4':
+      case 'heading5':
+      case 'heading6':
       case 'paragraph':
       case 'quote':
         chunks.push(parseRichInlineRuns(block.text).map((r) => r.text).join(''))
