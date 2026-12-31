@@ -408,7 +408,7 @@ async function runFlows(page) {
     'app reloaded with visible Devices nav button',
   )
   await page.clickText('nav button, aside button', 'Devices')
-  await page.waitFor(`document.body.textContent.includes('Alice Workstation')`, 'Alice Workstation visible in Devices')
+  await page.waitFor(`(document.body?.textContent || "").includes('Alice Workstation')`, 'Alice Workstation visible in Devices')
   const hasDirectTag = await page.eval(`[...document.querySelectorAll('.device-card .ui-tag')].some((t) => t.textContent?.trim() === 'Direct')`)
   check('Direct device card displays Direct tag', hasDirectTag)
 
@@ -467,7 +467,7 @@ async function runFlows(page) {
   check('Editing a tunneled device hides direct Base URL/Token inputs and allows renaming', tunnelEditClean)
   await page.setValue('.device-edit-form input[aria-label="Device name"]', 'Alice Tunnel PC')
   await page.clickText('.device-edit-form button[type="submit"]', 'Save')
-  await page.waitFor(`!document.querySelector('.device-edit-form') && document.body.textContent.includes('Alice Tunnel PC')`, 'Tunneled device renamed')
+  await page.waitFor(`!document.querySelector('.device-edit-form') && (document.body?.textContent || "").includes('Alice Tunnel PC')`, 'Tunneled device renamed')
   check('Renaming a tunneled device saves cleanly without Base URL error', true)
 
   // Flow 7: Clean console & page health
@@ -549,7 +549,7 @@ async function main() {
     await page.send('Network.setCookie', { name: 'wb_session', value: match[1], url: baseUrl, path: '/', httpOnly: true })
 
     await page.send('Page.navigate', { url: baseUrl })
-    await page.waitFor(`document.body.textContent.includes('Review & accept MoreHelm Terms of Use')`, 'legal gate')
+    await page.waitFor(`(document.body?.textContent || "").includes('Review & accept MoreHelm Terms of Use')`, 'legal gate')
     await page.clickSelector('[role="dialog"] input[type="checkbox"]')
     await page.clickText('[role="dialog"] button', 'Accept & continue')
     await page.waitFor(`!!document.querySelector('[aria-label="First-run setup wizard"]')`, 'first-run setup wizard')
