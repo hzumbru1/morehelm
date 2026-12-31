@@ -142,13 +142,15 @@ export function LegalModal({
       <div className="legal-modal-body">
         {docs?.summary ? <Banner tone="accent">{docs.summary}</Banner> : null}
 
-        <Tabs value={tab} onValueChange={(next) => setTab(next as LegalTab)}>
+        <Tabs
+          value={tab}
+          onValueChange={(next) => setTab(next as LegalTab)}
+          className="legal-tabs"
+        >
           <TabsList aria-label="Legal documents">
             <TabsTrigger value="terms">Terms of Use</TabsTrigger>
             <TabsTrigger value="disclaimer">AI Risk Disclaimer</TabsTrigger>
-            <TabsTrigger value="license">
-              License ({docs?.licenseName ?? 'Apache-2.0'})
-            </TabsTrigger>
+            <TabsTrigger value="license">License</TabsTrigger>
           </TabsList>
 
           <TabsContent value="terms" className="legal-doc-pane">
@@ -168,6 +170,9 @@ export function LegalModal({
           </TabsContent>
 
           <TabsContent value="license" className="legal-doc-pane">
+            <div className="legal-doc-heading">
+              License ({docs?.licenseName ?? 'Apache-2.0'})
+            </div>
             {loading ? (
               <p className="muted small">Loading document…</p>
             ) : (

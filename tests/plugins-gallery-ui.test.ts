@@ -318,4 +318,20 @@ test('UnifiedPluginInstaller, AppsTools, McpStarterCatalogGrid, and McpExtension
   assert.match(gallerySrc, /Self-hosted on Hub/)
   assert.match(gallerySrc, /Hosting &amp; isolation/)
   assert.match(gallerySrc, /Hub-hosted \(all devices &amp; phone\)/)
+
+  // Redacted CLI arg guard, JSONC fallback, and mobile-safe tabs (#11, #15, #18)
+  assert.match(installerSrc, /redactedArgIndices/)
+  assert.match(installerSrc, /\[REDACTED\]/)
+  assert.match(installerSrc, /stripJsonComments/)
+  assert.match(installerSrc, /Paste URL or JSON/)
+  assert.match(installerSrc, /Upload \.mcpb/)
+
+  const legalSrc = readWeb('components/LegalModal.tsx')
+  assert.doesNotMatch(legalSrc, /\bstyle\s*=\s*\{/, 'LegalModal.tsx must not use inline style={{}}')
+  assert.match(legalSrc, /legal-tabs/)
+  assert.match(legalSrc, />License<\/TabsTrigger>/)
+
+  const primitivesCss = readWeb('styles/primitives.css')
+  assert.match(primitivesCss, /\.plugin-installer-tabs\s+\.ui-tabs-list/)
+  assert.match(primitivesCss, /\.legal-tabs\s+\.ui-tabs-list/)
 })

@@ -1739,6 +1739,23 @@ html[data-resizing='true'] iframe {
   min-width: 0;
 }
 
+.plugin-installer-tabs .ui-tabs-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legal-tabs {
+  min-width: 0;
+}
+
+.legal-doc-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+
 .plugin-installer-section {
   display: flex;
   flex-direction: column;
@@ -1876,5 +1893,24 @@ html[data-resizing='true'] iframe {
 
   .plugin-filter-pill {
     min-height: 36px;
+  }
+}
+
+@media (max-width: 480px) {
+  .plugin-installer-tabs .ui-tabs-list,
+  .legal-tabs .ui-tabs-list {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 2px;
+  }
+
+  .plugin-installer-tabs .ui-tabs-trigger,
+  .legal-tabs .ui-tabs-trigger {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 8px 10px;
+    font-size: 12.5px;
+    white-space: normal;
+    text-align: center;
   }
 }

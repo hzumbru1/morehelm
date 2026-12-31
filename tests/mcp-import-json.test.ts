@@ -1,6 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseMcpServersJsonSnippet } from '../packages/shared/src/mcp-import.ts'
+import {
+  parseMcpServersJson,
+  parseMcpServersJsonSnippet,
+  stripJsonComments,
+} from '../packages/shared/src/mcp-import.ts'
 import { STARTER_MCP_CATALOG } from '../packages/shared/src/mcp-catalog.ts'
 
 test('parseMcpServersJsonSnippet parses Claude Desktop / Cursor mcpServers JSON cleanly', () => {
@@ -189,4 +193,108 @@ test('STARTER_MCP_CATALOG includes OAuth DCR cloud presets, hub-hosted plugins, 
   for (const item of STARTER_MCP_CATALOG) {
     assert.match(item.mcp.slug, /^[a-z0-9][a-z0-9-]{0,63}$/, `invalid slug on ${item.id}`)
   }
+})
+
+test('parseMcpServersJsonSnippet and parseMcpServersJson track redactedArgIndices without false positives', () => {
+  const withSecrets = JSON.stringify({
+    mcpServers: {
+      redactedFlags: {
+        command: 'npx',
+        args: [
+          '-y',
+          '@example/mcp-tool',
+          '--api-key=super_secret_val',
+          '--token',
+          'tok_secret_value',
+          'https://alice:secretpass@api.example.com/mcp',
+        ],
+      },
+      cleanTool: {
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-memory'],
+      },
+    },
+  })
+
+  const snippetRes = parseMcpServersJsonSnippet(withSecrets)
+  assert.equal(snippetRes.errors.length, 0)
+  const redactedEntry = snippetRes.entries.find((e) => e.name === 'redactedflags')
+  assert.ok(redactedEntry)
+  assert.deepEqual(redactedEntry.redactedArgIndices, [2, 4, 5])
+  assert.equal(redactedEntry.args?.[2], '--api-key=[REDACTED]')
+  assert.equal(redactedEntry.args?.[4], '[REDACTED]')
+  assert.equal(redactedEntry.args?.[5], 'https://[REDACTED]@api.example.com/mcp')
+
+  const cleanEntry = snippetRes.entries.find((e) => e.name === 'cleantool')
+  assert.ok(cleanEntry)
+  assert.equal(cleanEntry.redactedArgIndices, undefined)
+
+  const legacyRes = parseMcpServersJson(withSecrets)
+  assert.equal(legacyRes.errors.length, 0)
+  const legacyRedacted = legacyRes.entries.find((e) => e.name === 'redactedFlags')
+  assert.ok(legacyRedacted)
+  assert.deepEqual(legacyRedacted.redactedArgIndices, [2, 4, 5])
+  const legacyClean = legacyRes.entries.find((e) => e.name === 'cleanTool')
+  assert.ok(legacyClean)
+  assert.equal(legacyClean.redactedArgIndices, undefined)
+})
+
+test('stripJsonComments supports JSONC line and block comments while preserving URLs and escaped quotes', () => {
+  const jsonc = `
+  // Leading comment about MCP config
+  {
+    /* Multi-line
+       block comment */
+    "mcpServers": {
+      "docs": {
+        "url": "https://mcp.example.com/mcp", // inline trailing comment
+        "description": "Keeps \\"// quotes\\" and /* inside string */ intact"
+      }
+    }
+  }
+  `
+  const stripped = stripJsonComments(jsonc)
+  const parsedObj = JSON.parse(stripped) as {
+    mcpServers: { docs: { url: string; description: string } }
+  }
+  assert.equal(parsedObj.mcpServers.docs.url, 'https://mcp.example.com/mcp')
+  assert.equal(
+    parsedObj.mcpServers.docs.description,
+    'Keeps "// quotes" and /* inside string */ intact',
+  )
+
+  const snippetRes = parseMcpServersJsonSnippet(jsonc)
+  assert.equal(snippetRes.errors.length, 0)
+  assert.equal(snippetRes.entries.length, 1)
+  assert.equal(snippetRes.entries[0]?.url, 'https://mcp.example.com/mcp')
+
+  const previewRes = parseMcpServersJson(jsonc)
+  assert.equal(previewRes.errors.length, 0)
+  assert.equal(previewRes.entries.length, 1)
+  assert.equal(previewRes.entries[0]?.url, 'https://mcp.example.com/mcp')
+})
+
+test('parseMcpServersJson supports single-server JSON objects and VS Code servers maps', () => {
+  const singleLocal = parseMcpServersJson(
+    `// single server\n{ "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"] }`,
+  )
+  assert.equal(singleLocal.errors.length, 0)
+  assert.equal(singleLocal.entries.length, 1)
+  assert.equal(singleLocal.entries[0]?.type, 'local')
+  assert.equal(singleLocal.entries[0]?.command, 'npx')
+
+  const singleRemote = parseMcpServersJson(
+    `{ "name": "linear-docs", "url": "https://mcp.linear.app/mcp" }`,
+  )
+  assert.equal(singleRemote.errors.length, 0)
+  assert.equal(singleRemote.entries.length, 1)
+  assert.equal(singleRemote.entries[0]?.name, 'linear-docs')
+  assert.equal(singleRemote.entries[0]?.type, 'remote')
+
+  const vscodeServers = parseMcpServersJson(
+    `{ "servers": { "fetch": { "command": "uvx", "args": ["mcp-server-fetch"] } } }`,
+  )
+  assert.equal(vscodeServers.errors.length, 0)
+  assert.equal(vscodeServers.entries.length, 1)
+  assert.equal(vscodeServers.entries[0]?.name, 'fetch')
 })
