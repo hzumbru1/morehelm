@@ -109,6 +109,117 @@ function Find-OpenTerminalExecutable([string]$RootPath) {
     return $null
 }
 
+function Find-NodeTunnelScript([string]$RootPath) {
+    $candidates = @(
+        (Join-Path $RootPath 'bin\node-tunnel.mjs'),
+        (Join-Path $RootPath 'src\scripts\install\node-tunnel.mjs'),
+        (Join-Path $RootPath 'src\morehelm\scripts\install\node-tunnel.mjs')
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+function Start-TunnelSupervisorChild {
+    param(
+        [string]$RootPath,
+        [int]$Port
+    )
+    $tunnelKeyPath = Join-Path $RootPath 'tunnel.key'
+    $tunnelEnvPath = Join-Path $RootPath 'etc\tunnel.env'
+    if (-not (Test-Path -LiteralPath $tunnelKeyPath -PathType Leaf) -or -not (Test-Path -LiteralPath $tunnelEnvPath -PathType Leaf)) {
+        return $null
+    }
+    $nodeExe = Find-NodeExecutable $RootPath
+    $tunnelScript = Find-NodeTunnelScript $RootPath
+    if (-not $nodeExe -or -not $tunnelScript) {
+        Write-TaskLog 'tunnel.key and etc\tunnel.env exist, but node.exe or node-tunnel.mjs was not found; skipping outbound tunnel client'
+        return $null
+    }
+    $logDir = Join-Path $RootPath 'logs'
+    $runDir = Join-Path $RootPath 'run'
+    $outLog = Join-Path $logDir 'tunnel.log'
+    $errLog = Join-Path $logDir 'tunnel.error.log'
+    $pidPath = Join-Path $runDir 'tunnel.pid'
+    Move-PreviousLog $outLog
+    Move-PreviousLog $errLog
+
+    # Pass secret file paths via process env only - never on CLI arguments.
+    $env:MOREHELM_TUNNEL_ENV_FILE = $tunnelEnvPath
+    $env:MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyPath
+    $env:MOREHELM_OPEN_TERMINAL_KEY_FILE = (Join-Path $RootPath 'open-terminal.key')
+    $env:MOREHELM_OPEN_TERMINAL_PORT = "$Port"
+
+    $argLine = '"{0}"' -f $tunnelScript
+    Write-TaskLog ("starting outbound tunnel client ({0})" -f $tunnelScript)
+    $proc = Start-Process `
+        -FilePath $nodeExe `
+        -ArgumentList $argLine `
+        -WorkingDirectory $RootPath `
+        -NoNewWindow `
+        -PassThru `
+        -RedirectStandardOutput $outLog `
+        -RedirectStandardError $errLog
+    # Access Handle while open so Windows PowerShell 5.1 populates ExitCode on exit.
+    try { $null = $proc.Handle } catch { }
+    try { Set-Content -LiteralPath $pidPath -Value "$($proc.Id)" -Encoding ASCII } catch { }
+    return @{
+        Process = $proc
+        PidPath = $pidPath
+        RootPath = $RootPath
+        Port = $Port
+        StartedAt = (Get-Date)
+        ConsecutiveFailures = 0
+        NextRestartAt = $null
+        Revoked = $false
+    }
+}
+
+function Step-TunnelSupervisorState($State) {
+    if ($null -eq $State -or $State.Revoked) { return }
+    $proc = $State.Process
+    if ($null -ne $proc) {
+        if (-not $proc.HasExited) { return }
+        $exitCode = $proc.ExitCode
+        if ($null -eq $exitCode) { $exitCode = 1 }
+        Remove-Item -LiteralPath $State.PidPath -Force -ErrorAction SilentlyContinue
+        $State.Process = $null
+        if ([int]$exitCode -eq 0) {
+            $State.Revoked = $true
+            Write-TaskLog 'outbound tunnel client exited cleanly (code 0; revoked or stopped) - leaving stopped'
+            return
+        }
+        $uptime = ((Get-Date) - $State.StartedAt).TotalSeconds
+        if ($uptime -ge 60) { $State.ConsecutiveFailures = 1 } else { $State.ConsecutiveFailures++ }
+        $delay = Get-TerminalRestartDelaySeconds -ConsecutiveFailures $State.ConsecutiveFailures
+        $State.NextRestartAt = (Get-Date).AddSeconds($delay)
+        Write-TaskLog ("outbound tunnel client exited with code {0}; restarting in {1}s" -f $exitCode, $delay)
+        return
+    }
+    if ($null -ne $State.NextRestartAt -and (Get-Date) -ge $State.NextRestartAt) {
+        $State.NextRestartAt = $null
+        $restarted = Start-TunnelSupervisorChild -RootPath $State.RootPath -Port $State.Port
+        if ($restarted) {
+            $State.Process = $restarted.Process
+            $State.StartedAt = $restarted.StartedAt
+        }
+    }
+}
+
+function Stop-TunnelSupervisorState($State) {
+    if ($null -eq $State) { return }
+    if ($State.Process -and -not $State.Process.HasExited) {
+        Stop-ProcessTree -ProcessId $State.Process.Id
+    }
+    if ($State.PidPath) {
+        Remove-Item -LiteralPath $State.PidPath -Force -ErrorAction SilentlyContinue
+    }
+    $State.Process = $null
+}
+
 # Parse the ACL-protected env file as data. Never dot-source it or invoke any
 # part of a value. No key or value is written to launcher diagnostics.
 function ConvertFrom-TaskEnvValue([string]$Raw) {
@@ -479,7 +590,9 @@ function Start-LoggedProcess {
         [Parameter(Mandatory = $true)][string]$PidPath,
         [Parameter(Mandatory = $true)][string]$WorkingDirectory,
         [switch]$EnableTray,
-        [string]$TrayStatus = ''
+        [string]$TrayStatus = '',
+        [string]$TunnelRootPath = '',
+        [int]$TunnelPort = 18080
     )
     $script:LastLoggedProcessStoppedByUser = $false
     $stopSignalPath = Join-Path (Split-Path -Parent $PidPath) 'terminal.stop'
@@ -501,6 +614,10 @@ function Start-LoggedProcess {
     # Windows PowerShell 5.1 returns $null for $process.ExitCode unless
     # $process.Handle is accessed while the child handle is still open.
     try { $null = $process.Handle } catch { }
+    $tunnelState = $null
+    if ($EnableTray -and -not [string]::IsNullOrWhiteSpace($TunnelRootPath)) {
+        $tunnelState = Start-TunnelSupervisorChild -RootPath $TunnelRootPath -Port $TunnelPort
+    }
     $stoppedByUser = $false
     try {
         Set-Content -LiteralPath $PidPath -Value "$($process.Id)" -Encoding ASCII
@@ -528,6 +645,7 @@ function Start-LoggedProcess {
                 $script:TrayState = @{
                     StopRequested = $false
                     Process = $process
+                    TunnelState = $tunnelState
                     StopSignalPath = $stopSignalPath
                     UserStoppedPath = $userStoppedPath
                     OutLog = $OutLog
@@ -587,6 +705,9 @@ function Start-LoggedProcess {
                         [System.Windows.Forms.Application]::ExitThread()
                         return
                     }
+                    if ($null -ne $script:TrayState.TunnelState) {
+                        Step-TunnelSupervisorState $script:TrayState.TunnelState
+                    }
                     if (Test-Path -LiteralPath $script:TrayState.StopSignalPath) {
                         $script:TrayState.StopRequested = $true
                         $script:TrayState.Timer.Stop()
@@ -642,6 +763,9 @@ function Start-LoggedProcess {
             }
         } elseif ($EnableTray) {
             while (-not $process.WaitForExit(500)) {
+                if ($null -ne $tunnelState) {
+                    Step-TunnelSupervisorState $tunnelState
+                }
                 if (Test-Path -LiteralPath $stopSignalPath) {
                     $stoppedByUser = $true
                     Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
@@ -666,6 +790,7 @@ function Start-LoggedProcess {
         if ($null -eq $exitCode) { $exitCode = 1 }
         return [int]$exitCode
     } finally {
+        Stop-TunnelSupervisorState $tunnelState
         Remove-Item -LiteralPath $PidPath -Force -ErrorAction SilentlyContinue
         if ($EnableTray) {
             Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
@@ -959,7 +1084,9 @@ function Invoke-TerminalRole([string]$RootPath, [int]$Port, [string]$BindHost, [
                 -PidPath $PidPath `
                 -WorkingDirectory $workingDirectory `
                 -EnableTray `
-                -TrayStatus $trayStatus
+                -TrayStatus $trayStatus `
+                -TunnelRootPath $RootPath `
+                -TunnelPort $Port
             if ($script:LastLoggedProcessStoppedByUser -or (Test-TerminalStopRequested -StopSignalPath $stopSignalPath -UserStoppedPath $userStoppedPath)) {
                 Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
                 return 0

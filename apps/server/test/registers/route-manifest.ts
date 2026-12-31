@@ -56,6 +56,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   publicRoute('GET', '/install.ps1', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/launchd.plist.template', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/systemd.service.template', 'A closed list of install assets, served file by file with no directory to traverse.'),
+  publicRoute('GET', '/install/node-tunnel.mjs', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/*', 'A closed list of install assets, served file by file with no directory to traverse.'),
 
   // routes/updates.ts

@@ -149,6 +149,15 @@ SETUP_TOKEN=""
 SHOW_SETUP_TOKEN=0
 PAIR_HUB_URL=""
 PAIR_CODE=""
+TRANSPORT="${MOREHELM_TRANSPORT:-auto}"
+EFFECTIVE_TRANSPORT="direct"
+TUNNEL_DEVICE_ID=""
+TUNNEL_TOKEN=""
+TUNNEL_KEY_FILE=""
+TUNNEL_ENV_FILE=""
+TUNNEL_CLIENT_SCRIPT=""
+CF_ACCESS_CLIENT_ID="${CF_ACCESS_CLIENT_ID:-}"
+CF_ACCESS_CLIENT_SECRET="${CF_ACCESS_CLIENT_SECRET:-}"
 PAIRED=0
 HUB_INSTALL_PREEXISTED=0
 HUB_URL=""
@@ -623,6 +632,33 @@ parse_args() {
         PAIR_CODE="${1#--pair-code=}"
         shift
         ;;
+      --transport)
+        need_value "$1" "${2:-}"
+        TRANSPORT="$2"
+        shift 2
+        ;;
+      --transport=*)
+        TRANSPORT="${1#--transport=}"
+        shift
+        ;;
+      --device-id)
+        need_value "$1" "${2:-}"
+        TUNNEL_DEVICE_ID="$2"
+        shift 2
+        ;;
+      --device-id=*)
+        TUNNEL_DEVICE_ID="${1#--device-id=}"
+        shift
+        ;;
+      --tunnel-token)
+        need_value "$1" "${2:-}"
+        TUNNEL_TOKEN="$2"
+        shift 2
+        ;;
+      --tunnel-token=*)
+        TUNNEL_TOKEN="${1#--tunnel-token=}"
+        shift
+        ;;
       --terminal-bind)
         need_value "$1" "${2:-}"
         TERMINAL_BIND="$2"
@@ -735,6 +771,15 @@ validate_args() {
     hub|node) ;;
     *) die "invalid --mode '$MODE' (expected 'hub' or 'node')" ;;
   esac
+  case "$TRANSPORT" in
+    auto|tunnel|direct) ;;
+    *) die "invalid --transport '$TRANSPORT' (expected 'auto', 'tunnel', or 'direct')" ;;
+  esac
+  if [ -n "$TUNNEL_DEVICE_ID" ] || [ -n "$TUNNEL_TOKEN" ]; then
+    [ "$MODE" = "node" ] || die "--device-id and --tunnel-token only apply to --mode node"
+    [ -n "$TUNNEL_DEVICE_ID" ] && [ -n "$TUNNEL_TOKEN" ] && [ -n "$PAIR_HUB_URL" ] || \
+      die "--device-id and --tunnel-token must be passed together with --hub <hub base URL>"
+  fi
   if [ -n "$PAIR_CODE" ]; then
     [ "$MODE" = "node" ] || die "--pair-code only applies to --mode node"
     [ -n "$PAIR_HUB_URL" ] || die "--pair-code needs --hub <hub base URL>"
@@ -980,6 +1025,9 @@ derive_paths() {
   NODE_DIR="$PREFIX/node"
   HUB_ENV_FILE="$ETC_DIR/hub.env"
   OT_ENV_FILE="$ETC_DIR/open-terminal.env"
+  TUNNEL_KEY_FILE="$PREFIX/tunnel.key"
+  TUNNEL_ENV_FILE="$ETC_DIR/tunnel.env"
+  TUNNEL_CLIENT_SCRIPT="$BIN_DIR/node-tunnel.mjs"
   INSTALL_ENV_FILE="$ETC_DIR/install.env"
   SERVER_LAUNCHER="$BIN_DIR/morehelm-server"
   TERMINAL_LAUNCHER="$BIN_DIR/morehelm-terminal"
@@ -998,7 +1046,68 @@ detect_existing_hub() {
   fi
 }
 
+resolve_effective_transport() {
+  EFFECTIVE_TRANSPORT="direct"
+  [ "$MODE" = "node" ] || return 0
+  if [ -n "$TUNNEL_DEVICE_ID" ] && [ -n "$TUNNEL_TOKEN" ]; then
+    EFFECTIVE_TRANSPORT="tunnel"
+    return 0
+  fi
+  case "$TRANSPORT" in
+    tunnel) EFFECTIVE_TRANSPORT="tunnel"; return 0 ;;
+    direct) EFFECTIVE_TRANSPORT="direct"; return 0 ;;
+  esac
+  # auto: prefer outbound tunnel for non-Tailscale https:// hubs or when Tailscale is absent.
+  [ -n "$PAIR_HUB_URL" ] || return 0
+  local hub_host hub_is_tailnet=0 has_ts=0 ts_bin_auto=""
+  hub_host="${PAIR_HUB_URL#*://}"
+  hub_host="${hub_host%%/*}"
+  hub_host="${hub_host%%:*}"
+  case "$hub_host" in
+    *.ts.net|127.*|localhost|*.localhost|::1|'[::1]') hub_is_tailnet=1 ;;
+    100.*)
+      local oct2="${hub_host#100.}"
+      oct2="${oct2%%.*}"
+      if [ "$oct2" -ge 64 ] 2>/dev/null && [ "$oct2" -le 127 ] 2>/dev/null; then
+        hub_is_tailnet=1
+      fi
+      ;;
+  esac
+  ts_bin_auto="$(command -v tailscale 2>/dev/null || true)"
+  if [ -z "$ts_bin_auto" ] && [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
+    ts_bin_auto="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+  fi
+  if [ -n "$ts_bin_auto" ] && [ -n "$("$ts_bin_auto" ip -4 2>/dev/null | head -n 1 || true)" ]; then
+    has_ts=1
+  fi
+  case "$PAIR_HUB_URL" in
+    https://*)
+      if [ "$hub_is_tailnet" -eq 0 ] || [ "$has_ts" -eq 0 ]; then
+        EFFECTIVE_TRANSPORT="tunnel"
+      fi
+      ;;
+    *)
+      if [ "$has_ts" -eq 0 ]; then
+        EFFECTIVE_TRANSPORT="tunnel"
+      fi
+      ;;
+  esac
+}
+
+# Emit optional Cloudflare Access service-token headers in curl `-K -` format (never in argv).
+emit_cf_access_curl_config() {
+  if [ -n "$CF_ACCESS_CLIENT_ID" ] && [ -n "$CF_ACCESS_CLIENT_SECRET" ]; then
+    printf 'header = "CF-Access-Client-Id: %s"\n' "$(json_escape "$CF_ACCESS_CLIENT_ID")"
+    printf 'header = "CF-Access-Client-Secret: %s"\n' "$(json_escape "$CF_ACCESS_CLIENT_SECRET")"
+  fi
+}
+
 maybe_autobind_node_terminal() {
+  resolve_effective_transport
+  if [ "$MODE" = "node" ] && [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
+    log "node mode: transport = tunnel (outbound WebSocket; binding Open Terminal strictly to $TERMINAL_BIND)"
+    return 0
+  fi
   if [ "$MODE" = "node" ] && [ "$TERMINAL_BIND_EXPLICIT" -eq 0 ]; then
     ts_bin="$(command -v tailscale 2>/dev/null || true)"
     if [ -z "$ts_bin" ] && [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
@@ -2014,6 +2123,48 @@ if [ "$SB_MODE" = "none" ]; then
     echo "morehelm-terminal: Open Terminal is not installed at $OT_BIN (re-run the installer)" >&2
     exit 1
   fi
+  # Co-supervise outbound reverse-tunnel connector when configured (tunnel.key + etc/tunnel.env).
+  TUNNEL_KEY="$OT_PREFIX/tunnel.key"
+  TUNNEL_ENV="$OT_PREFIX/etc/tunnel.env"
+  TUNNEL_MJS="$OT_PREFIX/bin/node-tunnel.mjs"
+  if [ -f "$TUNNEL_KEY" ] && [ -f "$TUNNEL_ENV" ] && [ -f "$TUNNEL_MJS" ]; then
+    NODE_EXEC="$(command -v node || true)"
+    if [ -x "$OT_PREFIX/node/bin/node" ]; then NODE_EXEC="$OT_PREFIX/node/bin/node"; fi
+    if [ -n "$NODE_EXEC" ]; then
+      OT_KEY_FILE="$OT_PREFIX/open-terminal.key"
+      if [ ! -f "$OT_KEY_FILE" ]; then
+        (umask 077 && printf '%s\n' "$OPEN_TERMINAL_API_KEY" > "$OT_KEY_FILE")
+      fi
+      export MOREHELM_TUNNEL_ENV_FILE="$TUNNEL_ENV"
+      export MOREHELM_TUNNEL_KEY_FILE="$TUNNEL_KEY"
+      export MOREHELM_OPEN_TERMINAL_KEY_FILE="$OT_KEY_FILE"
+      export MOREHELM_OPEN_TERMINAL_PORT="$OT_PORT"
+      "$OT_BIN" run --host "$OT_HOST" --port "$OT_PORT" &
+      OT_PID=$!
+      (
+        backoff=2
+        while kill -0 "$OT_PID" 2>/dev/null; do
+          "$NODE_EXEC" "$TUNNEL_MJS"
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "morehelm-terminal: outbound tunnel client exited cleanly (0; revoked or stopped)" >&2
+            exit 0
+          fi
+          sleep "$backoff"
+          if [ "$backoff" -lt 30 ]; then backoff=$((backoff * 2)); fi
+        done
+      ) &
+      TUNNEL_SUP_PID=$!
+      cleanup_tunnel_children() {
+        kill "$TUNNEL_SUP_PID" 2>/dev/null || true
+        kill "$OT_PID" 2>/dev/null || true
+        wait "$TUNNEL_SUP_PID" 2>/dev/null || true
+      }
+      trap cleanup_tunnel_children TERM INT EXIT
+      wait "$OT_PID"
+      exit $?
+    fi
+  fi
   # The API key travels in the environment (exported from the env file above):
   # Open Terminal reads OPEN_TERMINAL_API_KEY itself. It is deliberately NOT
   # passed as a command-line flag, where any local process could read it.
@@ -2698,7 +2849,7 @@ fetch_templates_from_hub() {
     # No -L: the templates decide what an installed service runs, so they
     # come from the origin the user named or not at all. A hub that wants to
     # redirect this to another host can be named by its real URL instead.
-    if ! curl -fsS --retry 2 --connect-timeout 20 --max-time 60 -o "$TMP_DIR/templates/$tpl" "$ft_url" 2>/dev/null; then
+    if ! emit_cf_access_curl_config | curl -fsS --retry 2 --connect-timeout 20 --max-time 60 -K - -o "$TMP_DIR/templates/$tpl" "$ft_url" 2>/dev/null; then
       HUB_TEMPLATE_PROBLEM="the hub at $PAIR_HUB_URL didn't serve $tpl ($ft_url)"
       return 1
     fi
@@ -3295,13 +3446,75 @@ pairing_string() {
   printf 'morehelm-pair:%s' "$(printf '%s' "$payload" | base64 | tr -d '\n')"
 }
 
+ensure_node_tunnel_client() {
+  [ "$MODE" = "node" ] && [ "$EFFECTIVE_TRANSPORT" = "tunnel" ] || return 0
+  step "Preparing outbound reverse-tunnel client (node-tunnel.mjs)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] ensure Node.js 24+ and install $TUNNEL_CLIENT_SCRIPT (from checkout or $PAIR_HUB_URL/install/node-tunnel.mjs)"
+    return 0
+  fi
+  ensure_node >/dev/null
+  local script_dir="" src_file=""
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  fi
+  for cand in "$script_dir/node-tunnel.mjs" "$APP_DIR/scripts/install/node-tunnel.mjs"; do
+    if [ -f "$cand" ]; then src_file="$cand"; break; fi
+  done
+  if [ -n "$src_file" ]; then
+    cp -f "$src_file" "$TUNNEL_CLIENT_SCRIPT"
+    chmod 755 "$TUNNEL_CLIENT_SCRIPT"
+    log "installed $TUNNEL_CLIENT_SCRIPT from $src_file"
+    return 0
+  fi
+  [ -n "$PAIR_HUB_URL" ] || die "node-tunnel.mjs not found locally and --hub was not provided"
+  local dl_tmp="$TMP_DIR/node-tunnel.mjs"
+  if ! emit_cf_access_curl_config | curl -fsS --retry 2 --connect-timeout 20 --max-time 60 -K - -o "$dl_tmp" "$PAIR_HUB_URL/install/node-tunnel.mjs" 2>/dev/null; then
+    die "could not download $PAIR_HUB_URL/install/node-tunnel.mjs (update the hub to support outbound tunnels)"
+  fi
+  if ! grep -q 'createNodeTunnelClient' "$dl_tmp"; then
+    die "$PAIR_HUB_URL/install/node-tunnel.mjs did not return a valid tunnel client script"
+  fi
+  cp -f "$dl_tmp" "$TUNNEL_CLIENT_SCRIPT"
+  chmod 755 "$TUNNEL_CLIENT_SCRIPT"
+  log "installed $TUNNEL_CLIENT_SCRIPT from $PAIR_HUB_URL"
+}
+
+write_tunnel_credentials() {
+  local dev_id="$1"
+  local tok="$2"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] write mode-600 $TUNNEL_KEY_FILE and $TUNNEL_ENV_FILE for device $dev_id -> $PAIR_HUB_URL"
+    return 0
+  fi
+  printf '%s' "$tok" | write_file "$TUNNEL_KEY_FILE" 600
+  printf '%s' "$API_KEY" | write_file "$PREFIX/open-terminal.key" 600
+  local kvs=()
+  kvs+=("MOREHELM_HUB_URL=$(shq "$PAIR_HUB_URL")")
+  kvs+=("MOREHELM_DEVICE_ID=$(shq "$dev_id")")
+  kvs+=("MOREHELM_OPEN_TERMINAL_PORT=$(shq "$TERMINAL_PORT")")
+  kvs+=("MOREHELM_TUNNEL_KEY_FILE=$(shq "$TUNNEL_KEY_FILE")")
+  kvs+=("MOREHELM_OPEN_TERMINAL_KEY_FILE=$(shq "$PREFIX/open-terminal.key")")
+  if [ -n "$CF_ACCESS_CLIENT_ID" ] && [ -n "$CF_ACCESS_CLIENT_SECRET" ]; then
+    kvs+=("CF_ACCESS_CLIENT_ID=$(shq "$CF_ACCESS_CLIENT_ID")")
+    kvs+=("CF_ACCESS_CLIENT_SECRET=$(shq "$CF_ACCESS_CLIENT_SECRET")")
+  fi
+  merge_env_file "$TUNNEL_ENV_FILE" "# MoreHelm outbound reverse-tunnel configuration (mode 600).
+# Generated by scripts/install/install.sh. Secrets never enter CLI arguments." \
+    "${kvs[@]}"
+}
+
 # With --pair-code, exchange the one-time code for a device row on the hub.
 # Failure never fails the install: the summary's pairing string is the
 # fallback, exactly like copying the URL/token by hand.
 register_with_hub() {
   [ "$MODE" = "node" ] && [ -n "$PAIR_CODE" ] || return 0
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim with the pairing code, this host's name, $DEVICE_URL, sandbox policy, and the API token"
+    if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
+      log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim (transport=tunnel) and save mode-600 $TUNNEL_KEY_FILE + $TUNNEL_ENV_FILE"
+    else
+      log "[dry-run] POST $PAIR_HUB_URL/api/pair/claim with the pairing code, this host's name, $DEVICE_URL, sandbox policy, and the API token"
+    fi
     return 0
   fi
   # A service that did not start was never checked, so its key may not be the one in use.
@@ -3309,9 +3522,30 @@ register_with_hub() {
     warn "not pairing: Open Terminal was not started. Start it, then paste the pairing string from the summary into the hub's Devices panel."
     return 0
   fi
-  local payload
+  local payload resp_file
+  resp_file="$TMP_DIR/pair-claim-response.json"
+  if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
+    payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)}"
+    if emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' -d "$payload" -o "$resp_file" 2>/dev/null; then
+      local claimed_id claimed_tok node_exec
+      node_exec="${NODE_BIN:-$(command -v node || true)}"
+      claimed_id="$("$node_exec" -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(d.deviceId||""));' "$resp_file" 2>/dev/null || true)"
+      claimed_tok="$("$node_exec" -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(d.tunnelToken||""));' "$resp_file" 2>/dev/null || true)"
+      rm -f "$resp_file"
+      if [ -n "$claimed_id" ] && [ -n "$claimed_tok" ]; then
+        write_tunnel_credentials "$claimed_id" "$claimed_tok"
+        install_services
+        PAIRED=1
+        log "Paired with $PAIR_HUB_URL (outbound tunnel) — this device now appears in the hub's Devices panel as \"$(node_display_name)\"."
+        return 0
+      fi
+    fi
+    rm -f "$resp_file"
+    warn "could not pair with $PAIR_HUB_URL in tunnel mode (unreachable from here, or the code expired)."
+    return 0
+  fi
   payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
-  if curl -fsS -m 20 -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' -d "$payload" >/dev/null 2>&1; then
+  if emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' -d "$payload" >/dev/null 2>&1; then
     PAIRED=1
     log "Paired with $PAIR_HUB_URL — this device now appears in the hub's Devices panel as \"$(node_display_name)\"."
   else
@@ -3349,6 +3583,7 @@ main() {
   install_open_terminal
   ensure_opencode
   ensure_agents
+  ensure_node_tunnel_client
   ensure_api_key
   if [ "$MODE" = "hub" ]; then
     ensure_hub_secrets
@@ -3356,6 +3591,9 @@ main() {
   build_service_path
   resolve_urls
   write_configs
+  if [ "$MODE" = "node" ] && [ "$EFFECTIVE_TRANSPORT" = "tunnel" ] && [ -n "$TUNNEL_DEVICE_ID" ] && [ -n "$TUNNEL_TOKEN" ]; then
+    write_tunnel_credentials "$TUNNEL_DEVICE_ID" "$TUNNEL_TOKEN"
+  fi
   prepare_logs
   install_services
   probe_services
