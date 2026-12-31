@@ -81,8 +81,11 @@ function isNonPublicIpv4(ip: number): boolean {
     inCidr(ip, 169, 254, 0, 0, 16) ||
     inCidr(ip, 172, 16, 0, 0, 12) ||
     inCidr(ip, 192, 0, 0, 0, 24) ||
+    inCidr(ip, 192, 0, 2, 0, 24) ||
     inCidr(ip, 192, 168, 0, 0, 16) ||
     inCidr(ip, 198, 18, 0, 0, 15) ||
+    inCidr(ip, 198, 51, 100, 0, 24) ||
+    inCidr(ip, 203, 0, 113, 0, 24) ||
     inCidr(ip, 224, 0, 0, 0, 4) ||
     inCidr(ip, 240, 0, 0, 0, 4)
   )

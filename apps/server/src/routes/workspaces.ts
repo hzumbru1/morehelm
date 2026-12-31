@@ -702,7 +702,7 @@ export function registerWorkspaceRoutes(
           reply,
           openChamberSessionCookieName(row.https_port),
           sessionToken,
-          isSessionCookieSecure(env),
+          isSessionCookieSecure(env, request),
         )
         return reply.code(302).header('location', row.url).send()
       } catch (err) {

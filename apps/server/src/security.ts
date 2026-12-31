@@ -228,14 +228,15 @@ export function ensureCsrfToken(request: FastifyRequest, reply: FastifyReply): s
   }
 
   const token = randomBytes(32).toString('base64url')
-  setCsrfCookie(reply, token)
+  setCsrfCookie(reply, token, request)
   issuedTokens.set(request, token)
   return token
 }
 
 /** `Set-Cookie` for the CSRF token (plugin or plain header, like the session cookie). */
-function setCsrfCookie(reply: FastifyReply, token: string): void {
-  const secure = isSessionCookieSecure()
+function setCsrfCookie(reply: FastifyReply, token: string, request?: FastifyRequest): void {
+  const effectiveRequest = request ?? (reply as Partial<FastifyReply>).request
+  const secure = isSessionCookieSecure(process.env, effectiveRequest)
   const cookieReply = reply as FastifyReply & {
     setCookie?: (name: string, value: string, options: Record<string, unknown>) => unknown
   }
@@ -249,18 +250,18 @@ function setCsrfCookie(reply: FastifyReply, token: string): void {
     })
     return
   }
-  reply.header('set-cookie', serializeCsrfCookie(token))
+  reply.header('set-cookie', serializeCsrfCookie(token, effectiveRequest))
 }
 
 /** Cookie `Set-Cookie` value for a CSRF token. */
-export function serializeCsrfCookie(token: string): string {
+export function serializeCsrfCookie(token: string, request?: FastifyRequest): string {
   const parts = [
     `${CSRF_COOKIE}=${token}`,
     'Path=/',
     'SameSite=Lax',
     `Max-Age=${SESSION_TTL_SECONDS}`,
   ]
-  if (isSessionCookieSecure()) parts.push('Secure')
+  if (isSessionCookieSecure(process.env, request)) parts.push('Secure')
   return parts.join('; ')
 }
 

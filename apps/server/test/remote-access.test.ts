@@ -9,9 +9,12 @@
  *      and secret-free audit events
  */
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { randomBytes } from 'node:crypto'
-import type { FastifyInstance } from 'fastify'
+import { fileURLToPath } from 'node:url'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../src/app.js'
 import { resolveHubOrigin } from '../src/routes/chat.js'
@@ -27,9 +30,10 @@ import {
   loadRemoteAccessConfig,
   readSettingJson,
   resolveInstanceSecretKey,
+  saveInstanceSettings,
   saveRemoteAccessConfig,
 } from '../src/settings.js'
-import { isSessionCookieSecure } from '../src/tenancy.js'
+import { isRequestToHttpsOrigin, isSessionCookieSecure } from '../src/tenancy.js'
 import { resolveVapidSubject } from '../src/notifications.js'
 import {
   getEffectivePublicUrl,
@@ -853,5 +857,524 @@ describe('Chat resolveHubOrigin runtime PUBLIC_URL override wiring', () => {
     setRuntimePublicUrlOverride(null)
     expect(resolveHubOrigin(baseEnv)).toBe('https://static.example.com')
     expect(resolveHubOrigin({ PORT: '9090' })).toBe('http://127.0.0.1:9090')
+  })
+})
+
+describe('v0.14.1 hardening fixes (#2, #3, #4, #8, #16, #17, #19)', () => {
+  let db: Db | undefined
+  let app: FastifyInstance | undefined
+  let savedKey: string | undefined
+  let savedPublicUrl: string | undefined
+  let savedCookieSecure: string | undefined
+
+  beforeEach(() => {
+    savedKey = process.env[INSTANCE_SECRET_KEY_ENV]
+    savedPublicUrl = process.env.PUBLIC_URL
+    savedCookieSecure = process.env.COOKIE_SECURE
+    process.env[INSTANCE_SECRET_KEY_ENV] = TEST_SECRET_KEY
+    delete process.env.PUBLIC_URL
+    delete process.env.COOKIE_SECURE
+    resetRateLimits()
+    setRuntimePublicUrlOverride(null)
+  })
+
+  afterEach(async () => {
+    setRuntimePublicUrlOverride(null)
+    const a = app
+    const d = db
+    app = undefined
+    db = undefined
+    if (a) await a.close()
+    if (d) await d.close()
+    if (savedKey === undefined) delete process.env[INSTANCE_SECRET_KEY_ENV]
+    else process.env[INSTANCE_SECRET_KEY_ENV] = savedKey
+    if (savedPublicUrl === undefined) delete process.env.PUBLIC_URL
+    else process.env.PUBLIC_URL = savedPublicUrl
+    if (savedCookieSecure === undefined) delete process.env.COOKIE_SECURE
+    else process.env.COOKIE_SECURE = savedCookieSecure
+  })
+
+  it('#19: rejects RFC 5737 TEST-NET CIDRs and scrubs padded JWT (=) tokens completely', () => {
+    const testNetUrls = [
+      'https://192.0.2.1',
+      'https://192.0.2.254',
+      'https://198.51.100.1',
+      'https://198.51.100.42',
+      'https://203.0.113.1',
+      'https://203.0.113.99',
+      'https://[::ffff:192.0.2.1]',
+      'https://[::ffff:198.51.100.42]',
+      'https://[::ffff:203.0.113.99]',
+    ]
+    for (const candidate of testNetUrls) {
+      expect(() => validateHttpsPublicOrigin(candidate), candidate).toThrow()
+    }
+
+    const paddedToken = 'eyJhIjoiYWJjZGVmIn0=='
+    const scrubbed = scrubRemoteAccessMessage(`tunnel failed token=${paddedToken} done`)
+    expect(scrubbed).toBe('tunnel failed token=[redacted-token] done')
+    expect(scrubbed).not.toContain('==')
+    expect(scrubbed).not.toContain('eyJh')
+  })
+
+  it('#2: org_oidc_settings.issuer alone does NOT satisfy mfaOrSsoReady; real instance OIDC (issuer+clientId) is required', async () => {
+    db = await createDb(':memory:')
+    const manager = createRemoteAccessManager(db, {
+      spawner: () => new FakeTunnelChild(),
+      existsFn: (p) => p === '/opt/homebrew/bin/cloudflared',
+      platform: 'darwin',
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+      commandRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+    app = buildApp(db, {
+      enforceLegalAcceptance: false,
+      remoteAccess: manager,
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+    await app.ready()
+
+    const { orgId, admin } = await seedAdminAndMember(db)
+
+    // Configure ONLY org_oidc_settings.issuer (an org issuer guard, NOT a working IdP).
+    await db.run(
+      `INSERT INTO org_oidc_settings (org_id, issuer, default_role, group_role_mapping_json, updated_at)
+       VALUES ($1, $2, NULL, NULL, $3)`,
+      [orgId, 'https://idp.example.com', nowIso()],
+    )
+
+    const statusWithOrgIssuerOnly = await app.inject({
+      method: 'GET',
+      url: '/api/admin/remote-access',
+      headers: { cookie: admin.cookie },
+    })
+    expect(statusWithOrgIssuerOnly.statusCode).toBe(200)
+    expect(statusWithOrgIssuerOnly.json().mfaOrSsoReady).toBe(false)
+
+    // Must still be blocked (409) without allowWithoutMfa!
+    const blocked = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/remote-access',
+      headers: { cookie: admin.cookie },
+      payload: {
+        mode: 'cloudflare_quick',
+        enabled: true,
+        password: TEST_PASSWORD,
+      },
+    })
+    expect(blocked.statusCode).toBe(409)
+
+    // Partial instance OIDC (issuer only, no clientId) is still NOT ready.
+    await saveInstanceSettings(db, { oidc: { issuer: 'https://idp.example.com' } })
+    const partialStatus = await app.inject({
+      method: 'GET',
+      url: '/api/admin/remote-access',
+      headers: { cookie: admin.cookie },
+    })
+    expect(partialStatus.json().mfaOrSsoReady).toBe(false)
+
+    // Complete instance OIDC (both issuer AND clientId) satisfies mfaOrSsoReady and unlocks PUT!
+    await saveInstanceSettings(db, {
+      oidc: { issuer: 'https://idp.example.com', clientId: 'morehelm-client' },
+    })
+    const readyStatus = await app.inject({
+      method: 'GET',
+      url: '/api/admin/remote-access',
+      headers: { cookie: admin.cookie },
+    })
+    expect(readyStatus.json().mfaOrSsoReady).toBe(true)
+
+    const allowed = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/remote-access',
+      headers: { cookie: admin.cookie },
+      payload: {
+        mode: 'cloudflare_quick',
+        enabled: true,
+        password: TEST_PASSWORD,
+      },
+    })
+    expect(allowed.statusCode).toBe(200)
+    expect(allowed.json().mfaOrSsoReady).toBe(true)
+  })
+
+  it('#3: per-request Secure cookies keep plain-HTTP loopback/LAN admins unlocked while live HTTPS tunnel stays Secure', async () => {
+    db = await createDb(':memory:')
+    app = buildApp(db, {
+      enforceLegalAcceptance: false,
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+    await app.ready()
+
+    await seedAdminAndMember(db)
+    process.env.PUBLIC_URL = 'http://127.0.0.1:8787'
+    setRuntimePublicUrlOverride('https://tunnel.example.com')
+
+    const readCookies = (header: string | string[] | undefined): string[] =>
+      Array.isArray(header) ? header : header ? [header] : []
+
+    // 1. Plain-HTTP loopback request -> CSRF & session cookies MUST NOT carry Secure!
+    const loopbackCsrf = await app.inject({
+      method: 'GET',
+      url: '/api/auth/csrf',
+      headers: { host: '127.0.0.1:8787' },
+    })
+    expect(loopbackCsrf.statusCode).toBe(200)
+    expect(readCookies(loopbackCsrf.headers['set-cookie']).join('\n')).not.toMatch(/;\s*Secure\b/i)
+
+    const loopbackLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { host: '127.0.0.1:8787' },
+      payload: { email: 'alice@example.com', password: TEST_PASSWORD },
+    })
+    expect(loopbackLogin.statusCode).toBe(200)
+    expect(readCookies(loopbackLogin.headers['set-cookie']).join('\n')).not.toMatch(/;\s*Secure\b/i)
+
+    // 2. Plain-HTTP LAN request -> CSRF & session cookies MUST NOT carry Secure!
+    const lanCsrf = await app.inject({
+      method: 'GET',
+      url: '/api/auth/csrf',
+      headers: { host: '192.168.1.50:8787' },
+    })
+    expect(lanCsrf.statusCode).toBe(200)
+    expect(readCookies(lanCsrf.headers['set-cookie']).join('\n')).not.toMatch(/;\s*Secure\b/i)
+
+    const lanLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { host: '192.168.1.50:8787' },
+      payload: { email: 'alice@example.com', password: TEST_PASSWORD },
+    })
+    expect(lanLogin.statusCode).toBe(200)
+    expect(readCookies(lanLogin.headers['set-cookie']).join('\n')).not.toMatch(/;\s*Secure\b/i)
+
+    // 3. Request arriving via the active HTTPS tunnel Host -> MUST carry Secure!
+    const tunnelCsrf = await app.inject({
+      method: 'GET',
+      url: '/api/auth/csrf',
+      headers: { host: 'tunnel.example.com' },
+    })
+    expect(tunnelCsrf.statusCode).toBe(200)
+    expect(readCookies(tunnelCsrf.headers['set-cookie']).join('\n')).toMatch(/;\s*Secure\b/i)
+
+    const tunnelLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { host: 'tunnel.example.com' },
+      payload: { email: 'alice@example.com', password: TEST_PASSWORD },
+    })
+    expect(tunnelLogin.statusCode).toBe(200)
+    expect(readCookies(tunnelLogin.headers['set-cookie']).join('\n')).toMatch(/;\s*Secure\b/i)
+
+    // 4. Plain-HTTP loopback logout clears cookies WITHOUT Secure while tunnel override is active.
+    const loopbackLogout = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: {
+        host: '127.0.0.1:8787',
+        cookie: 'oc_ui_session=abc',
+      },
+    })
+    expect(loopbackLogout.statusCode).toBe(200)
+    expect(readCookies(loopbackLogout.headers['set-cookie']).join('\n')).not.toMatch(/;\s*Secure\b/i)
+
+    // 5. Direct helper checks: protocol === 'https', host/port normalization, and COOKIE_SECURE=1.
+    const httpsReq = {
+      protocol: 'https',
+      host: '127.0.0.1:8787',
+      headers: { host: '127.0.0.1:8787' },
+    } as unknown as FastifyRequest
+    const httpLoopbackReq = {
+      protocol: 'http',
+      host: '127.0.0.1:8787',
+      headers: { host: '127.0.0.1:8787' },
+    } as unknown as FastifyRequest
+    const upperPort443Req = {
+      protocol: 'http',
+      host: 'TUNNEL.EXAMPLE.COM:443',
+      headers: { host: 'TUNNEL.EXAMPLE.COM:443' },
+    } as unknown as FastifyRequest
+    expect(isSessionCookieSecure(process.env, httpsReq)).toBe(true)
+    expect(isSessionCookieSecure(process.env, httpLoopbackReq)).toBe(false)
+    expect(isSessionCookieSecure(process.env, upperPort443Req)).toBe(true)
+    expect(isSessionCookieSecure({ ...process.env, COOKIE_SECURE: '1' }, httpLoopbackReq)).toBe(true)
+    expect(isRequestToHttpsOrigin(upperPort443Req, 'https://tunnel.example.com')).toBe(true)
+    expect(isRequestToHttpsOrigin(httpLoopbackReq, 'https://tunnel.example.com')).toBe(false)
+  })
+
+  it('#4: concurrent stop() during start() aborts cloudflared spawn and immediately tears down Tailscale Funnel', async () => {
+    db = await createDb(':memory:')
+
+    // 4a. cloudflare_quick: stop() arrives while detectCloudflared() is awaiting commandRunner -> 0 spawns!
+    let resolveDetect!: (val: { code: number; stdout: string; stderr: string }) => void
+    let detectStarted!: () => void
+    const detectEntered = new Promise<void>((r) => {
+      detectStarted = r
+    })
+    let detectCalls = 0
+    const cfSpawned: FakeTunnelChild[] = []
+    const cfManager = createRemoteAccessManager(db, {
+      spawner: () => {
+        const child = new FakeTunnelChild()
+        cfSpawned.push(child)
+        return child
+      },
+      existsFn: () => false,
+      platform: 'linux',
+      commandRunner: () => {
+        detectCalls += 1
+        if (detectCalls === 1) {
+          detectStarted()
+          return new Promise((resolve) => {
+            resolveDetect = resolve
+          })
+        }
+        return Promise.resolve({ code: 0, stdout: 'cloudflared version 2026.1.0', stderr: '' })
+      },
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+
+    await saveRemoteAccessConfig(db, {
+      mode: 'cloudflare_quick',
+      enabled: true,
+      allowWithoutMfa: true,
+    })
+    const startPromise = cfManager.start()
+    await detectEntered
+    await cfManager.stop()
+    resolveDetect({ code: 0, stdout: 'cloudflared version 2026.1.0', stderr: '' })
+    await startPromise
+    expect(cfSpawned).toHaveLength(0)
+    expect((await cfManager.getStatus(true)).state).toBe('stopped')
+    await cfManager.dispose()
+
+    // 4a-ii. cloudflare_named: stop() arrives while loadDecryptedCloudflareToken() is pending -> 0 spawns!
+    await saveRemoteAccessConfig(db, {
+      mode: 'cloudflare_named',
+      publicUrl: 'https://race.example.com',
+      cloudflareToken: FAKE_CF_TOKEN,
+      enabled: true,
+      allowWithoutMfa: true,
+    })
+    let tokenGateEnteredResolve!: () => void
+    const tokenGateEntered = new Promise<void>((r) => {
+      tokenGateEnteredResolve = r
+    })
+    let releaseTokenGate!: () => void
+    const tokenGateRelease = new Promise<void>((r) => {
+      releaseTokenGate = r
+    })
+    const origGet = db.get.bind(db)
+    let tokenReads = 0
+    const gatedDb: Db = {
+      ...db,
+      get: async <T = Record<string, unknown>>(sql: string, params?: unknown[]) => {
+        if (Array.isArray(params) && params[0] === SETTING_KEYS.remoteAccessCloudflareToken) {
+          tokenReads += 1
+          // 1st read is loadRemoteAccessConfig(); 2nd read is loadDecryptedCloudflareToken() after runGen is set.
+          if (tokenReads === 2) {
+            tokenGateEnteredResolve()
+            await tokenGateRelease
+          }
+        }
+        return origGet<T>(sql, params)
+      },
+    }
+    const namedSpawned: FakeTunnelChild[] = []
+    const namedManager = createRemoteAccessManager(gatedDb, {
+      spawner: () => {
+        const child = new FakeTunnelChild()
+        namedSpawned.push(child)
+        return child
+      },
+      existsFn: (p) => p === '/opt/homebrew/bin/cloudflared',
+      platform: 'darwin',
+      commandRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+    const namedStartPromise = namedManager.start()
+    await tokenGateEntered
+    await namedManager.stop()
+    releaseTokenGate()
+    await namedStartPromise
+    expect(namedSpawned).toHaveLength(0)
+    expect((await namedManager.getStatus(true)).state).toBe('stopped')
+    await namedManager.dispose()
+
+    // 4b. tailscale_funnel: stop() arrives while `tailscale funnel --bg` is in flight -> immediately runs `funnel --https=443 off`!
+    const tsCalls: string[] = []
+    let funnelBgEnteredResolve!: () => void
+    const funnelBgEntered = new Promise<void>((r) => {
+      funnelBgEnteredResolve = r
+    })
+    let resolveFunnelBg!: (val: { code: number; stdout: string; stderr: string }) => void
+    const tsManager = createRemoteAccessManager(db, {
+      existsFn: (p) => p === '/usr/bin/tailscale',
+      platform: 'linux',
+      env: { ...process.env, PORT: '8787' },
+      commandRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+      tailscaleRunner: async (_cmd, args) => {
+        const joined = args.join(' ')
+        tsCalls.push(joined)
+        if (args[0] === 'status') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              BackendState: 'Running',
+              Self: {
+                DNSName: 'hub.tailnet.ts.net.',
+                TailscaleIPs: ['100.64.0.1'],
+                CapMap: { https: [] },
+              },
+            }),
+            stderr: '',
+          }
+        }
+        if (args[0] === 'funnel' && args[1] === '--bg') {
+          funnelBgEnteredResolve()
+          return new Promise((resolve) => {
+            resolveFunnelBg = resolve
+          })
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    })
+
+    await saveRemoteAccessConfig(db, {
+      mode: 'tailscale_funnel',
+      enabled: true,
+      allowWithoutMfa: true,
+    })
+    const tsStartPromise = tsManager.start()
+    await funnelBgEntered
+    const stopPromise = tsManager.stop()
+    await stopPromise
+    const callsBeforeResolve = tsCalls.length
+    resolveFunnelBg({ code: 0, stdout: '', stderr: '' })
+    await tsStartPromise
+
+    // After `--bg` resolved post-stop, manager MUST immediately run `funnel --https=443 off`!
+    expect(tsCalls.slice(callsBeforeResolve)).toContain('funnel --https=443 off')
+    expect(getRuntimePublicUrlOverride()).toBeNull()
+    expect((await tsManager.getStatus(true)).state).toBe('stopped')
+    await tsManager.dispose()
+  })
+
+  it('#8 and #16: failed start rolls back enabled=false with secret-free failure audit, stop() clears lastError, and hints strip backticks', async () => {
+    db = await createDb(':memory:')
+
+    // #16: install hints have ZERO backticks on all platforms.
+    for (const plat of ['darwin', 'win32', 'linux'] as const) {
+      const m = createRemoteAccessManager(db, {
+        existsFn: () => false,
+        platform: plat,
+        commandRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+        tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+      })
+      const st = await m.getStatus(false)
+      expect(st.binaries.cloudflared.hint).not.toContain('`')
+      await m.dispose()
+    }
+
+    const manager = createRemoteAccessManager(db, {
+      existsFn: () => false,
+      platform: 'darwin',
+      commandRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+    app = buildApp(db, {
+      enforceLegalAcceptance: false,
+      remoteAccess: manager,
+      tailscaleRunner: async () => ({ code: 127, stdout: '', stderr: '' }),
+    })
+    await app.ready()
+
+    const { admin } = await seedAdminAndMember(db)
+
+    // #8a: PUT with enabled=true when cloudflared is missing -> 409, DB rolled back to enabled=false, failure audited!
+    const failedPut = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/remote-access',
+      headers: { cookie: admin.cookie },
+      payload: {
+        mode: 'cloudflare_named',
+        publicUrl: 'https://fail.example.com',
+        cloudflareToken: FAKE_CF_TOKEN,
+        enabled: true,
+        allowWithoutMfa: true,
+        password: TEST_PASSWORD,
+      },
+    })
+    expect(failedPut.statusCode).toBe(409)
+
+    const storedAfterPut = await loadRemoteAccessConfig(db)
+    expect(storedAfterPut.config.enabled).toBe(false)
+    expect(storedAfterPut.config.mode).toBe('cloudflare_named')
+    expect(storedAfterPut.hasCloudflareToken).toBe(true)
+
+    // Status currently has lastError populated from the failed start.
+    const statusErr = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/admin/remote-access',
+        headers: { cookie: admin.cookie },
+      })
+    ).json()
+    expect(statusErr.lastError).toBeTruthy()
+    expect(statusErr.lastError).not.toContain('`')
+
+    // #8b: POST /start on broken config -> 409, DB still rolled back to enabled=false, failure audited!
+    const failedStart = await app.inject({
+      method: 'POST',
+      url: '/api/admin/remote-access/start',
+      headers: { cookie: admin.cookie },
+      payload: { password: TEST_PASSWORD },
+    })
+    expect(failedStart.statusCode).toBe(409)
+    expect((await loadRemoteAccessConfig(db)).config.enabled).toBe(false)
+
+    // Verify failure audits recorded with outcome='failed' and ZERO leaked secrets!
+    const audits = await db.all<{ action: string; metadata_json: string | null }>(
+      `SELECT action, metadata_json FROM audit_events WHERE action IN ('remote_access.update', 'remote_access.start') ORDER BY created_at ASC`,
+    )
+    expect(audits.length).toBeGreaterThanOrEqual(2)
+    const parsedAudits = audits.map((a) => ({
+      action: a.action,
+      meta: a.metadata_json ? (JSON.parse(a.metadata_json) as Record<string, unknown>) : {},
+    }))
+    expect(
+      parsedAudits.some((a) => a.action === 'remote_access.update' && a.meta.outcome === 'failed'),
+    ).toBe(true)
+    expect(
+      parsedAudits.some((a) => a.action === 'remote_access.start' && a.meta.outcome === 'failed'),
+    ).toBe(true)
+    const serialized = JSON.stringify(audits)
+    expect(serialized).not.toContain(FAKE_CF_TOKEN)
+    expect(serialized).not.toContain(TEST_PASSWORD)
+    expect(serialized).not.toContain('eyJh')
+
+    // #16: stop() clears lastError back to null!
+    const stopRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/remote-access/stop',
+      headers: { cookie: admin.cookie },
+      payload: { password: TEST_PASSWORD },
+    })
+    expect(stopRes.statusCode).toBe(200)
+    expect(stopRes.json().lastError).toBeNull()
+    expect(stopRes.json().state).toBe('stopped')
+  })
+
+  it('#17: RemoteAccessPanel renders inline field errors for URL/token and scrolls errors into view', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const panelPath = resolve(here, '../../web/src/components/RemoteAccessPanel.tsx')
+    const src = readFileSync(panelPath, 'utf8')
+    expect(src).toContain('publicUrlError')
+    expect(src).toContain('tokenError')
+    expect(src).toContain('ui-field-error')
+    expect(src).toContain('remote-access-public-url-error')
+    expect(src).toContain('remote-access-cf-token-error')
+    expect(src).toContain('actionErrorRef')
+    expect(src).toContain('scrollIntoView')
   })
 })

@@ -61,6 +61,7 @@ import {
 } from '../oidc.js'
 import { ensureFirstInstanceAdmin } from '../settings.js'
 import { connectHubOpenTerminalDevice } from './devices.js'
+import { getRuntimePublicUrlOverride } from '../public-url.js'
 import { ensureCsrfToken } from '../security.js'
 import {
   AUTH_RATE_LIMIT_ROUTES,
@@ -73,6 +74,7 @@ import {
   ForbiddenError,
   HttpError,
   UnauthorizedError,
+  isRequestToHttpsOrigin,
   isSessionCookieSecure,
   readSessionToken,
   requireSession,
@@ -154,7 +156,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
         ).catch(() => null)
       }
       const token = await createSession(db, session.user.id)
-      attachSessionCookie(reply, token)
+      attachSessionCookie(reply, token, request)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -245,7 +247,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
         await auditFailedLogin(db, request, email)
         throw new UnauthorizedError('invalid email or password')
       }
-      attachSessionCookie(reply, token)
+      attachSessionCookie(reply, token, request)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -293,7 +295,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
         throw err
       }
 
-      attachSessionCookie(reply, accepted.sessionToken)
+      attachSessionCookie(reply, accepted.sessionToken, request)
       await writeAudit(db, {
         orgId: accepted.session.org.id,
         actorUserId: accepted.session.user.id,
@@ -327,7 +329,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
           ip: clientIp(request),
         })
       }
-      clearSessionCookie(reply)
+      clearSessionCookie(reply, request)
       clearOpenChamberCookies(request, reply)
       return reply.send({ ok: true })
     } catch (err) {
@@ -529,7 +531,7 @@ export function registerOidcRoutes(app: FastifyInstance, db: Db): void {
       // challenge instead of straight in.
       const token = await createSessionIfNoPendingRecovery(db, session.user.id, { totpEpoch: null, authMethod: 'oidc' })
       if (!token) return ssoFailure(reply, 'sso_recovery_pending')
-      attachSessionCookie(reply, token)
+      attachSessionCookie(reply, token, request)
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -681,7 +683,7 @@ export function registerOidcRoutes(app: FastifyInstance, db: Db): void {
         clearOidcTotpCookie(reply, request)
         throw new UnauthorizedError('two-factor challenge is no longer valid')
       }
-      attachSessionCookie(reply, sessionToken)
+      attachSessionCookie(reply, sessionToken, request)
       clearOidcTotpCookie(reply, request)
 
       const parsedMeta = parseChallengeMetadata(challenge.metadata_json)
@@ -720,7 +722,7 @@ function clearOpenChamberCookies(request: FastifyRequest, reply: FastifyReply): 
     if (name === 'oc_ui_session' || name.startsWith('oc_ui_session_')) names.add(name)
   }
 
-  const secure = isSessionCookieSecure()
+  const secure = isSessionCookieSecure(process.env, request)
   const cookieReply = reply as CookieCapableReply
   for (const name of names) {
     const options = {
@@ -968,10 +970,15 @@ function clearOidcBrowserCookie(
 
 /** HTTPS request, public URL, or registered callback => Secure cookie. */
 function isOidcCookieSecure(request: FastifyRequest, config: OidcConfig | null): boolean {
-  if (request.protocol === 'https' || isSessionCookieSecure()) return true
+  if (request.protocol === 'https' || isSessionCookieSecure(process.env, request)) return true
   if (!config) return false
   try {
-    return new URL(config.redirectUri).protocol === 'https:'
+    const redirect = new URL(config.redirectUri)
+    if (redirect.protocol !== 'https:') return false
+    if (getRuntimePublicUrlOverride() !== null) {
+      return isRequestToHttpsOrigin(request, redirect.origin)
+    }
+    return true
   } catch {
     return false
   }

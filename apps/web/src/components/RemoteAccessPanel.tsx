@@ -13,7 +13,7 @@
  * - Pure UI primitives from `apps/web/src/ui/` — zero hardcoded hex colors,
  *   zero inline `style={{}}`, zero raw HTML injection.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { safeHttpUrl } from '@morehelm/shared'
 import { ApiError, errorMessage } from '../api.js'
@@ -113,7 +113,41 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
   const [busyAction, setBusyAction] = useState<'save' | 'start' | 'stop' | null>(null)
   const [actionError, setActionError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
+  const [publicUrlError, setPublicUrlError] = useState('')
+  const [tokenError, setTokenError] = useState('')
   const [copiedUrl, setCopiedUrl] = useState(false)
+  const [errorFocusTarget, setErrorFocusTarget] = useState<{
+    kind: 'url' | 'token' | 'mfa' | 'reauth' | 'banner'
+    seq: number
+  } | null>(null)
+
+  const publicUrlInputRef = useRef<HTMLInputElement>(null)
+  const tokenInputRef = useRef<HTMLInputElement>(null)
+  const mfaSectionRef = useRef<HTMLDivElement>(null)
+  const actionErrorRef = useRef<HTMLDivElement>(null)
+
+  const queueErrorFocus = useCallback((kind: 'url' | 'token' | 'mfa' | 'reauth' | 'banner') => {
+    setErrorFocusTarget((prev) => ({ kind, seq: (prev?.seq ?? 0) + 1 }))
+  }, [])
+
+  useEffect(() => {
+    if (!errorFocusTarget) return
+    const target =
+      errorFocusTarget.kind === 'url'
+        ? publicUrlInputRef.current
+        : errorFocusTarget.kind === 'token'
+          ? tokenInputRef.current
+          : errorFocusTarget.kind === 'mfa'
+            ? mfaSectionRef.current
+            : errorFocusTarget.kind === 'reauth'
+              ? document.getElementById('remote-access-reauth-password')
+              : actionErrorRef.current
+    if (!target) return
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (typeof target.focus === 'function') {
+      target.focus({ preventScroll: true })
+    }
+  }, [errorFocusTarget])
 
   const syncDraftFromStatus = useCallback((next: RemoteAccessStatus) => {
     setMode(next.mode)
@@ -121,6 +155,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
     setAllowWithoutMfa(next.allowWithoutMfa)
     setCloudflareToken('')
     setClearSavedToken(false)
+    setPublicUrlError('')
+    setTokenError('')
   }, [])
 
   const fetchStatus = useCallback(
@@ -176,18 +212,51 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
     }
   }
 
-  function focusReauthIfNeeded(): void {
-    const el = document.getElementById('remote-access-reauth-password')
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      el.focus()
+  function validatePublicHttpsUrl(value: string): string {
+    try {
+      const parsed = new URL(value)
+      if (parsed.protocol !== 'https:') {
+        return 'Public URL must use https:// (for example https://ai.example.com).'
+      }
+      if ((parsed.pathname !== '' && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+        return 'Public URL must be an origin without a path, query, or hash.'
+      }
+      return ''
+    } catch {
+      return 'Enter a valid https:// public URL (for example https://ai.example.com).'
     }
+  }
+
+  function handleActionFailure(err: unknown, currentMode: RemoteAccessMode): void {
+    if (err instanceof ApiError && err.status === 403) {
+      onForbidden?.()
+      return
+    }
+    const msg = errorMessage(err)
+    setActionError(msg)
+    if (err instanceof ApiError && err.status === 401) {
+      queueErrorFocus('reauth')
+      return
+    }
+    if (currentMode === 'cloudflare_named' && /public\s*url|publicurl/i.test(msg)) {
+      setPublicUrlError(msg)
+      queueErrorFocus('url')
+      return
+    }
+    if (currentMode === 'cloudflare_named' && /tunnel\s*token|cloudflare\s*token/i.test(msg)) {
+      setTokenError(msg)
+      queueErrorFocus('token')
+      return
+    }
+    queueErrorFocus('banner')
   }
 
   async function handleSave(connectNow: boolean) {
     if (busyAction) return
     setActionError('')
     setActionNotice('')
+    setPublicUrlError('')
+    setTokenError('')
 
     const wantsEnable = connectNow && mode !== 'none'
     const trimmedUrl = publicUrl.trim()
@@ -196,13 +265,23 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
       ? trimmedToken.length > 0
       : trimmedToken.length > 0 || Boolean(status?.hasCloudflareToken)
 
-    if (wantsEnable && mode === 'cloudflare_named') {
-      if (!trimmedUrl || !trimmedUrl.startsWith('https://')) {
-        setActionError('Enter a valid https:// public URL for Cloudflare Named Tunnel.')
-        return
-      }
-      if (!effectiveHasToken) {
-        setActionError('Paste your Cloudflare tunnel token before starting Cloudflare Named Tunnel.')
+    if (mode === 'cloudflare_named') {
+      const urlErr =
+        wantsEnable && !trimmedUrl
+          ? 'Enter a valid https:// public URL for Cloudflare Named Tunnel.'
+          : trimmedUrl
+            ? validatePublicHttpsUrl(trimmedUrl)
+            : ''
+      const tokErr =
+        wantsEnable && !effectiveHasToken
+          ? 'Paste your Cloudflare tunnel token before starting Cloudflare Named Tunnel.'
+          : ''
+
+      if (urlErr || tokErr) {
+        setPublicUrlError(urlErr)
+        setTokenError(tokErr)
+        setActionError(urlErr || tokErr)
+        queueErrorFocus(urlErr ? 'url' : 'token')
         return
       }
     }
@@ -211,6 +290,7 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
       setActionError(
         'Enable 2FA/SSO first, or turn on the explicit acknowledgement below before exposing password-only login publicly.',
       )
+      queueErrorFocus('mfa')
       return
     }
 
@@ -245,14 +325,12 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
             : `Saved ${MODE_LABELS[next.mode]} configuration (currently stopped).`,
       )
     } catch (err: unknown) {
-      if (err instanceof ApiError && err.status === 403) {
-        onForbidden?.()
-        return
+      handleActionFailure(err, mode)
+      if (!(err instanceof ApiError && (err.status === 401 || err.status === 403))) {
+        void getRemoteAccessStatus()
+          .then((fresh) => setStatus(fresh))
+          .catch(() => undefined)
       }
-      if (err instanceof ApiError && err.status === 401) {
-        focusReauthIfNeeded()
-      }
-      setActionError(errorMessage(err))
     } finally {
       setBusyAction(null)
     }
@@ -262,6 +340,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
     if (busyAction) return
     setActionError('')
     setActionNotice('')
+    setPublicUrlError('')
+    setTokenError('')
     setBusyAction('start')
     try {
       const next = await startRemoteAccess(buildReauthPayload())
@@ -275,14 +355,12 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
           : `Starting ${MODE_LABELS[next.mode]}…`,
       )
     } catch (err: unknown) {
-      if (err instanceof ApiError && err.status === 403) {
-        onForbidden?.()
-        return
+      handleActionFailure(err, status?.mode ?? mode)
+      if (!(err instanceof ApiError && (err.status === 401 || err.status === 403))) {
+        void getRemoteAccessStatus()
+          .then((fresh) => setStatus(fresh))
+          .catch(() => undefined)
       }
-      if (err instanceof ApiError && err.status === 401) {
-        focusReauthIfNeeded()
-      }
-      setActionError(errorMessage(err))
     } finally {
       setBusyAction(null)
     }
@@ -292,6 +370,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
     if (busyAction) return
     setActionError('')
     setActionNotice('')
+    setPublicUrlError('')
+    setTokenError('')
     setBusyAction('stop')
     try {
       const next = await stopRemoteAccess(buildReauthPayload())
@@ -301,14 +381,7 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
       setReauthTotpCode('')
       setActionNotice('Remote access stopped.')
     } catch (err: unknown) {
-      if (err instanceof ApiError && err.status === 403) {
-        onForbidden?.()
-        return
-      }
-      if (err instanceof ApiError && err.status === 401) {
-        focusReauthIfNeeded()
-      }
-      setActionError(errorMessage(err))
+      handleActionFailure(err, status?.mode ?? mode)
     } finally {
       setBusyAction(null)
     }
@@ -449,7 +522,12 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
         </SectionCard>
       </div>
 
-      <form onSubmit={handleFormSubmit} className="settings-stack" aria-label="Remote access configuration">
+      <form
+        noValidate
+        onSubmit={handleFormSubmit}
+        className="settings-stack"
+        aria-label="Remote access configuration"
+      >
         <div id="remote-access-mode" className="settings-anchor">
           <SectionCard
             title="Choose remote ingress mode"
@@ -472,6 +550,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                   }
                   onClick={() => {
                     setMode('tailscale_funnel')
+                    setPublicUrlError('')
+                    setTokenError('')
                     setActionError('')
                   }}
                 >
@@ -499,6 +579,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                   }
                   onClick={() => {
                     setMode('cloudflare_named')
+                    setPublicUrlError('')
+                    setTokenError('')
                     setActionError('')
                   }}
                 >
@@ -526,6 +608,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                   }
                   onClick={() => {
                     setMode('cloudflare_quick')
+                    setPublicUrlError('')
+                    setTokenError('')
                     setActionError('')
                   }}
                 >
@@ -553,6 +637,8 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                   }
                   onClick={() => {
                     setMode('none')
+                    setPublicUrlError('')
+                    setTokenError('')
                     setActionError('')
                   }}
                 >
@@ -602,17 +688,26 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                   <div className="field">
                     <label htmlFor="remote-access-public-url">Public HTTPS URL</label>
                     <Input
+                      ref={publicUrlInputRef}
                       id="remote-access-public-url"
                       type="url"
                       placeholder="https://ai.example.com"
                       value={publicUrl}
                       autoComplete="off"
                       spellCheck={false}
+                      aria-invalid={Boolean(publicUrlError) || undefined}
+                      aria-describedby={publicUrlError ? 'remote-access-public-url-error' : undefined}
                       onChange={(event) => {
                         setPublicUrl(event.target.value)
+                        setPublicUrlError('')
                         setActionError('')
                       }}
                     />
+                    {publicUrlError ? (
+                      <p id="remote-access-public-url-error" className="ui-field-error" role="alert">
+                        {publicUrlError}
+                      </p>
+                    ) : null}
                     <span className="muted small">
                       Must match the hostname routed in Cloudflare Zero Trust → Networks → Tunnels.
                     </span>
@@ -630,6 +725,7 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                             onClick={() => {
                               setClearSavedToken(true)
                               setCloudflareToken('')
+                              setTokenError('')
                             }}
                           >
                             Clear saved token
@@ -641,7 +737,10 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => setClearSavedToken(false)}
+                            onClick={() => {
+                              setClearSavedToken(false)
+                              setTokenError('')
+                            }}
                           >
                             Keep saved token
                           </Button>
@@ -649,6 +748,7 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                       ) : null}
                     </div>
                     <Input
+                      ref={tokenInputRef}
                       id="remote-access-cf-token"
                       type="password"
                       placeholder={
@@ -659,12 +759,20 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
                       value={cloudflareToken}
                       autoComplete="new-password"
                       spellCheck={false}
+                      aria-invalid={Boolean(tokenError) || undefined}
+                      aria-describedby={tokenError ? 'remote-access-cf-token-error' : undefined}
                       onChange={(event) => {
                         setCloudflareToken(event.target.value)
                         if (event.target.value.trim().length > 0) setClearSavedToken(false)
+                        setTokenError('')
                         setActionError('')
                       }}
                     />
+                    {tokenError ? (
+                      <p id="remote-access-cf-token-error" className="ui-field-error" role="alert">
+                        {tokenError}
+                      </p>
+                    ) : null}
                     <span className="muted small">
                       Encrypted at rest with AES-256-GCM and passed to <code>cloudflared</code> only
                       via environment variable (never in process arguments or logs).
@@ -691,7 +799,12 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
         </div>
 
         {mode !== 'none' ? (
-          <div id="remote-access-security" className="settings-anchor">
+          <div
+            id="remote-access-security"
+            ref={mfaSectionRef}
+            tabIndex={-1}
+            className="settings-anchor"
+          >
             <SectionCard
               title="Public exposure safety check"
               description="Protect sign-in before making your hub reachable from the public internet."
@@ -745,9 +858,11 @@ export function RemoteAccessPanel({ refreshKey = 0, onForbidden }: RemoteAccessP
             />
 
             {actionError ? (
-              <Banner tone="danger" role="alert">
-                {actionError}
-              </Banner>
+              <div ref={actionErrorRef} tabIndex={-1}>
+                <Banner tone="danger" role="alert">
+                  {actionError}
+                </Banner>
+              </div>
             ) : null}
             {actionNotice ? <Banner tone="ok">{actionNotice}</Banner> : null}
 

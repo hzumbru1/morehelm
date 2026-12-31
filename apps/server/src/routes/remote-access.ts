@@ -9,17 +9,16 @@
  * Security invariants:
  * - Cloudflare tunnel tokens are write-only, sealed with AES-256-GCM v2 AAD,
  *   never returned in API responses, and never written to audit metadata.
- * - Enabling any public ingress mode requires OIDC SSO (instance or org) OR
- *   verified TOTP 2FA on the acting admin account, unless `allowWithoutMfa: true`
- *   is explicitly acknowledged.
+ * - Enabling any public ingress mode requires real instance OIDC SSO (issuer +
+ *   clientId) OR verified TOTP 2FA on the acting admin account, unless
+ *   `allowWithoutMfa: true` is explicitly acknowledged.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { SessionUser } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { enforceAdminReauthRateLimit, requireFreshReauthentication } from '../fresh-reauth.js'
-import { loadOrgOidcSettings } from '../org-oidc.js'
-import type { RemoteAccessManager } from '../remote-access.js'
+import { scrubRemoteAccessMessage, type RemoteAccessManager } from '../remote-access.js'
 import {
   SettingsValidationError,
   loadInstanceSettings,
@@ -99,15 +98,15 @@ function parseRemoteAccessPatch(body: Record<string, unknown>): RemoteAccessConf
 }
 
 async function computeMfaOrSsoReady(db: Db, session: SessionUser): Promise<boolean> {
-  const [instanceSettings, orgOidc, totpRow] = await Promise.all([
+  const [instanceSettings, totpRow] = await Promise.all([
     loadInstanceSettings(db),
-    loadOrgOidcSettings(db, session.org.id),
     getUserTotpRow(db, session.user.id),
   ])
-  const instanceOidcReady = Boolean(instanceSettings.oidc.issuer && instanceSettings.oidc.clientId)
-  const orgOidcReady = Boolean(orgOidc.issuer)
+  const instanceOidcReady = Boolean(
+    instanceSettings.oidc.issuer?.trim() && instanceSettings.oidc.clientId?.trim(),
+  )
   const adminTotpReady = Boolean(totpRow && totpRow.enabled !== 0)
-  return instanceOidcReady || orgOidcReady || adminTotpReady
+  return instanceOidcReady || adminTotpReady
 }
 
 export function registerRemoteAccessRoutes(
@@ -181,7 +180,35 @@ export function registerRemoteAccessRoutes(
       })
 
       if (saved.config.enabled && saved.config.mode !== 'none') {
-        await manager.applyConfigAndStart()
+        try {
+          await manager.applyConfigAndStart()
+        } catch (startErr) {
+          await saveRemoteAccessConfig(db, { enabled: false }).catch(() => undefined)
+          const safeError = scrubRemoteAccessMessage(
+            startErr instanceof Error ? startErr.message : 'Failed to start remote access tunnel.',
+          )
+          await writeAudit(db, {
+            orgId: session.org.id,
+            actorUserId: session.user.id,
+            action: AUDIT_ACTIONS.remoteAccessUpdate,
+            targetType: 'instance_settings',
+            metadata: {
+              outcome: 'failed',
+              mode: saved.config.mode,
+              enabled: false,
+              configuredPublicUrl: saved.config.publicUrl ?? null,
+              hasCloudflareToken: saved.hasCloudflareToken,
+              allowWithoutMfa: Boolean(saved.config.allowWithoutMfa),
+              tokenUpdated:
+                typeof patch.cloudflareToken === 'string' &&
+                patch.cloudflareToken.trim().length > 0,
+              tokenCleared: patch.cloudflareToken === null,
+              error: safeError,
+            },
+            ip: clientIp(request),
+          }).catch(() => undefined)
+          throw startErr
+        }
       } else {
         await manager.stop()
       }
@@ -235,7 +262,28 @@ export function registerRemoteAccessRoutes(
       if (!stored.config.enabled) {
         await saveRemoteAccessConfig(db, { enabled: true })
       }
-      await manager.start()
+      try {
+        await manager.start()
+      } catch (startErr) {
+        await saveRemoteAccessConfig(db, { enabled: false }).catch(() => undefined)
+        const safeError = scrubRemoteAccessMessage(
+          startErr instanceof Error ? startErr.message : 'Failed to start remote access tunnel.',
+        )
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.remoteAccessStart,
+          targetType: 'instance_settings',
+          metadata: {
+            outcome: 'failed',
+            mode: stored.config.mode,
+            enabled: false,
+            error: safeError,
+          },
+          ip: clientIp(request),
+        }).catch(() => undefined)
+        throw startErr
+      }
       const status = await manager.getStatus(mfaOrSsoReady)
 
       await writeAudit(db, {
