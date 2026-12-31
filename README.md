@@ -2,41 +2,40 @@
 
 [![CI](https://github.com/hzumbru1/morehelm/actions/workflows/ci.yml/badge.svg)](https://github.com/hzumbru1/morehelm/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/hzumbru1/morehelm?include_prereleases&label=Release&color=22c55e)](https://github.com/hzumbru1/morehelm/releases/latest)
-[![Status: Early Alpha](https://img.shields.io/badge/Status-Early_Alpha-f59e0b)](#early-alpha-status)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
 
-[![HexOS compatible](https://img.shields.io/badge/HexOS-Compatible-0ea5e9)](docs/hexos.md)
-[![TrueNAS SCALE compatible](https://img.shields.io/badge/TrueNAS_SCALE-Compatible-0095d5?logo=truenas&logoColor=white)](docs/hexos.md)
+[![Local models: Unsloth, Ollama, LM Studio and vLLM](https://img.shields.io/badge/Local_models-Unsloth_%7C_Ollama_%7C_LM_Studio_%7C_vLLM-7c3aed)](docs/providers-models.md)
+[![HexOS & TrueNAS SCALE](https://img.shields.io/badge/HexOS_%7C_TrueNAS_SCALE-Compatible-0ea5e9)](docs/hexos.md)
 [![Docker: amd64 and arm64](https://img.shields.io/badge/Docker-amd64_%7C_arm64-2496ed?logo=docker&logoColor=white)](docs/docker.md)
 [![Desktop app: macOS, Windows and Linux](https://img.shields.io/badge/Desktop_app-macOS_%7C_Windows_%7C_Linux-6366f1)](https://github.com/hzumbru1/morehelm/releases/latest)
-
-[![Agent: OpenCode](https://img.shields.io/badge/Agent-OpenCode-111827)](https://opencode.ai)
-[![Local models: Ollama, LM Studio, vLLM and Unsloth](https://img.shields.io/badge/Local_models-Ollama_%7C_LM_Studio_%7C_vLLM_%7C_Unsloth-7c3aed)](docs/providers-models.md)
 [![Sign-in: OIDC, SCIM 2.0 and 2FA](https://img.shields.io/badge/Sign--in-OIDC_%7C_SCIM_2.0_%7C_2FA-16a34a)](docs/guides/04-enterprise-security-sso-scim-2fa.md)
 
-**Run AI coding agents on all your computers from one place, using your own local models or a cloud provider.**
+**Self-hosted multi-user AI agent hub for all your computers — local models (Unsloth, Ollama, LM Studio, vLLM), live desktop & terminal control, collaborative docs/sheets/3D CAD, and zero-VPN tunnels.**
 
-MoreHelm is a self-hosted hub. Install it on one machine, pair your other computers, then chat with [OpenCode](https://opencode.ai) agents that work on any of them. Use it from a browser, your phone, or the desktop app.
-On your own computers a chat can also run [Claude or Codex](docs/claude-codex.md), on your own sign-in.
-
-MoreHelm was called Overseeker until version 0.7.0. If you installed it then, see [how to move](docs/renamed-from-overseeker.md).
+Install MoreHelm on one machine (Docker, HexOS/TrueNAS, or native macOS/Linux/Windows), pair your workstations, and drive [OpenCode](https://opencode.ai) — plus your own [Claude, Codex, or Gemini](docs/claude-codex.md) sign-ins — from any browser, phone, or the native desktop app.
 
 ![MoreHelm chat workspace, with pickers for the computer, model and mode](docs/guides/images/04-chat-workspace.png)
 
-<a id="early-alpha-status"></a>
+## Why MoreHelm?
 
-> [!WARNING]
-> **Early alpha.** Expect rough edges and breaking changes. Back up before upgrading, and don't rely on it for critical work yet. Bug reports and ideas are very welcome.
+| Capability | MoreHelm | Open WebUI | Claude Desktop | OpenClaw |
+| --- | :---: | :---: | :---: | :---: |
+| Self-hosted & Apache-2.0 open source | Yes | Yes | No | Yes |
+| Multi-user accounts + per-user device isolation | Yes | Chat only | Single-user | Single-user |
+| Cross-OS computer control (shell, files, diffs, GUI desktop) | Yes | No | Local only | Local only |
+| Built-in ephemeral Agent Browser + human takeover | Yes | No | Partial | Partial |
+| Local model hub (Unsloth, Ollama, LM Studio, vLLM shared across PCs) | Yes | Yes | No | Local only |
+| Collaborative Docs, Sheets (`.xlsx`), Slides & Parametric 3D CAD | Yes | No | Artifacts (single-user) | No |
+| Zero-VPN outbound tunnels (Cloudflare Tunnel / Tailscale, no open ports) | Yes | Manual proxy | Cloud-hosted | Manual |
+| Enterprise OIDC SSO, SCIM 2.0, TOTP 2FA, quotas & audit logs | Yes | Partial | Paid Enterprise | No |
 
 ## What you can do
 
-- **Work on any computer.** Pair macOS, Linux and Windows machines, and pick which one the agent uses for each chat.
-- **Use your own models.** Connect Ollama, LM Studio, Unsloth Studio, vLLM or any OpenAI-compatible server, and share one computer's models with the rest.
-- **See and steer the work.** Terminal, files, diffs, browser and live remote desktop sit next to the chat. You can approve or deny what the agent asks to do.
-- **Share it.** Give family or teammates their own accounts, with private or shared projects, artifacts, skills and MCP servers.
-- **Automate it.** Schedule tasks, run multi-source research, and connect other tools.
-
-For organizations, there is also OIDC single sign-on, SCIM, two-factor sign-in, usage quotas, retention and audit logs. See the [security guide](docs/guides/04-enterprise-security-sso-scim-2fa.md).
+- **Run your own local models everywhere.** Point MoreHelm at **Unsloth Studio**, **Ollama**, **LM Studio**, **vLLM**, or any OpenAI-compatible server on your GPU rig and share those models across every laptop and phone in your workspace.
+- **Control any paired computer safely.** Pair macOS, Windows, and Linux machines — optionally sandboxed to a single folder — and watch live terminal output, files, git diffs, built-in Agent Browser sessions (with one-click human takeover), and Live Desktop streams right beside your chat.
+- **Pair with zero client VPN or open firewall ports.** Connect workstations out to your hub over HTTPS using **Outbound Reverse Tunnels** (rides straight through Cloudflare Tunnel & Cloudflare Access Service Tokens, or Tailscale/LAN).
+- **Co-edit rich artifacts with teammates and AI.** Work together live on formatted Documents (`.docx`/PDF), multi-sheet Spreadsheets (`.xlsx` with live formulas), Slides (`.pptx`), interactive HTML apps, and Parametric 3D CAD (`STEP`/`GLB`/`STL`/`3MF`) with inline `@ai` comments and 1-click undo checkpoints.
+- **Share with family or a team.** Give everyone their own private account, devices, and memories — or share projects, skills, one-click OAuth/MCP servers, and scheduled automations, backed by OIDC SSO, SCIM 2.0, TOTP 2FA, quotas, and audit logs.
 
 ## Try it
 
@@ -56,9 +55,11 @@ docker run -d --name morehelm --init --restart unless-stopped \
 
 Open <http://127.0.0.1:8787> and create the first account. It becomes the owner, and sign-ups close after that.
 
+*Note: MoreHelm is under active development — back up `morehelm.env` and your database before upgrading. (Previously named Overseeker before v0.7.0 — see [how to move](docs/renamed-from-overseeker.md).)*
+
 **Next, connect a computer.** Agents run on paired computers, not inside the container. Go to **Devices → Add device → Create pairing code** and run the command it shows on that computer.
 
-This quick start is only reachable from the machine it runs on. To pair other computers, first give the hub an address they can reach, such as one from [Tailscale or a Cloudflare Tunnel](docs/docker.md#remote-access-tailscale-or-cloudflare-tunnel), and set `PUBLIC_URL` to it. To pair the same computer that runs the container, read [these notes](docs/docker.md#first-run) first.
+To reach your hub from a phone or pair remote PCs without a VPN on client devices, enable **Cloudflare Tunnel** (or **Tailscale Funnel**) under **Admin → Remote access**, or set `PUBLIC_URL` in Docker ([see guide](docs/docker.md#remote-access-tailscale-or-cloudflare-tunnel)). To pair the same machine running the container, read [these notes](docs/docker.md#first-run) first.
 
 ### Other ways to install
 
@@ -66,18 +67,18 @@ This quick start is only reachable from the machine it runs on. To pair other co
 | --- | --- | --- |
 | Docker Compose with PostgreSQL | A long-running server or a team | [docs/docker.md](docs/docker.md) |
 | HexOS or TrueNAS SCALE | A home server or NAS | [docs/hexos.md](docs/hexos.md) |
-| UGREEN NAS (not tested on one yet) | A home server or NAS | [docs/ugreen.md](docs/ugreen.md) |
+| UGREEN NAS (community guide) | A home server or NAS | [docs/ugreen.md](docs/ugreen.md) |
 | Installer without Docker or `sudo` | macOS, Linux or Windows | [scripts/install](scripts/install/README.md) |
-| Desktop app | Connecting to a hub you already run | [Releases](https://github.com/hzumbru1/morehelm/releases/latest) |
+| Native Desktop app | Connecting to a hub you already run | [Releases](https://github.com/hzumbru1/morehelm/releases/latest) |
 
 ## Security
 
-MoreHelm lets AI agents use real computers, including their shells, files and desktops. Only pair computers you're comfortable giving an agent access to, and don't expose the hub to the internet without HTTPS and strong sign-in. Read [SECURITY.md](SECURITY.md) before going beyond a local trial.
+MoreHelm lets AI agents operate real computers, including their shells, files, browsers, and desktops. Only pair computers you're comfortable giving an agent access to, use folder sandboxing when appropriate, and require HTTPS + 2FA/SSO before exposing a hub externally. Read [SECURITY.md](SECURITY.md) before going beyond a local trial.
 
 ## Documentation
 
 - [Illustrated guides](docs/guides/README.md): setup, chat, MCP servers, skills and security
-- [Add computers](docs/add-computers.md) and [connect models](docs/providers-models.md)
+- [Add computers](docs/add-computers.md) and [connect local & cloud models](docs/providers-models.md)
 - [Back up and restore](docs/backup-restore.md) and [operations](docs/operations.md)
 - [Architecture](docs/architecture.md) and [design system](docs/DESIGN.md)
 - [Setup and troubleshooting playbook for AI assistants](docs/AGENT-SETUP-SECURITY-TROUBLESHOOT.md)
