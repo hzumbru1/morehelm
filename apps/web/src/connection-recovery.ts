@@ -34,15 +34,17 @@ export interface ConnectionResumedDetail {
   timestamp: number
 }
 
-export type HubConnectionStatus = 'connected' | 'reconnecting' | 'offline'
+export type HubHealthProbeResult = 'ok' | 'auth_required' | 'unreachable'
+
+export type HubConnectionStatus = 'connected' | 'reconnecting' | 'offline' | 'auth_required'
 
 export interface ConnectionRecoveryState {
   status: HubConnectionStatus
   reconnectAttempt: number
   lastWakeAt: number | null
   lastRecoveredAt: number | null
-  /** Run an immediate `/health` reachability check (resets pending backoff). */
-  checkNow: () => Promise<boolean>
+  /** Run an immediate `/api/health` reachability check (resets pending backoff). */
+  checkNow: () => Promise<HubHealthProbeResult>
 }
 
 export interface UseConnectionRecoveryOptions {
@@ -99,14 +101,16 @@ export function computeReconnectBackoffMs(
 
 /**
  * Lightweight `GET /api/health` reachability check bounded by a 2.5s AbortController timeout.
+ * Distinguishes HTTP 401/403 (`auth_required`) from network/5xx errors (`unreachable`) so
+ * expired reverse-proxy or Cloudflare Access sessions do not loop indefinitely.
  */
 export async function probeHubHealth(options: {
   fetchFn?: typeof fetch
   url?: string
   timeoutMs?: number
-} = {}): Promise<boolean> {
+} = {}): Promise<HubHealthProbeResult> {
   const fetchImpl = options.fetchFn ?? (typeof fetch === 'function' ? fetch : undefined)
-  if (!fetchImpl) return false
+  if (!fetchImpl) return 'unreachable'
   const url = options.url ?? HEALTH_CHECK_URL
   const timeoutMs = options.timeoutMs ?? HEALTH_CHECK_TIMEOUT_MS
   const controller = new AbortController()
@@ -118,11 +122,36 @@ export async function probeHubHealth(options: {
       credentials: 'same-origin',
       signal: controller.signal,
     })
-    return response.ok
+    if (response.ok) return 'ok'
+    if (response.status === 401 || response.status === 403) return 'auth_required'
+    return 'unreachable'
   } catch {
-    return false
+    return 'unreachable'
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** Pure next-state transition for a `/api/health` probe result. */
+export function nextRecoveryStateFromProbe(
+  result: HubHealthProbeResult,
+  currentAttempt: number,
+  isBrowserOffline: boolean,
+): {
+  status: HubConnectionStatus
+  nextAttempt: number
+  shouldRetry: boolean
+} {
+  if (result === 'ok') {
+    return { status: 'connected', nextAttempt: 0, shouldRetry: false }
+  }
+  if (result === 'auth_required') {
+    return { status: 'auth_required', nextAttempt: 0, shouldRetry: false }
+  }
+  return {
+    status: isBrowserOffline ? 'offline' : 'reconnecting',
+    nextAttempt: Math.max(0, Math.floor(currentAttempt)) + 1,
+    shouldRetry: true,
   }
 }
 
@@ -175,7 +204,7 @@ export function useConnectionRecovery(
   const statusRef = useRef<HubConnectionStatus>(status)
   statusRef.current = status
   const attemptRef = useRef(0)
-  const inFlightRef = useRef<Promise<boolean> | null>(null)
+  const inFlightRef = useRef<Promise<HubHealthProbeResult> | null>(null)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
@@ -188,20 +217,23 @@ export function useConnectionRecovery(
   }, [])
 
   const runProbe = useCallback(
-    async (reason: ConnectionResumeReason): Promise<boolean> => {
+    async (reason: ConnectionResumeReason): Promise<HubHealthProbeResult> => {
       if (inFlightRef.current) return inFlightRef.current
       clearRetryTimer()
 
-      const probe = (async () => {
-        const ok = await probeHubHealth({ url: healthUrl })
-        if (!mountedRef.current) return ok
-        if (ok) {
+      const probe = (async (): Promise<HubHealthProbeResult> => {
+        const result = await probeHubHealth({ url: healthUrl })
+        if (!mountedRef.current) return result
+        const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false
+        const transition = nextRecoveryStateFromProbe(result, attemptRef.current, isBrowserOffline)
+
+        if (result === 'ok') {
           const now = Date.now()
           const wasDown = statusRef.current !== 'connected'
-          attemptRef.current = 0
-          statusRef.current = 'connected'
-          setReconnectAttempt(0)
-          setStatus('connected')
+          attemptRef.current = transition.nextAttempt
+          statusRef.current = transition.status
+          setReconnectAttempt(transition.nextAttempt)
+          setStatus(transition.status)
           setLastRecoveredAt(now)
           if (reason === 'wake') setLastWakeAt(now)
           // Always notify on wake/online/visibility recovery or whenever recovering from an outage.
@@ -212,23 +244,22 @@ export function useConnectionRecovery(
               timestamp: now,
             })
           }
-          return true
+          return result
         }
 
-        const nextAttempt = attemptRef.current + 1
-        attemptRef.current = nextAttempt
-        const nextStatus: HubConnectionStatus =
-          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting'
-        statusRef.current = nextStatus
-        setReconnectAttempt(nextAttempt)
-        setStatus(nextStatus)
+        attemptRef.current = transition.nextAttempt
+        statusRef.current = transition.status
+        setReconnectAttempt(transition.nextAttempt)
+        setStatus(transition.status)
 
-        const delayMs = computeReconnectBackoffMs(nextAttempt - 1)
-        retryTimerRef.current = setTimeout(() => {
-          retryTimerRef.current = null
-          void runProbe('reconnect')
-        }, delayMs)
-        return false
+        if (transition.shouldRetry) {
+          const delayMs = computeReconnectBackoffMs(transition.nextAttempt - 1)
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null
+            void runProbe('reconnect')
+          }, delayMs)
+        }
+        return result
       })()
 
       inFlightRef.current = probe
@@ -259,13 +290,14 @@ export function useConnectionRecovery(
       const now = Date.now()
       const woke = detectWallClockWakeGap(lastTickMs, now)
       lastTickMs = now
-      if (woke) {
+      if (woke && statusRef.current !== 'auth_required') {
         setLastWakeAt(now)
         void runProbe('wake')
       }
     }, WALL_CLOCK_TICK_MS)
 
     const handleOnline = () => {
+      if (statusRef.current === 'auth_required') return
       attemptRef.current = 0
       setReconnectAttempt(0)
       statusRef.current = 'reconnecting'
@@ -274,6 +306,7 @@ export function useConnectionRecovery(
     }
 
     const handleOffline = () => {
+      if (statusRef.current === 'auth_required') return
       clearRetryTimer()
       statusRef.current = 'offline'
       setStatus('offline')
@@ -291,6 +324,10 @@ export function useConnectionRecovery(
         hiddenAtMs = now
         return
       }
+      if (statusRef.current === 'auth_required') {
+        hiddenAtMs = null
+        return
+      }
       const shouldResume = shouldResumeAfterHidden(hiddenAtMs, now) || statusRef.current !== 'connected'
       hiddenAtMs = null
       if (shouldResume) {
@@ -302,7 +339,7 @@ export function useConnectionRecovery(
       if (focusTimerRef.current !== null) clearTimeout(focusTimerRef.current)
       focusTimerRef.current = setTimeout(() => {
         focusTimerRef.current = null
-        if (statusRef.current !== 'connected') {
+        if (statusRef.current !== 'connected' && statusRef.current !== 'auth_required') {
           void runProbe('focus')
         }
       }, FOCUS_DEBOUNCE_MS)

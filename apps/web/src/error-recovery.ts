@@ -24,6 +24,10 @@ export interface ErrorRecoveryContext {
   deviceName?: string
   harness?: string
   model?: string
+  /** Whether the signed-in user can open Settings -> Providers & models (default true). */
+  canManageProviders?: boolean
+  /** Whether the signed-in user can open Settings -> Remote access (default true). */
+  canManageRemoteAccess?: boolean
 }
 
 export interface ActionableError {
@@ -136,16 +140,21 @@ export function classifyActionableError(
   const trimmed = rawError.trim()
   const normalized = normalizeWhitespace(trimmed)
   const deviceLabel = ctx.deviceName?.trim() || 'this computer'
+  const canManageProviders = ctx.canManageProviders !== false
+  const canManageRemoteAccess = ctx.canManageRemoteAccess !== false
 
   // 1. PUBLIC_URL / loopback misconfiguration
   if (isPublicUrlLoopbackError(normalized)) {
     return {
       tone: 'warn',
       title: 'Remote hub address cannot be reached by other computers.',
-      detail:
-        'Your hub URL currently points to localhost/loopback. Configure a reachable address or Tailscale URL in Remote Access, then retry.',
-      primaryAction: { kind: 'open_remote_access', label: 'Open Remote Access' },
-      secondaryAction: { kind: 'retry', label: 'Retry' },
+      detail: canManageRemoteAccess
+        ? 'Your hub URL currently points to localhost/loopback. Configure a reachable address or Tailscale URL in Remote Access, then retry.'
+        : 'Your hub URL currently points to localhost/loopback. Ask a server admin to configure a reachable address or Tailscale URL in Remote Access, then retry.',
+      primaryAction: canManageRemoteAccess
+        ? { kind: 'open_remote_access', label: 'Open Remote Access' }
+        : { kind: 'retry', label: 'Retry' },
+      ...(canManageRemoteAccess ? { secondaryAction: { kind: 'retry' as const, label: 'Retry' } } : {}),
       technicalDetails: trimmed,
     }
   }
@@ -158,9 +167,11 @@ export function classifyActionableError(
     return {
       tone: 'warn',
       title: "This local model isn't loaded right now.",
-      detail: `Load the model in Ollama, LM Studio, or Unsloth on ${deviceLabel}, or switch to another available model before retrying.`,
+      detail: canManageProviders
+        ? `Load the model in Ollama, LM Studio, or Unsloth on ${deviceLabel}, or switch to another available model before retrying.`
+        : `Load the model in Ollama, LM Studio, or Unsloth on ${deviceLabel}, switch to another available model, or ask a workspace admin to check Providers & models.`,
       primaryAction: { kind: 'retry', label: 'Retry' },
-      secondaryAction: { kind: 'open_models', label: 'Check Models' },
+      ...(canManageProviders ? { secondaryAction: { kind: 'open_models' as const, label: 'Check Models' } } : {}),
       technicalDetails: trimmed,
     }
   }
@@ -190,10 +201,13 @@ export function classifyActionableError(
     return {
       tone: 'danger',
       title: `${agentLabel} returned an error or isn't signed in on ${deviceLabel}.`,
-      detail:
-        'Check your CLI subscription sign-in on this computer in Subscriptions, then retry your message.',
-      primaryAction: { kind: 'open_subscriptions', label: 'Open Subscriptions' },
-      secondaryAction: { kind: 'retry', label: 'Retry' },
+      detail: canManageProviders
+        ? 'Check your CLI subscription sign-in on this computer in Subscriptions, then retry your message.'
+        : 'Check your CLI subscription sign-in on this computer, or ask a workspace admin to check Providers & models, then retry your message.',
+      primaryAction: canManageProviders
+        ? { kind: 'open_subscriptions', label: 'Open Subscriptions' }
+        : { kind: 'retry', label: 'Retry' },
+      ...(canManageProviders ? { secondaryAction: { kind: 'retry' as const, label: 'Retry' } } : {}),
       technicalDetails: trimmed,
     }
   }

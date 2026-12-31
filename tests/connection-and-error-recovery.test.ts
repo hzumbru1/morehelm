@@ -13,6 +13,7 @@ import {
   computeReconnectBackoffMs,
   detectWallClockWakeGap,
   dispatchConnectionResumed,
+  nextRecoveryStateFromProbe,
   onConnectionResumed,
   probeHubHealth,
   shouldResumeAfterHidden,
@@ -76,7 +77,7 @@ test('computeReconnectBackoffMs follows 1s -> 2s -> 4s -> 8s -> 15s cap with jit
   assert.ok(computeReconnectBackoffMs(10, () => 1) <= 15_000, 'capped backoff must never exceed 15s')
 })
 
-test('probeHubHealth probes /api/health with timeout and returns boolean reachability', async () => {
+test('probeHubHealth returns structured ok / auth_required / unreachable results and stops retrying on 401/403', async () => {
   let seenUrl = ''
   const ok = await probeHubHealth({
     fetchFn: (async (input: RequestInfo | URL) => {
@@ -84,20 +85,30 @@ test('probeHubHealth probes /api/health with timeout and returns boolean reachab
       return new Response('{"ok":true}', { status: 200 })
     }) as typeof fetch,
   })
-  assert.equal(ok, true)
+  assert.equal(ok, 'ok')
   assert.equal(seenUrl, '/api/health')
+
+  const unauthorized = await probeHubHealth({
+    fetchFn: (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
+  })
+  assert.equal(unauthorized, 'auth_required')
+
+  const forbidden = await probeHubHealth({
+    fetchFn: (async () => new Response('forbidden', { status: 403 })) as typeof fetch,
+  })
+  assert.equal(forbidden, 'auth_required')
 
   const badStatus = await probeHubHealth({
     fetchFn: (async () => new Response('down', { status: 503 })) as typeof fetch,
   })
-  assert.equal(badStatus, false)
+  assert.equal(badStatus, 'unreachable')
 
   const networkError = await probeHubHealth({
     fetchFn: (async () => {
       throw new TypeError('fetch failed')
     }) as typeof fetch,
   })
-  assert.equal(networkError, false)
+  assert.equal(networkError, 'unreachable')
 
   const timedOut = await probeHubHealth({
     timeoutMs: 30,
@@ -108,7 +119,29 @@ test('probeHubHealth probes /api/health with timeout and returns boolean reachab
         })
       })) as typeof fetch,
   })
-  assert.equal(timedOut, false)
+  assert.equal(timedOut, 'unreachable')
+
+  // State machine must stop automatic backoff loops on auth_required (401/403).
+  assert.deepEqual(nextRecoveryStateFromProbe('ok', 3, false), {
+    status: 'connected',
+    nextAttempt: 0,
+    shouldRetry: false,
+  })
+  assert.deepEqual(nextRecoveryStateFromProbe('auth_required', 2, false), {
+    status: 'auth_required',
+    nextAttempt: 0,
+    shouldRetry: false,
+  })
+  assert.deepEqual(nextRecoveryStateFromProbe('unreachable', 0, false), {
+    status: 'reconnecting',
+    nextAttempt: 1,
+    shouldRetry: true,
+  })
+  assert.deepEqual(nextRecoveryStateFromProbe('unreachable', 1, true), {
+    status: 'offline',
+    nextAttempt: 2,
+    shouldRetry: true,
+  })
 })
 
 test('dispatchConnectionResumed and onConnectionResumed deliver typed events and clean up', () => {
@@ -197,6 +230,41 @@ test('classifyActionableError maps unreachable remote devices and PUBLIC_URL loo
   assert.equal(loopback.secondaryAction?.kind, 'retry')
 })
 
+test('classifyActionableError respects role permissions and omits admin-only buttons for non-admins', () => {
+  const memberSub = classifyActionableError('Internal error', {
+    deviceName: 'Workstation',
+    canManageProviders: false,
+  })
+  assert.equal(memberSub.primaryAction?.kind, 'retry')
+  assert.equal(memberSub.secondaryAction, undefined)
+  assert.match(memberSub.detail, /ask a workspace admin/i)
+
+  const memberModel = classifyActionableError('Ollama returned 400: model not loaded', {
+    deviceName: 'GPU Box',
+    model: 'local/llama-3',
+    canManageProviders: false,
+  })
+  assert.equal(memberModel.primaryAction?.kind, 'retry')
+  assert.equal(memberModel.secondaryAction, undefined)
+  assert.match(memberModel.detail, /ask a workspace admin/i)
+
+  const nonInstanceRemote = classifyActionableError(
+    'PUBLIC_URL is set to http://127.0.0.1:3000 (loopback) and cannot be reached by remote devices',
+    { canManageRemoteAccess: false },
+  )
+  assert.equal(nonInstanceRemote.primaryAction?.kind, 'retry')
+  assert.equal(nonInstanceRemote.secondaryAction, undefined)
+  assert.match(nonInstanceRemote.detail, /ask a server admin/i)
+
+  // Every user can still check their own devices.
+  const memberDevice = classifyActionableError(
+    'open-terminal is unreachable: connect ECONNREFUSED 100.64.0.1:8000',
+    { deviceName: 'Office PC', canManageProviders: false, canManageRemoteAccess: false },
+  )
+  assert.equal(memberDevice.primaryAction?.kind, 'retry')
+  assert.equal(memberDevice.secondaryAction?.kind, 'open_devices')
+})
+
 test('classifyActionableError keeps stack traces inside technicalDetails instead of dumping them into title', () => {
   const stackErr =
     'Unexpected upstream failure\n    at Socket.onError (/app/server/net.js:42:11)\n    at processTicksAndRejections'
@@ -245,7 +313,7 @@ test('device-state exposes plain-English "This hub" vs "Paired computer" labels 
 /* Structural UI wiring guards                                               */
 /* ------------------------------------------------------------------------- */
 
-test('Chat.tsx wires classifyActionableError into Banner with collapsible Technical details and connection-resumed stream reattach', () => {
+test('Chat.tsx wires classifyActionableError with role flags, listens to connection-resumed without duplicate heartbeat, and retries optimistic local-user-* cleanly', () => {
   const src = readWeb('components/Chat.tsx')
   assert.match(src, /classifyActionableError/, 'Chat.tsx must classify errors with classifyActionableError')
   assert.match(src, /Technical details/, 'Chat.tsx must offer collapsible Technical details disclosure')
@@ -254,16 +322,81 @@ test('Chat.tsx wires classifyActionableError into Banner with collapsible Techni
     /onConnectionResumed|CONNECTION_RESUMED_EVENT/,
     'Chat.tsx must listen for morehelm:connection-resumed to immediately re-attach runs',
   )
+  assert.doesNotMatch(
+    src,
+    /\buseConnectionRecovery\b/,
+    'Chat.tsx must NOT mount a duplicate useConnectionRecovery() heartbeat; App.tsx owns the single global hook',
+  )
   assert.match(src, /composerDeviceReadiness/, 'Chat.tsx must pass pre-send readiness into ComposerControls')
   assert.match(
     src,
-    /local-user-.*promptIdRef\.current/s,
-    'Chat.tsx retry must fall back to promptIdRef.current when optimistic local-user-* id has not reloaded yet',
+    /canManageProviders/,
+    'Chat.tsx must accept and pass canManageProviders into classifyActionableError',
+  )
+  assert.match(
+    src,
+    /canManageRemoteAccess/,
+    'Chat.tsx must accept and pass canManageRemoteAccess into classifyActionableError',
+  )
+  assert.match(
+    src,
+    /lastUser\.id\.startsWith\('local-user-'\)[\s\S]*?submitPromptText\(/,
+    'Chat.tsx retry must re-submit optimistic local-user-* content directly instead of calling regenerateConversationMessage',
+  )
+  assert.match(
+    src,
+    /err instanceof ApiError && err\.status === 404[\s\S]*?submitPromptText\(/,
+    'Chat.tsx retry must fall back to submitPromptText if regenerateConversationMessage returns 404',
   )
   assert.match(
     src,
     /status:\s*composerReadiness\.state/,
     'Chat.tsx must reflect composerReadiness.state on ComposerSetup computer selector dot',
+  )
+})
+
+test('App.tsx owns the single useConnectionRecovery mount, renders auth_required reload banner, and passes role-aware recovery callbacks', () => {
+  const src = readWeb('App.tsx')
+  assert.match(src, /useConnectionRecovery\(/, 'App.tsx must mount the single global useConnectionRecovery hook')
+  assert.match(
+    src,
+    /status === 'auth_required'/,
+    'ConnectionRecoveryBanner must handle auth_required cleanly',
+  )
+  assert.match(
+    src,
+    /Your session needs to be refreshed\./,
+    'ConnectionRecoveryBanner must show calm session-refresh copy on 401/403',
+  )
+  assert.match(
+    src,
+    /Reload to sign in/,
+    'ConnectionRecoveryBanner must offer a 1-click Reload to sign in button on 401/403',
+  )
+  assert.match(
+    src,
+    /canManageProviders=\{canViewAudit\}/,
+    'App.tsx must pass canManageProviders={canViewAudit} to Chat',
+  )
+  assert.match(
+    src,
+    /canManageRemoteAccess=\{session\.instanceAdmin === true\}/,
+    'App.tsx must pass canManageRemoteAccess={session.instanceAdmin === true} to Chat',
+  )
+  assert.doesNotMatch(
+    src,
+    /onOpenSubscriptions=\{\(\) => openSettingsTab\(canViewAudit \? 'providers' : 'account'\)\}/,
+    'App.tsx must not silently dump non-admins onto Account from Open Subscriptions',
+  )
+  assert.doesNotMatch(
+    src,
+    /onOpenModels=\{\(\) => openSettingsTab\(canViewAudit \? 'providers' : 'account'\)\}/,
+    'App.tsx must not silently dump non-admins onto Account from Check Models',
+  )
+  assert.doesNotMatch(
+    src,
+    /onOpenRemoteAccess=\{\(\) =>\s*openSettingsTab\(session\.instanceAdmin === true \? 'remote' : 'account'\)/,
+    'App.tsx must not silently dump non-instance-admins onto Account from Open Remote Access',
   )
 })
 

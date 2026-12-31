@@ -117,6 +117,7 @@ import {
   requireSession,
   sendError,
 } from '../tenancy.js'
+import { FixedWindowRateLimiter, RATE_LIMITED_ERROR, enforceUserRateLimit } from '../rate-limit.js'
 import {
   loadDeviceLocalProviders,
   mergeLocalProvidersIntoDiscovery,
@@ -607,12 +608,20 @@ async function discoverOwnerAgent(
   }
 }
 
+/** Max forced/fresh health probes per user per device per minute (cached probes stay unrestricted). */
+export const FRESH_HEALTH_PROBE_LIMIT_MAX = 6
+export const FRESH_HEALTH_PROBE_LIMIT_WINDOW_MS = 60_000
+
 export function registerProviderRoutes(
   app: FastifyInstance,
   db: Db,
   deps: ProviderRouteDeps = {},
 ): void {
   const probeTimeoutMs = deps.probeTimeoutMs ?? DEVICE_PROBE_TIMEOUT_MS
+  const freshHealthProbeLimiter = new FixedWindowRateLimiter({
+    max: FRESH_HEALTH_PROBE_LIMIT_MAX,
+    windowMs: FRESH_HEALTH_PROBE_LIMIT_WINDOW_MS,
+  })
 
   app.get('/api/devices/:deviceId/providers', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
@@ -897,6 +906,19 @@ export function registerProviderRoutes(
       const config = parseOpenTerminalConfig(device.config_json)
       if (!config) throw new HttpError(400, 'device has no baseUrl configured')
       const force = refreshRequested(request)
+      if (force) {
+        const freshKey = `${session.user.id}:${device.id}`
+        const freshLimit = freshHealthProbeLimiter.check(freshKey)
+        if (!freshLimit.allowed) {
+          return reply
+            .code(429)
+            .header('retry-after', String(freshLimit.retryAfterSeconds))
+            .send({ error: RATE_LIMITED_ERROR })
+        }
+        if (enforceUserRateLimit(request, reply, `devices.health.fresh:${device.id}`, session.user.id)) {
+          return reply
+        }
+      }
       const health = await checkOpenTerminalAgentHealth(config, {
         owner: session.org.id,
         deviceId: device.id,

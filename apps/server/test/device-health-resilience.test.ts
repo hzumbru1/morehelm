@@ -420,4 +420,70 @@ describe('device health probe resilience', () => {
       await db.close()
     }
   })
+
+  it('rate-limits ?fresh=1 / ?refresh=1 / ?force=1 health probes per user and device while keeping cached probes unrestricted', async () => {
+    const upstream1 = await startToggleableAgentServer((_attempt, _req, res) => {
+      sendHealthyAgents(res)
+    })
+    const upstream2 = await startToggleableAgentServer((_attempt, _req, res) => {
+      sendHealthyAgents(res)
+    })
+
+    const db: Db = await createTestDb()
+    const app = await buildApp(db)
+    try {
+      const alice = await registerUser(app, 'alice@example.com', 'Alice')
+      const device1 = await addPairedDevice(app, alice.cookie, 'Node One', upstream1.baseUrl)
+      const device2 = await addPairedDevice(app, alice.cookie, 'Node Two', upstream2.baseUrl)
+
+      // First 6 fresh probes across fresh/refresh/force succeed.
+      const freshQueries = ['?fresh=1', '?fresh=true', '?refresh=1', '?refresh=true', '?force=1', '?force=true']
+      for (const query of freshQueries) {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/devices/${device1.id}/health${query}`,
+          headers: { cookie: alice.cookie },
+        })
+        expect(res.statusCode).toBe(200)
+        expect(res.json()).toMatchObject({ deviceId: device1.id, reachable: true, agentAvailable: true })
+      }
+      expect(upstream1.getAttempts()).toBe(6)
+
+      // 7th fresh probe within 60s returns 429 + Retry-After and MUST NOT hit Open Terminal.
+      const throttled = await app.inject({
+        method: 'GET',
+        url: `/api/devices/${device1.id}/health?fresh=1`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(throttled.statusCode).toBe(429)
+      expect(Number(throttled.headers['retry-after'])).toBeGreaterThanOrEqual(1)
+      expect(upstream1.getAttempts()).toBe(6)
+
+      // Non-fresh cached health probes remain unrestricted even while fresh probes are throttled.
+      for (let i = 0; i < 3; i += 1) {
+        const cached = await app.inject({
+          method: 'GET',
+          url: `/api/devices/${device1.id}/health`,
+          headers: { cookie: alice.cookie },
+        })
+        expect(cached.statusCode).toBe(200)
+        expect(cached.json()).toMatchObject({ deviceId: device1.id, reachable: true, agentAvailable: true })
+      }
+      expect(upstream1.getAttempts()).toBe(6)
+
+      // A different device for the same user has its own per-device fresh-probe budget.
+      const otherDevice = await app.inject({
+        method: 'GET',
+        url: `/api/devices/${device2.id}/health?fresh=1`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(otherDevice.statusCode).toBe(200)
+      expect(upstream2.getAttempts()).toBe(1)
+    } finally {
+      await app.close()
+      await db.close()
+      await upstream1.close()
+      await upstream2.close()
+    }
+  })
 })
