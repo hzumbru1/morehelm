@@ -14,6 +14,7 @@ import {
   NODE_TUNNEL_CLOSE_REPLACED,
   NODE_TUNNEL_MAX_INFLIGHT_HTTP,
   NODE_TUNNEL_MAX_OPEN_WS,
+  NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES,
   chunkBuffer,
   isSafeRelativeTunnelPath,
   parseNodeToHubFrame,
@@ -184,6 +185,20 @@ export function createNodeTunnelManager(options?: {
         conn.lastActivityAt = Date.now()
       })
       socket.on('message', (raw) => {
+        const byteLen =
+          typeof raw === 'string'
+            ? Buffer.byteLength(raw, 'utf8')
+            : Buffer.isBuffer(raw)
+              ? raw.length
+              : raw instanceof ArrayBuffer
+                ? raw.byteLength
+                : Array.isArray(raw)
+                  ? raw.reduce((sum, b) => sum + b.length, 0)
+                  : 0
+        if (byteLen > NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES) {
+          teardownConnection(conn, 1009, 'frame too large', true)
+          return
+        }
         const text =
           typeof raw === 'string'
             ? raw
