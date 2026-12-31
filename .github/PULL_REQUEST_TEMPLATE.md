@@ -33,4 +33,5 @@ Run the applicable verification commands from the repository root and check each
 - [ ] Any new `/api/admin/*` mutating route or cache-bypassing read probe (`?fresh=1`/`?refresh=1`/`?force=1`) enforces rate limiting (`rate-limit-coverage.test.ts`).
 - [ ] Any new `node:child_process` usage passes `shell: false`, validates arguments strictly, scrubs env, and escalates `SIGKILL` safely (`safe-spawn-guard.test.ts`).
 - [ ] *(UI changes)* All new UI composes primitives from `apps/web/src/ui/` following `docs/DESIGN.md`, with zero external font/CDN URLs or raw inline hex/zIndex/borderRadius overrides.
+- [ ] Backlog hygiene: PR links its GitHub Issue (`Closes #` / `Refs #`) and updates `docs/ROADMAP.md` if it adds, advances, or completes a roadmap item.
 - [ ] Changes are submitted under the repository's Apache License 2.0 (`LICENSE`).
