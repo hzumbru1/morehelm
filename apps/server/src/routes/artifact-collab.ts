@@ -37,6 +37,7 @@ import {
   parseCsv,
   parseDocumentLineRange,
   parseSheetRangeRef,
+  threeWayMergeLines,
   type ArtifactAiCellUpdate,
   type ArtifactAiEditMode,
   type ArtifactCollabClientFrame,
@@ -55,6 +56,7 @@ import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   HttpError,
   NotFoundError,
@@ -82,6 +84,8 @@ import {
   buildMockAiPatchReply,
   buildProposedArtifactContent,
   createArtifactCollabHub,
+  decodeAiProposalContent,
+  encodeAiProposalContent,
   extractAiPatchFromReply,
   rowToArtifactComment,
   type ArtifactCommentRow,
@@ -1427,29 +1431,51 @@ export function registerArtifactCollabRoutes(
             ? body.summary.trim().slice(0, 280)
             : undefined
 
+        const assertLiveAiEditAuthorized = async (): Promise<RichArtifactRow> => {
+          const latestSession = await requireSession(db, request)
+          if (
+            latestSession.org.id !== session.org.id ||
+            latestSession.user.id !== session.user.id
+          ) {
+            throw new ForbiddenError('artifact session is no longer valid')
+          }
+          const latestRow = await requireVisibleArtifactRow(db, latestSession, row.id)
+          if (!isArtifactEditable(latestRow, latestSession.user.id)) {
+            throw new ForbiddenError(
+              'this artifact is shared with you read-only; ask its creator to enable workspace co-editing',
+            )
+          }
+          return latestRow
+        }
+
         let latestSavedArtifact: RichArtifact | undefined
         const persistVersion = async (
           nextContent: string,
         ): Promise<{ version: number; updatedAt: string } | null> => {
-          if (row.kind === 'model3d') {
+          const latestRow = await assertLiveAiEditAuthorized()
+          if (latestRow.kind === 'model3d') {
             await assertModel3dBlobReferencesAllowed(
               db,
               session.org.id,
               session.user.id,
-              row.id,
+              latestRow.id,
               nextContent,
             )
           }
           const saved = await appendRichArtifactVersion(
             db,
             session.org.id,
-            row.id,
+            latestRow.id,
             nextContent,
             session.user.id,
           )
           if (!saved) return null
           latestSavedArtifact = saved
           return { version: saved.currentVersion, updatedAt: saved.updatedAt }
+        }
+
+        const recheckAccess = async (): Promise<void> => {
+          await assertLiveAiEditAuthorized()
         }
 
         const validateContent =
@@ -1497,6 +1523,7 @@ export function registerArtifactCollabRoutes(
               cells: directCells,
               summary: directSummary ?? 'Updated sheet cells via live AI co-editor',
               persistVersion,
+              recheckAccess,
             })
           } else if (directContent !== undefined && !instruction) {
             effectiveMode = requestedMode ?? (row.kind === 'model3d' ? 'replace' : 'lines')
@@ -1512,6 +1539,7 @@ export function registerArtifactCollabRoutes(
               summary: directSummary ?? 'Updated artifact via live AI co-editor',
               persistVersion,
               validateContent,
+              recheckAccess,
             })
           } else {
             const promptContext: AskAiPromptContext = {
@@ -1555,6 +1583,7 @@ export function registerArtifactCollabRoutes(
                 cells: sheetCells,
                 summary,
                 persistVersion,
+                recheckAccess,
               })
             } else {
               effectiveMode = requestedMode ?? 'lines'
@@ -1570,6 +1599,7 @@ export function registerArtifactCollabRoutes(
                 summary,
                 persistVersion,
                 validateContent,
+                recheckAccess,
               })
             }
           }
@@ -1699,7 +1729,30 @@ export function registerArtifactCollabRoutes(
             : undefined
 
         if (mode === 'suggest') {
-          const currentContent = collabHub.getLiveContent(session.org.id, row.id) ?? detail.content
+          // Flush any dirty live room edits so proposalBaseVersion corresponds to a real persisted version.
+          const suggestFallbackPersist = canEdit
+            ? async (dirtyContent: string) => {
+                const latestSession = await requireSession(db, request)
+                const latestRow = await requireVisibleArtifactRow(db, latestSession, row.id)
+                if (!isArtifactEditable(latestRow, latestSession.user.id)) return null
+                const saved = await appendRichArtifactVersion(
+                  db,
+                  latestSession.org.id,
+                  latestRow.id,
+                  dirtyContent,
+                  latestSession.user.id,
+                )
+                return saved ? { version: saved.currentVersion, updatedAt: saved.updatedAt } : null
+              }
+            : undefined
+          await collabHub.flushRoomIfDirty(session.org.id, row.id, suggestFallbackPersist)
+          const latestDetailForSuggest =
+            (await getRichArtifactDetail(db, session.org.id, row.id, {
+              viewerUserId: session.user.id,
+            })) ?? detail
+          const proposalBaseVersion = latestDetailForSuggest.currentVersion
+          const currentContent =
+            collabHub.getLiveContent(session.org.id, row.id) ?? latestDetailForSuggest.content
           const promptContext: AskAiPromptContext = {
             kind: row.kind,
             title: row.title,
@@ -1720,6 +1773,18 @@ export function registerArtifactCollabRoutes(
             promptContext,
           })
 
+          // Re-verify live session + visibility/permission before saving proposal.
+          const postSession = await requireSession(db, request)
+          const postRow = await requireVisibleArtifactRow(db, postSession, row.id)
+          if (
+            existing.author_user_id !== postSession.user.id &&
+            !isArtifactEditable(postRow, postSession.user.id)
+          ) {
+            throw new ForbiddenError(
+              'only the comment author or an artifact editor can request an AI patch on this comment',
+            )
+          }
+
           const { proposedContent, summary } = buildProposedArtifactContent({
             kind: row.kind,
             currentContent,
@@ -1733,7 +1798,14 @@ export function registerArtifactCollabRoutes(
             `UPDATE artifact_comments
                 SET ai_proposed_content = $1, ai_summary = $2, updated_at = $3
               WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
-            [proposedContent, summary, now, existing.id, session.org.id, row.id],
+            [
+              encodeAiProposalContent(proposedContent, proposalBaseVersion),
+              summary,
+              now,
+              existing.id,
+              session.org.id,
+              row.id,
+            ],
           )
 
           const reloaded = await db.get<ArtifactCommentRow>(
@@ -1770,20 +1842,42 @@ export function registerArtifactCollabRoutes(
         }
 
         // Live co-editor mode: join virtual AI peer, checkpoint human edits, merge/apply live!
+        const assertLiveCommentAiAuthorized = async (): Promise<RichArtifactRow> => {
+          const latestSession = await requireSession(db, request)
+          if (
+            latestSession.org.id !== session.org.id ||
+            latestSession.user.id !== session.user.id
+          ) {
+            throw new ForbiddenError('artifact session is no longer valid')
+          }
+          const latestRow = await requireVisibleArtifactRow(db, latestSession, row.id)
+          if (!isArtifactEditable(latestRow, latestSession.user.id)) {
+            throw new ForbiddenError(
+              'this artifact is shared with you read-only; ask its creator to enable workspace co-editing',
+            )
+          }
+          return latestRow
+        }
+
         let latestSavedArtifact: RichArtifact | undefined
         const persistVersion = async (
           nextContent: string,
         ): Promise<{ version: number; updatedAt: string } | null> => {
+          const latestRow = await assertLiveCommentAiAuthorized()
           const saved = await appendRichArtifactVersion(
             db,
             session.org.id,
-            row.id,
+            latestRow.id,
             nextContent,
             session.user.id,
           )
           if (!saved) return null
           latestSavedArtifact = saved
           return { version: saved.currentVersion, updatedAt: saved.updatedAt }
+        }
+
+        const recheckAccess = async (): Promise<void> => {
+          await assertLiveCommentAiAuthorized()
         }
 
         const label =
@@ -1877,6 +1971,7 @@ export function registerArtifactCollabRoutes(
               cells: sheetCells,
               summary,
               persistVersion,
+              recheckAccess,
             })
           } else {
             liveResult = await collabHub.applyAiLiveEdit({
@@ -1890,6 +1985,7 @@ export function registerArtifactCollabRoutes(
               anchorRef: existing.anchor_ref ?? undefined,
               summary,
               persistVersion,
+              recheckAccess,
             })
           }
         } catch (err) {
@@ -1911,14 +2007,31 @@ export function registerArtifactCollabRoutes(
                 SET ai_proposed_content = $1, ai_summary = $2,
                     status = 'resolved', resolved_at = $3, updated_at = $3
               WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
-            [liveResult.content, liveResult.summary, now, existing.id, session.org.id, row.id],
+            [
+              encodeAiProposalContent(
+                liveResult.content,
+                liveResult.appliedVersion ?? detail.currentVersion,
+              ),
+              liveResult.summary,
+              now,
+              existing.id,
+              session.org.id,
+              row.id,
+            ],
           )
         } else {
           await db.run(
             `UPDATE artifact_comments
                 SET ai_proposed_content = $1, ai_summary = $2, updated_at = $3
               WHERE id = $4 AND org_id = $5 AND artifact_id = $6`,
-            [proposedContent, summary, now, existing.id, session.org.id, row.id],
+            [
+              encodeAiProposalContent(proposedContent, ai.persistedVersion),
+              summary,
+              now,
+              existing.id,
+              session.org.id,
+              row.id,
+            ],
           )
         }
 
@@ -2003,11 +2116,12 @@ export function registerArtifactCollabRoutes(
           [commentId, session.org.id, row.id],
         )
         if (!existing) throw new NotFoundError('Comment not found')
-        if (!existing.ai_proposed_content || !existing.ai_proposed_content.trim()) {
+        const decodedProposal = decodeAiProposalContent(existing.ai_proposed_content)
+        if (!decodedProposal.content || !decodedProposal.content.trim()) {
           throw new BadRequestError('this comment has no AI patch proposal to apply')
         }
 
-        const validated = validateRichArtifactContent(row.kind, existing.ai_proposed_content)
+        const validated = validateRichArtifactContent(row.kind, decodedProposal.content)
         if (row.kind === 'model3d') {
           await assertModel3dBlobReferencesAllowed(
             db,
@@ -2017,12 +2131,73 @@ export function registerArtifactCollabRoutes(
             validated,
           )
         }
+
+        // Flush any dirty uncheckpointed live room edits FIRST so later human edits
+        // are committed before baseVersion comparison and never silently discarded.
+        await collabHub.flushRoomIfDirty(session.org.id, row.id, async (dirtyContent) => {
+          if (row.kind === 'model3d') {
+            await assertModel3dBlobReferencesAllowed(
+              db,
+              session.org.id,
+              session.user.id,
+              row.id,
+              dirtyContent,
+            )
+          }
+          const saved = await appendRichArtifactVersion(
+            db,
+            session.org.id,
+            row.id,
+            dirtyContent,
+            session.user.id,
+          )
+          return saved ? { version: saved.currentVersion, updatedAt: saved.updatedAt } : null
+        })
+
+        const latestDetail = await getRichArtifactDetail(db, session.org.id, row.id)
+        if (!latestDetail) throw new NotFoundError('Artifact not found')
+
+        let contentToApply = validated
+        if (
+          decodedProposal.baseVersion !== null &&
+          latestDetail.currentVersion !== decodedProposal.baseVersion
+        ) {
+          if (row.kind === 'model3d') {
+            throw new ConflictError(
+              `this AI proposal was based on version ${decodedProposal.baseVersion}, but the current version is ${latestDetail.currentVersion}; regenerate the proposal before applying — nothing was overwritten`,
+            )
+          }
+          const baseVersionRow = await db.get<{ content: string }>(
+            `SELECT content FROM rich_artifact_versions WHERE artifact_id = $1 AND version = $2`,
+            [row.id, decodedProposal.baseVersion],
+          )
+          if (!baseVersionRow) {
+            throw new ConflictError(
+              `this AI proposal was based on version ${decodedProposal.baseVersion}, whose base content is unavailable; regenerate the proposal before applying`,
+            )
+          }
+          const merged = threeWayMergeLines(baseVersionRow.content, latestDetail.content, validated)
+          if (merged.conflict) {
+            throw new ConflictError(
+              `this AI proposal was based on version ${decodedProposal.baseVersion}, but version ${latestDetail.currentVersion} modified overlapping lines; regenerate the proposal before applying — nothing was overwritten`,
+            )
+          }
+          try {
+            contentToApply = validateRichArtifactContent(row.kind, merged.merged)
+          } catch {
+            throw new ConflictError(
+              `this AI proposal was based on version ${decodedProposal.baseVersion} and could not be cleanly merged into version ${latestDetail.currentVersion}; regenerate the proposal before applying`,
+            )
+          }
+        }
+
         const updatedArtifact = await appendRichArtifactVersion(
           db,
           session.org.id,
           row.id,
-          validated,
+          contentToApply,
           session.user.id,
+          latestDetail.currentVersion,
         )
         if (!updatedArtifact) throw new NotFoundError('Artifact not found')
 

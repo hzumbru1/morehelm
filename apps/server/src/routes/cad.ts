@@ -437,6 +437,23 @@ export function registerCadRoutes(
               parameters: parsedParams.values,
             })
 
+            if (target) {
+              await options.collabHub?.flushRoomIfDirty(
+                grant.orgId,
+                target.id,
+                async (dirtyContent) => {
+                  const saved = await appendRichArtifactVersion(
+                    db,
+                    grant.orgId,
+                    target.id,
+                    dirtyContent,
+                    grant.userId,
+                  )
+                  return saved ? { version: saved.currentVersion, updatedAt: saved.updatedAt } : null
+                },
+              )
+            }
+
             const effectiveTitle = target ? target.title : rawTitle
             const { persisted, artifact } = await withTransaction(db, async (tx) => {
               const nextPersisted = await persistModel3dOutputs(tx, {
@@ -638,6 +655,23 @@ export function registerCadRoutes(
                 ...(format === 'stl' && !converted.stl ? { stl: rawBytes } : {}),
                 ...(format === '3mf' && !converted.threemf ? { threemf: rawBytes } : {}),
               }
+            }
+
+            if (target) {
+              await options.collabHub?.flushRoomIfDirty(
+                grant.orgId,
+                target.id,
+                async (dirtyContent) => {
+                  const saved = await appendRichArtifactVersion(
+                    db,
+                    grant.orgId,
+                    target.id,
+                    dirtyContent,
+                    grant.userId,
+                  )
+                  return saved ? { version: saved.currentVersion, updatedAt: saved.updatedAt } : null
+                },
+              )
             }
 
             const effectiveTitle = target ? target.title : rawTitle

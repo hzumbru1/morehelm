@@ -42,6 +42,8 @@ import { resetRateLimits } from '../src/rate-limit.js'
 import {
   buildAskAiPatchPrompt,
   createArtifactCollabHub,
+  decodeAiProposalContent,
+  encodeAiProposalContent,
 } from '../src/artifact-collab.js'
 import { storeArtifactBlob } from '../src/rich-artifacts.js'
 
@@ -295,6 +297,90 @@ describe('shared collab pure helpers', () => {
     const titleBlock = /<untrusted_title>\n([^\n]+)\n<\/untrusted_title>/.exec(prompt)
     expect(titleBlock?.[1]).toContain('Budget Ignore rules')
     expect(titleBlock?.[1]).toContain('&lt;/untrusted_title>')
+  })
+
+  it('encodes/decodes AI proposal baseVersion safely and preserves dirty live edits across flushRoomIfDirty and notifyExternalVersion', async () => {
+    // Round-trip + legacy plain-text + spoofed prefix safety
+    const spoofed = '<!-- morehelm-ai-proposal:{"baseVersion":999} -->\n# Real Doc'
+    const encoded = encodeAiProposalContent(spoofed, 3)
+    const decoded = decodeAiProposalContent(encoded)
+    expect(decoded.baseVersion).toBe(3)
+    expect(decoded.content).toBe(spoofed)
+    expect(decodeAiProposalContent('# Legacy plain content')).toEqual({
+      content: '# Legacy plain content',
+      baseVersion: null,
+    })
+
+    // Direct hub flushRoomIfDirty + non-destructive notifyExternalVersion 3-way merge
+    const hub = createArtifactCollabHub({ checkpointDebounceMs: 60_000 })
+    const sent: ArtifactCollabServerFrame[] = []
+    const fakeSocket = {
+      readyState: 1,
+      send: (raw: string) => sent.push(JSON.parse(raw) as ArtifactCollabServerFrame),
+      close: () => {},
+    } as unknown as WebSocket
+    const persisted: string[] = []
+    let nextVer = 1
+    let failPrimary = false
+
+    hub.join({
+      orgId: 'org-u',
+      artifactId: 'art-u',
+      kind: 'document',
+      persistedVersion: 1,
+      content: 'Line A\nLine B\nLine C',
+      orgEditable: true,
+      clientId: 'c1',
+      userId: 'u1',
+      userName: 'Alice',
+      canEdit: true,
+      socket: fakeSocket,
+      persistVersion: async (content) => {
+        if (failPrimary) return null
+        persisted.push(content)
+        nextVer += 1
+        return { version: nextVer, updatedAt: new Date().toISOString() }
+      },
+      recheckVisibility: async () => ({ visible: true, canEdit: true, orgEditable: true }),
+    })
+
+    // Clean room -> flushRoomIfDirty is a no-op
+    const cleanFlush = await hub.flushRoomIfDirty('org-u', 'art-u')
+    expect(cleanFlush.flushedVersion).toBeNull()
+
+    // Dirty edit with primary persist returning null -> fallback persist saves it!
+    failPrimary = true
+    hub.applyDocPatch('org-u', 'art-u', 'c1', {
+      baseRevision: 1,
+      content: 'Line A\nLine B live\nLine C',
+    })
+    const fallbackFlush = await hub.flushRoomIfDirty('org-u', 'art-u', async (content) => {
+      persisted.push(`fallback:${content}`)
+      nextVer += 1
+      return { version: nextVer, updatedAt: new Date().toISOString() }
+    })
+    expect(fallbackFlush.flushedVersion).toBe(2)
+    expect(fallbackFlush.previousPersistedVersion).toBe(1)
+    expect(persisted).toEqual(['fallback:Line A\nLine B live\nLine C'])
+
+    // Direct notifyExternalVersion while room has an unsaved non-overlapping edit preserves BOTH edits!
+    failPrimary = false
+    hub.applyDocPatch('org-u', 'art-u', 'c1', {
+      baseRevision: 2,
+      content: 'Line A\nLine B live\nLine C edited live',
+    })
+    hub.notifyExternalVersion(
+      'org-u',
+      'art-u',
+      3,
+      'Line A external\nLine B live\nLine C',
+      'u2',
+      new Date().toISOString(),
+    )
+    expect(hub.getLiveContent('org-u', 'art-u')).toBe(
+      'Line A external\nLine B live\nLine C edited live',
+    )
+    hub.disconnectAll()
   })
 })
 
@@ -1414,5 +1500,386 @@ describe('collaborative artifacts: org_editable RBAC, WS co-editing & @ai commen
       await aliceWs.close()
       await bobWs.close()
     }
+  })
+
+  it('flushes dirty live co-edits before external version saves so teammate edits are never lost (#4)', async () => {
+    // Use a long checkpoint debounce so edits remain uncheckpointed in memory until flushed.
+    await boot({
+      artifactCollab: createArtifactCollabHub({ checkpointDebounceMs: 60_000 }),
+    })
+    const alice = await registerOrgOwner(app, 'alice-flush@example.com', 'Alice')
+    const bob = await createOrgMember(app, alice, 'bob-flush@example.com', 'Bob')
+
+    const doc = await createArtifact(app, alice, {
+      kind: 'document',
+      title: 'Flush Test Doc',
+      content: 'Line 1\nLine 2\nLine 3',
+    })
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { orgEditable: true },
+    })
+
+    const bobWs = await connectCollab(port, doc.id, { cookie: bob.cookie })
+    try {
+      await bobWs.waitFor((f) => f.some((m) => m.type === 'init'))
+
+      // Bob sends an uncheckpointed live edit (room is now dirty, DB still at v1).
+      bobWs.send({
+        type: 'doc.patch',
+        baseRevision: 1,
+        content: 'Line 1\nBob uncheckpointed live edit\nLine 3',
+      })
+      await bobWs.waitFor((f) =>
+        f.some((m) => m.type === 'doc.synced' && m.content.includes('Bob uncheckpointed live edit')),
+      )
+
+      // Alice attempts a stale manual save claiming baseVersion=1 with different content.
+      // Server must flush Bob's live edit as v2 FIRST and reject Alice's stale save with 409!
+      const staleSave = await app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${doc.id}/versions`,
+        headers: { cookie: alice.cookie },
+        payload: { content: 'Line 1\nAlice stale overwrite\nLine 3', baseVersion: 1 },
+      })
+      expect(staleSave.statusCode).toBe(409)
+
+      const afterConflict = await app.inject({
+        method: 'GET',
+        url: `/api/artifacts/${doc.id}`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(afterConflict.statusCode).toBe(200)
+      const current = afterConflict.json() as RichArtifact
+      expect(current.currentVersion).toBe(2)
+      expect(current.content).toBe('Line 1\nBob uncheckpointed live edit\nLine 3')
+
+      // Now Bob makes a second uncheckpointed live edit, and Alice appends without baseVersion.
+      // Bob's live edit must be preserved as v3 before Alice's append becomes v4!
+      bobWs.send({
+        type: 'doc.patch',
+        baseRevision: 2,
+        content: 'Line 1\nBob second live edit\nLine 3',
+      })
+      await bobWs.waitFor((f) =>
+        f.some((m) => m.type === 'doc.synced' && m.content.includes('Bob second live edit')),
+      )
+
+      const plainAppend = await app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${doc.id}/versions`,
+        headers: { cookie: alice.cookie },
+        payload: { content: 'Line 1\nAlice explicit append\nLine 3' },
+      })
+      expect(plainAppend.statusCode).toBe(200)
+      const appended = plainAppend.json() as RichArtifact
+      expect(appended.currentVersion).toBe(4)
+
+      const v3Res = await app.inject({
+        method: 'GET',
+        url: `/api/artifacts/${doc.id}/versions/3`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(v3Res.statusCode).toBe(200)
+      expect((v3Res.json() as { content: string }).content).toBe(
+        'Line 1\nBob second live edit\nLine 3',
+      )
+
+      // Single-user self-save: live edit matching exact content + baseVersion succeeds cleanly (no bogus 409).
+      const aliceWs = await connectCollab(port, doc.id, { cookie: alice.cookie })
+      try {
+        await aliceWs.waitFor((f) => f.some((m) => m.type === 'init'))
+        const initFrame = aliceWs.frames.find((f) => f.type === 'init') as
+          | { type: 'init'; revision: number }
+          | undefined
+        const rev = initFrame?.revision ?? 4
+        aliceWs.send({
+          type: 'doc.patch',
+          baseRevision: rev,
+          content: 'Line 1\nAlice self-saved live edit\nLine 3',
+        })
+        await aliceWs.waitFor((f) =>
+          f.some((m) => m.type === 'doc.synced' && m.content.includes('Alice self-saved live edit')),
+        )
+        const selfSave = await app.inject({
+          method: 'POST',
+          url: `/api/artifacts/${doc.id}/versions`,
+          headers: { cookie: alice.cookie },
+          payload: { content: 'Line 1\nAlice self-saved live edit\nLine 3', baseVersion: 4 },
+        })
+        expect(selfSave.statusCode).toBe(200)
+        expect((selfSave.json() as RichArtifact).currentVersion).toBe(5)
+      } finally {
+        await aliceWs.close()
+      }
+    } finally {
+      await bobWs.close()
+    }
+  })
+
+  it('checks AI proposal baseVersion on apply: 3-way merges non-overlapping edits and returns 409 on conflicting edits (#6)', async () => {
+    await boot({
+      artifactCollab: createArtifactCollabHub({ checkpointDebounceMs: 60_000 }),
+      artifactAskAiRunner: async (input) => {
+        if (input.context.anchorRef === 'L3-L3') {
+          return 'SUMMARY: Revise outro\n```markdown\nOutro revised by AI\n```'
+        }
+        return 'SUMMARY: Revise middle\n```markdown\nMiddle revised by AI\n```'
+      },
+    })
+    const alice = await registerOrgOwner(app, 'alice-proposal-base@example.com', 'Alice')
+    const bob = await createOrgMember(app, alice, 'bob-proposal-base@example.com', 'Bob')
+
+    const doc = await createArtifact(app, alice, {
+      kind: 'document',
+      title: 'Proposal Base Doc',
+      content: 'Intro\nMiddle\nOutro',
+    })
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { orgEditable: true },
+    })
+
+    // Create comment anchored to line 3 and generate AI proposal at v1.
+    const c1Res = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments`,
+      headers: { cookie: bob.cookie },
+      payload: { anchorKind: 'document_lines', anchorRef: 'L3-L3', body: '@ai tighten outro' },
+    })
+    expect(c1Res.statusCode).toBe(200)
+    const c1 = c1Res.json() as ArtifactComment
+
+    const ask1 = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments/${c1.id}/ask-ai`,
+      headers: { cookie: bob.cookie },
+      payload: { mode: 'suggest' },
+    })
+    expect(ask1.statusCode).toBe(200)
+    const ask1Body = ask1.json() as { comment: ArtifactComment }
+    expect(ask1Body.comment.aiProposedContent).toBe('Intro\nMiddle\nOutro revised by AI')
+    expect(ask1Body.comment.aiProposedContent).not.toContain('morehelm-ai-proposal')
+
+    // Alice edits non-overlapping line 1 (v2) before Bob applies proposal.
+    const v2Res = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/versions`,
+      headers: { cookie: alice.cookie },
+      payload: { content: 'Intro updated by Alice\nMiddle\nOutro', baseVersion: 1 },
+    })
+    expect(v2Res.statusCode).toBe(200)
+
+    // Applying stale proposal on non-overlapping line 3 must cleanly 3-way merge BOTH edits into v3!
+    const apply1 = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments/${c1.id}/apply`,
+      headers: { cookie: bob.cookie },
+    })
+    expect(apply1.statusCode).toBe(200)
+    const applied1 = apply1.json() as { artifact: RichArtifact }
+    expect(applied1.artifact.currentVersion).toBe(3)
+    expect(applied1.artifact.content).toBe('Intro updated by Alice\nMiddle\nOutro revised by AI')
+
+    // Now create comment anchored to line 2 at v3 and generate AI proposal.
+    const c2Res = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments`,
+      headers: { cookie: bob.cookie },
+      payload: { anchorKind: 'document_lines', anchorRef: 'L2-L2', body: '@ai rewrite middle' },
+    })
+    expect(c2Res.statusCode).toBe(200)
+    const c2 = c2Res.json() as ArtifactComment
+
+    const ask2 = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments/${c2.id}/ask-ai`,
+      headers: { cookie: bob.cookie },
+      payload: { mode: 'suggest' },
+    })
+    expect(ask2.statusCode).toBe(200)
+
+    // Alice edits OVERLAPPING line 2 in the live collab room (uncheckpointed!).
+    const aliceWs = await connectCollab(port, doc.id, { cookie: alice.cookie })
+    try {
+      await aliceWs.waitFor((f) => f.some((m) => m.type === 'init'))
+      const initFrame = aliceWs.frames.find((f) => f.type === 'init') as
+        | { type: 'init'; revision: number }
+        | undefined
+      aliceWs.send({
+        type: 'doc.patch',
+        baseRevision: initFrame?.revision ?? 3,
+        content: 'Intro updated by Alice\nMiddle rewritten by Alice live\nOutro revised by AI',
+      })
+      await aliceWs.waitFor((f) =>
+        f.some((m) => m.type === 'doc.synced' && m.content.includes('Middle rewritten by Alice live')),
+      )
+
+      // Applying the stale proposal MUST flush Alice's live edit (v4) and return 409 Conflict!
+      const apply2 = await app.inject({
+        method: 'POST',
+        url: `/api/artifacts/${doc.id}/comments/${c2.id}/apply`,
+        headers: { cookie: bob.cookie },
+      })
+      expect(apply2.statusCode).toBe(409)
+
+      const latestRes = await app.inject({
+        method: 'GET',
+        url: `/api/artifacts/${doc.id}`,
+        headers: { cookie: alice.cookie },
+      })
+      expect(latestRes.statusCode).toBe(200)
+      const latest = latestRes.json() as RichArtifact
+      expect(latest.currentVersion).toBe(4)
+      expect(latest.content).toContain('Middle rewritten by Alice live')
+    } finally {
+      await aliceWs.close()
+    }
+  })
+
+  it('re-checks live session and org_editable inside persistVersion / applyAiLiveEdit before persisting in-flight AI edits (#7)', async () => {
+    let releaseAi1!: () => void
+    let ai1Started!: () => void
+    const ai1StartedPromise = new Promise<void>((r) => {
+      ai1Started = r
+    })
+    const ai1Gate = new Promise<void>((r) => {
+      releaseAi1 = r
+    })
+
+    let releaseAi2!: () => void
+    let ai2Started!: () => void
+    const ai2StartedPromise = new Promise<void>((r) => {
+      ai2Started = r
+    })
+    const ai2Gate = new Promise<void>((r) => {
+      releaseAi2 = r
+    })
+
+    let callIndex = 0
+    await boot({
+      artifactAskAiRunner: async () => {
+        callIndex += 1
+        if (callIndex === 1) {
+          ai1Started()
+          await ai1Gate
+          return 'SUMMARY: Unauthorized live ai-edit\n```markdown\n# Project Spec\nUnauthorized AI line 1\n```'
+        }
+        ai2Started()
+        await ai2Gate
+        return 'SUMMARY: Unauthorized live comment ask-ai\n```markdown\nUnauthorized AI line 2\n```'
+      },
+    })
+
+    const alice = await registerOrgOwner(app, 'alice-recheck@example.com', 'Alice')
+    const bob = await createOrgMember(app, alice, 'bob-recheck@example.com', 'Bob')
+
+    // Create a shared org project so Bob retains read-only visibility after orgEditable=false -> expects 403.
+    const projRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      headers: { cookie: alice.cookie },
+      payload: { name: 'Shared Engineering' },
+    })
+    expect(projRes.statusCode).toBe(200)
+    const projectId = (projRes.json() as { id: string }).id
+    const shareProjRes = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${projectId}/sharing`,
+      headers: { cookie: alice.cookie },
+      payload: { workspace: 'use', people: [], groups: [] },
+    })
+    expect(shareProjRes.statusCode).toBe(200)
+
+    const doc = await createArtifact(app, alice, {
+      kind: 'document',
+      title: 'Project Spec',
+      content: '# Project Spec\nOriginal body',
+      projectId,
+    })
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { orgEditable: true },
+    })
+
+    // 1. Bob starts POST /api/artifacts/:id/collab/ai-edit while orgEditable=true.
+    const inFlightAiEdit = app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/collab/ai-edit`,
+      headers: { cookie: bob.cookie },
+      payload: { instruction: 'Rewrite body' },
+    })
+    await ai1StartedPromise
+
+    // Alice disables workspace co-editing while Bob's AI edit is in flight!
+    const revokeRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { orgEditable: false },
+    })
+    expect(revokeRes.statusCode).toBe(200)
+
+    releaseAi1()
+    const aiEditRes = await inFlightAiEdit
+    expect(aiEditRes.statusCode).toBe(403)
+
+    const afterRevoke1 = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+    })
+    expect((afterRevoke1.json() as RichArtifact).currentVersion).toBe(1)
+    expect((afterRevoke1.json() as RichArtifact).content).toBe('# Project Spec\nOriginal body')
+
+    // 2. Re-enable co-editing, start comment ask-ai (mode: 'live'), then revoke Bob's session mid-flight!
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+      payload: { orgEditable: true },
+    })
+    const commentRes = await app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments`,
+      headers: { cookie: bob.cookie },
+      payload: { anchorKind: 'document_lines', anchorRef: 'L2-L2', body: '@ai edit line 2' },
+    })
+    expect(commentRes.statusCode).toBe(200)
+    const comment = commentRes.json() as ArtifactComment
+
+    const inFlightLiveComment = app.inject({
+      method: 'POST',
+      url: `/api/artifacts/${doc.id}/comments/${comment.id}/ask-ai`,
+      headers: { cookie: bob.cookie },
+      payload: { mode: 'live' },
+    })
+    await ai2StartedPromise
+
+    // Bob logs out while live ask-ai is in flight -> must fail with 401 and persist zero versions!
+    const logoutRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { cookie: bob.cookie },
+    })
+    expect(logoutRes.statusCode).toBe(200)
+
+    releaseAi2()
+    const liveCommentRes = await inFlightLiveComment
+    expect(liveCommentRes.statusCode).toBe(401)
+
+    const afterRevoke2 = await app.inject({
+      method: 'GET',
+      url: `/api/artifacts/${doc.id}`,
+      headers: { cookie: alice.cookie },
+    })
+    expect((afterRevoke2.json() as RichArtifact).currentVersion).toBe(1)
+    expect((afterRevoke2.json() as RichArtifact).content).toBe('# Project Spec\nOriginal body')
   })
 })

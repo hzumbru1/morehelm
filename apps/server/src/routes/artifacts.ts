@@ -72,11 +72,11 @@ import {
 } from '../rich-artifacts.js'
 import {
   markdownToDocx,
-  markdownToPdf,
+  sheetToSafeCsv,
   sheetToXlsx,
-  slidesToPdf,
   slidesToPptx,
 } from '../artifact-export.js'
+import { renderPdfInWorker } from '../pdf-worker.js'
 import { PPTX_MIME_TYPE, XLSX_MIME_TYPE } from '../office-extract.js'
 import {
   findVisibleConversationRow,
@@ -495,10 +495,11 @@ async function sendArtifactExport(
         ? 'text/html; charset=utf-8'
         : 'text/markdown; charset=utf-8'
     const ext = isCsv ? 'csv' : isHtml ? 'html' : 'md'
+    const payload = isCsv ? sheetToSafeCsv(found.content) : found.content
     return reply
       .header('content-type', contentType)
       .header('content-disposition', `attachment; filename="${slug}.${ext}"`)
-      .send(found.content)
+      .send(payload)
   }
   const decision = renderedExportLimiter.check(`user:${userId}|artifact.export.rendered`)
   if (!decision.allowed) {
@@ -508,7 +509,7 @@ async function sendArtifactExport(
       .send({ error: RATE_LIMITED_ERROR })
   }
   if (format === 'pdf') {
-    const pdf = row.kind === 'slides' ? await slidesToPdf(found.content) : await markdownToPdf(found.content)
+    const pdf = await renderPdfInWorker(row.kind === 'slides' ? 'slides' : 'document', found.content)
     return reply
       .header('content-type', 'application/pdf')
       .header('content-disposition', `attachment; filename="${slug}.pdf"`)
@@ -1321,6 +1322,68 @@ export function registerArtifactRoutes(
       ) {
         throw new BadRequestError('baseVersion must be a positive integer')
       }
+
+      // Flush any dirty uncheckpointed live room edits BEFORE checking baseVersion
+      // or appending a new version so teammate co-edits are never silently lost.
+      const flushed = await deps.collabHub?.flushRoomIfDirty(
+        session.org.id,
+        row.id,
+        async (dirtyContent) => {
+          if (row.kind === 'model3d') {
+            await assertModel3dBlobReferencesAllowed(
+              db,
+              session.org.id,
+              session.user.id,
+              row.id,
+              dirtyContent,
+            )
+          }
+          const saved = await appendRichArtifactVersion(
+            db,
+            session.org.id,
+            row.id,
+            dirtyContent,
+            session.user.id,
+          )
+          return saved ? { version: saved.currentVersion, updatedAt: saved.updatedAt } : null
+        },
+      )
+
+      // When a user clicks "Save version" with the exact same content that was
+      // just flushed from their live room on the same baseVersion, return the
+      // flushed version cleanly instead of rejecting with a spurious 409.
+      if (
+        flushed?.flushedVersion !== null &&
+        flushed?.flushedVersion !== undefined &&
+        baseVersion !== undefined &&
+        baseVersion === flushed.previousPersistedVersion &&
+        content === flushed.flushedContent
+      ) {
+        const flushedDetail = await getRichArtifactDetail(db, session.org.id, row.id, {
+          viewerUserId: session.user.id,
+        })
+        if (!flushedDetail) throw new NotFoundError('Artifact not found')
+        const canSeeConvo = await canSeeArtifactConversation(db, session, row)
+        const payload = canSeeConvo
+          ? flushedDetail
+          : {
+              ...flushedDetail,
+              conversationId: undefined,
+              conversationTitle: undefined,
+              sourceMessageId: undefined,
+            }
+        await writeAudit(db, {
+          orgId: session.org.id,
+          actorUserId: session.user.id,
+          action: AUDIT_ACTIONS.artifactUpdate,
+          targetType: 'artifact',
+          targetId: row.id,
+          metadata: { kind: row.kind, title: row.title, version: flushedDetail.currentVersion },
+          ip: clientIp(request),
+        })
+        return reply.send(await hidePrivateProject(db, session.user.id, payload))
+      }
+
       const updated = await appendRichArtifactVersion(
         db,
         session.org.id,
@@ -1455,9 +1518,32 @@ export function registerArtifactRoutes(
         throw new BadRequestError('Only model3d artifacts support parametric rebuilds')
       }
 
+      const flushed = await deps.collabHub?.flushRoomIfDirty(
+        session.org.id,
+        row.id,
+        async (dirtyContent) => {
+          await assertModel3dBlobReferencesAllowed(
+            db,
+            session.org.id,
+            session.user.id,
+            row.id,
+            dirtyContent,
+          )
+          const saved = await appendRichArtifactVersion(
+            db,
+            session.org.id,
+            row.id,
+            dirtyContent,
+            session.user.id,
+          )
+          return saved ? { version: saved.currentVersion, updatedAt: saved.updatedAt } : null
+        },
+      )
+      const effectiveCurrentVersion = flushed?.flushedVersion ?? row.current_version
+
       const currentVersionRow = await db.get<{ content: string }>(
         `SELECT content FROM rich_artifact_versions WHERE artifact_id = $1 AND version = $2`,
-        [row.id, row.current_version],
+        [row.id, effectiveCurrentVersion],
       )
       if (!currentVersionRow) throw new NotFoundError('Artifact version not found')
       const currentManifest = parseModel3dManifest(currentVersionRow.content)
@@ -1484,9 +1570,9 @@ export function registerArtifactRoutes(
       ) {
         throw new BadRequestError('baseVersion must be a positive integer')
       }
-      if (baseVersion !== undefined && row.current_version !== baseVersion) {
+      if (baseVersion !== undefined && effectiveCurrentVersion !== baseVersion) {
         throw new ConflictError(
-          `this save was based on version ${baseVersion}, but the current version is ${row.current_version}; reload the artifact and re-apply your edit — nothing was overwritten`,
+          `this save was based on version ${baseVersion}, but the current version is ${effectiveCurrentVersion}; reload the artifact and re-apply your edit — nothing was overwritten`,
         )
       }
 
