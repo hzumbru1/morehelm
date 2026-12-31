@@ -75,6 +75,8 @@ import { OpenChamberProvisioner } from './openchamber-provisioner.js'
 import { OpenTerminalProvisioner } from './open-terminal-provisioner.js'
 import { registerMemberRoutes } from './routes/members.js'
 import { registerSettingsRoutes } from './routes/settings.js'
+import { registerRemoteAccessRoutes } from './routes/remote-access.js'
+import { createRemoteAccessManager, type RemoteAccessManager } from './remote-access.js'
 import { registerInstanceAdminRoutes } from './routes/instance-admins.js'
 import { registerBackupRoutes } from './routes/backup.js'
 import { registerOrgOidcRoutes } from './routes/org-oidc.js'
@@ -273,6 +275,10 @@ export interface BuildAppOptions {
   sourceControlHttp?: SourceControlHttpClient
   /** Optional injectable Tailscale CLI command runner for `/api/org/diagnostics` (tests). */
   tailscaleRunner?: TailscaleCommandRunner
+  /** Optional managed remote-access tunnel supervisor override (tests). */
+  remoteAccess?: RemoteAccessManager
+  /** Auto-start enabled remote-access tunnel on hub boot (defaults to `!isTestEnvironment()`). */
+  autoStartRemoteAccess?: boolean
   /**
    * Optional run-scoped computer-use capability registry override (tests).
    */
@@ -415,6 +421,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   let stopBrowserBridge: (() => void) | null = null
   let stopAgentBrowser: (() => Promise<void>) | null = null
   let stopCadMcp: (() => void) | null = null
+  let stopRemoteAccess: (() => Promise<void>) | null = null
   const acpSessionPool = options.acpSessionPool ?? createAcpSessionPool<AcpSession>()
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
@@ -427,6 +434,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     stopArtifactCollab?.()
     stopBrowserBridge?.()
     if (stopAgentBrowser) await stopAgentBrowser().catch(() => undefined)
+    if (stopRemoteAccess) await stopRemoteAccess().catch(() => undefined)
     stopCadMcp?.()
     stopSiemDeliveryQueue(db)
     if (cancelLiveRuns) {
@@ -541,6 +549,18 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     // image), restricted to the deployment's instance admin. It sits next to the
     // org-scoped member administration because both back the same Settings panel.
     registerSettingsRoutes(instance, db)
+    const remoteAccess =
+      options.remoteAccess ??
+      createRemoteAccessManager(db, {
+        ...(options.tailscaleRunner ? { tailscaleRunner: options.tailscaleRunner } : {}),
+      })
+    stopRemoteAccess = async () => {
+      await remoteAccess.dispose()
+    }
+    registerRemoteAccessRoutes(instance, db, remoteAccess)
+    if (options.autoStartRemoteAccess ?? !isTestEnvironment()) {
+      void remoteAccess.startIfEnabled()
+    }
     // Multi-admin seats / seat transfer for the same instance admin.
     registerInstanceAdminRoutes(instance, db)
     // Per-org OIDC defaults (owners/admins of the org).
@@ -693,6 +713,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         revokeAllBrowserBridgeGrants()
         agentBrowserMcp.revokeAll()
         await agentBrowser.closeAllSessions('backup restore').catch(() => undefined)
+        await remoteAccess.stop().catch(() => undefined)
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -715,6 +736,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         revokeAllBrowserBridgeGrants()
         agentBrowserMcp.revokeAll()
         await agentBrowser.closeAllSessions('backup restore').catch(() => undefined)
+        await remoteAccess.stop().catch(() => undefined)
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()

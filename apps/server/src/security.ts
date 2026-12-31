@@ -37,6 +37,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { SESSION_TTL_SECONDS } from './auth.js'
+import { getEffectivePublicUrl } from './public-url.js'
 import { isSessionCookieSecure } from './tenancy.js'
 
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -269,8 +270,11 @@ function allowedOrigins(request: FastifyRequest): Set<string> {
   const requestOrigin = requestOriginUrl(request)
   if (requestOrigin) origins.add(requestOrigin.origin)
 
-  const publicUrl = parseHttpUrl(process.env.PUBLIC_URL?.trim() ?? '')
-  if (publicUrl) origins.add(publicUrl.origin)
+  const effectivePublicUrl = parseHttpUrl(getEffectivePublicUrl(process.env) ?? '')
+  if (effectivePublicUrl) origins.add(effectivePublicUrl.origin)
+
+  const envPublicUrl = parseHttpUrl(process.env.PUBLIC_URL?.trim() ?? '')
+  if (envPublicUrl) origins.add(envPublicUrl.origin)
 
   // Preserve the default npm dev setup: browser :5173 -> Vite proxy -> :8787.
   // Never enable this exception in the production image/process.
