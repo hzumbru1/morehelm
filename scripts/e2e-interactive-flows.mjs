@@ -401,8 +401,12 @@ async function runFlows(page) {
   })()`)
   check('Seeded Direct open-terminal device via API', createdDevice?.status === 200 && createdDevice.body?.transport !== 'tunnel', JSON.stringify(createdDevice))
 
+  await page.eval(`window.__e2eBeforeReload = true`)
   await page.send('Page.reload')
-  await page.waitFor(`!!document.querySelector('button[aria-label="Settings"]')`, 'app reloaded with seeded device')
+  await page.waitFor(
+    `!window.__e2eBeforeReload && [...document.querySelectorAll('nav button, aside button')].some((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (b.textContent || '').includes('Devices') })`,
+    'app reloaded with visible Devices nav button',
+  )
   await page.clickText('nav button, aside button', 'Devices')
   await page.waitFor(`document.body.textContent.includes('Alice Workstation')`, 'Alice Workstation visible in Devices')
   const hasDirectTag = await page.eval(`[...document.querySelectorAll('.device-card .ui-tag')].some((t) => t.textContent?.trim() === 'Direct')`)
