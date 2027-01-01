@@ -60,6 +60,10 @@ export function isMockHarnessEnabled(env: NodeJS.ProcessEnv = process.env): bool
  * `src/acp/acp.ts`); the mock harness ignores them.
  */
 export interface PromptAttachment {
+  /** Attachment id, which names its folder when the file is saved for the agent. */
+  id?: string
+  /** Where the file is saved on the agent's computer (see `src/attachment-files.ts`). */
+  devicePath?: string
   /** Original filename, for the prompt reference lines and resource URIs. */
   filename: string
   /** Declared MIME type (allowlisted at upload; see routes/attachments.ts). */
@@ -67,10 +71,10 @@ export interface PromptAttachment {
   /** File bytes, base64-encoded. */
   dataBase64: string
   /**
-   * Text extracted from the file, when it is a PDF (see `src/pdf.ts`).
+   * Text extracted from a PDF, Office file or ZIP (see `src/prompt-attachments.ts`).
    * The prompt route extracts it before the run starts and fails the
    * prompt with a clear error when the PDF cannot be read; `undefined`
-   * means "not a PDF". Empty string means the PDF yielded no text (e.g.
+   * means the agent gets the file as it is. Empty string means the PDF yielded no text (e.g.
    * scanned images only) — the prompt builder says so in a reference line
    * rather than sending nothing.
    */

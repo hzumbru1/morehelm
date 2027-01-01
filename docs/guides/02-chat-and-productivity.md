@@ -65,7 +65,7 @@ Opening MoreHelm or clicking **`+ New chat`** lands directly on a calm, centered
 
 ![Visual remote folder picker modal for selecting a project working directory](images/05-folder-picker.png)
 
-- **Paste & Drag-and-Drop Attachments:** Paste screenshots directly (`Cmd+V` / `Ctrl+V`) or drag-and-drop images, logs, and files onto the composer.
+- **Paste & Drag-and-Drop Attachments:** Paste screenshots directly (`Cmd+V` / `Ctrl+V`) or drag-and-drop any file onto the composer, from a computer or a phone (up to 20 MB each). Pictures, text, PDF, Office files and the text inside a ZIP go straight to the agent. ZIPs and every other type (`.stl`, `.exe`, audio…) are also saved in a `.morehelm-files` folder inside the chat's folder, which git ignores, so the agent can open them.
 - **Slash Prompts & Skill Mentions:** Type `/` for saved prompts or `@` for enabled org skills directly in the prompt box.
 - **Activity Lines, Quote-to-Side-Chat & Turn Controls:** Replies summarize work in compact auto-expanding work logs with elapsed time; highlight any text in a reply to **Quote** or **Ask in side chat**; use **Edit**, **Regenerate**, **Fork chat**, or slim 1-line **Checkpoint · Rewind** strips to branch cleanly.
 - **Intelligent Auto-Save Memory:** Clean lasting facts and preferences save automatically by default (with a quiet inline **`Saved to memory · Undo`** chip on the message) while strictly filtering out secrets, credentials, and prompt injections. Private chats and scheduled tasks never auto-save. Prefer manual review before saving? Toggle **Require approval** or edit/delete memories anytime under **Settings → Account → Browser & memory**.

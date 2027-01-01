@@ -100,17 +100,13 @@ import {
   PROJECT_ATTACHMENTS_PER_RUN,
   findProjectRow,
   loadProjectAttachmentRows,
-  loadProjectImageAttachmentRows,
+  loadProjectFileAttachmentRows,
 } from './projects.js'
 import { OPEN_TERMINAL_NOT_IMPLEMENTED, parseOpenTerminalConfig } from '../device/open-terminal.js'
 import { resolveAgentCallbackOrigin, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import { deliverLocalProviderToDevice } from '../device/local-providers.js'
-import { MAX_PDF_TEXT_CHARS, extractPdfText } from '../pdf.js'
-import {
-  OFFICE_MIME_TYPES,
-  OfficeExtractionError,
-  extractOfficeDocument,
-} from '../office-extract.js'
+import { toPromptAttachment } from '../prompt-attachments.js'
+import { saveAttachmentFiles, type AttachmentTarget } from '../attachment-files.js'
 import { retrieveProjectRagContext } from '../project-rag.js'
 import { loadProviderCredentialEnv } from '../providers.js'
 import { contextSizesInConfig, loadLocalProviderConfigContent } from '../local-providers.js'
@@ -2280,7 +2276,7 @@ export function registerChatRoutes(
           projectRagChunkCount = rag.chunks.length
           projectRagAttachmentCount = rag.distinctAttachments
           projectRagTotalFiles = rag.totalIndexedFiles
-          const imageRows = await loadProjectImageAttachmentRows(
+          const imageRows = await loadProjectFileAttachmentRows(
             db,
             actor.orgId,
             project.id,
@@ -2849,10 +2845,6 @@ export function registerChatRoutes(
           }
         }
       }
-      // Project files are context, not turn attachments: they travel to
-      // the agent first, and are never stored on the user message or in
-      // the audit log (filenames only ever appear in the project panel).
-      const runAttachments = [...projectAttachments, ...promptAttachments]
       const turnDirectivesBlock = buildTurnDirectivesBlock({
         effort: input.effort,
         responseStyle: input.responseStyle,
@@ -3071,7 +3063,7 @@ export function registerChatRoutes(
           content: basePromptText,
           required: true,
         },
-        ...(runAttachments.length > 0
+        ...(projectAttachments.length + promptAttachments.length > 0
           ? [{
               id: 'attachments',
               label: 'Attachments',
@@ -3268,6 +3260,21 @@ export function registerChatRoutes(
             }
           }
         }
+      }
+      // Project files are context, not turn attachments: they travel to
+      // the agent first, and are never stored on the user message or in
+      // the audit log (filenames only ever appear in the project panel).
+      let runAttachments = [...projectAttachments, ...promptAttachments]
+      if (runAttachments.length > 0 && conversation.harness !== 'mock') {
+        const remote = effectiveHarnessOptions.remote
+        const target: AttachmentTarget = remote
+          ? { config: remote.config, cwd: remote.cwd ?? null }
+          : { localCwd: runCwd ?? process.cwd() }
+        runAttachments = [
+          ...(await saveAttachmentFiles(projectAttachments, target, { optional: true })),
+          ...(await saveAttachmentFiles(promptAttachments, target)),
+        ]
+        assertStartNotCancelled()
       }
       const harnessInput = {
         conversationId: conversation.id,
@@ -4442,47 +4449,6 @@ export async function assertLocalRunCwd(cwd: string): Promise<string> {
   return resolveAndAssertLocalWorkspaceCwd(cwd, {
     missingMessage: `the conversation's working directory no longer exists: ${cwd}`,
   })
-}
-
-/**
- * Convert a stored attachment row (conversation or project scope) into the
- * agent-run shape. A PDF's text is extracted here; an encrypted or corrupt
- * PDF fails the prompt with a clear error, so the caller runs this before
- * quota or the user message is stored.
- */
-async function toPromptAttachment(row: ChatAttachmentRow): Promise<PromptAttachment> {
-  let extractedText: string | undefined
-  if (row.mime_type === 'application/pdf') {
-    try {
-      extractedText = (await extractPdfText(Buffer.from(row.data_base64, 'base64'))).text
-    } catch {
-      throw new BadRequestError(
-        `could not read the text of "${row.filename}" — the PDF may be encrypted or corrupt`,
-      )
-    }
-  } else if (OFFICE_MIME_TYPES.has(row.mime_type)) {
-    try {
-      extractedText = (
-        await extractOfficeDocument(Buffer.from(row.data_base64, 'base64'), {
-          mimeType: row.mime_type,
-          filename: row.filename,
-          maxChars: MAX_PDF_TEXT_CHARS,
-        })
-      ).text
-    } catch (err) {
-      const reason =
-        err instanceof OfficeExtractionError
-          ? err.message
-          : 'the Office document may be encrypted or corrupt'
-      throw new BadRequestError(`could not read the text of "${row.filename}" — ${reason}`)
-    }
-  }
-  return {
-    filename: row.filename,
-    mimeType: row.mime_type,
-    dataBase64: row.data_base64,
-    ...(extractedText !== undefined ? { extractedText } : {}),
-  }
 }
 
 /**

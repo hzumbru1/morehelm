@@ -819,7 +819,7 @@ describe('project attachments', () => {
     }
   })
 
-  it('enforces the shared upload rules: allowlist and magic bytes', async () => {
+  it('takes any file, storing a type decided from its content', async () => {
     const wrongMagic = await app.inject({
       method: 'POST',
       url: `/api/projects/${project.id}/attachments`,
@@ -830,19 +830,21 @@ describe('project attachments', () => {
         dataBase64: Buffer.from('not a png').toString('base64'),
       },
     })
-    expect(wrongMagic.statusCode).toBe(400)
+    expect(wrongMagic.statusCode).toBe(200)
+    expect(wrongMagic.json().attachment.mimeType).toBe('text/plain')
 
-    const badType = await app.inject({
+    const program = await app.inject({
       method: 'POST',
       url: `/api/projects/${project.id}/attachments`,
       headers: { cookie: alice.cookie },
       payload: {
         filename: 'run.exe',
         mimeType: 'application/x-msdownload',
-        dataBase64: Buffer.from('MZ').toString('base64'),
+        dataBase64: Buffer.from('MZ\0\0').toString('base64'),
       },
     })
-    expect(badType.statusCode).toBe(400)
+    expect(program.statusCode).toBe(200)
+    expect(program.json().attachment.mimeType).toBe('application/octet-stream')
 
     const png = await uploadProjectAttachment(app, alice, project.id, {
       filename: 'dot.png',

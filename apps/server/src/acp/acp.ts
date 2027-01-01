@@ -70,6 +70,8 @@ import {
 } from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { normalizeDevicePath } from '../default-workspace.js'
+import { ZIP_MIME_TYPE } from '../archive-extract.js'
+import { savedFileNote } from '../attachment-files.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
 import { answerContent, parseQuestions, type ParsedQuestion } from './questions.js'
 import { isEditInsideFolder, isHubGuiToolName, resolveEffectiveApprovalDecision } from '../sandbox-policy.js'
@@ -414,10 +416,7 @@ export const MAX_INLINE_TEXT_ATTACHMENT_CHARS = 200_000
  *   in MoreHelm's database, which the agent cannot reach — so it is named
  *   in a reference line in the text block instead.
  *
- * The upload allowlist (routes/attachments.ts) only admits `image/*`,
- * `text/*` and `application/pdf`, so the classification here matches it
- * exactly; an unexpected MIME type falls through to a reference line rather
- * than being sent blindly.
+ * A file saved on the agent's computer (`devicePath`) is named with its path.
  */
 export function buildPromptBlocks(
   text: string,
@@ -429,6 +428,7 @@ export function buildPromptBlocks(
   const references: string[] = []
   for (const attachment of attachments) {
     const uri = `morehelm://attachments/${encodeURIComponent(attachment.filename)}`
+    if (attachment.devicePath) references.push(savedFileNote(attachment))
     if (attachment.mimeType.startsWith('image/')) {
       if (capabilities.image) {
         blocks.push({
@@ -482,11 +482,11 @@ export function buildPromptBlocks(
           `[Attached PDF "${attachment.filename}" (${attachment.mimeType}):\n${truncated}\n]`,
         )
       }
-    } else if (OFFICE_MIME_TYPES.has(attachment.mimeType)) {
+    } else if (attachment.mimeType === ZIP_MIME_TYPE || OFFICE_MIME_TYPES.has(attachment.mimeType)) {
       const content = attachment.extractedText ?? ''
       if (content.trim().length === 0) {
         references.push(
-          `[Attached document "${attachment.filename}" (${formatAttachmentBytes(attachment.dataBase64)}): no readable text was found inside this Office document.]`,
+          `[Attached document "${attachment.filename}" (${formatAttachmentBytes(attachment.dataBase64)}): no readable text was found inside it.]`,
         )
       } else if (capabilities.embeddedContext) {
         blocks.push({
@@ -502,7 +502,7 @@ export function buildPromptBlocks(
           `[Attached document "${attachment.filename}" (${attachment.mimeType}):\n${truncated}\n]`,
         )
       }
-    } else {
+    } else if (!attachment.devicePath) {
       references.push(
         `[Attached file "${attachment.filename}" (${attachment.mimeType}, ${formatAttachmentBytes(attachment.dataBase64)}): the file content was not sent to the agent — this file type cannot be passed to the agent from the chat, so ask the user for its contents as text if you need them.]`,
       )

@@ -114,7 +114,10 @@ interface ZipEntryRecord {
 export interface SafeZipReader {
   listNames(): string[]
   has(path: string): boolean
-  readEntryBuffer(path: string): Buffer
+  /** Uncompressed size the archive declares for an entry. */
+  entrySize(path: string): number
+  /** `maxBytes` tightens the archive's own per-entry limit. */
+  readEntryBuffer(path: string, maxBytes?: number): Buffer
   readEntryUtf8(path: string): string
 }
 
@@ -183,12 +186,12 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
     throw new OfficeExtractionError(`archive exceeds maximum size of ${maxArchiveBytes} bytes`)
   }
   if (archive.length < 22) {
-    throw new OfficeExtractionError('not a valid Office ZIP archive')
+    throw new OfficeExtractionError('not a valid ZIP archive')
   }
 
   const eocdOffset = findEocdOffset(archive)
   if (eocdOffset < 0) {
-    throw new OfficeExtractionError('not a valid Office ZIP archive (missing central directory)')
+    throw new OfficeExtractionError('not a valid ZIP archive (missing central directory)')
   }
 
   const diskNum = archive.readUInt16LE(eocdOffset + 4)
@@ -208,7 +211,7 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
     throw new OfficeExtractionError(`archive exceeds maximum entry count of ${maxEntries}`)
   }
   if (cdOffset + cdSize > eocdOffset) {
-    throw new OfficeExtractionError('corrupt Office ZIP archive (central directory out of bounds)')
+    throw new OfficeExtractionError('corrupt ZIP archive (central directory out of bounds)')
   }
 
   const entries = new Map<string, ZipEntryRecord>()
@@ -217,10 +220,10 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (cursor + 46 > cdOffset + cdSize) {
-      throw new OfficeExtractionError('corrupt Office ZIP archive (truncated central directory)')
+      throw new OfficeExtractionError('corrupt ZIP archive (truncated central directory)')
     }
     if (archive.readUInt32LE(cursor) !== CD_SIG) {
-      throw new OfficeExtractionError('corrupt Office ZIP archive (invalid central directory header)')
+      throw new OfficeExtractionError('corrupt ZIP archive (invalid central directory header)')
     }
     const flags = archive.readUInt16LE(cursor + 8)
     const method = archive.readUInt16LE(cursor + 10)
@@ -232,14 +235,14 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
     const localHeaderOffset = archive.readUInt32LE(cursor + 42)
     const headerEnd = cursor + 46 + nameLen + extraLen + commentLen
     if (headerEnd > cdOffset + cdSize) {
-      throw new OfficeExtractionError('corrupt Office ZIP archive (truncated central directory entry)')
+      throw new OfficeExtractionError('corrupt ZIP archive (truncated central directory entry)')
     }
 
     const rawName = archive.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8')
     const { path: normalized, isDir } = normalizeSafeZipPath(rawName)
 
     if ((flags & 0x1) !== 0) {
-      throw new OfficeExtractionError('encrypted Office documents are not supported')
+      throw new OfficeExtractionError('encrypted files are not supported')
     }
     if (uncompSize > maxEntryBytes) {
       throw new OfficeExtractionError(
@@ -271,7 +274,7 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
   let totalDecompressed = 0
   const cache = new Map<string, Buffer>()
 
-  function readEntryBuffer(targetPath: string): Buffer {
+  function readEntryBuffer(targetPath: string, maxBytes: number = maxEntryBytes): Buffer {
     const clean = targetPath.replace(/^\/+/, '')
     const cached = cache.get(clean)
     if (cached) return cached
@@ -281,20 +284,20 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
       throw new OfficeExtractionError(`archive entry "${clean}" not found`)
     }
     if (entry.localHeaderOffset >= cdOffset || entry.localHeaderOffset + 30 > cdOffset) {
-      throw new OfficeExtractionError('corrupt Office ZIP archive (local file header out of bounds)')
+      throw new OfficeExtractionError('corrupt ZIP archive (local file header out of bounds)')
     }
     if (archive.readUInt32LE(entry.localHeaderOffset) !== LFH_SIG) {
-      throw new OfficeExtractionError('corrupt Office ZIP archive (invalid local file header)')
+      throw new OfficeExtractionError('corrupt ZIP archive (invalid local file header)')
     }
     if ((archive.readUInt16LE(entry.localHeaderOffset + 6) & 0x1) !== 0) {
-      throw new OfficeExtractionError('encrypted Office documents are not supported')
+      throw new OfficeExtractionError('encrypted files are not supported')
     }
     const lfhNameLen = archive.readUInt16LE(entry.localHeaderOffset + 26)
     const lfhExtraLen = archive.readUInt16LE(entry.localHeaderOffset + 28)
     const dataStart = entry.localHeaderOffset + 30 + lfhNameLen + lfhExtraLen
     const dataEnd = dataStart + entry.compSize
     if (dataEnd > cdOffset || dataEnd > archive.length) {
-      throw new OfficeExtractionError('corrupt Office ZIP archive (truncated entry payload)')
+      throw new OfficeExtractionError('corrupt ZIP archive (truncated entry payload)')
     }
 
     const remainingTotal = maxTotalBytes - totalDecompressed
@@ -303,7 +306,7 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
         `archive exceeds maximum total uncompressed size of ${maxTotalBytes} bytes`,
       )
     }
-    const allowedBytes = Math.min(maxEntryBytes, remainingTotal)
+    const allowedBytes = Math.min(maxEntryBytes, maxBytes, remainingTotal)
     if (entry.uncompSize > allowedBytes) {
       throw new OfficeExtractionError(
         `archive entry "${clean}" exceeds maximum uncompressed size`,
@@ -336,7 +339,7 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
       }
     } else {
       throw new OfficeExtractionError(
-        `unsupported ZIP compression method (${entry.method}) in Office archive`,
+        `unsupported ZIP compression method (${entry.method})`,
       )
     }
 
@@ -353,6 +356,7 @@ export function openSafeZip(archive: Buffer, limits: SafeZipLimits = {}): SafeZi
   return {
     listNames: () => [...entries.keys()],
     has: (path: string) => entries.has(path.replace(/^\/+/, '')),
+    entrySize: (path: string) => entries.get(path)?.uncompSize ?? 0,
     readEntryBuffer,
     readEntryUtf8: (path: string) => readEntryBuffer(path).toString('utf8'),
   }

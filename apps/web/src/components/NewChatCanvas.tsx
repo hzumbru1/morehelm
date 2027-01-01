@@ -26,7 +26,6 @@ import {
   slashCommandQuery,
 } from '@morehelm/shared'
 import {
-  ATTACHMENT_ACCEPT,
   consumePendingScreenshot,
   createAssistant,
   errorMessage,
@@ -41,6 +40,7 @@ import {
   listUserPrompts,
   getWebSearchSettings,
 } from '../api.js'
+import { attachmentMimeType } from '../attachment-types.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
 import { usePersistedEffort } from '../composer-effort.js'
@@ -578,7 +578,7 @@ export function NewChatCanvas({
 
   const chosenId = model || providers?.chatDefault?.model || providers?.defaultModel
   const contextWarning = attachmentContextWarning(
-    files.map((file) => ({ mimeType: file.type, sizeBytes: file.size })),
+    files.map((file) => ({ mimeType: attachmentMimeType(file), sizeBytes: file.size })),
     providers?.providers.flatMap((provider) => provider.models).find((candidate) => candidate.id === chosenId)?.context
       ?.served,
   )
@@ -976,7 +976,6 @@ export function NewChatCanvas({
                   ref={fileInputRef}
                   type="file"
                   className="attach-input"
-                  accept={ATTACHMENT_ACCEPT}
                   multiple
                   aria-label="Attach a file"
                   onChange={(event) => {

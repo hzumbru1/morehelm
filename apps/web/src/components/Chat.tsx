@@ -44,7 +44,6 @@ import type {
 } from '@morehelm/shared'
 import { ALLOW_FOR_CHAT_OPTION_ID, MAX_MEMORY_CONTENT_LENGTH, MEMORY_CATEGORIES, contextMeterReading, filterAtMentions, filterSlashCompletions, findOAuthConnectorPreset, firstPromptPlaceholder, isNativeOAuthConnectorProvider, isPendingMemory, modelFactsLine, modelSwitchWarning, slashCommandQuery, stripMemoryFences, stripNextPromptsBlocks } from '@morehelm/shared'
 import {
-  ATTACHMENT_ACCEPT,
   ApiError,
   branchConversationMessage,
   cancelEphemeralRun,
@@ -4882,7 +4881,6 @@ export function Chat({
           ref={fileInputRef}
           type="file"
           className="attach-input"
-          accept={ATTACHMENT_ACCEPT}
           multiple
           aria-label="Attach a file"
           onChange={(event) => {

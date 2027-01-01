@@ -808,20 +808,22 @@ describe('chat attachments', () => {
     expect(downloaded.dataBase64).toBe(TINY_PNG_BASE64)
   })
 
-  it('rejects disallowed types, mismatched image bytes and oversize files', async () => {
+  it('takes any file as what its content is, up to the size limit', async () => {
     const badType = await upload(alice, conversationId, {
       filename: 'run.exe',
       mimeType: 'application/x-msdownload',
       dataBase64: TINY_TEXT_BASE64,
     })
-    expect(badType.status).toBe(400)
+    expect(badType.status).toBe(200)
+    expect((badType.body.attachment as Record<string, unknown>).mimeType).toBe('text/plain')
 
     const mismatched = await upload(alice, conversationId, {
       filename: 'not-a-png.png',
       mimeType: 'image/png',
       dataBase64: TINY_TEXT_BASE64,
     })
-    expect(mismatched.status).toBe(400)
+    expect(mismatched.status).toBe(200)
+    expect((mismatched.body.attachment as Record<string, unknown>).mimeType).toBe('text/plain')
 
     const oversize = await upload(alice, conversationId, {
       filename: 'big.bin',
@@ -830,7 +832,7 @@ describe('chat attachments', () => {
     })
     expect(oversize.status).toBe(400)
 
-    // Text files may be larger than the old 5 MB; pictures stay at 5 MB.
+    // Text files may be larger than the old 5 MB; a larger picture is a file, not an image block.
     const large = await upload(alice, conversationId, {
       filename: 'large.txt',
       mimeType: 'text/plain',
@@ -844,7 +846,8 @@ describe('chat attachments', () => {
       mimeType: 'image/png',
       dataBase64: picture.toString('base64'),
     })
-    expect(largePicture.status).toBe(400)
+    expect(largePicture.status).toBe(200)
+    expect((largePicture.body.attachment as Record<string, unknown>).mimeType).toBe('application/octet-stream')
 
     const traversal = await upload(alice, conversationId, {
       filename: '../../etc/passwd',
@@ -993,7 +996,7 @@ describe('chat attachments', () => {
     expect(tooMany.status).toBe(400)
   })
 
-  it('uploads a PDF and rejects non-PDF bytes declared as PDF', async () => {
+  it('uploads a PDF, and keeps non-PDF bytes declared as PDF as text', async () => {
     const pdf = await upload(alice, conversationId, {
       filename: 'doc.pdf',
       mimeType: 'application/pdf',
@@ -1008,7 +1011,8 @@ describe('chat attachments', () => {
       mimeType: 'application/pdf',
       dataBase64: TINY_TEXT_BASE64,
     })
-    expect(notPdf.status).toBe(400)
+    expect(notPdf.status).toBe(200)
+    expect((notPdf.body.attachment as Record<string, unknown>).mimeType).toBe('text/plain')
   })
 
   it('sends a PDF prompt and rejects an unreadable PDF with nothing stored', async () => {

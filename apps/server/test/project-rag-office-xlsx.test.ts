@@ -784,10 +784,10 @@ describe('project RAG (16+ files, hybrid ranking, citations, lazy backfill) & Of
     expect(rag.totalIndexedFiles).toBe(1)
   })
 
-  it('supports .docx/.xlsx/.pptx uploads in chat, blocks spoofed ZIP magic bytes, and renders Office prompt blocks', async () => {
+  it('supports .docx/.xlsx/.pptx uploads in chat, stores a fake .docx as plain text, and renders Office prompt blocks', async () => {
     const conv = await createConversation(app, alice, device.id)
 
-    // Spoofed plain text claiming to be .docx is rejected with 400.
+    // Plain text claiming to be .docx is kept as what it is.
     const spoofed = await app.inject({
       method: 'POST',
       url: `/api/conversations/${conv.id}/attachments`,
@@ -798,7 +798,8 @@ describe('project RAG (16+ files, hybrid ranking, citations, lazy backfill) & Of
         dataBase64: Buffer.from('not a zip file at all').toString('base64'),
       },
     })
-    expect(spoofed.statusCode).toBe(400)
+    expect(spoofed.statusCode).toBe(200)
+    expect(spoofed.json().attachment.mimeType).toBe('text/plain')
 
     // Valid .docx uploads cleanly to a chat conversation and extracts cleanly during prompt execution.
     const docxBuf = makeMinimalDocx(

@@ -13,6 +13,8 @@ import { Buffer } from 'node:buffer'
 import type { ProjectSearchHit } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { newId, nowIso } from './db.js'
+import { BINARY_MIME_TYPE } from './attachment-files.js'
+import { ZIP_MIME_TYPE, extractArchive } from './archive-extract.js'
 import { extractOfficeDocument, type ExtractedSegment } from './office-extract.js'
 
 /** Target size of one indexed text chunk in characters (~300 tokens). */
@@ -157,17 +159,20 @@ export async function indexProjectAttachment(
   db: Db,
   input: ProjectAttachmentIndexInput,
 ): Promise<number> {
-  if (input.mimeType.startsWith('image/')) {
+  if (input.mimeType.startsWith('image/') || input.mimeType === BINARY_MIME_TYPE) {
     return 0
   }
 
   let segments: ExtractedSegment[]
   try {
-    const extracted = await extractOfficeDocument(input.bytes, {
-      mimeType: input.mimeType,
-      filename: input.filename,
-      maxChars: MAX_RAG_DOCUMENT_CHARS,
-    })
+    const extracted =
+      input.mimeType === ZIP_MIME_TYPE
+        ? await extractArchive(input.bytes, MAX_RAG_DOCUMENT_CHARS)
+        : await extractOfficeDocument(input.bytes, {
+            mimeType: input.mimeType,
+            filename: input.filename,
+            maxChars: MAX_RAG_DOCUMENT_CHARS,
+          })
     segments = extracted.segments
   } catch {
     return 0
@@ -251,7 +256,7 @@ export async function ensureProjectAttachmentsIndexed(
        FROM chat_attachments a
       WHERE a.org_id = $1
         AND a.project_id = $2
-        AND a.mime_type NOT LIKE 'image/%'
+        AND a.mime_type !~ '^(image/|application/octet-stream$)'
         AND NOT EXISTS (
           SELECT 1 FROM project_attachment_chunks c
            WHERE c.org_id = $1
