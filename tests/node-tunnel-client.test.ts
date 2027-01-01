@@ -444,4 +444,86 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
       await new Promise<void>((resolve) => localSrv.close(() => resolve()))
     }
   })
+
+  it('a model server that is slow to start answering is not cut off by the fetch header timeout', async (t) => {
+    // Node's own fetch gives up after 300 s without headers, while the hub waits
+    // 10 minutes for a model. Shorten fetch's limit so the test doesn't take as long.
+    const dispatcher = Symbol.for('undici.globalDispatcher.1')
+    await fetch('data:,')
+    const globals = globalThis as unknown as Record<symbol, { constructor: new (o: object) => unknown }>
+    const original = globals[dispatcher]!
+    globals[dispatcher] = new original.constructor({ headersTimeout: 300, bodyTimeout: 300 }) as never
+
+    const seen: Array<{ url?: string; auth?: string; body: string }> = []
+    const model = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', (c) => (body += c))
+      req.on('end', () => {
+        seen.push({ url: req.url, auth: req.headers.authorization, body })
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.end('data: finally\n\n')
+        }, 2500)
+      })
+    })
+    let port = 0
+    for (const candidate of [1234, 8888, 11434, 8000, 8080]) {
+      const ok = await new Promise<boolean>((resolve) => {
+        model.once('error', () => resolve(false))
+        model.listen(candidate, '127.0.0.1', () => resolve(true))
+      })
+      if (ok) {
+        port = candidate
+        break
+      }
+    }
+    const hubSrv = http.createServer()
+    const hubWss = new WebSocketServer({ server: hubSrv })
+    const frames: Array<Record<string, unknown>> = []
+    hubWss.on('connection', (ws) => {
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+        frames.push(msg)
+        if (msg.type !== 'hello') return
+        ws.send(
+          JSON.stringify({
+            type: 'http_req_head', id: 'm-1', method: 'POST', path: '/v1/chat/completions',
+            headers: { 'content-type': 'application/json' }, hasBody: true,
+            targetPort: port, upstreamBearer: 'model-key',
+          }),
+        )
+        ws.send(JSON.stringify({ type: 'http_req_chunk', id: 'm-1', dataBase64: Buffer.from('{"a":1}').toString('base64') }))
+        ws.send(JSON.stringify({ type: 'http_req_end', id: 'm-1' }))
+      })
+    })
+    await new Promise<void>((resolve) => hubSrv.listen(0, '127.0.0.1', resolve))
+    const client = createNodeTunnelClient({
+      hubUrl: `http://127.0.0.1:${(hubSrv.address() as { port: number }).port}`,
+      deviceId: 'dev-slow',
+      tunnelToken: 'tok-slow',
+      openTerminalPort: 18080,
+      logger: () => {},
+    })
+    try {
+      if (!port) return t.skip('every model port is in use on this machine')
+      await client.start()
+      const done = () => frames.find((f) => f.type === 'http_res_end' || f.type === 'http_res_err')
+      const end = Date.now() + 8000
+      while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 25))
+      assert.equal(done()?.type, 'http_res_end', JSON.stringify(done()))
+      assert.deepEqual(seen, [{ url: '/v1/chat/completions', auth: 'Bearer model-key', body: '{"a":1}' }])
+      const text = frames
+        .filter((f) => f.type === 'http_res_chunk')
+        .map((f) => Buffer.from(String(f.dataBase64), 'base64').toString('utf8'))
+        .join('')
+      assert.equal(text, 'data: finally\n\n')
+    } finally {
+      globals[dispatcher] = original
+      await client.stop()
+      for (const c of hubWss.clients) c.terminate()
+      hubWss.close()
+      hubSrv.close()
+      model.close()
+    }
+  })
 })

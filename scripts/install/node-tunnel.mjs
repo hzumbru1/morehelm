@@ -245,6 +245,35 @@ export function isAllowedLoopbackModelRequest(port, rawPath, method = 'GET') {
   return pathname.startsWith('/v1/') && pathname.length > 4
 }
 
+/**
+ * Call a local model server. Not `fetch`: that gives up after 300 s without headers,
+ * and a slow machine can take longer to read a long prompt. The hub sets the deadline
+ * and cancels through `signal`.
+ */
+function requestLocalModel(url, { method, headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      url,
+      {
+        method,
+        // The hub is told nothing about compression, so none may be used.
+        headers: { ...Object.fromEntries(headers), 'accept-encoding': 'identity' },
+        agent: false,
+        signal,
+      },
+      (res) => {
+        const resHeaders = new Headers()
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (value !== undefined) resHeaders.set(name, Array.isArray(value) ? value.join(', ') : value)
+        }
+        resolve({ status: res.statusCode, headers: resHeaders, body: Readable.toWeb(res) })
+      },
+    )
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
 /** Parse `MOREHELM_TUNNEL_BACKOFF_MS`-style comma lists (50 ms .. 10 min each); fallback when invalid. */
 export function parseBackoffList(raw, fallback) {
   if (typeof raw !== 'string' || !raw.trim()) return [...fallback]
@@ -679,13 +708,12 @@ export function createNodeTunnelClient(config) {
         headers.set('authorization', `Bearer ${openTerminalKey}`)
       }
 
-      const res = await fetch(`${targetOrigin}${head.path}`, {
-        method: head.method,
-        headers,
-        body: bodyBuf && bodyBuf.length > 0 ? bodyBuf : undefined,
-        redirect: 'manual',
-        signal: controller.signal,
-      })
+      const body = bodyBuf && bodyBuf.length > 0 ? bodyBuf : undefined
+      const url = `${targetOrigin}${head.path}`
+      const init = { method: head.method, headers, body, signal: controller.signal }
+      const res = isLoopbackModel
+        ? await requestLocalModel(url, init)
+        : await fetch(url, { ...init, redirect: 'manual' })
       if (controller.signal.aborted) return
 
       const resHeaderEntries = []
