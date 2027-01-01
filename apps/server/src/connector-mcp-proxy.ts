@@ -179,6 +179,10 @@ export interface ConnectorProxyRegistry {
     tools: readonly { name: string; description?: string; access?: 'read' | 'write' }[],
   ): void
   classifyTool(token: string, toolName: string): 'read' | 'write'
+  /** False only when the grant's tools have been listed and this isn't one of them. */
+  mayHaveTool(token: string, toolName: string): boolean
+  /** How many connectors, this one included, the grant's run has attached. */
+  countRunGrants(grant: ConnectorProxyGrant): number
   requestWriteApproval(
     token: string,
     input: { toolName: string; argsPreview?: Record<string, unknown> },
@@ -398,6 +402,19 @@ export function createConnectorProxyRegistry(
       if (known) return known
       // Fail closed when tools/list was not cached yet.
       return classifyActivepiecesTool(toolName)
+    },
+
+    mayHaveTool(token, toolName) {
+      const known = grants.get(hashGrantToken(token))?.toolAccess
+      return !known?.size || known.has(toolName)
+    },
+
+    countRunGrants(grant) {
+      let count = 0
+      for (const { grant: g } of grants.values()) {
+        if (g.orgId === grant.orgId && g.conversationId === grant.conversationId && g.runId === grant.runId) count += 1
+      }
+      return count
     },
 
     requestWriteApproval(token, input) {

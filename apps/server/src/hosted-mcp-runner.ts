@@ -36,6 +36,7 @@ import type {
   McpHostingMode,
   McpSandboxMode,
 } from '@morehelm/shared'
+import { collectToolPages } from './connector-tool-search.js'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import {
@@ -1504,8 +1505,10 @@ export class HostedMcpManager {
       return worker.cachedTools
     }
     try {
-      const raw = (await worker.request('tools/list', {})) as { tools?: unknown }
-      const list = Array.isArray(raw?.tools) ? raw.tools : []
+      const list = await collectToolPages(
+        (cursor) => worker.request('tools/list', cursor ? { cursor } : {}),
+        200,
+      )
       const tools: HostedMcpToolInfo[] = []
       for (const item of list) {
         if (!item || typeof item !== 'object') continue
@@ -1520,7 +1523,6 @@ export class HostedMcpManager {
             ? { inputSchema: rec.inputSchema as Record<string, unknown> }
             : {}),
         })
-        if (tools.length >= 200) break
       }
       worker.cachedTools = tools
       this.recordStatus(target.orgId, target.serverName, {

@@ -15,7 +15,6 @@ None currently open — recent reliability items have shipped (see Planned Featu
 | **P2** | Modularize large UI/server files (`Settings.tsx`, `Chat.tsx`, `App.tsx`, `routes/chat.ts`, `routes/mcp.ts`) and adopt stricter TypeScript (`noUncheckedIndexedAccess`) | [#150](https://github.com/hzumbru1/morehelm/issues/150) | Backlog |
 | **P2** | Auto-pair config file (`morehelm-join.json`) and reusable enrollment keys for nodes & Desktop app | [#161](https://github.com/hzumbru1/morehelm/issues/161) | Backlog |
 | **P2** | System-browser OAuth/SSO sign-in for Desktop app with `morehelm://` deep-link handoff | [#162](https://github.com/hzumbru1/morehelm/issues/162) | Backlog |
-| **P2** | On-demand MCP tool discovery (`search_tools` meta-tool) inside hub connector proxy for large toolsets | [#163](https://github.com/hzumbru1/morehelm/issues/163) | Backlog |
 | **P3** | Optional Sculta 3D engine alongside parametric `build123d` CAD | [#151](https://github.com/hzumbru1/morehelm/issues/151) | Backlog |
 
 ## How We Keep This Up to Date

@@ -43,6 +43,11 @@ For providers that still require creating your own OAuth app in their developer 
    - **Google Workspace & Microsoft 365:** Opens the provider's developer console directly alongside exact copy-ready callback URLs.
 3. Paste the resulting Client ID and Client Secret (sealed with `AES-256-GCM`) and click **Connect**.
 
+### Large Toolsets
+Every tool an app offers takes up room in the model's context. When an app, or the hub-hosted MCP servers together, offers more tools than its share of 40, MoreHelm gives the agent a **search tool** and a **call tool** instead of the full list, and it looks up what it needs. All the tools stay available, and the same rules apply: changes still ask for your approval, and Plan mode still blocks them.
+
+The 40 is split evenly between the apps turned on for the chat, but never below 8 each; all hub-hosted MCP servers count as one app. To change it, set `MOREHELM_MCP_TOOL_LIST_LIMIT` on the hub; `0` always lists every tool. Other MCP servers, such as those running on your own computer, are not affected.
+
 ---
 
 ## 3. Org-Managed MCPs, `.mcpb` Allow-Lists & Per-User Credentials

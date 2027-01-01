@@ -76,9 +76,15 @@ function baseName(path: string): string {
   return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 }
 
+/** The hub's stand-ins for a long tool list, after whatever prefix the agent gives its server. */
+const HUB_SEARCH_TOOLS = 'morehelm_search_tools'
+const HUB_CALL_TOOL = 'morehelm_call_tool'
+
 function toolName(tool: MessageToolPart): string {
   // A desktop step's title can quote what was typed, so prefer its plain name.
-  return tool.ownerOnly ?? tool.name
+  if (tool.ownerOnly) return tool.ownerOnly
+  const inner = tool.name.endsWith(HUB_CALL_TOOL) ? textArg(tool.args, 'name') : null
+  return inner ? tool.name.slice(0, -HUB_CALL_TOOL.length) + inner : tool.name
 }
 
 /** The text of a patch in OpenCode's format, or null for other calls. */
@@ -132,7 +138,8 @@ function stepTarget(kind: StepKind, tool: MessageToolPart): string | null {
 
 export function stepKind(tool: MessageToolPart): StepKind {
   if (tool.ownerOnly) return 'other'
-  const kind = KIND_BY_NAME[tool.name.trim().toLowerCase()] ?? 'other'
+  const name = tool.name.trim().toLowerCase()
+  const kind = name.endsWith(HUB_SEARCH_TOOLS) ? 'search' : (KIND_BY_NAME[name] ?? 'other')
   return stepTarget(kind, tool) === null ? 'other' : kind
 }
 

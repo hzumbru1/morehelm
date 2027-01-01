@@ -14,6 +14,7 @@ import {
   outputText,
   testCount,
 } from '../../web/src/chat-activity.js'
+import { CALL_TOOL_NAME, SEARCH_TOOLS_NAME } from '../src/connector-tool-search.js'
 import { chatShortcut } from '../../web/src/chat-behavior.js'
 import { ReplyTimeline } from '../../web/src/components/ReplyTimeline.js'
 import { MarkdownView } from '../../web/src/components/MarkdownView.js'
@@ -50,6 +51,23 @@ describe('activity lines', () => {
         tool('bash', { command: 'npm test' }, { result: { output: ' Tests  4 passed (4)\n' } }),
       ]),
     ).toEqual(['Searched for “limit” and read 2 files', 'Edited rate-limit.ts | +2 -1', 'Ran npm test | 4 passed'])
+  })
+
+  it('names the real tool when an agent goes through the hub’s tool search', () => {
+    const call = (name: string) => ({ name, arguments: {} })
+    expect(
+      lines([
+        tool(`connector-office_${SEARCH_TOOLS_NAME}`, { query: 'calendar events' }),
+        tool(`connector-office_${CALL_TOOL_NAME}`, call('list_events')),
+        tool(`mcp__connector-office__${CALL_TOOL_NAME}`, call('create_event')),
+        tool(`connector-office_${CALL_TOOL_NAME}`, '(cut)', { argsTruncated: true }),
+      ]),
+    ).toEqual([
+      'Searched for “calendar events”',
+      'Used connector-office_list_events',
+      'Used mcp__connector-office__create_event',
+      `Used connector-office_${CALL_TOOL_NAME}`,
+    ])
   })
 
   it('names one file and counts a file read twice once', () => {
