@@ -110,7 +110,7 @@ import { retrieveProjectRagContext } from '../project-rag.js'
 import { loadProviderCredentialEnv } from '../providers.js'
 import { contextSizesInConfig, loadLocalProviderConfigContent } from '../local-providers.js'
 import { refreshDeliveredContextSizes } from '../device/local-providers.js'
-import { buildCurrentTimeBlock } from '../current-time.js'
+import { buildCurrentTimeBlock, buildRecencyAndSearchGuidance } from '../current-time.js'
 import {
   BadRequestError,
   ConflictError,
@@ -2989,17 +2989,14 @@ export function registerChatRoutes(
                 'Note: The hub morehelm-cad 3D CAD tool server could not be attached for this remote device because PUBLIC_URL is currently a loopback address. Inform the user that setting PUBLIC_URL on the hub to a LAN, Tailscale, or HTTPS origin reachable from this remote device will enable live 3D CAD generation and interactive previews.',
             }]
           : []),
-        ...(revokeWebSearch
-          ? [{
-              id: 'web-search-citation-guidance',
-              label: 'Web search citation guidance',
-              kind: 'guidance' as const,
-              placement: 'preamble' as const,
-              order: 55,
-              content:
-                'When you answer using web search results, cite your sources inline with standard Markdown links like [Source Title](https://example.com) next to the claims they support.',
-            }]
-          : []),
+        {
+          id: 'web-search-citation-guidance',
+          label: revokeWebSearch ? 'Web search & recency guidance' : 'Recency verification guidance',
+          kind: 'guidance' as const,
+          placement: 'preamble' as const,
+          order: 55,
+          content: buildRecencyAndSearchGuidance(Boolean(revokeWebSearch), input.timeZone),
+        },
         {
           id: 'current-time',
           label: 'Current date and time',

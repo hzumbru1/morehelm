@@ -10,6 +10,7 @@ import type {
   WebSearchResponse,
   WebSearchResultItem,
   WebSearchSettingsView,
+  WebSearchTimeRange,
 } from '@morehelm/shared'
 import { withTransaction, type Db } from './db.js'
 import { normalizeLocalProviderBaseUrl } from './local-providers.js'
@@ -241,6 +242,40 @@ function clampResults(items: WebSearchResultItem[], limit: number): WebSearchRes
     .slice(0, limit)
 }
 
+const VALID_TIME_RANGES: ReadonlySet<string> = new Set<WebSearchTimeRange>([
+  'day',
+  'week',
+  'month',
+  'year',
+])
+
+const BRAVE_FRESHNESS_BY_RANGE: Record<WebSearchTimeRange, string> = {
+  day: 'pd',
+  week: 'pw',
+  month: 'pm',
+  year: 'py',
+}
+
+export function parseWebSearchTimeRange(raw: unknown): WebSearchTimeRange | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('timeRange must be one of: day, week, month, year')
+  }
+  const normalized = raw.trim().toLowerCase()
+  if (!VALID_TIME_RANGES.has(normalized)) {
+    throw new BadRequestError('timeRange must be one of: day, week, month, year')
+  }
+  return normalized as WebSearchTimeRange
+}
+
+function extractPublishedDate(rec: Record<string, unknown>): string | undefined {
+  for (const field of ['publishedDate', 'published_date', 'page_age', 'age']) {
+    const val = safeStr(rec[field])
+    if (val) return val.slice(0, 64)
+  }
+  return undefined
+}
+
 function normalizeSearchItems(
   rawResults: unknown,
   snippetField: 'content' | 'description',
@@ -254,7 +289,8 @@ function normalizeSearchItems(
     const url = safeStr(rec.url)
     const title = (safeStr(rec.title) || url).slice(0, 200)
     const snippet = safeStr(rec[snippetField]).slice(0, 400)
-    items.push({ title, url, snippet })
+    const publishedDate = extractPublishedDate(rec)
+    items.push(publishedDate ? { title, url, snippet, publishedDate } : { title, url, snippet })
   }
   return clampResults(items, limit)
 }
@@ -264,6 +300,7 @@ export async function executeWebSearch(
   query: string,
   limit = 6,
   fetchFn?: typeof fetch,
+  timeRange?: WebSearchTimeRange,
 ): Promise<WebSearchResponse> {
   const cappedLimit = Math.max(1, Math.min(limit, WEB_SEARCH_MAX_RESULTS))
   const apiKey = openWebSearchKey(row)
@@ -275,7 +312,8 @@ export async function executeWebSearch(
     if (row.provider === 'searxng') {
       if (!row.base_url) throw new BadRequestError('SearXNG base URL is not configured')
       const cleanBaseUrl = validateWebSearchBaseUrl(row.base_url)
-      const target = `${cleanBaseUrl}/search?q=${encodeURIComponent(query)}&format=json`
+      const rangeParam = timeRange ? `&time_range=${encodeURIComponent(timeRange)}` : ''
+      const target = `${cleanBaseUrl}/search?q=${encodeURIComponent(query)}&format=json${rangeParam}`
       const validated = await validateOutboundUrl(target, {
         policy: 'device',
         resolveDns: true,
@@ -312,7 +350,8 @@ export async function executeWebSearch(
 
     if (row.provider === 'brave') {
       if (!apiKey) throw new BadRequestError('Brave Search API key is not configured')
-      const target = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${cappedLimit}`
+      const freshnessParam = timeRange ? `&freshness=${BRAVE_FRESHNESS_BY_RANGE[timeRange]}` : ''
+      const target = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${cappedLimit}${freshnessParam}`
       const headers = { accept: 'application/json', 'x-subscription-token': apiKey }
       const res = fetchFn
         ? await fetchFn(target, {
@@ -347,6 +386,7 @@ export async function executeWebSearch(
         api_key: apiKey,
         query,
         max_results: cappedLimit,
+        ...(timeRange ? { time_range: timeRange } : {}),
       })
       const res = fetchFn
         ? await fetchFn(target, {

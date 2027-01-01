@@ -11,7 +11,12 @@ import {
   issueWebSearchGrant,
   registerWebSearchRoutes,
 } from '../src/routes/web-search.js'
-import { WEB_SEARCH_DAILY_QUOTA_ENV } from '../src/web-search.js'
+import {
+  WEB_SEARCH_DAILY_QUOTA_ENV,
+  executeWebSearch,
+  parseWebSearchTimeRange,
+  sealWebSearchKey,
+} from '../src/web-search.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 import { createTestDb } from './helpers/db.js'
@@ -259,6 +264,80 @@ describe('web-search MCP endpoint and daily quota', () => {
       else process.env[INSTANCE_SECRET_KEY_ENV] = prevKey
       if (prevQuota === undefined) delete process.env[WEB_SEARCH_DAILY_QUOTA_ENV]
       else process.env[WEB_SEARCH_DAILY_QUOTA_ENV] = prevQuota
+    }
+  })
+
+  it('forwards timeRange freshness filters and preserves publishedDate across SearXNG, Brave, and Tavily', async () => {
+    const prevKey = process.env[INSTANCE_SECRET_KEY_ENV]
+    process.env[INSTANCE_SECRET_KEY_ENV] = 'd'.repeat(64)
+    try {
+      expect(parseWebSearchTimeRange('month')).toBe('month')
+      expect(parseWebSearchTimeRange(undefined)).toBeUndefined()
+      expect(() => parseWebSearchTimeRange('decade')).toThrow(/timeRange/)
+
+      const seen: Array<{ url: string; body?: string }> = []
+      const fakeFetch: typeof fetch = async (input, init) => {
+        const url = String(input)
+        const body = typeof init?.body === 'string' ? init.body : undefined
+        seen.push({ url, body })
+        if (url.includes('127.0.0.1:8899')) {
+          return new Response(
+            JSON.stringify({
+              results: [{ title: 'SearX Hit', url: 'https://example.com/s', content: 'Fresh', publishedDate: '2026-12-20' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.includes('api.search.brave.com')) {
+          return new Response(
+            JSON.stringify({
+              web: {
+                results: [{ title: 'Brave Hit', url: 'https://example.com/b', description: 'Fresh', page_age: '2026-12-28T00:00:00Z' }],
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            results: [{ title: 'Tavily Hit', url: 'https://example.com/t', content: 'Fresh', published_date: '2026-12-30' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+
+      const searx = await executeWebSearch(
+        { org_id: 'o1', provider: 'searxng', base_url: 'http://127.0.0.1:8899', api_key_ciphertext: null, updated_at: '' },
+        'best local LLM 2026',
+        3,
+        fakeFetch,
+        'month',
+      )
+      expect(seen[0]!.url).toContain('time_range=month')
+      expect(searx.results[0]!.publishedDate).toBe('2026-12-20')
+
+      const brave = await executeWebSearch(
+        { org_id: 'o1', provider: 'brave', base_url: null, api_key_ciphertext: sealWebSearchKey('brave-key', 'o1'), updated_at: '' },
+        'best local LLM 2026',
+        3,
+        fakeFetch,
+        'week',
+      )
+      expect(seen[1]!.url).toContain('freshness=pw')
+      expect(brave.results[0]!.publishedDate).toBe('2026-12-28T00:00:00Z')
+
+      const tavily = await executeWebSearch(
+        { org_id: 'o1', provider: 'tavily', base_url: null, api_key_ciphertext: sealWebSearchKey('tavily-key', 'o1'), updated_at: '' },
+        'best local LLM 2026',
+        3,
+        fakeFetch,
+        'year',
+      )
+      expect(JSON.parse(seen[2]!.body!)).toMatchObject({ time_range: 'year' })
+      expect(tavily.results[0]!.publishedDate).toBe('2026-12-30')
+    } finally {
+      if (prevKey === undefined) delete process.env[INSTANCE_SECRET_KEY_ENV]
+      else process.env[INSTANCE_SECRET_KEY_ENV] = prevKey
     }
   })
 })
