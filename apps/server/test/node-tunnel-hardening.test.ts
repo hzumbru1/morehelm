@@ -2,6 +2,7 @@
  * Outbound-tunnel security & lifecycle regressions: credential rotation races,
  * per-stream resource bounds, and remote agent teardown ordering.
  */
+import Fastify from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { RemoteAcpProcess } from '../src/acp/remote.js'
@@ -9,7 +10,7 @@ import { createAcpSessionPool } from '../src/acp/session-pool.js'
 import type { AcpSession } from '../src/acp/acp.js'
 import { buildApp } from '../src/app.js'
 import { createDb, type Db } from '../src/db.js'
-import { createNodeTunnelManager } from '../src/device/node-tunnel-manager.js'
+import { createNodeTunnelManager, type NodeTunnelManager } from '../src/device/node-tunnel-manager.js'
 import {
   NODE_TUNNEL_CHUNK_RAW_BYTES,
   NODE_TUNNEL_CLOSE_PAUSED,
@@ -19,6 +20,7 @@ import {
   type NodeToHubFrame,
 } from '../src/device/node-tunnel-protocol.js'
 import { TUNNEL_DRAIN_BUDGET_MS } from '../src/device/tunnel-drain.js'
+import { registerLiveWorkShutdown } from '../src/live-work-shutdown.js'
 import { offboardLiveMemberWork } from '../src/member-cleanup.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { NODE_TUNNEL_PATH } from '../src/routes/node-tunnel.js'
@@ -225,6 +227,30 @@ describe('remote agent teardown happens before the tunnel closes', () => {
     await hub.close()
     await until(() => node.state.closeCode !== null)
     expect(node.events).toEqual(ordered)
+  })
+
+  it('hub shutdown waits for a run that is slow to stop without failing', async () => {
+    const app = Fastify({ pluginTimeout: 300 })
+    const order: string[] = []
+    registerLiveWorkShutdown(
+      app,
+      { closeAllConnections: () => order.push('tunnels closed') } as unknown as NodeTunnelManager,
+      {
+        stopSchedulers: () => order.push('schedulers stopped'),
+        cancelRuns: () =>
+          new Promise((resolve) =>
+            setTimeout(() => {
+              order.push('run stopped')
+              resolve({ cancelled: 1, settled: 1 })
+            }, 600),
+          ),
+        disposeSessions: async () => order.push('sessions disposed'),
+      },
+      100,
+    )
+    await app.ready()
+    await app.close()
+    expect(order).toEqual(['schedulers stopped', 'tunnels closed', 'run stopped', 'sessions disposed'])
   })
 
   it('still closes the tunnel within the budget when the agent never answers', async () => {

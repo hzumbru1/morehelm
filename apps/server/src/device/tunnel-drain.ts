@@ -28,14 +28,23 @@ async function settleTunnelDeletions(baseUrl: string | undefined): Promise<void>
   )
 }
 
-export async function drainThenDisconnect(input: {
+interface TunnelDrain {
   /** Stops agents, runs and sessions. Failures are ignored: the tunnel closes regardless. */
   work: () => Promise<unknown>
   disconnect: () => unknown
   /** Wait only for deletes aimed at this device; omit to wait for every tunneled device. */
   baseUrl?: string
   budgetMs?: number
-}): Promise<void> {
+}
+
+/**
+ * {@link drainThenDisconnect} for callers that may not block for long:
+ * `disconnected` settles within the budget, `drained` once all the work is done.
+ */
+export function startTunnelDrain(input: TunnelDrain): {
+  disconnected: Promise<void>
+  drained: Promise<void>
+} {
   const drained = (async () => {
     await input.work()
   })()
@@ -45,8 +54,15 @@ export async function drainThenDisconnect(input: {
   const budget = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, input.budgetMs ?? TUNNEL_DRAIN_BUDGET_MS)
   })
-  await Promise.race([drained, budget])
-  clearTimeout(timer)
-  input.disconnect()
+  const disconnected = Promise.race([drained, budget]).then(() => {
+    clearTimeout(timer)
+    input.disconnect()
+  })
+  return { disconnected, drained }
+}
+
+export async function drainThenDisconnect(input: TunnelDrain): Promise<void> {
+  const { disconnected, drained } = startTunnelDrain(input)
+  await disconnected
   await drained
 }
