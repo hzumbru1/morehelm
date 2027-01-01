@@ -84,7 +84,7 @@ test('narrow chat columns switch composer layout via CSS container query without
   )
   assert.match(
     chatCss,
-    /@container\s+chat-column\s*\(max-width:\s*560px\)\s*\{[\s\S]*?\.composer-setup-wide\s*\{\s*display:\s*none;\s*\}[\s\S]*?\.composer-setup-compact\s*\{\s*display:\s*flex;\s*\}/,
+    /@container\s+chat-column\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\.composer-setup-wide\s*\{\s*display:\s*none;\s*\}[\s\S]*?\.composer-setup-compact\s*\{\s*display:\s*flex;\s*\}/,
     'Narrow chat columns must switch from wide to compact composer controls via @container query',
   )
   assert.match(
