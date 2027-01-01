@@ -212,7 +212,7 @@ export async function streamPinnedUpstreamResponse(input: {
           if (bytes > MAX_PROXY_RESPONSE_BYTES) {
             res.destroy()
             req.destroy()
-            if (!reply.raw.writableEnded) reply.raw.end()
+            if (!reply.raw.writableEnded) reply.raw.destroy()
             finish()
             return
           }
@@ -225,7 +225,8 @@ export async function streamPinnedUpstreamResponse(input: {
           finish()
         })
         res.on('error', (err) => {
-          if (!reply.raw.writableEnded) reply.raw.end()
+          // Ending the response normally would pass a cut-off reply off as a complete one.
+          if (!reply.raw.writableEnded) reply.raw.destroy()
           finish(clientClosed ? undefined : err)
         })
       })
@@ -267,7 +268,7 @@ export async function streamPinnedUpstreamResponse(input: {
 
       req.on('error', (err) => {
         if (progress.sawResponse) {
-          if (!reply.raw.writableEnded) reply.raw.end()
+          if (!reply.raw.writableEnded) reply.raw.destroy()
           finish()
         } else {
           finish(err)
@@ -429,6 +430,7 @@ export async function streamTunneledUpstreamResponse(input: {
         if (totalBytes > MAX_PROXY_RESPONSE_BYTES) {
           controller.abort()
           void reader.cancel().catch(() => {})
+          reply.raw.destroy()
           break
         }
         if (!reply.raw.writableEnded) {
@@ -438,12 +440,14 @@ export async function streamTunneledUpstreamResponse(input: {
           }
         }
       }
+      if (!reply.raw.writableEnded) reply.raw.end()
     } catch (err) {
+      // Ending the response normally would pass a cut-off reply off as a complete one.
+      reply.raw.destroy()
       if (!clientClosed) throw err
     } finally {
       activeReader = null
       reader.releaseLock()
-      if (!reply.raw.writableEnded) reply.raw.end()
     }
   } finally {
     reply.raw.off('close', onClientDisconnect)

@@ -16,7 +16,7 @@ import {
   sealOAuthUserToken,
   type OAuthConnectorAppRow,
 } from './oauth-connectors.js'
-import { ssrfSafeFetch, validateOutboundUrl, type DnsLookupFn } from './ssrf.js'
+import { SsrfBlockedError, ssrfSafeFetch, validateOutboundUrl, type DnsLookupFn } from './ssrf.js'
 import { BadRequestError, ConflictError, HttpError, NotFoundError } from './tenancy.js'
 
 export const GITHUB_DEVICE_CLIENT_ID_ENV = 'MOREHELM_GITHUB_DEVICE_CLIENT_ID'
@@ -81,6 +81,10 @@ function resolveGitHubDeviceCodeUrl(tokenUrl: string): string {
   return new URL('/login/device/code', parsed.origin).toString()
 }
 
+function isTransientStatus(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
 async function postDeviceForm(
   url: string,
   form: URLSearchParams,
@@ -116,6 +120,7 @@ async function postDeviceForm(
   try {
     parsed = await response.json()
   } catch {
+    if (isTransientStatus(response.status)) return { status: response.status, ok: false, body: {} }
     throw new HttpError(502, `${label} returned HTTP ${response.status} (non-JSON)`)
   }
   const body =
@@ -241,6 +246,8 @@ export async function pollGitHubDeviceFlow(
   if (now < entry.nextPollAt) {
     return { status: 'pending', interval: entry.intervalSec }
   }
+  // Claimed before anything is awaited, so an overlapping poll cannot spend the code twice.
+  entry.nextPollAt = now + entry.intervalSec * 1000
 
   const appRow = await db.get<OAuthConnectorAppRow>(
     `SELECT id, org_id, slug, name, provider, authorization_url, token_url, client_id,
@@ -265,17 +272,26 @@ export async function pollGitHubDeviceFlow(
     device_code: entry.deviceCode,
     grant_type: GITHUB_DEVICE_GRANT_TYPE,
   })
-  const { status, ok, body } = await postDeviceForm(
+  const answer = await postDeviceForm(
     entry.tokenUrl,
     form,
     'GitHub OAuth token endpoint',
     input.fetchFn,
     input.lookup,
-  )
+  ).catch((err: unknown) => {
+    const refused = err instanceof HttpError && !(err instanceof SsrfBlockedError && err.code === 'dns_failure')
+    if (refused) throw err
+    return null
+  })
+  // An outage says nothing about the code the person may be typing in right now:
+  // keep it and ask again (RFC 8628, section 3.5).
+  if (!answer || isTransientStatus(answer.status)) {
+    return { status: 'pending', interval: entry.intervalSec }
+  }
+  const { status, ok, body } = answer
 
   const errCode = typeof body.error === 'string' ? body.error : ''
   if (errCode === 'authorization_pending') {
-    entry.nextPollAt = now + entry.intervalSec * 1000
     return { status: 'pending', interval: entry.intervalSec }
   }
   if (errCode === 'slow_down') {

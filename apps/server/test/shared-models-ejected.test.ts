@@ -605,4 +605,42 @@ describe('shared model proxy: Unsloth ejected-model guard & retry-storm protecti
     ).toBe('retryable_transport')
     expect(classifySharedModelUpstreamError(new Error('unexpected JSON'))).toBe('other')
   })
+
+  it('breaks the connection when a direct model server dies mid-reply', async () => {
+    const upstream = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: half\n\n')
+      setTimeout(() => res.destroy(), 50)
+    })
+    const registry = createSharedModelProxyRegistry()
+    const app = buildApp(db, { sharedModelProxy: registry })
+    try {
+      const { orgId, userId } = await seedOwnerAndModel(app, {
+        slug: 'crashy',
+        name: 'Crashy',
+        kind: 'custom',
+        baseUrl: `http://127.0.0.1:${upstream.port}`,
+        models: ['m1'],
+      })
+      const grant = registry.issueGrant({
+        orgId,
+        userId,
+        conversationId: 'conv_crash',
+        runId: 'run_crash',
+        slug: 'crashy',
+        modelId: 'm1',
+      })
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+      const res = await fetch(`${origin}/api/shared-models/crashy/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'm1', messages: [] }),
+      })
+      expect(res.status).toBe(200)
+      await expect(res.text()).rejects.toThrow()
+    } finally {
+      await app.close()
+      await upstream.close()
+    }
+  })
 })

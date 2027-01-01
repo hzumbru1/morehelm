@@ -389,8 +389,42 @@ export function mapTunnelRequestError(
         `Model server on "${target.deviceName}" (port ${target.targetPort}) is not responding.`,
       )
     }
+    if (err.causeCode === 'ETIMEDOUT') {
+      throw new SourceDeviceOfflineError(
+        `Model server on "${target.deviceName}" (port ${target.targetPort}) did not answer in time.`,
+      )
+    }
   }
   throw err
+}
+
+/** GET one JSON document from a tunnel-bound model server; `body` is null when it isn't JSON. */
+export async function fetchJsonViaTunnel(input: {
+  tunnelClient: SharedModelTunnelClient
+  target: TunnelProxyTarget
+  pathname: string
+  apiKey: string | null
+  timeoutMs: number
+}): Promise<{ status: number; body: unknown }> {
+  const { tunnelClient, target, pathname, apiKey, timeoutMs } = input
+  let res: Response
+  try {
+    res = await tunnelClient.fetch(target.deviceId, pathname, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      targetPort: target.targetPort,
+      timeoutMs,
+      ...(apiKey ? { upstreamBearer: apiKey } : {}),
+    })
+  } catch (err) {
+    mapTunnelRequestError(err, target, tunnelClient)
+  }
+  const text = await res.text()
+  try {
+    return { status: res.status, body: JSON.parse(text) as unknown }
+  } catch {
+    return { status: res.status, body: null }
+  }
 }
 
 /**
@@ -406,28 +440,8 @@ export async function discoverModelsViaTunnel(input: {
 }): Promise<{ models: string[] }> {
   const { tunnelClient, target, kind, providerId, apiKey, timeoutMs = 10_000 } = input
 
-  const fetchJson = async (pathname: string): Promise<{ status: number; body: unknown }> => {
-    let res: Response
-    try {
-      res = await tunnelClient.fetch(target.deviceId, pathname, {
-        method: 'GET',
-        headers: { accept: 'application/json' },
-        targetPort: target.targetPort,
-        timeoutMs,
-        ...(apiKey ? { upstreamBearer: apiKey } : {}),
-      })
-    } catch (err) {
-      mapTunnelRequestError(err, target, tunnelClient)
-    }
-    const text = await res.text()
-    let parsed: unknown = null
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      parsed = null
-    }
-    return { status: res.status, body: parsed }
-  }
+  const fetchJson = (pathname: string) =>
+    fetchJsonViaTunnel({ tunnelClient, target, pathname, apiKey, timeoutMs })
 
   if (kind === 'ollama') {
     const tags = await fetchJson('/api/tags')
