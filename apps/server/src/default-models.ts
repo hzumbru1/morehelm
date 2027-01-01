@@ -6,6 +6,7 @@
  * See docs/providers-models.md ("Default models").
  */
 import type { ChatDefault, DefaultModels, DeviceProviders } from '@morehelm/shared'
+import { firstConcreteAllowedModel, isModelAllowedByPolicy } from '@morehelm/shared'
 import type { Db } from './db.js'
 import { getOrgGovernancePolicy } from './org-governance.js'
 import { parseSharedModelRef } from './shared-models.js'
@@ -40,7 +41,7 @@ export async function chooseChatDefault(
 ): Promise<ChatDefault> {
   const defaults = await getDefaultModels(db, orgId, userId)
   const missing: ChatDefault['missing'] = []
-  const { allowedModels } = await getOrgGovernancePolicy(db, orgId)
+  const governance = await getOrgGovernancePolicy(db, orgId)
   const unknown =
     Boolean(listed.error) ||
     listed.providers.some((provider) => provider.id === 'opencode' && !provider.available)
@@ -52,7 +53,7 @@ export async function chooseChatDefault(
   for (const source of ['user', 'org'] as const) {
     const model = defaults[source]
     if (!model) continue
-    if (allowedModels?.length && !allowedModels.includes(model)) {
+    if (!isModelAllowedByPolicy(model, governance)) {
       missing.push({ model, source, reason: 'not-allowed' })
     } else if (offered.has(model) || (unknown && !parseSharedModelRef(model))) {
       return { model, source, missing }
@@ -61,6 +62,7 @@ export async function chooseChatDefault(
     }
   }
   // Creation does the same for a chat that names no model.
-  if (allowedModels?.length) return { model: allowedModels[0]!, source: 'rules', missing }
+  const firstAllowed = firstConcreteAllowedModel(governance)
+  if (firstAllowed) return { model: firstAllowed, source: 'rules', missing }
   return { model: null, source: 'computer', missing }
 }

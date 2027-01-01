@@ -1755,8 +1755,8 @@ export interface NetworkScanHost {
 }
 
 export interface DiscoveredModelServerEntry {
-  kind: Exclude<LocalProviderKind, 'custom'>
-  provider: Exclude<LocalProviderKind, 'custom'>
+  kind: LocalProviderKind
+  provider: string
   label: string
   port: number
   baseUrl: string
@@ -1847,11 +1847,14 @@ export async function discoverTailscaleScanHosts(timeoutMs = 2_000): Promise<Net
  * Returns servers that actually answered with valid model discovery data.
  * Never writes anything to the database.
  */
+import { scanOpenAiCompatPort8080 } from './local-provider-compat.js'
+
 export async function scanAllowlistedModelServers(
   kinds?: readonly Exclude<LocalProviderKind, 'custom'>[],
   timeoutMs = 2_500,
   probeFn: typeof probeLocalEndpoint = probeLocalEndpoint,
   extraHosts?: readonly NetworkScanHost[],
+  options?: { includeHubLoopback?: boolean },
 ): Promise<{
   targetsChecked: Exclude<LocalProviderKind, 'custom'>[]
   hostsChecked: number
@@ -1862,7 +1865,10 @@ export async function scanAllowlistedModelServers(
     ? MODEL_SERVER_SCAN_ALLOWLIST.filter((target) => filterSet.has(target.kind))
     : MODEL_SERVER_SCAN_ALLOWLIST
 
-  const hosts: NetworkScanHost[] = [{ host: '127.0.0.1', source: 'loopback', hostLabel: 'This hub' }]
+  const includeHubLoopback = options?.includeHubLoopback !== false
+  const hosts: NetworkScanHost[] = includeHubLoopback
+    ? [{ host: '127.0.0.1', source: 'loopback', hostLabel: 'This hub' }]
+    : []
   const seenHosts = new Set<string>(['127.0.0.1', 'localhost', '::1'])
   for (const candidate of extraHosts ?? []) {
     const norm = candidate.host.trim().replace(/^\[|\]$/g, '').toLowerCase()
@@ -1911,10 +1917,15 @@ export async function scanAllowlistedModelServers(
     }),
   )
 
+  const openAiCompatFound =
+    filterSet === null
+      ? await scanOpenAiCompatPort8080(hosts, timeoutMs, probeFn, withTimeout, formatScanBaseUrl)
+      : []
+
   return {
     targetsChecked: targets.map((t) => t.kind),
     hostsChecked: hosts.length,
-    servers: settled.filter((item): item is DiscoveredModelServerEntry => item !== null),
+    servers: [...settled.filter((item): item is DiscoveredModelServerEntry => item !== null), ...openAiCompatFound],
   }
 }
 

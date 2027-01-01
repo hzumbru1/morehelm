@@ -3,10 +3,12 @@ import type { FormEvent } from 'react'
 import type { OrgGovernancePolicy, SiemDeliveryStats } from '@morehelm/shared'
 import {
   errorMessage,
+  getDeviceProviders,
   getOrgGovernance,
   archiveOrgRetention,
   getSiemDelivery,
   getSsoReadiness,
+  listDevices,
   updateOrgGovernance,
 } from '../api.js'
 import type { OrgGovernancePatch, SsoReadiness } from '../api.js'
@@ -42,6 +44,10 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
   const [requireSandboxedDevices, setRequireSandboxedDevices] = useState(false)
   const [allowAutoApproveUnsandboxed, setAllowAutoApproveUnsandboxed] = useState(true)
   const [allowedModelsText, setAllowedModelsText] = useState('')
+  const [blockedModelsText, setBlockedModelsText] = useState('')
+  const [discoveredProviders, setDiscoveredProviders] = useState<
+    Array<{ id: string; name: string; count: number }>
+  >([])
   const [perUserLimitText, setPerUserLimitText] = useState('')
   const [retentionDaysText, setRetentionDaysText] = useState('')
   const [siemWebhookUrl, setSiemWebhookUrl] = useState('')
@@ -60,6 +66,7 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
     setRequireSandboxedDevices(next.requireSandboxedDevices ?? false)
     setAllowAutoApproveUnsandboxed(next.allowAutoApproveUnsandboxed ?? true)
     setAllowedModelsText(next.allowedModels ? next.allowedModels.join(', ') : '')
+    setBlockedModelsText(next.blockedModels ? next.blockedModels.join(', ') : '')
     setPerUserLimitText(
       next.perUserMonthlyTokenLimit !== null ? String(next.perUserMonthlyTokenLimit) : '',
     )
@@ -83,6 +90,34 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
       setSsoReadiness(await getSsoReadiness().catch(() => null))
       // Best-effort: delivery health shouldn't block editing the policy.
       setSiemDelivery(await getSiemDelivery().catch(() => null))
+      // Best-effort provider discovery so admins can one-click disable noisy providers (e.g. opencode/*).
+      void listDevices()
+        .then(async (devs) => {
+          const connected = devs.filter((d) => !d.disconnectedAt).slice(0, 3)
+          const catalogs = await Promise.all(
+            connected.map((d) =>
+              getDeviceProviders(d.id, undefined, undefined, { includeBlocked: true }).catch(
+                () => null,
+              ),
+            ),
+          )
+          const byId = new Map<string, { id: string; name: string; models: Set<string> }>()
+          for (const cat of catalogs) {
+            if (!cat) continue
+            for (const p of cat.providers) {
+              if (!p.id || p.models.length === 0) continue
+              const cur = byId.get(p.id) ?? { id: p.id, name: p.name || p.id, models: new Set() }
+              for (const m of p.models) cur.models.add(m.id)
+              byId.set(p.id, cur)
+            }
+          }
+          setDiscoveredProviders(
+            Array.from(byId.values())
+              .map((p) => ({ id: p.id, name: p.name, count: p.models.size }))
+              .sort((a, b) => a.name.localeCompare(b.name)),
+          )
+        })
+        .catch(() => {})
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -128,6 +163,7 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
         requireSandboxedDevices,
         allowAutoApproveUnsandboxed,
         allowedModels: parseModelList(allowedModelsText),
+        blockedModels: parseModelList(blockedModelsText),
         perUserMonthlyTokenLimit: perUserLimit,
         conversationRetentionDays: retentionDays,
         siemWebhookUrl: siemWebhookUrl.trim() ? siemWebhookUrl.trim() : null,
@@ -154,6 +190,34 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
       // so the delivery line has to be re-read or it keeps describing
       // a queue that no longer exists.
       setSiemDelivery(await getSiemDelivery().catch(() => null))
+      // Best-effort provider discovery so admins can one-click disable noisy providers (e.g. opencode/*).
+      void listDevices()
+        .then(async (devs) => {
+          const connected = devs.filter((d) => !d.disconnectedAt).slice(0, 3)
+          const catalogs = await Promise.all(
+            connected.map((d) =>
+              getDeviceProviders(d.id, undefined, undefined, { includeBlocked: true }).catch(
+                () => null,
+              ),
+            ),
+          )
+          const byId = new Map<string, { id: string; name: string; models: Set<string> }>()
+          for (const cat of catalogs) {
+            if (!cat) continue
+            for (const p of cat.providers) {
+              if (!p.id || p.models.length === 0) continue
+              const cur = byId.get(p.id) ?? { id: p.id, name: p.name || p.id, models: new Set() }
+              for (const m of p.models) cur.models.add(m.id)
+              byId.set(p.id, cur)
+            }
+          }
+          setDiscoveredProviders(
+            Array.from(byId.values())
+              .map((p) => ({ id: p.id, name: p.name, count: p.models.size }))
+              .sort((a, b) => a.name.localeCompare(b.name)),
+          )
+        })
+        .catch(() => {})
       setNotice(
         updated.ssoSessionsRevoked
           ? `Saved workspace governance policy. Single sign-on is now required, and ${updated.ssoSessionsRevoked} password session${updated.ssoSessionsRevoked === 1 ? ' was' : 's were'} signed out.`
@@ -257,17 +321,72 @@ export function OrgGovernancePanel({ refreshKey = 0 }: { refreshKey?: number }) 
         </fieldset>
 
         <div className="field">
+          <label htmlFor="governance-blocked-models">Disabled models &amp; providers</label>
+          <span className="muted small">
+            Comma- or newline-separated model IDs or provider wildcards (e.g.{' '}
+            <code>opencode/*</code>, <code>ollama-cloud/*</code>). Disabled models are hidden from
+            the chat picker and rejected by the hub.
+          </span>
+          <input
+            id="governance-blocked-models"
+            type="text"
+            value={blockedModelsText}
+            onChange={(e) => setBlockedModelsText(e.target.value)}
+            placeholder="None disabled (e.g. opencode/*)"
+          />
+          {(() => {
+            const activeRules = new Set(parseModelList(blockedModelsText) ?? [])
+            const quickTargets = [
+              { rule: 'opencode/*', label: 'OpenCode built-in / free (opencode/*)' },
+              ...discoveredProviders
+                .filter((p) => p.id !== 'opencode')
+                .map((p) => ({
+                  rule: `${p.id}/*`,
+                  label: `${p.name} (${p.count})`,
+                })),
+            ]
+            const toggleRule = (rule: string) => {
+              const next = new Set(parseModelList(blockedModelsText) ?? [])
+              if (next.has(rule)) next.delete(rule)
+              else next.add(rule)
+              setBlockedModelsText(Array.from(next).join(', '))
+            }
+            return (
+              <div className="governance-model-chips" aria-label="Quick-disable provider rules">
+                {quickTargets.map((item) => {
+                  const blocked = activeRules.has(item.rule)
+                  return (
+                    <button
+                      key={item.rule}
+                      type="button"
+                      aria-pressed={blocked}
+                      className={
+                        blocked ? 'governance-model-chip active' : 'governance-model-chip'
+                      }
+                      onClick={() => toggleRule(item.rule)}
+                    >
+                      {blocked ? `Disabled: ${item.label}` : `Disable ${item.label}`}
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })()}
+        </div>
+
+        <div className="field">
           <label htmlFor="governance-allowed-models">Allowed models</label>
           <span className="muted small">
-            Comma- or newline-separated model IDs (e.g. <code>anthropic/claude-sonnet-4</code>). Leave
-            blank to allow any configured model.
+            Comma- or newline-separated model IDs or provider wildcards (e.g.{' '}
+            <code>anthropic/*</code>, <code>anthropic/claude-sonnet-4</code>). Leave blank to allow
+            any model that is not disabled above.
           </span>
           <input
             id="governance-allowed-models"
             type="text"
             value={allowedModelsText}
             onChange={(e) => setAllowedModelsText(e.target.value)}
-            placeholder="All models allowed"
+            placeholder="All non-disabled models allowed"
           />
         </div>
 

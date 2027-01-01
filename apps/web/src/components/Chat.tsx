@@ -105,6 +105,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
+import { RunStatsBadge } from './RunStatsBadge.js'
 import { placeMemorySuggestions } from '../memory-suggestions.js'
 import {
   chatShortcut,
@@ -4551,7 +4552,7 @@ export function Chat({
           <Model3dCard key={item.id} summary={item} onOpen={() => openModel(item.id)} />
         ))}
 
-        {usage ? <div className="usage-inline">{usageLine(usage)}</div> : null}
+        {usage ? <RunStatsBadge usage={usage} /> : null}
 
         {error ? (() => {
           const classified = classifyActionableError(error, {
@@ -6182,15 +6183,4 @@ function formatAttachmentSize(sizeBytes: number): string {
   if (sizeBytes < 1024) return `${sizeBytes} B`
   if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
   return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function usageLine(usage: Usage): string {
-  const parts = [
-    `in ${usage.inputTokens}`,
-    `out ${usage.outputTokens}`,
-    `cache r/w ${usage.cacheReadTokens}/${usage.cacheWriteTokens}`,
-    `ttft ${usage.ttftMs}ms`,
-    `${usage.durationMs}ms`,
-  ]
-  return parts.join(' · ')
 }

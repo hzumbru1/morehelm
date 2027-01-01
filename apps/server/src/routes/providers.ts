@@ -63,11 +63,14 @@ import type { Db } from '../db.js'
 import {
   OWNER_AGENTS,
   PROVIDER_PRESETS,
+  filterDeviceProvidersByPolicy,
+  isModelAllowedByPolicy,
   isOwnerAgent,
   isProviderPresetCategory,
   listProviderPresets,
   type OwnerAgentId,
 } from '@morehelm/shared'
+import { getOrgGovernancePolicy } from '../org-governance.js'
 import { newId, nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { chooseChatDefault } from '../default-models.js'
@@ -633,22 +636,39 @@ export function registerProviderRoutes(
       const device = await loadDeviceForUse(db, session.org.id, session.user.id, deviceId, 'read')
       const force = refreshRequested(request)
 
-      const { harness } = request.query as { harness?: unknown }
-      if (typeof harness === 'string' && isOwnerAgent(harness)) {
-        assertAgentAllowed(device, session.user.id, harness)
-        return reply.send(
-          await discoverOwnerAgent(session.org.id, device, harness, {
-            force,
-            timeoutMs: probeTimeoutMs,
-          }),
-        )
+      const query = request.query as { harness?: unknown; includeBlocked?: unknown }
+      const canIncludeBlocked = session.role === 'owner' || session.role === 'admin'
+      const includeBlocked =
+        canIncludeBlocked &&
+        (query.includeBlocked === '1' || query.includeBlocked === 'true')
+      const governance = includeBlocked ? null : await getOrgGovernancePolicy(db, session.org.id)
+      const applyPolicy = (catalog: DeviceProviders): DeviceProviders => {
+        if (!governance) return catalog
+        const providers = filterDeviceProvidersByPolicy(catalog.providers, governance)
+        const defaultModel =
+          catalog.defaultModel && isModelAllowedByPolicy(catalog.defaultModel, governance)
+            ? catalog.defaultModel
+            : null
+        return { ...catalog, providers, defaultModel }
       }
 
-      const listed = await discoverDeviceProviders(
-        db,
-        { orgId: session.org.id, userId: session.user.id },
-        device,
-        { force, timeoutMs: probeTimeoutMs },
+      const { harness } = query
+      if (typeof harness === 'string' && isOwnerAgent(harness)) {
+        assertAgentAllowed(device, session.user.id, harness)
+        const discovered = await discoverOwnerAgent(session.org.id, device, harness, {
+          force,
+          timeoutMs: probeTimeoutMs,
+        })
+        return reply.send(applyPolicy(discovered))
+      }
+
+      const listed = applyPolicy(
+        await discoverDeviceProviders(
+          db,
+          { orgId: session.org.id, userId: session.user.id },
+          device,
+          { force, timeoutMs: probeTimeoutMs },
+        ),
       )
       const chatDefault = await chooseChatDefault(db, session.org.id, session.user.id, listed)
       return reply.send({ ...listed, chatDefault })

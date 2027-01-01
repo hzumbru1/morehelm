@@ -269,7 +269,9 @@ function ServerForm({
         row.provider,
         row.kind,
         row.baseUrl,
-        row.kind === 'unsloth' && row.models.length > 0 ? row.models.map((m) => m.id) : undefined,
+        (row.kind === 'unsloth' || row.kind === 'custom') && row.models.length > 0
+          ? row.models.map((m) => m.id)
+          : undefined,
       )
       setNotice(`Added ${row.label} to ${device?.name}.${next(added)}`)
       onReloadComputer(deviceId)
@@ -326,8 +328,9 @@ function ServerForm({
               {busy === 'scan' ? 'Scanning…' : 'Scan for model servers'}
             </Button>
             <span className="muted small settings-grow">
-              Looks on this hub, your computers and your Tailscale network. Nothing is saved until
-              you choose Add.
+              Looks on {device?.name ?? 'this computer'} and your network for Ollama, LM Studio,
+              Unsloth Studio, vLLM, and Basalt / llama.cpp (:8080). Nothing is saved until you
+              choose Add.
             </span>
           </div>
           {found.map((row) => {

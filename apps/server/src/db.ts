@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '72'
+export const SCHEMA_VERSION = '73'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2183,6 +2183,12 @@ ALTER TABLE user_memory_settings ADD COLUMN IF NOT EXISTS require_approval INTEG
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS hosting_mode TEXT NOT NULL DEFAULT 'device';
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS sandbox_mode TEXT NOT NULL DEFAULT 'process';
 -- END schema v72.
+
+-- BEGIN schema v73: org model blocklist and account-synced display preferences.
+ALTER TABLE org_governance_policies ADD COLUMN IF NOT EXISTS blocked_models_json TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS theme_mode TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS accent_color TEXT;
+-- END schema v73.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

@@ -1640,6 +1640,52 @@
   font-family: var(--font-mono);
 }
 
+.run-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: calc(var(--space-2) * -1);
+}
+
+.run-stats-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.run-stats-trigger:hover:not(:disabled),
+.run-stats-trigger[data-state='open'] {
+  background: var(--layer-01);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.run-stats-popover {
+  width: min(300px, calc(100vw - 24px));
+  padding: 12px;
+}
+
+.run-stats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.run-stats-total {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Centered floating chat composer with in-box bottom control bar. */
 .composer-shell {
   flex: none;
@@ -1988,7 +2034,31 @@
 }
 
 .composer-model-popover {
-  width: min(440px, calc(100vw - 24px));
+  width: min(480px, calc(100vw - 24px));
+}
+
+.composer-model-popover-only {
+  width: min(580px, calc(100vw - 24px));
+  max-height: min(640px, calc(100dvh - 96px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.composer-model-popover-only .composer-model-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.composer-model-popover-only .composer-model-list {
+  flex: 1 1 auto;
+  min-height: 160px;
+  max-height: min(430px, calc(100dvh - 280px));
+}
+
+.composer-model-popover-only .composer-model-search {
+  max-width: 300px;
 }
 
 .composer-mode-popover {

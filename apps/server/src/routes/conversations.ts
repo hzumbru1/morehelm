@@ -56,7 +56,12 @@ import { localGitHost } from '../device/git-local.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
 import { parseCommands, terminalInput } from '../project-commands.js'
 import { requireProjectRow } from './projects.js'
-import { OWNER_AGENTS, isOwnerAgent } from '@morehelm/shared'
+import {
+  OWNER_AGENTS,
+  firstConcreteAllowedModel,
+  isModelAllowedByPolicy,
+  isOwnerAgent,
+} from '@morehelm/shared'
 import {
   ensureDeviceWorkspaceDir,
   ensureLocalWorkspaceDir,
@@ -996,14 +1001,13 @@ export async function createConversation(
   if (computerUse && !governance.allowComputerUse) {
     throw new ForbiddenError('computer use is disabled by workspace governance policy')
   }
-  if (governance.allowedModels && governance.allowedModels.length > 0) {
-    if (!model) {
-      // Fail closed when workspace restricts allowed models (NEW-4): bind
-      // explicitly to the first approved model rather than device default.
-      model = governance.allowedModels[0]!
-    } else if (!governance.allowedModels.includes(model)) {
-      throw new ForbiddenError(`model "${model}" is not permitted by workspace governance policy`)
-    }
+  if (model && !isModelAllowedByPolicy(model, governance)) {
+    throw new ForbiddenError(`model "${model}" is not permitted by workspace governance policy`)
+  }
+  if (!model) {
+    // Fail closed when workspace restricts allowed models (NEW-4): bind
+    // explicitly to the first concrete approved model rather than device default.
+    model = firstConcreteAllowedModel(governance)
   }
   const enabledMcpServers = parseConversationEnabledMcpServers(body.enabledMcpServers)
   const enabledMcpConsents = await bindEnabledMcpConsents(
@@ -2048,7 +2052,7 @@ export function registerConversationRoutes(
           ? null
           : row.model
       if (switching && !hasModel && harness === 'opencode') {
-        model = (await getOrgGovernancePolicy(db, session.org.id)).allowedModels?.[0] ?? null
+        model = firstConcreteAllowedModel(await getOrgGovernancePolicy(db, session.org.id))
       }
       const updateModel = hasModel || switching
       const planMode = hasPlanMode ? parseConversationPlanMode(body.planMode) : row.plan_mode === 1
@@ -2067,13 +2071,13 @@ export function registerConversationRoutes(
         if (hasComputerUse && computerUse && row.computer_use !== 1 && !governance.allowComputerUse) {
           throw new ForbiddenError('computer use is disabled by workspace governance policy')
         }
-        if (hasModel && governance.allowedModels && governance.allowedModels.length > 0) {
-          if (!model) {
+        if (hasModel) {
+          if (!model && governance.allowedModels && governance.allowedModels.length > 0) {
             throw new ForbiddenError(
               'clearing model to device default is not permitted while workspace model allowlist is active',
             )
           }
-          if (model !== row.model && !governance.allowedModels.includes(model)) {
+          if (model && model !== row.model && !isModelAllowedByPolicy(model, governance)) {
             throw new ForbiddenError(`model "${model}" is not permitted by workspace governance policy`)
           }
         }

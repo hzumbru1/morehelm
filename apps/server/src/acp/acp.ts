@@ -60,7 +60,13 @@ import type {
   StreamEvent,
   Usage,
 } from '@morehelm/shared'
-import { OWNER_AGENTS, isOwnerAgent, reportedContextSize } from '@morehelm/shared'
+import {
+  OWNER_AGENTS,
+  hasModelPolicyRestrictions,
+  isModelAllowedByPolicy,
+  isOwnerAgent,
+  reportedContextSize,
+} from '@morehelm/shared'
 import type { HarnessRun, HarnessStartInput, PromptAttachment } from '../harness.js'
 import { normalizeDevicePath } from '../default-workspace.js'
 import { OFFICE_MIME_TYPES } from '../office-extract.js'
@@ -119,6 +125,11 @@ export interface AcpHarnessOptions {
    * active model is unapproved or cannot be confirmed.
    */
   allowedModels?: readonly string[]
+  /**
+   * Optional workspace governance model blocklist (exact IDs or `<provider>/*`
+   * wildcards). Takes precedence over `allowedModels`.
+   */
+  blockedModels?: readonly string[]
   /**
    * Context sizes the hub read from the model servers itself, by model value.
    * They outrank what the agent reports, which can be a stand-in.
@@ -1723,15 +1734,18 @@ export class AcpHarness implements HarnessRun {
    * or not permitted.
    */
   private assertAllowedModel(session: ActiveSession): void {
-    const allowedModels = this.options.allowedModels
-    if (!allowedModels || allowedModels.length === 0) return
+    const policy = {
+      allowedModels: this.options.allowedModels,
+      blockedModels: this.options.blockedModels,
+    }
+    if (!hasModelPolicyRestrictions(policy)) return
     const activeModel = this.activeModel(session)
     if (!activeModel) {
       throw new Error(
-        'agent did not report an active model to verify against workspace allowedModels policy',
+        'agent did not report an active model to verify against workspace model governance policy',
       )
     }
-    if (!allowedModels.includes(activeModel)) {
+    if (!isModelAllowedByPolicy(activeModel, policy)) {
       throw new Error(`model "${activeModel}" is not allowed by workspace governance policy`)
     }
     this.diagnostics.model = activeModel

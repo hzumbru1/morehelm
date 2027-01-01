@@ -90,6 +90,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/account/sessions', 'The caller\'s own sessions; another user\'s session id matches nothing.'),
   session('DELETE', '/api/account/sessions/:id', 'The caller\'s own sessions; another user\'s session id matches nothing.'),
   session('POST', '/api/account/sessions/revoke-others', 'The caller\'s own sessions; another user\'s session id matches nothing.'),
+  session('PUT', '/api/account/appearance', 'The caller\'s own synced surface mode and accent color.'),
 
   // routes/audit.ts
   session('GET', '/api/audit', 'The caller\'s org audit log, which members cannot read.', ['org-admin']),

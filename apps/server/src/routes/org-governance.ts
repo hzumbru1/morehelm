@@ -180,6 +180,20 @@ export function registerOrgGovernanceRoutes(
         }
       }
 
+      let blockedModelsJson = existing?.blocked_models_json ?? null
+      if (Object.prototype.hasOwnProperty.call(body, 'blockedModels')) {
+        if (body.blockedModels === null) {
+          blockedModelsJson = null
+        } else if (Array.isArray(body.blockedModels) && body.blockedModels.length <= 200) {
+          const clean = body.blockedModels
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim())
+          blockedModelsJson = clean.length > 0 ? JSON.stringify(Array.from(new Set(clean))) : null
+        } else {
+          throw new BadRequestError('blockedModels must be an array of model ids or patterns, or null')
+        }
+      }
+
       let perUserLimit: number | null = current.perUserMonthlyTokenLimit
       if (Object.prototype.hasOwnProperty.call(body, 'perUserMonthlyTokenLimit')) {
         if (body.perUserMonthlyTokenLimit === null || body.perUserMonthlyTokenLimit === '') {
@@ -334,10 +348,10 @@ export function registerOrgGovernanceRoutes(
           `INSERT INTO org_governance_policies
              (org_id, mandatory_instructions, allow_computer_use, allow_ephemeral_chats,
               allow_org_artifact_links, require_sso_login, require_sandboxed_devices,
-              allow_auto_approve_unsandboxed, allowed_models_json,
+              allow_auto_approve_unsandboxed, allowed_models_json, blocked_models_json,
               per_user_monthly_token_limit, conversation_retention_days,
               siem_webhook_url, siem_webhook_secret_ciphertext, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
            ON CONFLICT (org_id) DO UPDATE
              SET mandatory_instructions = EXCLUDED.mandatory_instructions,
                  allow_computer_use = EXCLUDED.allow_computer_use,
@@ -347,6 +361,7 @@ export function registerOrgGovernanceRoutes(
                  require_sandboxed_devices = EXCLUDED.require_sandboxed_devices,
                  allow_auto_approve_unsandboxed = EXCLUDED.allow_auto_approve_unsandboxed,
                  allowed_models_json = EXCLUDED.allowed_models_json,
+                 blocked_models_json = EXCLUDED.blocked_models_json,
                  per_user_monthly_token_limit = EXCLUDED.per_user_monthly_token_limit,
                  conversation_retention_days = EXCLUDED.conversation_retention_days,
                  siem_webhook_url = EXCLUDED.siem_webhook_url,
@@ -362,6 +377,7 @@ export function registerOrgGovernanceRoutes(
             requireSandboxedDevices ? 1 : 0,
             allowAutoApproveUnsandboxed ? 1 : 0,
             allowedModelsJson,
+            blockedModelsJson,
             perUserLimit,
             retentionDays,
             siemWebhookUrl,

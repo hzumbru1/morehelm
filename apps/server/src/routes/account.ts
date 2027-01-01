@@ -242,6 +242,58 @@ export function registerAccountRoutes(app: FastifyInstance, db: Db): void {
       return sendError(reply, err)
     }
   })
+
+  app.put('/api/account/appearance', async (request, reply) => {
+    try {
+      const session = await requireSession(db, request)
+      const parsed = parseAppearanceUpdate(request.body)
+      await db.run('UPDATE users SET theme_mode = $1, accent_color = $2 WHERE id = $3', [
+        parsed.themeMode,
+        parsed.accentColor,
+        session.user.id,
+      ])
+      return reply.send({ appearance: parsed })
+    } catch (err) {
+      return sendError(reply, err)
+    }
+  })
+}
+
+const VALID_SURFACE_MODES = new Set(['dark', 'oled', 'light'])
+const VALID_ACCENT_PRESETS = new Set(['violet', 'blue', 'teal', 'sage', 'amber', 'rose'])
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i
+
+function parseAppearanceUpdate(body: unknown): {
+  themeMode: 'dark' | 'oled' | 'light' | null
+  accentColor: string | null
+} {
+  const record =
+    body !== null && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {}
+  let themeMode: 'dark' | 'oled' | 'light' | null = null
+  if (record.themeMode !== undefined && record.themeMode !== null && record.themeMode !== '') {
+    if (typeof record.themeMode !== 'string' || !VALID_SURFACE_MODES.has(record.themeMode)) {
+      throw new BadRequestError('themeMode must be dark, oled, light, or null')
+    }
+    themeMode = record.themeMode as 'dark' | 'oled' | 'light'
+  }
+  let accentColor: string | null = null
+  if (
+    record.accentColor !== undefined &&
+    record.accentColor !== null &&
+    record.accentColor !== ''
+  ) {
+    if (typeof record.accentColor !== 'string') {
+      throw new BadRequestError('accentColor must be a preset name, #rrggbb hex, or null')
+    }
+    const norm = record.accentColor.trim().toLowerCase()
+    if (!VALID_ACCENT_PRESETS.has(norm) && !HEX_COLOR_RE.test(norm)) {
+      throw new BadRequestError('accentColor must be a preset name, #rrggbb hex, or null')
+    }
+    accentColor = norm
+  }
+  return { themeMode, accentColor }
 }
 
 /** The stored hash of the session token on this request, or null. */

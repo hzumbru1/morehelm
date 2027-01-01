@@ -97,6 +97,7 @@ import {
   markFirstRunWizardDismissed,
 } from './components/FirstRunWizard.js'
 import { applyTheme, initTheme, subscribeThemeChange } from './theme/themeEngine.js'
+import { useAccountAppearanceSync } from './theme/appearanceSync.js'
 import type { SurfaceMode } from './theme/themeEngine.js'
 import {
   AppearanceControls,
@@ -314,6 +315,7 @@ export function App() {
   })
 
   useEffect(() => subscribeThemeChange(setThemeState), [])
+  useAccountAppearanceSync(authState.status === 'authenticated' ? authState.session : null)
 
   // Drop `?open_error=` from the address bar so a reload does not repeat the
   // banner, and forget the code once the Linked apps panel is closed.

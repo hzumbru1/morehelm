@@ -40,6 +40,7 @@ export interface OrgGovernanceRow {
   require_sandboxed_devices: number
   allow_auto_approve_unsandboxed: number
   allowed_models_json: string | null
+  blocked_models_json: string | null
   per_user_monthly_token_limit: string | number | null
   conversation_retention_days: number | null
   siem_webhook_url: string | null
@@ -56,6 +57,7 @@ export const DEFAULT_ORG_GOVERNANCE: OrgGovernancePolicy = {
   requireSandboxedDevices: false,
   allowAutoApproveUnsandboxed: true,
   allowedModels: null,
+  blockedModels: null,
   perUserMonthlyTokenLimit: null,
   conversationRetentionDays: null,
   siemWebhookUrl: null,
@@ -95,6 +97,7 @@ export function rowToOrgGovernance(
     requireSandboxedDevices: row.require_sandboxed_devices === 1,
     allowAutoApproveUnsandboxed: row.allow_auto_approve_unsandboxed === 1,
     allowedModels: parseAllowedModels(row.allowed_models_json),
+    blockedModels: parseAllowedModels(row.blocked_models_json),
     perUserMonthlyTokenLimit: toNullableNumber(row.per_user_monthly_token_limit),
     conversationRetentionDays: row.conversation_retention_days ?? null,
     siemWebhookUrl: includeAdmin ? (row.siem_webhook_url ?? null) : null,
@@ -110,7 +113,7 @@ export async function getOrgGovernanceRow(
   return db.get<OrgGovernanceRow>(
     `SELECT org_id, mandatory_instructions, allow_computer_use, allow_ephemeral_chats,
             allow_org_artifact_links, require_sso_login, require_sandboxed_devices,
-            allow_auto_approve_unsandboxed, allowed_models_json,
+            allow_auto_approve_unsandboxed, allowed_models_json, blocked_models_json,
             per_user_monthly_token_limit, conversation_retention_days,
             siem_webhook_url, siem_webhook_secret_ciphertext, updated_at
        FROM org_governance_policies

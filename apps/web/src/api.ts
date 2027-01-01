@@ -759,13 +759,14 @@ export function getDeviceProviders(
   deviceId: string,
   signal?: AbortSignal,
   harness?: HarnessId,
+  options?: { includeBlocked?: boolean },
 ): Promise<DeviceProviders> {
-  const query = harness && harness !== 'opencode' ? `?harness=${harness}` : ''
-  return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers${query}`, {
-    signal,
-  })
+  const params = new URLSearchParams()
+  if (harness && harness !== 'opencode') params.set('harness', harness)
+  if (options?.includeBlocked) params.set('includeBlocked', '1')
+  const qs = params.toString()
+  return request<DeviceProviders>(`/api/devices/${encodeURIComponent(deviceId)}/providers${qs ? `?${qs}` : ''}`, { signal })
 }
-
 /** Claude, Codex, and Gemini, when this computer has them and the person owns it. */
 export function getDeviceAgents(
   deviceId: string,

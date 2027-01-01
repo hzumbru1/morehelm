@@ -648,26 +648,26 @@ export async function fetchJsonOnDevice(
   config: OpenTerminalConfig,
   url: string,
   apiKey?: string,
+  options?: { isWindows?: boolean; timeoutSeconds?: number },
 ): Promise<unknown> {
-  const curl = `curl -gfs -m ${DEVICE_FETCH_SECONDS} "$MOREHELM_URL"`
-  const response = await request(config, `/execute?wait=${DEVICE_FETCH_SECONDS + 1}`, {
+  const secs = Math.max(1, Math.min(10, Math.trunc(options?.timeoutSeconds ?? DEVICE_FETCH_SECONDS)))
+  const curl = options?.isWindows ? `curl.exe -gfs -m ${secs} "%MOREHELM_URL%"` : `curl -gfs -m ${secs} "$MOREHELM_URL"`
+  const command = !apiKey
+    ? curl
+    : options?.isWindows
+      ? `curl.exe -gfs -m ${secs} -H "Authorization: Bearer %MOREHELM_KEY%" "%MOREHELM_URL%"`
+      : `printf 'Authorization: Bearer %s' "$MOREHELM_KEY" | ${curl} -H @-`
+  const response = await request(config, `/execute?wait=${secs + 1}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      command: apiKey
-        ? `printf 'Authorization: Bearer %s' "$MOREHELM_KEY" | ${curl} -H @-`
-        : curl,
-      env: { MOREHELM_URL: url, ...(apiKey ? { MOREHELM_KEY: apiKey } : {}) },
-    }),
+    body: JSON.stringify({ command, env: { MOREHELM_URL: url, ...(apiKey ? { MOREHELM_KEY: apiKey } : {}) } }),
   })
   await ensureOk(response, 'model server check', config.token)
   const result = await readJson(response)
   if (!isRecord(result) || result.exit_code !== 0 || !Array.isArray(result.output)) {
     throw new OpenTerminalRequestError('upstream', 'the model server on the device did not answer')
   }
-  const text = result.output
-    .map((entry) => (isRecord(entry) && typeof entry.data === 'string' ? entry.data : ''))
-    .join('')
+  const text = result.output.map((entry) => (isRecord(entry) && typeof entry.data === 'string' ? entry.data : '')).join('')
   try {
     return JSON.parse(text)
   } catch {
