@@ -188,14 +188,13 @@ export function WorkspacePanel({
   // Loaded lazily when that kind is chosen, so the panel does not fetch
   // devices for every other add.
   const [devices, setDevices] = useState<Device[] | null>(null)
-  const [devicesLoading, setDevicesLoading] = useState(false)
+  const devicesLoading = kind === 'remote-desktop' && devices === null
   const [deviceId, setDeviceId] = useState('')
 
   useEffect(() => {
     if (kind !== 'remote-desktop') return
-    if (devices !== null || devicesLoading) return
+    if (devices !== null) return
     let cancelled = false
-    setDevicesLoading(true)
     listDevices()
       .then((rows) => {
         if (!cancelled) {
@@ -205,13 +204,10 @@ export function WorkspacePanel({
       .catch(() => {
         if (!cancelled) setDevices([])
       })
-      .finally(() => {
-        if (!cancelled) setDevicesLoading(false)
-      })
     return () => {
       cancelled = true
     }
-  }, [kind, devices, devicesLoading])
+  }, [kind, devices, currentUserId])
 
   // Provision form (owners/admins only).
   const [provisionName, setProvisionName] = useState('')
