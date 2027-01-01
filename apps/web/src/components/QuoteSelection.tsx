@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Icon } from '../ui/index.js'
+import { edgePadding } from '../ui/safe-area.js'
 
 /** The text selected inside one assistant reply, and where the selection ends. */
 export function selectedReply(): { text: string; messageId: string; rect: DOMRect } | null {
@@ -41,14 +42,15 @@ export function QuoteSelection({
 
   if (!found || found.rect.bottom < 0 || found.rect.top > window.innerHeight) return null
   const barWidth = onAskSideChat ? 228 : 96
+  const edge = edgePadding(0)
   return (
     <div
       className="quote-selection"
       role="toolbar"
       aria-label="Selection actions"
       style={{
-        top: Math.min(found.rect.bottom + 6, window.innerHeight - 44),
-        left: Math.max(8, Math.min(found.rect.right - 40, window.innerWidth - barWidth)),
+        top: Math.min(found.rect.bottom + 6, window.innerHeight - 44 - edge.bottom),
+        left: Math.max(8 + edge.left, Math.min(found.rect.right - 40, window.innerWidth - barWidth - edge.right)),
       }}
     >
       <Button

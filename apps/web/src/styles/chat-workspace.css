@@ -1947,7 +1947,7 @@
    switch to the single compact setup chip before wide controls crush labels. */
 @container chat-column (max-width: 680px) {
   .composer-shell {
-    padding: 0 10px calc(10px + env(safe-area-inset-bottom));
+    padding: 0 10px 10px;
   }
 
   .composer {
@@ -2039,7 +2039,7 @@
 
 .composer-model-popover-only {
   width: min(580px, calc(100vw - 24px));
-  max-height: min(640px, calc(100dvh - 96px));
+  max-height: min(640px, calc(100dvh - 96px - var(--safe-top) - var(--safe-bottom)));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2054,7 +2054,7 @@
 .composer-model-popover-only .composer-model-list {
   flex: 1 1 auto;
   min-height: 160px;
-  max-height: min(430px, calc(100dvh - 280px));
+  max-height: min(430px, calc(100dvh - 280px - var(--safe-top) - var(--safe-bottom)));
 }
 
 .composer-model-popover-only .composer-model-search {
@@ -7570,7 +7570,7 @@ button.search-hit:hover {
   }
 
   .chat-topbar {
-    padding: 5px max(10px, env(safe-area-inset-right)) 5px max(10px, env(safe-area-inset-left));
+    padding: 5px 10px;
   }
 
   .chat-topbar-device,
@@ -7596,7 +7596,7 @@ button.search-hit:hover {
   }
 
   .composer-shell {
-    padding: 0 10px calc(10px + env(safe-area-inset-bottom));
+    padding: 0 10px 10px;
   }
 
   .composer-setup-wide {
@@ -7648,9 +7648,9 @@ button.search-hit:hover {
 
   .chat-header {
     padding-top: 12px;
-    padding-right: max(14px, env(safe-area-inset-right));
+    padding-right: 14px;
     padding-bottom: 12px;
-    padding-left: max(14px, env(safe-area-inset-left));
+    padding-left: 14px;
   }
 
   .chat-header h1 {
@@ -7666,8 +7666,7 @@ button.search-hit:hover {
   }
 
   .chat-scroll {
-    padding: 14px max(14px, env(safe-area-inset-right)) 14px
-      max(14px, env(safe-area-inset-left));
+    padding: 14px;
     gap: var(--space-4);
   }
 
@@ -7729,8 +7728,8 @@ button.search-hit:hover {
   .desktop-controls,
   .desktop-live-status,
   .desktop-live-footer {
-    padding-left: max(12px, env(safe-area-inset-left));
-    padding-right: max(12px, env(safe-area-inset-right));
+    padding-left: 12px;
+    padding-right: 12px;
   }
 
   .files-toolbar button,
@@ -7900,6 +7899,7 @@ button.search-hit:hover {
   --model3d-chat-width: clamp(360px, 31vw, 480px);
   position: fixed;
   inset: 0;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   z-index: calc(var(--z-rail) + 2);
   background: var(--bg);
 }
@@ -7948,7 +7948,7 @@ button.search-hit:hover {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  padding: max(var(--space-2), env(safe-area-inset-top)) var(--space-3) var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-2);
   border-bottom: 1px solid var(--border);
 }
 
@@ -8296,7 +8296,7 @@ button.search-hit:hover {
 /* Saved project commands */
 .project-command { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .project-command code, .project-command > .muted, .project-command-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.project-command-menu { max-width: min(420px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto; }
+.project-command-menu { max-width: min(420px, calc(100vw - 24px - var(--safe-left) - var(--safe-right))); max-height: 60vh; overflow-y: auto; }
 .project-command-list { list-style: none; margin: 0 0 16px; padding: 0; }
 .project-command-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 11px 0; border-bottom: 1px solid var(--border-hairline); }
 .command-terminal { display: contents; }

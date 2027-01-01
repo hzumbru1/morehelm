@@ -404,15 +404,17 @@
 }
 
 .ui-dialog-content {
+  --dialog-room: calc(100vw - 2rem - var(--safe-left) - var(--safe-right));
   position: fixed;
-  top: 50%;
-  left: 50%;
+  /* The middle of what the phone leaves visible. */
+  top: calc(50% + (var(--safe-top) - var(--safe-bottom)) / 2);
+  left: calc(50% + (var(--safe-left) - var(--safe-right)) / 2);
   transform: translate(-50%, -50%);
   z-index: var(--z-modal);
   display: flex;
   flex-direction: column;
-  max-width: calc(100vw - 2rem);
-  max-height: 85vh;
+  max-width: var(--dialog-room);
+  max-height: min(85vh, calc(100dvh - 1rem - var(--safe-top) - var(--safe-bottom)));
   background: var(--layer-01);
   color: var(--text);
   border: 1px solid var(--border);
@@ -424,15 +426,15 @@
 }
 
 .ui-dialog-sm {
-  width: min(440px, calc(100vw - 2rem));
+  width: min(440px, var(--dialog-room));
 }
 
 .ui-dialog-md {
-  width: min(620px, calc(100vw - 2rem));
+  width: min(620px, var(--dialog-room));
 }
 
 .ui-dialog-lg {
-  width: min(840px, calc(100vw - 2rem));
+  width: min(840px, var(--dialog-room));
 }
 
 .ui-dialog-header {
@@ -634,9 +636,8 @@
   border-radius: var(--radius-md);
   padding: 16px;
   box-shadow: var(--highlight-inset), var(--shadow-popover);
-  max-width: calc(100vw - 24px);
-  max-height: 70vh;
-  max-height: min(440px, calc(100dvh - 110px));
+  max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
+  max-height: min(440px, calc(100dvh - 110px - var(--safe-top) - var(--safe-bottom)));
   overflow-y: auto;
   overscroll-behavior: contain;
   outline: none;
@@ -647,9 +648,8 @@
 .ui-menu-content {
   z-index: var(--z-popover);
   min-width: 184px;
-  max-width: calc(100vw - 24px);
-  max-height: 65vh;
-  max-height: min(380px, calc(100dvh - 110px));
+  max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
+  max-height: min(380px, calc(100dvh - 110px - var(--safe-top) - var(--safe-bottom)));
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--layer-01);
@@ -710,7 +710,7 @@
 
 .ui-tooltip-content {
   z-index: var(--z-popover);
-  max-width: min(22rem, calc(100vw - 24px));
+  max-width: min(22rem, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
   padding: 6px 10px;
   background: var(--layer-02);
   color: var(--text);

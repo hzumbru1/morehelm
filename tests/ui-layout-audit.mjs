@@ -238,6 +238,13 @@ class CdpPage {
     })
     await this.sleep(160)
   }
+  /** What a phone's camera, system controls and home bar cover, in px per edge. */
+  async setSafeArea({ top = 0, right = 0, bottom = 0, left = 0 }) {
+    await this.send('Emulation.setSafeAreaInsetsOverride', {
+      insets: { top, topMax: top, right, rightMax: right, bottom, bottomMax: bottom, left, leftMax: left },
+    })
+    await this.sleep(160)
+  }
   async sleep(ms) {
     await new Promise((r) => setTimeout(r, ms))
   }
@@ -631,6 +638,31 @@ const GEOMETRY_AUDIT_EXPR = `(() => {
     }
   }
 
+  // 2a'. Nothing to tap or read may sit under a camera, system controls or the home bar
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'
+  document.body.append(probe)
+  const edge = getComputedStyle(probe)
+  const safe = {
+    left: parseFloat(edge.paddingLeft),
+    top: parseFloat(edge.paddingTop),
+    right: vw - parseFloat(edge.paddingRight),
+    bottom: vh - parseFloat(edge.paddingBottom),
+  }
+  probe.remove()
+  const readable = [...document.querySelectorAll('.ui-dialog-content, .ui-popover-content, .ui-menu-content, h1, h2, h3')].filter(isVisible)
+  for (const { eff, desc } of [
+    ...controls.filter((c) => !c.el.classList.contains('sidebar-backdrop')),
+    ...readable.map((el) => ({ eff: effectiveRect(el), desc: describeEl(el) })).filter(({ eff }) => eff.width > 1 && eff.height > 1),
+  ]) {
+    if (eff.left < safe.left - 1 || eff.top < safe.top - 1 || eff.right > safe.right + 1 || eff.bottom > safe.bottom + 1) {
+      issues.push({
+        kind: 'under-system-controls',
+        detail: desc + ' rect=[' + [eff.left, eff.top, eff.right, eff.bottom].map(Math.round).join(' ') + '] outside the safe area [' + [safe.left, safe.top, safe.right, safe.bottom].map(Math.round).join(' ') + ']',
+      })
+    }
+  }
+
   // 2b. Check buttons/tabs with raw un-ellipsized text overflow inside their own box
   for (const c of controls) {
     const tag = c.el.tagName
@@ -990,7 +1022,7 @@ async function main() {
     // --- Pre-login surfaces (Desktop 1440x900) ---
     await page.setViewport(1440, 900)
     await page.send('Page.navigate', { url: baseUrl })
-    await page.waitFor(`document.body.textContent.includes('MoreHelm')`, 'login screen')
+    await page.waitFor(`document.body?.textContent.includes('MoreHelm')`, 'login screen')
     await auditView(page, '01-login-desktop', results)
 
     await page.clickText('button', 'License, Terms of Use')
@@ -1520,14 +1552,14 @@ async function main() {
 
     // --- Desktop (1440x900) full sweep ---
     console.log('\n=== Desktop 1440x900 ===')
-    await page.waitFor(`document.body.textContent.includes('What are we working on?')`, 'New Chat landing canvas')
+    await page.waitFor(`document.body?.textContent.includes('What are we working on?')`, 'New Chat landing canvas')
     await auditView(page, '03b-new-chat-desktop', results)
 
     // Toggle "My Chrome" on NewChatCanvas to audit active toggle + active context chip
     await page.clickText('.composer-bar button', 'Tools')
     await page.waitFor(`!!document.querySelector('.composer-controls-popover')`, 'New Chat tools menu')
     await page.clickText('.composer-controls-popover label', 'My Chrome')
-    await page.waitFor(`document.body.textContent.includes('My Chrome · 2 tabs')`, 'My Chrome active chip on New Chat canvas')
+    await page.waitFor(`document.body?.textContent.includes('My Chrome · 2 tabs')`, 'My Chrome active chip on New Chat canvas')
     await auditView(page, '03b2-new-chat-my-chrome-desktop', results)
     await page.pressEscape()
     await page.eval(`document.querySelector('[aria-label="Turn off My Chrome"]')?.click()`)
@@ -1549,7 +1581,7 @@ async function main() {
     await page.sleep(150)
 
     // Open the first seeded conversation so Chat topbar, stream, and floating composer render live
-    await page.waitFor(`document.body.textContent.includes('Q4 Security & Infrastructure Rollout')`, 'seeded project visible')
+    await page.waitFor(`document.body?.textContent.includes('Q4 Security & Infrastructure Rollout')`, 'seeded project visible')
     await page.showProjectChats('Q4 Security & Infrastructure Rollout')
     await page.clickText('.sidebar button', 'Quarterly Security')
     await page.sleep(250)
@@ -1576,7 +1608,7 @@ async function main() {
     })()`)
     await page.sleep(120)
     await page.clickExactAriaOrTitle('Send')
-    await page.waitFor(`document.body.textContent.includes('Allow once') && document.body.textContent.includes('Allow for this chat')`, 'live permission request card with Allow for this chat')
+    await page.waitFor(`document.body?.textContent.includes('Allow once') && document.body.textContent.includes('Allow for this chat')`, 'live permission request card with Allow for this chat')
     await auditView(page, '04b-chat-live-permission-desktop', results)
 
     // Open NotificationsBell while permission notification is live
@@ -1591,7 +1623,7 @@ async function main() {
 
     // Approve the mock tool call and wait for assistant reply to complete
     await page.clickText('button', 'Allow once')
-    await page.waitFor(`document.body.textContent.includes('(mock harness)')`, 'mock harness assistant reply')
+    await page.waitFor(`document.body?.textContent.includes('(mock harness)')`, 'mock harness assistant reply')
     await auditView(page, '04d-chat-rich-messages-desktop', results)
 
     // Open inline non-destructive branch editor on the latest user message, submit a branch,
@@ -1614,7 +1646,7 @@ async function main() {
     })()`)
     await page.sleep(100)
     await page.clickText('.msg-branch-editor button', 'Save & branch')
-    await page.waitFor(`document.body.textContent.includes('Allow for this chat')`, 'branched run permission card')
+    await page.waitFor(`document.body?.textContent.includes('Allow for this chat')`, 'branched run permission card')
     await page.clickText('.permission button', 'Allow for this chat')
     await page.waitFor(`!!document.querySelector('.msg-branch-bar') && document.querySelector('.msg-branch-counter')?.textContent?.trim() === '2 / 2'`, 'branched switcher bar 2 / 2')
     await page.eval(`document.querySelector('.msg-branch-bar')?.scrollIntoView({ block: 'center' })`)
@@ -1779,7 +1811,7 @@ async function main() {
 
     // Temporary chat banner & controls
     await page.clickExactAriaOrTitle('Temporary chat')
-    await page.waitFor(`document.body.textContent.includes('Close & discard')`, 'temporary chat')
+    await page.waitFor(`document.body?.textContent.includes('Close & discard')`, 'temporary chat')
     await auditView(page, '05j-temporary-chat-desktop', results)
     await page.clickText('button', 'Close & discard')
     await page.sleep(200)
@@ -1816,7 +1848,7 @@ async function main() {
 
     // Artifact Library: list + Document + Sheet + Slides + Interactive App (paused & running) + New form
     await page.openNavPane('Artifacts')
-    await page.waitFor(`document.body.textContent.includes('Q4 Security & Infrastructure Rollout Runbook')`, 'seeded artifacts')
+    await page.waitFor(`document.body?.textContent.includes('Q4 Security & Infrastructure Rollout Runbook')`, 'seeded artifacts')
     await auditView(page, '12-artifacts-desktop', results)
 
     await page.clickText('.library-list button', 'Q4 Security & Infrastructure Rollout Runbook')
@@ -2215,6 +2247,37 @@ async function main() {
     await auditView(page, '37i3-fold-unfolded-768-tools', results)
     await page.pressEscape()
     await page.sleep(120)
+    // --- iPhone Duo and notched phones: every edge partly covered, each by a different amount ---
+    console.log('\n=== Covered screen edges (iPhone Duo closed 466x678, open 951x669) ===')
+    for (const [name, width, height] of [['closed', 466, 678], ['open', 951, 669], ['open-tall', 669, 951]]) {
+      await page.setViewport(width, height, true)
+      await page.setSafeArea({ top: 47, right: 62, bottom: 34, left: 21 })
+      const view = (label) => auditView(page, `37j-duo-${name}-${label}`, results)
+      await view('chat')
+      await page.eval(`document.querySelector('.composer-tools-btn')?.click()`)
+      await page.waitFor(`!!document.querySelector('.ui-popover-content[aria-label="Tools for this chat"]')`, `duo ${name} tools popover`)
+      await view('tools')
+      await page.pressEscape()
+      await page.sleep(120)
+      await page.realClickAriaOrSelector('Conversation options')
+      await page.waitFor(`!!document.querySelector('[role="menu"]')`, `duo ${name} conversation menu`)
+      await view('menu')
+      await page.pressEscape()
+      await page.sleep(120)
+      await page.ensureSidebarVisible()
+      await view('sidebar')
+      await page.openHelpMenuItem('License & terms')
+      await page.waitFor(`!!document.querySelector('[role="dialog"]')`, `duo ${name} dialog`)
+      await view('dialog')
+      await page.clickText('[role="dialog"] button', 'Close')
+      await page.sleep(150)
+      await page.openNavPane('Settings')
+      await view('settings')
+      await page.openNavPane('Chat')
+    }
+    await page.setSafeArea({})
+    await page.setViewport(768, 756, true)
+    await page.ensureSidebarVisible()
     // Switch back to Quarterly Security so the Light Theme sweep starts in the expected state
     await page.clickText('.sidebar button', 'Quarterly Security')
     await page.sleep(200)
@@ -2368,13 +2431,13 @@ async function main() {
     await page.send('Network.clearBrowserCookies')
     await page.eval(`try { localStorage.setItem('morehelm-theme', 'oled'); localStorage.removeItem('morehelm-accent-cache') } catch {}`)
     await page.send('Page.navigate', { url: baseUrl })
-    await page.waitFor(`document.body.textContent.includes('Registration is closed')`, 'OLED login screen')
+    await page.waitFor(`document.body?.textContent.includes('Registration is closed')`, 'OLED login screen')
     await auditView(page, '40d-login-oled-desktop', results)
 
     // Closed-registration Sign-in screen (default dark): must show only ONE "Sign in" button
     await page.eval(`try { localStorage.removeItem('morehelm-theme'); localStorage.removeItem('morehelm-accent'); localStorage.removeItem('morehelm-accent-cache') } catch {}`)
     await page.send('Page.navigate', { url: baseUrl })
-    await page.waitFor(`document.body.textContent.includes('Registration is closed')`, 'closed-registration login screen')
+    await page.waitFor(`document.body?.textContent.includes('Registration is closed')`, 'closed-registration login screen')
     const signInBtnCount = await page.eval(
       `[...document.querySelectorAll('button')].filter((b) => (b.textContent || '').trim() === 'Sign in').length`,
     )

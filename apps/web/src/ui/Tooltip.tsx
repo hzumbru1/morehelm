@@ -1,5 +1,6 @@
 import type { ReactElement, ReactNode } from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
+import { ClearOfEdges } from './safe-area.js'
 
 export interface TooltipProviderProps {
   delayDuration?: number
@@ -53,15 +54,16 @@ export function Tooltip({
     <TooltipPrimitive.Root>
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Content
-          side={side}
-          align={align}
-          sideOffset={sideOffset}
-          collisionPadding={collisionPadding}
-          className={classes}
-        >
-          {content}
-        </TooltipPrimitive.Content>
+        <ClearOfEdges gap={collisionPadding}>
+          <TooltipPrimitive.Content
+            side={side}
+            align={align}
+            sideOffset={sideOffset}
+            className={classes}
+          >
+            {content}
+          </TooltipPrimitive.Content>
+        </ClearOfEdges>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>
   )
