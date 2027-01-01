@@ -5,6 +5,7 @@
  */
 import http from 'node:http'
 import { EventEmitter } from 'node:events'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
 import { createNodeTunnelManager } from '../src/device/node-tunnel-manager.js'
@@ -38,8 +39,8 @@ class FakeSocket extends EventEmitter {
 }
 
 async function loadNodeTunnelClient() {
-  const modUrl = new URL('../../../scripts/install/node-tunnel.mjs', import.meta.url).href
-  return (await import(modUrl)) as {
+  const modPath = fileURLToPath(new URL('../../../scripts/install/node-tunnel.mjs', import.meta.url))
+  return (await import(modPath)) as {
     createNodeTunnelClient: (opts: Record<string, unknown>) => {
       start(): Promise<void>
       stop(): Promise<void>
@@ -308,5 +309,31 @@ describe('tunneled loopback model channel & telemetry', () => {
     await expect(
       manager.fetch('dev-e2e', '/health', { upstreamBearer: 'nope' }),
     ).rejects.toBeInstanceOf(OpenTerminalRequestError)
+  })
+
+  it('rejects cleanly if http_res_end arrives before http_res_head on a streaming request', async () => {
+    const manager = createNodeTunnelManager()
+    cleanups.push(() => manager.disposeAll())
+
+    const sock = new FakeSocket()
+    manager.registerConnection('dev-premature', 'org-1', 'user-1', sock as unknown as WebSocket)
+    sock.emit(
+      'message',
+      JSON.stringify({
+        type: 'hello',
+        version: 2,
+        clientVersion: '2.0.0',
+        capabilities: ['loopback-model'],
+      }),
+    )
+
+    const p = manager.fetch('dev-premature', '/v1/models', { targetPort: 8080, stream: true })
+    const head = sock.sent.find((f) => f.type === 'http_req_head') as Record<string, unknown>
+    sock.emit('message', JSON.stringify({ type: 'http_res_end', id: String(head.id) }))
+
+    await expect(p).rejects.toMatchObject({
+      kind: 'upstream',
+      upstreamStatus: 502,
+    })
   })
 })

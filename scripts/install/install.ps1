@@ -3202,6 +3202,7 @@ function Invoke-Install {
                 if ($cfAccessHeaders.Count -gt 0) { $claimParams['Headers'] = $cfAccessHeaders }
                 $claimResp = Invoke-RestMethod @claimParams
                 if ($isTunnelNode -and $claimResp -and $claimResp.deviceId -and $claimResp.tunnelToken) {
+                    Remove-Item -LiteralPath (Join-Path $root 'tunnel.revoked') -Force -ErrorAction SilentlyContinue
                     Write-ProtectedTextFile -Path $tunnelKeyPath -Lines @("$($claimResp.tunnelToken)".Trim())
                     $tunnelEnvValues = [ordered]@{
                         MOREHELM_HUB_URL = $Hub.Trim().TrimEnd('/')

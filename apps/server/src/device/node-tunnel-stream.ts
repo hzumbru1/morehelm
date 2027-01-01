@@ -399,6 +399,18 @@ export function dispatchNodeToHubFrame(
       const pending = conn.httpRequests.get(frame.id)
       if (!pending) return
       if (pending.stream) {
+        if (!pending.settled) {
+          conn.httpRequests.delete(frame.id)
+          failPendingHttpRequest(
+            pending,
+            new OpenTerminalRequestError(
+              'upstream',
+              'tunnel closed HTTP stream before response headers',
+              502,
+            ),
+          )
+          return
+        }
         if (pending.streamClosed) return
         pending.streamClosed = true
         pending.cleanupAbort?.()

@@ -29,6 +29,13 @@ export const CLIENT_VERSION = '2.0.0'
 export const CLIENT_CAPABILITIES = ['loopback-model']
 /** Local model servers the hub may reach through the tunnel (llama.cpp/vLLM/LM Studio/Ollama/etc.). */
 export const LOOPBACK_MODEL_PORTS = Object.freeze([8080, 8888, 11434, 1234, 8000])
+const LOOPBACK_MODEL_ORIGINS = Object.freeze({
+  8080: 'http://127.0.0.1:8080',
+  8888: 'http://127.0.0.1:8888',
+  11434: 'http://127.0.0.1:11434',
+  1234: 'http://127.0.0.1:1234',
+  8000: 'http://127.0.0.1:8000',
+})
 const LOOPBACK_MODEL_PORT_SET = new Set(LOOPBACK_MODEL_PORTS)
 const LOOPBACK_MODEL_EXACT_PATHS = new Set(['/api/tags', '/api/show', '/api/capabilities'])
 const LOOPBACK_MODEL_METHODS = new Set(['GET', 'POST', 'HEAD'])
@@ -634,7 +641,16 @@ export function createNodeTunnelClient(config) {
       })
       return
     }
-    const targetPort = isLoopbackModel ? head.targetPort : openTerminalPort
+    const targetOrigin = isLoopbackModel
+      ? Object.prototype.hasOwnProperty.call(LOOPBACK_MODEL_ORIGINS, head.targetPort)
+        ? LOOPBACK_MODEL_ORIGINS[head.targetPort]
+        : null
+      : `http://127.0.0.1:${openTerminalPort}`
+    if (!targetOrigin) {
+      inflightHttp.delete(id)
+      sendHub({ type: 'http_res_err', id, code: 'BAD_PATH', message: 'loopback model port is not allowed' })
+      return
+    }
     try {
       const headers = new Headers(copySafeForwardHeaders(head.headers, HOP_BY_HOP_REQ))
       if (isLoopbackModel) {
@@ -650,7 +666,12 @@ export function createNodeTunnelClient(config) {
         headers.set('authorization', `Bearer ${openTerminalKey}`)
       }
 
-      const res = await fetch(`http://127.0.0.1:${targetPort}${head.path}`, {
+      const targetUrl = new URL(head.path, targetOrigin)
+      if (targetUrl.origin !== targetOrigin) {
+        sendHub({ type: 'http_res_err', id, code: 'BAD_PATH', message: 'invalid request path' })
+        return
+      }
+      const res = await fetch(targetUrl, {
         method: head.method,
         headers,
         body: bodyBuf && bodyBuf.length > 0 ? bodyBuf : undefined,
