@@ -2990,7 +2990,7 @@ export function registerChatRoutes(
             }]
           : []),
         {
-          id: 'web-search-citation-guidance',
+          id: revokeWebSearch ? 'web-search-citation-guidance' : 'recency-guidance',
           label: revokeWebSearch ? 'Web search & recency guidance' : 'Recency verification guidance',
           kind: 'guidance' as const,
           placement: 'preamble' as const,

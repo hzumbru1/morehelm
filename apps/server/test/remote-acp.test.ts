@@ -33,7 +33,7 @@ import { MEMORY_AUTO_EXTRACT_GUIDANCE } from '../src/memories.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import type { Db } from '../src/db.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
-import { TIME_LINE, hideTime } from './helpers/prompt.js'
+import { RECENCY_LINE, TIME_LINE, hideTime } from './helpers/prompt.js'
 import { CHAT_TITLE_GUIDANCE, NEXT_PROMPTS_GUIDANCE } from '../src/routes/conversations.js'
 import { createHarness } from '../src/harness.js'
 import { clearAgentHealthCache } from '../src/device/agent-health.js'
@@ -819,7 +819,7 @@ describe('remote ACP execution', () => {
           .map((event) => (event.type === 'message.delta' ? event.text : ''))
           .join('')
         expect(hideTime(text)).toContain(
-          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + '\n\n' + NEXT_PROMPTS_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello remote"',
+          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + '\n\n' + NEXT_PROMPTS_GUIDANCE + `\n\n${RECENCY_LINE}\n\n${TIME_LINE}` + '\n\nhello remote"',
         )
         expect(text).toContain('(fake acp agent)')
         const usage = client.events.find((event) => event.type === 'usage')
@@ -1158,7 +1158,7 @@ describe('remote ACP execution', () => {
           .map((event) => (event.type === 'message.delta' ? event.text : ''))
           .join('')
         expect(hideTime(text)).toContain(
-          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + '\n\n' + NEXT_PROMPTS_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello remote"',
+          'You said: \"' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + CHAT_TITLE_GUIDANCE + '\n\n' + NEXT_PROMPTS_GUIDANCE + `\n\n${RECENCY_LINE}\n\n${TIME_LINE}` + '\n\nhello remote"',
         )
         expect(text).toContain('(fake acp agent)')
         const messages = await getMessages(app, user, conversation.id)

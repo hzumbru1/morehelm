@@ -98,7 +98,7 @@ import {
   type InstanceSettingsView,
 } from '../src/settings.js'
 import { createTestDb } from './helpers/db.js'
-import { TIME_LINE, hideTime } from './helpers/prompt.js'
+import { RECENCY_LINE, TIME_LINE, hideTime } from './helpers/prompt.js'
 
 interface TestUser {
   id: string
@@ -1244,7 +1244,7 @@ describe('morehelm e2e (real app on :memory:)', () => {
       expect(messages[0]).toMatchObject({ role: 'user', content: 'hello from e2e' })
       expect(messages[1].conversationId).toBe(conversation.id)
       expect(hideTime(messages[1].content)).toContain(
-        'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + NEXT_PROMPTS_GUIDANCE + `\n\n${TIME_LINE}` + '\n\nhello from e2e"',
+        'You said: "' + RICH_ARTIFACT_PROMPT_GUIDANCE + '\n\n' + MEMORY_AUTO_EXTRACT_GUIDANCE + '\n\n' + NEXT_PROMPTS_GUIDANCE + `\n\n${RECENCY_LINE}\n\n${TIME_LINE}` + '\n\nhello from e2e"',
       )
       expect(messages[1].content).toContain('mock harness')
 
