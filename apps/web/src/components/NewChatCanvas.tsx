@@ -341,13 +341,13 @@ export function NewChatCanvas({
   // Load saved prompts, org skills, plugins, and MCP servers for `/` and `@` autocomplete.
   useEffect(() => {
     let active = true
-    Promise.all([
+    void Promise.all([
       listUserPrompts().catch(() => [] as SavedPrompt[]),
       projectId ? listProjectPrompts(projectId).catch(() => [] as SavedPrompt[]) : Promise.resolve([] as SavedPrompt[]),
     ]).then(([userPrompts, projectPrompts]) => {
       if (active) setSavedPrompts([...projectPrompts, ...userPrompts])
     })
-    Promise.all([
+    void Promise.all([
       listOrgSkills().catch(() => [] as OrgSkill[]),
       listOrgPlugins().catch(() => [] as OrgPlugin[]),
       listMcpServers().catch(() => [] as McpServer[]),

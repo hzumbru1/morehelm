@@ -15,6 +15,7 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 
 ## Common Commands (run from repository root)
 - Typecheck: `npm run typecheck`
+- Lint (bug-catching rules only): `npm run lint`
 - Web build: `npm run build -w apps/web` (on Node 26+, pass `--configLoader native` to `vite`/`vitest` if config bundling stalls)
 - Server tests: `npm test -w apps/server` (or `cd apps/server && npx vitest run --configLoader native`)
 - Root & CSS tests: `node --test tests/*.test.ts` (includes `tests/web-layout-css.test.ts` anti-slop & undefined-class guards, `tests/file-size-budget.test.ts` module-size ratchet, `tests/public-hygiene.test.ts`, `tests/theme-engine.test.ts`, `tests/ui-primitives-contract.test.ts`, and `tests/update-scripts.test.ts`)

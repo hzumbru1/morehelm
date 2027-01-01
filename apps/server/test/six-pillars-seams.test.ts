@@ -87,7 +87,7 @@ describe('six-pillars cross-pillar seams', () => {
   function seedWarmSession(key: AcpSessionPoolKey, id: string): FakeSession {
     const fake = makeFakeSession(id)
     const checkout = pool.checkout(key)
-    pool.release(key, fake as unknown as AcpSession, checkout)
+    void pool.release(key, fake as unknown as AcpSession, checkout)
     return fake
   }
 
