@@ -61,8 +61,16 @@ export function resolveBrandIconKey(
   if (raw.includes('unsloth')) return 'unsloth'
   if (raw.includes('claude') || raw.includes('anthropic')) return 'claude'
   if (raw.includes('openai') || raw.includes('codex') || raw.includes('chatgpt')) return 'openai'
-  // Check Gemini before Google so `google/gemini-*` resolves to `gemini`.
-  if (raw.includes('gemini') || raw.includes('vertex')) return 'gemini'
+  // Check Gemini before Google so `google/gemini-*` and `google-ai-plan` resolve to `gemini`.
+  if (
+    raw.includes('gemini') ||
+    raw.includes('vertex') ||
+    raw.includes('google-ai-plan') ||
+    raw.includes('google ai ultra') ||
+    raw.includes('google ai plan')
+  ) {
+    return 'gemini'
+  }
   if (raw.includes('ollama')) return 'ollama'
   if (raw.includes('lmstudio') || raw.includes('lm-studio') || raw.includes('lm studio')) {
     return 'lmstudio'

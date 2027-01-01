@@ -66,6 +66,7 @@ import { AddModelsDialog, providerActionError, type AddModelsStep } from './AddM
 import { BrandIcon } from './BrandIcon.js'
 import { DefaultModelCard } from './DefaultModelCard.js'
 import { ConfirmButton } from './ConfirmButton.js'
+import { GoogleAiUltraCard } from './GoogleAiUltraCard.js'
 import { Hint } from './Hint.js'
 import { NEW_SHARED_MODEL, SharedModelsPanel, type SharedModelDraft } from './SharedModelsPanel.js'
 
@@ -434,6 +435,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
   const activeSubDeviceProbes = activeSubDeviceId ? (subProbes[activeSubDeviceId] ?? []) : []
   const activeSubDeviceUsage = activeSubDeviceId ? (subUsage[activeSubDeviceId] ?? {}) : {}
   const activeSubComputer = activeSubDeviceId ? computers[activeSubDeviceId] : undefined
+  const ultraDevice = activeSubDevice ?? (devices ?? [])[0] ?? null
 
   const subscriptionCards: SubscriptionCardModel[] = SUBSCRIPTION_CATALOG.map((entry) => {
     const probe = activeSubDeviceProbes.find((p) => p.id === entry.id)
@@ -636,7 +638,7 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
       <SectionCard
         id="providers-subscriptions"
         title="Your subscriptions"
-        description="Pair your personal Claude, ChatGPT / Codex, or Google Gemini plan through your computer."
+        description="Pair your personal Claude, ChatGPT / Codex, Google Gemini, or Google AI Ultra plan through your computer."
         actions={
           <div className="subscriptions-header-actions">
             <Hint text="Uses your personal sign-in on your own computer. Never shared with other workspace members." />
@@ -857,6 +859,14 @@ export function ProvidersSettings({ refreshKey, currentUserId }: ProvidersSettin
               </article>
             )
           })}
+          <GoogleAiUltraCard
+            device={ultraDevice}
+            state={ultraDevice ? computers[ultraDevice.id] : undefined}
+            onCheckAgain={() => {
+              if (ultraDevice) loadComputer(ultraDevice.id, true)
+            }}
+            onNotice={(text) => setNotice({ text })}
+          />
         </div>
       </SectionCard>
 
