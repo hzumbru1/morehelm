@@ -66,6 +66,8 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.method === 'tools/list') {
+    // One tool to a page, so reading only the first page loses delete_item.
+    const second = msg.params?.cursor === 'page-2';
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
       id: msg.id,
@@ -81,7 +83,8 @@ rl.on('line', (line) => {
             description: 'Delete an item (mutating write action).',
             inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
           },
-        ],
+        ].slice(second ? 1 : 0, second ? 2 : 1),
+        ...(second ? {} : { nextCursor: 'page-2' }),
       },
     }) + '\\n');
     return;
