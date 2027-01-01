@@ -18,6 +18,7 @@
  * `?` placeholders: the facade rewrites `?` to `$1...` before handing the
  * statement to the driver, so callers can migrate gradually.
  */
+import { ENROLLMENT_SCHEMA_SQL } from './db-enrollment-schema.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { resolve as resolvePath } from 'node:path'
@@ -64,7 +65,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '74'
+export const SCHEMA_VERSION = '75'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -1019,6 +1020,7 @@ CREATE TABLE IF NOT EXISTS pairing_codes (
 );
 CREATE INDEX IF NOT EXISTS idx_pairing_codes_hash ON pairing_codes (code_hash);
 
+${ENROLLMENT_SCHEMA_SQL}
 -- Per-user device isolation + conversation sharing (schema version 25).
 -- Devices gain an owner; the backfill prefers the strongest surviving evidence
 -- of who registered each device: the pairing code creator, then the

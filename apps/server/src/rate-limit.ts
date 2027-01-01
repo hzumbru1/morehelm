@@ -153,6 +153,7 @@ const ROUTE_RATE_LIMIT_OVERRIDES: Readonly<Record<string, RateLimitConfig>> = {
   'node.tunnel': { max: 30, windowMs: 60_000 },
   'device.tunnel.migrate': { max: 5, windowMs: 300_000 },
   'device.tunnel.rotate': { max: 5, windowMs: 300_000 },
+  'device.enrollment_key': { max: 10, windowMs: 300_000 },
 }
 
 /** The process-wide limiter, created lazily from the environment. */

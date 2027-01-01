@@ -167,6 +167,8 @@ export interface Device {
    * device until its owner reconnects it. Absent means connected.
    */
   disconnectedAt?: string
+  /** Set when a reusable enrollment key added this computer. */
+  enrollmentKeyId?: string
   name: string
   kind: DeviceKind
   status: 'online' | 'offline' | 'unknown'
@@ -1462,6 +1464,7 @@ export type NotificationType =
   | 'run_failed'
   | 'approval_needed'
   | 'device_grant'
+  | 'device_joined'
 
 /**
  * The pending approval an `approval_needed` notification can answer. The

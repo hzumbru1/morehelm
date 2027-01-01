@@ -435,6 +435,15 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       device_id: 'Populated after claim to record which device the code registered; ownership remains created_by.',
     },
   }),
+  userInOrg('enrollment_keys', 'created_by', {
+    access: 'The creator and org owners/admins see metadata; whoever presents the key itself, matched by hash.',
+    retention: 'Kept after expiry or revocation so joined computers stay traceable to a key.',
+    offboarding: cleaned('revoked', 'Removing the member or recovering the account revokes their keys.'),
+    backup: 'transient',
+    explainedColumns: {
+      key_hash: 'SHA-256 hash of a 256-bit key; never leaves the database.',
+    },
+  }),
   userInOrg('usage_events', 'user_id', {
     access: 'The user whose usage it is, plus org admins reading aggregates; quota checks read sums.',
     retention: 'Kept for quota accounting, including after the conversation is deleted.',
