@@ -66,6 +66,8 @@ import { registerDeviceRoutes } from './routes/devices.js'
 import { registerNodeTunnelRoutes } from './routes/node-tunnel.js'
 import { createNodeTunnelManager, type NodeTunnelManager } from './device/node-tunnel-manager.js'
 import { NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } from './device/node-tunnel-protocol.js'
+import { drainThenDisconnect } from './device/tunnel-drain.js'
+import { registerLiveWorkShutdown } from './live-work-shutdown.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
 import {
   startDeviceGrantExpirySweeper,
@@ -424,6 +426,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // does not leak the runs' device-side agent sessions. The schedulers
   // stop first so no new run can start while the live ones are cancelled.
   let cancelLiveRuns: (() => Promise<CancelAllResult>) | null = null
+  let disposeEphemeralSessions: (() => Promise<number>) | null = null
   let stopArtifactCollab: (() => void) | null = null
   let stopBrowserBridge: (() => void) | null = null
   let stopAgentBrowser: (() => Promise<void>) | null = null
@@ -434,9 +437,15 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // A backlog persisted before the last shutdown (or crash) resumes
   // now, without waiting for a fresh audit event to nudge it (#70).
   void resumeSiemDelivery(db)
+  registerLiveWorkShutdown(app, nodeTunnels, {
+    stopSchedulers: () => {
+      stopScheduledTasks?.()
+      stopOfflineQueue?.()
+    },
+    cancelRuns: () => cancelLiveRuns?.(),
+    disposeSessions: () => Promise.all([acpSessionPool.close(), disposeEphemeralSessions?.()]),
+  })
   app.addHook('onClose', async () => {
-    stopScheduledTasks?.()
-    stopOfflineQueue?.()
     stopConversationRetention?.()
     stopDeviceGrantSweeper?.()
     stopArtifactCollab?.()
@@ -446,18 +455,6 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     nodeTunnels.disposeAll(1001, 'server shutdown')
     stopCadMcp?.()
     stopSiemDeliveryQueue(db)
-    if (cancelLiveRuns) {
-      const { cancelled, settled } = await cancelLiveRuns()
-      // Log whenever anything happened — including cancels delivered
-      // whose teardowns did not settle within the grace (settled: 0),
-      // which the settled count alone would hide.
-      if (cancelled > 0 || settled > 0) {
-        app.log.info(
-          { cancelledRuns: cancelled, settledRuns: settled },
-          'live run teardown awaited on close',
-        )
-      }
-    }
     await acpSessionPool.close().catch(() => 0)
   })
 
@@ -702,6 +699,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       isRestoring: isRestoringBackup,
       ...(options.mcpDnsLookup ? { mcpDnsLookup: options.mcpDnsLookup } : {}),
     })
+    disposeEphemeralSessions = ephemeral.disposeAllSessions
     grantDeps.runs = runs
     grantDeps.disposeEphemeralForUserOnDevice = ephemeral.disposeSessionsForUserOnDevice
     grantDeps.disposeAcpForUserOnDevice = (orgId, userId, deviceId) =>
@@ -725,7 +723,6 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         agentBrowserMcp.revokeAll()
         await agentBrowser.closeAllSessions('backup restore').catch(() => undefined)
         await remoteAccess.stop().catch(() => undefined)
-        nodeTunnels.closeAllConnections(1001, 'backup restore')
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -736,12 +733,15 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         chatHandle.disconnectAllSubscribers()
         chatHandle.clearRecent()
         artifactCollab.disconnectAll()
-        await Promise.allSettled([
-          runs.cancelAll(),
-          ephemeral.disposeAllSessions(),
-          acpSessionPool.disposeAll(),
-          getSharedHostedMcpManager(db).disposeAll(),
-        ])
+        await drainThenDisconnect({
+          work: () => Promise.allSettled([
+            runs.cancelAll(),
+            ephemeral.disposeAllSessions(),
+            acpSessionPool.disposeAll(),
+            getSharedHostedMcpManager(db).disposeAll(),
+          ]),
+          disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
+        })
         // Runs finishing during drain may re-populate recent buffers or pool; clear again.
         artifactCollab.disconnectAll()
         computerUse.revokeAll('revoked')
@@ -750,7 +750,6 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         agentBrowserMcp.revokeAll()
         await agentBrowser.closeAllSessions('backup restore').catch(() => undefined)
         await remoteAccess.stop().catch(() => undefined)
-        nodeTunnels.closeAllConnections(1001, 'backup restore')
         cadMcp.revokeAll()
         revokeAllCadMcpGrants()
         revokeAllConnectorGrants()
@@ -761,7 +760,10 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         chatHandle.disconnectAllSubscribers()
         chatHandle.clearRecent()
         clearPlanUsageCache()
-        await acpSessionPool.disposeAll().catch(() => 0)
+        await drainThenDisconnect({
+          work: () => acpSessionPool.disposeAll(),
+          disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
+        })
         await getSharedHostedMcpManager(db).disposeAll().catch(() => undefined)
       },
       afterRestore: () => {

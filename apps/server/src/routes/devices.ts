@@ -86,7 +86,7 @@ import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit, writeAuditOrThrow } from '../audit.js'
 import { canRoleRegisterDevices } from '../org-device-settings.js'
 import { isInstanceAdmin, requireInstanceAdmin } from '../settings.js'
-import { ForbiddenError, HttpError, NotFoundError, requireSession, sendError } from '../tenancy.js'
+import { ConflictError, ForbiddenError, HttpError, NotFoundError, requireSession, sendError } from '../tenancy.js'
 import {
   loadDeviceForUse,
   loadOwnedDeviceRow,
@@ -146,6 +146,7 @@ import {
   resolveCanonicalCheckoutRoot,
   type GitCheckoutLock,
 } from '../git/shared-checkout-guard.js'
+import { endLiveDeviceWork } from '../device-teardown.js'
 import { findNodeTunnelTelemetry, isAnyNodeTunnelConnected, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import { NODE_TUNNEL_CLOSE_PAUSED, NODE_TUNNEL_CLOSE_REVOKED, formatTunnelBaseUrl, generateTunnelSecret } from '../device/node-tunnel-protocol.js'
 
@@ -937,16 +938,21 @@ export function registerDeviceRoutes(
         const sandboxWorkspaceRoot =
           patch.sandbox.mode !== 'none' ? (patch.sandbox.workspaceRoot ?? null) : null
 
-        await db.run(
+        // Only a connection edit may write config_json, and only over the value it was
+        // computed from: otherwise a rename that overlaps a token rotation or a tunnel
+        // migration would put the old connection, and its old token, back.
+        const edited = patch.connectionUpdate ? 1 : 0
+        const written = await db.run(
           `UPDATE devices
               SET name = $1,
-                  capabilities_json = $2,
-                  config_json = $3,
+                  capabilities_json = CASE WHEN config_json IS NOT DISTINCT FROM $10 THEN $2 ELSE capabilities_json END,
+                  config_json = CASE WHEN $11 = 1 THEN $3 ELSE config_json END,
                   sandbox_mode = $4,
                   sandbox_backend = $5,
                   sandbox_network = $6,
                   sandbox_workspace_root = $7
-            WHERE id = $8 AND org_id = $9`,
+            WHERE id = $8 AND org_id = $9
+              AND ($11 = 0 OR config_json IS NOT DISTINCT FROM $10)`,
           [
             patch.name,
             capabilitiesJson,
@@ -957,19 +963,15 @@ export function registerDeviceRoutes(
             sandboxWorkspaceRoot,
             row.id,
             session.org.id,
+            row.config_json,
+            edited,
           ],
         )
-
-        const updated: DeviceRow = {
-          ...row,
-          name: patch.name,
-          capabilities_json: capabilitiesJson,
-          config_json: configJson,
-          sandbox_mode: patch.sandbox.mode,
-          sandbox_backend: patch.sandbox.backend,
-          sandbox_network: patch.sandbox.network,
-          sandbox_workspace_root: sandboxWorkspaceRoot,
+        if (written === 0) {
+          throw new ConflictError('this device changed while it was being edited; reload and try again')
         }
+
+        const updated = await loadOrgDevice(db, session.org.id, row.id)
 
         if (patch.sandboxChanged) {
           await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
@@ -1121,33 +1123,14 @@ export function registerDeviceRoutes(
 
         revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_deleted')
         revokeCadMcpGrantsForDevice(session.org.id, row.id)
-        options.nodeTunnels?.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'device deleted')
-        await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
         const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
-        const runCancelUserIds = row.owner_user_id
-          ? [...new Set([...granteeIds, row.owner_user_id])]
-          : granteeIds
-        for (const targetUserId of runCancelUserIds) {
-          if (grantDeps.runs) {
-            await grantDeps.runs
-              .cancelForUserOnDevice(
-                session.org.id,
-                targetUserId,
-                row.id,
-                grantDeps.cancelGraceMs ?? 5_000,
-                'offboarded',
-              )
-              .catch(() => {})
-          }
-          if (grantDeps.disposeEphemeralForUserOnDevice) {
-            await grantDeps
-              .disposeEphemeralForUserOnDevice(session.org.id, targetUserId, row.id)
-              .catch(() => {})
-          }
-        }
-        if (openBrowserSessions.length > 0 && row.kind === 'open-terminal') {
-          const config = parseOpenTerminalConfig(row.config_json)
-          if (config) {
+        await endLiveDeviceWork(grantDeps, {
+          orgId: session.org.id,
+          deviceId: row.id,
+          userIds: [...new Set([...granteeIds, ...(row.owner_user_id ? [row.owner_user_id] : [])])],
+          closeBrowserSessions: async () => {
+            const config = row.kind === 'open-terminal' ? parseOpenTerminalConfig(row.config_json) : null
+            if (!config) return
             const closeTab = grantDeps.closeBrowserTab ?? closeOpenTerminalBrowserSession
             for (const browserSession of openBrowserSessions) {
               await closeTab(config, {
@@ -1155,8 +1138,10 @@ export function registerDeviceRoutes(
                 sessionKey: browserSession.session_key,
               }).catch(() => {})
             }
-          }
-        }
+          },
+          disconnectTunnel: () =>
+            options.nodeTunnels?.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'device deleted'),
+        })
         for (const granteeId of granteeIds) {
           await createNotification(db, {
             userId: granteeId,
@@ -1277,33 +1262,16 @@ export function registerDeviceRoutes(
             row.disconnected_at = at
             revokeComputerUseGrantsForDevice(session.org.id, row.id, 'device_disconnected')
             revokeCadMcpGrantsForDevice(session.org.id, row.id)
-            options.nodeTunnels?.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_PAUSED, 'device disconnected')
-            await grantDeps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
             const granteeIds = [...new Set(endedGrants.map((g) => g.grantee_user_id))]
-            const runCancelUserIds = row.owner_user_id
-              ? [...new Set([...granteeIds, row.owner_user_id])]
-              : granteeIds
-            for (const targetUserId of runCancelUserIds) {
-              if (grantDeps.runs) {
-                await grantDeps.runs
-                  .cancelForUserOnDevice(
-                    session.org.id,
-                    targetUserId,
-                    row.id,
-                    grantDeps.cancelGraceMs ?? 5_000,
-                    'offboarded',
-                  )
-                  .catch(() => {})
-              }
-              if (grantDeps.disposeEphemeralForUserOnDevice) {
-                await grantDeps
-                  .disposeEphemeralForUserOnDevice(session.org.id, targetUserId, row.id)
-                  .catch(() => {})
-              }
-            }
-            await retryPendingBrowserSessionCloses(db, row.id, grantDeps.closeBrowserTab).catch(
-              () => {},
-            )
+            await endLiveDeviceWork(grantDeps, {
+              orgId: session.org.id,
+              deviceId: row.id,
+              userIds: [...new Set([...granteeIds, ...(row.owner_user_id ? [row.owner_user_id] : [])])],
+              closeBrowserSessions: () =>
+                retryPendingBrowserSessionCloses(db, row.id, grantDeps.closeBrowserTab),
+              disconnectTunnel: () =>
+                options.nodeTunnels?.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_PAUSED, 'device disconnected'),
+            })
             for (const granteeId of granteeIds) {
               await createNotification(db, {
                 userId: granteeId,
@@ -1814,6 +1782,8 @@ interface DevicePatch {
   name: string
   /** Serialized sealed config, or the original row for a name-only edit. */
   configJson: string | null
+  /** True when `baseUrl` or `token` was edited, so `configJson` has to be written. */
+  connectionUpdate: boolean
   capabilities: Device['capabilities']
   sandbox: DeviceSandboxPolicy
   sandboxChanged: boolean
@@ -1869,6 +1839,7 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
     return {
       name,
       configJson: null,
+      connectionUpdate: false,
       capabilities: localDeviceCapabilities(),
       sandbox,
       sandboxChanged,
@@ -1903,6 +1874,7 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
     return {
       name,
       configJson: null,
+      connectionUpdate,
       capabilities: NON_LOCAL_DEVICE_CAPABILITIES,
       sandbox,
       sandboxChanged,
@@ -1916,6 +1888,7 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
     return {
       name,
       configJson: row.config_json,
+      connectionUpdate: false,
       capabilities: existing.hasToken
         ? OPEN_TERMINAL_DEVICE_CAPABILITIES
         : NON_LOCAL_DEVICE_CAPABILITIES,
@@ -1945,7 +1918,7 @@ async function parseDevicePatch(body: Record<string, unknown>, row: DeviceRow): 
   // token/baseUrl update. Missing/invalid keys throw 503 before any DB write.
   const configJson = serializeOpenTerminalConfig({ baseUrl, token })
   const capabilities = token ? OPEN_TERMINAL_DEVICE_CAPABILITIES : NON_LOCAL_DEVICE_CAPABILITIES
-  return { name, configJson, capabilities, sandbox, sandboxChanged, changed }
+  return { name, configJson, connectionUpdate, capabilities, sandbox, sandboxChanged, changed }
 }
 
 function parseDeviceName(value: unknown): string {

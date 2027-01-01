@@ -36,6 +36,7 @@
  * device credentials are deleted (#56), and {@link offboardLiveMemberWork}
  * cancels in-process work once the removal transaction has committed.
  */
+import { drainThenDisconnect } from './device/tunnel-drain.js'
 import type { Db } from './db.js'
 import { nowIso } from './db.js'
 import { AUDIT_ACTIONS, writeAuditOrThrow } from './audit.js'
@@ -536,7 +537,7 @@ export interface MemberOffboardingDeps {
   clearUserAllowlists?: (orgId: string, userId: string) => void
   /** Evicts running hub-hosted MCP worker processes owned by the offboarded/held member. */
   evictHostedMcpForUser?: (orgId: string, userId: string) => number | void
-  /** Disconnects live outbound reverse-tunnel nodes owned by the offboarded/held member. */
+  /** Disconnects live outbound reverse-tunnel nodes owned by an offboarded (not held) member. */
   disconnectNodeTunnelsForUser?: (orgId: string, userId: string) => number | void
   /** Bound on waiting for cancelled runs' device teardown (tests shorten it). */
   cancelGraceMs?: number
@@ -592,10 +593,9 @@ export async function offboardLiveMemberWork(
   revokeSharedModelGrantsForUser(orgId, userId)
   deps.clearUserAllowlists?.(orgId, userId)
   deps.evictHostedMcpForUser?.(orgId, userId)
-  deps.disconnectNodeTunnelsForUser?.(orgId, userId)
   revokeBrowserBridgeForUser(orgId, userId)
   revokeCadMcpGrantsForUser(orgId, userId)
-  const [runResult, ephemeralSessionsDisposed] = await Promise.all([
+  const stopWork = Promise.all([
     deps.runs
       ? deps.runs.cancelForUser(
           orgId,
@@ -609,6 +609,15 @@ export async function offboardLiveMemberWork(
       ? deps.acpSessionPool.disposeForUser(orgId, userId).catch(() => 0)
       : Promise.resolve(0),
   ])
+  if (reason !== 'recovery') {
+    // A hold keeps the member's devices connected, and a tunnel closed as
+    // revoked never comes back on its own, so only a removal drops tunnels.
+    await drainThenDisconnect({
+      work: () => stopWork,
+      disconnect: () => deps.disconnectNodeTunnelsForUser?.(orgId, userId),
+    })
+  }
+  const [runResult, ephemeralSessionsDisposed] = await stopWork
   return {
     runsCancelled: runResult.cancelled,
     runStartsCancelled: runResult.startsCancelled,
