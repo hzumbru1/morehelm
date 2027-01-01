@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
+import { EFFORT_LEVELS, EFFORT_LEVEL_META, type PromptEffort } from '@morehelm/shared'
 import type { ComposerDeviceReadiness } from '../device-state.js'
 import { Banner, Button, Icon, Popover, StatusDot, Switch, Tag, Tooltip } from '../ui/index.js'
 
-export type ComposerEffort = 'low' | 'medium' | 'high'
+export type ComposerEffort = PromptEffort
 export type ComposerResponseStyle = 'concise' | 'normal' | 'detailed'
 
 export interface ComposerConnectorItem {
@@ -86,11 +87,12 @@ export interface ComposerControlsProps {
   onResponseStyleChange?: (style: ComposerResponseStyle) => void
 }
 
-export const EFFORT_OPTIONS: readonly { value: ComposerEffort; label: string; hint: string }[] = [
-  { value: 'low', label: 'Low', hint: 'Faster replies with light reasoning.' },
-  { value: 'medium', label: 'Medium', hint: 'Balanced reasoning depth (default).' },
-  { value: 'high', label: 'High', hint: 'Deeper multi-step analysis before answering.' },
-]
+export const EFFORT_OPTIONS: readonly { value: ComposerEffort; label: string; hint: string }[] =
+  EFFORT_LEVELS.map((value) => ({
+    value,
+    label: EFFORT_LEVEL_META[value].label,
+    hint: EFFORT_LEVEL_META[value].description,
+  }))
 
 const STYLE_OPTIONS: readonly { value: ComposerResponseStyle; label: string; hint: string }[] = [
   { value: 'concise', label: 'Concise', hint: 'Brief, direct answers without filler.' },

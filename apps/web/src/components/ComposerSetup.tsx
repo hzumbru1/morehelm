@@ -7,8 +7,16 @@ import type {
   DeviceSandboxMode,
   HarnessId,
   PlanUsage,
+  ProviderModel,
 } from '@morehelm/shared'
-import { OWNER_AGENTS, isOwnerAgent, modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
+import {
+  EFFORT_LEVEL_META,
+  OWNER_AGENTS,
+  isOwnerAgent,
+  modelFactsLine,
+  modelOptionSuffix,
+} from '@morehelm/shared'
+import { resolveComposerEffortState } from '../composer-effort.js'
 import {
   autoNeedsConfirm,
   COMPOSER_MODES,
@@ -21,7 +29,8 @@ import { dotToStatusDotState } from '../device-state.js'
 import { readFavoriteModels, toggleFavoriteModel } from '../ux-wave2.js'
 import { BrandIcon } from './BrandIcon.js'
 import { Button, ButtonGroup, Icon, Input, MeterBar, Popover, StatusDot, type IconName } from '../ui/index.js'
-import { EFFORT_OPTIONS, Segmented, type ComposerEffort } from './ComposerControls.js'
+import { Segmented, type ComposerEffort } from './ComposerControls.js'
+import { EffortControl } from './EffortControl.js'
 
 export interface ComposerWhere {
   name: string
@@ -99,10 +108,16 @@ function activeModelId(model: ComposerModel): string | null {
   return model.value ?? model.chatDefault?.model ?? model.providers?.defaultModel ?? null
 }
 
+function activeModel(model: ComposerModel): ProviderModel | null {
+  const id = activeModelId(model)
+  if (!id) return null
+  return model.providers?.providers.flatMap((p) => p.models).find((m) => m.id === id) ?? null
+}
+
 function modelName(model: ComposerModel): string {
   const id = activeModelId(model)
   if (!id) return model.loading ? 'Loading models…' : 'Default model'
-  const known = model.providers?.providers.flatMap((p) => p.models).find((m) => m.id === id)
+  const known = activeModel(model)
   // Agents often name models "Provider / Model"; the menu shows the provider.
   const name = known?.name ?? id
   return name.slice(name.lastIndexOf('/') + 1).trim() || name
@@ -135,7 +150,13 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
   const whereLabel = where.folder ? `${where.name} / ${shortFolder(where.folder)}` : where.name
   const agentName = model?.agent && model.agent.value !== 'opencode' ? `${agentLabel(model.agent.value)} · ` : ''
   const effortShort = model?.effort
-    ? EFFORT_OPTIONS.find((e) => e.value === model.effort!.value)?.label ?? ''
+    ? EFFORT_LEVEL_META[
+        resolveComposerEffortState({
+          harness: model.agent?.value ?? 'opencode',
+          model: activeModel(model),
+          requested: model.effort.value,
+        }).effective
+      ].label
     : ''
   const modelLabel =
     model && `${agentName}${modelName(model)}${effortShort ? ` · ${effortShort}` : ''}`
@@ -625,10 +646,11 @@ function ModelSection({ model, close }: { model: ComposerModel; close: () => voi
 
       {model.effort ? (
         <div className="composer-model-effort">
-          <Segmented
-            label="Reasoning effort"
-            options={EFFORT_OPTIONS}
+          <EffortControl
+            harness={model.agent?.value ?? 'opencode'}
+            model={activeModel(model)}
             value={model.effort.value}
+            disabled={model.disabled}
             onChange={model.effort.onChange}
           />
         </div>

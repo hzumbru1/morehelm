@@ -139,6 +139,7 @@ async function createConversationViaApi(
 function createInMemoryThoughtLevelAcpProcess(options: {
   advertiseThoughtLevel: boolean
   rejectSetConfigOption?: boolean
+  thoughtLevelOptions?: Array<{ value: string; name: string }>
 }): {
   process: AcpProcess
   setConfigCalls: Array<{ configId: string; value: string }>
@@ -176,7 +177,7 @@ function createInMemoryThoughtLevelAcpProcess(options: {
         category: 'thought_level',
         type: 'select',
         currentValue: currentThoughtLevel,
-        options: [
+        options: options.thoughtLevelOptions ?? [
           { value: 'low', name: 'Low' },
           { value: 'medium', name: 'Medium' },
           { value: 'high', name: 'High' },
@@ -300,12 +301,12 @@ function createInMemoryThoughtLevelAcpProcess(options: {
 
 describe('v0.5 shared types & runtime validators', () => {
   it('validates PromptEffort and PromptResponseStyle strictly while preserving account ResponseStyle', () => {
-    expect(PROMPT_EFFORTS).toEqual(['low', 'medium', 'high'])
-    expect(isPromptEffort('low')).toBe(true)
-    expect(isPromptEffort('medium')).toBe(true)
-    expect(isPromptEffort('high')).toBe(true)
+    expect(PROMPT_EFFORTS).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+    for (const valid of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+      expect(isPromptEffort(valid)).toBe(true)
+    }
     expect(isPromptEffort('HIGH')).toBe(false)
-    expect(isPromptEffort('max')).toBe(false)
+    expect(isPromptEffort('ultra')).toBe(false)
     expect(isPromptEffort('')).toBe(false)
     expect(isPromptEffort(null)).toBe(false)
     expect(isPromptEffort(undefined)).toBe(false)
@@ -787,8 +788,45 @@ describe('v0.5 Per-Message Effort & Response Style Controls', () => {
     )
     expect(withOption.setConfigCalls).toEqual([{ configId: 'thought_level', value: 'high' }])
     expect(harness1.info.effort).toBe('high')
+    expect(harness1.info.appliedEffort).toBe('high')
     expect(events1.some((e) => e.type === 'message.delta' && e.text.includes('effort=high'))).toBe(true)
     expect(events1.some((e) => e.type === 'error')).toBe(false)
+
+    // 2b. Nearest advertised mapping (case-insensitive & label match, tie -> lower)
+    const customOptions = [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'x_high', name: 'Extra high' },
+    ]
+    const mappedMax = createInMemoryThoughtLevelAcpProcess({
+      advertiseThoughtLevel: true,
+      thoughtLevelOptions: customOptions,
+    })
+    const harnessMax = new AcpHarness({ processFactory: async () => mappedMax.process })
+    const eventsMax: StreamEvent[] = []
+    await harnessMax.start(
+      { conversationId: newId(), text: 'Deepest analysis', effort: 'max' },
+      (e) => eventsMax.push(e),
+    )
+    expect(mappedMax.setConfigCalls).toEqual([{ configId: 'thought_level', value: 'x_high' }])
+    expect(harnessMax.info.effort).toBe('max')
+    expect(harnessMax.info.appliedEffort).toBe('x_high')
+    expect(eventsMax.some((e) => e.type === 'message.delta' && e.text.includes('effort=x_high'))).toBe(true)
+    expect(eventsMax.some((e) => e.type === 'error')).toBe(false)
+
+    // Tie between medium (rank 3) and xhigh (rank 5) for requested high (rank 4) -> lower ('medium')
+    const mappedTie = createInMemoryThoughtLevelAcpProcess({
+      advertiseThoughtLevel: true,
+      thoughtLevelOptions: customOptions,
+    })
+    const harnessTie = new AcpHarness({ processFactory: async () => mappedTie.process })
+    await harnessTie.start(
+      { conversationId: newId(), text: 'Tie goes lower', effort: 'high' },
+      () => undefined,
+    )
+    expect(mappedTie.setConfigCalls).toEqual([]) // already at 'medium'
+    expect(harnessTie.info.effort).toBe('high')
+    expect(harnessTie.info.appliedEffort).toBe('medium')
 
     // 3. Agent rejecting thought_level set_config_option still completes turn cleanly
     const rejecting = createInMemoryThoughtLevelAcpProcess({

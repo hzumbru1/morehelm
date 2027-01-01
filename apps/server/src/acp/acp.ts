@@ -63,6 +63,7 @@ import type {
 import {
   OWNER_AGENTS,
   hasModelPolicyRestrictions,
+  pickAdvertisedEffort,
   isModelAllowedByPolicy,
   isOwnerAgent,
   reportedContextSize,
@@ -743,8 +744,9 @@ export interface AcpDiagnostics {
   sessionId: string | null
   /** Model applied to this run (`<provider>/<model>`), or null for the default. */
   model: string | null
-  /** Requested per-turn thinking effort (`low` | `medium` | `high`), or null. */
+  /** Requested thinking effort, and the ACP option value actually applied (if any). */
   effort: PromptEffort | null
+  appliedEffort: string | null
   /** Whether this run is in plan mode (no file edits, no terminal commands). */
   planMode: boolean
   /**
@@ -806,6 +808,7 @@ export interface AcpSessionInit {
   authMethods: number
   model: string | null
   effort: PromptEffort | null
+  appliedEffort?: string | null
   planMode: boolean
   planModeMechanism: 'config-option' | 'prompt+guard' | null
   sessionCapabilities: { close: boolean }
@@ -837,6 +840,7 @@ export class AcpSession implements PoolableAcpSession {
   readonly shutdownGraceMs: number
   model: string | null
   effort: PromptEffort | null
+  appliedEffort: string | null
   planMode: boolean
   planModeMechanism: 'config-option' | 'prompt+guard' | null
   turns = 0
@@ -862,6 +866,7 @@ export class AcpSession implements PoolableAcpSession {
     this.authMethods = init.authMethods
     this.model = init.model
     this.effort = init.effort
+    this.appliedEffort = init.appliedEffort ?? null
     this.planMode = init.planMode
     this.planModeMechanism = init.planModeMechanism
     this.sessionCapabilities = { close: init.sessionCapabilities.close }
@@ -1143,6 +1148,7 @@ export class AcpHarness implements HarnessRun {
       sessionId: null,
       model: null,
       effort: null,
+      appliedEffort: null,
       planMode: false,
       planModeMechanism: null,
       planModeBlocked: 0,
@@ -1319,6 +1325,7 @@ export class AcpHarness implements HarnessRun {
     this.diagnostics.sessionId = acpSession.sessionId
     this.diagnostics.model = acpSession.model
     this.diagnostics.effort = acpSession.effort
+    this.diagnostics.appliedEffort = acpSession.appliedEffort
     this.diagnostics.planModeMechanism = acpSession.planModeMechanism
     this.diagnostics.sessionCapabilities = { close: acpSession.sessionCapabilities.close }
     this.diagnostics.promptCapabilities = { ...acpSession.promptCapabilities }
@@ -1364,6 +1371,7 @@ export class AcpHarness implements HarnessRun {
     this.diagnostics.sessionId = null
     this.diagnostics.model = null
     this.diagnostics.effort = null
+    this.diagnostics.appliedEffort = null
     this.diagnostics.planModeMechanism = null
     this.diagnostics.sessionCapabilities = { close: false }
     this.diagnostics.promptCapabilities = { image: false, audio: false, embeddedContext: false }
@@ -1511,6 +1519,7 @@ export class AcpHarness implements HarnessRun {
       authMethods: this.diagnostics.authMethods,
       model: this.diagnostics.model,
       effort: this.diagnostics.effort,
+      appliedEffort: this.diagnostics.appliedEffort,
       planMode: this.diagnostics.planMode,
       planModeMechanism: this.diagnostics.planModeMechanism,
       sessionCapabilities: this.diagnostics.sessionCapabilities,
@@ -1881,18 +1890,14 @@ export class AcpHarness implements HarnessRun {
     if (planMode) this.diagnostics.planModeMechanism = 'config-option'
   }
 
-  /**
-   * Apply optional per-turn thinking / reasoning effort through an agent's
-   * advertised `thought_level` / `effort` session config option. Best-effort:
-   * agents that do not advertise an effort selector (or reject the value) are
-   * never failed here because the prompt directive carries the guidance too.
-   */
+  /** Apply thinking effort via the agent's advertised ACP selector (nearest match, best-effort). */
   private async applyEffort(
     connection: ClientConnection,
     session: ActiveSession,
     effort: PromptEffort,
   ): Promise<void> {
     this.diagnostics.effort = effort
+    this.diagnostics.appliedEffort = null
     const configOptions = session.newSessionResponse.configOptions ?? []
     const effortOption = configOptions.find(
       (option) =>
@@ -1902,12 +1907,11 @@ export class AcpHarness implements HarnessRun {
         option.id === 'reasoning_effort' ||
         option.id === 'thinking_effort',
     )
-    if (!effortOption || effortOption.type !== 'select') {
-      return
-    }
-    const values = flattenSessionConfigOptionValues(effortOption)
-    const matched = values.find((option) => option.value.trim().toLowerCase() === effort)
-    if (!matched || effortOption.currentValue === matched.value) {
+    if (!effortOption || effortOption.type !== 'select') return
+    const matched = pickAdvertisedEffort(effort, flattenSessionConfigOptionValues(effortOption))
+    if (!matched) return
+    if (effortOption.currentValue === matched.value) {
+      this.diagnostics.appliedEffort = matched.value
       return
     }
     try {
@@ -1919,6 +1923,7 @@ export class AcpHarness implements HarnessRun {
         }),
         'session/set_config_option',
       )
+      this.diagnostics.appliedEffort = matched.value
     } catch {
       /* best-effort: prompt guidance still applies without breaking providers */
     }

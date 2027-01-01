@@ -105,6 +105,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeState } from '../composer-mode.js'
+import { usePersistedEffort } from '../composer-effort.js'
 import { RunStatsBadge } from './RunStatsBadge.js'
 import { placeMemorySuggestions } from '../memory-suggestions.js'
 import {
@@ -918,7 +919,7 @@ export function Chat({
   const turnSeqRef = useRef(0)
   const autoOpenedTurnRef = useRef<number | null>(null)
 
-  const [effort, setEffort] = useState<ComposerEffort>('medium')
+  const [effort, setEffort] = usePersistedEffort()
   const [responseStyle, setResponseStyle] = useState<ComposerResponseStyle>('normal')
   const [webSearchSettings, setWebSearchSettings] = useState<WebSearchSettingsView | null>(null)
   const [voiceCaps, setVoiceCaps] = useState<VoiceCapabilities>({ serverTtsAvailable: false })
