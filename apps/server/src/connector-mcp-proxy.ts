@@ -15,6 +15,7 @@
  *   sizes, and outputs are framed as untrusted external data.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { acceptLeasedGrantToken } from './acp/session-grant-lease.js'
 import { classifyActivepiecesTool, type StreamEvent } from '@morehelm/shared'
 import { ssrfSafeFetch } from './ssrf.js'
 import { BadRequestError } from './tenancy.js'
@@ -117,6 +118,7 @@ export interface ConnectorProxyGrantInput {
   planMode: boolean
   ip?: string | null
   ttlMs?: number
+  token?: string
 }
 
 export interface ConnectorProxyGrant {
@@ -305,7 +307,7 @@ export function createConnectorProxyRegistry(
     issueGrant(input) {
       const issuedAt = now()
       pruneExpired(issuedAt)
-      const token = randomBytes(32).toString('base64url')
+      const token = acceptLeasedGrantToken(input.token) ?? randomBytes(32).toString('base64url')
       const key = hashGrantToken(token)
       const ttl = input.ttlMs ?? DEFAULT_CONNECTOR_GRANT_TTL_MS
       grants.set(key, {

@@ -23,6 +23,7 @@
  * - Every tool output is framed as untrusted external web page content.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { acceptLeasedGrantToken } from './acp/session-grant-lease.js'
 import type {
   BrowserExtensionApprovedTab,
   BrowserExtensionMintResult,
@@ -549,6 +550,7 @@ export interface BrowserBridgeGrantInput {
   planMode: boolean
   ip?: string | null
   ttlMs?: number
+  token?: string
 }
 
 export interface BrowserBridgeGrant {
@@ -887,7 +889,7 @@ export function createBrowserBridgeRegistry(
     issueGrant(input) {
       const issuedAt = now()
       pruneExpiredGrants(issuedAt)
-      const token = randomBytes(32).toString('base64url')
+      const token = acceptLeasedGrantToken(input.token) ?? randomBytes(32).toString('base64url')
       const key = hashGrantToken(token)
       const ttl = input.ttlMs ?? DEFAULT_BROWSER_BRIDGE_GRANT_TTL_MS
       grants.set(key, {

@@ -26,6 +26,7 @@
 import { createHash } from 'node:crypto'
 import type { McpServer } from '@agentclientprotocol/sdk'
 import type { ConversationApprovalMode, DeviceSandboxMode, PromptEffort } from '@morehelm/shared'
+import { SessionGrantLeaseStore, type SessionGrantLeaseScope } from './session-grant-lease.js'
 
 /** Default maximum number of warm ACP sessions retained in memory. */
 export const DEFAULT_ACP_POOL_MAX_SESSIONS = 20
@@ -244,6 +245,7 @@ export class AcpSessionPool<TSession extends PoolableAcpSession = PoolableAcpSes
   private readonly userEpochs = new Map<string, number>()
   private readonly deviceEpochs = new Map<string, number>()
   private readonly conversationEpochs = new Map<string, number>()
+  private readonly grantLeases = new SessionGrantLeaseStore()
 
   private hits = 0
   private misses = 0
@@ -523,7 +525,24 @@ export class AcpSessionPool<TSession extends PoolableAcpSession = PoolableAcpSes
   /** Dispose every pooled session across all orgs (backup restore / shutdown). */
   async disposeAll(): Promise<number> {
     this.globalEpoch += 1
+    this.grantLeases.clear()
     return this.disposeMatching(() => true)
+  }
+
+  /**
+   * Return a stable 256-bit Bearer token bound to `(org, user, conversation, device, slot)`
+   * while all pool invalidation epochs remain unchanged, so hub-internal MCP and shared-model
+   * grants keep warm ACP sessions alive without staying armed between runs.
+   */
+  leaseSessionGrantToken(scope: SessionGrantLeaseScope): string {
+    const epochs = this.captureEpochs({
+      orgId: scope.orgId,
+      userId: scope.userId,
+      conversationId: scope.conversationId,
+      deviceId: scope.deviceId,
+      configFingerprint: '',
+    })
+    return this.grantLeases.lease(scope, epochs, this.now(), this.idleTtlMs)
   }
 
   /** Stop the background idle sweep timer and dispose all pooled sessions. */

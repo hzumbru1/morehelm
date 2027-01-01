@@ -2439,6 +2439,7 @@ export function registerChatRoutes(
       const tunnelCb = resolveAgentCallbackOrigin(input.hubOrigin, harnessOptions.remote?.config, deps.nodeTunnels)
       const callbackHubOrigin = tunnelCb.origin
       const skipRemoteLoopbackGuard = tunnelCb.viaTunnelCallbackProxy
+      const leaseGrantToken = (slot: string, prefix?: string) => (!input.forceColdSession && conversation.harness !== 'mock' ? deps.acpSessionPool?.leaseSessionGrantToken({ orgId: actor.orgId, userId: actor.userId, conversationId: conversation.id, deviceId: conversation.device_id, slot, prefix }) : undefined)
       const sharedAttachment = await attachSharedModelForRun(db, {
         orgId: actor.orgId,
         userId: actor.userId,
@@ -2450,7 +2451,7 @@ export function registerChatRoutes(
         registry: deps.sharedModelProxy,
         hubOrigin: callbackHubOrigin,
         skipRemoteLoopbackGuard,
-        ip: input.ip ?? null,
+        ip: input.ip ?? null, grantToken: leaseGrantToken('shared-model'),
       })
       if (sharedAttachment) {
         effectiveHarnessOptions = sharedAttachment.harnessOptions
@@ -2523,7 +2524,7 @@ export function registerChatRoutes(
           conversationId: conversation.id,
           runId,
           planMode: effectiveReadOnlyMode,
-          ip: input.ip ?? null,
+          ip: input.ip ?? null, token: leaseGrantToken('computer-use'),
         })
         computerUseGrant = grant
         revokeComputerUse = grant.revoke
@@ -2556,7 +2557,7 @@ export function registerChatRoutes(
           conversationId: conversation.id,
           runId,
           planMode: effectiveReadOnlyMode,
-          ip: input.ip ?? null,
+          ip: input.ip ?? null, token: leaseGrantToken('browser-bridge'),
         })
         browserBridgeGrant = grant
         revokeBrowserBridge = grant.revoke
@@ -2589,7 +2590,7 @@ export function registerChatRoutes(
           orgId: actor.orgId,
           userId: actor.userId,
           conversationId: conversation.id,
-          runId,
+          runId, token: leaseGrantToken('web-search'),
         })
         revokeWebSearch = wsGrant.revoke
         runMcpServers.push({
@@ -2659,7 +2660,7 @@ export function registerChatRoutes(
           conversationId: conversation.id,
           projectId: conversation.project_id ?? null,
           runId,
-          ip: input.ip ?? null,
+          ip: input.ip ?? null, token: leaseGrantToken('cad'),
         })
         revokeCadMcp = cadGrant.revoke
         runMcpServers.push({
@@ -2699,7 +2700,7 @@ export function registerChatRoutes(
           runId,
           planMode: effectiveReadOnlyMode,
           allowLocalhostPreview: process.env.MOREHELM_AGENT_BROWSER_ALLOW_LOCALHOST === '1',
-          ip: input.ip ?? null,
+          ip: input.ip ?? null, token: leaseGrantToken('agent-browser', 'mhb_'),
         })
         revokeAgentBrowser = abGrant.revoke
         runMcpServers.push({
@@ -2750,7 +2751,7 @@ export function registerChatRoutes(
               slug: 'activepieces',
               label: 'Activepieces',
               planMode: effectiveReadOnlyMode,
-              ip: input.ip ?? null,
+              ip: input.ip ?? null, token: leaseGrantToken('connector:activepieces'),
             })
             issuedConnectorGrants.push(grant)
             runMcpServers.push({
@@ -2786,7 +2787,7 @@ export function registerChatRoutes(
               slug: appRow.slug,
               label: appRow.name,
               planMode: effectiveReadOnlyMode,
-              ip: input.ip ?? null,
+              ip: input.ip ?? null, token: leaseGrantToken(`connector:oauth:${appRow.id}`),
             })
             issuedConnectorGrants.push(grant)
             runMcpServers.push({
@@ -2832,7 +2833,7 @@ export function registerChatRoutes(
               slug: 'hub-mcp',
               label: 'Hub MCP',
               planMode: effectiveReadOnlyMode,
-              ip: input.ip ?? null,
+              ip: input.ip ?? null, token: leaseGrantToken('connector:hub-mcp'),
             })
             issuedConnectorGrants.push(hubGrant)
             runMcpServers.push({
@@ -4646,7 +4647,7 @@ export async function attachSharedModelForRun(
     hubOrigin?: string
     skipRemoteLoopbackGuard?: boolean
     nodeTunnels?: NodeTunnelManager
-    ip?: string | null
+    ip?: string | null; grantToken?: string
   },
 ): Promise<{ harnessOptions: CreateHarnessOptions; revoke: () => void } | null> {
   const ref = parseSharedModelRef(input.effectiveModel)
@@ -4690,7 +4691,7 @@ export async function attachSharedModelForRun(
     runId: input.runId,
     slug: sharedRow.slug,
     modelId: ref.modelId,
-    ip: input.ip ?? null,
+    ip: input.ip ?? null, token: input.grantToken,
   })
   try {
     const proxyBaseUrl = `${hubOrigin}${SHARED_MODEL_PROXY_BASE_PATH}/${encodeURIComponent(sharedRow.slug)}/v1`

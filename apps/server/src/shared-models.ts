@@ -16,6 +16,7 @@
  *   terms acceptance, endpoint enabled status, and live group membership.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { acceptLeasedGrantToken } from './acp/session-grant-lease.js'
 import type {
   DeviceProvider,
   LocalProviderKind,
@@ -397,6 +398,7 @@ export interface SharedModelProxyGrantInput {
   modelId: string
   ip?: string | null
   ttlMs?: number
+  token?: string
 }
 
 export interface SharedModelProxyGrant {
@@ -490,7 +492,7 @@ export function createSharedModelProxyRegistry(
     issueGrant(input) {
       const issuedAt = now()
       pruneExpired(issuedAt)
-      const token = randomBytes(32).toString('base64url')
+      const token = acceptLeasedGrantToken(input.token) ?? randomBytes(32).toString('base64url')
       const key = hashGrantToken(token)
       const ttl = input.ttlMs ?? DEFAULT_SHARED_MODEL_GRANT_TTL_MS
       grants.set(key, {
