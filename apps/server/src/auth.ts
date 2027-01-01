@@ -72,6 +72,8 @@ interface PrimaryMembershipRow {
   user_id: string
   email: string
   name: string
+  theme_mode: string | null
+  accent_color: string | null
   org_id: string
   org_name: string
   org_slug: string
@@ -652,7 +654,7 @@ export async function setUserPassword(db: Db, userId: string, password: string):
  */
 export async function primarySessionUser(db: Db, userId: string): Promise<SessionUser | null> {
   const row = await db.get<PrimaryMembershipRow>(
-    `SELECT u.id AS user_id, u.email, u.name,
+    `SELECT u.id AS user_id, u.email, u.name, u.theme_mode, u.accent_color,
             o.id AS org_id, o.name AS org_name, o.slug AS org_slug,
             m.role AS role,
             EXISTS (SELECT 1 FROM instance_admins ia WHERE ia.user_id = u.id) AS instance_admin,
@@ -672,6 +674,14 @@ export async function primarySessionUser(db: Db, userId: string): Promise<Sessio
     ['1', 'true', 'yes', 'on'].includes(
       (process.env.MOREHELM_ENABLE_WORKSPACES ?? '').trim().toLowerCase(),
     ) || Boolean(row.has_workspaces)
+  const themeMode =
+    row.theme_mode === 'dark' || row.theme_mode === 'oled' || row.theme_mode === 'light'
+      ? row.theme_mode
+      : null
+  const accentColor =
+    typeof row.accent_color === 'string' && row.accent_color.trim().length > 0
+      ? row.accent_color.trim()
+      : null
   return {
     user: { id: row.user_id, email: row.email, name: row.name },
     org: { id: row.org_id, name: row.org_name, slug: row.org_slug },
@@ -679,6 +689,7 @@ export async function primarySessionUser(db: Db, userId: string): Promise<Sessio
     // Defensive: some drivers can surface EXISTS as 0/1 instead of a boolean.
     instanceAdmin: Boolean(row.instance_admin),
     ...(workspacesEnabled ? { workspacesEnabled: true } : {}),
+    ...(themeMode || accentColor ? { appearance: { themeMode, accentColor } } : {}),
   }
 }
 

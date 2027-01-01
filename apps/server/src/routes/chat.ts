@@ -23,7 +23,11 @@ import type {
   QuestionAnswers,
   Usage,
 } from '@morehelm/shared'
-import { isOwnerAgent } from '@morehelm/shared'
+import {
+  firstConcreteAllowedModel,
+  isModelAllowedByPolicy,
+  isOwnerAgent,
+} from '@morehelm/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
   PROMPT_EFFORTS,
@@ -2377,19 +2381,16 @@ export function registerChatRoutes(
         throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
       }
       const allowedModels = governance.allowedModels
-      if (allowedModels && allowedModels.length > 0) {
-        if (conversation.model && !allowedModels.includes(conversation.model)) {
-          throw new ForbiddenError(
-            `model "${conversation.model}" is not allowed by workspace governance policy`,
-          )
-        }
+      const blockedModels = governance.blockedModels
+      if (conversation.model && !isModelAllowedByPolicy(conversation.model, governance)) {
+        throw new ForbiddenError(
+          `model "${conversation.model}" is not allowed by workspace governance policy`,
+        )
       }
       // Fail closed when governance restricts models (NEW-4): an omitted/null
-      // model defaults to the first allowlisted model instead of allowing the
+      // model defaults to the first concrete allowlisted model instead of allowing the
       // agent to fall back to an arbitrary default, and AcpHarness re-verifies.
-      const effectiveModel =
-        conversation.model ??
-        (allowedModels && allowedModels.length > 0 ? (allowedModels[0] ?? null) : null)
+      const effectiveModel = conversation.model ?? firstConcreteAllowedModel(governance)
       let activeRunState: RunState | null = null
       const onAutoApprovedTool = (info: {
         tool: string
@@ -2426,6 +2427,7 @@ export function registerChatRoutes(
       let effectiveHarnessOptions: CreateHarnessOptions = {
         ...harnessOptions,
         ...(allowedModels && allowedModels.length > 0 ? { allowedModels } : {}),
+        ...(blockedModels && blockedModels.length > 0 ? { blockedModels } : {}),
         approvalMode: conversationApprovalMode,
         questionTimeoutMs: QUESTION_TIMEOUT_MS,
         deviceSandboxMode,

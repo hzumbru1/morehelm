@@ -7,6 +7,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { DefaultModelSettings, DeviceProviders } from '@morehelm/shared'
+import { isModelAllowedByPolicy } from '@morehelm/shared'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import type { Db } from '../db.js'
 import { chooseChatDefault, getDefaultModels } from '../default-models.js'
@@ -71,22 +72,33 @@ async function readModel(db: Db, orgId: string, request: FastifyRequest): Promis
   const parsed = parseModelRef(value)
   if (!parsed) throw new BadRequestError('model must be a "<provider>/<model>" reference or null')
   const model = `${parsed.provider}/${parsed.model}`
-  const { allowedModels } = await getOrgGovernancePolicy(db, orgId)
-  if (allowedModels?.length && !allowedModels.includes(model)) {
+  const governance = await getOrgGovernancePolicy(db, orgId)
+  if (!isModelAllowedByPolicy(model, governance)) {
+    const blockedOnly =
+      Boolean(governance.blockedModels?.length) &&
+      (!governance.allowedModels?.length ||
+        isModelAllowedByPolicy(model, { allowedModels: governance.allowedModels }))
     throw new ForbiddenError(
-      `${model} is not on this workspace’s list of allowed models, so new chats could not use it. Choose another model, or ask an owner or admin to allow it.`,
+      blockedOnly
+        ? `${model} is disabled by this workspace’s model policy, so new chats could not use it. Choose another model, or ask an owner or admin to re-enable it.`
+        : `${model} is not on this workspace’s list of allowed models, so new chats could not use it. Choose another model, or ask an owner or admin to allow it.`,
     )
   }
   return model
 }
 
 async function settingsFor(db: Db, orgId: string, userId: string): Promise<DefaultModelSettings> {
-  const [defaults, { allowedModels }, shared] = await Promise.all([
+  const [defaults, { allowedModels, blockedModels }, shared] = await Promise.all([
     getDefaultModels(db, orgId, userId),
     getOrgGovernancePolicy(db, orgId),
     listAuthorizedSharedModelProviders(db, orgId, userId),
   ])
-  return { ...defaults, allowedModels: allowedModels?.length ? allowedModels : null, shared }
+  return {
+    ...defaults,
+    allowedModels: allowedModels?.length ? allowedModels : null,
+    ...(blockedModels?.length ? { blockedModels } : {}),
+    shared,
+  }
 }
 
 /** How long a new chat waits to hear whether the computer offers its default. */

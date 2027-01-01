@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { DefaultModelSettings, DeviceProviders } from '@morehelm/shared'
+import { firstConcreteAllowedModel, isModelAllowedByPolicy } from '@morehelm/shared'
 import { errorMessage, getDefaultModels, getDeviceProviders, listDevices, setDefaultModel } from '../api.js'
 import { checkQueue } from '../computer-models.js'
 import { modelChoices } from '../default-models.js'
@@ -37,7 +38,7 @@ export function DefaultModelCard({ scope, listings, loading, refreshKey }: Defau
     }
   }, [refreshKey])
 
-  const allowed = (id: string) => !defaults?.allowedModels || defaults.allowedModels.includes(id)
+  const allowed = (id: string) => isModelAllowedByPolicy(id, defaults)
   const all = useMemo(() => modelChoices(listings, defaults?.shared ?? []), [listings, defaults?.shared])
   const choices = all.filter((choice) => allowed(choice.id))
   const providers = [...new Set(choices.map((choice) => choice.provider))]
@@ -59,8 +60,9 @@ export function DefaultModelCard({ scope, listings, loading, refreshKey }: Defau
     }
   }
 
-  const noDefault = defaults?.allowedModels
-    ? `No default: the first allowed model (${nameOf(defaults.allowedModels[0]!)})`
+  const firstAllowed = firstConcreteAllowedModel(defaults)
+  const noDefault = firstAllowed
+    ? `No default: the first allowed model (${nameOf(firstAllowed)})`
     : 'No default: each computer decides'
   const none =
     scope === 'user' && defaults?.org

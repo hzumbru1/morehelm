@@ -178,7 +178,7 @@ export function ComposerSetup({ where, model, mode, disabled = false }: Composer
             onOpenChange={toggle('model')}
             side="top"
             ariaLabel="Choose model"
-            className="composer-popover composer-model-popover"
+            className="composer-popover composer-model-popover composer-model-popover-only"
             trigger={
               <ChipButton
                 label={`Model: ${modelLabel}`}

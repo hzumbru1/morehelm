@@ -167,8 +167,8 @@ type BuiltinLocalKind = Exclude<LocalProviderKind, 'custom'>
 
 interface WizardModelServer {
   key: string
-  kind: BuiltinLocalKind
-  provider: BuiltinLocalKind
+  kind: LocalProviderKind
+  provider: string
   label: string
   port: number
   baseUrl: string

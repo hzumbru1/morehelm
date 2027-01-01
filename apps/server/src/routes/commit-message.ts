@@ -4,6 +4,7 @@
  */
 import type { FastifyInstance } from 'fastify'
 import type { StreamEvent, Usage } from '@morehelm/shared'
+import { isModelAllowedByPolicy } from '@morehelm/shared'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { newId, type Db } from '../db.js'
 import { loadDeviceForUse } from '../device-access.js'
@@ -49,8 +50,9 @@ export function registerCommitMessageRoute(app: FastifyInstance, db: Db, deps: C
         throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
       }
       const allowed = governance.allowedModels ?? []
+      const blocked = governance.blockedModels ?? []
       const model = chat.model
-      if (model && allowed.length > 0 && !allowed.includes(model)) {
+      if (model && !isModelAllowedByPolicy(model, governance)) {
         throw new ForbiddenError(`model "${model}" is not allowed by workspace governance policy`)
       }
 
@@ -78,6 +80,7 @@ export function registerCommitMessageRoute(app: FastifyInstance, db: Db, deps: C
           options = {
             ...(await resolveHarnessOptions(db, session.org.id, { ...chat, id, plan_mode: 1 }, { mcpDnsLookup: deps.mcpDnsLookup })),
             ...(allowed.length > 0 ? { allowedModels: allowed } : {}),
+            ...(blocked.length > 0 ? { blockedModels: blocked } : {}),
             approvalMode: 'ask',
             deviceSandboxMode: sandboxMode,
             allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,

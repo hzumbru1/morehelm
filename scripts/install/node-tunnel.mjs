@@ -825,7 +825,6 @@ export function createNodeTunnelClient(config) {
       reconnectTimer = null
       connectOnce(myGen)
     }, delayMs)
-    reconnectTimer.unref?.()
   }
 
   const handlePermanentRevoke = async (reason) => {
@@ -1042,6 +1041,10 @@ async function runCli() {
     )
   }
 
+  // Keep the standalone CLI process alive across transient WS closes/probes
+  // until explicit shutdown (SIGTERM/SIGINT) or permanent revocation (4003).
+  const cliKeepalive = setInterval(() => {}, 60_000)
+
   const client = createNodeTunnelClient({
     hubUrl,
     deviceId,
@@ -1054,12 +1057,14 @@ async function runCli() {
     cfAccessClientSecret: merged.CF_ACCESS_CLIENT_SECRET ?? '',
     allowInsecureWs: merged.MOREHELM_ALLOW_INSECURE_TUNNEL_WS === '1',
     onPermanentRevoke: (reason) => {
+      clearInterval(cliKeepalive)
       process.stderr.write(`[node-tunnel] Permanently revoked (${reason}); exiting 0.\n`)
       process.exit(0)
     },
   })
 
   const shutdown = async () => {
+    clearInterval(cliKeepalive)
     await client.stop()
     process.exit(0)
   }

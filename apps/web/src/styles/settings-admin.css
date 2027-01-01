@@ -2457,6 +2457,39 @@
   gap: 18px;
 }
 
+.governance-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.governance-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.governance-model-chip:hover:not(:disabled) {
+  background: var(--layer-hover);
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+.governance-model-chip.active {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
 .member-form-actions select {
   width: auto;
   min-width: 130px;

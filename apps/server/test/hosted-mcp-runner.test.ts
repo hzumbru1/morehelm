@@ -870,7 +870,7 @@ describe('Schema v72, Hub-Hosted MCP API Routes, and Connector Proxy Bridge', ()
   })
 
   it('migrates schema to v72 with hosting_mode and sandbox_mode defaults and exposes hosted status & test-hosted routes', async () => {
-    expect(SCHEMA_VERSION).toBe('72')
+    expect(SCHEMA_VERSION).toBe('73')
     app = buildApp(db, { updatesDir: null })
     await app.ready()
 

@@ -38,6 +38,8 @@ import {
   parseDocumentLineRange,
   parseSheetRangeRef,
   threeWayMergeLines,
+  firstConcreteAllowedModel,
+  isModelAllowedByPolicy,
   type ArtifactAiCellUpdate,
   type ArtifactAiEditMode,
   type ArtifactCollabClientFrame,
@@ -1110,14 +1112,12 @@ export function registerArtifactCollabRoutes(
         body.model,
         typeof body.harness === 'string' ? body.harness.trim() : undefined,
       )
-      if (governance.allowedModels && governance.allowedModels.length > 0) {
-        if (model && !governance.allowedModels.includes(model)) {
-          throw new ForbiddenError(
-            `model "${model}" is not allowed by workspace governance policy`,
-          )
-        }
-        if (!model) model = governance.allowedModels[0] ?? null
+      if (model && !isModelAllowedByPolicy(model, governance)) {
+        throw new ForbiddenError(
+          `model "${model}" is not allowed by workspace governance policy`,
+        )
       }
+      if (!model) model = firstConcreteAllowedModel(governance)
 
       const requestedHarness =
         typeof body.harness === 'string' && body.harness.trim()
@@ -1245,6 +1245,9 @@ export function registerArtifactCollabRoutes(
           ...baseOptions,
           ...(governance.allowedModels && governance.allowedModels.length > 0
             ? { allowedModels: governance.allowedModels }
+            : {}),
+          ...(governance.blockedModels && governance.blockedModels.length > 0
+            ? { blockedModels: governance.blockedModels }
             : {}),
           approvalMode: 'ask',
           deviceSandboxMode,

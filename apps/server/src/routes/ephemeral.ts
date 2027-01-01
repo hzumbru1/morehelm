@@ -27,6 +27,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { ChatMessage, Conversation, HarnessId, StreamEvent } from '@morehelm/shared'
+import { firstConcreteAllowedModel, isModelAllowedByPolicy } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { buildCurrentTimeBlock } from '../current-time.js'
 import { newId, nowIso } from '../db.js'
@@ -552,15 +553,11 @@ export function registerEphemeralRoutes(
       }
 
       let model = parseConversationModel(body.model, harness)
-      if (governance.allowedModels && governance.allowedModels.length > 0) {
-        if (model && !governance.allowedModels.includes(model)) {
-          throw new ForbiddenError(`model "${model}" is not allowed by workspace governance policy`)
-        }
-        // Fail closed (NEW-4): pin omitted model to the first allowlisted model
-        // rather than letting the agent pick an arbitrary default.
-        if (!model) {
-          model = governance.allowedModels[0] ?? null
-        }
+      if (model && !isModelAllowedByPolicy(model, governance)) {
+        throw new ForbiddenError(`model "${model}" is not allowed by workspace governance policy`)
+      }
+      if (!model) {
+        model = firstConcreteAllowedModel(governance)
       }
       const planMode = parseConversationPlanMode(body.planMode)
       let cwd = parseConversationCwd(body.cwd)
@@ -746,16 +743,13 @@ export function registerEphemeralRoutes(
           throw new ForbiddenError(SANDBOX_REQUIRED_ERROR)
         }
         const allowedModels = governance.allowedModels
-        if (allowedModels && allowedModels.length > 0) {
-          if (entry.row.model && !allowedModels.includes(entry.row.model)) {
-            throw new ForbiddenError(
-              `model "${entry.row.model}" is not allowed by workspace governance policy`,
-            )
-          }
+        const blockedModels = governance.blockedModels
+        if (entry.row.model && !isModelAllowedByPolicy(entry.row.model, governance)) {
+          throw new ForbiddenError(
+            `model "${entry.row.model}" is not allowed by workspace governance policy`,
+          )
         }
-        const effectiveModel =
-          entry.row.model ??
-          (allowedModels && allowedModels.length > 0 ? (allowedModels[0] ?? null) : null)
+        const effectiveModel = entry.row.model ?? firstConcreteAllowedModel(governance)
 
         const harnessOptions = await resolveHarnessOptions(db, session.org.id, entry.row, deps)
         let localCwd: string | undefined
@@ -812,6 +806,7 @@ export function registerEphemeralRoutes(
         let effectiveHarnessOptions: CreateHarnessOptions = {
           ...harnessOptions,
           ...(allowedModels && allowedModels.length > 0 ? { allowedModels } : {}),
+          ...(blockedModels && blockedModels.length > 0 ? { blockedModels } : {}),
           approvalMode: 'ask',
           deviceSandboxMode,
           allowAutoApproveUnsandboxed: governance.allowAutoApproveUnsandboxed,

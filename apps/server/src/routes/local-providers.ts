@@ -70,6 +70,7 @@ import {
   inspectOpenTerminalConfig,
   parseOpenTerminalConfig,
 } from '../device/open-terminal.js'
+import { scanOpenTerminalLoopbackServers } from '../device/remote-scan.js'
 import {
   DeviceLocalProviderConfigError,
   deliverLocalProviderToDevice,
@@ -118,6 +119,8 @@ interface LocalProviderDeviceRow {
 export interface LocalProviderRouteOptions {
   /** Optional scanner override (tests pass a fake to avoid touching live local servers). */
   scanModelServers?: typeof scanAllowlistedModelServers
+  /** Optional remote Open Terminal loopback scanner override for tests. */
+  scanRemoteDeviceLoopback?: typeof scanOpenTerminalLoopbackServers
   /** Optional Tailscale/network host discovery override for tests. */
   discoverNetworkHosts?: () => Promise<NetworkScanHost[]>
   /** Warm ACP session pool disposed when local provider endpoints/keys change. */
@@ -564,14 +567,34 @@ export function registerLocalProviderRoutes(
           extraHosts.push(...tailscaleHosts)
         }
 
+        const isRemoteDevice = device.kind === 'open-terminal'
+        const remoteConfig = isRemoteDevice ? parseOpenTerminalConfig(device.config_json) : null
+        const scanRemote = options.scanRemoteDeviceLoopback ?? scanOpenTerminalLoopbackServers
         const scanner = options.scanModelServers ?? scanAllowlistedModelServers
-        const scanned = await scanner(kinds, undefined, undefined, extraHosts)
+
+        const [deviceLoopbackServers, scanned] = await Promise.all([
+          remoteConfig
+            ? scanRemote(remoteConfig, device.name, kinds).catch(() => [])
+            : Promise.resolve([]),
+          scanner(kinds, undefined, undefined, extraHosts, {
+            includeHubLoopback: !isRemoteDevice,
+          }),
+        ])
+        const seenServers = new Set<string>()
+        const mergedServers = [...deviceLoopbackServers, ...scanned.servers].filter((server) => {
+          const key = `${server.provider}:${server.baseUrl}`
+          if (seenServers.has(key)) return false
+          seenServers.add(key)
+          return true
+        })
         const result: ModelServerScanResult = {
           deviceId: device.id,
           scannedAt: nowIso(),
           targetsChecked: scanned.targetsChecked,
-          hostsChecked: scanned.hostsChecked ?? 1 + extraHosts.length,
-          servers: scanned.servers,
+          hostsChecked:
+            (scanned.hostsChecked ?? (isRemoteDevice ? 0 : 1) + extraHosts.length) +
+            (remoteConfig ? 1 : 0),
+          servers: mergedServers,
         }
         await writeAudit(db, {
           orgId: session.org.id,

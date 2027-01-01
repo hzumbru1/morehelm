@@ -122,6 +122,13 @@ export interface UserSession {
   /** True for the session making the request. */
   current: boolean
 }
+export type AccountSurfaceMode = 'dark' | 'oled' | 'light'
+
+export interface AccountAppearance {
+  themeMode: AccountSurfaceMode | null
+  accentColor: string | null
+}
+
 export interface SessionUser {
   user: User
   org: Org
@@ -138,6 +145,8 @@ export interface SessionUser {
    * registered workspace rows). Omitted when false.
    */
   workspacesEnabled?: boolean
+  /** Account-synced color and surface mode preferences across devices. */
+  appearance?: AccountAppearance
 }
 
 export interface Device {
@@ -526,11 +535,11 @@ export interface LocalProviderProbe {
 }
 
 /** One allowlisted loopback model server discovered by button-triggered scan. */
-export type ModelServerScanSource = 'loopback' | 'paired-device' | 'tailscale'
+export type ModelServerScanSource = 'loopback' | 'device-loopback' | 'paired-device' | 'tailscale'
 
 export interface DiscoveredModelServer {
-  kind: Exclude<LocalProviderKind, 'custom'>
-  provider: Exclude<LocalProviderKind, 'custom'>
+  kind: LocalProviderKind
+  provider: string
   label: string
   port: number
   baseUrl: string
@@ -635,6 +644,8 @@ export interface DefaultModels {
 export interface DefaultModelSettings extends DefaultModels {
   /** The workspace's allowed models; null when every model is allowed. */
   allowedModels: string[] | null
+  /** The workspace's disabled models/providers (e.g. `opencode/*`); null when none are blocked. */
+  blockedModels?: string[] | null
   /** Models shared with the signed-in person; they work on every computer. */
   shared: DeviceProvider[]
 }
@@ -2014,6 +2025,7 @@ export interface OrgGovernancePolicy {
   requireSandboxedDevices: boolean
   allowAutoApproveUnsandboxed: boolean
   allowedModels: string[] | null
+  blockedModels?: string[] | null
   perUserMonthlyTokenLimit: number | null
   conversationRetentionDays: number | null
   siemWebhookUrl: string | null
@@ -2229,3 +2241,4 @@ export * from './artifact-collab.js'
 export * from './message-parts.js'
 export * from './memory-fences.js'
 export * from './next-prompts.js'
+export * from './model-policy.js'
