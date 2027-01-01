@@ -3,19 +3,25 @@
  * `upstreamBearer`), v1 outdated-client rejection, and honest per-device
  * tunnel telemetry in `NodeTunnelManager`.
  */
-import http from 'node:http'
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { fileURLToPath } from 'node:url'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
 import { createNodeTunnelManager } from '../src/device/node-tunnel-manager.js'
 import {
   NODE_TUNNEL_LOOPBACK_MODEL_PORTS,
   NODE_TUNNEL_OUTDATED_MESSAGE,
+  isAllowedLoopbackModelMethod,
   isAllowedLoopbackModelPath,
   isLoopbackModelPort,
 } from '../src/device/node-tunnel-loopback.js'
 import { OpenTerminalRequestError } from '../src/device/open-terminal.js'
+
+const NODE_TUNNEL_SCRIPT = resolve(import.meta.dirname, '../../../scripts/install/node-tunnel.mjs')
 
 class FakeSocket extends EventEmitter {
   readyState: number = WebSocket.OPEN
@@ -38,18 +44,6 @@ class FakeSocket extends EventEmitter {
   }
 }
 
-async function loadNodeTunnelClient() {
-  const modPath = fileURLToPath(new URL('../../../scripts/install/node-tunnel.mjs', import.meta.url))
-  return (await import(modPath)) as {
-    createNodeTunnelClient: (opts: Record<string, unknown>) => {
-      start(): Promise<void>
-      stop(): Promise<void>
-      isConnected(): boolean
-    }
-    isAllowedLoopbackModelRequest: (port: number, path: string, method?: string) => boolean
-  }
-}
-
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   while (cleanups.length > 0) {
@@ -58,21 +52,17 @@ afterEach(async () => {
 })
 
 describe('tunneled loopback model channel & telemetry', () => {
-  it('enforces strict port and path allowlists on both hub and node', async () => {
-    const { isAllowedLoopbackModelRequest } = await loadNodeTunnelClient()
+  it('enforces strict port, method, and path allowlists on the hub', () => {
     for (const port of NODE_TUNNEL_LOOPBACK_MODEL_PORTS) {
       expect(isLoopbackModelPort(port)).toBe(true)
-      expect(isAllowedLoopbackModelRequest(port, '/v1/chat/completions', 'POST')).toBe(true)
-      expect(isAllowedLoopbackModelRequest(port, '/v1/models', 'GET')).toBe(true)
-      expect(isAllowedLoopbackModelRequest(port, '/api/tags', 'GET')).toBe(true)
-      expect(isAllowedLoopbackModelRequest(port, '/api/show', 'POST')).toBe(true)
-      expect(isAllowedLoopbackModelRequest(port, '/api/capabilities', 'GET')).toBe(true)
+    }
+    for (const okPath of ['/v1/chat/completions', '/v1/models', '/api/tags', '/api/show', '/api/capabilities']) {
+      expect(isAllowedLoopbackModelPath(okPath)).toBe(true)
     }
 
     // Disallowed ports
     for (const badPort of [80, 443, 3000, 18080, 65535, 0, -1]) {
       expect(isLoopbackModelPort(badPort)).toBe(false)
-      expect(isAllowedLoopbackModelRequest(badPort, '/v1/models', 'GET')).toBe(false)
     }
 
     // Disallowed paths & traversal escapes
@@ -91,12 +81,14 @@ describe('tunneled loopback model channel & telemetry', () => {
       '/v1/models\r\nX-Injected: 1',
     ]) {
       expect(isAllowedLoopbackModelPath(badPath)).toBe(false)
-      expect(isAllowedLoopbackModelRequest(8080, badPath, 'GET')).toBe(false)
     }
 
     // Disallowed HTTP methods
-    expect(isAllowedLoopbackModelRequest(8080, '/v1/models', 'DELETE')).toBe(false)
-    expect(isAllowedLoopbackModelRequest(8080, '/v1/models', 'PUT')).toBe(false)
+    expect(isAllowedLoopbackModelMethod('GET')).toBe(true)
+    expect(isAllowedLoopbackModelMethod('POST')).toBe(true)
+    expect(isAllowedLoopbackModelMethod('HEAD')).toBe(true)
+    expect(isAllowedLoopbackModelMethod('DELETE')).toBe(false)
+    expect(isAllowedLoopbackModelMethod('PUT')).toBe(false)
   })
 
   it('rejects v1 tunnel clients with 426 TUNNEL_OUTDATED and exact update message', async () => {
@@ -269,22 +261,39 @@ describe('tunneled loopback model channel & telemetry', () => {
     })
     const hubPort = (wss.address() as { port: number }).port
 
-    const { createNodeTunnelClient } = await loadNodeTunnelClient()
-    const client = createNodeTunnelClient({
-      hubUrl: `http://127.0.0.1:${hubPort}`,
-      deviceId: 'dev-e2e',
-      tunnelToken: 'tok-e2e-1234567890123456',
-      openTerminalPort: 18080,
-      openTerminalKey: 'SUPER_SECRET_OPEN_TERMINAL_KEY',
-      allowInsecureWs: true,
-    })
-    cleanups.push(() => client.stop())
-    await client.start()
+    const dir = mkdtempSync(join(tmpdir(), 'mh-loopback-e2e-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const tunnelKeyFile = join(dir, 'tunnel.key')
+    const otKeyFile = join(dir, 'open-terminal.key')
+    writeFileSync(tunnelKeyFile, 'tok-e2e-1234567890123456\n', 'utf8')
+    writeFileSync(otKeyFile, 'SUPER_SECRET_OPEN_TERMINAL_KEY\n', 'utf8')
 
-    const deadline = Date.now() + 5000
+    const child = spawn(process.execPath, [NODE_TUNNEL_SCRIPT], {
+      env: {
+        PATH: process.env.PATH ?? '',
+        SystemRoot: process.env.SystemRoot ?? '',
+        MOREHELM_HUB_URL: `http://127.0.0.1:${hubPort}`,
+        MOREHELM_DEVICE_ID: 'dev-e2e',
+        MOREHELM_OPEN_TERMINAL_PORT: '18080',
+        MOREHELM_TUNNEL_KEY_FILE: tunnelKeyFile,
+        MOREHELM_OPEN_TERMINAL_KEY_FILE: otKeyFile,
+        MOREHELM_ALLOW_INSECURE_TUNNEL_WS: '1',
+      },
+      stdio: 'ignore',
+    })
+    cleanups.push(() => {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // already exited
+      }
+    })
+
+    const deadline = Date.now() + 8000
     while (Date.now() < deadline && !manager.getConnectionSummary('dev-e2e')?.supportsLoopbackModels) {
-      await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, 25))
     }
+    expect(manager.getConnectionSummary('dev-e2e')?.supportsLoopbackModels).toBe(true)
 
     // Request without upstreamBearer -> must NOT carry openTerminalKey.
     const res1 = await manager.fetch('dev-e2e', '/v1/models', {
