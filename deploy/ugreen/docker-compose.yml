@@ -32,7 +32,7 @@ services:
       - NET_ADMIN
 
   app:
-    image: ghcr.io/hzumbru1/morehelm:0.15.1
+    image: ghcr.io/hzumbru1/morehelm:0.16.0
     # Shares Tailscale's network, so 127.0.0.1 below is private to these two.
     network_mode: service:tailscale
     depends_on:
