@@ -1,7 +1,7 @@
 /**
  * Text of a user's ZIP attachment: a list of its files, then the contents of the
- * readable ones. The agent cannot reach the archive itself (it lives in the hub's
- * database), so whatever should be read has to be unpacked here.
+ * readable ones. The agent also gets the archive as a file (`attachment-files.ts`);
+ * this saves it the unpacking and makes the contents searchable in a project.
  *
  * Nothing is written to disk. One unreadable or oversized file is named and skipped;
  * only an archive that is broken, encrypted or unsafe as a whole is refused.
