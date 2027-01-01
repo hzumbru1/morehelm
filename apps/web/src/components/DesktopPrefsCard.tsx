@@ -53,6 +53,10 @@ export interface DesktopPrefsCardProps {
   onInstallUpdate?: () => Promise<void> | void
   /** Optional update info detected in the background (e.g. from startup update check). */
   availableUpdate?: { version: string; notes?: string } | null
+  /** Current hub origin connected by the desktop shell. */
+  hubUrl?: string
+  /** Navigate the desktop shell back to its hub setup screen to change the hub URL. */
+  onSwitchHub?: () => Promise<void> | void
 }
 
 /**
@@ -72,6 +76,8 @@ export function DesktopPrefsCard({
   onCheckUpdates,
   onInstallUpdate,
   availableUpdate = null,
+  hubUrl = '',
+  onSwitchHub,
 }: DesktopPrefsCardProps) {
   const quickEntryId = useId()
   const screenshotId = useId()
@@ -94,6 +100,8 @@ export function DesktopPrefsCard({
   >(undefined)
   const [updateNotice, setUpdateNotice] = useState('')
   const [updateError, setUpdateError] = useState('')
+  const [switchHubBusy, setSwitchHubBusy] = useState(false)
+  const [switchHubError, setSwitchHubError] = useState('')
 
   useEffect(() => {
     setQuickEntryDraft(shortcuts.quickEntry)
@@ -235,6 +243,19 @@ export function DesktopPrefsCard({
     }
   }
 
+  async function handleSwitchHub() {
+    if (!onSwitchHub || switchHubBusy) return
+    setSwitchHubBusy(true)
+    setSwitchHubError('')
+    try {
+      await Promise.resolve(onSwitchHub())
+    } catch (err: unknown) {
+      setSwitchHubError(errorMessage(err))
+    } finally {
+      setSwitchHubBusy(false)
+    }
+  }
+
   return (
     <SectionCard
       title="Desktop preferences"
@@ -252,6 +273,36 @@ export function DesktopPrefsCard({
           />
           {autostartError ? <Banner tone="danger">{autostartError}</Banner> : null}
         </div>
+
+        {onSwitchHub ? (
+          <div className="settings-subbox">
+            <div className="settings-inline-row-between">
+              <div className="settings-stack-sm">
+                <h4 className="desktop-prefs-section-title">Hub connection</h4>
+                <p className="muted small settings-zero-margin">
+                  {hubUrl ? (
+                    <>
+                      Connected to <code>{hubUrl}</code>. Switch hubs to move between local,
+                      Tailscale, or Cloudflare Tunnel addresses.
+                    </>
+                  ) : (
+                    'Switch to a different MoreHelm hub address (local, Tailscale, or Cloudflare Tunnel).'
+                  )}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={loading || switchHubBusy}
+                onClick={() => void handleSwitchHub()}
+              >
+                {switchHubBusy ? 'Opening…' : 'Switch Hub…'}
+              </Button>
+            </div>
+            {switchHubError ? <Banner tone="danger">{switchHubError}</Banner> : null}
+          </div>
+        ) : null}
 
         <form
           className="settings-subbox desktop-prefs-form"

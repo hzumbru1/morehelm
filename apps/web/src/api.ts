@@ -285,6 +285,37 @@ async function doFetch(path: string, init: RequestInit = {}): Promise<Response> 
   return response
 }
 
+export const SESSION_UNAUTHORIZED_EVENT = 'morehelm:session-unauthorized'
+
+/**
+ * True when an HTTP 401 indicates a revoked/expired session cookie rather than
+ * a login attempt or an inline admin re-authentication password/2FA typo.
+ */
+export function shouldEmitSessionUnauthorized(
+  path: string,
+  status: number,
+  message: string,
+): boolean {
+  if (status !== 401) return false
+  if (message.trim().toLowerCase() !== 'unauthorized') return false
+  return !path.startsWith('/api/auth/')
+}
+
+export function onSessionUnauthorized(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const handler = () => listener()
+  window.addEventListener(SESSION_UNAUTHORIZED_EVENT, handler)
+  return () => window.removeEventListener(SESSION_UNAUTHORIZED_EVENT, handler)
+}
+
+function notifyIfSessionUnauthorized(path: string, status: number, message: string): void {
+  if (!shouldEmitSessionUnauthorized(path, status, message)) return
+  cachedCsrfToken = null
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SESSION_UNAUTHORIZED_EVENT))
+  }
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
@@ -309,6 +340,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     const fallback = `request failed (${response.status})`
     const message =
       isRecord(data) && typeof data.error === 'string' && data.error.length > 0 ? data.error : fallback
+    notifyIfSessionUnauthorized(path, response.status, message)
     throw new ApiError(response.status, message, data)
   }
 

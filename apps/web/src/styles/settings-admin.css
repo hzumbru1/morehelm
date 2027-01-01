@@ -2950,9 +2950,18 @@
 }
 
 @media (min-width: 761px) and (max-width: 1120px) {
+  .settings-drawer .drawer-header.view-header {
+    gap: 8px 10px;
+  }
+
+  .settings-drawer .drawer-header.view-header > .muted {
+    flex: 1 1 64px;
+    max-width: 24ch;
+  }
+
   .settings-search-wrap {
-    flex: 0 1 180px;
-    min-width: 140px;
+    flex: 0 1 160px;
+    min-width: 120px;
   }
 }
 

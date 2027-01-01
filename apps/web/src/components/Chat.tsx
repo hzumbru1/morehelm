@@ -3938,6 +3938,7 @@ export function Chat({
           const articleClass = [
             'message',
             roleClass,
+            messageIndex === messages.length - 1 ? 'message-latest' : '',
             message.id === highlightedId ? 'highlighted' : '',
             message.rewound ? 'rewound' : '',
             isHidden ? 'hidden-msg' : '',
@@ -3980,91 +3981,6 @@ export function Chat({
                       Hidden from export/search/sharees
                     </Tag>
                   ) : null}
-                  <div className="chat-msg-actions">
-                    {message.content.trim() ? (
-                      <CopyButton
-                        text={
-                          message.role === 'assistant'
-                            ? stripNextPromptsBlocks(stripMemoryFences(message.content))
-                            : message.content
-                        }
-                        label={message.role === 'user' ? 'message' : 'reply'}
-                      />
-                    ) : null}
-                    {message.role === 'assistant' && message.content.trim() && !conversation.sharedWithMe && !conversation.archivedAt ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        title="Quote the selected text, or the whole reply"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                          const selected = selectedReply()
-                          quoteReply(
-                            selected?.messageId === message.id
-                              ? selected.text
-                              : stripNextPromptsBlocks(stripMemoryFences(message.content)),
-                          )
-                        }}
-                      >
-                        Quote
-                      </Button>
-                    ) : null}
-                    {canEditOrRegenerate ? (
-                      message.role === 'user' ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title="Edit this message into a new branch"
-                          disabled={editingBusy || branchSwitchingId !== null}
-                          onClick={() => handleStartEditUserMessage(message)}
-                        >
-                          Edit
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title="Regenerate this response"
-                          onClick={() => void handleRegenerateAssistantMessage(messageIndex)}
-                        >
-                          Regenerate
-                        </Button>
-                      )
-                    ) : null}
-                    {canEditOrRegenerate || canToggleHidden || canBranch ? (
-                      <DropdownMenu
-                        align="end"
-                        ariaLabel="More message actions"
-                        trigger={
-                          <Button variant="ghost" size="sm" iconOnly aria-label="More message actions">
-                            ⋯
-                          </Button>
-                        }
-                      >
-                        {canBranch ? (
-                          <DropdownMenuItem
-                            disabled={forkBusy}
-                            onSelect={() => void handleBranchFromMessage()}
-                          >
-                            Fork chat
-                          </DropdownMenuItem>
-                        ) : null}
-                        {canEditOrRegenerate ? (
-                          <DropdownMenuItem onSelect={() => openRememberDialog(message.content)}>
-                            Remember
-                          </DropdownMenuItem>
-                        ) : null}
-                        {canToggleHidden ? (
-                          <DropdownMenuItem
-                            disabled={hiddenBusyId === message.id}
-                            onSelect={() => void handleToggleMessageHidden(message.id, isHidden)}
-                          >
-                            {isHidden ? 'Unhide' : 'Hide from agent and exports'}
-                          </DropdownMenuItem>
-                        ) : null}
-                      </DropdownMenu>
-                    ) : null}
-                  </div>
                 </div>
                 {editingMessageId === message.id && message.role === 'user' ? (
                   <div className="msg-branch-editor">
@@ -4196,6 +4112,100 @@ export function Chat({
                   </div>
                 ) : null}
                 {message.role === 'assistant' ? renderSources(message.parts) : null}
+                {editingMessageId !== message.id &&
+                (message.content.trim().length > 0 ||
+                  canEditOrRegenerate ||
+                  canToggleHidden ||
+                  canBranch) ? (
+                  <div className="chat-msg-actions">
+                    {message.content.trim() ? (
+                      <CopyButton
+                        text={
+                          message.role === 'assistant'
+                            ? stripNextPromptsBlocks(stripMemoryFences(message.content))
+                            : message.content
+                        }
+                        label={message.role === 'user' ? 'message' : 'reply'}
+                      />
+                    ) : null}
+                    {message.role === 'assistant' &&
+                    message.content.trim() &&
+                    !conversation.sharedWithMe &&
+                    !conversation.archivedAt ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Quote the selected text, or the whole reply"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          const selected = selectedReply()
+                          quoteReply(
+                            selected?.messageId === message.id
+                              ? selected.text
+                              : stripNextPromptsBlocks(stripMemoryFences(message.content)),
+                          )
+                        }}
+                      >
+                        Quote
+                      </Button>
+                    ) : null}
+                    {canEditOrRegenerate ? (
+                      message.role === 'user' ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Edit this message into a new branch"
+                          disabled={editingBusy || branchSwitchingId !== null}
+                          onClick={() => handleStartEditUserMessage(message)}
+                        >
+                          Edit
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Regenerate this response"
+                          onClick={() => void handleRegenerateAssistantMessage(messageIndex)}
+                        >
+                          Regenerate
+                        </Button>
+                      )
+                    ) : null}
+                    {canEditOrRegenerate || canToggleHidden || canBranch ? (
+                      <DropdownMenu
+                        align="end"
+                        ariaLabel="More message actions"
+                        trigger={
+                          <Button variant="ghost" size="sm" iconOnly aria-label="More message actions">
+                            ⋯
+                          </Button>
+                        }
+                      >
+                        {canBranch ? (
+                          <DropdownMenuItem
+                            disabled={forkBusy}
+                            onSelect={() => void handleBranchFromMessage()}
+                          >
+                            Fork chat
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canEditOrRegenerate ? (
+                          <DropdownMenuItem onSelect={() => openRememberDialog(message.content)}>
+                            Remember
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canToggleHidden ? (
+                          <DropdownMenuItem
+                            disabled={hiddenBusyId === message.id}
+                            onSelect={() => void handleToggleMessageHidden(message.id, isHidden)}
+                          >
+                            {isHidden ? 'Unhide' : 'Hide from agent and exports'}
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenu>
+                    ) : null}
+                  </div>
+                ) : null}
                 {(() => {
                   const isLatestAssistant =
                     messageIndex === messages.length - 1 &&

@@ -669,12 +669,24 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   // Desktop
   {
     id: 'desktop-prefs',
-    title: 'Desktop launch & global shortcuts',
-    subtitle: 'Start at login, quick-entry hotkeys, and signed app updates',
+    title: 'Desktop hub, launch & global shortcuts',
+    subtitle: 'Switch hub URL, start at login, quick-entry hotkeys, and signed app updates',
     tab: 'desktop',
     tabLabel: 'Desktop',
     targetId: 'desktop-prefs',
-    keywords: ['desktop', 'autostart', 'shortcuts', 'hotkeys', 'quick entry', 'updates'],
+    keywords: [
+      'desktop',
+      'hub',
+      'url',
+      'switch hub',
+      'cloudflare',
+      'tailscale',
+      'autostart',
+      'shortcuts',
+      'hotkeys',
+      'quick entry',
+      'updates',
+    ],
     requiresDesktop: true,
   },
 ]

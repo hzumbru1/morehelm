@@ -260,6 +260,7 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .permission("allow-reset-desktop-shortcuts")
         .permission("allow-take-pending-desktop-events")
         .permission("allow-open-popout-window")
+        .permission("allow-open-hub-setup")
         .permission("allow-get-offline-speech-status")
         .permission("allow-transcribe-offline-audio")
         .permission("allow-prepare-offline-speech-model")
@@ -2852,6 +2853,7 @@ mod tests {
                 "reset_desktop_shortcuts",
                 "take_pending_desktop_events",
                 "open_popout_window",
+                "open_hub_setup",
                 "get_offline_speech_status",
                 "transcribe_offline_audio",
                 "prepare_offline_speech_model",
@@ -2890,6 +2892,7 @@ mod tests {
             "set_desktop_shortcuts",
             "take_pending_desktop_events",
             "open_popout_window",
+            "open_hub_setup",
             "get_offline_speech_status",
             "transcribe_offline_audio",
             "prepare_offline_speech_model",

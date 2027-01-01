@@ -543,6 +543,36 @@ pub async fn open_popout_window(
     Ok(())
 }
 
+/// Local bundled asset URL for `setup.html` so the desktop shell can return
+/// from a remote hub origin to the hub-picker screen on any OS.
+pub fn setup_page_url() -> Url {
+    #[cfg(target_os = "windows")]
+    let raw = "http://tauri.localhost/setup.html";
+    #[cfg(not(target_os = "windows"))]
+    let raw = "tauri://localhost/setup.html";
+    Url::parse(raw).expect("static setup.html URL must parse")
+}
+
+/// Navigate the main desktop window back to the local setup screen so the
+/// user can switch to a different hub URL (e.g. from Tailscale to Cloudflare Tunnel).
+pub fn open_hub_setup_window(app: &AppHandle) -> Result<(), String> {
+    let window = main_window(app)?;
+    crate::deep_link::reset_bridge_state(false);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    window
+        .navigate(setup_page_url())
+        .map_err(|e| format!("cannot open hub setup page: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_hub_setup(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    crate::local_agent::assert_authorized_caller(&app, &window)?;
+    open_hub_setup_window(&app)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,6 +586,13 @@ mod tests {
         let email = std::env::var("MOREHELM_TEST_EMAIL").ok()?;
         let password = std::env::var("MOREHELM_TEST_PASSWORD").ok()?;
         Some((Url::parse(&hub).ok()?, email, password))
+    }
+
+    #[test]
+    fn setup_page_url_is_authorized_local_setup_asset() {
+        let url = setup_page_url();
+        assert_eq!(url.path(), "/setup.html");
+        assert!(crate::local_agent::is_authorized_origin(&url, None));
     }
 
     #[test]

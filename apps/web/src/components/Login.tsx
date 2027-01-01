@@ -22,6 +22,7 @@ import { AccountRecovery } from './AccountRecovery.js'
 
 interface LoginProps {
   onAuthenticated: (session: SessionUser) => void
+  sessionNotice?: string
 }
 
 type Mode = 'login' | 'register'
@@ -29,7 +30,7 @@ type Mode = 'login' | 'register'
 const MIN_PASSWORD_LENGTH = 12
 const MAX_PASSWORD_LENGTH = 256
 
-export function Login({ onAuthenticated }: LoginProps) {
+export function Login({ onAuthenticated, sessionNotice = '' }: LoginProps) {
   const [mode, setMode] = useState<Mode>('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -427,6 +428,12 @@ export function Login({ onAuthenticated }: LoginProps) {
                   Create account
                 </button>
               </div>
+            ) : null}
+
+            {sessionNotice ? (
+              <Banner tone="warn" role="status">
+                {sessionNotice}
+              </Banner>
             ) : null}
 
             <form className="stack" onSubmit={handleSubmit}>

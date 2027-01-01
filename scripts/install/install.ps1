@@ -1301,24 +1301,27 @@ function ConvertTo-EnvValue([string]$Value) {
     return $single + $Value.Replace($single, "'\''") + $single
 }
 
-# Secrets must never remain on a broadly ACLed file. Disable inheritance and
-# remove every existing ACE before granting only the installing user access.
+# Secrets must never remain on a broadly ACLed file. Build a fresh DACL-only
+# FileSecurity and apply it via SetAccessControl instead of round-tripping
+# Get-Acl into Set-Acl (which tries to write Owner/SACL on Windows PowerShell
+# 5.1 and fails with SeSecurityPrivilege even in elevated shells).
 function Protect-SecretFile([string]$Path) {
     try {
-        $acl = Get-Acl -LiteralPath $Path
+        $acl = New-Object -TypeName System.Security.AccessControl.FileSecurity
         $acl.SetAccessRuleProtection($true, $false)
-        # Explicit rules only (the line above dropped the inherited ones), by SID
-        # so accounts Windows cannot name are removed too.
-        foreach ($existingRule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
-            $acl.RemoveAccessRuleAll($existingRule)
-        }
         $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
             [Security.Principal.WindowsIdentity]::GetCurrent().User,
-            [Security.AccessControl.FileSystemRights]::FullControl,
-            [Security.AccessControl.AccessControlType]::Allow
+            [Security.Principal.FileSystemRights]::FullControl,
+            [Security.Principal.AccessControlType]::Allow
         )
         $acl.SetAccessRule($rule)
-        Set-Acl -LiteralPath $Path -AclObject $acl
+        $fileInfo = Get-Item -LiteralPath $Path -Force
+        $aclExt = 'System.IO.FileSystemAclExtensions' -as [type]
+        if ($null -ne $aclExt) {
+            $aclExt::SetAccessControl($fileInfo, $acl)
+        } else {
+            $fileInfo.SetAccessControl($acl)
+        }
     } catch {
         throw "Could not restrict $Path to the current user; refusing to leave the secret unprotected. $($_.Exception.Message)"
     }
