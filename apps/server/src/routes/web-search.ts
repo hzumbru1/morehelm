@@ -9,6 +9,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { acceptLeasedGrantToken } from '../acp/session-grant-lease.js'
 import type { Db } from '../db.js'
 import { nowIso } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
@@ -76,6 +77,7 @@ export interface WebSearchGrantInput {
   conversationId: string
   runId: string
   ttlMs?: number
+  token?: string
 }
 
 export interface WebSearchGrant {
@@ -104,20 +106,21 @@ export function issueWebSearchGrant(input: WebSearchGrantInput): IssuedWebSearch
       if (v.expiresAt <= now) webSearchGrants.delete(k)
     }
   }
-  const token = randomBytes(32).toString('base64url')
+  const token = acceptLeasedGrantToken(input.token) ?? randomBytes(32).toString('base64url')
   const key = hashGrantToken(token)
   const ttlMs = input.ttlMs ?? DEFAULT_WEB_SEARCH_GRANT_TTL_MS
-  webSearchGrants.set(key, {
+  const grant: WebSearchGrant = {
     orgId: input.orgId,
     userId: input.userId,
     conversationId: input.conversationId,
     runId: input.runId,
     expiresAt: now + ttlMs,
-  })
+  }
+  webSearchGrants.set(key, grant)
   return {
     token,
     revoke: () => {
-      webSearchGrants.delete(key)
+      if (webSearchGrants.get(key) === grant) webSearchGrants.delete(key)
     },
   }
 }

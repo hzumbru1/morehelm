@@ -14,6 +14,7 @@
  *   `browser_request_takeover(reason)` rather than bypassing.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { acceptLeasedGrantToken } from '../acp/session-grant-lease.js'
 import type { StreamEvent } from '@morehelm/shared'
 
 export const AGENT_BROWSER_MCP_PATH = '/api/agent-browser/mcp'
@@ -368,6 +369,7 @@ export interface AgentBrowserMcpGrantInput {
   allowLocalhostPreview?: boolean
   ip?: string | null
   ttlMs?: number
+  token?: string
 }
 
 export interface AgentBrowserMcpGrant {
@@ -416,7 +418,7 @@ export function createAgentBrowserMcpRegistry(): AgentBrowserMcpRegistry {
 
   return {
     issueGrant(input) {
-      const token = `mhb_${randomBytes(32).toString('hex')}`
+      const token = acceptLeasedGrantToken(input.token, 'mhb_') ?? `mhb_${randomBytes(32).toString('hex')}`
       const digest = hashToken(token)
       const grant: AgentBrowserMcpGrant = {
         orgId: input.orgId,

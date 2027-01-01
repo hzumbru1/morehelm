@@ -18,6 +18,7 @@
  *   part sizes, so the agent changes what the person now has.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { acceptLeasedGrantToken } from './acp/session-grant-lease.js'
 import { MAX_MODEL3D_SCRIPT_LENGTH, MAX_RICH_ARTIFACT_TITLE_LENGTH } from '@morehelm/shared'
 
 export const CAD_MCP_PATH = '/api/cad/mcp'
@@ -196,6 +197,7 @@ export interface CadMcpGrantInput {
   runId: string
   ip?: string | null
   ttlMs?: number
+  token?: string
 }
 
 export interface CadMcpGrant {
@@ -312,7 +314,7 @@ export function createCadMcpRegistry(options: { now?: () => number } = {}): CadM
     issueGrant(input) {
       const issuedAt = now()
       pruneExpired(issuedAt)
-      const token = randomBytes(32).toString('base64url')
+      const token = acceptLeasedGrantToken(input.token) ?? randomBytes(32).toString('base64url')
       const key = hashCadMcpToken(token)
       const ttl = input.ttlMs ?? DEFAULT_CAD_MCP_GRANT_TTL_MS
       grants.set(key, {

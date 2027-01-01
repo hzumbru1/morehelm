@@ -31,6 +31,7 @@
  * could ask, and "couldn't ask" must never quietly become "allowed".
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { acceptLeasedGrantToken } from './acp/session-grant-lease.js'
 import type {
   ComputerUseApprovalReason,
   ComputerUseFirstAction,
@@ -81,6 +82,7 @@ export interface ComputerUseGrantInput {
   planMode: boolean
   ip?: string | null
   ttlMs?: number
+  token?: string
 }
 
 export interface ComputerUseGrant {
@@ -392,7 +394,7 @@ export function createComputerUseRegistry(
     issueGrant(input) {
       const issuedAt = Date.now()
       pruneExpired(issuedAt)
-      const token = randomBytes(32).toString('base64url')
+      const token = acceptLeasedGrantToken(input.token) ?? randomBytes(32).toString('base64url')
       const key = hashToken(token)
       const ttl = input.ttlMs ?? DEFAULT_COMPUTER_USE_GRANT_TTL_MS
       grants.set(key, {
