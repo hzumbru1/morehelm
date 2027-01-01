@@ -382,18 +382,29 @@ function ServerForm({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() =>
+                    onClick={() => {
+                      const isDeviceLoopback =
+                        row.source === 'device-loopback' && device?.kind === 'open-terminal'
                       onShare({
                         name: row.hostLabel ? `${row.label} (${row.hostLabel})` : row.label,
                         kind: row.kind,
-                        baseUrl: row.baseUrl,
+                        baseUrl: isDeviceLoopback ? '' : row.baseUrl,
                         models: row.models.map((model) =>
                           model.id.startsWith(`${row.provider}/`)
                             ? model.id.slice(row.provider.length + 1)
                             : model.id,
                         ),
+                        ...(isDeviceLoopback && device
+                          ? {
+                              sourceDeviceId: device.id,
+                              sourceDeviceName: device.name,
+                              sourcePort: row.port,
+                              sourceTransport:
+                                device.transport === 'tunnel' ? 'tunnel' : 'direct',
+                            }
+                          : {}),
                       })
-                    }
+                    }}
                   >
                     Share with workspace
                   </Button>

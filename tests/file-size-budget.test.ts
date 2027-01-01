@@ -134,7 +134,6 @@ export const LEGACY_LINE_CEILINGS: Readonly<Record<string, number>> = {
   'apps/web/src/components/RichSlidesEditor.tsx': 1296,
   'apps/web/src/components/ScheduledTasks.tsx': 1002,
   'apps/web/src/components/Settings.tsx': 5396,
-  'apps/web/src/components/SharedModelsPanel.tsx': 755,
   'apps/web/src/components/UnifiedPluginInstaller.tsx': 1476,
   'apps/web/src/components/VoiceModeControls.tsx': 1123,
   'apps/web/src/components/Workspace.tsx': 1876,

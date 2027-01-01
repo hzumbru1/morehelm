@@ -64,7 +64,7 @@ export interface Db {
  * databases created before versioning are upgraded in place. The version row
  * is inserted only after the complete schema script succeeds.
  */
-export const SCHEMA_VERSION = '73'
+export const SCHEMA_VERSION = '74'
 
 /** Stable two-int32 advisory-lock key for MoreHelm schema migrations. */
 const POSTGRES_MIGRATION_LOCK_KEY = [0x4f534b52, 0x4d494752] as const
@@ -2189,6 +2189,14 @@ ALTER TABLE org_governance_policies ADD COLUMN IF NOT EXISTS blocked_models_json
 ALTER TABLE users ADD COLUMN IF NOT EXISTS theme_mode TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS accent_color TEXT;
 -- END schema v73.
+
+-- BEGIN schema v74: optional source device binding for org-shared models (tunneled or direct).
+ALTER TABLE org_shared_models ADD COLUMN IF NOT EXISTS source_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL;
+ALTER TABLE org_shared_models ADD COLUMN IF NOT EXISTS source_port INTEGER;
+CREATE INDEX IF NOT EXISTS idx_org_shared_models_source_device
+  ON org_shared_models (org_id, source_device_id)
+  WHERE source_device_id IS NOT NULL;
+-- END schema v74.
 `
 
 /** Low-level statement runner shared by the pg and PGlite backends. */

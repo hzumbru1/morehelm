@@ -315,6 +315,7 @@ export interface BuildAppOptions {
   nodeTunnels?: NodeTunnelManager
   /** Optional injectable fetch for org-shared model proxy tests. */
   sharedModelFetchFn?: typeof fetch
+  sharedModelTunnelClient?: import('./shared-models-tunnel.js').SharedModelTunnelClient
   /** Stands in for GitHub when skills are added from a link (tests); production fetches for real. */
   githubFetchFn?: typeof fetch
   /** Optional real-time collaborative artifact hub override (tests). */
@@ -834,7 +835,9 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerLocalProviderRoutes(instance, db, { acpSessionPool })
     registerSharedModelRoutes(instance, db, sharedModelProxy, {
       enforceLegalAcceptance,
+      nodeTunnels,
       ...(options.sharedModelFetchFn ? { fetchFn: options.sharedModelFetchFn } : {}),
+      ...(options.sharedModelTunnelClient ? { tunnelClient: options.sharedModelTunnelClient } : {}),
       ...(options.mcpDnsLookup ? { lookup: options.mcpDnsLookup } : {}),
     })
     registerMcpRoutes(instance, db, {
