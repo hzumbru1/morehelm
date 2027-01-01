@@ -38,6 +38,7 @@ import {
   PairNodeWizard,
   WHOLE_COMPUTER,
 } from './PairNodeWizard.js'
+import { EnrollmentKeys } from './EnrollmentKeys.js'
 import {
   Banner,
   Button,
@@ -1309,6 +1310,7 @@ export function Devices({
             </div>
           </form>
           )}
+          <EnrollmentKeys devices={devices} onChanged={onChanged} />
         </>
       ) : (
         <p className="muted small">
