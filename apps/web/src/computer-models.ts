@@ -8,6 +8,9 @@ import type {
   ProviderModel,
 } from '@morehelm/shared'
 
+const GOOGLE_AI_PLAN_PROVIDER_ID = 'google-ai-plan'
+const GOOGLE_AI_PLAN_DISPLAY_NAME = 'Google AI Ultra'
+
 export const SERVER_KINDS: Readonly<Record<LocalProviderKind, { name: string; address: string }>> = {
   ollama: { name: 'Ollama', address: 'http://127.0.0.1:11434' },
   lmstudio: { name: 'LM Studio', address: 'http://127.0.0.1:1234' },
@@ -192,20 +195,27 @@ export function modelSources(
     if (shown.has(id)) continue
     const row = providers.find((provider) => provider.id === id)
     const shared = id.startsWith('shared-')
+    const isGoogleAiPlan = id === GOOGLE_AI_PLAN_PROVIDER_ID
     sources.push({
       id,
-      name: row ? row.name.replace(/ \(Shared\)$/, '') : keyProviderName(id),
+      name: isGoogleAiPlan
+        ? GOOGLE_AI_PLAN_DISPLAY_NAME
+        : row
+          ? row.name.replace(/ \(Shared\)$/, '')
+          : keyProviderName(id),
       from: shared
         ? 'Shared with the workspace'
-        : row?.auth?.active === 'chatgpt-subscription'
-          ? 'ChatGPT sign-in, counts against the ChatGPT plan'
-          : !remote && savedKeys.some((row) => row.provider === id)
-            ? 'Your saved API key'
-            : listed.credentials?.some((key) => key.provider === id && key.hubStored)
-              ? 'This computer’s own API key'
-              : id === 'opencode'
-                ? 'Comes with OpenCode'
-                : 'Set up on this computer',
+        : isGoogleAiPlan
+          ? 'Google AI Ultra sign-in via OpenCode'
+          : row?.auth?.active === 'chatgpt-subscription'
+            ? 'ChatGPT sign-in, counts against the ChatGPT plan'
+            : !remote && savedKeys.some((row) => row.provider === id)
+              ? 'Your saved API key'
+              : listed.credentials?.some((key) => key.provider === id && key.hubStored)
+                ? 'This computer’s own API key'
+                : id === 'opencode'
+                  ? 'Comes with OpenCode'
+                  : 'Set up on this computer',
       models: group,
       problem:
         shared && group.length === 0

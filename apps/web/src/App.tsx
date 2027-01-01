@@ -42,6 +42,7 @@ import { clearDrafts } from './drafts.js'
 import type { CreateDeviceInput } from './api.js'
 import { useConnectionRecovery, type HubConnectionStatus } from './connection-recovery.js'
 import { OPEN_SETTINGS_TAB_EVENT, type SettingsNavigationTarget } from './error-recovery.js'
+import { useAppOpenDeviceTerminal } from './use-open-device-terminal.js'
 import { getFreshDeviceHealth } from './remote-access-api.js'
 import {
   installDesktopUpdate,
@@ -840,6 +841,7 @@ export function App() {
     window.addEventListener('morehelm:use-subscription', handleUseSubscription)
     return () => window.removeEventListener('morehelm:use-subscription', handleUseSubscription)
   }, [])
+  useAppOpenDeviceTerminal({ enabled: Boolean(session && termsAccepted), runnableDevices, conversations, selectedConversation, onSelectConversation: (conv) => { setSelectedDeviceId(conv.deviceId); setSelectedConversationId(conv.id) }, onCreatedConversation: (created) => { setConversations((cur) => sortConversationsPinnedFirst([created, ...cur])); setSelectedDeviceId(created.deviceId); setSelectedConversationId(created.id); setUsageKey((k) => k + 1) }, onCloseSettings: () => { setPane(null); setNavOpen(false) }, onError: setDataError })
 
   // Handle actionable error-recovery Settings deep links dispatched by Chat or panes.
   const handleOpenSettingsEvent = useEffectEvent((event: Event) => {

@@ -11,6 +11,7 @@ export * from './prompts.js'
 export * from './model-facts.js'
 export * from './mcp-catalog.js'
 export * from './provider-presets.js'
+export * from './google-ai-plan.js'
 import type { ProviderModel } from './model-facts.js'
 
 export type Role = 'owner' | 'admin' | 'member'
@@ -690,6 +691,8 @@ export interface DeviceProviders {
    * must not read absence as "not connected".
    */
   chatgpt?: ChatGptSubscriptionStatus
+  /** Google AI Ultra (OpenCode) sign-in state; absent when unknown (see google-ai-plan.ts). */
+  googleAiPlan?: import('./google-ai-plan.js').GoogleAiPlanStatus
 }
 
 /**

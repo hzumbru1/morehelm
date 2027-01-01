@@ -90,6 +90,8 @@ import {
   chatGptStatusForProviders,
   chatGptSubscriptionStatus,
   detectLocalOpencodeAuth,
+  withGoogleAiPlan,
+  type OpencodeAuthIntegration,
 } from '../acp/auth-list.js'
 import {
   checkOpenTerminalAgentHealth,
@@ -245,17 +247,19 @@ async function withSharedModelProviders(
 }
 
 /** Attach credential statuses to a discovery body; a status failure never fails discovery. */
-async function withCredentialStatuses<T extends { deviceId: string }>(
+async function withCredentialStatuses<T extends { deviceId: string; providers: DeviceProvider[] }>(
   db: Db,
   orgId: string,
   body: T,
   modelIds: string[],
+  integrations: OpencodeAuthIntegration[] | null = null,
 ): Promise<T & { credentials: DeviceProviderCredentialStatus[] }> {
+  const enriched = withGoogleAiPlan(body, integrations)
   try {
     const credentials = await deviceCredentialStatuses(db, orgId, body.deviceId, modelIds)
-    return { ...body, credentials }
+    return { ...enriched, credentials }
   } catch {
-    return { ...body, credentials: [] }
+    return { ...enriched, credentials: [] }
   }
 }
 
@@ -391,8 +395,7 @@ export async function discoverDeviceProviders(
             ? { chatgpt: chatGptStatusForProviders(chatGptSubscriptionStatus(integrations), providers) }
             : {}),
         },
-        modelIds,
-      )
+        modelIds, integrations)
     } catch (err) {
       const integrations = await authPromise
       const localMerged = await withLocalProviders(db, actor.orgId, device.id, [], true)
@@ -417,8 +420,7 @@ export async function discoverDeviceProviders(
             ? { chatgpt: chatGptStatusForProviders(chatGptSubscriptionStatus(integrations), providers) }
             : {}),
         },
-        modelIds,
-      )
+        modelIds, integrations)
     }
   }
 

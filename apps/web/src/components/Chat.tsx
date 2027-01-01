@@ -179,6 +179,7 @@ import { ContextInspector } from './ContextInspector.js'
 import { downloadArtifactFile } from './InlineArtifactCard.js'
 import { MarkdownView } from './MarkdownView.js'
 import { SideChatPane } from './SideChatPane.js'
+import { useChatPendingTerminalLaunch } from '../use-open-device-terminal.js'
 import { TerminalPanel } from './Terminal.js'
 import { VoiceModeControls } from './VoiceModeControls.js'
 import {
@@ -908,6 +909,14 @@ export function Chat({
     setActiveTerm(null)
     setSideChatMounted(false)
   }, [workspaceOpen])
+  useChatPendingTerminalLaunch(device?.id, terminalAvailable, (command) => {
+    setCommandTerms((terms) => [
+      ...terms.filter((t) => t.id !== 'opencode-setup'),
+      { id: 'opencode-setup', name: 'OpenCode', run: Date.now(), input: `${command}\n` },
+    ])
+    setActiveTerm('opencode-setup')
+    openWorkspaceTab('terminal')
+  })
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
   const userClosedArtifactsRef = useRef(false)

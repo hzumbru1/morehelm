@@ -22,7 +22,13 @@ import {
   ndJsonStream,
   type SessionConfigSelectOption,
 } from '@agentclientprotocol/sdk'
-import type { DeviceProvider, DeviceProviders, ProviderModel } from '@morehelm/shared'
+import {
+  GOOGLE_AI_PLAN_DISPLAY_NAME,
+  GOOGLE_AI_PLAN_PROVIDER_ID,
+  type DeviceProvider,
+  type DeviceProviders,
+  type ProviderModel,
+} from '@morehelm/shared'
 import {
   resolveAcpCommand,
   spawnLocalAcpProcess,
@@ -184,7 +190,12 @@ export function groupModels(values: SessionConfigSelectOption[]): DeviceProvider
     // The advertised name is kept whole ("Anthropic / Claude Test"); only
     // the provider's display name is taken from its "Provider / " prefix.
     const name = typeof option.name === 'string' ? option.name : value
-    const providerName = name.includes(' / ') ? (name.split(' / ')[0] as string) : providerId
+    const providerName =
+      providerId === GOOGLE_AI_PLAN_PROVIDER_ID
+        ? GOOGLE_AI_PLAN_DISPLAY_NAME
+        : name.includes(' / ')
+          ? (name.split(' / ')[0] as string)
+          : providerId
     let group = byProvider.get(providerId)
     if (!group) {
       group = { name: providerName || providerId, models: [] }

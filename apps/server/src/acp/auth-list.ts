@@ -43,7 +43,13 @@ import { spawn } from 'node:child_process'
 import type {
   ChatGptSubscriptionStatus,
   DeviceProvider,
+  GoogleAiPlanStatus,
   ProviderAuthKind,
+} from '@morehelm/shared'
+import {
+  GOOGLE_AI_PLAN_DISPLAY_NAME,
+  GOOGLE_AI_PLAN_PROVIDER_ID,
+  isGoogleAiPlanModelId,
 } from '@morehelm/shared'
 import { buildAcpChildEnv, resolveAcpCommand, type ResolvedAcpCommand } from './acp.js'
 
@@ -306,4 +312,56 @@ export function applyDeviceAuth(
       auth: { kinds, active },
     }
   })
+}
+
+/** Count distinct `google-ai-plan/*` models advertised across discovery rows. */
+export function countGoogleAiPlanModels(providers: DeviceProvider[]): number {
+  const seen = new Set<string>()
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      if (isGoogleAiPlanModelId(model.id)) seen.add(model.id)
+    }
+  }
+  return seen.size
+}
+
+/**
+ * Structural Google AI Ultra (OpenCode) sign-in status for one device.
+ *
+ * Returns `{ signedIn: true, models }` when either the local OpenCode auth
+ * listing has a `google-ai-plan` OAuth connection OR discovery advertised any
+ * `google-ai-plan/*` models (which also works for remote devices). Returns
+ * `{ signedIn: false, models: 0 }` when the local auth listing was read and
+ * has no sign-in. Returns `undefined` when the hub could not check (remote
+ * device with no plan models, or local auth listing unavailable).
+ */
+export function googleAiPlanStatus(
+  integrations: OpencodeAuthIntegration[] | null,
+  providers: DeviceProvider[],
+): GoogleAiPlanStatus | undefined {
+  const models = countGoogleAiPlanModels(providers)
+  const entry = integrations?.find((integration) => integration.id === GOOGLE_AI_PLAN_PROVIDER_ID)
+  const authSignedIn = Boolean(entry?.methods.includes('oauth'))
+  if (authSignedIn || models > 0) return { signedIn: true, models }
+  if (integrations !== null) return { signedIn: false, models: 0 }
+  return undefined
+}
+
+/** Ensure any `google-ai-plan` provider row displays as "Google AI Ultra". */
+export function labelGoogleAiPlanProviders(providers: DeviceProvider[]): DeviceProvider[] {
+  return providers.map((provider) =>
+    provider.id === GOOGLE_AI_PLAN_PROVIDER_ID && provider.name !== GOOGLE_AI_PLAN_DISPLAY_NAME
+      ? { ...provider, name: GOOGLE_AI_PLAN_DISPLAY_NAME }
+      : provider,
+  )
+}
+
+/** Label `google-ai-plan` providers and attach structural `googleAiPlan` status. */
+export function withGoogleAiPlan<T extends { providers: DeviceProvider[] }>(
+  body: T,
+  integrations: OpencodeAuthIntegration[] | null = null,
+): T & { googleAiPlan?: GoogleAiPlanStatus } {
+  const providers = labelGoogleAiPlanProviders(body.providers)
+  const googleAiPlan = googleAiPlanStatus(integrations, providers)
+  return { ...body, providers, ...(googleAiPlan ? { googleAiPlan } : {}) }
 }
