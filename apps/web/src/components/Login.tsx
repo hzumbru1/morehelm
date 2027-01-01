@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { SessionUser } from '@morehelm/shared'
 import {
@@ -36,6 +36,7 @@ export function Login({ onAuthenticated, sessionNotice = '' }: LoginProps) {
   const [password, setPassword] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const [totpRequired, setTotpRequired] = useState(false)
+  const totpInputRef = useRef<HTMLInputElement>(null)
   const [oidcTotpChallenge, setOidcTotpChallenge] = useState(false)
   const [oidcTotpCode, setOidcTotpCode] = useState('')
   const [name, setName] = useState('')
@@ -240,7 +241,7 @@ export function Login({ onAuthenticated, sessionNotice = '' }: LoginProps) {
     try {
       const session =
         mode === 'login'
-          ? await login(trimmedEmail, password, totpRequired ? totpCode : undefined)
+          ? await login(trimmedEmail, password, totpCode.trim() || undefined)
           : await register(
               trimmedEmail,
               password,
@@ -252,6 +253,7 @@ export function Login({ onAuthenticated, sessionNotice = '' }: LoginProps) {
       const msg = errorMessage(err)
       if (msg.toLowerCase().includes('two-factor')) {
         setTotpRequired(true)
+        totpInputRef.current?.focus()
       }
       setError(msg)
     } finally {
@@ -496,16 +498,22 @@ export function Login({ onAuthenticated, sessionNotice = '' }: LoginProps) {
                 ) : null}
               </div>
 
-              {mode === 'login' && totpRequired ? (
+              {mode === 'login' ? (
                 <div className="field">
-                  <label htmlFor="login-totp">Authenticator or recovery code</label>
+                  <label htmlFor="login-totp">
+                    {totpRequired
+                      ? 'Authenticator or recovery code'
+                      : 'Two-factor code (if enabled)'}
+                  </label>
                   <input
+                    ref={totpInputRef}
                     id="login-totp"
                     type="text"
-                    inputMode="numeric"
                     autoComplete="one-time-code"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={totpCode}
-                    placeholder="123456"
+                    placeholder="6-digit code or recovery code"
                     onChange={(event) => setTotpCode(event.target.value)}
                   />
                 </div>
