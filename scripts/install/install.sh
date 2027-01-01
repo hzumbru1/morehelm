@@ -3602,11 +3602,16 @@ register_with_hub() {
     warn "not pairing: Open Terminal was not started. Start it, then paste the pairing string from the summary into the hub's Devices panel."
     return 0
   fi
-  local payload resp_file
+  # The body goes through a private file: other programs can read command-line arguments.
+  local payload payload_file resp_file claim_ok=0
+  payload_file="$TMP_DIR/pair-claim-request.json"
   resp_file="$TMP_DIR/pair-claim-response.json"
   if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
     payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)}"
-    if emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' -d "$payload" -o "$resp_file" 2>/dev/null; then
+    (umask 077 && printf '%s' "$payload" > "$payload_file")
+    emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" -o "$resp_file" 2>/dev/null && claim_ok=1
+    rm -f "$payload_file"
+    if [ "$claim_ok" -eq 1 ]; then
       local claimed_id claimed_tok node_exec
       node_exec="${NODE_BIN:-$(command -v node || true)}"
       claimed_id="$("$node_exec" -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(d.deviceId||""));' "$resp_file" 2>/dev/null || true)"
@@ -3625,7 +3630,10 @@ register_with_hub() {
     return 0
   fi
   payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
-  if emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' -d "$payload" >/dev/null 2>&1; then
+  (umask 077 && printf '%s' "$payload" > "$payload_file")
+  emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" >/dev/null 2>&1 && claim_ok=1
+  rm -f "$payload_file"
+  if [ "$claim_ok" -eq 1 ]; then
     PAIRED=1
     log "Paired with $PAIR_HUB_URL — this device now appears in the hub's Devices panel as \"$(node_display_name)\"."
   else

@@ -741,7 +741,7 @@ test('install.sh sends sandbox metadata in /api/pair/claim, pairing_string, and 
     [
       '#!/bin/sh',
       'while [ "$#" -gt 0 ]; do',
-      '  if [ "$1" = "-d" ]; then printf "%s" "$2" > "$TEST_CLAIM_OUT"; shift 2; continue; fi',
+      '  if [ "$1" = "--data-binary" ]; then cat "${2#@}" > "$TEST_CLAIM_OUT"; shift 2; continue; fi',
       '  shift',
       'done',
       'exit 0',
