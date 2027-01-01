@@ -81,6 +81,7 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
       assert.equal(isAllowedLoopbackModelRequest(port, '/api/tags', 'GET'), true)
       assert.equal(isAllowedLoopbackModelRequest(port, '/api/show', 'POST'), true)
       assert.equal(isAllowedLoopbackModelRequest(port, '/api/capabilities', 'GET'), true)
+      assert.equal(isAllowedLoopbackModelRequest(port, '/api/inference/loaded-models', 'GET'), true)
     }
     for (const badPort of [80, 443, 3000, 18080, 65535, 0, -1]) {
       assert.equal(isAllowedLoopbackModelRequest(badPort, '/v1/models', 'GET'), false)

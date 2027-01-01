@@ -74,7 +74,12 @@ export const NODE_TUNNEL_OUTDATED_MESSAGE =
   "Update this computer's MoreHelm tunnel: re-run the installer command"
 
 const LOOPBACK_MODEL_PORT_SET = new Set<number>(NODE_TUNNEL_LOOPBACK_MODEL_PORTS)
-const LOOPBACK_MODEL_EXACT_PATHS = new Set(['/api/tags', '/api/show', '/api/capabilities'])
+const LOOPBACK_MODEL_EXACT_PATHS = new Set([
+  '/api/tags',
+  '/api/show',
+  '/api/capabilities',
+  '/api/inference/loaded-models',
+])
 const LOOPBACK_MODEL_METHODS = new Set(['GET', 'POST', 'HEAD'])
 
 export function isLoopbackModelPort(port: unknown): port is LoopbackModelPort {
@@ -88,7 +93,7 @@ export function isAllowedLoopbackModelMethod(method: string): boolean {
 /**
  * Strict path allowlist for the loopback model channel:
  * - `/v1/...` (query string permitted)
- * - exact `/api/tags`, `/api/show`, `/api/capabilities` (no query string)
+ * - exactly one of LOOPBACK_MODEL_EXACT_PATHS (no query string)
  * Rejects scheme/host, `//`, `\`, control chars, `.` / `..`, and percent-encoded
  * dots/slashes/NUL (`%2e`, `%2f`, `%5c`, `%00`).
  */

@@ -47,7 +47,12 @@ function resolveLoopbackModelOrigin(port) {
       return null
   }
 }
-const LOOPBACK_MODEL_EXACT_PATHS = new Set(['/api/tags', '/api/show', '/api/capabilities'])
+const LOOPBACK_MODEL_EXACT_PATHS = new Set([
+  '/api/tags',
+  '/api/show',
+  '/api/capabilities',
+  '/api/inference/loaded-models',
+])
 const LOOPBACK_MODEL_METHODS = new Set(['GET', 'POST', 'HEAD'])
 export const DEFAULT_BACKOFF_MS = Object.freeze([1000, 2000, 5000, 10000, 30000])
 export const DEFAULT_PAUSED_BACKOFF_MS = Object.freeze([30000, 60000])
@@ -226,7 +231,7 @@ export function isSafeLocalPath(rawPath) {
 /**
  * Strict allowlist for the loopback model channel: port in LOOPBACK_MODEL_PORTS,
  * method GET/POST/HEAD, and path `/v1/...` (query allowed) or exactly
- * `/api/tags`, `/api/show`, `/api/capabilities`. Encoded dots/separators are refused.
+ * one of LOOPBACK_MODEL_EXACT_PATHS. Encoded dots/separators are refused.
  */
 export function isAllowedLoopbackModelRequest(port, rawPath, method = 'GET') {
   if (!Number.isInteger(port) || !LOOPBACK_MODEL_PORT_SET.has(port)) return false

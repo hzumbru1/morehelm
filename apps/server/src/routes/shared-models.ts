@@ -84,8 +84,11 @@ import {
   streamPinnedUpstreamResponse,
   streamTunneledUpstreamResponse,
 } from './shared-models-upstream.js'
+import { OpenTerminalRequestError } from '../device/open-terminal.js'
 import type { NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import {
+  type TunnelProxyTarget,
+  fetchJsonViaTunnel,
   SourceDeviceOfflineError,
   createNodeTunnelSharedModelClient,
   discoverModelsViaTunnel,
@@ -110,6 +113,14 @@ const PROXY_STREAM_TIMEOUT_MS = 10 * 60_000
 const PROXY_MODELS_TIMEOUT_MS = 15_000
 const UNSLOTH_PREFLIGHT_TIMEOUT_MS = 2_000
 const UNSLOTH_PREFLIGHT_MAX_BYTES = 1024 * 1024
+/** A tunnel crosses the internet twice, so it gets longer than a server on the same network. */
+const UNSLOTH_TUNNEL_PREFLIGHT_TIMEOUT_MS = 8_000
+
+type UnslothPreflightPath = '/api/inference/loaded-models' | '/v1/models'
+interface UnslothPreflightAnswer {
+  status: number
+  body: Record<string, unknown> | null
+}
 
 
 export interface SharedModelRouteOptions {
@@ -366,7 +377,7 @@ export function registerSharedModelRoutes(
     url: string,
     validated: ValidatedOutboundUrl,
     apiKey: string | null,
-  ): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  ): Promise<UnslothPreflightAnswer> {
     if (new URL(url).origin !== validated.url.origin) {
       throw new SsrfBlockedError('shared model preflight left the entered origin')
     }
@@ -410,28 +421,62 @@ export function registerSharedModelRoutes(
     }
   }
 
+  async function fetchTunneledUnslothPreflightJson(
+    target: TunnelProxyTarget,
+    pathname: UnslothPreflightPath,
+    apiKey: string | null,
+  ): Promise<UnslothPreflightAnswer> {
+    try {
+      const { status, body } = await fetchJsonViaTunnel({
+        tunnelClient,
+        target,
+        pathname,
+        apiKey,
+        timeoutMs: UNSLOTH_TUNNEL_PREFLIGHT_TIMEOUT_MS,
+      })
+      return {
+        status,
+        body:
+          body !== null && typeof body === 'object' && !Array.isArray(body)
+            ? (body as Record<string, unknown>)
+            : null,
+      }
+    } catch (err) {
+      // A connector from before this path was allowed refuses it; the catalog still answers.
+      if (err instanceof OpenTerminalRequestError && err.causeCode === 'BAD_PATH') {
+        return { status: 404, body: null }
+      }
+      throw err
+    }
+  }
+
+  function sendUnslothModelNotLoaded(
+    reply: FastifyReply,
+    requestedModel: string | undefined,
+    preflight: { otherModelsLoaded: boolean },
+  ) {
+    return reply
+      .code(400)
+      .header('cache-control', 'no-store')
+      .send(unslothModelNotLoadedErrorBody(requestedModel, preflight.otherModelsLoaded))
+  }
+
   /**
    * Non-loading preflight for Unsloth Studio endpoints before POSTing a prompt:
    * checks `GET /api/inference/loaded-models` (zero disk scan, instant) and
    * falls back to `GET /v1/models` so background runs never silently respawn an
    * ejected model into VRAM while still allowing loaded local models and
-   * forwarded connected cloud models.
+   * forwarded connected cloud models. `getJson` reads a path on the model
+   * server, directly or through the source device's tunnel.
    */
   async function checkUnslothModelLoaded(
-    row: OrgSharedModelRow,
-    validated: ValidatedOutboundUrl,
-    apiKey: string | null,
+    getJson: (path: UnslothPreflightPath) => Promise<UnslothPreflightAnswer>,
     requestedModel?: string,
   ): Promise<{ ok: true } | { ok: false; otherModelsLoaded: boolean }> {
-    const origin = localProviderOrigin(row.base_url)
     let loadedModelsConfirmedEmpty = false
     let otherModelsLoaded = false
 
-    const loadedRes = await fetchUnslothPreflightJson(
-      `${origin}/api/inference/loaded-models`,
-      validated,
-      apiKey,
-    )
+    const loadedRes = await getJson('/api/inference/loaded-models')
     if (loadedRes.status === 502 || loadedRes.status === 503) {
       throw new SharedModelUpstreamStatusError(loadedRes.status)
     }
@@ -446,11 +491,7 @@ export function registerSharedModelRoutes(
       }
     }
 
-    const catalogRes = await fetchUnslothPreflightJson(
-      `${localProviderOpenAiBaseUrl(row.base_url)}/models`,
-      validated,
-      apiKey,
-    )
+    const catalogRes = await getJson('/v1/models')
     if (catalogRes.status === 502 || catalogRes.status === 503) {
       throw new SharedModelUpstreamStatusError(catalogRes.status)
     }
@@ -1124,6 +1165,13 @@ export function registerSharedModelRoutes(
         if (method === 'POST') {
           tunnelHeaders['content-type'] = 'application/json'
         }
+        if (method === 'POST' && row.kind === 'unsloth') {
+          const preflight = await checkUnslothModelLoaded(
+            (pathname) => fetchTunneledUnslothPreflightJson(tunnelTarget, pathname, apiKey),
+            requestedModel,
+          )
+          if (!preflight.ok) return sendUnslothModelNotLoaded(reply, requestedModel, preflight)
+        }
         await streamTunneledUpstreamResponse({
           tunnelClient,
           target: tunnelTarget,
@@ -1151,13 +1199,18 @@ export function registerSharedModelRoutes(
       })
 
       if (method === 'POST' && row.kind === 'unsloth') {
-        const preflight = await checkUnslothModelLoaded(row, validated, apiKey, requestedModel)
-        if (!preflight.ok) {
-          return reply
-            .code(400)
-            .header('cache-control', 'no-store')
-            .send(unslothModelNotLoadedErrorBody(requestedModel, preflight.otherModelsLoaded))
-        }
+        const preflight = await checkUnslothModelLoaded(
+          (path) =>
+            fetchUnslothPreflightJson(
+              path === '/v1/models'
+                ? `${localProviderOpenAiBaseUrl(row.base_url)}/models`
+                : `${localProviderOrigin(row.base_url)}${path}`,
+              validated,
+              apiKey,
+            ),
+          requestedModel,
+        )
+        if (!preflight.ok) return sendUnslothModelNotLoaded(reply, requestedModel, preflight)
       }
 
       const upstreamHeaders: Record<string, string> = {
@@ -1237,7 +1290,8 @@ export function registerSharedModelRoutes(
       return reply
     } catch (err) {
       if (reply.raw.headersSent) {
-        if (!reply.raw.writableEnded) reply.raw.end()
+        // Ending the response normally would pass a cut-off reply off as a complete one.
+        if (!reply.raw.writableEnded) reply.raw.destroy()
         return reply
       }
       if (err instanceof SourceDeviceOfflineError) {

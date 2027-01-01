@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { safeHttpUrl } from '@morehelm/shared'
 import { ensureCsrfToken } from '../api.js'
+import { pollDeviceFlow, type DeviceFlowPoll } from '../device-flow-poll.js'
 import { Banner, Button, Dialog, Icon, Input } from '../ui/index.js'
 import { CopyButton } from './CopyButton.js'
 
@@ -80,14 +81,10 @@ export async function startGitHubDeviceFlowApi(
   }
 }
 
-async function pollDeviceFlow(
-  appId: string,
-  flowId: string,
-): Promise<{ status: 'pending' | 'connected' | 'denied' | 'expired'; interval?: number }> {
-  const csrf = await ensureCsrfToken().catch(() => '')
-  const res = await fetch(
-    `/api/oauth-connectors/apps/${encodeURIComponent(appId)}/device/poll`,
-    {
+function requestDevicePoll(appId: string, flowId: string): Promise<DeviceFlowPoll> {
+  return pollDeviceFlow(async () => {
+    const csrf = await ensureCsrfToken().catch(() => '')
+    return fetch(`/api/oauth-connectors/apps/${encodeURIComponent(appId)}/device/poll`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -96,18 +93,8 @@ async function pollDeviceFlow(
         ...(csrf ? { 'x-csrf-token': csrf } : {}),
       },
       body: JSON.stringify({ flowId }),
-    },
-  )
-  const data = (await res.json().catch(() => ({}))) as {
-    status?: 'pending' | 'connected' | 'denied' | 'expired'
-    interval?: number
-    error?: string
-    message?: string
-  }
-  if (!res.ok) {
-    throw new Error(data.error ?? data.message ?? `Poll failed (${res.status})`)
-  }
-  return { status: data.status ?? 'pending', interval: data.interval }
+    })
+  })
 }
 
 export function GitHubDeviceFlowDialog({
@@ -132,7 +119,7 @@ export function GitHubDeviceFlowDialog({
 
     const tick = async () => {
       try {
-        const res = await pollDeviceFlow(flow.appId, flow.flowId)
+        const res = await requestDevicePoll(flow.appId, flow.flowId)
         if (cancelled) return
         if (res.status === 'connected') {
           onConnected()

@@ -56,7 +56,7 @@ describe('tunneled loopback model channel & telemetry', () => {
     for (const port of NODE_TUNNEL_LOOPBACK_MODEL_PORTS) {
       expect(isLoopbackModelPort(port)).toBe(true)
     }
-    for (const okPath of ['/v1/chat/completions', '/v1/models', '/api/tags', '/api/show', '/api/capabilities']) {
+    for (const okPath of ['/v1/chat/completions', '/v1/models', '/api/tags', '/api/show', '/api/capabilities', '/api/inference/loaded-models']) {
       expect(isAllowedLoopbackModelPath(okPath)).toBe(true)
     }
 

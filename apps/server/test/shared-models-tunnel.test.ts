@@ -540,4 +540,123 @@ describe('device-bound & tunneled org-shared models (schema v74)', () => {
       },
     })
   })
+
+  async function shareTunneledModel(
+    app: ReturnType<typeof buildApp>,
+    registry: ReturnType<typeof createSharedModelProxyRegistry>,
+    kind: 'unsloth' | 'custom',
+  ) {
+    const ctx = await seedWorkspace(app)
+    const sourceDeviceId = await insertTunnelDevice(ctx.orgId, ctx.ownerId)
+    const put = await app.inject({
+      method: 'PUT',
+      url: '/api/shared-models/studio',
+      headers: { cookie: ctx.ownerCookie },
+      payload: {
+        name: 'Studio',
+        kind,
+        sourceDeviceId,
+        sourcePort: 8888,
+        apiKey: 'studio-key',
+        models: ['qwen3-32b'],
+        visibility: 'all',
+        enabled: true,
+      },
+    })
+    expect(put.statusCode).toBe(200)
+    return registry.issueGrant({
+      orgId: ctx.orgId,
+      userId: ctx.memberId,
+      conversationId: 'conv_studio',
+      runId: 'run_studio',
+      slug: 'studio',
+      modelId: 'qwen3-32b',
+    })
+  }
+
+  const chatBody = { model: 'qwen3-32b', messages: [{ role: 'user', content: 'hi' }] }
+
+  it.each(['current', 'older'] as const)(
+    'never reloads an ejected Unsloth model through a tunnel (%s node client)',
+    async (client) => {
+      let loaded = false
+      const calls: string[] = []
+      const fakeTunnel: SharedModelTunnelClient = {
+        isConnected: () => true,
+        fetch: async (_deviceId, pathname, options) => {
+          calls.push(`${options.method ?? 'GET'} ${pathname}`)
+          expect(options.upstreamBearer).toBe('studio-key')
+          if (pathname === '/api/inference/loaded-models') {
+            // A node that has not been updated refuses a path it does not know.
+            if (client === 'older') {
+              throw new OpenTerminalRequestError('bad_request', 'not allowed', undefined, false, 'BAD_PATH')
+            }
+            return Response.json({ data: loaded ? [{ id: 'qwen3-32b' }] : [] })
+          }
+          if (pathname === '/v1/models') return Response.json({ data: [{ id: 'qwen3-32b', loaded }] })
+          return Response.json({ choices: [] })
+        },
+      }
+      const registry = createSharedModelProxyRegistry()
+      const app = buildApp(db, { sharedModelProxy: registry, sharedModelTunnelClient: fakeTunnel })
+      try {
+        const grant = await shareTunneledModel(app, registry, 'unsloth')
+        const ask = () =>
+          app.inject({
+            method: 'POST',
+            url: '/api/shared-models/studio/v1/chat/completions',
+            headers: { authorization: `Bearer ${grant.token}` },
+            payload: chatBody,
+          })
+
+        const ejected = await ask()
+        expect(ejected.statusCode).toBe(400)
+        expect(calls.filter((c) => c.startsWith('POST'))).toEqual([])
+
+        loaded = true
+        expect((await ask()).statusCode).toBe(200)
+        expect(calls.filter((c) => c.startsWith('POST'))).toEqual(['POST /v1/chat/completions'])
+      } finally {
+        await app.close()
+      }
+    },
+  )
+
+  it('breaks the connection when the model server dies mid-reply, so a cut reply never looks complete', async () => {
+    const fakeTunnel: SharedModelTunnelClient = {
+      isConnected: () => true,
+      fetch: async () => {
+        let sent = false
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (!sent) {
+                sent = true
+                controller.enqueue(new TextEncoder().encode('data: half\n\n'))
+                return
+              }
+              await new Promise((r) => setTimeout(r, 50))
+              controller.error(new Error('model server crashed'))
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      },
+    }
+    const registry = createSharedModelProxyRegistry()
+    const app = buildApp(db, { sharedModelProxy: registry, sharedModelTunnelClient: fakeTunnel })
+    try {
+      const grant = await shareTunneledModel(app, registry, 'custom')
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+      const res = await fetch(`${origin}/api/shared-models/studio/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(chatBody),
+      })
+      expect(res.status).toBe(200)
+      await expect(res.text()).rejects.toThrow()
+    } finally {
+      await app.close()
+    }
+  })
 })
