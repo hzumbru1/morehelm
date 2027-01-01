@@ -12,9 +12,12 @@ import {
   getSession,
   isRunnableDevice,
   listDevices,
+  listMcpServers,
   sendPrompt,
   uploadAttachment,
 } from '../api.js'
+import { defaultEnabledMcpNames } from '../composer-defaults.js'
+import { loadConnectedApps } from './composerTools.js'
 import {
   LAST_DEVICE_STORAGE_KEY,
   QUICK_ENTRY_CLOSE_PATH,
@@ -447,10 +450,21 @@ export function QuickEntry() {
       if (!pending) {
         // Send the default this window shows, so the chat cannot start with another.
         const sentModel = model || (harness === 'opencode' && providers?.chatDefault?.model)
+        const [orgMcps, connectedApps] = await Promise.all([
+          listMcpServers().catch(() => []),
+          loadConnectedApps().catch(() => []),
+        ])
+        const enabledMcpServers = defaultEnabledMcpNames(orgMcps, {
+          remoteDevice: targetDevice.kind === 'open-terminal',
+          opencode: harness === 'opencode',
+        })
+        const enabledConnectors = connectedApps.map((app) => app.key)
         const conversation = await createConversation({
           deviceId,
           harness,
           ...(sentModel ? { model: sentModel } : {}),
+          ...(enabledMcpServers.length > 0 ? { enabledMcpServers } : {}),
+          ...(enabledConnectors.length > 0 ? { enabledConnectors } : {}),
         })
         pending = { id: conversation.id, uploadedMap: new Map() }
         pendingConversationRef.current = pending

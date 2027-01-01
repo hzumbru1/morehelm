@@ -2029,6 +2029,32 @@ async function main() {
     await page.openNavPane('Chat')
     await auditView(page, '33-chat-mobile', results)
 
+    // Scroll up in the idle mobile chat and verify the "Jump to latest" button appears,
+    // passes contrast/overlap checks, and returns to the bottom when tapped.
+    await page.eval(`(() => {
+      const pane = document.querySelector('.chat-scroll')
+      if (!pane) throw new Error('.chat-scroll not found on mobile')
+      pane.scrollTop = pane.scrollHeight
+      pane.dispatchEvent(new Event('scroll'))
+    })()`)
+    await page.sleep(80)
+    await page.eval(`(() => {
+      const pane = document.querySelector('.chat-scroll')
+      if (!pane || pane.scrollHeight <= pane.clientHeight + 80) {
+        throw new Error('Mobile chat transcript did not overflow enough to test Jump to latest')
+      }
+      pane.scrollTop = 0
+      pane.dispatchEvent(new Event('scroll'))
+    })()`)
+    await page.waitFor(`!!document.querySelector('.chat-jump button')`, 'mobile Jump to latest button')
+    await auditView(page, '33-chat-jump-to-latest-mobile', results)
+    await page.eval(`document.querySelector('.chat-jump button')?.click()`)
+    await page.waitFor(`(() => {
+      const pane = document.querySelector('.chat-scroll')
+      return !document.querySelector('.chat-jump button') && !!pane && (pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 64)
+    })()`, 'mobile Jump to latest scrolled back to bottom')
+    await page.sleep(100)
+
     // Switch to the opencode conversation on mobile 390x844 to audit "My Chrome" toggle + chip
     await page.ensureSidebarVisible()
     await page.clickText('.sidebar button', 'Investigate elevated P99 latency')

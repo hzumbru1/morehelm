@@ -612,11 +612,14 @@
   display: flex;
   justify-content: center;
   align-items: flex-end;
+  pointer-events: none;
 }
 
 .chat-jump > button {
   flex: none;
+  pointer-events: auto;
   margin-bottom: var(--space-3);
+  box-shadow: var(--shadow-popover);
 }
 
 .chat-scroll-inner {
@@ -7486,6 +7489,10 @@ button.search-hit:hover {
     padding: 14px max(14px, env(safe-area-inset-right)) 14px
       max(14px, env(safe-area-inset-left));
     gap: var(--space-4);
+  }
+
+  .chat-jump > button {
+    min-height: 38px;
   }
 
   .workspace-body,

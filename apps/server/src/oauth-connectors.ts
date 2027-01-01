@@ -37,6 +37,11 @@ const inFlightRefreshes = new Map<
  */
 let oauthRefreshEpoch = 0
 
+/** Read the current monotonic OAuth refresh/restore epoch. */
+export function getOAuthRefreshEpoch(): number {
+  return oauthRefreshEpoch
+}
+
 /** Cancel/invalidate all in-flight OAuth token refreshes and exchanges. */
 export function invalidateInFlightOAuthRefreshes(): void {
   oauthRefreshEpoch += 1

@@ -112,7 +112,9 @@ import {
   isWorkspaceMoreTab,
   restoredDraft,
   savedReplyArrived,
+  scrollPaneToBottom,
   shouldFollowOutput,
+  shouldShowJumpToLatest,
   withoutLastReply,
   withUnsavedPrompt,
   quoteIntoDraft,
@@ -1290,6 +1292,8 @@ export function Chat({
     const contextGen = contextFetchGenRef.current
     setMessages([])
     setLiveParts([])
+    setFollowOutput(true)
+    lastScrollTopRef.current = 0
     replyRef.current = EMPTY_REPLY_TIMELINE
     pendingReplyRef.current = null
     setPermission(null)
@@ -1896,7 +1900,7 @@ export function Chat({
     if (highlightMessageId || !pane || !followOutputRef.current) return
     // The reader may have scrolled since the last scroll event was delivered.
     if (!syncFollowOutput(pane)) return
-    bottomRef.current?.scrollIntoView({ block: 'end' })
+    pane.scrollTop = pane.scrollHeight
     lastScrollTopRef.current = pane.scrollTop
   }, [messages, liveParts, permission, computerApproval, highlightMessageId, pendingMemories, queuedPrompts])
 
@@ -4603,16 +4607,23 @@ export function Chat({
         <div ref={bottomRef} />
         </div>
       </div>
-      {!followingOutput && (running || permission || computerApproval) ? (
+      {shouldShowJumpToLatest({
+        following: followingOutput,
+        hasMessages: messages.length > 0 || liveParts.length > 0,
+        running,
+        needsApproval: Boolean(permission || computerApproval),
+      }) ? (
         <div className="chat-jump">
           <Button
             variant={permission || computerApproval ? 'primary' : 'secondary'}
             size="sm"
+            aria-label={permission || computerApproval ? 'Jump to approval prompt below' : 'Jump to latest message'}
             onClick={() => {
               setFollowOutput(true)
-              bottomRef.current?.scrollIntoView({ block: 'end' })
+              if (!scrollPaneToBottom(scrollRef.current, true)) bottomRef.current?.scrollIntoView({ block: 'end' })
             }}
           >
+            <Icon name="chevron-down" size={14} />
             {permission || computerApproval ? 'Approval needed below' : 'Jump to latest'}
           </Button>
         </div>

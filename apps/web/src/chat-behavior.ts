@@ -25,6 +25,27 @@ export function shouldFollowOutput(state: {
   return state.scrollTop < state.previousTop ? false : state.following
 }
 
+/** Whether the floating "Jump to latest" button should be shown above the composer. */
+export function shouldShowJumpToLatest(state: {
+  following: boolean
+  hasMessages: boolean
+  running: boolean
+  needsApproval: boolean
+}): boolean {
+  return !state.following && (state.hasMessages || state.running || state.needsApproval)
+}
+
+/** Scroll only the transcript container to its bottom without nudging ancestor viewports on mobile. */
+export function scrollPaneToBottom(
+  pane: { scrollTop: number; scrollHeight: number; scrollTo?: (opts: { top: number; behavior?: ScrollBehavior }) => void } | null,
+  smooth: boolean,
+): boolean {
+  if (!pane) return false
+  if (smooth && typeof pane.scrollTo === 'function') pane.scrollTo({ top: pane.scrollHeight, behavior: 'smooth' })
+  else pane.scrollTop = pane.scrollHeight
+  return true
+}
+
 /** What submitting the composer should do: send, explain that a run is active, or nothing. */
 export function composerSubmitAction(input: {
   text: string

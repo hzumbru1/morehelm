@@ -11,6 +11,14 @@ import {
   updateUserOrgSkillSettings,
 } from '../api.js'
 import type { ComposerConnectorItem, ComposerSkills } from './ComposerControls.js'
+import {
+  defaultEnabledMcpNames,
+  isHubHostedMcp,
+  isMcpServerAttachable,
+  mergeDefaultSelections,
+} from '../composer-defaults.js'
+
+export { defaultEnabledMcpNames, isHubHostedMcp, isMcpServerAttachable, mergeDefaultSelections }
 
 export interface ConnectedHubConnector {
   key: string
@@ -60,18 +68,21 @@ export function mcpToolRows(
   const deleted = enabled.filter((name) => !servers.some((srv) => srv.name === name))
   return [
     ...shown.map((srv) => {
+      const hubHosted = isHubHostedMcp(srv)
       const target = srv.type === 'local' ? (srv.command ?? []).join(' ') : (srv.url ?? '')
       return {
         id: `mcp:${srv.name}`,
         name: srv.displayName ?? srv.name,
-        description: remoteDevice
-          ? opencode
-            ? 'Managed on device (Settings → Apps & tools)'
-            : 'This agent uses the servers set up in its own program on that computer'
-          : `MCP server${target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''}`,
+        description: hubHosted
+          ? 'Hub-hosted MCP · available on all devices'
+          : remoteDevice
+            ? opencode
+              ? 'Managed on device (Settings → Apps & tools)'
+              : 'This agent uses the servers set up in its own program on that computer'
+            : `MCP server${target ? ` · ${target.length > 44 ? `${target.slice(0, 44)}…` : target}` : ''}`,
         enabled: enabled.includes(srv.name),
-        disabled: remoteDevice || !opencode,
-        unavailableReason: remoteDevice ? undefined : srv.hubLocalUnavailableReason,
+        disabled: hubHosted ? false : remoteDevice || !opencode,
+        unavailableReason: hubHosted || remoteDevice ? undefined : srv.hubLocalUnavailableReason,
       }
     }),
     ...deleted.map((name) => ({

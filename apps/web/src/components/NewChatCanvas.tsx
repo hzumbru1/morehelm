@@ -47,7 +47,7 @@ import { listingFor, skippedDefaultNote } from '../default-models.js'
 import { BrandMark } from './BrandMark'
 import { AtAutocompleteMenu, SlashAutocompleteMenu } from './ComposerAutocomplete.js'
 import { ComposerControls, type ComposerConnectorItem, type ComposerEffort } from './ComposerControls.js'
-import { loadConnectedApps, mcpToolRows, useSkillChoices, type ConnectedHubConnector } from './composerTools.js'
+import { defaultEnabledMcpNames, loadConnectedApps, mcpToolRows, mergeDefaultSelections, useSkillChoices, type ConnectedHubConnector } from './composerTools.js'
 import { ComposerSetup } from './ComposerSetup.js'
 import { DictationButton } from './DictationButton.js'
 import { FolderPickerModal } from './FolderPickerModal.js'
@@ -192,10 +192,12 @@ export function NewChatCanvas({
   const [orgSkills, setOrgSkills] = useState<OrgSkill[]>([])
   const [orgPlugins, setOrgPlugins] = useState<OrgPlugin[]>([])
   const [orgMcps, setOrgMcps] = useState<McpServer[]>([])
-  // Nothing is on until it is switched on here or in the chat.
+  // Enabled MCP servers and connected apps default ON for new chats; manual toggles stick.
   const [enabledMcps, setEnabledMcps] = useState<string[]>([])
   const [connectedApps, setConnectedApps] = useState<ConnectedHubConnector[]>([])
   const [enabledConnectors, setEnabledConnectors] = useState<string[]>([])
+  const touchedMcpsRef = useRef<Set<string>>(new Set())
+  const touchedConnectorsRef = useRef<Set<string>>(new Set())
   const [webSearch, setWebSearch] = useState<WebSearchSettingsView | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
   const [atIndex, setAtIndex] = useState(0)
@@ -232,7 +234,9 @@ export function NewChatCanvas({
   useEffect(() => {
     let active = true
     void loadConnectedApps().then((list) => {
-      if (active) setConnectedApps(list)
+      if (!active) return
+      setConnectedApps(list)
+      setEnabledConnectors((cur) => mergeDefaultSelections(cur, list.map((a) => a.key), touchedConnectorsRef.current))
     })
     getWebSearchSettings()
       .then((loaded) => {
@@ -420,10 +424,18 @@ export function NewChatCanvas({
   const toggled = (list: string[], key: string) =>
     list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
   const opencode = Boolean(activeDevice?.capabilities.harnesses.includes('opencode'))
+  const defaultMcps = useMemo(
+    () => defaultEnabledMcpNames(orgMcps, { remoteDevice: mcpRemoteDevice, opencode }),
+    [orgMcps, mcpRemoteDevice, opencode],
+  )
+  const attachableMcpSet = useMemo(() => new Set(defaultMcps), [defaultMcps])
+  useEffect(() => {
+    setEnabledMcps((cur) => mergeDefaultSelections(cur, defaultMcps, touchedMcpsRef.current, attachableMcpSet))
+  }, [defaultMcps, attachableMcpSet])
+  const selectedAttachableMcps = enabledMcps.filter((name) => attachableMcpSet.has(name))
   const webSearchConfigured = Boolean(webSearch && webSearch.provider !== 'disabled')
   const composerConnectors: ComposerConnectorItem[] = [
-    // A choice made for another computer is not sent with this one, so it must not show as on.
-    ...mcpToolRows(orgMcps, mcpRemoteDevice || !opencode ? [] : enabledMcps, {
+    ...mcpToolRows(orgMcps, selectedAttachableMcps, {
       remoteDevice: mcpRemoteDevice,
       opencode,
     }),
@@ -595,7 +607,7 @@ export function NewChatCanvas({
         ...(computerUse ? { computerUse: true } : {}),
         effort,
         ...(browserBridge && !ephemeral ? { browserBridge: true } : {}),
-        ...(enabledMcps.length > 0 && opencode && !mcpRemoteDevice ? { enabledMcpServers: enabledMcps } : {}),
+        ...(selectedAttachableMcps.length > 0 ? { enabledMcpServers: selectedAttachableMcps } : {}),
         ...(enabledConnectors.length > 0 ? { enabledConnectors } : {}),
         ephemeral,
         ...(worktree && branch && !ephemeral ? { worktree: true } : {}),
@@ -1020,8 +1032,15 @@ export function NewChatCanvas({
                         modeSettings.planMode ? 'Plan mode is on. MCP servers and app changes are paused.' : undefined
                       }
                       onToggleConnector={(id) => {
-                        if (id.startsWith('mcp:')) setEnabledMcps((on) => toggled(on, id.slice(4)))
-                        else setEnabledConnectors((on) => toggled(on, id.slice(10)))
+                        if (id.startsWith('mcp:')) {
+                          const name = id.slice(4)
+                          touchedMcpsRef.current.add(name)
+                          setEnabledMcps((on) => toggled(on, name))
+                        } else {
+                          const key = id.slice(10)
+                          touchedConnectorsRef.current.add(key)
+                          setEnabledConnectors((on) => toggled(on, key))
+                        }
                       }}
                       skills={skills}
                       computerUseAvailable={activeDevice.kind === 'open-terminal' && !ephemeral}
