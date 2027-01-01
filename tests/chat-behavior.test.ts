@@ -14,6 +14,7 @@ import {
   recallPrompt,
   isNearBottom,
   shouldFollowOutput,
+  shouldShowJumpToLatest,
   restoredDraft,
   savedReplyArrived,
   withoutLastReply,
@@ -47,6 +48,29 @@ test('scrolling up stops following even when output arrives in the same frame', 
 
 test('a transcript shorter than its pane counts as being at the bottom', () => {
   assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 400, clientHeight: 600 }), true)
+})
+
+test('jump to latest shows whenever scrolled up in an idle or active chat', () => {
+  assert.equal(
+    shouldShowJumpToLatest({ following: false, hasMessages: true, running: false, needsApproval: false }),
+    true,
+  )
+  assert.equal(
+    shouldShowJumpToLatest({ following: false, hasMessages: false, running: true, needsApproval: false }),
+    true,
+  )
+  assert.equal(
+    shouldShowJumpToLatest({ following: false, hasMessages: false, running: false, needsApproval: true }),
+    true,
+  )
+  assert.equal(
+    shouldShowJumpToLatest({ following: true, hasMessages: true, running: true, needsApproval: true }),
+    false,
+  )
+  assert.equal(
+    shouldShowJumpToLatest({ following: false, hasMessages: false, running: false, needsApproval: false }),
+    false,
+  )
 })
 
 test('submitting during a run is reported as busy instead of being dropped silently', () => {
