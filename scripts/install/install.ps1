@@ -76,6 +76,11 @@
     Hub base URL for pairing (node mode, with -PairCode), e.g.
     http://<hub-tailnet-ip>:8787.
 
+.PARAMETER JoinFile
+    Path to a morehelm-join.json (node mode). Supplies the hub address, an
+    enrollment key and optionally a Cloudflare Access token, in place of -Hub
+    and -PairCode. You are asked to confirm the hub unless -NonInteractive.
+
 .PARAMETER PairCode
     One-time pairing code from the hub's Devices panel (node mode). After
     installing, this node registers itself with the hub and appears in
@@ -159,6 +164,8 @@ param(
     [string]$Hub = '',
 
     [string]$PairCode = '',
+
+    [string]$JoinFile = '',
 
     [ValidateSet('auto', 'tunnel', 'direct')]
     [string]$Transport = 'auto',
@@ -2376,6 +2383,38 @@ function Invoke-Install {
         }
     }
 
+    # -JoinFile: hub address, enrollment key and optional Cloudflare Access token
+    # from a file. It decides which hub controls this computer, so check and ask.
+    $claimField = 'code'
+    if (-not [string]::IsNullOrWhiteSpace($JoinFile)) {
+        if ($isHub) { throw '-JoinFile only applies to -Mode node.' }
+        if ($PairCode) { throw 'Use either -JoinFile or -PairCode, not both.' }
+        try { $join = Get-Content -LiteralPath $JoinFile -Raw | ConvertFrom-Json } catch { throw "Could not read the join file: $JoinFile" }
+        if ($join.version -ne 1) { throw 'This is not a MoreHelm join file (version 1).' }
+        $joinKey = [string]$join.enrollmentKey
+        $joinHub = ([string]$join.hubUrl).TrimEnd('/')
+        if ($joinKey -cnotmatch '^mhe_[A-Za-z0-9_-]{43}$') { throw 'The join file has no valid enrollment key.' }
+        if ($joinHub -notmatch '^https?://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$') { throw 'The join file has no valid hub address.' }
+        if ($joinHub -match '^http://' -and $joinHub -notmatch '^http://(localhost|127\.0\.0\.1|\[::1\]|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|[A-Za-z0-9.-]+\.ts\.net)(:[0-9]+)?$') {
+            throw 'The join file''s hub must use https:// (plain http is only for this computer or a Tailscale address).'
+        }
+        if ($Hub -and $Hub.TrimEnd('/') -ne $joinHub) { throw '-Hub differs from the hub in the join file.' }
+        if ($join.cfAccessClientId -and $join.cfAccessClientSecret) {
+            $env:CF_ACCESS_CLIENT_ID = [string]$join.cfAccessClientId
+            $env:CF_ACCESS_CLIENT_SECRET = [string]$join.cfAccessClientSecret
+        }
+        if (-not $DryRun -and -not $NonInteractive) {
+            if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) {
+                throw "Cannot ask for confirmation here. Check that $joinHub is your hub, then add -NonInteractive."
+            }
+            $answer = Read-Host "Join this computer to $joinHub? Whoever runs that hub can run commands here. [y/N]"
+            if ($answer -notmatch '^(y|yes)$') { throw 'Not joining.' }
+        }
+        $script:Hub = $joinHub
+        $script:PairCode = $joinKey
+        $claimField = 'enrollmentKey'
+    }
+
     # Resolve node transport (auto | tunnel | direct).
     # The token only comes from the environment: other processes can read command-line arguments.
     # -TunnelToken stays declared so that using it gets this message, not a binding error.
@@ -3197,9 +3236,9 @@ function Invoke-Install {
             }
             try {
                 if ($isTunnelNode) {
-                    $claimBody = [ordered]@{ code = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
                 } else {
-                    $claimBody = [ordered]@{ code = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
                 }
                 $claimParams = @{
                     Method = 'Post'

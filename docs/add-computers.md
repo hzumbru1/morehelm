@@ -133,6 +133,29 @@ whoever holds it can add their own computer to your workspace, owned by you, and
 sees any work sent to that computer. Removing the creator or recovering their
 account revokes their keys. Keys are not included in backups.
 
+### The join file
+
+Put the key in a `morehelm-join.json` and give it to the installer:
+
+```json
+{ "version": 1, "hubUrl": "https://hub.example.com", "enrollmentKey": "mhe_..." }
+```
+
+Add `cfAccessClientId` and `cfAccessClientSecret` if the hub is behind
+Cloudflare Access.
+
+```sh
+bash install.sh --mode node --join-file morehelm-join.json
+```
+
+```powershell
+.\install.ps1 -Mode node -JoinFile morehelm-join.json
+```
+
+The installer shows the hub address and asks before joining. With
+`--non-interactive` / `-NonInteractive` it does not ask, so only use a file you
+made yourself. Delete the file when you are done with it.
+
 Accounts that sign in only through SSO must have signed in within the last
 10 minutes to create a key.
 

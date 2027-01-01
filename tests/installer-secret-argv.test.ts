@@ -37,7 +37,7 @@ describe('installers keep secrets out of command-line arguments', () => {
         'sandbox_policy_json() { echo "{}"; }; emit_cf_access_curl_config() { :; }',
         fn(sh, 'json_escape'),
         fn(sh, 'register_with_hub'),
-        `MODE=node; DRY_RUN=0; SERVICE_WARN=0; PAIRED=0; NODE_BIN=true; TMP_DIR='${dir}'`,
+        `MODE=node; DRY_RUN=0; SERVICE_WARN=0; PAIRED=0; NODE_BIN=true; CLAIM_FIELD=code; TMP_DIR='${dir}'`,
         `PAIR_HUB_URL=https://hub.example.com; DEVICE_URL=http://100.64.0.1:18080`,
         `PAIR_CODE=CODE-SECRET-1234; API_KEY=key-secret-5678; EFFECTIVE_TRANSPORT=${transport}`,
         'register_with_hub',

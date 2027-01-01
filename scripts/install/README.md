@@ -112,7 +112,10 @@ The same values can be set with environment variables:
 `MOREHELM_PORT`, `MOREHELM_PUBLIC_URL`, `MOREHELM_TERMINAL_BIND`,
 `MOREHELM_TERMINAL_PORT`.
 
-Secrets are read from the environment, never from command-line arguments:
+`--join-file PATH` (`-JoinFile PATH`) joins a node from a `morehelm-join.json`; see
+[add-computers.md](../../docs/add-computers.md#the-join-file).
+
+Secrets are read from the environment or a file, never from command-line arguments:
 `MOREHELM_TUNNEL_TOKEN` (both installers) and `MOREHELM_OPEN_TERMINAL_API_KEY`
 (`install.ps1`, to supply your own Open Terminal key).
 
