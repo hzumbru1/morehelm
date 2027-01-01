@@ -30,6 +30,7 @@ import {
 } from '@morehelm/shared'
 import {
   ALLOW_FOR_CHAT_OPTION_ID,
+  EFFORT_PROMPT_GUIDANCE,
   PROMPT_EFFORTS,
   PROMPT_RESPONSE_STYLES,
   EMPTY_REPLY_TIMELINE,
@@ -4510,7 +4511,7 @@ function parsePromptAttachmentIds(value: unknown): string[] {
 }
 
 /**
- * Validate the prompt's optional `effort` selector (`low` | `medium` | `high`).
+ * Validate the prompt's optional `effort` selector (`none` … `max`).
  * Absent (`undefined`) means no explicit override; any other non-matching value
  * is rejected with a 400.
  */
@@ -4537,13 +4538,6 @@ export function parsePromptResponseStyle(value: unknown): PromptResponseStyle | 
   return value
 }
 
-const PROMPT_EFFORT_GUIDANCE: Record<PromptEffort, string> = {
-  low: 'Reasoning effort: low — respond directly and efficiently without lengthy deliberation or unnecessary detours.',
-  medium:
-    'Reasoning effort: medium — use balanced reasoning, verify key steps, and provide a clear answer.',
-  high: 'Reasoning effort: high — think deeply and methodically, consider edge cases and trade-offs, and double-check your work before answering.',
-}
-
 const PROMPT_RESPONSE_STYLE_GUIDANCE: Record<Exclude<PromptResponseStyle, 'normal'>, string> = {
   concise:
     'Response style: concise — keep this reply brief, focused, and free of unnecessary filler.',
@@ -4561,7 +4555,7 @@ export function buildTurnDirectivesBlock(options: {
 }): string | null {
   const lines: string[] = []
   if (options.effort) {
-    lines.push(PROMPT_EFFORT_GUIDANCE[options.effort])
+    lines.push(EFFORT_PROMPT_GUIDANCE[options.effort])
   }
   if (options.responseStyle && options.responseStyle !== 'normal') {
     lines.push(PROMPT_RESPONSE_STYLE_GUIDANCE[options.responseStyle])

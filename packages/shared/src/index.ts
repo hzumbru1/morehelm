@@ -1678,16 +1678,7 @@ export interface VoiceCapabilities {
   defaultVoice?: string
 }
 
-/* ------------------------------ per-message effort & response style ------ */
-
-/** Per-message thinking / reasoning effort selector for chat prompts. */
-export type PromptEffort = 'low' | 'medium' | 'high'
-
-export const PROMPT_EFFORTS: readonly PromptEffort[] = ['low', 'medium', 'high'] as const
-
-export function isPromptEffort(value: unknown): value is PromptEffort {
-  return typeof value === 'string' && (PROMPT_EFFORTS as readonly string[]).includes(value)
-}
+/* ------------------------------ per-message response style --------------- */
 
 /**
  * Per-message response style override for chat prompts (distinct from the
@@ -2245,3 +2236,4 @@ export * from './message-parts.js'
 export * from './memory-fences.js'
 export * from './next-prompts.js'
 export * from './model-policy.js'
+export * from './effort.js'

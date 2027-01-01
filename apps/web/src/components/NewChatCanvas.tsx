@@ -43,6 +43,7 @@ import {
 } from '../api.js'
 import type { SavedAssistant } from '../api.js'
 import { composerModeSettings, composerModeState } from '../composer-mode.js'
+import { usePersistedEffort } from '../composer-effort.js'
 import { listingFor, skippedDefaultNote } from '../default-models.js'
 import { BrandMark } from './BrandMark'
 import { AtAutocompleteMenu, SlashAutocompleteMenu } from './ComposerAutocomplete.js'
@@ -158,7 +159,7 @@ export function NewChatCanvas({
   const [projectId, setProjectId] = useState(initialProjectId ?? '')
   const [modeSettings, setModeSettings] = useState(ASK_FIRST)
   const [computerUse, setComputerUse] = useState(false)
-  const [effort, setEffort] = useState<ComposerEffort>('medium')
+  const [effort, setEffort] = usePersistedEffort()
   const [browserBridge, setBrowserBridge] = useState(false)
   const [browserBridgeStatus, setBrowserBridgeStatus] = useState<BrowserBridgeStatus | null>(null)
   const [ephemeral, setEphemeral] = useState(initialEphemeral)
