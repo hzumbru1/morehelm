@@ -1,7 +1,7 @@
 /**
  * GitHub OAuth 2.0 Device Authorization Grant (RFC 8628) tests.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
 import cookie from '@fastify/cookie'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'
@@ -197,6 +197,58 @@ describe('GitHub OAuth Device Flow', () => {
       else process.env.MOREHELM_ALLOW_PRIVATE_OAUTH = prevAllowPrivate
       if (prevEnvClient === undefined) delete process.env[GITHUB_DEVICE_CLIENT_ID_ENV]
       else process.env[GITHUB_DEVICE_CLIENT_ID_ENV] = prevEnvClient
+    }
+  })
+
+  it('people starting quick sign-in at once share one GitHub connector', async () => {
+    const env = {
+      [ALLOW_REGISTRATION_ENV]: 'true',
+      [INSTANCE_SECRET_KEY_ENV]: TEST_SECRET_KEY,
+      MOREHELM_ALLOW_PRIVATE_OAUTH: '1',
+      [GITHUB_DEVICE_CLIENT_ID_ENV]: 'Ov23liTestPublicClientId',
+    }
+    for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v)
+    resetRateLimits()
+    resetPendingOAuthDeviceFlows()
+    const fetchFn: typeof fetch = async () =>
+      Response.json({
+        device_code: 'dc', user_code: 'ABCD-1234',
+        verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5,
+      })
+    const db = await createTestDb()
+    // Hold every "is there one yet?" answer briefly, as a busy database would.
+    const get = db.get.bind(db)
+    db.get = (async (sql: string, params?: unknown[]) => {
+      const row = await get(sql, params)
+      if (sql.includes("provider = 'github' AND enabled = 1")) await new Promise((r) => setTimeout(r, 50))
+      return row
+    }) as typeof db.get
+    const app = Fastify()
+    await app.register(cookie)
+    registerAuthRoutes(app, db)
+    registerOAuthConnectorRoutes(app, db, { fetchFn, hubOrigin: 'https://hub.example.com' })
+    try {
+      const reg = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { email: 'owner@example.com', password: 'password1234', name: 'Owner' },
+      })
+      const session = String(reg.headers['set-cookie']).split(';')[0]!
+      const start = () =>
+        app.inject({
+          method: 'POST',
+          url: '/api/oauth-connectors/github/device/quick-start',
+          headers: { cookie: session },
+          payload: {},
+        })
+      const results = await Promise.all([start(), start(), start(), start()])
+      expect(results.map((r) => r.statusCode)).toEqual([200, 200, 200, 200])
+      expect(new Set(results.map((r) => (r.json() as { appId: string }).appId)).size).toBe(1)
+    } finally {
+      vi.unstubAllEnvs()
+      resetPendingOAuthDeviceFlows()
+      await app.close()
+      await db.close()
     }
   })
 
