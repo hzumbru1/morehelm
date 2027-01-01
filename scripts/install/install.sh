@@ -650,14 +650,8 @@ parse_args() {
         TUNNEL_DEVICE_ID="${1#--device-id=}"
         shift
         ;;
-      --tunnel-token)
-        need_value "$1" "${2:-}"
-        TUNNEL_TOKEN="$2"
-        shift 2
-        ;;
-      --tunnel-token=*)
-        TUNNEL_TOKEN="${1#--tunnel-token=}"
-        shift
+      --tunnel-token|--tunnel-token=*)
+        die "--tunnel-token is not accepted: other programs on this computer can read command-line arguments. Set the MOREHELM_TUNNEL_TOKEN environment variable instead."
         ;;
       --terminal-bind)
         need_value "$1" "${2:-}"
