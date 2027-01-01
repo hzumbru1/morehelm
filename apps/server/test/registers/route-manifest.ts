@@ -566,6 +566,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/oauth-connectors/callback', 'Session-bound OAuth callback exchanging an authorization code for sealed per-user tokens.'),
   session('DELETE', '/api/oauth-connectors/apps/:id/connection', 'Disconnect and delete the caller\'s own sealed OAuth tokens for an app.'),
   session('DELETE', '/api/oauth-connectors/apps/:id/connections/:userId', 'Disconnect and delete a member\'s sealed OAuth tokens for an org app; owners/admins only, disconnect-only (never reads tokens).', ['org-admin']),
+  // routes/oauth-device-flow.ts
+  session('POST', '/api/oauth-connectors/apps/:id/device/start', 'Start a GitHub OAuth 2.0 Device Flow (RFC 8628) bound to the signed-in caller; keeps device_code server-side.'),
+  session('POST', '/api/oauth-connectors/apps/:id/device/poll', 'Poll a caller-owned GitHub Device Flow session and seal tokens on approval.'),
+  session('POST', '/api/oauth-connectors/github/device/quick-start', 'Start GitHub Device Flow using an enabled GitHub app or hub MOREHELM_GITHUB_DEVICE_CLIENT_ID.'),
 
   // routes/pending-slices.ts
   session('GET', '/api/projects/:projectId/knowledge', 'Knowledge entries of a project the caller can use.'),
