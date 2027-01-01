@@ -62,6 +62,7 @@ import { createWorktreeSetupStore, type WorktreeSetupStore } from './git/worktre
 import type { PortScannerOptions } from './preview/port-scanner.js'
 import type { SourceControlHttpClient } from './source-control/index.js'
 import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/commit-message.js'
+import { registerDesktopSigninRoutes } from './routes/desktop-signin.js'
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerNodeTunnelRoutes } from './routes/node-tunnel.js'
 import { createNodeTunnelManager, type NodeTunnelManager } from './device/node-tunnel-manager.js'
@@ -519,6 +520,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       registerLegalAcceptanceGate(instance, db)
     }
     registerAuthRoutes(instance, db)
+    registerDesktopSigninRoutes(instance, db)
     registerAccountRoutes(instance, db)
     registerAuditRoutes(instance, db)
     // One run registry per hub process: chat registers live runs into it,

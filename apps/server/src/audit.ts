@@ -73,6 +73,7 @@ export const AUDIT_ACTIONS = {
   deviceDesktopAccess: 'device.desktop_access',
   deviceComputerUseApprovalRequested: 'device.computer_use_approval_requested',
   deviceComputerUseApprovalResolved: 'device.computer_use_approval_resolved',
+  desktopSignin: 'auth.desktop_signin',
   devicePairingMint: 'device.pairing_mint',
   devicePairingClaim: 'device.pairing_claim',
   deviceEnrollmentKeyCreate: 'device.enrollment_key_create',
