@@ -945,14 +945,14 @@ export function registerDeviceRoutes(
         const written = await db.run(
           `UPDATE devices
               SET name = $1,
-                  capabilities_json = CASE WHEN config_json IS NOT DISTINCT FROM $10 THEN $2 ELSE capabilities_json END,
+                  capabilities_json = CASE WHEN COALESCE(config_json, '') = COALESCE($10, '') THEN $2 ELSE capabilities_json END,
                   config_json = CASE WHEN $11 = 1 THEN $3 ELSE config_json END,
                   sandbox_mode = $4,
                   sandbox_backend = $5,
                   sandbox_network = $6,
                   sandbox_workspace_root = $7
-            WHERE id = $8 AND org_id = $9
-              AND ($11 = 0 OR config_json IS NOT DISTINCT FROM $10)`,
+            WHERE id = $8 AND org_id = $9 AND owner_user_id = $12
+              AND COALESCE(config_json, '') = CASE WHEN $11 = 1 THEN COALESCE($10, '') ELSE COALESCE(config_json, '') END`,
           [
             patch.name,
             capabilitiesJson,
@@ -965,6 +965,7 @@ export function registerDeviceRoutes(
             session.org.id,
             row.config_json,
             edited,
+            session.user.id,
           ],
         )
         if (written === 0) {
