@@ -149,6 +149,8 @@ SETUP_TOKEN=""
 SHOW_SETUP_TOKEN=0
 PAIR_HUB_URL=""
 PAIR_CODE=""
+CLAIM_FIELD="code"
+JOIN_FILE=""
 TRANSPORT="${MOREHELM_TRANSPORT:-auto}"
 EFFECTIVE_TRANSPORT="direct"
 TUNNEL_DEVICE_ID=""
@@ -486,6 +488,10 @@ Options:
                         fetched from it when they aren't next to this script,
                         which is what makes a piped install work without gh,
                         and with --pair-code this node also pairs with it.
+  --join-file PATH      Join with a morehelm-join.json (hub address, enrollment
+                        key, optional Cloudflare Access token) instead of
+                        --hub and --pair-code (node mode). You are asked to
+                        confirm the hub unless --non-interactive is set.
   --pair-code CODE      One-time pairing code from the hub's Devices panel
                         (node mode): after installing, this node registers
                         itself with the hub and appears in Devices — no form
@@ -531,6 +537,52 @@ Environment:
 The installer never runs sudo and never installs or configures Tailscale.
 See scripts/install/README.md for paths, service management and uninstall.
 USAGE
+}
+
+# One string value from the flat JSON in a join file. Every caller validates the result.
+join_field() {
+  tr -d '\r\n' < "$JOIN_FILE" | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p'
+}
+
+# --join-file: the hub address, enrollment key and optional Cloudflare Access
+# token come from a file, so none of them appear on a command line. A join file
+# decides which hub controls this computer, so the address is checked and shown.
+load_join_file() {
+  local hub key host cf_id cf_secret answer=""
+  [ "$MODE" = "node" ] || die "--join-file only applies to --mode node"
+  [ -z "$PAIR_CODE" ] || die "use either --join-file or --pair-code, not both"
+  [ -f "$JOIN_FILE" ] || die "join file not found: $JOIN_FILE"
+  tr -d '\r\n' < "$JOIN_FILE" | grep -Eq '"version"[[:space:]]*:[[:space:]]*1[[:space:]]*[,}]' || die "$JOIN_FILE is not a MoreHelm join file (version 1)"
+  hub="$(join_field hubUrl)"
+  key="$(join_field enrollmentKey)"
+  printf '%s' "$key" | grep -Eq '^mhe_[A-Za-z0-9_-]{43}$' || die "the join file has no valid enrollment key"
+  printf '%s' "$hub" | grep -Eq '^https?://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?/?$' || die "the join file has no valid hub address"
+  hub="${hub%/}"
+  case "$hub" in
+    http://*)
+      host="${hub#http://}"
+      host="${host%:*}"
+      printf '%s' "$host" | grep -Eq '^(localhost|127\.0\.0\.1|\[::1\]|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|[A-Za-z0-9.-]+\.ts\.net)$' || die "the join file's hub must use https:// (plain http is only for this computer or a Tailscale address)"
+      ;;
+  esac
+  [ -z "$PAIR_HUB_URL" ] || [ "${PAIR_HUB_URL%/}" = "$hub" ] || die "--hub differs from the hub in the join file"
+  cf_id="$(join_field cfAccessClientId)"
+  cf_secret="$(join_field cfAccessClientSecret)"
+  if [ -n "$cf_id" ] && [ -n "$cf_secret" ]; then
+    CF_ACCESS_CLIENT_ID="$cf_id"
+    CF_ACCESS_CLIENT_SECRET="$cf_secret"
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
+    printf 'Join this computer to %s? Whoever runs that hub can run commands here. [y/N] ' "$hub" >&2
+    { read -r answer </dev/tty; } 2>/dev/null || die "cannot ask for confirmation here; check the hub address above, then add --non-interactive"
+    case "$answer" in
+      y|Y|yes|YES) ;;
+      *) die "not joining" ;;
+    esac
+  fi
+  PAIR_HUB_URL="$hub"
+  PAIR_CODE="$key"
+  CLAIM_FIELD="enrollmentKey"
 }
 
 need_value() {
@@ -627,6 +679,15 @@ parse_args() {
         need_value "$1" "${2:-}"
         PAIR_CODE="$2"
         shift 2
+        ;;
+      --join-file)
+        need_value "$1" "${2:-}"
+        JOIN_FILE="$2"
+        shift 2
+        ;;
+      --join-file=*)
+        JOIN_FILE="${1#--join-file=}"
+        shift
         ;;
       --pair-code=*)
         PAIR_CODE="${1#--pair-code=}"
@@ -774,6 +835,7 @@ validate_args() {
     [ -n "$TUNNEL_DEVICE_ID" ] && [ -n "$TUNNEL_TOKEN" ] && [ -n "$PAIR_HUB_URL" ] || \
       die "--device-id and --tunnel-token must be passed together with --hub <hub base URL>"
   fi
+  [ -z "$JOIN_FILE" ] || load_join_file
   if [ -n "$PAIR_CODE" ]; then
     [ "$MODE" = "node" ] || die "--pair-code only applies to --mode node"
     [ -n "$PAIR_HUB_URL" ] || die "--pair-code needs --hub <hub base URL>"
@@ -3607,7 +3669,7 @@ register_with_hub() {
   payload_file="$TMP_DIR/pair-claim-request.json"
   resp_file="$TMP_DIR/pair-claim-response.json"
   if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
-    payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)}"
+    payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)}"
     (umask 077 && printf '%s' "$payload" > "$payload_file")
     emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" -o "$resp_file" 2>/dev/null && claim_ok=1
     rm -f "$payload_file"
@@ -3629,7 +3691,7 @@ register_with_hub() {
     warn "could not pair with $PAIR_HUB_URL in tunnel mode (unreachable from here, or the code expired)."
     return 0
   fi
-  payload="{\"code\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
+  payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
   (umask 077 && printf '%s' "$payload" > "$payload_file")
   emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" >/dev/null 2>&1 && claim_ok=1
   rm -f "$payload_file"
