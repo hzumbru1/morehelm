@@ -57,6 +57,7 @@ import {
   deleteOpenTerminalAgentSession,
   type OpenTerminalConfig,
 } from '../device/open-terminal.js'
+import { trackRemoteAgentDeletion } from '../device/tunnel-drain.js'
 
 export interface RemoteAcpOptions {
   /** Device connection settings (baseUrl + bearer <redacted>, in memory only). */
@@ -230,6 +231,7 @@ export const RemoteAcpProcess = {
       // The next run for this scope may create again only once this
       // delete has landed on the device.
       void deletion.then(releaseSession)
+      trackRemoteAgentDeletion(options.config.baseUrl, deletion)
       try {
         socket?.close()
       } catch {

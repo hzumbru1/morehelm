@@ -19,11 +19,9 @@ import {
 } from './node-tunnel-loopback.js'
 export type { NodeTunnelConnectionSummary, NodeTunnelManager, TunnelFetchOptions } from './node-tunnel-loopback.js'
 import {
-  NODE_TUNNEL_CHUNK_RAW_BYTES,
   NODE_TUNNEL_CLOSE_REPLACED,
   NODE_TUNNEL_MAX_INFLIGHT_HTTP,
   NODE_TUNNEL_MAX_OPEN_WS,
-  chunkBuffer,
   isSafeRelativeTunnelPath,
   parseNodeToHubFrame,
   type HubToNodeFrame,
@@ -36,6 +34,7 @@ import {
   type PendingHttpRequest,
   type TunnelConnectionState,
 } from './node-tunnel-stream.js'
+import { pumpRequestBody } from './node-tunnel-upload.js'
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000
@@ -130,11 +129,16 @@ export function createNodeTunnelManager(options?: {
   const connections = new Map<string, TunnelConnectionState>()
   const telemetry = new NodeTunnelTelemetryStore()
   let nextGeneration = 1
+  let admissionEpoch = 0
 
-  const sendFrame = (conn: TunnelConnectionState, frame: HubToNodeFrame): boolean => {
+  const sendFrame = (
+    conn: TunnelConnectionState,
+    frame: HubToNodeFrame,
+    onFlushed?: () => void,
+  ): boolean => {
     if (conn.socket.readyState !== WebSocket.OPEN) return false
     try {
-      conn.socket.send(JSON.stringify(frame))
+      conn.socket.send(JSON.stringify(frame), onFlushed && (() => onFlushed()))
       return true
     } catch {
       return false
@@ -245,6 +249,8 @@ export function createNodeTunnelManager(options?: {
       })
       return { generation }
     },
+
+    admissionEpoch: () => admissionEpoch,
 
     isConnected(deviceId) {
       const conn = connections.get(deviceId)
@@ -451,22 +457,14 @@ export function createNodeTunnelManager(options?: {
           return
         }
         if (hasBody && bodyBuf) {
-          for (const chunk of chunkBuffer(bodyBuf, NODE_TUNNEL_CHUNK_RAW_BYTES)) {
-            if (
-              !sendFrame(conn, {
-                type: 'http_req_chunk',
-                id: reqId,
-                dataBase64: chunk.toString('base64'),
-              })
-            ) {
-              failSend()
-              return
-            }
-          }
-          if (!sendFrame(conn, { type: 'http_req_end', id: reqId })) {
-            failSend()
-            return
-          }
+          void pumpRequestBody(
+            reqId,
+            bodyBuf,
+            () => conn.httpRequests.get(reqId) === pending,
+            (frame, onFlushed) => sendFrame(conn, frame, onFlushed),
+          ).then((sent) => {
+            if (!sent && conn.httpRequests.get(reqId) === pending) failSend()
+          })
         }
       })
     },
@@ -544,6 +542,7 @@ export function createNodeTunnelManager(options?: {
     },
 
     disconnectDevice(deviceId, closeCode = 1000, reason = 'disconnected') {
+      admissionEpoch += 1
       const conn = connections.get(deviceId)
       if (!conn) return false
       teardownConnection(conn, closeCode, reason, true)
@@ -551,6 +550,7 @@ export function createNodeTunnelManager(options?: {
     },
 
     disconnectUser(orgId, userId, closeCode = 4003, reason = 'member offboarded') {
+      admissionEpoch += 1
       let count = 0
       for (const conn of [...connections.values()]) {
         if (conn.orgId === orgId && conn.ownerUserId === userId) {
@@ -562,12 +562,14 @@ export function createNodeTunnelManager(options?: {
     },
 
     closeAllConnections(closeCode = 1001, reason = 'backup restore') {
+      admissionEpoch += 1
       for (const conn of [...connections.values()]) {
         teardownConnection(conn, closeCode, reason, true)
       }
     },
 
     disposeAll(closeCode = 1001, reason = 'shutdown') {
+      admissionEpoch += 1
       activeManagers.delete(manager)
       clearInterval(heartbeatTimer)
       for (const conn of [...connections.values()]) {

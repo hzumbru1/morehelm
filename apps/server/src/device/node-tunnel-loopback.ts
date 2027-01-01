@@ -39,6 +39,12 @@ export interface NodeTunnelManager {
     ownerUserId: string,
     socket: WebSocket,
   ): { generation: number }
+  /**
+   * Changes whenever a disconnect or drain runs, even with nothing connected.
+   * Read it before authorizing a pending socket and again right before
+   * {@link registerConnection}: a different value means the check may be stale.
+   */
+  admissionEpoch(): number
   isConnected(deviceId: string): boolean
   getCallbackProxyPort(deviceId: string): number | null
   getConnectionSummary(deviceId: string): NodeTunnelConnectionSummary | null

@@ -25,6 +25,7 @@ import {
   generateTunnelSecret,
   verifyTunnelSecret,
 } from '../device/node-tunnel-protocol.js'
+import { drainThenDisconnect } from '../device/tunnel-drain.js'
 import { OPEN_TERMINAL_DEVICE_CAPABILITIES } from './devices.js'
 
 export const NODE_TUNNEL_PATH = '/api/nodes/tunnel'
@@ -140,6 +141,19 @@ function readStoredTunnelConfig(raw: string | null): { transport: string; hash: 
   }
 }
 
+function closeTunnelAfterAgents(
+  deps: NodeTunnelRouteDeps,
+  orgId: string,
+  deviceId: string,
+  reason: string,
+): Promise<void> {
+  return drainThenDisconnect({
+    baseUrl: formatTunnelBaseUrl(deviceId),
+    work: async () => deps.disposeAcpForDevice?.(orgId, deviceId),
+    disconnect: () => deps.nodeTunnels.disconnectDevice(deviceId, NODE_TUNNEL_CLOSE_REVOKED, reason),
+  })
+}
+
 export function registerNodeTunnelRoutes(
   app: FastifyInstance,
   db: Db,
@@ -207,6 +221,7 @@ export function registerNodeTunnelRoutes(
             socket.close(1001, 'backup restore')
             return
           }
+          const admissionEpoch = deps.nodeTunnels.admissionEpoch()
           const verified = await verifyTunnelDeviceAccess(
             db,
             ctx.deviceId,
@@ -221,6 +236,12 @@ export function registerNodeTunnelRoutes(
           }
           if (verified.kind === 'close') {
             socket.close(verified.code, verified.reason)
+            return
+          }
+          if (deps.nodeTunnels.admissionEpoch() !== admissionEpoch) {
+            // Something was revoked or drained while the check ran. 1001 makes the node
+            // reconnect, and the fresh attempt is judged against the current state.
+            socket.close(1001, 'authorization changed; reconnect')
             return
           }
           deps.nodeTunnels.registerConnection(
@@ -293,8 +314,7 @@ export function registerNodeTunnelRoutes(
             session.user.id,
           ],
         )
-        deps.nodeTunnels.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'tunnel reconfigured')
-        await deps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
+        await closeTunnelAfterAgents(deps, session.org.id, row.id, 'tunnel reconfigured')
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,
@@ -340,8 +360,7 @@ export function registerNodeTunnelRoutes(
           `UPDATE devices SET config_json = $1 WHERE id = $2 AND org_id = $3 AND owner_user_id = $4`,
           [configJson, row.id, session.org.id, session.user.id],
         )
-        deps.nodeTunnels.disconnectDevice(row.id, NODE_TUNNEL_CLOSE_REVOKED, 'token rotated')
-        await deps.disposeAcpForDevice?.(session.org.id, row.id).catch(() => 0)
+        await closeTunnelAfterAgents(deps, session.org.id, row.id, 'token rotated')
         await writeAudit(db, {
           orgId: session.org.id,
           actorUserId: session.user.id,

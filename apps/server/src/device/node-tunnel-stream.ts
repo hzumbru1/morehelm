@@ -1,21 +1,16 @@
 /**
- * Virtual multiplexed WebSocket handle and frame dispatcher carried over a
- * node's outbound tunnel. Keeps `node-tunnel-manager.ts` focused on connection
+ * Frame dispatcher for a node's outbound tunnel. Keeps `node-tunnel-manager.ts` focused on connection
  * registry, heartbeat, and outbound dispatch cleanly under the 600-line budget.
  */
-import { EventEmitter } from 'node:events'
 import WebSocket, { type RawData } from 'ws'
 import { OpenTerminalRequestError } from './open-terminal.js'
 import {
-  NODE_TUNNEL_CHUNK_RAW_BYTES,
-  NODE_TUNNEL_MAX_WS_MESSAGE_BYTES,
   NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES,
-  chunkBuffer,
   type HubToNodeFrame,
   type NodeToHubFrame,
 } from './node-tunnel-protocol.js'
+import { VirtualTunnelWebSocket } from './node-tunnel-virtual-ws.js'
 
-const MAX_STREAM_OUTBOUND_BUFFERED_BYTES = 4 * 1024 * 1024
 const MAX_STREAM_RESPONSE_BUFFERED_BYTES = 8 * 1024 * 1024
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024
 
@@ -35,27 +30,6 @@ export function decodeWsRawMessage(raw: RawData): string | null {
   if (Buffer.isBuffer(raw)) return raw.toString('utf8')
   if (Array.isArray(raw)) return Buffer.concat(raw).toString('utf8')
   return Buffer.from(raw).toString('utf8')
-}
-
-export function chunkUtf8Text(
-  text: string,
-  maxBytes: number = NODE_TUNNEL_CHUNK_RAW_BYTES,
-): string[] {
-  const buf = Buffer.from(text, 'utf8')
-  if (buf.length <= maxBytes) return [text]
-  const out: string[] = []
-  let offset = 0
-  while (offset < buf.length) {
-    let end = Math.min(offset + maxBytes, buf.length)
-    if (end < buf.length) {
-      // Step back over UTF-8 continuation bytes (10xxxxxx) so every chunk ends on a code-point boundary.
-      while (end > offset && (buf[end]! & 0xc0) === 0x80) end -= 1
-    }
-    if (end === offset) end = Math.min(offset + maxBytes, buf.length)
-    out.push(buf.subarray(offset, end).toString('utf8'))
-    offset = end
-  }
-  return out
 }
 
 export interface PendingHttpRequest {
@@ -107,134 +81,10 @@ export interface TunnelConnectionState {
   wsStreams: Map<string, VirtualTunnelWebSocket>
 }
 
-export class VirtualTunnelWebSocket extends EventEmitter {
-  readyState: number = WebSocket.OPEN
-  private readonly rxChunks: Buffer[] = []
-  private rxBytes = 0
-  private rxBinary = false
-
-  constructor(
-    private readonly streamId: string,
-    private readonly sendToTunnel: (frame: HubToNodeFrame) => boolean,
-    private readonly getTunnelBufferedAmount: () => number,
-    private readonly onClosed: (id: string) => void,
-  ) {
-    super()
-  }
-
-  get bufferedAmount(): number {
-    return this.getTunnelBufferedAmount()
-  }
-
-  send(data: string | Buffer | ArrayBuffer | ArrayBufferView, cb?: (err?: Error) => void): void {
-    if (this.readyState !== WebSocket.OPEN) {
-      cb?.(new Error('tunnel stream is not open'))
-      return
-    }
-    if (this.getTunnelBufferedAmount() > MAX_STREAM_OUTBOUND_BUFFERED_BYTES) {
-      this.terminate()
-      cb?.(new Error('tunnel stream backpressure limit exceeded'))
-      return
-    }
-    const isBinary = typeof data !== 'string'
-    if (isBinary) {
-      const rawBuf = Buffer.isBuffer(data)
-        ? data
-        : ArrayBuffer.isView(data)
-          ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-          : Buffer.from(data)
-      const slices =
-        rawBuf.length === 0 ? [Buffer.alloc(0)] : chunkBuffer(rawBuf, NODE_TUNNEL_CHUNK_RAW_BYTES)
-      for (let i = 0; i < slices.length; i += 1) {
-        const ok = this.sendToTunnel({
-          type: 'ws_data',
-          id: this.streamId,
-          binary: true,
-          data: slices[i]!.toString('base64'),
-          fin: i === slices.length - 1,
-        })
-        if (!ok) {
-          this.handleRemoteClose(1006, 'tunnel disconnected')
-          cb?.(new Error('tunnel disconnected'))
-          return
-        }
-      }
-      cb?.()
-      return
-    }
-    const textSlices = chunkUtf8Text(data, NODE_TUNNEL_CHUNK_RAW_BYTES)
-    for (let i = 0; i < textSlices.length; i += 1) {
-      const ok = this.sendToTunnel({
-        type: 'ws_data',
-        id: this.streamId,
-        binary: false,
-        data: textSlices[i]!,
-        fin: i === textSlices.length - 1,
-      })
-      if (!ok) {
-        this.handleRemoteClose(1006, 'tunnel disconnected')
-        cb?.(new Error('tunnel disconnected'))
-        return
-      }
-    }
-    cb?.()
-  }
-
-  close(code = 1000, reason = ''): void {
-    if (this.readyState !== WebSocket.OPEN && this.readyState !== WebSocket.CONNECTING) return
-    this.readyState = WebSocket.CLOSING
-    this.sendToTunnel({
-      type: 'ws_close',
-      id: this.streamId,
-      code,
-      reason: String(reason).slice(0, 123),
-    })
-    this.finishClose(code, String(reason))
-  }
-
-  terminate(): void {
-    if (this.readyState === WebSocket.CLOSED) return
-    this.sendToTunnel({ type: 'ws_close', id: this.streamId, code: 1006, reason: 'terminated' })
-    this.finishClose(1006, 'terminated')
-  }
-
-  handleRemoteData(binary: boolean, data: string, fin: boolean): void {
-    if (this.readyState !== WebSocket.OPEN) return
-    if (this.rxChunks.length === 0) this.rxBinary = binary
-    const piece = binary ? Buffer.from(data, 'base64') : Buffer.from(data, 'utf8')
-    this.rxBytes += piece.length
-    if (this.rxBytes > NODE_TUNNEL_MAX_WS_MESSAGE_BYTES) {
-      this.rxChunks.length = 0
-      this.rxBytes = 0
-      this.close(1009, 'stream message too large')
-      return
-    }
-    this.rxChunks.push(piece)
-    if (!fin) return
-    const full = this.rxChunks.length === 1 ? this.rxChunks[0]! : Buffer.concat(this.rxChunks)
-    this.rxChunks.length = 0
-    this.rxBytes = 0
-    this.emit('message', full, this.rxBinary)
-  }
-
-  handleRemoteClose(code: number, reason: string): void {
-    this.finishClose(code, reason)
-  }
-
-  private finishClose(code: number, reason: string): void {
-    if (this.readyState === WebSocket.CLOSED) return
-    this.readyState = WebSocket.CLOSED
-    this.rxChunks.length = 0
-    this.rxBytes = 0
-    this.onClosed(this.streamId)
-    this.emit('close', code, Buffer.from(reason, 'utf8'))
-  }
-}
-
 export function dispatchNodeToHubFrame(
   conn: TunnelConnectionState,
   frame: NodeToHubFrame,
-  sendFrame: (c: TunnelConnectionState, f: HubToNodeFrame) => boolean,
+  sendFrame: (c: TunnelConnectionState, f: HubToNodeFrame, onFlushed?: () => void) => boolean,
   onTelemetryUpdate?: (c: TunnelConnectionState) => void,
 ): void {
   conn.lastActivityAt = Date.now()
@@ -483,8 +333,7 @@ export function dispatchNodeToHubFrame(
       conn.wsOpens.delete(frame.id)
       const vws = new VirtualTunnelWebSocket(
         frame.id,
-        (f) => sendFrame(conn, f),
-        () => conn.socket.bufferedAmount,
+        (f, onFlushed) => sendFrame(conn, f, onFlushed),
         (id) => conn.wsStreams.delete(id),
       )
       conn.wsStreams.set(frame.id, vws)
