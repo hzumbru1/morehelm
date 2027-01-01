@@ -2377,15 +2377,19 @@ function Invoke-Install {
     }
 
     # Resolve node transport (auto | tunnel | direct).
-    # Accept MOREHELM_TUNNEL_TOKEN from environment so one-liners avoid putting secrets in CLI argv.
-    if ([string]::IsNullOrWhiteSpace($TunnelToken) -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_TUNNEL_TOKEN)) {
+    # The token only comes from the environment: other processes can read command-line arguments.
+    # -TunnelToken stays declared so that using it gets this message, not a binding error.
+    if (-not [string]::IsNullOrWhiteSpace($TunnelToken)) {
+        throw '-TunnelToken is not accepted: other programs on this computer can read command-line arguments. Set the MOREHELM_TUNNEL_TOKEN environment variable instead.'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:MOREHELM_TUNNEL_TOKEN)) {
         $TunnelToken = $env:MOREHELM_TUNNEL_TOKEN.Trim()
     }
     $hasMigrationFlags = (-not [string]::IsNullOrWhiteSpace($DeviceId)) -or (-not [string]::IsNullOrWhiteSpace($TunnelToken))
     if ($hasMigrationFlags) {
-        if ($isHub) { throw '-DeviceId and -TunnelToken only apply to -Mode node.' }
+        if ($isHub) { throw '-DeviceId and MOREHELM_TUNNEL_TOKEN only apply to -Mode node.' }
         if ([string]::IsNullOrWhiteSpace($DeviceId) -or [string]::IsNullOrWhiteSpace($TunnelToken) -or [string]::IsNullOrWhiteSpace($Hub)) {
-            throw '-DeviceId and -TunnelToken (or MOREHELM_TUNNEL_TOKEN) must be supplied together with -Hub <hub base URL>.'
+            throw '-DeviceId and MOREHELM_TUNNEL_TOKEN must be supplied together with -Hub <hub base URL>.'
         }
     }
     $cfAccessClientId = if ($env:CF_ACCESS_CLIENT_ID) { $env:CF_ACCESS_CLIENT_ID.Trim() } else { '' }

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -89,7 +89,6 @@ describe('Outbound reverse-tunnel installers, service supervision, and asset ser
     execFileSync('bash', ['-n', shPath], { stdio: 'pipe' })
     assert.match(sh, /--transport\)/)
     assert.match(sh, /--device-id\)/)
-    assert.match(sh, /--tunnel-token\)/)
     assert.match(sh, /MOREHELM_TUNNEL_TOKEN/)
     assert.match(sh, /CF_ACCESS_CLIENT_ID/)
     assert.match(sh, /CF_ACCESS_CLIENT_SECRET/)
@@ -166,6 +165,31 @@ describe('Outbound reverse-tunnel installers, service supervision, and asset ser
           { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, NO_COLOR: '1' } },
         )
       })
+    }
+  })
+
+  it('installers refuse the tunnel token as a command-line argument', () => {
+    // argv is readable by other processes on the computer; MOREHELM_TUNNEL_TOKEN is not.
+    const ps1 = readRepo('scripts/install/install.ps1')
+    assert.match(ps1, /if \(-not \[string\]::IsNullOrWhiteSpace\(\$TunnelToken\)\) \{\s*throw '-TunnelToken is not accepted/)
+
+    if (process.platform === 'win32') return
+    const secret = 'argv-tunnel-token-do-not-print'
+    for (const flag of [['--tunnel-token', secret], [`--tunnel-token=${secret}`]]) {
+      const res = spawnSync(
+        'bash',
+        [
+          resolve(REPO, 'scripts/install/install.sh'),
+          '--mode', 'node', '--hub', 'https://hub.example.com',
+          '--transport', 'tunnel', '--device-id', 'dev-test-123456', '--dry-run',
+          ...flag,
+        ],
+        { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } },
+      )
+      const out = `${res.stdout}${res.stderr}`
+      assert.notEqual(res.status, 0, `${flag[0]} must be refused`)
+      assert.match(out, /MOREHELM_TUNNEL_TOKEN/)
+      assert.equal(out.includes(secret), false, 'the refusal must not echo the token')
     }
   })
 
