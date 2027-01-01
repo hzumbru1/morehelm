@@ -83,8 +83,8 @@
     string to paste into the Devices panel instead.
 
 .PARAMETER OpenTerminalApiKey
-    Use this Open Terminal API key instead of the stored/generated one. The
-    key is written to %USERPROFILE%\.morehelm\open-terminal.key.
+    Not accepted. Set MOREHELM_OPEN_TERMINAL_API_KEY to use your own key instead
+    of the stored/generated one. The key is written to %USERPROFILE%\.morehelm\open-terminal.key.
 
 .PARAMETER NodeInstall
     auto (default): reuse a suitable Node, otherwise the per-user zip when not
@@ -2830,10 +2830,15 @@ function Invoke-Install {
     # 7. Open Terminal API key (generated once, then reused).
     # ------------------------------------------------------------------
     Write-Step 'Preparing the Open Terminal API key'
+    # A supplied key only comes from the environment: other processes can read command-line arguments.
+    if ($OpenTerminalApiKey -ne '') {
+        throw '-OpenTerminalApiKey is not accepted: other programs on this computer can read command-line arguments. Set the MOREHELM_OPEN_TERMINAL_API_KEY environment variable instead.'
+    }
+    $suppliedApiKey = if ($env:MOREHELM_OPEN_TERMINAL_API_KEY) { $env:MOREHELM_OPEN_TERMINAL_API_KEY.Trim() } else { '' }
     $apiKey = $null
     if ($DryRun) {
-        if ($OpenTerminalApiKey -ne '') {
-            Write-Plan 'use the key supplied with -OpenTerminalApiKey'
+        if ($suppliedApiKey -ne '') {
+            Write-Plan 'use the key supplied with MOREHELM_OPEN_TERMINAL_API_KEY'
         } elseif (Test-Path -LiteralPath $keyPath) {
             Write-Plan "reuse the key stored in $keyPath"
         } else {
@@ -2841,12 +2846,12 @@ function Invoke-Install {
         }
     } else {
         New-Item -ItemType Directory -Force -Path $root | Out-Null
-        if ($OpenTerminalApiKey -ne '') {
-            $apiKey = $OpenTerminalApiKey.Trim()
+        if ($suppliedApiKey -ne '') {
+            $apiKey = $suppliedApiKey
             if ($apiKey -notmatch '^[A-Za-z0-9._~+/=-]{8,}$') {
-                throw 'The -OpenTerminalApiKey value is not a valid API key (use at least 8 URL-safe characters).'
+                throw 'The MOREHELM_OPEN_TERMINAL_API_KEY value is not a valid API key (use at least 8 URL-safe characters).'
             }
-            Write-Detail 'using the key supplied with -OpenTerminalApiKey'
+            Write-Detail 'using the key supplied with MOREHELM_OPEN_TERMINAL_API_KEY'
         } else {
             $apiKey = Read-ApiKey $keyPath
             if ($apiKey) {

@@ -112,6 +112,10 @@ The same values can be set with environment variables:
 `MOREHELM_PORT`, `MOREHELM_PUBLIC_URL`, `MOREHELM_TERMINAL_BIND`,
 `MOREHELM_TERMINAL_PORT`.
 
+Secrets are read from the environment, never from command-line arguments:
+`MOREHELM_TUNNEL_TOKEN` (both installers) and `MOREHELM_OPEN_TERMINAL_API_KEY`
+(`install.ps1`, to supply your own Open Terminal key).
+
 `install.ps1` (Windows):
 
 ```
@@ -123,7 +127,6 @@ The same values can be set with environment variables:
 -TerminalPort PORT          Open Terminal port (default 18080)
 -TerminalBind ADDR          Open Terminal bind (node: Tailscale IPv4 if found)
 -PublicUrl URL              public hub origin; persisted in protected hub.env
--OpenTerminalApiKey KEY     use this API key instead of the stored/generated one
 -NodeInstall auto|winget|zip  how to install Node when it is missing
 -AcceptAll                  check missing admin prerequisites (Git, Node.js via
                             winget, and Tailscale firewall rule) and run them in
