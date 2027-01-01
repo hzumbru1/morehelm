@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
+import { ClearOfEdges } from './safe-area.js'
 import { Tooltip } from './Tooltip.js'
 
 export interface PopoverProps {
@@ -51,16 +52,17 @@ export function Popover({
         triggerNode
       )}
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          side={side}
-          align={align}
-          sideOffset={sideOffset}
-          collisionPadding={collisionPadding}
-          aria-label={ariaLabel}
-          className={contentClasses}
-        >
-          {children}
-        </PopoverPrimitive.Content>
+        <ClearOfEdges gap={collisionPadding}>
+          <PopoverPrimitive.Content
+            side={side}
+            align={align}
+            sideOffset={sideOffset}
+            aria-label={ariaLabel}
+            className={contentClasses}
+          >
+            {children}
+          </PopoverPrimitive.Content>
+        </ClearOfEdges>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
   )

@@ -608,7 +608,9 @@
 
 .slides-present-overlay {
   position: fixed;
-  inset: 0;
+  inset: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  /* The scrim still reaches the screen edges. */
+  box-shadow: 0 0 0 100vmax var(--scrim);
   z-index: var(--z-modal);
   background: var(--scrim);
   display: flex;

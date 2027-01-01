@@ -20,7 +20,7 @@ body,
 }
 
 html {
-  /* Keep iOS from inflating text in landscape; safe-area insets are used in shell rules. */
+  /* Keep iOS from inflating text in landscape; safe-area insets are the --safe-* tokens. */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }

@@ -10,6 +10,7 @@
   height: 100%;
   /* Dynamic viewport height keeps the composer above the phone's browser chrome. */
   height: 100dvh;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 .shell {
@@ -27,7 +28,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--space-1);
-  padding: calc(8px + env(safe-area-inset-top)) 0 calc(8px + env(safe-area-inset-bottom));
+  padding: 8px 0;
   background: var(--layer-01);
   border-right: 1px solid var(--border);
   overflow-y: auto;
@@ -1608,6 +1609,7 @@ p.sidebar-project-chats {
 .auth-shell {
   height: 100%;
   height: 100dvh;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   display: flex;
   flex-direction: column;
 }
@@ -1625,10 +1627,10 @@ p.sidebar-project-chats {
   flex-wrap: wrap;
   gap: 10px;
   flex: none;
-  padding-top: calc(6px + env(safe-area-inset-top));
-  padding-right: max(14px, env(safe-area-inset-right));
+  padding-top: 6px;
+  padding-right: 14px;
   padding-bottom: 6px;
-  padding-left: max(14px, env(safe-area-inset-left));
+  padding-left: 14px;
   background: var(--layer-02);
   color: var(--text);
   border-bottom: 1px solid var(--border);
@@ -1652,10 +1654,10 @@ p.sidebar-project-chats {
   justify-content: center;
   gap: 8px;
   flex: none;
-  padding-top: calc(8px + env(safe-area-inset-top));
-  padding-right: max(14px, env(safe-area-inset-right));
+  padding-top: 8px;
+  padding-right: 14px;
   padding-bottom: 8px;
-  padding-left: max(14px, env(safe-area-inset-left));
+  padding-left: 14px;
   background: var(--warn-bg);
   color: var(--warn);
   border-bottom: 1px solid var(--warn-border);
@@ -1672,10 +1674,10 @@ p.sidebar-project-chats {
   justify-content: center;
   gap: 10px;
   flex: none;
-  padding-top: calc(8px + env(safe-area-inset-top));
-  padding-right: max(14px, env(safe-area-inset-right));
+  padding-top: 8px;
+  padding-right: 14px;
   padding-bottom: 8px;
-  padding-left: max(14px, env(safe-area-inset-left));
+  padding-left: 14px;
   background: var(--layer-01);
   color: var(--text);
   border-bottom: 1px solid var(--accent);
@@ -1994,7 +1996,7 @@ p.sidebar-project-chats {
 }
 
 .palette-dialog {
-  width: min(620px, calc(100vw - 2rem));
+  width: min(620px, var(--dialog-room));
 }
 
 .palette-body {
@@ -2718,7 +2720,7 @@ p.sidebar-project-chats {
     top: 0;
     bottom: 0;
     left: 0;
-    width: min(86vw, 310px);
+    width: min(86vw, calc(310px + var(--safe-left)));
     max-width: calc(100vw - 24px);
     z-index: var(--z-sidebar);
     transform: translateX(-110%);
@@ -2726,8 +2728,10 @@ p.sidebar-project-chats {
     transition: transform 0.22s ease, visibility 0.22s ease;
     border-right: 1px solid var(--border);
     border-bottom: 0;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
+    box-sizing: border-box;
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+    padding-left: var(--safe-left);
     box-shadow: 12px 0 40px rgba(0, 0, 0, 0.5);
   }
 
@@ -2766,8 +2770,8 @@ p.sidebar-project-chats {
   .drawer-header,
   .drawer-header.view-header {
     padding: 12px 14px;
-    padding-left: max(14px, env(safe-area-inset-left));
-    padding-right: max(14px, env(safe-area-inset-right));
+    padding-left: 14px;
+    padding-right: 14px;
     row-gap: 8px;
   }
 
@@ -2793,10 +2797,10 @@ p.sidebar-project-chats {
   }
 
   .auth-wrap {
-    padding-top: max(16px, env(safe-area-inset-top));
-    padding-right: max(16px, env(safe-area-inset-right));
-    padding-bottom: max(16px, env(safe-area-inset-bottom));
-    padding-left: max(16px, env(safe-area-inset-left));
+    padding-top: 16px;
+    padding-right: 16px;
+    padding-bottom: 16px;
+    padding-left: 16px;
   }
 
   .auth-card {

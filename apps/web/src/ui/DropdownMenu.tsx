@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
+import { ClearOfEdges } from './safe-area.js'
 
 export interface DropdownMenuProps {
   trigger: ReactNode
@@ -32,16 +33,17 @@ export function DropdownMenu({
     <DropdownMenuPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DropdownMenuPrimitive.Trigger asChild>{trigger}</DropdownMenuPrimitive.Trigger>
       <DropdownMenuPrimitive.Portal>
-        <DropdownMenuPrimitive.Content
-          side={side}
-          align={align}
-          sideOffset={sideOffset}
-          collisionPadding={collisionPadding}
-          aria-label={ariaLabel}
-          className={contentClasses}
-        >
-          {children}
-        </DropdownMenuPrimitive.Content>
+        <ClearOfEdges gap={collisionPadding}>
+          <DropdownMenuPrimitive.Content
+            side={side}
+            align={align}
+            sideOffset={sideOffset}
+            aria-label={ariaLabel}
+            className={contentClasses}
+          >
+            {children}
+          </DropdownMenuPrimitive.Content>
+        </ClearOfEdges>
       </DropdownMenuPrimitive.Portal>
     </DropdownMenuPrimitive.Root>
   )

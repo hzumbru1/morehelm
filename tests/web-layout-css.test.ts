@@ -356,3 +356,11 @@ test('softened precision radius scale tokens and key surfaces are wired in style
   assert.match(baseRule('.ui-menu-content'), /border-radius:\s*var\(--radius-md\)/, '.ui-menu-content must use --radius-md')
   assert.match(STYLES, /@keyframes\s+settings-search-target-pulse\b/, 'settings-search-target-pulse keyframe must exist for Settings search')
 })
+
+test('phone cameras and controls are kept clear in one place, on every edge', () => {
+  // Bars that each added their own inset left the chat top bar under the island, and nothing above 760px had any.
+  const uses = [...STYLES.matchAll(/env\(safe-area-inset-(\w+)/g)].map((m) => m[1]).sort()
+  assert.deepEqual(uses, ['bottom', 'left', 'right', 'top'], 'use the --safe-* tokens; .app already keeps its content inside them')
+  const everyEdge = /padding:\s*var\(--safe-top\) var\(--safe-right\) var\(--safe-bottom\) var\(--safe-left\)/
+  for (const shell of ['.app', '.auth-shell']) assert.match(baseRule(shell), everyEdge)
+})
