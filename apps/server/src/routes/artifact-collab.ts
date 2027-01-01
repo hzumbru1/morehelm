@@ -127,7 +127,9 @@ const WS_OPEN = 1
 const CLOSE_POLICY_VIOLATION = 1008
 const DEFAULT_REAUTH_CACHE_MS = 5_000
 const AUTH_REVOKED_MESSAGE = 'artifact collab session expired or revoked'
-const MAX_WS_FRAME_BYTES = MAX_RICH_ARTIFACT_CONTENT_LENGTH + 32_768
+const MAX_WS_FRAME_CHARS = MAX_RICH_ARTIFACT_CONTENT_LENGTH + 32_768
+/** Largest collab frame on the wire: a JavaScript character takes at most three UTF-8 bytes. */
+export const MAX_ARTIFACT_COLLAB_FRAME_BYTES = MAX_WS_FRAME_CHARS * 3
 const ASK_AI_TIMEOUT_MS = 90_000
 
 export type ArtifactAskAiRunner = (input: {
@@ -495,7 +497,7 @@ function parseAiEditCells(raw: unknown): ArtifactAiCellUpdate[] {
 
 function parseClientFrame(raw: unknown): ArtifactCollabClientFrame | null {
   const text = rawToString(raw)
-  if (text.length > MAX_WS_FRAME_BYTES) return null
+  if (text.length > MAX_WS_FRAME_CHARS) return null
   let parsed: unknown
   try {
     parsed = JSON.parse(text)

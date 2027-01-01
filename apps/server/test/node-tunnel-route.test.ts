@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { buildApp } from '../src/app.js'
 import { createDb, type Db } from '../src/db.js'
@@ -160,7 +160,7 @@ describe('GET /api/nodes/tunnel', () => {
       ok.ws.terminate()
     })
 
-    expect(nodeTunnels.isConnected(deviceId)).toBe(true)
+    await vi.waitFor(() => expect(nodeTunnels.isConnected(deviceId)).toBe(true), { timeout: 5_000 })
     ok.ws.send(
       JSON.stringify({
         type: 'hello',
@@ -243,7 +243,7 @@ describe('GET /api/nodes/tunnel', () => {
     if (termsRes.kind === 'closed') expect(termsRes.code).toBe(NODE_TUNNEL_CLOSE_PAUSED)
   })
 
-  it('enforces 2 MiB WS maxPayload, 30/min node.tunnel rate limit, and 503 during backup restore', async () => {
+  it('closes the tunnel on a frame over 2 MiB, enforces the 30/min node.tunnel rate limit, and 503 during backup restore', async () => {
     const db = await createDb(':memory:')
     const nodeTunnels = createNodeTunnelManager()
     const app = buildApp(db, { nodeTunnels, updatesDir: null, enforceLegalAcceptance: false })
@@ -255,8 +255,7 @@ describe('GET /api/nodes/tunnel', () => {
     const wsBase = address.replace(/^http/, 'ws')
     const { deviceId, tunnelToken } = await seedUserAndDevice(db)
 
-    // Review #5: ws server enforces 2 MiB maxPayload at the frame-header parser level (drops immediately with 1009/RST).
-    expect(app.websocketServer.options.maxPayload).toBe(NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES)
+    // The server-wide maxPayload also has to fit live-artifact frames, so the tunnel applies its own limit.
     const ok = await connectWs(`${wsBase}${NODE_TUNNEL_PATH}`, {
       'x-morehelm-device-id': deviceId,
       authorization: `Bearer ${tunnelToken}`,

@@ -65,7 +65,6 @@ import { registerCommitMessageRoute, type CommitMessageRunner } from './routes/c
 import { registerDeviceRoutes } from './routes/devices.js'
 import { registerNodeTunnelRoutes } from './routes/node-tunnel.js'
 import { createNodeTunnelManager, type NodeTunnelManager } from './device/node-tunnel-manager.js'
-import { NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } from './device/node-tunnel-protocol.js'
 import { drainThenDisconnect } from './device/tunnel-drain.js'
 import { registerLiveWorkShutdown } from './live-work-shutdown.js'
 import { registerDeviceGrantRoutes } from './routes/device-grants.js'
@@ -103,7 +102,7 @@ import { registerScreenshotHandoffRoutes } from './routes/screenshot-handoff.js'
 import { registerTranscribeRoutes } from './routes/transcribe.js'
 import { registerArtifactRoutes } from './routes/artifacts.js'
 import {
-  registerArtifactCollabRoutes,
+  MAX_ARTIFACT_COLLAB_FRAME_BYTES, registerArtifactCollabRoutes,
   type ArtifactAskAiRunner,
 } from './routes/artifact-collab.js'
 import { createArtifactCollabHub, type ArtifactCollabHub } from './artifact-collab.js'
@@ -461,7 +460,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // Plugins first: the websocket plugin's onRoute hook must exist before the
   // terminal route is added, so feature routes live in a later-scoped plugin.
   void app.register(cookie)
-  void app.register(websocket, { options: { maxPayload: NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES } })
+  // Sized for the largest route; the tunnel enforces its own smaller frame limit.
+  void app.register(websocket, { options: { maxPayload: MAX_ARTIFACT_COLLAB_FRAME_BYTES } })
   void app.register(rateLimit, {
     global: true,
     max: 10_000,

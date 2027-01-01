@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { buildApp } from '../src/app.js'
 import { createDb } from '../src/db.js'
@@ -301,7 +301,7 @@ describe('Outbound reverse-tunnel devices: pairing, migration, rotation, health,
       ws2.once('error', reject)
     })
     cleanups.push(async () => ws2.terminate())
-    expect(nodeTunnels.isConnected(deviceId)).toBe(true)
+    await vi.waitFor(() => expect(nodeTunnels.isConnected(deviceId)).toBe(true), { timeout: 5_000 })
 
     // Deleting the device drops ws2 with 4003.
     const close2 = new Promise<number>((resolve) => ws2.once('close', (code) => resolve(code)))

@@ -40,6 +40,11 @@ export class VirtualTunnelWebSocket extends EventEmitter {
   private rxBinary = false
   /** Bytes this stream has queued that have not left the shared tunnel socket yet. */
   private queuedBytes = 0
+  /**
+   * Events held until the opener, which resumes in a microtask, has attached its
+   * listeners: a node may send data or a close in the same tick as `ws_opened`.
+   */
+  private held: Array<() => void> | null = []
 
   constructor(
     private readonly streamId: string,
@@ -47,6 +52,11 @@ export class VirtualTunnelWebSocket extends EventEmitter {
     private readonly onClosed: (id: string) => void,
   ) {
     super()
+    setImmediate(() => {
+      const held = this.held ?? []
+      this.held = null
+      for (const deliver of held) deliver()
+    })
   }
 
   get bufferedAmount(): number {
@@ -139,7 +149,7 @@ export class VirtualTunnelWebSocket extends EventEmitter {
     const full = this.rxChunks.length === 1 ? this.rxChunks[0]! : Buffer.concat(this.rxChunks)
     this.rxChunks.length = 0
     this.rxBytes = 0
-    this.emit('message', full, this.rxBinary)
+    this.deliver('message', full, this.rxBinary)
   }
 
   handleRemoteClose(code: number, reason: string): void {
@@ -152,6 +162,11 @@ export class VirtualTunnelWebSocket extends EventEmitter {
     this.rxChunks.length = 0
     this.rxBytes = 0
     this.onClosed(this.streamId)
-    this.emit('close', code, Buffer.from(reason, 'utf8'))
+    this.deliver('close', code, Buffer.from(reason, 'utf8'))
+  }
+
+  private deliver(event: 'message' | 'close', ...args: unknown[]): void {
+    if (this.held) this.held.push(() => this.emit(event, ...args))
+    else this.emit(event, ...args)
   }
 }

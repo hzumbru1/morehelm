@@ -337,6 +337,7 @@ describe('per-stream resource bounds', () => {
     const { sock, id, stream } = await openStream()
     const messages: string[] = []
     stream.on('message', (data) => messages.push(data.toString()))
+    await new Promise((r) => setImmediate(r))
     for (let i = 0; i < 20_000; i += 1) sock.receive({ type: 'ws_data', id, binary: true, data: '', fin: false })
     expect(stream.readyState).toBe(WebSocket.OPEN)
     sock.receive({ type: 'ws_data', id, binary: false, data: 'he', fin: false })

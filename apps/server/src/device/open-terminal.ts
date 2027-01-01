@@ -1318,13 +1318,13 @@ export async function openOpenTerminalTerminal(
   }
 
   let closed = false
-  let exitEmitted = false
+  let exitCode: number | null = null
   const dataListeners = new Set<(data: string) => void>()
   const exitListeners = new Set<(code: number) => void>()
 
   const emitExit = (code: number): void => {
-    if (exitEmitted) return
-    exitEmitted = true
+    if (exitCode !== null) return
+    exitCode = code
     for (const listener of exitListeners) listener(code)
   }
 
@@ -1393,7 +1393,9 @@ export async function openOpenTerminalTerminal(
       dataListeners.add(listener)
     },
     onExit(listener) {
-      exitListeners.add(listener)
+      const code = exitCode
+      if (code !== null) queueMicrotask(() => listener(code))
+      else exitListeners.add(listener)
     },
   }
 }
