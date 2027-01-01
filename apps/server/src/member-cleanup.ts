@@ -144,6 +144,10 @@ export async function cleanupOrgMemberData(
     'DELETE FROM pairing_codes WHERE org_id = $1 AND created_by = $2 AND claimed_at IS NULL',
     [orgId, userId],
   )
+  await tx.run(
+    'UPDATE enrollment_keys SET revoked_at = $1 WHERE org_id = $2 AND created_by = $3 AND revoked_at IS NULL',
+    [now, orgId, userId],
+  )
   // Delivered copies of those credentials sit in the member's own
   // device config, and this cleanup is the one credential deletion
   // that can't resync them: the device is severed below and its

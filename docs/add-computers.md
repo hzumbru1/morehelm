@@ -115,6 +115,27 @@ hub URL. Over plain `http://` to a non-local host the installer warns you,
 since the templates cross the network in the clear and a tampered one
 decides what the installed service runs.
 
+## Add several machines with one key
+
+A **pairing code** joins one machine and lasts 10 minutes. An **enrollment key**
+joins several. For now it is an API; the Devices panel and the join file follow
+([#161](https://github.com/hzumbru1/morehelm/issues/161)).
+
+| Call | What it does |
+|---|---|
+| `POST /api/devices/enrollment-keys` | `{ name, password, totpCode?, expiresInHours?, maxUses? }` returns the key once. Defaults: 24 hours, 5 uses. Limits: 168 hours, 50 uses. |
+| `GET /api/devices/enrollment-keys` | Your keys (owners and admins see all), never the key itself. |
+| `DELETE /api/devices/enrollment-keys/:id` | Revokes the key. Machines it already added stay. |
+
+A machine claims with `POST /api/pair/claim`, sending `enrollmentKey` in place of
+`code`. Treat a key like a password: until it expires, is used up or is revoked,
+whoever holds it can add their own computer to your workspace, owned by you, and
+sees any work sent to that computer. Removing the creator or recovering their
+account revokes their keys. Keys are not included in backups.
+
+Accounts that sign in only through SSO must have signed in within the last
+10 minutes to create a key.
+
 ## macOS / Linux remote machine (manual)
 
 Clone the repository and run the node installer from the repository root:

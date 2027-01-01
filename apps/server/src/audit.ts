@@ -75,6 +75,8 @@ export const AUDIT_ACTIONS = {
   deviceComputerUseApprovalResolved: 'device.computer_use_approval_resolved',
   devicePairingMint: 'device.pairing_mint',
   devicePairingClaim: 'device.pairing_claim',
+  deviceEnrollmentKeyCreate: 'device.enrollment_key_create',
+  deviceEnrollmentKeyRevoke: 'device.enrollment_key_revoke',
   deviceTunnelConnect: 'device.tunnel.connect',
   deviceTunnelEnable: 'device.tunnel.enable',
   deviceTunnelRotate: 'device.tunnel.rotate',

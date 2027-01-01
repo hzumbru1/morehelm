@@ -193,6 +193,11 @@ export async function insertRecovery(
       [input.userId],
     )) ?? null
   await tx.run('DELETE FROM account_recoveries WHERE user_id = $1', [input.userId])
+  // A recovered account may have been taken over, so its keys stop joining computers.
+  await tx.run('UPDATE enrollment_keys SET revoked_at = $1 WHERE created_by = $2 AND revoked_at IS NULL', [
+    createdAt,
+    input.userId,
+  ])
   if (input.plan.resetPassword) {
     await tx.run('UPDATE users SET password_hash = $1 WHERE id = $2', [
       RECOVERY_PENDING_PASSWORD_HASH,

@@ -125,14 +125,14 @@ import {
 } from '../device/local.js'
 import { revokeComputerUseGrantsForDevice } from '../computer-use.js'
 import { revokeCadMcpGrantsForDevice } from '../cad-mcp.js'
-import { enforceRateLimit } from '../rate-limit.js'
 import { isMockHarnessEnabled } from '../harness.js'
 import {
-  hasAcceptedCurrentTerms,
   legalAcceptanceEnforcedByDefault,
 } from '../legal-acceptance.js'
 import { retryStaleDeviceMcpServers, type McpRouteDeps } from './mcp.js'
 import { createNotification } from '../notifications.js'
+import { registerEnrollmentKeyRoutes } from './enrollment-keys.js'
+import { registerPairClaimRoute } from './pair-claim.js'
 import { retryPendingBrowserSessionCloses, type DeviceGrantDeps } from '../device-grants.js'
 import {
   DEFAULT_DEVICE_SANDBOX_POLICY,
@@ -148,13 +148,14 @@ import {
 } from '../git/shared-checkout-guard.js'
 import { endLiveDeviceWork } from '../device-teardown.js'
 import { findNodeTunnelTelemetry, isAnyNodeTunnelConnected, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
-import { NODE_TUNNEL_CLOSE_PAUSED, NODE_TUNNEL_CLOSE_REVOKED, formatTunnelBaseUrl, generateTunnelSecret } from '../device/node-tunnel-protocol.js'
+import { NODE_TUNNEL_CLOSE_PAUSED, NODE_TUNNEL_CLOSE_REVOKED } from '../device/node-tunnel-protocol.js'
 
 export interface DeviceRow {
   id: string
   org_id: string
   owner_user_id: string | null
   disconnected_at: string | null
+  enrollment_key_id?: string | null
   name: string
   kind: DeviceKind
   status: Device['status']
@@ -202,13 +203,13 @@ const NON_LOCAL_DEVICE_CAPABILITIES: Device['capabilities'] = {
 }
 
 /** Column list matching {@link DeviceRow}, in select order. */
-const DEVICE_COLUMNS = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, created_at, requestable, sandbox_mode, sandbox_backend, sandbox_network, sandbox_workspace_root`
+const DEVICE_COLUMNS = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, created_at, requestable, enrollment_key_id, sandbox_mode, sandbox_backend, sandbox_network, sandbox_workspace_root`
 
 const DEVICE_KINDS: readonly DeviceKind[] = ['local', 'open-terminal']
 const HARNESS_IDS: readonly HarnessId[] = ['mock', 'opencode']
 
 /** Longest accepted device name. */
-const MAX_DEVICE_NAME_LENGTH = 120
+export const MAX_DEVICE_NAME_LENGTH = 120
 /** Longest accepted bearer token (Open Terminal keys are ~64 chars). */
 const MAX_TOKEN_LENGTH = 4096
 
@@ -231,7 +232,7 @@ function generatePairingCode(): string {
 }
 
 /** SHA-256 of the normalised code (dashes/spaces stripped, uppercased). */
-function hashPairingCode(code: string): string {
+export function hashPairingCode(code: string): string {
   return createHash('sha256')
     .update(code.replace(/[\s-]/g, '').toUpperCase())
     .digest('hex')
@@ -262,6 +263,7 @@ export function rowToDevice(row: DeviceRow, nodeTunnels?: NodeTunnelManager): De
   }
   if (row.owner_user_id) device.ownerUserId = row.owner_user_id
   if (row.disconnected_at) device.disconnectedAt = row.disconnected_at
+  if (row.enrollment_key_id) device.enrollmentKeyId = row.enrollment_key_id
   if (row.requestable !== undefined) device.requestable = row.requestable === 1
   device.sandbox =
     row.kind === 'local'
@@ -304,7 +306,7 @@ export function rowToDeviceSummary(row: DeviceRow, nodeTunnels?: NodeTunnelManag
  * else — claiming a minted code, using an existing device — is governed
  * by ownership, not by this policy (see src/org-device-settings.ts).
  */
-async function assertCanRegisterDevice(
+export async function assertCanRegisterDevice(
   db: Db,
   session: { org: { id: string }; role: Role },
 ): Promise<void> {
@@ -314,14 +316,14 @@ async function assertCanRegisterDevice(
   )
 }
 
-async function insertDeviceRow(db: Db, device: Device, configJson: string | null): Promise<void> {
+export async function insertDeviceRow(db: Db, device: Device, configJson: string | null): Promise<void> {
   const sandbox = device.sandbox ?? DEFAULT_DEVICE_SANDBOX_POLICY
   await db.run(
     `INSERT INTO devices (
        id, org_id, owner_user_id, name, kind, status, capabilities_json, config_json,
-       sandbox_mode, sandbox_backend, sandbox_network, sandbox_workspace_root, created_at
+       sandbox_mode, sandbox_backend, sandbox_network, sandbox_workspace_root, created_at, enrollment_key_id
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [
       device.id,
       device.orgId,
@@ -336,6 +338,7 @@ async function insertDeviceRow(db: Db, device: Device, configJson: string | null
       sandbox.network,
       sandbox.mode !== 'none' ? (sandbox.workspaceRoot ?? null) : null,
       device.createdAt,
+      device.enrollmentKeyId ?? null,
     ],
   )
 }
@@ -462,7 +465,7 @@ export function registerDeviceRoutes(
           owner_name: string | null
         }
       >(
-        `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.name, d.kind,
+        `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.enrollment_key_id, d.name, d.kind,
                 d.status, d.capabilities_json, d.config_json, d.created_at, d.requestable,
                 d.sandbox_mode, d.sandbox_backend, d.sandbox_network, d.sandbox_workspace_root,
                 g.id AS grant_id, g.level AS grant_level, g.expires_at AS grant_expires_at,
@@ -496,7 +499,7 @@ export function registerDeviceRoutes(
       // admin kill switch), never usable or editable by the admin.
       if (session.role === 'owner' || session.role === 'admin') {
         const others = await db.all<DeviceRow & { owner_name: string | null }>(
-          `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.name, d.kind,
+          `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.enrollment_key_id, d.name, d.kind,
                   d.status, d.capabilities_json, d.config_json, d.created_at, d.requestable,
                   d.sandbox_mode, d.sandbox_backend, d.sandbox_network, d.sandbox_workspace_root,
                   u.name AS owner_name
@@ -518,7 +521,7 @@ export function registerDeviceRoutes(
       // in the summary shape (no config/secrets/URLs) so members can request
       // access from the Devices panel (#85).
       const requestable = await db.all<DeviceRow & { owner_name: string | null }>(
-        `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.name, d.kind,
+        `SELECT d.id, d.org_id, d.owner_user_id, d.disconnected_at, d.enrollment_key_id, d.name, d.kind,
                 d.status, d.capabilities_json, d.config_json, d.created_at, d.requestable,
                 d.sandbox_mode, d.sandbox_backend, d.sandbox_network, d.sandbox_workspace_root,
                 u.name AS owner_name
@@ -793,131 +796,8 @@ export function registerDeviceRoutes(
     },
   )
 
-  // Claim: public (the node has no hub account) but rate-limited per IP and
-  // gated by the single-use code itself. The installer's curl has no browser
-  // provenance, so the CSRF double-submit does not apply (see security.ts).
-  app.post(PAIRING_CLAIM_PATH, async (request: FastifyRequest, reply: FastifyReply) => {
-    try {
-      if (enforceRateLimit(request, reply, 'pair.claim')) return reply
-      const body = asRecord(request.body)
-      const code = typeof body.code === 'string' ? body.code : ''
-      if (!code.trim()) throw new HttpError(400, 'code is required')
-      const name =
-        typeof body.name === 'string' && body.name.trim()
-          ? body.name.trim().slice(0, MAX_DEVICE_NAME_LENGTH)
-          : 'New node'
-      const wantsTunnel = body.transport === 'tunnel'
-      const config = wantsTunnel ? null : parseCreateConfig(body)
-      if (!wantsTunnel) {
-        if (!config) throw new HttpError(400, 'baseUrl must be an http(s) URL')
-        if (!config.token) throw new HttpError(400, 'token is required')
-      }
-      const sandbox =
-        body.sandbox !== undefined
-          ? parseDeviceSandboxPolicy(body.sandbox)
-          : { ...DEFAULT_DEVICE_SANDBOX_POLICY }
-
-      const row = await db.get<PairingCodeRow>(
-        `SELECT id, org_id, code_hash, created_by, created_at, expires_at, claimed_at, device_id
-           FROM pairing_codes
-          WHERE code_hash = $1`,
-        [hashPairingCode(code)],
-      )
-      // One generic answer for unknown and expired codes (no oracle).
-      if (!row || Date.parse(row.expires_at) <= Date.now()) {
-        throw new HttpError(400, 'invalid or expired pairing code')
-      }
-      if (row.claimed_at) throw new HttpError(409, 'pairing code already used')
-
-      // Only now, with a live code in hand: checking the address before
-      // the code would let anyone who asked learn how the hub resolves a
-      // name, and checking it inside the transaction would burn the code
-      // on a refused URL. Here a blocked address leaves the code
-      // claimable once the installer has a real one. That ordering keeps
-      // the endpoint from being a public DNS oracle, which isn't the
-      // same as telling a code holder nothing -- they still get an
-      // answer per attempt until the code is claimed or expires, and a
-      // name with no usable address says so. The claim rate limit and
-      // the code's ten minutes are what bound that, and the person
-      // holding the code is the one the minter handed it to.
-      if (!wantsTunnel && config) await assertDeviceBaseUrlSaveable(config.baseUrl)
-      const deviceId = newId()
-      const tunnelSecret = wantsTunnel ? generateTunnelSecret() : null
-      const storedConfigJson = wantsTunnel
-        ? JSON.stringify({ transport: 'tunnel', baseUrl: formatTunnelBaseUrl(deviceId), tunnelSecretHash: tunnelSecret!.hash })
-        : serializeOpenTerminalConfig(config!)
-      const claimedAt = nowIso()
-      const device: Device & { isHubLocal: boolean } = {
-        id: deviceId,
-        orgId: row.org_id,
-        ownerUserId: row.created_by,
-        name,
-        kind: 'open-terminal',
-        isHubLocal: false,
-        status: 'unknown',
-        capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
-        sandbox,
-        createdAt: claimedAt,
-        config: { baseUrl: wantsTunnel ? formatTunnelBaseUrl(deviceId) : config!.baseUrl },
-        hasToken: true,
-        transport: wantsTunnel ? 'tunnel' : 'direct',
-      }
-      // Claim, device insert and audit commit or roll back together. The
-      // atomic UPDATE ... WHERE claimed_at IS NULL still decides the race
-      // (only the first caller flips the row), but if the insert then fails,
-      // the flip rolls back with it — the code stays unclaimed and the
-      // installer can retry instead of finding the code permanently burned.
-      await withTransaction(db, async (tx) => {
-        // Re-verify at claim time that the minter is still a member of the org
-        // (an ex-member must not register a node after removal). Role-policy
-        // narrowing after mint intentionally keeps an in-flight code claimable
-        // while the user remains a member (see test/device-registration.test.ts).
-        const minter = await tx.get<{ role: Role }>(
-          'SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2',
-          [row.org_id, row.created_by],
-        )
-        if (!minter) {
-          throw new ForbiddenError(
-            'the user who created this pairing code is no longer a member of this workspace',
-          )
-        }
-        // A pairing code is a capability the minter handed to a machine,
-        // and this claim carries no session for the HTTP legal gate to
-        // check (#66). The code isn't consumed by the refusal — the
-        // throw rolls the transaction back before the flip — so the
-        // installer can retry the same code once its owner has accepted,
-        // as long as it hasn't expired in the meantime.
-        if (
-          enforceLegalAcceptance &&
-          !(await hasAcceptedCurrentTerms(tx, row.created_by))
-        ) {
-          throw new ForbiddenError(
-            'the user who created this pairing code has not accepted the current terms; they need to sign in and accept them, then run the installer again',
-          )
-        }
-        const claimed = await tx.run(
-          'UPDATE pairing_codes SET claimed_at = $1, device_id = $2 WHERE id = $3 AND claimed_at IS NULL',
-          [claimedAt, deviceId, row.id],
-        )
-        if (claimed === 0) throw new HttpError(409, 'pairing code already used')
-        await insertDeviceRow(tx, device, storedConfigJson)
-        await writeAudit(tx, {
-          orgId: row.org_id,
-          actorUserId: row.created_by,
-          action: AUDIT_ACTIONS.devicePairingClaim,
-          targetType: 'device',
-          targetId: deviceId,
-          metadata: { name, via: 'pairing', transport: wantsTunnel ? 'tunnel' : 'direct' },
-          ip: clientIp(request),
-        })
-      })
-      return reply.send(
-        tunnelSecret ? { ok: true, deviceId, tunnelToken: tunnelSecret.token } : { ok: true, deviceId },
-      )
-    } catch (err) {
-      return sendError(reply, err)
-    }
-  })
+  registerPairClaimRoute(app, db, { enforceLegalAcceptance })
+  registerEnrollmentKeyRoutes(app, db)
 
   app.patch<{ Params: { id: string } }>(
     '/api/devices/:id',
@@ -1948,7 +1828,7 @@ function parseDeviceName(value: unknown): string {
  * check that counts runs again at connect time in the adapter, where
  * the answer is pinned and a name can't rebind out from under it.
  */
-async function assertDeviceBaseUrlSaveable(baseUrl: string): Promise<void> {
+export async function assertDeviceBaseUrlSaveable(baseUrl: string): Promise<void> {
   await validateOpenTerminalBaseUrl(baseUrl, { failOnDnsError: false })
 }
 
@@ -2013,7 +1893,7 @@ export function sendDeviceProxyError(reply: FastifyReply, err: unknown, action: 
  * Both are optional (an open-terminal device can be registered before its
  * agent is reachable); an unusable `baseUrl` is a 400.
  */
-function parseCreateConfig(body: Record<string, unknown>): OpenTerminalConfig | null {
+export function parseCreateConfig(body: Record<string, unknown>): OpenTerminalConfig | null {
   const rawBaseUrl = body.baseUrl
   const rawToken = body.token
 
@@ -2064,7 +1944,7 @@ function parseCapabilities(json: string): Device['capabilities'] {
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
+export function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}

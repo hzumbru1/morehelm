@@ -139,6 +139,8 @@ export const TRANSIENT_TABLES = new Set([
   // Live Chrome extension pairing bearer token hashes (schema v55) are
   // credentials and must never travel in backup archives.
   'browser_extension_tokens',
+  // Enrollment keys join computers; a restore must not revive a revoked one (#161).
+  'enrollment_keys',
   // Replies still being written belong to the process writing them.
   'open_runs',
   // Outside automation credentials (schema v70): a restore must not revive a

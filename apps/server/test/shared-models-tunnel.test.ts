@@ -266,7 +266,7 @@ describe('device-bound & tunneled org-shared models (schema v74)', () => {
     })
 
     // Migration idempotency check: re-running migrate preserves schema v74 columns.
-    expect(SCHEMA_VERSION).toBe('74')
+    expect(SCHEMA_VERSION).toBe('75')
     await migrate(db)
     const row = await db.get<{ source_device_id: string; source_port: number }>(
       'SELECT source_device_id, source_port FROM org_shared_models WHERE org_id = $1 AND slug = $2',

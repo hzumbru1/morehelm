@@ -75,7 +75,7 @@ export const LEGACY_LINE_CEILINGS: Readonly<Record<string, number>> = {
   'apps/server/src/routes/connector-mcp-proxy.ts': 875,
   'apps/server/src/routes/conversations.ts': 3216,
   'apps/server/src/routes/device-grants.ts': 1146,
-  'apps/server/src/routes/devices.ts': 2098,
+  'apps/server/src/routes/devices.ts': 1976,
   'apps/server/src/routes/ephemeral.ts': 1210,
   'apps/server/src/routes/local-providers.ts': 836,
   'apps/server/src/routes/mcp.ts': 4118,
