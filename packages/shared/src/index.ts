@@ -150,6 +150,7 @@ export interface SessionUser {
   appearance?: AccountAppearance
 }
 
+import type { DeviceTunnelTelemetry } from './tunnel-telemetry.js'
 export interface Device {
   id: string
   orgId: string
@@ -176,6 +177,8 @@ export interface Device {
   transport?: 'direct' | 'tunnel'
   /** Live outbound tunnel connectivity when `transport === 'tunnel'`. */
   tunnelConnected?: boolean
+  /** Detailed outbound tunnel telemetry when `transport === 'tunnel'`. */
+  tunnelTelemetry?: DeviceTunnelTelemetry
   /** Access level when this device is shared with the current user via a grant. */
   accessLevel?: DeviceAccessLevel
   /** Active grant id when accessed via a delegated grant. */
@@ -2237,3 +2240,4 @@ export * from './memory-fences.js'
 export * from './next-prompts.js'
 export * from './model-policy.js'
 export * from './effort.js'
+export type { DeviceTunnelTelemetry } from './tunnel-telemetry.js'

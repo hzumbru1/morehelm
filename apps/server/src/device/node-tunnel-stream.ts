@@ -16,6 +16,7 @@ import {
 } from './node-tunnel-protocol.js'
 
 const MAX_STREAM_OUTBOUND_BUFFERED_BYTES = 4 * 1024 * 1024
+const MAX_STREAM_RESPONSE_BUFFERED_BYTES = 8 * 1024 * 1024
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024
 
 export function decodeWsRawMessage(raw: RawData): string | null {
@@ -59,6 +60,7 @@ export function chunkUtf8Text(
 
 export interface PendingHttpRequest {
   id: string
+  method: string
   status: number | null
   headers: Record<string, string>
   chunks: Buffer[]
@@ -66,6 +68,9 @@ export interface PendingHttpRequest {
   limitBytes: number | 'discard'
   discardResponseBody: boolean
   maxResponseBytes: number | ((contentType: string) => number | 'discard')
+  stream: boolean
+  streamController?: ReadableStreamDefaultController<Uint8Array>
+  streamClosed?: boolean
   settled: boolean
   timer: ReturnType<typeof setTimeout>
   cleanupAbort?: () => void
@@ -90,8 +95,12 @@ export interface TunnelConnectionState {
   socket: WebSocket
   connectedAt: string
   lastActivityAt: number
+  lastHeartbeatAt: string | null
   platform: string | null
   hostname: string | null
+  protocolVersion: number
+  clientVersion: string | null
+  capabilities: string[]
   callbackProxyPort: number | null
   httpRequests: Map<string, PendingHttpRequest>
   wsOpens: Map<string, PendingWsOpen>
@@ -226,24 +235,92 @@ export function dispatchNodeToHubFrame(
   conn: TunnelConnectionState,
   frame: NodeToHubFrame,
   sendFrame: (c: TunnelConnectionState, f: HubToNodeFrame) => boolean,
+  onTelemetryUpdate?: (c: TunnelConnectionState) => void,
 ): void {
   conn.lastActivityAt = Date.now()
   switch (frame.type) {
     case 'hello':
+      conn.protocolVersion = frame.version
       conn.platform = frame.platform ?? null
       conn.hostname = frame.hostname ?? null
+      conn.clientVersion = frame.clientVersion ?? null
+      conn.capabilities = frame.capabilities ?? []
       conn.callbackProxyPort = frame.callbackProxyPort ?? null
+      conn.lastHeartbeatAt = new Date().toISOString()
+      onTelemetryUpdate?.(conn)
       return
     case 'ping':
+      conn.lastHeartbeatAt = new Date().toISOString()
+      onTelemetryUpdate?.(conn)
       sendFrame(conn, { type: 'pong', ts: frame.ts })
       return
     case 'pong':
+      conn.lastHeartbeatAt = new Date().toISOString()
+      onTelemetryUpdate?.(conn)
       return
     case 'http_res_head': {
       const pending = conn.httpRequests.get(frame.id)
       if (!pending || pending.settled) return
       pending.status = frame.status
       pending.headers = frame.headers
+      if (pending.stream) {
+        clearTimeout(pending.timer)
+        const noBody =
+          pending.discardResponseBody ||
+          pending.method === 'HEAD' ||
+          frame.status === 204 ||
+          frame.status === 205 ||
+          frame.status === 304
+        if (noBody) {
+          pending.settled = true
+          pending.cleanupAbort?.()
+          conn.httpRequests.delete(frame.id)
+          try {
+            pending.resolve(new Response(null, { status: frame.status, headers: frame.headers }))
+          } catch (err) {
+            pending.reject(
+              new OpenTerminalRequestError(
+                'upstream',
+                `tunnel returned an invalid HTTP response: ${err instanceof Error ? err.message : 'invalid response'}`,
+                frame.status,
+              ),
+            )
+          }
+          return
+        }
+        const bodyStream = new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              pending.streamController = controller
+            },
+            cancel() {
+              if (pending.streamClosed) return
+              pending.streamClosed = true
+              pending.cleanupAbort?.()
+              conn.httpRequests.delete(frame.id)
+              sendFrame(conn, { type: 'http_cancel', id: frame.id })
+            },
+          },
+          new ByteLengthQueuingStrategy({ highWaterMark: MAX_STREAM_RESPONSE_BUFFERED_BYTES }),
+        )
+        pending.settled = true
+        try {
+          pending.resolve(new Response(bodyStream, { status: frame.status, headers: frame.headers }))
+        } catch (err) {
+          pending.streamClosed = true
+          pending.cleanupAbort?.()
+          conn.httpRequests.delete(frame.id)
+          sendFrame(conn, { type: 'http_cancel', id: frame.id })
+          pending.reject(
+            new OpenTerminalRequestError(
+              'upstream',
+              `tunnel returned an invalid HTTP response: ${err instanceof Error ? err.message : 'invalid response'}`,
+              frame.status,
+            ),
+          )
+        }
+        return
+      }
       if (frame.status < 200 || frame.status >= 300) {
         pending.limitBytes = MAX_ERROR_RESPONSE_BYTES
       } else if (pending.discardResponseBody) {
@@ -259,7 +336,40 @@ export function dispatchNodeToHubFrame(
     }
     case 'http_res_chunk': {
       const pending = conn.httpRequests.get(frame.id)
-      if (!pending || pending.settled || pending.status === null) return
+      if (!pending || pending.status === null) return
+      if (pending.stream) {
+        if (pending.streamClosed || !pending.streamController) return
+        const chunk = Buffer.from(frame.dataBase64, 'base64')
+        const desired = pending.streamController.desiredSize
+        if (desired !== null && desired <= 0) {
+          pending.streamClosed = true
+          pending.cleanupAbort?.()
+          conn.httpRequests.delete(frame.id)
+          sendFrame(conn, { type: 'http_cancel', id: frame.id })
+          try {
+            pending.streamController.error(
+              new OpenTerminalRequestError(
+                'too_large',
+                'tunnel stream backpressure buffer exceeded',
+                pending.status,
+              ),
+            )
+          } catch {
+            // Stream already closed.
+          }
+          return
+        }
+        try {
+          pending.streamController.enqueue(chunk)
+        } catch {
+          pending.streamClosed = true
+          pending.cleanupAbort?.()
+          conn.httpRequests.delete(frame.id)
+          sendFrame(conn, { type: 'http_cancel', id: frame.id })
+        }
+        return
+      }
+      if (pending.settled) return
       if (pending.limitBytes === 'discard') return
       const chunk = Buffer.from(frame.dataBase64, 'base64')
       pending.totalBytes += chunk.length
@@ -287,7 +397,32 @@ export function dispatchNodeToHubFrame(
     }
     case 'http_res_end': {
       const pending = conn.httpRequests.get(frame.id)
-      if (!pending || pending.settled) return
+      if (!pending) return
+      if (pending.stream) {
+        if (!pending.settled) {
+          conn.httpRequests.delete(frame.id)
+          failPendingHttpRequest(
+            pending,
+            new OpenTerminalRequestError(
+              'upstream',
+              'tunnel closed HTTP stream before response headers',
+              502,
+            ),
+          )
+          return
+        }
+        if (pending.streamClosed) return
+        pending.streamClosed = true
+        pending.cleanupAbort?.()
+        conn.httpRequests.delete(frame.id)
+        try {
+          pending.streamController?.close()
+        } catch {
+          // Stream already closed.
+        }
+        return
+      }
+      if (pending.settled) return
       pending.settled = true
       clearTimeout(pending.timer)
       pending.cleanupAbort?.()
@@ -312,21 +447,32 @@ export function dispatchNodeToHubFrame(
     }
     case 'http_res_err': {
       const pending = conn.httpRequests.get(frame.id)
-      if (!pending || pending.settled) return
-      pending.settled = true
+      if (!pending) return
       clearTimeout(pending.timer)
       pending.cleanupAbort?.()
       conn.httpRequests.delete(frame.id)
       const unreachable = frame.code === 'ECONNREFUSED' || frame.code === 'TIMEOUT'
-      pending.reject(
-        new OpenTerminalRequestError(
-          frame.code === 'BAD_PATH' ? 'bad_request' : 'upstream',
-          `open-terminal is unreachable: ${frame.message}`,
-          undefined,
-          unreachable,
-          frame.code,
-        ),
+      const err = new OpenTerminalRequestError(
+        frame.code === 'BAD_PATH' ? 'bad_request' : 'upstream',
+        `open-terminal is unreachable: ${frame.message}`,
+        undefined,
+        unreachable,
+        frame.code,
       )
+      if (pending.stream && pending.settled) {
+        if (!pending.streamClosed) {
+          pending.streamClosed = true
+          try {
+            pending.streamController?.error(err)
+          } catch {
+            // Stream already closed.
+          }
+        }
+        return
+      }
+      if (pending.settled) return
+      pending.settled = true
+      pending.reject(err)
       return
     }
     case 'ws_opened': {
@@ -368,4 +514,47 @@ export function dispatchNodeToHubFrame(
       conn.wsStreams.get(frame.id)?.handleRemoteClose(frame.code, frame.reason)
       return
   }
+}
+
+export function failPendingHttpRequest(pending: PendingHttpRequest, err: Error): void {
+  clearTimeout(pending.timer)
+  pending.cleanupAbort?.()
+  if (pending.stream && pending.settled) {
+    if (!pending.streamClosed) {
+      pending.streamClosed = true
+      try {
+        pending.streamController?.error(err)
+      } catch {
+        // Stream already closed.
+      }
+    }
+    return
+  }
+  if (pending.settled) return
+  pending.settled = true
+  pending.reject(err)
+}
+
+export function cleanupConnectionPendingResources(
+  conn: TunnelConnectionState,
+  reason: string,
+): void {
+  const err = new OpenTerminalRequestError(
+    'upstream',
+    `open-terminal is unreachable: tunnel disconnected (${reason})`,
+    undefined,
+    true,
+    'ECONNRESET',
+  )
+  for (const pending of conn.httpRequests.values()) failPendingHttpRequest(pending, err)
+  conn.httpRequests.clear()
+  for (const opening of conn.wsOpens.values()) {
+    if (opening.settled) continue
+    opening.settled = true
+    clearTimeout(opening.timer)
+    opening.reject(err)
+  }
+  conn.wsOpens.clear()
+  for (const stream of [...conn.wsStreams.values()]) stream.handleRemoteClose(1006, reason)
+  conn.wsStreams.clear()
 }

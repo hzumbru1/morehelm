@@ -21,7 +21,7 @@ import {
 
 describe('node-tunnel-protocol', () => {
   it('exports protocol bounds and distinct close codes', () => {
-    expect(NODE_TUNNEL_PROTOCOL_VERSION).toBe(1)
+    expect(NODE_TUNNEL_PROTOCOL_VERSION).toBe(2)
     expect(NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES).toBe(2 * 1024 * 1024)
     expect(NODE_TUNNEL_CHUNK_RAW_BYTES).toBe(256 * 1024)
     expect(NODE_TUNNEL_MAX_WS_MESSAGE_BYTES).toBe(16 * 1024 * 1024)
@@ -128,7 +128,11 @@ describe('node-tunnel-protocol', () => {
     ).toEqual({ type: 'ws_close', id: 'ws-1', code: 1000, reason: 'done' })
 
     expect(parseNodeToHubFrame('not json')).toBeNull()
-    expect(parseNodeToHubFrame(JSON.stringify({ type: 'hello', version: 2 }))).toBeNull()
+    expect(parseNodeToHubFrame(JSON.stringify({ type: 'hello', version: 2 }))).toEqual({
+      type: 'hello',
+      version: 2,
+    })
+    expect(parseNodeToHubFrame(JSON.stringify({ type: 'hello', version: 99 }))).toBeNull()
     expect(parseNodeToHubFrame(JSON.stringify({ type: 'unknown' }))).toBeNull()
     expect(parseNodeToHubFrame(JSON.stringify({ type: 'http_res_head', id: '', status: 999 }))).toBeNull()
     // Review #1: 1xx statuses throw RangeError in undici Response(); invalid header names/non-Latin1 values throw TypeError.

@@ -146,7 +146,7 @@ import {
   resolveCanonicalCheckoutRoot,
   type GitCheckoutLock,
 } from '../git/shared-checkout-guard.js'
-import { isAnyNodeTunnelConnected, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
+import { findNodeTunnelTelemetry, isAnyNodeTunnelConnected, type NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import { NODE_TUNNEL_CLOSE_PAUSED, NODE_TUNNEL_CLOSE_REVOKED, formatTunnelBaseUrl, generateTunnelSecret } from '../device/node-tunnel-protocol.js'
 
 export interface DeviceRow {
@@ -276,6 +276,8 @@ export function rowToDevice(row: DeviceRow, nodeTunnels?: NodeTunnelManager): De
     device.transport = stored.transport ?? 'direct'
     if (device.transport === 'tunnel') {
       device.tunnelConnected = nodeTunnels ? nodeTunnels.isConnected(row.id) : isAnyNodeTunnelConnected(row.id)
+      const telemetry = nodeTunnels ? nodeTunnels.getDeviceTelemetry(row.id) : findNodeTunnelTelemetry(row.id)
+      if (telemetry) device.tunnelTelemetry = telemetry
     }
   }
   return device

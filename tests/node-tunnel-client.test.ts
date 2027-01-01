@@ -7,6 +7,7 @@ import {
   chunkUtf8Text,
   createNodeTunnelClient,
   isAllowedCallbackPath,
+  isAllowedLoopbackModelRequest,
   isSafeLocalPath,
   parseTunnelEnvFile,
   resolveTunnelWsUrl,
@@ -71,6 +72,24 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
     assert.equal(isSafeLocalPath('/\t/evil.example'), false)
     assert.equal(isSafeLocalPath('/agents\x1ftest'), false)
     assert.equal(isSafeLocalPath('/agents\x7ftest'), false)
+  })
+
+  it('isAllowedLoopbackModelRequest allows only the 5 model ports, GET/POST/HEAD, and /v1/* or Ollama metadata paths', () => {
+    for (const port of [8080, 8888, 11434, 1234, 8000]) {
+      assert.equal(isAllowedLoopbackModelRequest(port, '/v1/chat/completions', 'POST'), true)
+      assert.equal(isAllowedLoopbackModelRequest(port, '/v1/models', 'GET'), true)
+      assert.equal(isAllowedLoopbackModelRequest(port, '/api/tags', 'GET'), true)
+      assert.equal(isAllowedLoopbackModelRequest(port, '/api/show', 'POST'), true)
+      assert.equal(isAllowedLoopbackModelRequest(port, '/api/capabilities', 'GET'), true)
+    }
+    for (const badPort of [80, 443, 3000, 18080, 65535, 0, -1]) {
+      assert.equal(isAllowedLoopbackModelRequest(badPort, '/v1/models', 'GET'), false)
+    }
+    for (const badPath of ['/', '/v1', '/v1/', '/v1/../admin', '/v1/%2e%2e/admin', '/api/tags?q=1', '/api/delete', '/health', '//evil.com/v1/models']) {
+      assert.equal(isAllowedLoopbackModelRequest(8080, badPath, 'GET'), false)
+    }
+    assert.equal(isAllowedLoopbackModelRequest(8080, '/v1/models', 'DELETE'), false)
+    assert.equal(isAllowedLoopbackModelRequest(8080, '/v1/models', 'PUT'), false)
   })
 
   it('isAllowedCallbackPath strictly allows only the 6 MCP endpoints and shared-model v1 proxy routes', () => {

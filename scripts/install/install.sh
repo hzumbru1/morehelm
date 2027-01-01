@@ -1091,6 +1091,8 @@ resolve_effective_transport() {
               fi
               ;;
           esac
+        elif [ -f "$TUNNEL_KEY_FILE" ]; then
+          EFFECTIVE_TRANSPORT="tunnel"
         fi
         ;;
     esac
@@ -2138,6 +2140,7 @@ run_with_optional_tunnel() {
   TUNNEL_KEY="$OT_PREFIX/tunnel.key"
   TUNNEL_ENV="$OT_PREFIX/etc/tunnel.env"
   TUNNEL_MJS="$OT_PREFIX/bin/node-tunnel.mjs"
+  TUNNEL_REVOKED="$OT_PREFIX/tunnel.revoked"
   if [ -f "$TUNNEL_KEY" ] && [ -f "$TUNNEL_ENV" ] && [ -f "$TUNNEL_MJS" ]; then
     NODE_EXEC="$(command -v node || true)"
     if [ -x "$OT_PREFIX/node/bin/node" ]; then NODE_EXEC="$OT_PREFIX/node/bin/node"; fi
@@ -2148,6 +2151,7 @@ run_with_optional_tunnel() {
       fi
       export MOREHELM_TUNNEL_ENV_FILE="$TUNNEL_ENV"
       export MOREHELM_TUNNEL_KEY_FILE="$TUNNEL_KEY"
+      export MOREHELM_TUNNEL_REVOKED_FILE="$TUNNEL_REVOKED"
       export MOREHELM_OPEN_TERMINAL_KEY_FILE="$OT_KEY_FILE"
       export MOREHELM_OPEN_TERMINAL_PORT="$OT_PORT"
       "$@" &
@@ -2165,14 +2169,18 @@ run_with_optional_tunnel() {
         trap cleanup_sup TERM INT
         backoff=2
         while kill -0 "$OT_PID" 2>/dev/null; do
+          if [ -f "$TUNNEL_REVOKED" ]; then
+            echo "morehelm-terminal: outbound tunnel permanently revoked (tunnel.revoked present)" >&2
+            exit 0
+          fi
           started_at="$(date +%s)"
           "$NODE_EXEC" "$TUNNEL_MJS" &
           NODE_PID=$!
           wait "$NODE_PID"
           rc=$?
           NODE_PID=""
-          if [ "$rc" -eq 0 ]; then
-            echo "morehelm-terminal: outbound tunnel client exited cleanly (0; revoked or stopped)" >&2
+          if [ -f "$TUNNEL_REVOKED" ]; then
+            echo "morehelm-terminal: outbound tunnel permanently revoked (tunnel.revoked present)" >&2
             exit 0
           fi
           now_s="$(date +%s)"
@@ -3539,17 +3547,22 @@ ensure_node_tunnel_client() {
     log "installed $TUNNEL_CLIENT_SCRIPT from $src_file"
     return 0
   fi
-  [ -n "$PAIR_HUB_URL" ] || die "node-tunnel.mjs not found locally and --hub was not provided"
+  local dl_hub="$PAIR_HUB_URL"
+  if [ -z "$dl_hub" ] && [ -f "$TUNNEL_ENV_FILE" ]; then
+    dl_hub="$(sed -n 's/^[[:space:]]*MOREHELM_HUB_URL[[:space:]]*=[[:space:]]*//p' "$TUNNEL_ENV_FILE" | head -n 1 | tr -d "\"'\r\n")"
+  fi
+  dl_hub="${dl_hub%/}"
+  [ -n "$dl_hub" ] || die "node-tunnel.mjs not found locally and --hub was not provided"
   local dl_tmp="$TMP_DIR/node-tunnel.mjs"
-  if ! emit_cf_access_curl_config | curl -fsS --retry 2 --connect-timeout 20 --max-time 60 -K - -o "$dl_tmp" "$PAIR_HUB_URL/install/node-tunnel.mjs" 2>/dev/null; then
-    die "could not download $PAIR_HUB_URL/install/node-tunnel.mjs (update the hub to support outbound tunnels)"
+  if ! emit_cf_access_curl_config | curl -fsS --retry 2 --connect-timeout 20 --max-time 60 -K - -o "$dl_tmp" "$dl_hub/install/node-tunnel.mjs" 2>/dev/null; then
+    die "could not download $dl_hub/install/node-tunnel.mjs (update the hub to support outbound tunnels)"
   fi
   if ! grep -q 'createNodeTunnelClient' "$dl_tmp"; then
-    die "$PAIR_HUB_URL/install/node-tunnel.mjs did not return a valid tunnel client script"
+    die "$dl_hub/install/node-tunnel.mjs did not return a valid tunnel client script"
   fi
   cp -f "$dl_tmp" "$TUNNEL_CLIENT_SCRIPT"
   chmod 755 "$TUNNEL_CLIENT_SCRIPT"
-  log "installed $TUNNEL_CLIENT_SCRIPT from $PAIR_HUB_URL"
+  log "installed $TUNNEL_CLIENT_SCRIPT from $dl_hub"
 }
 
 write_tunnel_credentials() {
@@ -3559,6 +3572,7 @@ write_tunnel_credentials() {
     log "[dry-run] write mode-600 $TUNNEL_KEY_FILE and $TUNNEL_ENV_FILE for device $dev_id -> $PAIR_HUB_URL"
     return 0
   fi
+  rm -f "$PREFIX/tunnel.revoked"
   printf '%s' "$tok" | write_file "$TUNNEL_KEY_FILE" 600
   printf '%s' "$API_KEY" | write_file "$PREFIX/open-terminal.key" 600
   local kvs=()

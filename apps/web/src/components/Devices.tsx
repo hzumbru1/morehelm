@@ -24,8 +24,9 @@ import {
   updateDevice,
 } from '../api.js'
 import type { CreateDeviceInput, UpdateDeviceInput } from '../api.js'
-import { deviceState } from '../device-state.js'
+import { deviceState, formatTunnelDetailsLine } from '../device-state.js'
 import { DeviceTunnelModal } from './DeviceTunnelModal.js'
+import { DeviceTunnelFixHint } from './DeviceTunnelStatus.js'
 import { Hint } from './Hint.js'
 import { DeviceSharing } from './DeviceSharing.js'
 import {
@@ -845,6 +846,12 @@ export function Devices({
                     ) : null}
                   </div>
                 ) : null}
+                {mine &&
+                device.transport === 'tunnel' &&
+                device.tunnelConnected === false &&
+                !device.disconnectedAt ? (
+                  <DeviceTunnelFixHint platform={device.tunnelTelemetry?.platform} />
+                ) : null}
 
                 {mine || canRequestAccess || (canManage && !sharedWithMe) ? (
                   <div className="device-card-actions">
@@ -999,6 +1006,12 @@ export function Devices({
                               : 'Outbound tunnel (disconnected)'
                             : 'Direct'}
                         </dd>
+                      </div>
+                    ) : null}
+                    {device.transport === 'tunnel' && device.tunnelTelemetry ? (
+                      <div>
+                        <dt>Tunnel</dt>
+                        <dd>{formatTunnelDetailsLine(device.tunnelTelemetry)}</dd>
                       </div>
                     ) : null}
                     {device.hasToken !== undefined ? (
