@@ -91,7 +91,6 @@ export function ScheduledTasks({
     void load()
     const timer = window.setInterval(() => void load(), POLL_MS)
     return () => window.clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Tick once a second so next-run countdowns move between polls.

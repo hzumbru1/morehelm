@@ -40,6 +40,9 @@ Run the relevant checks from the repository root before opening a pull request:
 # Typecheck server + web
 npm run typecheck
 
+# Lint: unhandled promises, React hook mistakes and similar bugs (no style rules)
+npm run lint
+
 # Build the static web SPA bundle (apps/web/dist)
 npm run build -w apps/web
 

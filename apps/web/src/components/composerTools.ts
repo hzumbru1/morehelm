@@ -104,7 +104,7 @@ export function useSkillChoices(orgId: string | undefined, running: boolean, onE
 
   useEffect(() => {
     let active = true
-    Promise.all([
+    void Promise.all([
       listOrgSkills().catch(() => [] as OrgSkill[]),
       // Plugin rules are half of what the opt-out controls, so an org
       // with rules and no skills still needs the switches (#47).

@@ -254,7 +254,6 @@ export function failedExitCode(tool: MessageToolPart): number | null {
 
 /** Test totals from a command's output, or null unless exactly one is clearly there. */
 export function testCount(output: string): string | null {
-  // eslint-disable-next-line no-control-regex
   const text = output.replace(/\u001b\[[0-9;]*m/g, '')
   const totals: { failed: number; passed: number }[] = []
   const add = (failed: string | undefined, passed: string | undefined) =>

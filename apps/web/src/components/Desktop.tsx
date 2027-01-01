@@ -93,7 +93,7 @@ export function DesktopPanel({ device, tabs, onClose }: DesktopPanelProps) {
     let cancelled = false
     setLoading(true)
     setError('')
-    Promise.allSettled([getDesktopStatus(device.id), getDesktopScreenshot(device.id)])
+    void Promise.allSettled([getDesktopStatus(device.id), getDesktopScreenshot(device.id)])
       .then(([statusResult, shotResult]) => {
         if (cancelled) {
           if (shotResult.status === 'fulfilled' && shotResult.value.revocable) {

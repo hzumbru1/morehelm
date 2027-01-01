@@ -8,6 +8,7 @@
   "scripts": {
     "dev:server": "npm run dev -w apps/server",
     "dev:web": "npm run dev -w apps/web",
+    "lint": "eslint --max-warnings 0 .",
     "typecheck": "npm run typecheck -w apps/server && npm run typecheck -w apps/web",
     "test": "npm test -w apps/server",
     "test:smoke:ui": "node tests/enterprise-ui-smoke.mjs",
@@ -21,7 +22,10 @@
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
-    "typescript": "^5.9.3"
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "8.79.0"
   },
   "allowScripts": {
     "node-pty@1.1.0": true,

@@ -294,13 +294,11 @@ export function App() {
   const [pendingDroppedFolder, setPendingDroppedFolder] = useState<string | null>(null)
   const desktopApp = isMoreHelmDesktop()
   // Global sleep/wake, tab-resume, and network-switch connection recovery engine.
-  const handleConnectionResumed = useEffectEvent(() => {
-    if (!session || !termsAccepted) return
-    void refreshDevicesAndFreshHealth()
-  })
   const connectionRecovery = useConnectionRecovery({
     enabled: true,
-    onResumed: handleConnectionResumed,
+    onResumed: () => {
+      if (session && termsAccepted) void refreshDevicesAndFreshHealth()
+    },
   })
   // Dynamic HCT surface mode & accent theme engine (synced across tabs/windows).
   const [themeState, setThemeState] = useState<{ mode: SurfaceMode; accent: string }>(() =>
