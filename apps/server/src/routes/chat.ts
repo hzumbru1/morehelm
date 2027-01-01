@@ -2439,7 +2439,8 @@ export function registerChatRoutes(
       const tunnelCb = resolveAgentCallbackOrigin(input.hubOrigin, harnessOptions.remote?.config, deps.nodeTunnels)
       const callbackHubOrigin = tunnelCb.origin
       const skipRemoteLoopbackGuard = tunnelCb.viaTunnelCallbackProxy
-      const leaseGrantToken = (slot: string, prefix?: string) => (!input.forceColdSession && conversation.harness !== 'mock' ? deps.acpSessionPool?.leaseSessionGrantToken({ orgId: actor.orgId, userId: actor.userId, conversationId: conversation.id, deviceId: conversation.device_id, slot, prefix }) : undefined)
+      const canReuseWarmSession = !input.forceColdSession && !input.scheduledTaskFire && conversation.harness !== 'mock'
+      const leaseGrantToken = (slot: string, prefix?: string) => (canReuseWarmSession ? deps.acpSessionPool?.leaseSessionGrantToken({ orgId: actor.orgId, userId: actor.userId, conversationId: conversation.id, deviceId: conversation.device_id, slot, prefix }) : undefined)
       const sharedAttachment = await attachSharedModelForRun(db, {
         orgId: actor.orgId,
         userId: actor.userId,
@@ -3174,23 +3175,14 @@ export function registerChatRoutes(
           deviceId: conversation.device_id,
           configFingerprint,
         }
-        // Per-run bearer tokens (computer-use, browser-bridge, web-search, hub connectors,
-        // shared-model proxy) are revoked at turn end, so sessions carrying
-        // those short-lived grants must not be parked warm for later turns.
-        const hasRunScopedRevokedGrant = Boolean(
-          revokeComputerUse ||
-            revokeBrowserBridge ||
-            revokeCadMcp ||
-            revokeAgentBrowser ||
-            revokeWebSearch ||
-            issuedConnectorGrants.length > 0 ||
-            revokeSharedModel,
-        )
+        // Hub MCP and shared-model grants use epoch-bound session leases that are
+        // disarmed to 401 between turns and re-armed on the next run, so warm
+        // sessions can stay parked unless cold-start or scheduled-fire is forced.
         effectiveHarnessOptions = {
           ...effectiveHarnessOptions,
           sessionPool: deps.acpSessionPool,
           sessionPoolKey,
-          allowPoolReturn: !hasRunScopedRevokedGrant,
+          allowPoolReturn: canReuseWarmSession,
         }
       }
       if (isOwnerAgent(conversation.harness)) {
