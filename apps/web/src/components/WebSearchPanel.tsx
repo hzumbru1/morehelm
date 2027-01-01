@@ -102,6 +102,7 @@ export function WebSearchPanel({ canManageOrg }: WebSearchPanelProps) {
               onChange={(e) => setProvider(e.target.value as WebSearchProvider)}
             >
               <option value="disabled">Disabled</option>
+              <option value="duckduckgo">DuckDuckGo (built-in, no API key)</option>
               <option value="searxng">SearXNG (self-hosted)</option>
               <option value="brave">Brave Search API</option>
               <option value="tavily">Tavily API</option>
@@ -116,7 +117,7 @@ export function WebSearchPanel({ canManageOrg }: WebSearchPanelProps) {
                 onChange={(e) => setBaseUrl(e.target.value)}
               />
             ) : null}
-            {provider !== 'disabled' ? (
+            {provider !== 'disabled' && provider !== 'duckduckgo' ? (
               <input
                 type="password"
                 aria-label="Web search API key (write-only)"
@@ -141,6 +142,12 @@ export function WebSearchPanel({ canManageOrg }: WebSearchPanelProps) {
               {busy === 'save' ? 'Saving…' : 'Save search settings'}
             </button>
           </div>
+          {provider === 'duckduckgo' ? (
+            <p className="muted small web-search-status">
+              Zero setup — no API key needed. Best for personal and small-team hubs; switch to
+              SearXNG, Brave, or Tavily if DuckDuckGo rate-limits heavy traffic.
+            </p>
+          ) : null}
         </div>
       ) : (
         <p className="muted small web-search-status">

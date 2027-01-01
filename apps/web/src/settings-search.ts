@@ -445,7 +445,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     subTab: 'apps',
     subTabLabel: 'Apps',
     targetId: 'tools-web-search',
-    keywords: ['search', 'searxng', 'brave', 'tavily', 'web'],
+    keywords: ['search', 'duckduckgo', 'keyless', 'searxng', 'brave', 'tavily', 'web'],
   },
   {
     id: 'tools-mcp',

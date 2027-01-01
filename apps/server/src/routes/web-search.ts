@@ -47,7 +47,7 @@ export const WEB_SEARCH_TOOLS = [
   {
     name: 'web_search',
     description:
-      'Search the web using the workspace configured web search provider (SearXNG, Brave Search, or Tavily). For fast-moving or "latest"/"best" questions, include the current year/month in your query and set timeRange ("day", "week", "month", or "year") so results are fresh. Cite used sources inline as Markdown links like [Source Title](https://...).',
+      'Search the web using the workspace configured web search provider (DuckDuckGo, SearXNG, Brave Search, or Tavily). For fast-moving or "latest"/"best" questions, include the current year/month in your query and set timeRange ("day", "week", "month", or "year") so results are fresh. Cite used sources inline as Markdown links like [Source Title](https://...).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -147,9 +147,10 @@ function sanitizeWebSearchToolError(err: unknown): string {
   if (err instanceof SsrfResponseTooLargeError) return 'web search response exceeded size limit'
   if (
     err instanceof Error &&
-    /^(?:SearXNG|Brave Search|Tavily) (?:redirected \(HTTP \d+\)|answered HTTP \d+)$/.test(
+    (/^(?:DuckDuckGo|SearXNG|Brave Search|Tavily) (?:redirected \(HTTP \d+\)|answered HTTP \d+)$/.test(
       err.message,
-    )
+    ) ||
+      err.message.startsWith('DuckDuckGo rate-limited this request'))
   ) {
     return err.message
   }
@@ -238,7 +239,7 @@ export function registerWebSearchRoutes(
           : null
       if (!body) throw new BadRequestError('request body must be a JSON object')
       if (!isWebSearchProvider(body.provider)) {
-        throw new BadRequestError('provider must be disabled, searxng, brave, or tavily')
+        throw new BadRequestError('provider must be disabled, duckduckgo, searxng, brave, or tavily')
       }
       const existing = await loadWebSearchSettingsRow(db, session.org.id)
       let baseUrl: string | null = null
@@ -253,7 +254,11 @@ export function registerWebSearchRoutes(
           failOnDnsError: false,
           label: 'baseUrl',
         })
-      } else if (typeof body.baseUrl === 'string' && body.baseUrl.trim().length > 0) {
+      } else if (
+        body.provider !== 'duckduckgo' &&
+        typeof body.baseUrl === 'string' &&
+        body.baseUrl.trim().length > 0
+      ) {
         baseUrl = validateWebSearchBaseUrl(body.baseUrl.trim())
       }
 
@@ -263,10 +268,10 @@ export function registerWebSearchRoutes(
       const hasExplicitApiKey = 'apiKey' in body && body.apiKey !== undefined
 
       let apiKeyCiphertext =
-        (providerChanged || baseUrlChanged) && !hasExplicitApiKey
+        body.provider === 'duckduckgo' || ((providerChanged || baseUrlChanged) && !hasExplicitApiKey)
           ? null
           : (existing?.api_key_ciphertext ?? null)
-      if (hasExplicitApiKey) {
+      if (body.provider !== 'duckduckgo' && hasExplicitApiKey) {
         if (body.apiKey === null) {
           apiKeyCiphertext = null
         } else if (typeof body.apiKey === 'string') {

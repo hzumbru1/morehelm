@@ -18,6 +18,7 @@ import { providerCredentialAad, sealProviderCredential } from './providers.js'
 import { decryptInstanceSecret, resolveInstanceSecretKey } from './settings.js'
 import { ssrfSafeFetch, validateOutboundUrl } from './ssrf.js'
 import { BadRequestError } from './tenancy.js'
+import { executeDuckDuckGoSearch } from './web-search-ddg.js'
 
 export const WEB_SEARCH_TIMEOUT_MS = 8_000
 export const WEB_SEARCH_MAX_RESULTS = 10
@@ -166,7 +167,13 @@ export interface WebSearchSettingsRow {
 }
 
 export function isWebSearchProvider(value: unknown): value is WebSearchProvider {
-  return value === 'disabled' || value === 'searxng' || value === 'brave' || value === 'tavily'
+  return (
+    value === 'disabled' ||
+    value === 'duckduckgo' ||
+    value === 'searxng' ||
+    value === 'brave' ||
+    value === 'tavily'
+  )
 }
 
 export function rowToWebSearchView(row: WebSearchSettingsRow | undefined): WebSearchSettingsView {
@@ -309,6 +316,18 @@ export async function executeWebSearch(
   timer.unref?.()
 
   try {
+    if (row.provider === 'duckduckgo') {
+      return await executeDuckDuckGoSearch({
+        query,
+        limit: cappedLimit,
+        ...(timeRange ? { timeRange } : {}),
+        signal: controller.signal,
+        timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+        maxResponseBytes: WEB_SEARCH_MAX_RESPONSE_BYTES,
+        ...(fetchFn ? { fetchFn } : {}),
+      })
+    }
+
     if (row.provider === 'searxng') {
       if (!row.base_url) throw new BadRequestError('SearXNG base URL is not configured')
       const cleanBaseUrl = validateWebSearchBaseUrl(row.base_url)

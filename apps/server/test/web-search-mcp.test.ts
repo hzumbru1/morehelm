@@ -17,6 +17,7 @@ import {
   parseWebSearchTimeRange,
   sealWebSearchKey,
 } from '../src/web-search.js'
+import { parseDuckDuckGoHtmlResults, unwrapDuckDuckGoUrl } from '../src/web-search-ddg.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 import { createTestDb } from './helpers/db.js'
@@ -339,5 +340,72 @@ describe('web-search MCP endpoint and daily quota', () => {
       if (prevKey === undefined) delete process.env[INSTANCE_SECRET_KEY_ENV]
       else process.env[INSTANCE_SECRET_KEY_ENV] = prevKey
     }
+  })
+
+  it('supports keyless built-in DuckDuckGo search, unwraps uddg links, forwards df timeRange, and surfaces rate limits', async () => {
+    expect(unwrapDuckDuckGoUrl('//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1&rut=abc')).toBe(
+      'https://example.com/a?x=1',
+    )
+    expect(unwrapDuckDuckGoUrl('https://duckduckgo.com/y.js?ad=1')).toBeNull()
+    expect(unwrapDuckDuckGoUrl('javascript:alert(1)')).toBeNull()
+
+    const sampleHtml = `
+      <div class="result">
+        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fqwen.example.com%2Frelease">Qwen4 &amp; Local LLM Guide</a>
+        <a class="result__snippet">Benchmarks &quot;December 2026&quot; for <b>32GB</b> GPUs.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://duckduckgo.com/y.js?ad_provider=test">Sponsored Ad</a>
+        <div class="result__snippet">Should be skipped.</div>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://docs.example.org/models">Direct Result</a>
+        <div class="result__snippet">Second hit.</div>
+      </div>
+    `
+    const parsed = parseDuckDuckGoHtmlResults(sampleHtml, 5)
+    expect(parsed).toEqual([
+      {
+        title: 'Qwen4 & Local LLM Guide',
+        url: 'https://qwen.example.com/release',
+        snippet: 'Benchmarks "December 2026" for 32GB GPUs.',
+      },
+      {
+        title: 'Direct Result',
+        url: 'https://docs.example.org/models',
+        snippet: 'Second hit.',
+      },
+    ])
+
+    let capturedBody = ''
+    const ddgFetch: typeof fetch = async (_input, init) => {
+      capturedBody = String(init?.body ?? '')
+      return new Response(sampleHtml, { status: 200, headers: { 'content-type': 'text/html' } })
+    }
+    const res = await executeWebSearch(
+      { org_id: 'o1', provider: 'duckduckgo', base_url: null, api_key_ciphertext: null, updated_at: '' },
+      'best local llm 2026',
+      2,
+      ddgFetch,
+      'month',
+    )
+    expect(capturedBody).toContain('q=best+local+llm+2026')
+    expect(capturedBody).toContain('df=m')
+    expect(res.provider).toBe('duckduckgo')
+    expect(res.results).toHaveLength(2)
+
+    const challengeFetch: typeof fetch = async () =>
+      new Response('<div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too.</div>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    await expect(
+      executeWebSearch(
+        { org_id: 'o1', provider: 'duckduckgo', base_url: null, api_key_ciphertext: null, updated_at: '' },
+        'test',
+        3,
+        challengeFetch,
+      ),
+    ).rejects.toThrow(/rate-limited/)
   })
 })

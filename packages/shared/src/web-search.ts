@@ -1,8 +1,8 @@
 /**
- * Built-in configurable web search types (SearXNG / Brave Search / Tavily).
+ * Built-in configurable web search types (DuckDuckGo / SearXNG / Brave Search / Tavily).
  */
 
-export type WebSearchProvider = 'disabled' | 'searxng' | 'brave' | 'tavily'
+export type WebSearchProvider = 'disabled' | 'duckduckgo' | 'searxng' | 'brave' | 'tavily'
 
 export interface WebSearchSettingsView {
   provider: WebSearchProvider
