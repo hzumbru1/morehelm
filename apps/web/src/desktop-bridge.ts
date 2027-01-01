@@ -195,6 +195,12 @@ export async function installDesktopUpdate(): Promise<void> {
   await invokeDesktop<void>('install_desktop_update')
 }
 
+/** Open the desktop shell's hub setup screen so the user can switch to a different hub URL. */
+export async function openDesktopHubSetup(): Promise<void> {
+  if (!isMoreHelmDesktop()) return
+  await invokeDesktop<void>('open_hub_setup')
+}
+
 /**
  * Open a conversation in a dedicated focused desktop pop-out window
  * (`popout-<conversationId>`), reusing the window if already open.

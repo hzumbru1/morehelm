@@ -252,6 +252,9 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let open_hub = MenuItemBuilder::with_id("open-hub", "Open Hub in Browser")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
+    let switch_hub = MenuItemBuilder::with_id("switch-hub", "Switch Hub…")
+        .build(app)
+        .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let check_updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
@@ -271,7 +274,8 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
         .item(&ot_action)
         .separator()
         .item(&launch_at_login)
-        .item(&open_hub);
+        .item(&open_hub)
+        .item(&switch_hub);
 
     if let Some(version) = pending_update {
         let install_update = MenuItemBuilder::with_id(
@@ -390,6 +394,11 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
                     if let Err(e) = app.opener().open_url(hub.as_str(), None::<String>) {
                         eprintln!("[morehelm-desktop] cannot open hub in browser: {e}");
                     }
+                }
+            }
+            "switch-hub" => {
+                if let Err(e) = crate::session::open_hub_setup_window(app) {
+                    eprintln!("[morehelm-desktop] cannot open hub switcher: {e}");
                 }
             }
             "install-update" => {

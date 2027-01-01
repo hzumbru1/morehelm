@@ -113,6 +113,7 @@ import {
   getDesktopShortcuts,
   installDesktopUpdate,
   isMoreHelmDesktop,
+  openDesktopHubSetup,
   resetDesktopShortcuts,
   setAutostartEnabled,
   setDesktopShortcuts,
@@ -1727,6 +1728,8 @@ export function SettingsPanel({
               onCheckUpdates={handleCheckDesktopUpdates}
               onInstallUpdate={() => installDesktopUpdate()}
               availableUpdate={availableUpdate}
+              hubUrl={typeof window !== 'undefined' ? window.location.origin : ''}
+              onSwitchHub={() => openDesktopHubSetup()}
             />
           </div>
         ) : tab === 'tools' ? (

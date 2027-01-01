@@ -66,6 +66,7 @@ import {
 import { countReadyDevices, dotToStatusDotState, sidebarComputerSummary } from './device-state.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
+import { onSessionUnauthorized } from './session-events.js'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
 import { ProjectWorkspace } from './components/Projects.js'
@@ -201,6 +202,7 @@ function SettingsIcon() {
 
 export function App() {
   const [authState, setAuthState] = useState<SessionState>({ status: 'loading' })
+  const [sessionEndedNotice, setSessionEndedNotice] = useState('')
   const [devices, setDevices] = useState<Device[]>([])
   const [deviceHealth, setDeviceHealth] = useState<Record<string, DeviceAgentHealth>>({})
   const [conversations, setConversations] = useState<Conversation[]>([])
@@ -464,6 +466,20 @@ export function App() {
       cancelled = true
     }
   }, [])
+
+  // If an authenticated tab's session is revoked elsewhere (e.g. enabling 2FA
+  // on another device or signing out all sessions), return cleanly to sign-in
+  // instead of leaving open panels stuck showing bare "unauthorized" errors.
+  useEffect(() => {
+    if (authState.status !== 'authenticated') return
+    return onSessionUnauthorized(() => {
+      setPane(null)
+      setSessionEndedNotice(
+        'Your session ended (for example, after enabling 2FA or signing out on another device). Sign in again to continue.',
+      )
+      setAuthState({ status: 'anonymous' })
+    })
+  }, [authState.status])
 
   const session = authState.status === 'authenticated' ? authState.session : null
   // Audit is owner/admin-only; members never see the control or the panel.
@@ -1144,6 +1160,7 @@ export function App() {
   }, [focusDevicesTick])
 
   function handleSignedIn(nextSession: SessionUser) {
+    setSessionEndedNotice('')
     setAuthState({ status: 'authenticated', session: nextSession })
   }
 
@@ -1154,6 +1171,7 @@ export function App() {
       /* logging out locally is still fine */
     }
     clearDrafts()
+    setSessionEndedNotice('')
     setAuthState({ status: 'anonymous' })
   }
 
@@ -1738,7 +1756,7 @@ export function App() {
           />
           <UpdateBanner />
           {desktopUpdateBanner}
-          <Login onAuthenticated={handleSignedIn} />
+          <Login onAuthenticated={handleSignedIn} sessionNotice={sessionEndedNotice} />
         </div>
       </TooltipProvider>
     )

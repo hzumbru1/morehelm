@@ -698,8 +698,8 @@
 }
 
 .chat-msg-actions {
-  margin-left: auto;
-  display: inline-flex;
+  margin-top: 8px;
+  display: flex;
   align-items: center;
   gap: var(--btn-gap);
   flex-wrap: wrap;
@@ -719,13 +719,14 @@
   box-shadow: var(--highlight-inset), var(--shadow-popover);
 }
 
-/* With a mouse, actions wait until the message is pointed at or focused. */
+/* With a mouse, older message actions reveal on hover/focus; latest stays ready below the reply. */
 @media (hover: hover) {
   .chat-msg-actions {
     opacity: 0;
   }
 
   .message:hover .chat-msg-actions,
+  .message.message-latest .chat-msg-actions,
   .chat-msg-actions:focus-within,
   .chat-msg-actions:has([data-state='open']) {
     opacity: 1;

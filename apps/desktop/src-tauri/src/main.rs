@@ -167,6 +167,7 @@ fn main() {
             session::desktop_logout,
             session::continue_without_sign_in,
             session::open_popout_window,
+            session::open_hub_setup,
             updater::check_for_updates,
             updater::install_desktop_update,
             local_agent::check_local_agent_status,

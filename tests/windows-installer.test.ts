@@ -8,11 +8,45 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const INSTALL_PS1 = join(REPO_ROOT, 'scripts/install/install.ps1')
+const UPDATE_PS1 = join(REPO_ROOT, 'scripts/update/update.ps1')
 const INSTALL_SH = join(REPO_ROOT, 'scripts/install/install.sh')
 
 test('install.ps1 reads existing access rules through an API that exists', () => {
   // `$acl.AccessRules` is not a property: it yields $null, which crashed every install.
   assert.doesNotMatch(readFileSync(INSTALL_PS1, 'utf8'), /\.AccessRules\b/)
+})
+
+test('Windows secret/backup ACL helpers apply DACL-only security without Get-Acl/Set-Acl', () => {
+  // Round-tripping Get-Acl into Set-Acl on Windows PowerShell 5.1 attempts to
+  // write Owner/SACL sections and fails with SeSecurityPrivilege on real hosts.
+  for (const [label, filePath, fnName] of [
+    ['install.ps1', INSTALL_PS1, 'Protect-SecretFile'],
+    ['update.ps1', UPDATE_PS1, 'Protect-BackupItem'],
+  ] as const) {
+    const src = readFileSync(filePath, 'utf8')
+    const fnMatch = new RegExp(`function ${fnName}[\\s\\S]*?\\r?\\n\\}`).exec(src)
+    assert.ok(fnMatch, `${label} defines ${fnName}`)
+    const body = fnMatch[0]
+    assert.doesNotMatch(body, /\bGet-Acl\b/, `${label} ${fnName} must not use Get-Acl`)
+    assert.doesNotMatch(body, /\bSet-Acl\b/, `${label} ${fnName} must not use Set-Acl`)
+    assert.match(body, /FileSecurity/, `${label} ${fnName} constructs a fresh DACL-only FileSecurity`)
+    assert.match(
+      body,
+      /Security\.AccessControl\.FileSystemRights/,
+      `${label} ${fnName} uses Security.AccessControl.FileSystemRights`,
+    )
+    assert.doesNotMatch(
+      body,
+      /Security\.Principal\.(FileSystemRights|InheritanceFlags|PropagationFlags|AccessControlType)/,
+      `${label} ${fnName} must not use invalid Security.Principal namespace for ACL enums`,
+    )
+    assert.match(body, /SetAccessControl\(/, `${label} ${fnName} applies DACL via SetAccessControl`)
+    assert.match(
+      body,
+      /'System\.IO\.FileSystemAclExtensions'\s+-as\s+\[type\]/,
+      `${label} ${fnName} checks FileSystemAclExtensions safely for PS 5.1 + PS 7`,
+    )
+  }
 })
 
 test('both installers set up the OpenCode generation the hub is written for', () => {

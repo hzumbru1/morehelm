@@ -22,6 +22,7 @@ import {
   ForbiddenError,
   HttpError,
   NotFoundError,
+  UnauthorizedError,
   requireSession,
   sendError,
 } from '../tenancy.js'
@@ -54,6 +55,7 @@ import {
   revokeConnectorGrantsForUser,
 } from '../connector-mcp-proxy.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
+import { OAUTH_CALLBACK_UNAUTHORIZED_HTML } from '../oauth-callback-html.js'
 import { resolveHubOrigin } from './chat.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -806,6 +808,15 @@ export function registerOAuthConnectorRoutes(
       }
       return reply.redirect('/?oauth_connected=' + encodeURIComponent(appRow.slug))
     } catch (err) {
+      const accept = String(request.headers.accept ?? '')
+      if (err instanceof UnauthorizedError && !accept.includes('application/json')) {
+        return reply
+          .code(401)
+          .header('cache-control', 'no-store')
+          .header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'")
+          .header('content-type', 'text/html; charset=utf-8')
+          .send(OAUTH_CALLBACK_UNAUTHORIZED_HTML)
+      }
       return sendError(reply, err)
     }
   })

@@ -290,15 +290,35 @@ process.stdout.write(path.resolve(process.argv[2], decoded));
 
 function Protect-BackupItem([string]$Path) {
     try {
-        $acl = Get-Acl -LiteralPath $Path
-        $acl.SetAccessRuleProtection($true, $false)
-        $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
-            [Security.Principal.WindowsIdentity]::GetCurrent().Name,
-            [Security.AccessControl.FileSystemRights]::FullControl,
-            [Security.AccessControl.AccessControlType]::Allow
-        )
-        $acl.SetAccessRule($rule)
-        Set-Acl -LiteralPath $Path -AclObject $acl
+        $item = Get-Item -LiteralPath $Path -Force
+        $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $aclExt = 'System.IO.FileSystemAclExtensions' -as [type]
+        if ($item.PSIsContainer) {
+            $acl = New-Object -TypeName System.Security.AccessControl.DirectorySecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
+                $userSid,
+                [Security.AccessControl.FileSystemRights]::FullControl,
+                [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+                [Security.AccessControl.PropagationFlags]::None,
+                [Security.AccessControl.AccessControlType]::Allow
+            )
+            $acl.SetAccessRule($rule)
+        } else {
+            $acl = New-Object -TypeName System.Security.AccessControl.FileSecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
+                $userSid,
+                [Security.AccessControl.FileSystemRights]::FullControl,
+                [Security.AccessControl.AccessControlType]::Allow
+            )
+            $acl.SetAccessRule($rule)
+        }
+        if ($null -ne $aclExt) {
+            $aclExt::SetAccessControl($item, $acl)
+        } else {
+            $item.SetAccessControl($acl)
+        }
     } catch {
         Write-Warn "could not restrict ACL on $Path; protect the backup directory manually."
     }

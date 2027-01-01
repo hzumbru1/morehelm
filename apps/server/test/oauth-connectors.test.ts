@@ -330,4 +330,26 @@ describe('built-in OAuth 2.1 + PKCE connector store (schema v50)', () => {
     })
     expect(ok.statusCode).toBe(201)
   })
+
+  it('returns an actionable HTML sign-in page on browser 401 callback while keeping JSON 401 for API clients', async () => {
+    const htmlRes = await app.inject({
+      method: 'GET',
+      url: '/api/oauth-connectors/callback?code=fake&state=fake',
+      headers: { accept: 'text/html,application/xhtml+xml' },
+    })
+    expect(htmlRes.statusCode).toBe(401)
+    expect(htmlRes.headers['content-type']).toContain('text/html')
+    expect(htmlRes.headers['cache-control']).toBe('no-store')
+    expect(htmlRes.body).toContain('Sign in on this address first')
+    expect(htmlRes.body).toContain('href="/"')
+
+    const jsonRes = await app.inject({
+      method: 'GET',
+      url: '/api/oauth-connectors/callback?code=fake&state=fake',
+      headers: { accept: 'application/json' },
+    })
+    expect(jsonRes.statusCode).toBe(401)
+    expect(jsonRes.headers['content-type']).toContain('application/json')
+    expect(jsonRes.json()).toMatchObject({ error: 'unauthorized' })
+  })
 })
