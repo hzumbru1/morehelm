@@ -19,9 +19,6 @@
  *   POST   /api/shared-models/:slug/v1/chat/completions
  *   POST   /api/shared-models/:slug/v1/responses
  */
-import http from 'node:http'
-import https from 'node:https'
-import { isIP } from 'node:net'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { OrgGroup, OrgSharedModel, Role } from '@morehelm/shared'
 import type { Db } from '../db.js'
@@ -76,15 +73,27 @@ import {
 import {
   SsrfBlockedError,
   SsrfRedirectError,
-  isOutboundConnectFailure,
-  outboundConnectAttemptMs,
-  outboundConnectTimeoutError,
   ssrfSafeFetch,
   validateOutboundUrl,
   type DnsLookupFn,
-  type ResolvedAddress,
   type ValidatedOutboundUrl,
 } from '../ssrf.js'
+import {
+  SharedModelCircuitTrippedError,
+  SharedModelUpstreamStatusError,
+  streamPinnedUpstreamResponse,
+  streamTunneledUpstreamResponse,
+} from './shared-models-upstream.js'
+import type { NodeTunnelManager } from '../device/node-tunnel-manager.js'
+import {
+  SourceDeviceOfflineError,
+  createNodeTunnelSharedModelClient,
+  discoverModelsViaTunnel,
+  loadSourceDeviceStatuses,
+  resolveSourceDeviceForSave,
+  resolveTunnelTargetForProxy,
+  type SharedModelTunnelClient,
+} from '../shared-models-tunnel.js'
 import {
   BadRequestError,
   ConflictError,
@@ -97,37 +106,18 @@ import {
 const MAX_GROUP_NAME_LENGTH = 120
 const MAX_GROUP_MEMBERS_PER_REQUEST = 500
 const MAX_PROXY_REQUEST_BYTES = 4 * 1024 * 1024
-const MAX_PROXY_RESPONSE_BYTES = 32 * 1024 * 1024
 const PROXY_STREAM_TIMEOUT_MS = 10 * 60_000
 const PROXY_MODELS_TIMEOUT_MS = 15_000
 const UNSLOTH_PREFLIGHT_TIMEOUT_MS = 2_000
 const UNSLOTH_PREFLIGHT_MAX_BYTES = 1024 * 1024
 
-class SharedModelCircuitTrippedError extends Error {
-  constructor() {
-    super('shared model upstream circuit tripped')
-    this.name = 'SharedModelCircuitTrippedError'
-  }
-}
-
-class SharedModelUpstreamStatusError extends Error {
-  constructor(readonly status: number) {
-    super(`shared model upstream answered HTTP ${status}`)
-    this.name = 'SharedModelUpstreamStatusError'
-  }
-}
-
-const ALLOWED_UPSTREAM_RESPONSE_HEADERS = new Set([
-  'content-type',
-  'x-request-id',
-  'openai-version',
-  'openai-processing-ms',
-])
 
 export interface SharedModelRouteOptions {
   enforceLegalAcceptance?: boolean
   lookup?: DnsLookupFn
   fetchFn?: typeof fetch
+  nodeTunnels?: NodeTunnelManager
+  tunnelClient?: SharedModelTunnelClient
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -358,241 +348,6 @@ async function authorizeLiveSharedModelProxyRequest(
   return { ok: true, row, grant }
 }
 
-/**
- * Stream an outbound HTTP(S) request directly to `reply.raw` with DNS pinning,
- * `agent: false`, 3xx redirect refusal, byte cap, and disconnect propagation.
- */
-async function streamPinnedUpstreamResponse(input: {
-  validated: ValidatedOutboundUrl
-  method: 'GET' | 'POST'
-  headers: Record<string, string>
-  bodyBuf?: Buffer
-  timeoutMs: number
-  request: FastifyRequest
-  reply: FastifyReply
-  onUpstreamStatus?: (status: number) => 'continue' | 'trip_unavailable'
-}): Promise<void> {
-  const { validated, method, headers, bodyBuf, timeoutMs, request, reply, onUpstreamStatus } = input
-  const { url, host } = validated
-  const isHttps = url.protocol === 'https:'
-  const deadline = Date.now() + timeoutMs
-  let lastError: unknown = null
-
-  for (const [index, pinned] of validated.addresses.entries()) {
-    const remainingMs = deadline - Date.now()
-    if (index > 0 && remainingMs <= 0) break
-    const progress = { connected: false, sawResponse: false }
-    try {
-      await streamAttempt(pinned, progress, {
-        remainingMs: Math.max(1, remainingMs),
-        addressesLeft: validated.addresses.length - index,
-      })
-      return
-    } catch (err) {
-      lastError = err
-      if (
-        progress.connected ||
-        progress.sawResponse ||
-        !isOutboundConnectFailure(err) ||
-        Date.now() >= deadline
-      ) {
-        throw err
-      }
-    }
-  }
-  throw lastError ?? new SsrfBlockedError('upstream shared model endpoint could not connect')
-
-  async function streamAttempt(
-    pinned: ResolvedAddress,
-    progress: { connected: boolean; sawResponse: boolean },
-    attempt: { remainingMs: number; addressesLeft: number },
-  ): Promise<void> {
-    const pinnedLookup: http.RequestOptions['lookup'] = (_hostname, lookupOpts, callback) => {
-      const cb = typeof lookupOpts === 'function' ? lookupOpts : callback
-      if (lookupOpts && typeof lookupOpts === 'object' && 'all' in lookupOpts && lookupOpts.all) {
-        ;(cb as unknown as (err: null, addrs: ResolvedAddress[]) => void)(null, [pinned])
-      } else {
-        ;(cb as unknown as (err: null, address: string, family: number) => void)(
-          null,
-          pinned.address,
-          pinned.family,
-        )
-      }
-    }
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let connectTimer: ReturnType<typeof setTimeout> | undefined
-      let clientClosed = false
-      let upstreamRes: http.IncomingMessage | null = null
-
-      const finish = (err?: unknown) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        clearTimeout(connectTimer)
-        reply.raw.off('close', onClientDisconnect)
-        request.raw.off('aborted', onClientDisconnect)
-        if (err) reject(err)
-        else resolve()
-      }
-
-      if (reply.raw.destroyed || request.raw.aborted) {
-        clientClosed = true
-        finish()
-        return
-      }
-
-      const reqHeaders: Record<string, string> = {
-        ...headers,
-        host: url.host,
-      }
-      if (bodyBuf !== undefined) {
-        reqHeaders['content-length'] = String(bodyBuf.length)
-      }
-
-      const reqOptions: https.RequestOptions = {
-        protocol: url.protocol,
-        hostname: host,
-        port: url.port ? Number(url.port) : isHttps ? 443 : 80,
-        path: `${url.pathname}${url.search}`,
-        method,
-        headers: reqHeaders,
-        lookup: pinnedLookup,
-        agent: false,
-        ...(isHttps && isIP(host) === 0 ? { servername: host } : {}),
-      }
-
-      const requester = isHttps ? https.request : http.request
-      const req = requester(reqOptions, (res) => {
-        upstreamRes = res
-        progress.sawResponse = true
-        if (clientClosed || reply.raw.destroyed || request.raw.aborted) {
-          res.destroy()
-          req.destroy()
-          finish()
-          return
-        }
-        const status = res.statusCode ?? 0
-        if (status >= 300 && status < 400) {
-          const location = typeof res.headers.location === 'string' ? res.headers.location : null
-          res.destroy()
-          req.destroy()
-          finish(new SsrfRedirectError(status, location))
-          return
-        }
-        if (status < 200 || status > 599) {
-          res.destroy()
-          req.destroy()
-          finish(new Error(`upstream model server returned invalid HTTP status ${status}`))
-          return
-        }
-        if (onUpstreamStatus?.(status) === 'trip_unavailable') {
-          res.destroy()
-          req.destroy()
-          finish(new SharedModelCircuitTrippedError())
-          return
-        }
-        const outHeaders: Record<string, string> = {
-          'cache-control': 'no-store',
-        }
-        for (const [k, v] of Object.entries(res.headers)) {
-          const lower = k.toLowerCase()
-          if (!ALLOWED_UPSTREAM_RESPONSE_HEADERS.has(lower)) continue
-          if (typeof v === 'string') outHeaders[lower] = v
-          else if (Array.isArray(v) && v.length > 0 && typeof v[0] === 'string') {
-            outHeaders[lower] = v.join(', ')
-          }
-        }
-        if (!outHeaders['content-type']) {
-          outHeaders['content-type'] = 'application/json; charset=utf-8'
-        }
-        if (outHeaders['content-type'].toLowerCase().includes('text/event-stream')) {
-          outHeaders['x-accel-buffering'] = 'no'
-        }
-
-        reply.hijack()
-        reply.raw.writeHead(status, outHeaders)
-        let bytes = 0
-        res.on('data', (chunk: Buffer) => {
-          if (clientClosed || reply.raw.destroyed) {
-            res.destroy()
-            req.destroy()
-            finish()
-            return
-          }
-          bytes += chunk.length
-          if (bytes > MAX_PROXY_RESPONSE_BYTES) {
-            res.destroy()
-            req.destroy()
-            if (!reply.raw.writableEnded) reply.raw.end()
-            finish()
-            return
-          }
-          if (!reply.raw.writableEnded) {
-            reply.raw.write(chunk)
-          }
-        })
-        res.on('end', () => {
-          if (!reply.raw.writableEnded) reply.raw.end()
-          finish()
-        })
-        res.on('error', (err) => {
-          if (!reply.raw.writableEnded) reply.raw.end()
-          finish(clientClosed ? undefined : err)
-        })
-      })
-
-      const onClientDisconnect = () => {
-        if (reply.raw.writableFinished) return
-        clientClosed = true
-        upstreamRes?.destroy()
-        req.destroy()
-        finish()
-      }
-      reply.raw.on('close', onClientDisconnect)
-      request.raw.on('aborted', onClientDisconnect)
-
-      timer = setTimeout(() => {
-        req.destroy(new Error(`shared model request timed out after ${timeoutMs}ms`))
-      }, attempt.remainingMs)
-      timer.unref?.()
-
-      const connectMs = outboundConnectAttemptMs(attempt.remainingMs, attempt.addressesLeft)
-      if (connectMs !== null) {
-        connectTimer = setTimeout(() => {
-          req.destroy(outboundConnectTimeoutError())
-        }, connectMs)
-        connectTimer.unref?.()
-      }
-
-      req.on('socket', (sock) => {
-        const connected = () => {
-          progress.connected = true
-          clearTimeout(connectTimer)
-        }
-        if (!sock.connecting && !sock.destroyed) connected()
-        else {
-          sock.once('connect', connected)
-          sock.once('secureConnect', connected)
-        }
-      })
-
-      req.on('error', (err) => {
-        if (progress.sawResponse) {
-          if (!reply.raw.writableEnded) reply.raw.end()
-          finish()
-        } else {
-          finish(err)
-        }
-      })
-
-      if (bodyBuf !== undefined) req.write(bodyBuf)
-      req.end()
-    })
-  }
-}
 
 export function registerSharedModelRoutes(
   app: FastifyInstance,
@@ -604,6 +359,8 @@ export function registerSharedModelRoutes(
     options.enforceLegalAcceptance ?? legalAcceptanceEnforcedByDefault()
   const proxyLimiter = new FixedWindowRateLimiter({ max: 240, windowMs: 60_000 })
   const failureTracker = createSharedModelFailureTracker()
+  const tunnelClient =
+    options.tunnelClient ?? createNodeTunnelSharedModelClient(options.nodeTunnels)
 
   async function fetchUnslothPreflightJson(
     url: string,
@@ -724,8 +481,17 @@ export function registerSharedModelRoutes(
         const groupIds = await listUserGroupIds(db, session.org.id, session.user.id)
         visibleRows = rows.filter((row) => isUserAuthorizedForSharedModel(row, groupIds))
       }
+      const sourceStatuses = await loadSourceDeviceStatuses(
+        db,
+        session.org.id,
+        visibleRows,
+        tunnelClient,
+      )
       const models: OrgSharedModel[] = visibleRows.map((row) =>
-        rowToOrgSharedModel(row, { includeAdminFields: admin }),
+        rowToOrgSharedModel(row, {
+          includeAdminFields: admin,
+          sourceDevice: sourceStatuses.get(row.slug) ?? null,
+        }),
       )
       return reply.send({ models, canManage: admin })
     } catch (err) {
@@ -749,20 +515,43 @@ export function registerSharedModelRoutes(
       }
       const kind = body.kind
 
-      const baseUrl = normalizeLocalProviderBaseUrl(body.baseUrl)
-      if (!baseUrl) {
-        throw new BadRequestError('baseUrl must be a valid http(s) URL without credentials, query, or fragment')
-      }
-      try {
-        await validateOutboundUrl(baseUrl, {
-          policy: 'device',
-          requireHttps: false,
-          resolveDns: false,
-          label: 'shared model baseUrl',
-        })
-      } catch (err) {
-        if (err instanceof SsrfBlockedError) throw new BadRequestError(err.message)
-        throw err
+      const existing = await loadOrgSharedModelBySlug(db, session.org.id, slug)
+
+      const resolvedSource = await resolveSourceDeviceForSave(
+        db,
+        session.org.id,
+        session.user.id,
+        existing,
+        {
+          sourceDeviceId: body.sourceDeviceId,
+          sourcePort: body.sourcePort,
+          rawBaseUrl: body.baseUrl,
+        },
+      )
+
+      let baseUrl: string
+      const sourceDeviceId = resolvedSource?.sourceDeviceId ?? null
+      const sourcePort = resolvedSource?.sourcePort ?? null
+
+      if (resolvedSource) {
+        baseUrl = resolvedSource.baseUrl
+      } else {
+        const normalized = normalizeLocalProviderBaseUrl(body.baseUrl)
+        if (!normalized) {
+          throw new BadRequestError('baseUrl must be a valid http(s) URL without credentials, query, or fragment')
+        }
+        try {
+          await validateOutboundUrl(normalized, {
+            policy: 'device',
+            requireHttps: false,
+            resolveDns: false,
+            label: 'shared model baseUrl',
+          })
+        } catch (err) {
+          if (err instanceof SsrfBlockedError) throw new BadRequestError(err.message)
+          throw err
+        }
+        baseUrl = normalized
       }
 
       const rawModels = body.models === undefined ? [] : body.models
@@ -783,7 +572,6 @@ export function registerSharedModelRoutes(
 
       const enabled = body.enabled === undefined ? true : Boolean(body.enabled)
       const apiKeyUpdate = parseApiKeyUpdate(body.apiKey)
-      const existing = await loadOrgSharedModelBySlug(db, session.org.id, slug)
 
       if (!existing) {
         const countRow = await db.get<{ cnt: number | string }>(
@@ -800,7 +588,9 @@ export function registerSharedModelRoutes(
       const destinationChanged =
         existing !== undefined &&
         ((normalizeLocalProviderBaseUrl(existing.base_url) ?? existing.base_url) !== baseUrl ||
-          existing.kind !== kind)
+          existing.kind !== kind ||
+          existing.source_device_id !== sourceDeviceId ||
+          existing.source_port !== sourcePort)
 
       let apiKeyCiphertext: string | null = existing?.api_key_ciphertext ?? null
       if (apiKeyUpdate.kind === 'clear') {
@@ -821,8 +611,8 @@ export function registerSharedModelRoutes(
           `UPDATE org_shared_models
               SET name = $1, kind = $2, base_url = $3, models_json = $4,
                   api_key_ciphertext = $5, visibility = $6, allowed_group_ids_json = $7,
-                  enabled = $8, updated_at = $9
-            WHERE org_id = $10 AND slug = $11`,
+                  enabled = $8, source_device_id = $9, source_port = $10, updated_at = $11
+            WHERE org_id = $12 AND slug = $13`,
           [
             rawName,
             kind,
@@ -832,6 +622,8 @@ export function registerSharedModelRoutes(
             visibility,
             JSON.stringify(allowedGroupIds),
             enabled ? 1 : 0,
+            sourceDeviceId,
+            sourcePort,
             now,
             session.org.id,
             slug,
@@ -841,8 +633,9 @@ export function registerSharedModelRoutes(
         await db.run(
           `INSERT INTO org_shared_models (
              id, org_id, slug, name, kind, base_url, models_json, api_key_ciphertext,
-             visibility, allowed_group_ids_json, enabled, created_by, created_at, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+             visibility, allowed_group_ids_json, enabled, source_device_id, source_port,
+             created_by, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
           [
             id,
             session.org.id,
@@ -855,6 +648,8 @@ export function registerSharedModelRoutes(
             visibility,
             JSON.stringify(allowedGroupIds),
             enabled ? 1 : 0,
+            sourceDeviceId,
+            sourcePort,
             session.user.id,
             createdAt,
             now,
@@ -880,13 +675,20 @@ export function registerSharedModelRoutes(
           modelCount: models.length,
           hasApiKey: apiKeyCiphertext !== null,
           enabled,
+          ...(sourceDeviceId ? { sourceDeviceId, sourcePort } : {}),
         },
         ip: clientIp(request),
       })
 
       const saved = await loadOrgSharedModelBySlug(db, session.org.id, slug)
+      const savedStatuses = saved
+        ? await loadSourceDeviceStatuses(db, session.org.id, [saved], tunnelClient)
+        : new Map()
       return reply.send({
-        model: rowToOrgSharedModel(saved!, { includeAdminFields: true }),
+        model: rowToOrgSharedModel(saved!, {
+          includeAdminFields: true,
+          sourceDevice: savedStatuses.get(slug) ?? null,
+        }),
       })
     } catch (err) {
       return sendError(reply, err)
@@ -939,14 +741,34 @@ export function registerSharedModelRoutes(
         const providerId = sharedModelProviderId(row.slug)
         const apiKey = openSharedModelApiKey(session.org.id, row.slug, row.api_key_ciphertext)
         try {
-          const probed = await probeLocalEndpoint(kind, providerId, row.base_url, {
-            apiKey: apiKey ?? undefined,
-            lookup: options.lookup,
-          })
-          const prefix = `${providerId}/`
-          const bareIds = probed.models
-            .map((m) => (m.id.startsWith(prefix) ? m.id.slice(prefix.length) : m.id))
-            .filter((id) => id.length > 0)
+          const tunnelTarget = await resolveTunnelTargetForProxy(
+            db,
+            session.org.id,
+            row,
+            tunnelClient,
+          )
+          let bareIds: string[]
+          let capabilities: unknown
+          if (tunnelTarget) {
+            const probed = await discoverModelsViaTunnel({
+              tunnelClient,
+              target: tunnelTarget,
+              kind,
+              providerId,
+              apiKey,
+            })
+            bareIds = probed.models
+          } else {
+            const probed = await probeLocalEndpoint(kind, providerId, row.base_url, {
+              apiKey: apiKey ?? undefined,
+              lookup: options.lookup,
+            })
+            const prefix = `${providerId}/`
+            bareIds = probed.models
+              .map((m) => (m.id.startsWith(prefix) ? m.id.slice(prefix.length) : m.id))
+              .filter((id) => id.length > 0)
+            capabilities = probed.capabilities
+          }
           if (save && bareIds.length > 0) {
             await db.run(
               `UPDATE org_shared_models
@@ -958,7 +780,7 @@ export function registerSharedModelRoutes(
           return reply.send({
             slug: row.slug,
             models: bareIds,
-            ...(probed.capabilities ? { capabilities: probed.capabilities } : {}),
+            ...(capabilities ? { capabilities } : {}),
           })
         } catch (err) {
           return reply.send({
@@ -1277,6 +1099,47 @@ export function registerSharedModelRoutes(
         }
       }
 
+      const apiKey = openSharedModelApiKey(row.org_id, row.slug, row.api_key_ciphertext)
+
+      const onUpstreamStatus = (status: number): 'continue' | 'trip_unavailable' => {
+        if (status >= 200 && status < 300) {
+          failureTracker.recordSuccess(grant.runId, row.org_id, row.slug)
+          return 'continue'
+        }
+        if (status === 502 || status === 503) {
+          const failures = failureTracker.recordFailure(grant.runId, row.org_id, row.slug)
+          if (failures >= 2) return 'trip_unavailable'
+        }
+        return 'continue'
+      }
+
+      const tunnelTarget = await resolveTunnelTargetForProxy(db, row.org_id, row, tunnelClient)
+      if (tunnelTarget) {
+        const tunnelHeaders: Record<string, string> = {
+          accept:
+            typeof request.headers.accept === 'string' && request.headers.accept.length > 0
+              ? request.headers.accept
+              : 'application/json, text/event-stream',
+        }
+        if (method === 'POST') {
+          tunnelHeaders['content-type'] = 'application/json'
+        }
+        await streamTunneledUpstreamResponse({
+          tunnelClient,
+          target: tunnelTarget,
+          method,
+          pathname: `/v1${subpath}`,
+          headers: tunnelHeaders,
+          bodyBuf,
+          apiKey,
+          timeoutMs: method === 'GET' ? PROXY_MODELS_TIMEOUT_MS : PROXY_STREAM_TIMEOUT_MS,
+          request,
+          reply,
+          onUpstreamStatus,
+        })
+        return reply
+      }
+
       const upstreamUrl = `${localProviderOpenAiBaseUrl(row.base_url)}${subpath}`
       const validated = await validateOutboundUrl(upstreamUrl, {
         policy: 'device',
@@ -1286,8 +1149,6 @@ export function registerSharedModelRoutes(
         label: 'shared model upstream URL',
         ...(options.lookup ? { lookup: options.lookup } : {}),
       })
-
-      const apiKey = openSharedModelApiKey(row.org_id, row.slug, row.api_key_ciphertext)
 
       if (method === 'POST' && row.kind === 'unsloth') {
         const preflight = await checkUnslothModelLoaded(row, validated, apiKey, requestedModel)
@@ -1310,18 +1171,6 @@ export function registerSharedModelRoutes(
       }
       if (apiKey) {
         upstreamHeaders.authorization = `Bearer ${apiKey}`
-      }
-
-      const onUpstreamStatus = (status: number): 'continue' | 'trip_unavailable' => {
-        if (status >= 200 && status < 300) {
-          failureTracker.recordSuccess(grant.runId, row.org_id, row.slug)
-          return 'continue'
-        }
-        if (status === 502 || status === 503) {
-          const failures = failureTracker.recordFailure(grant.runId, row.org_id, row.slug)
-          if (failures >= 2) return 'trip_unavailable'
-        }
-        return 'continue'
       }
 
       if (options.fetchFn) {
@@ -1390,6 +1239,15 @@ export function registerSharedModelRoutes(
       if (reply.raw.headersSent) {
         if (!reply.raw.writableEnded) reply.raw.end()
         return reply
+      }
+      if (err instanceof SourceDeviceOfflineError) {
+        return reply.code(503).header('cache-control', 'no-store').send({
+          error: {
+            message: err.message,
+            type: 'server_error',
+            code: err.code,
+          },
+        })
       }
       if (err instanceof SsrfRedirectError) {
         return reply.code(502).header('cache-control', 'no-store').send({

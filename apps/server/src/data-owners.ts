@@ -670,10 +670,11 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       code_verifier: 'Short-lived PKCE S256 verifier deleted atomically on callback consume; never exported or returned.',
     },
   }),
-  org('org_shared_models', 'org_id', {
-    access: 'Org owners and admins manage workspace-shared model endpoints and group visibility; members see and run only enabled endpoints they are authorized for (all-member or matching group membership), proxied through the hub without ever seeing upstream API keys.',
+  mixed('org_shared_models', { org: 'org_id', device: 'source_device_id' }, {
+    access: 'Org owners and admins manage workspace-shared model endpoints and group visibility (device-bound shares may only be created or edited by the owner of source_device_id); members see and run only enabled endpoints they are authorized for (all-member or matching group membership), proxied through the hub without ever seeing upstream API keys or local addresses.',
     retention: 'Until an org owner or admin deletes the shared model endpoint.',
-    offboarding: kept('Shared model endpoints belong to the org; created_by clears to NULL on user delete and live proxy grants for departed users are revoked.'),
+    offboarding: kept('Shared model endpoints belong to the org; created_by clears to NULL on user delete, source_device_id clears to NULL on device delete, and live proxy grants for departed users are revoked.'),
+    nullOwner: 'A NULL source_device_id means a direct URL-configured org-shared model; a non-NULL source_device_id binds the endpoint to a paired device owned by the admin who shared it.',
     explainedColumns: {
       created_by: 'Admin who created the shared model endpoint; audit attribution only.',
       api_key_ciphertext: 'AEAD-sealed upstream model server API key decrypted only inside the hub proxy; never returned or delivered to devices.',

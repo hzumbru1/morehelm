@@ -1,4 +1,4 @@
-import type { OwnerAgentId, PlanUsage } from '@morehelm/shared'
+import type { OwnerAgentId, PlanUsage, SaveSharedModelInput } from '@morehelm/shared'
 import { handleSessionUnauthorizedResponse } from './session-events.js'
 /**
  * Typed client for the MoreHelm HTTP API.
@@ -6431,16 +6431,7 @@ export function listSharedModels(): Promise<{ models: OrgSharedModel[]; canManag
   return request<{ models: OrgSharedModel[]; canManage: boolean }>('/api/shared-models')
 }
 
-export interface SaveSharedModelInput {
-  name: string
-  kind: LocalProviderKind
-  baseUrl: string
-  models: string[]
-  apiKey?: string | null
-  visibility: SharedModelVisibility
-  allowedGroupIds?: string[]
-  enabled?: boolean
-}
+export type { SaveSharedModelInput }
 
 export function saveSharedModel(
   slug: string,

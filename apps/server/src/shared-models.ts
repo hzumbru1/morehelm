@@ -21,6 +21,7 @@ import type {
   DeviceProvider,
   LocalProviderKind,
   OrgSharedModel,
+  SharedModelSourceDevice,
   SharedModelVisibility,
 } from '@morehelm/shared'
 import type { Db } from './db.js'
@@ -65,6 +66,8 @@ export interface OrgSharedModelRow {
   visibility: string
   allowed_group_ids_json: string
   enabled: number
+  source_device_id: string | null
+  source_port: number | null
   created_by: string | null
   created_at: string
   updated_at: string
@@ -168,17 +171,21 @@ export function parseStoredAllowedGroupIds(raw: string | null | undefined): stri
 
 export function rowToOrgSharedModel(
   row: OrgSharedModelRow,
-  options: { includeAdminFields: boolean },
+  options: { includeAdminFields: boolean; sourceDevice?: SharedModelSourceDevice | null },
 ): OrgSharedModel {
   const kind: LocalProviderKind = isLocalProviderKind(row.kind) ? row.kind : 'custom'
   const visibility: SharedModelVisibility = row.visibility === 'groups' ? 'groups' : 'all'
+  const hideBaseUrl =
+    !options.includeAdminFields ||
+    row.base_url.startsWith('tunnel://') ||
+    options.sourceDevice?.transport === 'tunnel'
   return {
     id: row.id,
     orgId: row.org_id,
     slug: row.slug,
     name: row.name,
     kind,
-    baseUrl: options.includeAdminFields ? row.base_url : '',
+    baseUrl: hideBaseUrl ? '' : row.base_url,
     models: parseStoredSharedModels(row.models_json),
     hasApiKey: row.api_key_ciphertext !== null,
     visibility,
@@ -186,6 +193,7 @@ export function rowToOrgSharedModel(
       ? parseStoredAllowedGroupIds(row.allowed_group_ids_json)
       : [],
     enabled: Number(row.enabled) === 1,
+    ...(options.sourceDevice !== undefined ? { sourceDevice: options.sourceDevice } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -194,7 +202,8 @@ export function rowToOrgSharedModel(
 export async function loadOrgSharedModels(db: Db, orgId: string): Promise<OrgSharedModelRow[]> {
   return db.all<OrgSharedModelRow>(
     `SELECT id, org_id, slug, name, kind, base_url, models_json, api_key_ciphertext,
-            visibility, allowed_group_ids_json, enabled, created_by, created_at, updated_at
+            visibility, allowed_group_ids_json, enabled, source_device_id, source_port,
+            created_by, created_at, updated_at
        FROM org_shared_models
       WHERE org_id = $1
       ORDER BY name ASC, slug ASC`,
@@ -209,7 +218,8 @@ export async function loadOrgSharedModelBySlug(
 ): Promise<OrgSharedModelRow | undefined> {
   return db.get<OrgSharedModelRow>(
     `SELECT id, org_id, slug, name, kind, base_url, models_json, api_key_ciphertext,
-            visibility, allowed_group_ids_json, enabled, created_by, created_at, updated_at
+            visibility, allowed_group_ids_json, enabled, source_device_id, source_port,
+            created_by, created_at, updated_at
        FROM org_shared_models
       WHERE org_id = $1 AND slug = $2`,
     [orgId, slug],
@@ -289,6 +299,7 @@ export async function sharedModelContextSize(
   modelId: string,
 ): Promise<number | undefined> {
   if (!isLocalProviderKind(row.kind)) return undefined
+  if (row.base_url.startsWith('tunnel://')) return undefined
   try {
     const { servedContextLengths } = await withTimeout(
       probeLocalEndpoint(row.kind, row.slug, row.base_url, {

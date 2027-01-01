@@ -510,6 +510,8 @@ export interface OrgSharedModel {
   /** Group IDs allowed when `visibility === 'groups'` (empty for non-admins). */
   allowedGroupIds: string[]
   enabled: boolean
+  /** Hosting device binding when shared from a paired computer (e.g. over Outbound Tunnel). */
+  sourceDevice?: import('./shared-models.js').SharedModelSourceDevice | null
   createdAt: string
   updatedAt: string
 }
@@ -2241,3 +2243,4 @@ export * from './next-prompts.js'
 export * from './model-policy.js'
 export * from './effort.js'
 export type { DeviceTunnelTelemetry } from './tunnel-telemetry.js'
+export * from './shared-models.js'
