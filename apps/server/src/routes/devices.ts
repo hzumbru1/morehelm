@@ -289,10 +289,11 @@ export function rowToDevice(row: DeviceRow, nodeTunnels?: NodeTunnelManager): De
  * identity, owner and severed state — enough to disconnect it, never its
  * connection settings or credential flags.
  */
-export function rowToDeviceSummary(row: DeviceRow): Device & { isHubLocal: boolean } {
-  const device = rowToDevice({ ...row, config_json: null, sandbox_workspace_root: null })
+export function rowToDeviceSummary(row: DeviceRow, nodeTunnels?: NodeTunnelManager): Device & { isHubLocal: boolean } {
+  const device = rowToDevice({ ...row, sandbox_workspace_root: null }, nodeTunnels)
   delete device.config
   delete device.hasToken
+  delete device.tunnelTelemetry
   return device
 }
 
@@ -482,7 +483,7 @@ export function registerDeviceRoutes(
       for (const row of shared) {
         if (seenIds.has(row.id)) continue
         seenIds.add(row.id)
-        const mapped = rowToDeviceSummary(row)
+        const mapped = rowToDeviceSummary(row, options.nodeTunnels)
         mapped.accessLevel = row.grant_level
         mapped.grantId = row.grant_id
         mapped.grantExpiresAt = row.grant_expires_at
@@ -508,7 +509,7 @@ export function registerDeviceRoutes(
         for (const row of others) {
           if (seenIds.has(row.id)) continue
           seenIds.add(row.id)
-          const mapped = rowToDeviceSummary(row)
+          const mapped = rowToDeviceSummary(row, options.nodeTunnels)
           if (row.owner_name) mapped.ownerName = row.owner_name
           devices.push(mapped)
         }
@@ -534,7 +535,7 @@ export function registerDeviceRoutes(
       for (const row of requestable) {
         if (seenIds.has(row.id)) continue
         seenIds.add(row.id)
-        const mapped = rowToDeviceSummary(row)
+        const mapped = rowToDeviceSummary(row, options.nodeTunnels)
         if (row.owner_name) mapped.ownerName = row.owner_name
         devices.push(mapped)
       }
@@ -1285,7 +1286,7 @@ export function registerDeviceRoutes(
             }
           }
         }
-        return reply.send(isDeviceOwner ? rowToDevice(row, options.nodeTunnels) : rowToDeviceSummary(row))
+        return reply.send(isDeviceOwner ? rowToDevice(row, options.nodeTunnels) : rowToDeviceSummary(row, options.nodeTunnels))
       } catch (err) {
         return sendError(reply, err)
       }

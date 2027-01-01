@@ -81,6 +81,47 @@ export interface TunnelConnectionState {
   wsStreams: Map<string, VirtualTunnelWebSocket>
 }
 
+/** Settle a buffered request before its body ended, and tell the node to stop sending it. */
+function finishEarly(
+  conn: TunnelConnectionState,
+  id: string,
+  pending: PendingHttpRequest,
+  sendFrame: (c: TunnelConnectionState, f: HubToNodeFrame) => boolean,
+): void {
+  pending.settled = true
+  clearTimeout(pending.timer)
+  pending.cleanupAbort?.()
+  conn.httpRequests.delete(id)
+  sendFrame(conn, { type: 'http_cancel', id })
+}
+
+function resolveHttpResponse(pending: PendingHttpRequest, body: Buffer<ArrayBuffer> | null): void {
+  const status = pending.status ?? 502
+  try {
+    pending.resolve(new Response(body, { status, headers: pending.headers }))
+  } catch (err) {
+    pending.reject(
+      new OpenTerminalRequestError(
+        'upstream',
+        `open-terminal returned an invalid HTTP response: ${err instanceof Error ? err.message : 'invalid response'}`,
+        status,
+      ),
+    )
+  }
+}
+
+/** An oversized error page still tells the caller its status; an oversized 2xx is an error. */
+function settleOversizeResponse(pending: PendingHttpRequest, limitBytes: number): void {
+  const status = pending.status ?? 502
+  if (status >= 300 && status <= 599) {
+    pending.resolve(new Response(null, { status }))
+    return
+  }
+  pending.reject(
+    new OpenTerminalRequestError('too_large', `open-terminal response exceeded ${limitBytes} byte limit`, status),
+  )
+}
+
 export function dispatchNodeToHubFrame(
   conn: TunnelConnectionState,
   frame: NodeToHubFrame,
@@ -182,6 +223,18 @@ export function dispatchNodeToHubFrame(
             ? pending.maxResponseBytes(ct)
             : pending.maxResponseBytes
       }
+      // The headers already settle a response whose body nobody will read, as on the
+      // direct transport: waiting for the rest would spend the caller's timeout on it.
+      if (pending.limitBytes === 'discard') {
+        finishEarly(conn, frame.id, pending, sendFrame)
+        resolveHttpResponse(pending, null)
+      } else if (
+        pending.method !== 'HEAD' &&
+        Number(frame.headers['content-length']) > pending.limitBytes
+      ) {
+        finishEarly(conn, frame.id, pending, sendFrame)
+        settleOversizeResponse(pending, pending.limitBytes)
+      }
       return
     }
     case 'http_res_chunk': {
@@ -224,22 +277,8 @@ export function dispatchNodeToHubFrame(
       const chunk = Buffer.from(frame.dataBase64, 'base64')
       pending.totalBytes += chunk.length
       if (pending.totalBytes > pending.limitBytes) {
-        pending.settled = true
-        clearTimeout(pending.timer)
-        pending.cleanupAbort?.()
-        conn.httpRequests.delete(frame.id)
-        sendFrame(conn, { type: 'http_cancel', id: frame.id })
-        if (pending.status >= 300 && pending.status <= 599) {
-          pending.resolve(new Response(null, { status: pending.status }))
-        } else {
-          pending.reject(
-            new OpenTerminalRequestError(
-              'too_large',
-              `open-terminal response exceeded ${pending.limitBytes} byte limit`,
-              pending.status,
-            ),
-          )
-        }
+        finishEarly(conn, frame.id, pending, sendFrame)
+        settleOversizeResponse(pending, pending.limitBytes)
         return
       }
       pending.chunks.push(chunk)
@@ -278,21 +317,8 @@ export function dispatchNodeToHubFrame(
       pending.cleanupAbort?.()
       conn.httpRequests.delete(frame.id)
       const status = pending.status ?? 502
-      const body =
-        pending.limitBytes === 'discard' || status === 204 || status === 205 || status === 304
-          ? null
-          : Buffer.concat(pending.chunks)
-      try {
-        pending.resolve(new Response(body, { status, headers: pending.headers }))
-      } catch (err) {
-        pending.reject(
-          new OpenTerminalRequestError(
-            'upstream',
-            `open-terminal returned an invalid HTTP response: ${err instanceof Error ? err.message : 'invalid response'}`,
-            status,
-          ),
-        )
-      }
+      const noBody = status === 204 || status === 205 || status === 304
+      resolveHttpResponse(pending, noBody ? null : Buffer.concat(pending.chunks))
       return
     }
     case 'http_res_err': {
@@ -307,7 +333,8 @@ export function dispatchNodeToHubFrame(
         `open-terminal is unreachable: ${frame.message}`,
         undefined,
         unreachable,
-        frame.code,
+        // The hub's retry and error mapping know Node's own name for a timeout.
+        frame.code === 'TIMEOUT' ? 'ETIMEDOUT' : frame.code,
       )
       if (pending.stream && pending.settled) {
         if (!pending.streamClosed) {
