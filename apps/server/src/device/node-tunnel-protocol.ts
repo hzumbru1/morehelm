@@ -6,8 +6,15 @@
  * and large ACP outputs never trigger WebSocket 1009 tunnel teardowns.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import {
+  isAllowedLoopbackModelMethod,
+  isAllowedLoopbackModelPath,
+  isLoopbackModelPort,
+  isValidUpstreamBearer,
+} from './node-tunnel-loopback.js'
 
-export const NODE_TUNNEL_PROTOCOL_VERSION = 1
+export const NODE_TUNNEL_PROTOCOL_VERSION = 2
+export const NODE_TUNNEL_MIN_PROTOCOL_VERSION = 1
 export const NODE_TUNNEL_MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024
 export const NODE_TUNNEL_CHUNK_RAW_BYTES = 256 * 1024
 export const NODE_TUNNEL_MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024
@@ -55,6 +62,8 @@ export type HubToNodeFrame =
       path: string
       headers: Record<string, string>
       hasBody: boolean
+      targetPort?: number
+      upstreamBearer?: string
     }
   | { type: 'http_req_chunk'; id: string; dataBase64: string }
   | { type: 'http_req_end'; id: string }
@@ -66,10 +75,12 @@ export type HubToNodeFrame =
 export type NodeToHubFrame =
   | {
       type: 'hello'
-      version: 1
+      version: 1 | 2
       platform?: string
       hostname?: string
       callbackProxyPort?: number
+      clientVersion?: string
+      capabilities?: string[]
     }
   | { type: 'ping'; ts: number }
   | { type: 'pong'; ts: number }
@@ -165,10 +176,10 @@ export function parseNodeToHubFrame(raw: string): NodeToHubFrame | null {
 
   switch (parsed.type) {
     case 'hello': {
-      if (parsed.version !== NODE_TUNNEL_PROTOCOL_VERSION) return null
+      if (parsed.version !== 1 && parsed.version !== NODE_TUNNEL_PROTOCOL_VERSION) return null
       const frame: Extract<NodeToHubFrame, { type: 'hello' }> = {
         type: 'hello',
-        version: 1,
+        version: parsed.version as 1 | 2,
       }
       if (typeof parsed.platform === 'string' && parsed.platform.length <= 32) {
         frame.platform = parsed.platform
@@ -183,6 +194,19 @@ export function parseNodeToHubFrame(raw: string): NodeToHubFrame | null {
         parsed.callbackProxyPort <= 65535
       ) {
         frame.callbackProxyPort = parsed.callbackProxyPort
+      }
+      if (typeof parsed.clientVersion === 'string' && parsed.clientVersion.length > 0 && parsed.clientVersion.length <= 64) {
+        frame.clientVersion = parsed.clientVersion
+      }
+      if (Array.isArray(parsed.capabilities)) {
+        const caps: string[] = []
+        for (const item of parsed.capabilities) {
+          if (typeof item === 'string' && item.length > 0 && item.length <= 64) {
+            caps.push(item)
+            if (caps.length >= 16) break
+          }
+        }
+        frame.capabilities = caps
       }
       return frame
     }
@@ -306,14 +330,32 @@ export function parseHubToNodeFrame(raw: string): HubToNodeFrame | null {
       ) {
         return null
       }
-      return {
+      const method = parsed.method.toUpperCase()
+      const frame: Extract<HubToNodeFrame, { type: 'http_req_head' }> = {
         type: 'http_req_head',
         id,
-        method: parsed.method.toUpperCase(),
+        method,
         path: parsed.path,
         headers,
         hasBody: parsed.hasBody,
       }
+      if (parsed.targetPort !== undefined) {
+        if (
+          !isLoopbackModelPort(parsed.targetPort) ||
+          !isAllowedLoopbackModelMethod(method) ||
+          !isAllowedLoopbackModelPath(parsed.path)
+        ) {
+          return null
+        }
+        frame.targetPort = parsed.targetPort
+      }
+      if (parsed.upstreamBearer !== undefined) {
+        if (frame.targetPort === undefined || !isValidUpstreamBearer(parsed.upstreamBearer)) {
+          return null
+        }
+        frame.upstreamBearer = parsed.upstreamBearer
+      }
+      return frame
     }
     case 'http_req_chunk': {
       const id = asNonEmptyId(parsed.id)

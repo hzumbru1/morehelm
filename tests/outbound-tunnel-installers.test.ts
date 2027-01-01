@@ -9,13 +9,11 @@ const REPO = resolve(import.meta.dirname, '..')
 const readRepo = (rel: string) => readFileSync(resolve(REPO, rel), 'utf8')
 
 describe('Outbound reverse-tunnel installers, service supervision, and asset serving', () => {
-  it('launchd.plist.template uses SuccessfulExit=false so exit 0 on 4003 revocation stays stopped', () => {
+  it('launchd.plist.template uses KeepAlive=true and systemd.service.template uses Restart=always', () => {
     const plist = readRepo('scripts/install/launchd.plist.template')
-    assert.doesNotMatch(plist, /<key>KeepAlive<\/key>\s*<true\s*\/>/)
-    assert.match(
-      plist,
-      /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\s*\/>\s*<\/dict>/,
-    )
+    assert.match(plist, /<key>KeepAlive<\/key>\s*<true\s*\/>/)
+    const unit = readRepo('scripts/install/systemd.service.template')
+    assert.match(unit, /^Restart=always$/m)
   })
 
   it('hub INSTALL_ASSETS and route manifest expose /install/node-tunnel.mjs', () => {
@@ -65,6 +63,8 @@ describe('Outbound reverse-tunnel installers, service supervision, and asset ser
     assert.match(taskPs1, /etc\\tunnel\.env/)
     assert.match(taskPs1, /MOREHELM_TUNNEL_ENV_FILE/)
     assert.match(taskPs1, /MOREHELM_TUNNEL_KEY_FILE/)
+    assert.match(taskPs1, /MOREHELM_TUNNEL_REVOKED_FILE/)
+    assert.match(taskPs1, /tunnel\.revoked/)
     assert.match(taskPs1, /MOREHELM_OPEN_TERMINAL_KEY_FILE/)
     assert.match(taskPs1, /tunnel\.pid/)
     // Review #10: Start-TunnelSupervisorChild must execute inside try { ... } so failures never orphan open-terminal.
@@ -78,8 +78,8 @@ describe('Outbound reverse-tunnel installers, service supervision, and asset ser
     )
     // Review #10: failed restart attempt must reschedule NextRestartAt instead of stopping retries.
     const stepStart = taskPs1.indexOf('function Step-TunnelSupervisorState')
-    const stepBody = taskPs1.slice(stepStart, stepStart + 1800)
-    assert.match(stepBody, /if\s*\(\$restarted\)[\s\S]{0,250}else\s*\{[\s\S]{0,300}NextRestartAt/)
+    const stepBody = taskPs1.slice(stepStart, stepStart + 2400)
+    assert.match(stepBody, /if\s*\(\$restarted\)[\s\S]{0,400}else\s*\{[\s\S]{0,300}NextRestartAt/)
   })
 
   it('install.sh passes bash -n, covers all sandbox modes with run_with_optional_tunnel, handles auto/http safely, and suppresses morehelm-pair in tunnel mode', () => {

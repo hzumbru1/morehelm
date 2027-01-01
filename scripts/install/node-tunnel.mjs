@@ -12,6 +12,7 @@
  * agents on the workstation can call back to a Cloudflare Access-protected hub
  * with zero public Access bypass rules.
  */
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -19,7 +20,20 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
-export const PROTOCOL_VERSION = 1
+/**
+ * v2 adds the loopback model channel (`http_req_head.targetPort`), hello
+ * `clientVersion` / `capabilities` / `previousDisconnect`. Hubs accept v1 and v2.
+ */
+export const PROTOCOL_VERSION = 2
+export const CLIENT_VERSION = '2.0.0'
+export const CLIENT_CAPABILITIES = ['loopback-model']
+/** Local model servers the hub may reach through the tunnel (llama.cpp/vLLM/LM Studio/Ollama/etc.). */
+export const LOOPBACK_MODEL_PORTS = Object.freeze([8080, 8888, 11434, 1234, 8000])
+const LOOPBACK_MODEL_PORT_SET = new Set(LOOPBACK_MODEL_PORTS)
+const LOOPBACK_MODEL_EXACT_PATHS = new Set(['/api/tags', '/api/show', '/api/capabilities'])
+const LOOPBACK_MODEL_METHODS = new Set(['GET', 'POST', 'HEAD'])
+export const DEFAULT_BACKOFF_MS = Object.freeze([1000, 2000, 5000, 10000, 30000])
+export const DEFAULT_PAUSED_BACKOFF_MS = Object.freeze([30000, 60000])
 export const CHUNK_RAW_BYTES = 256 * 1024
 export const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024
 export const MAX_INFLIGHT_HTTP = 64
@@ -190,6 +204,80 @@ export function isSafeLocalPath(rawPath) {
     return false
   }
   return true
+}
+
+/**
+ * Strict allowlist for the loopback model channel: port in LOOPBACK_MODEL_PORTS,
+ * method GET/POST/HEAD, and path `/v1/...` (query allowed) or exactly
+ * `/api/tags`, `/api/show`, `/api/capabilities`. Encoded dots/separators are refused.
+ */
+export function isAllowedLoopbackModelRequest(port, rawPath, method = 'GET') {
+  if (!Number.isInteger(port) || !LOOPBACK_MODEL_PORT_SET.has(port)) return false
+  if (!LOOPBACK_MODEL_METHODS.has(String(method ?? '').toUpperCase())) return false
+  if (!isSafeLocalPath(rawPath) || rawPath.length > 8192) return false
+  const q = rawPath.indexOf('?')
+  const pathname = q === -1 ? rawPath : rawPath.slice(0, q)
+  if (/%(?:2e|2f|5c|00)/i.test(pathname)) return false
+  if (pathname.split('/').some((seg) => seg === '.' || seg === '..')) return false
+  if (LOOPBACK_MODEL_EXACT_PATHS.has(pathname)) return q === -1
+  return pathname.startsWith('/v1/') && pathname.length > 4
+}
+
+/** Parse `MOREHELM_TUNNEL_BACKOFF_MS`-style comma lists (50 ms .. 10 min each); fallback when invalid. */
+export function parseBackoffList(raw, fallback) {
+  if (typeof raw !== 'string' || !raw.trim()) return [...fallback]
+  const vals = raw.split(',').map((s) => Number(s.trim()))
+  if (vals.length === 0 || vals.some((v) => !Number.isInteger(v) || v < 50 || v > 600_000)) return [...fallback]
+  return vals
+}
+
+function tokenFingerprint(token) {
+  return createHash('sha256').update(String(token ?? ''), 'utf8').digest('hex').slice(0, 16)
+}
+
+/** Where the permanent-revoke marker lives: MOREHELM_TUNNEL_REVOKED_FILE or `tunnel.revoked` beside tunnel.key. */
+export function resolveRevokedMarkerPath(vars, tunnelKeyFile) {
+  const explicit = String(vars?.MOREHELM_TUNNEL_REVOKED_FILE ?? '').trim()
+  if (explicit) return explicit
+  return tunnelKeyFile ? path.join(path.dirname(tunnelKeyFile), 'tunnel.revoked') : ''
+}
+
+/**
+ * Supervisors (launcher loop, windows-task.ps1) stop restarting the client while
+ * this marker exists; the installer deletes it when it writes fresh credentials.
+ */
+export function writeRevokedMarker(markerPath, reason, token) {
+  if (!markerPath) return false
+  try {
+    const body = JSON.stringify({ reason, at: new Date().toISOString(), keyFingerprint: tokenFingerprint(token) })
+    fs.writeFileSync(markerPath, `${body}\n`, { mode: 0o600 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `none` (no marker), `revoked` (marker matches the current key, or is unreadable),
+ * or `cleared` (the key changed since the revoke, so the stale marker was removed).
+ */
+export function checkRevokedMarker(markerPath, token) {
+  if (!markerPath || !fs.existsSync(markerPath)) return 'none'
+  let parsed = null
+  try {
+    parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'))
+  } catch {
+    return 'revoked'
+  }
+  if (parsed && typeof parsed.keyFingerprint === 'string' && parsed.keyFingerprint !== tokenFingerprint(token)) {
+    try {
+      fs.unlinkSync(markerPath)
+    } catch {
+      return 'revoked'
+    }
+    return 'cleared'
+  }
+  return 'revoked'
 }
 
 /** Strict allowlist for loopback Cloudflare Access agent callback forwarding. */
@@ -535,11 +623,34 @@ export function createNodeTunnelClient(config) {
     const entry = inflightHttp.get(id)
     if (!entry) return
     const controller = entry.controller
+    const isLoopbackModel = head.targetPort !== undefined
+    if (isLoopbackModel && !isAllowedLoopbackModelRequest(head.targetPort, head.path, head.method)) {
+      inflightHttp.delete(id)
+      sendHub({
+        type: 'http_res_err',
+        id,
+        code: 'BAD_PATH',
+        message: 'loopback model request port, method, or path is not allowed',
+      })
+      return
+    }
+    const targetPort = isLoopbackModel ? head.targetPort : openTerminalPort
     try {
       const headers = new Headers(copySafeForwardHeaders(head.headers, HOP_BY_HOP_REQ))
-      if (openTerminalKey) headers.set('authorization', `Bearer ${openTerminalKey}`)
+      if (isLoopbackModel) {
+        if (
+          typeof head.upstreamBearer === 'string' &&
+          head.upstreamBearer.length > 0 &&
+          head.upstreamBearer.length <= 4096 &&
+          !/[\x00-\x1f\x7f]/.test(head.upstreamBearer)
+        ) {
+          headers.set('authorization', `Bearer ${head.upstreamBearer}`)
+        }
+      } else if (openTerminalKey) {
+        headers.set('authorization', `Bearer ${openTerminalKey}`)
+      }
 
-      const res = await fetch(`http://127.0.0.1:${openTerminalPort}${head.path}`, {
+      const res = await fetch(`http://127.0.0.1:${targetPort}${head.path}`, {
         method: head.method,
         headers,
         body: bodyBuf && bodyBuf.length > 0 ? bodyBuf : undefined,
@@ -563,6 +674,14 @@ export function createNodeTunnelClient(config) {
             if (done) break
             const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
             for (const slice of chunkBuffer(buf, CHUNK_RAW_BYTES)) {
+              while (
+                !controller.signal.aborted &&
+                ws &&
+                ws.readyState === WebSocket.OPEN &&
+                ws.bufferedAmount > MAX_STREAM_OUTBOUND_BUFFERED_BYTES
+              ) {
+                await new Promise((r) => setTimeout(r, 20))
+              }
               if (controller.signal.aborted) break
               if (!sendHub({ type: 'http_res_chunk', id, dataBase64: slice.toString('base64') })) {
                 controller.abort()
@@ -590,7 +709,9 @@ export function createNodeTunnelClient(config) {
         type: 'http_res_err',
         id,
         code,
-        message: String(err?.message ?? 'local open-terminal request failed').slice(0, 500),
+        message: String(
+          err?.message ?? (isLoopbackModel ? 'local model server request failed' : 'local open-terminal request failed'),
+        ).slice(0, 500),
       })
     } finally {
       inflightHttp.delete(id)
@@ -699,7 +820,17 @@ export function createNodeTunnelClient(config) {
       case 'pong':
         return
       case 'http_req_head': {
-        if (!isSafeLocalPath(frame.path)) {
+        if (frame.targetPort !== undefined) {
+          if (!isAllowedLoopbackModelRequest(frame.targetPort, frame.path, frame.method)) {
+            sendHub({
+              type: 'http_res_err',
+              id: frame.id,
+              code: 'BAD_PATH',
+              message: 'loopback model request port, method, or path is not allowed',
+            })
+            return
+          }
+        } else if (!isSafeLocalPath(frame.path)) {
           sendHub({ type: 'http_res_err', id: frame.id, code: 'BAD_PATH', message: 'invalid request path' })
           return
         }
@@ -861,6 +992,8 @@ export function createNodeTunnelClient(config) {
       const hello = {
         type: 'hello',
         version: PROTOCOL_VERSION,
+        clientVersion: CLIENT_VERSION,
+        capabilities: [...CLIENT_CAPABILITIES],
         platform: process.platform,
         hostname: os.hostname().slice(0, 128),
       }
@@ -1041,6 +1174,26 @@ async function runCli() {
     )
   }
 
+  const revokedMarkerPath = resolveRevokedMarkerPath(merged, tunnelKeyFile)
+  const markerState = checkRevokedMarker(revokedMarkerPath, tunnelToken)
+  if (markerState === 'revoked') {
+    process.stderr.write(
+      `[node-tunnel] Revoked marker present (${revokedMarkerPath}); re-run the installer with a fresh tunnel key. Exiting 0.\n`,
+    )
+    process.exit(0)
+  }
+  if (markerState === 'cleared') {
+    process.stderr.write('[node-tunnel] Cleared stale revoked marker after tunnel key update.\n')
+  }
+
+  const backoffMs = parseBackoffList(merged.MOREHELM_TUNNEL_BACKOFF_MS, DEFAULT_BACKOFF_MS)
+  const parsedPaused = parseBackoffList(merged.MOREHELM_TUNNEL_PAUSED_BACKOFF_MS, DEFAULT_PAUSED_BACKOFF_MS)
+  const pausedBackoffRangeMs =
+    parsedPaused.length === 1 ? [parsedPaused[0], parsedPaused[0]] : [parsedPaused[0], parsedPaused[1]]
+  const rawWatchdog = Number(merged.MOREHELM_TUNNEL_WATCHDOG_MS)
+  const watchdogMs =
+    Number.isInteger(rawWatchdog) && rawWatchdog >= 500 && rawWatchdog <= 600_000 ? rawWatchdog : 45_000
+
   // Keep the standalone CLI process alive across transient WS closes/probes
   // until explicit shutdown (SIGTERM/SIGINT) or permanent revocation (4003).
   const cliKeepalive = setInterval(() => {}, 60_000)
@@ -1056,8 +1209,12 @@ async function runCli() {
     cfAccessClientId: merged.CF_ACCESS_CLIENT_ID ?? '',
     cfAccessClientSecret: merged.CF_ACCESS_CLIENT_SECRET ?? '',
     allowInsecureWs: merged.MOREHELM_ALLOW_INSECURE_TUNNEL_WS === '1',
+    backoffMs,
+    pausedBackoffRangeMs,
+    watchdogMs,
     onPermanentRevoke: (reason) => {
       clearInterval(cliKeepalive)
+      writeRevokedMarker(revokedMarkerPath, reason, readSecretFile(tunnelKeyFile) || tunnelToken)
       process.stderr.write(`[node-tunnel] Permanently revoked (${reason}); exiting 0.\n`)
       process.exit(0)
     },

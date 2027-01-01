@@ -130,8 +130,23 @@ function Start-TunnelSupervisorChild {
     )
     $tunnelKeyPath = Join-Path $RootPath 'tunnel.key'
     $tunnelEnvPath = Join-Path $RootPath 'etc\tunnel.env'
+    $tunnelRevokedPath = Join-Path $RootPath 'tunnel.revoked'
     if (-not (Test-Path -LiteralPath $tunnelKeyPath -PathType Leaf) -or -not (Test-Path -LiteralPath $tunnelEnvPath -PathType Leaf)) {
         return $null
+    }
+    if (Test-Path -LiteralPath $tunnelRevokedPath -PathType Leaf) {
+        Write-TaskLog 'outbound tunnel revoked marker present (tunnel.revoked) - leaving stopped'
+        return @{
+            Process = $null
+            PidPath = (Join-Path (Join-Path $RootPath 'run') 'tunnel.pid')
+            RevokedMarkerPath = $tunnelRevokedPath
+            RootPath = $RootPath
+            Port = $Port
+            StartedAt = (Get-Date)
+            ConsecutiveFailures = 0
+            NextRestartAt = $null
+            Revoked = $true
+        }
     }
     $nodeExe = Find-NodeExecutable $RootPath
     $tunnelScript = Find-NodeTunnelScript $RootPath
@@ -150,6 +165,7 @@ function Start-TunnelSupervisorChild {
     # Pass secret file paths via process env only - never on CLI arguments.
     $env:MOREHELM_TUNNEL_ENV_FILE = $tunnelEnvPath
     $env:MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyPath
+    $env:MOREHELM_TUNNEL_REVOKED_FILE = $tunnelRevokedPath
     $env:MOREHELM_OPEN_TERMINAL_KEY_FILE = (Join-Path $RootPath 'open-terminal.key')
     $env:MOREHELM_OPEN_TERMINAL_PORT = "$Port"
 
@@ -169,6 +185,7 @@ function Start-TunnelSupervisorChild {
     return @{
         Process = $proc
         PidPath = $pidPath
+        RevokedMarkerPath = $tunnelRevokedPath
         RootPath = $RootPath
         Port = $Port
         StartedAt = (Get-Date)
@@ -187,9 +204,9 @@ function Step-TunnelSupervisorState($State) {
         if ($null -eq $exitCode) { $exitCode = 1 }
         Remove-Item -LiteralPath $State.PidPath -Force -ErrorAction SilentlyContinue
         $State.Process = $null
-        if ([int]$exitCode -eq 0) {
+        if ($State.RevokedMarkerPath -and (Test-Path -LiteralPath $State.RevokedMarkerPath -PathType Leaf)) {
             $State.Revoked = $true
-            Write-TaskLog 'outbound tunnel client exited cleanly (code 0; revoked or stopped) - leaving stopped'
+            Write-TaskLog 'outbound tunnel client permanently revoked (tunnel.revoked present) - leaving stopped'
             return
         }
         $uptime = ((Get-Date) - $State.StartedAt).TotalSeconds
@@ -203,6 +220,10 @@ function Step-TunnelSupervisorState($State) {
         $State.NextRestartAt = $null
         $restarted = Start-TunnelSupervisorChild -RootPath $State.RootPath -Port $State.Port
         if ($restarted) {
+            if ($restarted.Revoked) {
+                $State.Revoked = $true
+                return
+            }
             $State.Process = $restarted.Process
             $State.StartedAt = $restarted.StartedAt
         } else {

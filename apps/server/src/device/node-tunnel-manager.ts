@@ -7,8 +7,17 @@
  * callback evicting the newer live tunnel.
  */
 import { randomUUID } from 'node:crypto'
+import type { DeviceTunnelTelemetry } from '@morehelm/shared'
 import WebSocket from 'ws'
 import { OpenTerminalRequestError } from './open-terminal.js'
+import {
+  NodeTunnelTelemetryStore,
+  validateLoopbackFetchTarget,
+  type NodeTunnelConnectionSummary,
+  type NodeTunnelManager,
+  type TunnelFetchOptions,
+} from './node-tunnel-loopback.js'
+export type { NodeTunnelConnectionSummary, NodeTunnelManager, TunnelFetchOptions } from './node-tunnel-loopback.js'
 import {
   NODE_TUNNEL_CHUNK_RAW_BYTES,
   NODE_TUNNEL_CLOSE_REPLACED,
@@ -20,8 +29,10 @@ import {
   type HubToNodeFrame,
 } from './node-tunnel-protocol.js'
 import {
+  cleanupConnectionPendingResources,
   decodeWsRawMessage,
   dispatchNodeToHubFrame,
+  failPendingHttpRequest,
   type PendingHttpRequest,
   type TunnelConnectionState,
 } from './node-tunnel-stream.js'
@@ -41,6 +52,14 @@ export function findConnectedNodeTunnelManager(deviceId: string): NodeTunnelMana
 
 export function isAnyNodeTunnelConnected(deviceId: string): boolean {
   return findConnectedNodeTunnelManager(deviceId) !== null
+}
+
+export function findNodeTunnelTelemetry(deviceId: string): DeviceTunnelTelemetry | null {
+  for (const manager of activeManagers) {
+    const t = manager.getDeviceTelemetry(deviceId)
+    if (t) return t
+  }
+  return null
 }
 
 export function resolveAgentCallbackOrigin(
@@ -102,46 +121,6 @@ export function openWebSocketViaNodeTunnel(
   return manager.openWebSocket(deviceId, `${parsedWs.pathname}${parsedWs.search}`, options)
 }
 
-export interface TunnelFetchOptions {
-  method?: string
-  headers?: Record<string, string>
-  body?: string | Uint8Array | Buffer
-  timeoutMs?: number
-  signal?: AbortSignal
-  discardResponseBody?: boolean
-  maxResponseBytes?: number | ((contentType: string) => number | 'discard')
-}
-
-export interface NodeTunnelConnectionSummary {
-  connected: boolean
-  connectedAt: string
-  platform: string | null
-  hostname: string | null
-  hasCallbackProxy: boolean
-}
-
-export interface NodeTunnelManager {
-  registerConnection(
-    deviceId: string,
-    orgId: string,
-    ownerUserId: string,
-    socket: WebSocket,
-  ): { generation: number }
-  isConnected(deviceId: string): boolean
-  getCallbackProxyPort(deviceId: string): number | null
-  getConnectionSummary(deviceId: string): NodeTunnelConnectionSummary | null
-  fetch(deviceId: string, pathname: string, options?: TunnelFetchOptions): Promise<Response>
-  openWebSocket(
-    deviceId: string,
-    path: string,
-    options: { what: string; timeoutMs: number; headers?: Record<string, string> },
-  ): Promise<WebSocket>
-  disconnectDevice(deviceId: string, closeCode?: number, reason?: string): boolean
-  disconnectUser(orgId: string, userId: string, closeCode?: number, reason?: string): number
-  closeAllConnections(closeCode?: number, reason?: string): void
-  disposeAll(closeCode?: number, reason?: string): void
-}
-
 export function createNodeTunnelManager(options?: {
   heartbeatIntervalMs?: number
   heartbeatTimeoutMs?: number
@@ -149,6 +128,7 @@ export function createNodeTunnelManager(options?: {
   const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
   const heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
   const connections = new Map<string, TunnelConnectionState>()
+  const telemetry = new NodeTunnelTelemetryStore()
   let nextGeneration = 1
 
   const sendFrame = (conn: TunnelConnectionState, frame: HubToNodeFrame): boolean => {
@@ -167,37 +147,14 @@ export function createNodeTunnelManager(options?: {
     reason: string,
     closeSocket: boolean,
   ): void => {
-    if (connections.get(conn.deviceId)?.generation === conn.generation) {
+    const isCurrent = connections.get(conn.deviceId)?.generation === conn.generation
+    if (isCurrent) {
       connections.delete(conn.deviceId)
+      if (closeCode !== NODE_TUNNEL_CLOSE_REPLACED) {
+        telemetry.recordDisconnect(conn.deviceId, closeCode, reason)
+      }
     }
-    const err = new OpenTerminalRequestError(
-      'upstream',
-      `open-terminal is unreachable: tunnel disconnected (${reason})`,
-      undefined,
-      true,
-      'ECONNRESET',
-    )
-    for (const pending of conn.httpRequests.values()) {
-      if (pending.settled) continue
-      pending.settled = true
-      clearTimeout(pending.timer)
-      pending.cleanupAbort?.()
-      pending.reject(err)
-    }
-    conn.httpRequests.clear()
-
-    for (const opening of conn.wsOpens.values()) {
-      if (opening.settled) continue
-      opening.settled = true
-      clearTimeout(opening.timer)
-      opening.reject(err)
-    }
-    conn.wsOpens.clear()
-
-    for (const stream of [...conn.wsStreams.values()]) {
-      stream.handleRemoteClose(1006, reason)
-    }
-    conn.wsStreams.clear()
+    cleanupConnectionPendingResources(conn, reason)
 
     if (closeSocket && conn.socket.readyState !== WebSocket.CLOSED) {
       try {
@@ -233,28 +190,36 @@ export function createNodeTunnelManager(options?: {
     registerConnection(deviceId, orgId, ownerUserId, socket) {
       const generation = nextGeneration++
       const existing = connections.get(deviceId)
+      const connectedAt = new Date().toISOString()
       const conn: TunnelConnectionState = {
         deviceId,
         orgId,
         ownerUserId,
         generation,
         socket,
-        connectedAt: new Date().toISOString(),
+        connectedAt,
         lastActivityAt: Date.now(),
+        lastHeartbeatAt: connectedAt,
         platform: null,
         hostname: null,
+        protocolVersion: 1,
+        clientVersion: null,
+        capabilities: [],
         callbackProxyPort: null,
         httpRequests: new Map(),
         wsOpens: new Map(),
         wsStreams: new Map(),
       }
       connections.set(deviceId, conn)
+      telemetry.recordConnect(deviceId, connectedAt)
       if (existing) {
         teardownConnection(existing, NODE_TUNNEL_CLOSE_REPLACED, 'replaced', true)
       }
 
       socket.on('pong', () => {
         conn.lastActivityAt = Date.now()
+        conn.lastHeartbeatAt = new Date().toISOString()
+        telemetry.recordActivity(deviceId, conn)
       })
       socket.on('message', (raw) => {
         const text = decodeWsRawMessage(raw)
@@ -264,14 +229,14 @@ export function createNodeTunnelManager(options?: {
         }
         try {
           const frame = parseNodeToHubFrame(text)
-          if (frame) dispatchNodeToHubFrame(conn, frame, sendFrame)
+          if (frame) dispatchNodeToHubFrame(conn, frame, sendFrame, (c) => telemetry.recordActivity(c.deviceId, c))
         } catch {
           teardownConnection(conn, 1002, 'malformed tunnel frame', true)
         }
       })
-      socket.on('close', (_code, reason) => {
+      socket.on('close', (code, reason) => {
         const text = reason?.length ? reason.toString('utf8') : 'socket closed'
-        teardownConnection(conn, 1000, text, false)
+        teardownConnection(conn, typeof code === 'number' && code > 0 ? code : 1006, text, false)
       })
       socket.on('error', (err) => {
         const isTooBig = (err as { code?: string })?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'
@@ -300,8 +265,18 @@ export function createNodeTunnelManager(options?: {
         connectedAt: conn.connectedAt,
         platform: conn.platform,
         hostname: conn.hostname,
+        protocolVersion: conn.protocolVersion,
+        clientVersion: conn.clientVersion,
+        supportsLoopbackModels:
+          conn.protocolVersion >= 2 && conn.capabilities.includes('loopback-model'),
         hasCallbackProxy: conn.callbackProxyPort !== null,
       }
+    },
+
+    getDeviceTelemetry(deviceId) {
+      const conn = connections.get(deviceId)
+      const isLive = Boolean(conn && conn.socket.readyState === WebSocket.OPEN)
+      return telemetry.get(deviceId, isLive)
     },
 
     fetch(deviceId, pathname, fetchOpts = {}) {
@@ -329,6 +304,25 @@ export function createNodeTunnelManager(options?: {
             undefined,
             true,
             'ECONNREFUSED',
+          ),
+        )
+      }
+      const method = (fetchOpts.method ?? 'GET').toUpperCase()
+      const targetErr = validateLoopbackFetchTarget(
+        pathname,
+        method,
+        fetchOpts.targetPort,
+        fetchOpts.upstreamBearer,
+        conn,
+      )
+      if (targetErr) {
+        return Promise.reject(
+          new OpenTerminalRequestError(
+            targetErr.kind,
+            targetErr.message,
+            targetErr.status,
+            false,
+            targetErr.causeCode,
           ),
         )
       }
@@ -392,12 +386,11 @@ export function createNodeTunnelManager(options?: {
         if (fetchOpts.signal) {
           const onAbort = () => {
             const entry = conn.httpRequests.get(reqId)
-            if (!entry || entry.settled) return
-            entry.settled = true
-            clearTimeout(entry.timer)
+            if (!entry) return
             conn.httpRequests.delete(reqId)
             sendFrame(conn, { type: 'http_cancel', id: reqId })
-            reject(
+            failPendingHttpRequest(
+              entry,
               new OpenTerminalRequestError(
                 'upstream',
                 'open-terminal is unreachable: request aborted',
@@ -412,6 +405,7 @@ export function createNodeTunnelManager(options?: {
 
         const pending: PendingHttpRequest = {
           id: reqId,
+          method,
           status: null,
           headers: {},
           chunks: [],
@@ -419,6 +413,7 @@ export function createNodeTunnelManager(options?: {
           limitBytes: 10 * 1024 * 1024,
           discardResponseBody: Boolean(fetchOpts.discardResponseBody),
           maxResponseBytes: fetchOpts.maxResponseBytes ?? 10 * 1024 * 1024,
+          stream: Boolean(fetchOpts.stream),
           settled: false,
           timer,
           cleanupAbort,
@@ -428,11 +423,9 @@ export function createNodeTunnelManager(options?: {
         conn.httpRequests.set(reqId, pending)
 
         const failSend = () => {
-          pending.settled = true
-          clearTimeout(timer)
-          cleanupAbort?.()
           conn.httpRequests.delete(reqId)
-          reject(
+          failPendingHttpRequest(
+            pending,
             new OpenTerminalRequestError(
               'upstream',
               'open-terminal is unreachable: tunnel disconnected',
@@ -443,16 +436,17 @@ export function createNodeTunnelManager(options?: {
           )
         }
         const hasBody = Boolean(bodyBuf && bodyBuf.length > 0)
-        if (
-          !sendFrame(conn, {
-            type: 'http_req_head',
-            id: reqId,
-            method: (fetchOpts.method ?? 'GET').toUpperCase(),
-            path: pathname,
-            headers,
-            hasBody,
-          })
-        ) {
+        const headFrame: Extract<HubToNodeFrame, { type: 'http_req_head' }> = {
+          type: 'http_req_head',
+          id: reqId,
+          method,
+          path: pathname,
+          headers,
+          hasBody,
+          ...(fetchOpts.targetPort !== undefined ? { targetPort: fetchOpts.targetPort } : {}),
+          ...(fetchOpts.upstreamBearer !== undefined ? { upstreamBearer: fetchOpts.upstreamBearer } : {}),
+        }
+        if (!sendFrame(conn, headFrame)) {
           failSend()
           return
         }

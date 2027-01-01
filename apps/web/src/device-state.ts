@@ -1,5 +1,98 @@
-import type { Device, DeviceAgentHealth } from '@morehelm/shared'
+import type { Device, DeviceAgentHealth, DeviceTunnelTelemetry } from '@morehelm/shared'
 import type { StatusDotState } from './ui/StatusDot.js'
+
+function formatRelativeAgo(iso: string, nowMs: number): string | null {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return null
+  const sec = Math.max(0, Math.round((nowMs - ts) / 1000))
+  if (sec < 60) return `${sec}s ago`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m ago`
+  const hrs = Math.floor(min / 60)
+  if (hrs < 24) return `${hrs}h ago`
+  return `${Math.floor(hrs / 24)}d ago`
+}
+
+function formatClockTime(iso: string): string | null {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return null
+  return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
+export function describeDisconnectReason(
+  code: number | null | undefined,
+  reason: string | null | undefined,
+): string {
+  const r = (reason ?? '').trim().toLowerCase()
+  if (code === 4003 || r.includes('revok') || r.includes('rotated') || r.includes('offboard')) {
+    return 'tunnel key revoked'
+  }
+  if (code === 4004 || r.includes('disconnected') || r.includes('terms')) {
+    return r || 'paused by hub'
+  }
+  if (code === 1001 || r === 'shutdown' || r === 'backup restore') {
+    return r === 'backup restore' ? 'hub backup restore' : 'hub restarted'
+  }
+  if (r.includes('heartbeat')) return 'heartbeat timeout'
+  if (r && r !== 'socket closed') return reason!.trim()
+  if (code === 1006) return 'connection lost'
+  return code ? `closed (${code})` : 'connection dropped'
+}
+
+export function formatPlatformLabel(platform: string | null | undefined): string | null {
+  if (!platform) return null
+  if (platform === 'win32') return 'Windows'
+  if (platform === 'darwin') return 'macOS'
+  if (platform === 'linux') return 'Linux'
+  return platform
+}
+
+/**
+ * Honest single-line summary for an offline tunneled device, e.g.:
+ * "Tunnel dropped 12s ago (hub restarted) · last heartbeat 2:14 PM · reconnecting"
+ */
+export function formatTunnelOfflineSummary(
+  telemetry: DeviceTunnelTelemetry | undefined,
+  nowMs: number = Date.now(),
+): string {
+  if (!telemetry || !telemetry.lastDisconnectedAt) {
+    return 'Its outbound tunnel is disconnected. Check that the computer is on and the MoreHelm service is running.'
+  }
+  const ago = formatRelativeAgo(telemetry.lastDisconnectedAt, nowMs)
+  const why = describeDisconnectReason(telemetry.lastDisconnectCode, telemetry.lastDisconnectReason)
+  const parts: string[] = [ago ? `Tunnel dropped ${ago} (${why})` : `Tunnel dropped (${why})`]
+  if (telemetry.lastHeartbeatAt) {
+    const hb = formatClockTime(telemetry.lastHeartbeatAt)
+    if (hb) parts.push(`last heartbeat ${hb}`)
+  }
+  parts.push(
+    telemetry.lastDisconnectCode === 4003 ? 'rotate tunnel key to reconnect' : 'reconnecting',
+  )
+  return parts.join(' · ')
+}
+
+export function formatTunnelDetailsLine(telemetry: DeviceTunnelTelemetry): string {
+  const parts: string[] = []
+  const os = formatPlatformLabel(telemetry.platform)
+  if (os) parts.push(os)
+  if (telemetry.clientVersion) parts.push(`v${telemetry.clientVersion}`)
+  else if (telemetry.protocolVersion) parts.push(`protocol v${telemetry.protocolVersion}`)
+  if (telemetry.lastHeartbeatAt) {
+    const hb = formatClockTime(telemetry.lastHeartbeatAt)
+    if (hb) parts.push(`last heartbeat ${hb}`)
+  }
+  if (!telemetry.connected && telemetry.lastDisconnectedAt) {
+    const why = describeDisconnectReason(telemetry.lastDisconnectCode, telemetry.lastDisconnectReason)
+    parts.push(`last drop: ${why}`)
+  }
+  return parts.join(' · ') || 'No telemetry yet'
+}
+
+export function tunnelFixHintCommand(platform: string | null | undefined): string {
+  if (platform === 'win32') return "Start-ScheduledTask -TaskName 'MoreHelm Open Terminal'"
+  if (platform === 'darwin') return 'launchctl kickstart -k gui/$(id -u)/dev.morehelm.open-terminal'
+  return 'systemctl --user restart morehelm-open-terminal.service'
+}
 
 export interface DeviceState {
   /** Class of the status dot. */
@@ -42,7 +135,10 @@ function agentProblem(error: string, mine: boolean): Pick<DeviceState, 'next' | 
  * the hub last saved is all there is.
  */
 export function deviceState(
-  device: Pick<Device, 'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected'>,
+  device: Pick<
+    Device,
+    'kind' | 'status' | 'disconnectedAt' | 'accessLevel' | 'transport' | 'tunnelConnected' | 'tunnelTelemetry'
+  >,
   health?: Pick<DeviceAgentHealth, 'agentAvailable' | 'reachable' | 'error'>,
 ): DeviceState {
   const mine = !device.accessLevel
@@ -64,7 +160,7 @@ export function deviceState(
   ) {
     const offlineNext =
       device.transport === 'tunnel'
-        ? 'Its outbound tunnel is disconnected. Check that the computer is on and the MoreHelm service is running.'
+        ? formatTunnelOfflineSummary(device.tunnelTelemetry)
         : 'MoreHelm can’t reach it. Check that it is on, connected, and that its firewall lets the hub in.'
     return { dot: 'offline', label: 'Offline', next: offlineNext }
   }

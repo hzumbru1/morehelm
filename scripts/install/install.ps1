@@ -1515,14 +1515,22 @@ function Register-MoreHelmTask {
     }
 
     $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument $wscriptArgs -WorkingDirectory $RootPath
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $Account
+    $triggers = @(New-ScheduledTaskTrigger -AtLogOn -User $Account)
+    $isAdmin = $false
+    try {
+        $principalCheck = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        $isAdmin = $principalCheck.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { }
+    if ($isAdmin) {
+        $triggers += (New-ScheduledTaskTrigger -AtStartup)
+    }
     $principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries `
         -StartWhenAvailable `
         -MultipleInstances IgnoreNew `
-        -RestartCount 3 `
+        -RestartCount 999 `
         -RestartInterval (New-TimeSpan -Minutes 1) `
         -ExecutionTimeLimit ([TimeSpan]::Zero) `
         -Hidden
@@ -1531,7 +1539,7 @@ function Register-MoreHelmTask {
         Register-ScheduledTask -TaskName $TaskName `
             -Description $Description `
             -Action $action `
-            -Trigger $trigger `
+            -Trigger $triggers `
             -Principal $principal `
             -Settings $settings `
             -Force | Out-Null
@@ -2168,6 +2176,7 @@ function Write-SandboxedTerminalLauncher {
         '    $tunnelPidPath = Join-Path $runDir ''tunnel.pid''',
         '    $tunnelKeyFile = Join-Path $Root ''tunnel.key''',
         '    $tunnelEnvFile = Join-Path $Root ''etc\tunnel.env''',
+        '    $tunnelRevokedFile = Join-Path $Root ''tunnel.revoked''',
         '    $tunnelClient = Join-Path $Root ''bin\node-tunnel.mjs''',
         '    $tunnelRevoked = $false',
         '    $tunnelFails = 0',
@@ -2177,6 +2186,7 @@ function Write-SandboxedTerminalLauncher {
         '        if (-not (Test-Path -LiteralPath $tunnelKeyFile -PathType Leaf)) { return $null }',
         '        if (-not (Test-Path -LiteralPath $tunnelEnvFile -PathType Leaf)) { return $null }',
         '        if (-not (Test-Path -LiteralPath $tunnelClient -PathType Leaf)) { return $null }',
+        '        if (Test-Path -LiteralPath $tunnelRevokedFile -PathType Leaf) { $tunnelRevoked = $true; return $null }',
         '        $nodeExe = Join-Path $Root ''node\node.exe''',
         '        if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) {',
         '            $nc = Get-Command node.exe -ErrorAction SilentlyContinue',
@@ -2184,6 +2194,7 @@ function Write-SandboxedTerminalLauncher {
         '        }',
         '        $env:MOREHELM_TUNNEL_ENV_FILE = $tunnelEnvFile',
         '        $env:MOREHELM_TUNNEL_KEY_FILE = $tunnelKeyFile',
+        '        $env:MOREHELM_TUNNEL_REVOKED_FILE = $tunnelRevokedFile',
         '        $env:MOREHELM_OPEN_TERMINAL_KEY_FILE = $keyPath',
         '        $env:MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"',
         '        $tOut = Join-Path $logDir ''tunnel.log''',
@@ -2209,9 +2220,9 @@ function Write-SandboxedTerminalLauncher {
         '                if ($null -eq $tCode) { $tCode = 1 }',
         '                Remove-Item -LiteralPath $tunnelPidPath -Force -ErrorAction SilentlyContinue',
         '                $tunnelProc = $null',
-        '                if ([int]$tCode -eq 0) {',
+        '                if (Test-Path -LiteralPath $tunnelRevokedFile -PathType Leaf) {',
         '                    $tunnelRevoked = $true',
-        '                    Write-SandboxLog ''outbound tunnel client exited cleanly (0; revoked or stopped)''',
+        '                    Write-SandboxLog ''outbound tunnel permanently revoked (tunnel.revoked present)''',
         '                } else {',
         '                    if (((Get-Date) - $tunnelStartedAt).TotalSeconds -ge 60) { $tunnelFails = 1 } else { $tunnelFails++ }',
         '                    $tDelay = [Math]::Min(30, [int]([Math]::Pow(2, [Math]::Min(5, $tunnelFails))))',
@@ -2403,6 +2414,8 @@ function Invoke-Install {
         } elseif ($Transport -eq 'direct') {
             $effectiveTransport = 'direct'
         } elseif ($hubScheme -eq 'https' -and ((-not $hubIsTailnet) -or (-not $detectedTailnetIp))) {
+            $effectiveTransport = 'tunnel'
+        } elseif ($Transport -eq 'auto' -and (Test-Path -LiteralPath (Join-Path $root 'tunnel.key') -PathType Leaf)) {
             $effectiveTransport = 'tunnel'
         }
     }
@@ -2704,18 +2717,30 @@ function Invoke-Install {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tunnelClientDest) | Out-Null
             if (Test-Path -LiteralPath $tunnelClientSrc -PathType Leaf) {
                 Copy-Item -LiteralPath $tunnelClientSrc -Destination $tunnelClientDest -Force
-            } elseif (-not [string]::IsNullOrWhiteSpace($Hub)) {
-                $dlUrl = $Hub.TrimEnd('/') + '/install/node-tunnel.mjs'
-                $dlParams = @{ Uri = $dlUrl; UseBasicParsing = $true; MaximumRedirection = 0 }
-                if ($cfAccessHeaders.Count -gt 0) { $dlParams['Headers'] = $cfAccessHeaders }
-                $dlResp = Invoke-WebRequest @dlParams
-                $dlText = [string]$dlResp.Content
-                if ($dlText -notmatch 'createNodeTunnelClient') {
-                    throw "Hub at $dlUrl did not return a valid MoreHelm node-tunnel.mjs client (update the hub first)."
+            } else {
+                $effectiveHubForTunnel = $Hub
+                if ([string]::IsNullOrWhiteSpace($effectiveHubForTunnel) -and (Test-Path -LiteralPath $tunnelEnvPath -PathType Leaf)) {
+                    foreach ($envLine in (Get-Content -LiteralPath $tunnelEnvPath -ErrorAction SilentlyContinue)) {
+                        if ($envLine -match '^\s*MOREHELM_HUB_URL\s*=\s*(.+)$') {
+                            $effectiveHubForTunnel = $Matches[1].Trim().Trim("'").Trim('"')
+                            break
+                        }
+                    }
                 }
-                Write-ProtectedTextFile -Path $tunnelClientDest -Lines @($dlText)
+                if (-not [string]::IsNullOrWhiteSpace($effectiveHubForTunnel)) {
+                    $dlUrl = $effectiveHubForTunnel.TrimEnd('/') + '/install/node-tunnel.mjs'
+                    $dlParams = @{ Uri = $dlUrl; UseBasicParsing = $true; MaximumRedirection = 0 }
+                    if ($cfAccessHeaders.Count -gt 0) { $dlParams['Headers'] = $cfAccessHeaders }
+                    $dlResp = Invoke-WebRequest @dlParams
+                    $dlText = [string]$dlResp.Content
+                    if ($dlText -notmatch 'createNodeTunnelClient') {
+                        throw "Hub at $dlUrl did not return a valid MoreHelm node-tunnel.mjs client (update the hub first)."
+                    }
+                    Write-ProtectedTextFile -Path $tunnelClientDest -Lines @($dlText)
+                }
             }
             if ($hasMigrationFlags) {
+                Remove-Item -LiteralPath (Join-Path $root 'tunnel.revoked') -Force -ErrorAction SilentlyContinue
                 Write-ProtectedTextFile -Path $tunnelKeyPath -Lines @($TunnelToken.Trim())
                 $tunnelEnvValues = [ordered]@{
                     MOREHELM_HUB_URL = $Hub.Trim().TrimEnd('/')
