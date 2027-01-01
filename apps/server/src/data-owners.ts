@@ -787,6 +787,16 @@ export const DATA_OWNERS: readonly DataOwner[] = [
       link_session_token_hash: 'SHA-256 hash of the session cookie that started an SSO link flow; verified on callback.',
     },
   }),
+  transient('desktop_signin_codes', { user: 'user_id', org: 'org_id' }, {
+    access: 'Whoever holds the code and the matching verifier, matched by hash.',
+    retention: 'Two minutes; expired rows are pruned when a new code is made.',
+    offboarding: kept('A code only works while the browser session that approved it exists, and expires in two minutes.'),
+    backup: 'transient',
+    explainedColumns: {
+      code_hash: 'SHA-256 of the one-time code; transient and excluded from backups.',
+      session_hash: 'SHA-256 of the approving session cookie; checked at exchange.',
+    },
+  }),
   transient('oidc_totp_challenges', { user: 'user_id', org: 'org_id' }, {
     access: 'Whoever holds the challenge token, matched by hash, for the second half of one sign-in.',
     retention: 'Minutes, consumed on use and pruned after expiry.',

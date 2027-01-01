@@ -494,6 +494,9 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'routes/enrollment-keys.ts', functionName: 'DELETE /api/devices/enrollment-keys/:id', table: 'enrollment_keys', fingerprint: 'dd8b5a2b0d', category: 'post-check', reason: 'The next check refuses anyone who neither created the key nor manages the org.', mustContain: 'row.created_by !== session.user.id' },
   { file: 'routes/pair-claim.ts', functionName: 'POST PAIRING_CLAIM_PATH', table: 'memberships', fingerprint: 'e7b97a7028', category: 'existence-or-lock', reason: 'Re-verifies at claim time that the credential\'s creator is still a member of its org.' },
 
+  // desktop browser sign-in (#162)
+  { file: 'routes/desktop-signin.ts', functionName: 'POST /api/auth/desktop/code', table: 'desktop_signin_codes', fingerprint: '0ced7be593', category: 'maintenance', reason: 'Prunes expired one-time codes for everyone; no row is read or returned.' },
+
   // routes/diagnostics.ts
   { file: 'routes/diagnostics.ts', functionName: 'GET /api/org/diagnostics', table: 'devices', fingerprint: 'dff48c5864', category: 'admin-aggregate', reason: 'Secret-free counts for org or instance admins; no device is named.' },
 

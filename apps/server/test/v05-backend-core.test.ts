@@ -380,7 +380,7 @@ describe('v0.5 Star / Pin Conversations', () => {
   })
 
   it('migrates pinned_at column + index idempotently under SCHEMA_VERSION 58', async () => {
-    expect(SCHEMA_VERSION).toBe('75')
+    expect(SCHEMA_VERSION).toBe('76')
     await migrate(db)
     const col = await db.get<{ column_name: string; is_nullable: string }>(
       `SELECT column_name, is_nullable
@@ -610,7 +610,7 @@ describe('v0.5 Star / Pin Conversations', () => {
 
     // Same-version round-trip preserves pinned_at
     const archive = await exportBackup(db)
-    expect(archive.manifest.schemaVersion).toBe('75')
+    expect(archive.manifest.schemaVersion).toBe('76')
     const exportedConv = (archive.tables.conversations ?? []).find((r) => r.id === conv.id)
     expect(exportedConv?.pinned_at).toBe(expectedPinnedAt)
 

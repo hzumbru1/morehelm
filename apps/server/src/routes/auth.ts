@@ -44,6 +44,7 @@ import {
   getUserTotpRow,
   verifyAndConsumeUserTotp,
 } from '../totp.js'
+import { registerDesktopSigninRoutes } from './desktop-signin.js'
 import { createSessionIfNoPendingRecovery, hasPendingRecovery } from '../account-recovery.js'
 import { registerRecoveryRoutes } from './recovery.js'
 import { enforceAdminReauthRateLimit, requireFreshReauthentication } from '../fresh-reauth.js'
@@ -89,6 +90,7 @@ export const MIN_PASSWORD_LENGTH = 12
 export const MAX_PASSWORD_LENGTH = 256
 
 export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
+  registerDesktopSigninRoutes(app, db)
   app.get('/api/auth/status', async (_request: FastifyRequest, reply: FastifyReply) => {
     return reply.send(await registrationStatus(db))
   })

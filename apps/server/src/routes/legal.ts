@@ -96,6 +96,7 @@ export const LEGAL_GATE_ALLOWLIST = new Set([
   '/api/auth/oidc/start',
   '/api/auth/oidc/callback',
   '/api/auth/oidc/totp',
+  '/api/auth/desktop/exchange',
   '/api/auth/recovery/inspect',
   '/api/auth/recovery/totp-setup',
   '/api/auth/recovery/complete',

@@ -121,6 +121,7 @@ export const TRANSIENT_TABLES = new Set([
   'sessions',
   'oidc_states',
   'oidc_totp_challenges',
+  'desktop_signin_codes',
   'account_recoveries',
   'user_totp_attempts',
   'workspace_handoff_tokens',

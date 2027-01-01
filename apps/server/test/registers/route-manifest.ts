@@ -83,6 +83,8 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/account/sso-link', 'The caller\'s own linked identity status.'),
   session('POST', '/api/auth/oidc/link/start', 'The caller\'s own account, linking a new identity after fresh re-authentication.', ['fresh-reauth']),
   oidc('GET', '/api/auth/oidc/callback', 'The identity the issuer just proved, matched to an account or refused.'),
+  session('POST', '/api/auth/desktop/code', 'A one-time code for the caller\'s own account, tied to the caller\'s session.'),
+  credentials('POST', '/api/auth/desktop/exchange', 'The one-time code plus the verifier only the desktop app holds; CSRF-protected.'),
   oidc('POST', '/api/auth/oidc/totp', 'The half-finished sign-in whose challenge token the caller holds.'),
 
   // routes/account.ts
