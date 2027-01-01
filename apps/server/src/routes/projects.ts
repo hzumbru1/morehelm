@@ -44,10 +44,10 @@ import { BadRequestError, NotFoundError, requireSession, sendError } from '../te
 import { parseCommandList, parseCommands } from '../project-commands.js'
 import {
   MAX_ATTACHMENT_BODY_LIMIT_BYTES,
-  attachmentMagicMatches,
   parseAttachmentData,
   parseAttachmentFilename,
   parseAttachmentMimeType,
+  storedAttachmentType,
   rowToChatAttachment,
   type ChatAttachmentRow,
 } from './attachments.js'
@@ -189,11 +189,11 @@ export async function loadProjectAttachmentRows(
 }
 
 /**
- * Image-only project attachments for runs that already receive indexed text
- * context via Project RAG, so visual attachments still reach vision-capable
- * agents cleanly without dumping raw text/document files.
+ * Pictures and files the hub cannot read, for runs that already receive indexed
+ * text context via Project RAG, so these still reach the agent without dumping
+ * raw text/document files.
  */
-export async function loadProjectImageAttachmentRows(
+export async function loadProjectFileAttachmentRows(
   db: Db,
   orgId: string,
   projectId: string,
@@ -202,7 +202,7 @@ export async function loadProjectImageAttachmentRows(
   return db.all<ChatAttachmentRow>(
     `SELECT id, org_id, conversation_id, project_id, filename, mime_type, size_bytes, data_base64, created_at
        FROM chat_attachments
-      WHERE org_id = $1 AND project_id = $2 AND mime_type LIKE 'image/%'
+      WHERE org_id = $1 AND project_id = $2 AND mime_type ~ '^(image/|application/octet-stream$)'
       ORDER BY created_at ASC, ctid ASC
       LIMIT $3`,
     [orgId, projectId, Math.max(1, Math.trunc(limit))],
@@ -520,7 +520,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
   })
 
   // Project attachments share the conversation-attachment upload rules
-  // (same allowlist, 5 MB per file, magic-byte check, bytes in the
+  // (any file, here 5 MB each, type decided from its content, bytes in the
   // database) and the same shapes; only the scope differs (project_id
   // instead of conversation_id). They are never referenced by a message,
   // so deleting one needs no transcript guard.
@@ -538,11 +538,8 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         }
         const body = asRecord(request.body)
         const filename = parseAttachmentFilename(body.filename)
-        const mimeType = parseAttachmentMimeType(body.mimeType)
         const { bytes, dataBase64 } = parseAttachmentData(body.dataBase64)
-        if (!attachmentMagicMatches(bytes, mimeType)) {
-          throw new BadRequestError('the file content does not match its declared type')
-        }
+        const mimeType = storedAttachmentType(bytes, parseAttachmentMimeType(body.mimeType))
 
         const attachment = {
           id: newId(),

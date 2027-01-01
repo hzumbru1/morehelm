@@ -38,6 +38,7 @@ import { createTestDb } from './helpers/db.js'
 import { ALLOW_REGISTRATION_ENV, registerAuthRoutes } from '../src/routes/auth.js'
 import { registerDeviceRoutes } from '../src/routes/devices.js'
 import { insertMessage, registerConversationRoutes } from '../src/routes/conversations.js'
+import { registerAttachmentRoutes } from '../src/routes/attachments.js'
 import { registerChatRoutes } from '../src/routes/chat.js'
 import { registerCheckpointRoutes } from '../src/routes/checkpoints.js'
 import { registerScheduledTaskRoutes } from '../src/routes/scheduled-tasks.js'
@@ -105,6 +106,7 @@ async function buildApp(db: Db): Promise<{ app: FastifyInstance; runs: RunRegist
   registerDeviceRoutes(app, db)
   registerConversationRoutes(app, db)
   const runs = createRunRegistry()
+  registerAttachmentRoutes(app, db)
   const chat = registerChatRoutes(app, db, { runs })
   registerCheckpointRoutes(app, db, { runs })
   registerScheduledTaskRoutes(app, db, { startRun: chat.startRun, runs })
@@ -581,6 +583,45 @@ describe('local run working directory (ACP session wiring)', () => {
       const reply = await runFixturePrompt(app, baseUrl, user, conversation.id)
       expect(reply).toContain(`[cwd ${await realpath(dir)}]`)
     } finally {
+      await app.close()
+    }
+  }, 20_000)
+
+  it('saves an attached file the hub cannot read in the chat folder and tells the agent where', async () => {
+    const savedCommand = process.env.ACP_COMMAND
+    process.env.ACP_COMMAND = `${savedCommand} --scenario=echo`
+    const { app } = await buildApp(db)
+    try {
+      const user = await registerUser(app, 'a@example.com', 'A')
+      const device = await addLocalDevice(app, user)
+      const dir = await mkdtemp(join(tmpdir(), 'morehelm-local-cwd-file-'))
+      tempDirs.push(dir)
+      const conversation = await createConversation(app, user, device.id, { harness: 'opencode', cwd: dir })
+      const post = (path: string, payload: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: `/api/conversations/${conversation.id}/${path}`,
+          headers: { cookie: user.cookie },
+          payload,
+        })
+      const model = Buffer.from([0, 1, 2, 255])
+      const uploaded = await post('attachments', {
+        filename: 'bracket.stl',
+        mimeType: '',
+        dataBase64: model.toString('base64'),
+      })
+      expect(uploaded.statusCode).toBe(200)
+      const id = (uploaded.json() as { attachment: { id: string } }).attachment.id
+      expect((await post('prompt', { text: 'check this part', attachmentIds: [id] })).statusCode).toBe(202)
+
+      const saved = join(await realpath(dir), '.morehelm-files', id, 'bracket.stl')
+      const reply = await waitFor(async () =>
+        (await getMessages(app, user, conversation.id)).find((message) => message.role === 'assistant' && message.content),
+      )
+      expect(reply.content).toContain(saved)
+      expect(await readFile(saved)).toEqual(model)
+    } finally {
+      process.env.ACP_COMMAND = savedCommand
       await app.close()
     }
   }, 20_000)

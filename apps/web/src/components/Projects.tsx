@@ -8,7 +8,6 @@ import type {
   SavedPrompt,
 } from '@morehelm/shared'
 import {
-  ATTACHMENT_ACCEPT,
   createProject,
   createProjectPrompt,
   deleteProject,
@@ -732,7 +731,7 @@ export function ProjectWorkspace({
           <div className="project-workspace-main">
             <SectionCard
               title={`Project files (${attachments.length}/50)`}
-              description="Files attached here are automatically indexed into searchable passages across all 50 files and cited inline during project conversations (DOCX, XLSX, PPTX, PDF, CSV, TSV, JSON, MD, TXT, and images up to 5 MB each)."
+              description="Files attached here are automatically indexed into searchable passages across all 50 files and cited inline during project conversations (DOCX, XLSX, PPTX, PDF, ZIP, CSV, TSV, JSON, MD and TXT). Any other file is saved on the computer for the agent to open. Up to 5 MB each."
               actions={
                 canEdit ? (
                   <>
@@ -740,7 +739,6 @@ export function ProjectWorkspace({
                       ref={fileInputRef}
                       type="file"
                       multiple
-                      accept={ATTACHMENT_ACCEPT}
                       className="attach-input"
                       onChange={(event) => void handleFileInputChange(event)}
                     />
@@ -780,7 +778,7 @@ export function ProjectWorkspace({
                 >
                   <strong>Drop files here or click to upload</strong>
                   <span className="muted small">
-                    DOCX, XLSX, PPTX, PDF, CSV, TSV, JSON, Markdown, plain text, and images (up to 5 MB each)
+                    Any file up to 5 MB
                   </span>
                 </div>
               ) : null}
@@ -1087,6 +1085,8 @@ function formatAttachmentMimeLabel(mimeType: string): string {
       return 'PowerPoint (.pptx)'
     case 'application/pdf':
       return 'PDF'
+    case 'application/zip':
+      return 'ZIP archive'
     case 'text/csv':
       return 'CSV'
     case 'text/tab-separated-values':

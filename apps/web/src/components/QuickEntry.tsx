@@ -3,7 +3,6 @@ import type { ClipboardEvent, DragEvent } from 'react'
 import type { Device, DeviceProviders, HarnessId } from '@morehelm/shared'
 import { modelFactsLine, modelOptionSuffix } from '@morehelm/shared'
 import {
-  ATTACHMENT_ACCEPT,
   ApiError,
   consumePendingScreenshot,
   createConversation,
@@ -634,7 +633,6 @@ export function QuickEntry() {
           ref={fileInputRef}
           type="file"
           className="attach-input"
-          accept={ATTACHMENT_ACCEPT}
           multiple
           aria-label="Attach files to quick entry"
           onChange={(event) => {

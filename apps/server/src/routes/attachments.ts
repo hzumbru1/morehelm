@@ -34,22 +34,21 @@
  * carries a per-route `bodyLimit` because Fastify's default 1 MB body limit
  * would otherwise reject a file before the route's own size check could
  * answer `400`. Limits: 20 MB decoded per file (`MOREHELM_MAX_ATTACHMENT_MB`),
- * 5 MB per picture, 10 MB per Office file, 10 attachments per prompt
- * (`MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`); images (png/jpeg/gif/webp)
- * plus plain-text files (text/plain, text/markdown, text/csv) and PDF.
- * Image magic bytes are checked against the declared MIME type, and PDFs
- * against their `%PDF` prefix, so a mislabelled upload is a `400`, not a
- * corrupt thumbnail or an unreadable PDF later. A PDF's text is extracted
- * at prompt time (`src/pdf.ts`) and sent to the agent as context — see
- * `buildPromptBlocks` — so an encrypted or corrupt PDF fails the prompt
- * with a clear error instead of silently reaching the agent as a name only.
+ * 10 attachments per prompt (`MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`). Any file
+ * is accepted; `storedAttachmentType` decides from its bytes whether the hub
+ * can read it (pictures up to 5 MB, text, PDF, Office files up to 10 MB, ZIP).
+ * PDF, Office and ZIP text is extracted at prompt time
+ * (`src/prompt-attachments.ts`) and sent to the agent as context — see
+ * `buildPromptBlocks` — so an encrypted or corrupt PDF fails the prompt with a
+ * clear error. ZIPs and files the hub cannot read are saved on the agent's
+ * computer instead (`src/attachment-files.ts`).
  *
  * Tenancy follows the conversation routes: the conversation must belong to
  * the session's org (unknown/foreign = 404), and an attachment id that does
  * not belong to that conversation is a 404 too. No attachment content ever
  * reaches the audit log.
  */
-import { Buffer } from 'node:buffer'
+import { Buffer, isUtf8 } from 'node:buffer'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { ChatAttachment } from '@morehelm/shared'
 import type { Db } from '../db.js'
@@ -66,6 +65,8 @@ import {
   requireCreatorConversationRow,
   requireVisibleConversationRow,
 } from './conversations.js'
+import { ZIP_MIME_TYPE } from '../archive-extract.js'
+import { BINARY_MIME_TYPE } from '../attachment-files.js'
 import {
   DOCX_MIME_TYPE,
   MAX_ZIP_ARCHIVE_BYTES,
@@ -114,13 +115,34 @@ export const MAX_CHAT_ATTACHMENT_BYTES = resolveMaxAttachmentBytes()
 export const MAX_ATTACHMENTS_PER_PROMPT = resolveMaxAttachmentsPerPrompt()
 
 /** Pictures stay small for model providers, and Office files at what the text extractor opens. */
-function chatAttachmentLimit(mimeType: string): number {
-  if (mimeType.startsWith('image/')) return Math.min(MAX_CHAT_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES)
-  if (OFFICE_MIME_TYPES.has(mimeType)) return Math.min(MAX_CHAT_ATTACHMENT_BYTES, MAX_ZIP_ARCHIVE_BYTES)
-  return MAX_CHAT_ATTACHMENT_BYTES
+function readableLimit(mimeType: string): number {
+  if (mimeType.startsWith('image/')) return MAX_ATTACHMENT_BYTES
+  if (OFFICE_MIME_TYPES.has(mimeType)) return MAX_ZIP_ARCHIVE_BYTES
+  return MAX_ATTACHMENT_CEILING_BYTES
 }
 
-/** MIME types an attachment may carry. */
+/** An unrecognised text file up to this size (source code, a log) is put in the prompt; a larger one is saved as a file. */
+export const MAX_INLINE_UNKNOWN_TEXT_BYTES = 100 * 1024
+
+/**
+ * The type a file is stored as. Any file may be attached: one the hub can read keeps its
+ * declared type when the content agrees, small text becomes `text/plain`, and everything
+ * else is opaque bytes the agent opens as a file. Nothing else a client declares is kept,
+ * so a stored type can never make a browser run the file.
+ */
+export function storedAttachmentType(bytes: Buffer, declared: string): string {
+  if (
+    ALLOWED_ATTACHMENT_MIME_TYPES.has(declared) &&
+    bytes.length <= readableLimit(declared) &&
+    attachmentMagicMatches(bytes, declared)
+  ) {
+    return declared
+  }
+  const smallText = bytes.length <= MAX_INLINE_UNKNOWN_TEXT_BYTES && isUtf8(bytes) && !bytes.includes(0)
+  return smallText ? 'text/plain' : BINARY_MIME_TYPE
+}
+
+/** MIME types the hub can read; see {@link storedAttachmentType} for the rest. */
 export const ALLOWED_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
   'image/jpeg',
@@ -135,6 +157,7 @@ export const ALLOWED_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
   DOCX_MIME_TYPE,
   XLSX_MIME_TYPE,
   PPTX_MIME_TYPE,
+  ZIP_MIME_TYPE,
 ])
 
 /** MIME types sent to the agent as `image` content blocks. */
@@ -208,11 +231,8 @@ export function registerAttachmentRoutes(app: FastifyInstance, db: Db): void {
       )
       const body = asRecord(request.body)
       const filename = parseAttachmentFilename(body.filename)
-      const mimeType = parseAttachmentMimeType(body.mimeType)
-      const { bytes, dataBase64 } = parseAttachmentData(body.dataBase64, chatAttachmentLimit(mimeType))
-      if (!attachmentMagicMatches(bytes, mimeType)) {
-        throw new BadRequestError('the file content does not match its declared type')
-      }
+      const { bytes, dataBase64 } = parseAttachmentData(body.dataBase64, MAX_CHAT_ATTACHMENT_BYTES)
+      const mimeType = storedAttachmentType(bytes, parseAttachmentMimeType(body.mimeType))
 
       const attachment: ChatAttachment = {
         id: newId(),
@@ -371,16 +391,10 @@ export function parseAttachmentFilename(value: unknown): string {
   return bare
 }
 
-/** MIME type: must be on the allowlist (lowercased, no parameters). Shared with the project-attachment routes. */
+/** Declared MIME type, lowercased and without parameters; may be empty when the browser knows none. */
 export function parseAttachmentMimeType(value: unknown): string {
   if (typeof value !== 'string') throw new BadRequestError('mimeType is required')
-  const mime = value.split(';', 1)[0]?.trim().toLowerCase() ?? ''
-  if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mime)) {
-    throw new BadRequestError(
-      `mimeType must be one of: ${[...ALLOWED_ATTACHMENT_MIME_TYPES].join(', ')}`,
-    )
-  }
-  return mime
+  return value.split(';', 1)[0]?.trim().toLowerCase() ?? ''
 }
 
 /** Base64 payload: valid base64, within the size limit once decoded. Shared with the project-attachment routes. */
@@ -434,8 +448,8 @@ export function attachmentMagicMatches(bytes: Buffer, mimeType: string): boolean
   if (mimeType === 'application/pdf') {
     return bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === '%PDF'
   }
-  if (OFFICE_MIME_TYPES.has(mimeType)) {
-    // OOXML (.docx, .xlsx, .pptx) files are PKZIP archives starting with PK\x03\x04 (or empty PK\x05\x06).
+  if (mimeType === ZIP_MIME_TYPE || OFFICE_MIME_TYPES.has(mimeType)) {
+    // Office files (.docx, .xlsx, .pptx) are PKZIP archives too, starting with PK\x03\x04 (or empty PK\x05\x06).
     return (
       bytes.length >= 4 &&
       bytes[0] === 0x50 &&

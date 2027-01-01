@@ -11,12 +11,16 @@ export function isPastedText(filename: string): boolean {
   return /^pasted-text-\d+\.txt$/.test(filename)
 }
 
-/** Characters that reach the model: PDF and Office text is capped on the server. */
+const INLINE_TEXT = new Set(['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'application/json'])
+
+/** Characters that reach the model: PDF, Office and ZIP text is capped on the server. */
 function sentCharacters(mimeType: string, sizeBytes: number): number {
   if (mimeType.startsWith('image/')) return 0
   if (mimeType === 'application/pdf') return Math.min(sizeBytes, 20_000)
-  if (mimeType.startsWith('application/vnd.')) return Math.min(sizeBytes, 200_000)
-  return sizeBytes
+  if (mimeType === 'application/zip' || mimeType.startsWith('application/vnd.')) return Math.min(sizeBytes, 200_000)
+  if (INLINE_TEXT.has(mimeType)) return sizeBytes
+  // Other files are saved on the computer, apart from small text such as source code.
+  return sizeBytes <= 100 * 1024 ? sizeBytes : 0
 }
 
 /** A warning when the files take more than a quarter of the model's context, at about 4 characters a token. */

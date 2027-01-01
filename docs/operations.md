@@ -103,7 +103,7 @@ then succeeds.
 
 ## 4. Chat attachments
 
-Native chat accepts images and files on a prompt:
+Native chat accepts any file on a prompt:
 
 - **Upload** — `POST /api/conversations/:id/attachments`
   (`{ filename, mimeType, dataBase64 }` → metadata only). JSON base64,
@@ -111,10 +111,11 @@ Native chat accepts images and files on a prompt:
   no new dependency. Limits: **20 MB decoded per file**
   (`MOREHELM_MAX_ATTACHMENT_MB`, at most 100), 5 MB per picture, 10 MB per
   Office file, 5 MB per project file, and **10 attachments per prompt**
-  (`MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`, at most 20); allowed types are images (`png/jpeg/gif/webp`), text
-  (`text/plain`, `text/markdown`, `text/csv`) and PDF. Image magic bytes
-  are checked against the declared MIME type, and PDFs against their `%PDF`
-  prefix, so a mislabelled upload is a `400`. The upload route carries a
+  (`MOREHELM_MAX_ATTACHMENTS_PER_PROMPT`, at most 20); any file is accepted.
+  The stored type is decided from the content, never taken on trust: pictures
+  (`png/jpeg/gif/webp`), text, PDF, Office and ZIP keep their type when the
+  content matches it, other text up to 100 KB is stored as `text/plain`, and
+  everything else as `application/octet-stream`. The upload route carries a
   per-route body limit sized to the file limit; a reverse proxy in front of
   the hub must allow about a third more than that. A pasted text over 10,000
   characters is sent as a text file, and the composer warns when the files
@@ -147,6 +148,14 @@ Native chat accepts images and files on a prompt:
   (first **100 pages** rendered), with a truncation note, so a huge PDF
   cannot blow up the prompt. The audit row records `attachmentCount`,
   never content.
+- **Files on the agent's computer** — ZIPs and `application/octet-stream`
+  files are also saved as `.morehelm-files/<attachment id>/<name>` in the
+  chat's folder (the home folder when it has none) on the computer the agent
+  runs on, and the prompt names the path. The folder carries its own
+  `.gitignore`. A file already there is not sent again, and nothing removes
+  the folder: delete it when you no longer need the files. If a file that only
+  exists this way cannot be saved, the prompt fails with a `409` and nothing is
+  stored. See `src/attachment-files.ts`.
 - **To the agent (the real ACP mechanism)** — `session/prompt` in the ACP
   SDK accepts `string | ContentBlock | ContentBlock[]`, and the prompt
   capabilities the agent advertises at `initialize`
