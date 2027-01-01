@@ -29,7 +29,7 @@ import { groupModels } from '../src/acp/discover.js'
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 const FAKE_TOKEN = 'fake-token'
 const TEST_INSTANCE_SECRET_KEY = '53'.repeat(32)
-const CANARY_LABEL = 'ultra-canary@gmail.com'
+const CANARY_LABEL = 'ultra-canary@example.com'
 
 let savedInstanceSecretKey: string | undefined
 let savedAllowRegistration: string | undefined
