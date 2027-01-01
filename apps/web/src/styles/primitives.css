@@ -635,7 +635,8 @@
   padding: 16px;
   box-shadow: var(--highlight-inset), var(--shadow-popover);
   max-width: calc(100vw - 24px);
-  max-height: 75vh;
+  max-height: 70vh;
+  max-height: min(440px, calc(100dvh - 110px));
   overflow-y: auto;
   overscroll-behavior: contain;
   outline: none;
@@ -647,7 +648,8 @@
   z-index: var(--z-popover);
   min-width: 184px;
   max-width: calc(100vw - 24px);
-  max-height: 70vh;
+  max-height: 65vh;
+  max-height: min(380px, calc(100dvh - 110px));
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--layer-01);

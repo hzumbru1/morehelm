@@ -1157,7 +1157,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 280px;
+  max-width: min(280px, 100%);
   padding: 3px 8px;
   border: 1px solid var(--border);
   background: var(--layer-01);
@@ -1897,11 +1897,11 @@
   flex: none;
 }
 
-/* Narrow chat columns (3D Studio rail, side-by-side workspace splits, mobile)
-   switch to the single compact setup chip before controls can collide. */
-@container chat-column (max-width: 560px) {
+/* Narrow chat columns (unfolded foldables, 3D Studio rail, side-by-side splits, mobile)
+   switch to the single compact setup chip before wide controls crush labels. */
+@container chat-column (max-width: 680px) {
   .composer-shell {
-    padding: 0 10px 10px;
+    padding: 0 10px calc(10px + env(safe-area-inset-bottom));
   }
 
   .composer {
@@ -1943,6 +1943,22 @@
   }
 }
 
+/* Reclaim the 44px avatar gutter on folded cover screens and narrow columns;
+   .msg-head already shows sender name and timestamp. */
+@container chat-column (max-width: 480px) {
+  .msg-avatar {
+    display: none;
+  }
+}
+
+/* Keep the context readout compact on narrow folded cover screens so Tools,
+   Setup, Context, Mic, and Send fit cleanly on one row. */
+@container chat-column (max-width: 420px) {
+  .composer-context-btn .ui-meter-bar {
+    display: none;
+  }
+}
+
 @container chat-column (max-width: 370px) {
   .composer-tools-btn > span:not(.composer-tools-count):not(.composer-caret) {
     position: absolute;
@@ -1954,6 +1970,20 @@
     clip-path: inset(50%);
     white-space: nowrap;
     border: 0;
+  }
+}
+
+@media (max-height: 740px) {
+  .composer-textarea {
+    max-height: 120px;
+  }
+}
+
+/* Prevent iOS Safari viewport auto-zoom when focusing the chat input on touch devices. */
+@media (pointer: coarse) {
+  .composer textarea,
+  .composer-textarea {
+    font-size: 16px;
   }
 }
 
@@ -7510,7 +7540,7 @@ button.search-hit:hover {
 
   .composer {
     margin: 0;
-    padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+    padding: 8px 10px 8px;
   }
 
   .composer-actions {
