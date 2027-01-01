@@ -56,6 +56,8 @@ import {
 } from '../connector-mcp-proxy.js'
 import type { AcpSessionPool } from '../acp/session-pool.js'
 import { OAUTH_CALLBACK_UNAUTHORIZED_HTML } from '../oauth-callback-html.js'
+import { GITHUB_DEVICE_CLIENT_ID_ENV } from '../oauth-device-flow.js'
+import { registerOAuthDeviceFlowRoutes } from './oauth-device-flow.js'
 import { resolveHubOrigin } from './chat.js'
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -193,6 +195,7 @@ export function registerOAuthConnectorRoutes(
       const origin = (options.hubOrigin ?? resolveHubOrigin()).replace(/\/+$/, '')
       return reply.send({
         callbackUrl: `${origin}${OAUTH_CONNECTOR_CALLBACK_PATH}`,
+        githubDeviceClientConfigured: Boolean(process.env[GITHUB_DEVICE_CLIENT_ID_ENV]?.trim()),
         apps: apps.map((row) => toAppView(row, connByApp.get(row.id) ?? null)),
       })
     } catch (err) {
@@ -891,4 +894,6 @@ export function registerOAuthConnectorRoutes(
       }
     },
   )
+
+  registerOAuthDeviceFlowRoutes(app, db, options)
 }

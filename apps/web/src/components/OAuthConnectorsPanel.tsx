@@ -7,7 +7,6 @@ import {
   type OAuthConnectorPreset,
   type OAuthConnectorProvider,
 } from '@morehelm/shared'
-import { ensureCsrfToken } from '../api.js'
 import {
   ONE_CLICK_MCP_PRESETS,
   buildOAuthSetupLink,
@@ -33,35 +32,13 @@ import {
 } from '../ui/index.js'
 import { BrandIcon } from './BrandIcon.js'
 import { CopyButton } from './CopyButton.js'
+import {
+  GitHubDeviceFlowDialog,
+  oauthConnectorApiFetch as apiFetch,
+  startGitHubDeviceFlowApi,
+  type GitHubDeviceFlowState,
+} from './GitHubDeviceFlowDialog.js'
 import { Hint } from './Hint.js'
-
-function readCsrfCookie(): string {
-  const match = /(?:^|;\s*)morehelm_csrf=([^;]+)/.exec(document.cookie)
-  return match?.[1] ? decodeURIComponent(match[1]) : ''
-}
-
-async function apiFetch<T = unknown>(url: string, init: RequestInit = {}): Promise<T> {
-  const method = (init.method ?? 'GET').toUpperCase()
-  let csrf = ''
-  if (method !== 'GET' && method !== 'HEAD') {
-    try {
-      csrf = await ensureCsrfToken()
-    } catch {
-      csrf = readCsrfCookie()
-    }
-  }
-  const headers: Record<string, string> = {
-    accept: 'application/json',
-    ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
-    ...(csrf ? { 'x-csrf-token': csrf } : {}),
-  }
-  const res = await fetch(url, { ...init, method, headers, credentials: 'same-origin' })
-  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string }
-  if (!res.ok) {
-    throw new Error(data.error ?? data.message ?? `Request failed (${res.status})`)
-  }
-  return data as T
-}
 
 interface OAuthConnectorAppView {
   id: string
@@ -86,6 +63,7 @@ interface OAuthConnectorAppView {
 
 interface OAuthConnectorsResponse {
   callbackUrl: string
+  githubDeviceClientConfigured?: boolean
   apps: OAuthConnectorAppView[]
 }
 
@@ -110,6 +88,7 @@ export function OAuthConnectorsPanel({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [deviceFlow, setDeviceFlow] = useState<GitHubDeviceFlowState | null>(null)
 
   const [slug, setSlug] = useState(DEFAULT_PRESET.slug)
   const [name, setName] = useState(DEFAULT_PRESET.name)
@@ -205,6 +184,18 @@ export function OAuthConnectorsPanel({
       setError(err instanceof Error ? err.message : 'Failed to save OAuth connector app')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleDeviceConnect = async (appId: string, appName: string) => {
+    setBusyId(appId)
+    setError('')
+    try {
+      setDeviceFlow(await startGitHubDeviceFlowApi(appId, appName))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start GitHub device sign-in')
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -420,6 +411,15 @@ export function OAuthConnectorsPanel({
         {error ? <Banner tone="danger">{error}</Banner> : null}
         {notice ? <Banner tone="ok">{notice}</Banner> : null}
 
+        {data?.githubDeviceClientConfigured && !data.apps.some((a) => a.provider === 'github' && a.enabled) ? (
+          <div className="settings-inline-row">
+            <Button variant="primary" size="sm" disabled={busyId === 'quick-start'} onClick={() => void handleDeviceConnect('quick-start', 'GitHub')}>
+              <Icon name="key" size={14} />
+              {busyId === 'quick-start' ? 'Starting…' : 'Sign in with GitHub (code)'}
+            </Button>
+          </div>
+        ) : null}
+
         {canManageOrg ? (
           <div className="dcr-section" aria-label="One-click Remote MCP connect">
             <div className="dcr-section-head">
@@ -558,7 +558,11 @@ export function OAuthConnectorsPanel({
                       variant={app.connection.connected ? 'secondary' : 'primary'}
                       size="sm"
                       disabled={busyId === app.id}
-                      onClick={() => void handleConnect(app.id)}
+                      onClick={() =>
+                        app.provider === 'github' && !app.hasClientSecret
+                          ? void handleDeviceConnect(app.id, app.name)
+                          : void handleConnect(app.id)
+                      }
                     >
                       {app.connection.connected
                         ? 'Sign in again'
@@ -568,7 +572,7 @@ export function OAuthConnectorsPanel({
                     </Button>
                   }
                   overflow={
-                    hasOverflow ? (
+                    hasOverflow || app.provider === 'github' ? (
                       <DropdownMenu
                         align="end"
                         ariaLabel={`Actions for ${app.name}`}
@@ -583,6 +587,12 @@ export function OAuthConnectorsPanel({
                           </Button>
                         }
                       >
+                        {app.provider === 'github' ? (
+                          <DropdownMenuItem onClick={() => void handleDeviceConnect(app.id, app.name)}>
+                            <Icon name="key" size={14} />
+                            <span>Sign in with code (Device Flow)</span>
+                          </DropdownMenuItem>
+                        ) : null}
                         {app.connection.connected ? (
                           <DropdownMenuItem onClick={() => void handleDisconnect(app.id)}>
                             <Icon name="x" size={14} />
@@ -793,6 +803,16 @@ export function OAuthConnectorsPanel({
             </div>
           </form>
         ) : null}
+        <GitHubDeviceFlowDialog
+          flow={deviceFlow}
+          onClose={() => setDeviceFlow(null)}
+          onConnected={() => {
+            setDeviceFlow(null)
+            setNotice('Connected to GitHub.')
+            void load()
+            onChanged?.()
+          }}
+        />
       </SectionCard>
   )
 }
