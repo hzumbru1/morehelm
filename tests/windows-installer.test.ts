@@ -30,6 +30,16 @@ test('Windows secret/backup ACL helpers apply DACL-only security without Get-Acl
     assert.doesNotMatch(body, /\bGet-Acl\b/, `${label} ${fnName} must not use Get-Acl`)
     assert.doesNotMatch(body, /\bSet-Acl\b/, `${label} ${fnName} must not use Set-Acl`)
     assert.match(body, /FileSecurity/, `${label} ${fnName} constructs a fresh DACL-only FileSecurity`)
+    assert.match(
+      body,
+      /Security\.AccessControl\.FileSystemRights/,
+      `${label} ${fnName} uses Security.AccessControl.FileSystemRights`,
+    )
+    assert.doesNotMatch(
+      body,
+      /Security\.Principal\.(FileSystemRights|InheritanceFlags|PropagationFlags)/,
+      `${label} ${fnName} must not use invalid Security.Principal namespace for ACL enums`,
+    )
     assert.match(body, /SetAccessControl\(/, `${label} ${fnName} applies DACL via SetAccessControl`)
     assert.match(
       body,

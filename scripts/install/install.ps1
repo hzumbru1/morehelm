@@ -1311,7 +1311,7 @@ function Protect-SecretFile([string]$Path) {
         $acl.SetAccessRuleProtection($true, $false)
         $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
             [Security.Principal.WindowsIdentity]::GetCurrent().User,
-            [Security.Principal.FileSystemRights]::FullControl,
+            [Security.AccessControl.FileSystemRights]::FullControl,
             [Security.Principal.AccessControlType]::Allow
         )
         $acl.SetAccessRule($rule)

@@ -1,4 +1,5 @@
 import type { OwnerAgentId, PlanUsage } from '@morehelm/shared'
+import { handleSessionUnauthorizedResponse } from './session-events.js'
 /**
  * Typed client for the MoreHelm HTTP API.
  *
@@ -165,14 +166,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Accept either a bare array or `{ [key]: T[] }` response envelopes. */
 function unwrapList<T>(data: unknown, key: string): T[] {
   if (Array.isArray(data)) return data as T[]
-  if (isRecord(data) && Array.isArray(data[key])) return data[key] as T[]
-  return []
+  return isRecord(data) && Array.isArray(data[key]) ? (data[key] as T[]) : []
 }
-
 /** Accept either `{ [key]: T }` envelopes or the bare object. */
 function unwrapItem<T>(data: unknown, key: string): T {
-  if (isRecord(data) && isRecord(data[key])) return data[key] as T
-  return data as T
+  return isRecord(data) && isRecord(data[key]) ? (data[key] as T) : (data as T)
 }
 
 /* --------------------------------------------------------------- csrf ----- */
@@ -285,37 +283,6 @@ async function doFetch(path: string, init: RequestInit = {}): Promise<Response> 
   return response
 }
 
-export const SESSION_UNAUTHORIZED_EVENT = 'morehelm:session-unauthorized'
-
-/**
- * True when an HTTP 401 indicates a revoked/expired session cookie rather than
- * a login attempt or an inline admin re-authentication password/2FA typo.
- */
-export function shouldEmitSessionUnauthorized(
-  path: string,
-  status: number,
-  message: string,
-): boolean {
-  if (status !== 401) return false
-  if (message.trim().toLowerCase() !== 'unauthorized') return false
-  return !path.startsWith('/api/auth/')
-}
-
-export function onSessionUnauthorized(listener: () => void): () => void {
-  if (typeof window === 'undefined') return () => {}
-  const handler = () => listener()
-  window.addEventListener(SESSION_UNAUTHORIZED_EVENT, handler)
-  return () => window.removeEventListener(SESSION_UNAUTHORIZED_EVENT, handler)
-}
-
-function notifyIfSessionUnauthorized(path: string, status: number, message: string): void {
-  if (!shouldEmitSessionUnauthorized(path, status, message)) return
-  cachedCsrfToken = null
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(SESSION_UNAUTHORIZED_EVENT))
-  }
-}
-
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
@@ -337,10 +304,11 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   }
 
   if (!response.ok) {
-    const fallback = `request failed (${response.status})`
     const message =
-      isRecord(data) && typeof data.error === 'string' && data.error.length > 0 ? data.error : fallback
-    notifyIfSessionUnauthorized(path, response.status, message)
+      isRecord(data) && typeof data.error === 'string' && data.error.length > 0
+        ? data.error
+        : `request failed (${response.status})`
+    handleSessionUnauthorizedResponse(path, response.status, message, () => { cachedCsrfToken = null })
     throw new ApiError(response.status, message, data)
   }
 

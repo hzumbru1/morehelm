@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { shouldEmitSessionUnauthorized } from '../apps/web/src/api.ts'
+import { shouldEmitSessionUnauthorized } from '../apps/web/src/session-events.ts'
 
 test('shouldEmitSessionUnauthorized fires only on revoked-session 401 unauthorized outside /api/auth/*', () => {
   assert.equal(

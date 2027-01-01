@@ -34,7 +34,6 @@ import {
   listDevices,
   listProjects,
   logout,
-  onSessionUnauthorized,
   pinConversation,
   restoreConversation,
   updateConversation,
@@ -67,6 +66,7 @@ import {
 import { countReadyDevices, dotToStatusDotState, sidebarComputerSummary } from './device-state.js'
 import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
+import { onSessionUnauthorized } from './session-events.js'
 import { Login } from './components/Login.js'
 import { Devices } from './components/Devices.js'
 import { ProjectWorkspace } from './components/Projects.js'

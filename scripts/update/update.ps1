@@ -298,9 +298,9 @@ function Protect-BackupItem([string]$Path) {
             $acl.SetAccessRuleProtection($true, $false)
             $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
                 $userSid,
-                [Security.Principal.FileSystemRights]::FullControl,
-                [Security.Principal.InheritanceFlags]'ContainerInherit, ObjectInherit',
-                [Security.Principal.PropagationFlags]::None,
+                [Security.AccessControl.FileSystemRights]::FullControl,
+                [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+                [Security.AccessControl.PropagationFlags]::None,
                 [Security.Principal.AccessControlType]::Allow
             )
             $acl.SetAccessRule($rule)
@@ -309,7 +309,7 @@ function Protect-BackupItem([string]$Path) {
             $acl.SetAccessRuleProtection($true, $false)
             $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
                 $userSid,
-                [Security.Principal.FileSystemRights]::FullControl,
+                [Security.AccessControl.FileSystemRights]::FullControl,
                 [Security.Principal.AccessControlType]::Allow
             )
             $acl.SetAccessRule($rule)
