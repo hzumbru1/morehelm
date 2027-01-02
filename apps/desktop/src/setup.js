@@ -22,6 +22,11 @@
   var localAgentPill = $('local-agent-pill')
   var localAgentMeta = $('local-agent-meta')
   var startLocalAgentButton = $('start-local-agent')
+  var pickJoinFileButton = $('pick-join-file')
+  var joinFileCard = $('join-file-card')
+  var joinFileMeta = $('join-file-meta')
+  var installFromJoinFileButton = $('install-from-join-file')
+  var activeJoinFile = null
 
   function invoke(cmd, args) {
     if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.core.invoke) {
@@ -310,6 +315,78 @@
       .catch(function (err) { showError(errorText(err)) })
   })
 
+  function renderJoinFile(summary) {
+    activeJoinFile = summary || null
+    if (!joinFileCard || !joinFileMeta) return
+    if (!activeJoinFile) {
+      joinFileCard.classList.add('hidden')
+      return
+    }
+    joinFileCard.classList.remove('hidden')
+    joinFileMeta.textContent = 'Hub: ' + activeJoinFile.hubUrl
+    if (hubInput && !hubInput.value.trim()) {
+      hubInput.value = activeJoinFile.hubUrl
+    }
+  }
+
+  function detectDropInJoinFile() {
+    if (mobile) return
+    invoke('detect_join_file')
+      .then(function (summary) {
+        if (summary && summary.hubUrl) {
+          renderJoinFile(summary)
+        }
+      })
+      .catch(function () {})
+  }
+
+  if (pickJoinFileButton) {
+    pickJoinFileButton.addEventListener('click', function () {
+      clearError()
+      invoke('pick_join_file')
+        .then(function (summary) {
+          if (!summary) return
+          renderJoinFile(summary)
+          hubInput.value = summary.hubUrl
+          statusBox.textContent = 'Loaded join file for ' + summary.hubUrl + '.'
+        })
+        .catch(function (err) {
+          showError(errorText(err))
+        })
+    })
+  }
+
+  if (installFromJoinFileButton) {
+    installFromJoinFileButton.addEventListener('click', function () {
+      if (!activeJoinFile || !activeJoinFile.path) return
+      clearError()
+      installFromJoinFileButton.disabled = true
+      statusBox.textContent = 'Starting setup with join file…'
+      invoke('install_local_agent_from_join_file', {
+        joinFilePath: activeJoinFile.path,
+        sandboxMode: 'none',
+        sandboxNetwork: null,
+      })
+        .then(function (started) {
+          if (started) {
+            statusBox.textContent = 'Setup started for ' + activeJoinFile.hubUrl + '. Sign in below when ready.'
+            hubInput.value = activeJoinFile.hubUrl
+            show('login-section', true)
+            refreshLocalAgentStatus()
+          } else {
+            statusBox.textContent = ''
+          }
+        })
+        .catch(function (err) {
+          statusBox.textContent = ''
+          showError(errorText(err))
+        })
+        .then(function () {
+          installFromJoinFileButton.disabled = false
+        })
+    })
+  }
+
   // Phone: only the address screen. A saved hub opens straight away, and this
   // screen stays (with the reason) when it does not answer.
   function startPhone(savedUrl) {
@@ -317,6 +394,8 @@
     screen('connect-form', 'Enter the address of your MoreHelm.')
     show('check-hub', true)
     show('login-section', false)
+    if (pickJoinFileButton) show('pick-join-file', false)
+    if (joinFileCard) show('join-file-card', false)
     $('hub-note').textContent = 'The https:// address of your hub, for example your Tailscale address.'
     if (!savedUrl) return
     hubInput.value = savedUrl.replace(/\/+$/, '')
@@ -332,6 +411,7 @@
         return
       }
       refreshLocalAgentStatus()
+      detectDropInJoinFile()
       if (!status.hubUrl && status.localSetupSupported) {
         choose()
         return
