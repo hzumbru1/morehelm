@@ -12,6 +12,7 @@
  * agents on the workstation can call back to a Cloudflare Access-protected hub
  * with zero public Access bypass rules.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -361,6 +362,21 @@ function isProcessAlive(pid, killFn) {
   }
 }
 
+/** True only when `pid` is visibly running this script; unknown counts as no. */
+export function isTunnelProcess(pid) {
+  const id = String(Number(pid))
+  try {
+    if (process.platform === 'linux') return fs.readFileSync(`/proc/${id}/cmdline`, 'utf8').includes('node-tunnel')
+    const [file, args] =
+      process.platform === 'win32'
+        ? ['powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${id}").CommandLine`]]
+        : ['ps', ['-p', id, '-o', 'command=']]
+    return execFileSync(file, args, { encoding: 'utf8', timeout: 5000 }).includes('node-tunnel')
+  } catch {
+    return false
+  }
+}
+
 /**
  * Ensures only one `node-tunnel.mjs` instance runs for a given credential directory.
  * If an older instance is still alive, sends SIGTERM (and SIGKILL after `waitMs`)
@@ -372,6 +388,7 @@ export async function acquireTunnelPidLock(
     currentPid = process.pid,
     deviceId = '',
     kill = process.kill.bind(process),
+    isTunnel = isTunnelProcess,
     waitMs = 1500,
     pollMs = 50,
     log = (msg) => process.stderr.write(`[node-tunnel] ${msg}\n`),
@@ -380,7 +397,7 @@ export async function acquireTunnelPidLock(
   if (!lockPath) return { lockPath: '', replacedPid: null, release: () => {} }
   let replacedPid = null
   const existing = readPidLock(lockPath)
-  if (existing && existing.pid > 0 && existing.pid !== currentPid && isProcessAlive(existing.pid, kill)) {
+  if (existing && existing.pid > 0 && existing.pid !== currentPid && isProcessAlive(existing.pid, kill) && isTunnel(existing.pid)) {
     replacedPid = existing.pid
     try {
       kill(existing.pid, 'SIGTERM')
