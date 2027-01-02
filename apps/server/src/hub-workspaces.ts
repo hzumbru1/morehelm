@@ -11,7 +11,7 @@
  */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, rm } from 'node:fs/promises'
+import { chown, mkdir, rm } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 
 export type HubWorkspaceNetworkMode = 'none' | 'bridge'
@@ -31,9 +31,9 @@ export interface HubWorkspaceConfig {
   pidsLimit?: number
   /** Container network mode (default `'none'`). */
   networkMode?: HubWorkspaceNetworkMode
-  /** Non-root container user (`uid:gid`, default `'1000:1000'`). */
+  /** Non-root `uid:gid`; defaults to the hub's own (so it can write the folder), or 1000:1000 under root. */
   containerUser?: string
-  /** Background idle sweep interval in ms (0 disables automatic timer). */
+  /** Background idle sweep interval in ms (default one minute; 0 disables it). */
   sweepIntervalMs?: number
   /** Maximum concurrent running workspace containers across the hub (default 16). */
   maxConcurrent?: number
@@ -85,7 +85,7 @@ export interface HubWorkspaceCommandRunner {
     file: string,
     args: readonly string[],
     opts?: { timeoutMs?: number; maxBuffer?: number },
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }>
+  ): Promise<{ exitCode: number; stdout: string; stderr: string; killed?: boolean }>
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -224,6 +224,10 @@ export function createDockerCommandRunner(): HubWorkspaceCommandRunner {
                 : 1
             resolvePromise({
               exitCode: code,
+              // Timed out or over the output limit: the client was cut off.
+              killed:
+                Boolean(error.killed) ||
+                (error as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
               stdout: stdout ?? '',
               stderr: stderr || error.message,
             })
@@ -245,16 +249,19 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
   const cpus = config.cpus ?? DEFAULT_CPUS
   const pidsLimit = config.pidsLimit ?? DEFAULT_PIDS_LIMIT
   const networkMode: HubWorkspaceNetworkMode = config.networkMode ?? 'none'
-  const containerUser = config.containerUser ?? '1000:1000'
+  const hubUid = process.getuid?.() ?? 0
+  const containerUser = config.containerUser ?? (hubUid > 0 ? `${hubUid}:${process.getgid!()}` : '1000:1000')
   const maxConcurrent = config.maxConcurrent ?? DEFAULT_MAX_CONCURRENT
   const now = config.now ?? (() => Date.now())
   const runner = config.runner ?? createDockerCommandRunner()
 
   const active = new Map<string, HubWorkspaceInfo>()
   const starting = new Map<string, Promise<HubWorkspaceInfo>>()
+  /** Commands in flight per workspace; a busy one is never idle. */
+  const busy = new Map<string, number>()
   let disposed = false
 
-  const sweepMs = config.sweepIntervalMs ?? 0
+  const sweepMs = config.sweepIntervalMs ?? 60_000
   const sweepTimer =
     sweepMs > 0
       ? setInterval(() => {
@@ -285,6 +292,8 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     if (active.size + starting.size >= maxConcurrent) {
       // Try reclaiming idle workspaces before rejecting for capacity.
       await sleepIdle()
+      // Another call for this user may have started it while we were reclaiming.
+      if (active.has(key) || starting.has(key)) return ensureRunning(safeOrg, safeUser)
       if (active.size + starting.size >= maxConcurrent) {
         throw new Error(`Hub workspace capacity reached (max ${maxConcurrent} concurrent)`)
       }
@@ -293,6 +302,11 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     const promise = (async () => {
       const workspaceDir = resolveUserWorkspaceDir(baseDir, safeOrg, safeUser)
       await mkdir(workspaceDir, { recursive: true, mode: 0o700 })
+      // A root hub must hand the folder to the container's user to make it writable.
+      if (hubUid === 0 && process.platform === 'linux') {
+        const [uid, gid] = containerUser.split(':').map(Number)
+        await chown(workspaceDir, uid!, gid!)
+      }
       const containerName = hubWorkspaceContainerName(safeOrg, safeUser)
 
       // Clean up any stale container with the same name from a prior crash.
@@ -346,26 +360,44 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     if (!Array.isArray(argv) || argv.length === 0) {
       throw new Error('exec argv must be a non-empty array')
     }
-    const info = await ensureRunning(orgId, userId)
     const maxBytes = opts?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
-    const dockerArgs = ['exec']
-    if (opts?.workdir) {
-      if (!opts.workdir.startsWith('/') || opts.workdir.includes('\0')) {
-        throw new Error('workdir must be an absolute container path')
-      }
-      dockerArgs.push('--workdir', opts.workdir)
+    if (opts?.workdir && (!opts.workdir.startsWith('/') || opts.workdir.includes('\0'))) {
+      throw new Error('workdir must be an absolute container path')
     }
-    dockerArgs.push(info.containerName, ...argv)
-    const res = await runner.run('docker', dockerArgs, {
-      timeoutMs: opts?.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS,
-      maxBuffer: maxBytes + 4096,
-    })
-    const entry = active.get(workspaceKey(info.orgId, info.userId))
-    if (entry) entry.lastUsedAt = now()
+    const key = workspaceKey(orgId, userId)
+    const runOnce = async () => {
+      const info = await ensureRunning(orgId, userId)
+      const dockerArgs = ['exec']
+      if (opts?.workdir) dockerArgs.push('--workdir', opts.workdir)
+      dockerArgs.push(info.containerName, ...argv)
+      return runner.run('docker', dockerArgs, {
+        timeoutMs: opts?.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS,
+        maxBuffer: maxBytes + 4096,
+      })
+    }
+
+    busy.set(key, (busy.get(key) ?? 0) + 1)
+    let res: Awaited<ReturnType<typeof runOnce>>
+    try {
+      res = await runOnce()
+      // The container died underneath us, so the command never ran: start a new one.
+      if (res.exitCode !== 0 && /^Error response from daemon: .*(No such container|is not running)/.test(res.stderr)) {
+        active.delete(key)
+        res = await runOnce()
+      }
+      // Killing `docker exec` leaves the command running inside, so stop the container.
+      if (res.killed) await stopUser(orgId, userId)
+    } finally {
+      const left = (busy.get(key) ?? 1) - 1
+      if (left > 0) busy.set(key, left)
+      else busy.delete(key)
+      const entry = active.get(key)
+      if (entry) entry.lastUsedAt = now()
+    }
 
     let stdout = res.stdout
     let stderr = res.stderr
-    let truncated = false
+    let truncated = res.killed === true
     if (Buffer.byteLength(stdout, 'utf8') > maxBytes) {
       stdout = Buffer.from(stdout, 'utf8').subarray(0, maxBytes).toString('utf8')
       truncated = true
@@ -381,6 +413,8 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     const safeOrg = assertSafeWorkspaceSegment('orgId', orgId)
     const safeUser = assertSafeWorkspaceSegment('userId', userId)
     const key = workspaceKey(safeOrg, safeUser)
+    // Wait out a start in progress, or it would come up after we removed it.
+    await starting.get(key)?.catch(() => undefined)
     const entry = active.get(key)
     active.delete(key)
     const name = entry?.containerName ?? hubWorkspaceContainerName(safeOrg, safeUser)
@@ -391,7 +425,7 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     const current = nowMs ?? now()
     let stopped = 0
     for (const [key, entry] of [...active.entries()]) {
-      if (current - entry.lastUsedAt >= idleTimeoutMs) {
+      if (!busy.has(key) && current - entry.lastUsedAt >= idleTimeoutMs) {
         active.delete(key)
         await runner.run('docker', ['rm', '-f', entry.containerName], { timeoutMs: 10_000 })
         stopped += 1
@@ -411,6 +445,7 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
   async function disposeAll(): Promise<void> {
     disposed = true
     if (sweepTimer) clearInterval(sweepTimer)
+    await Promise.allSettled([...starting.values()])
     const entries = [...active.values()]
     active.clear()
     await Promise.all(
