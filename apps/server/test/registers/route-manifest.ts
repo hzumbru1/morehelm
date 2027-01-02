@@ -52,6 +52,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // app.ts
   publicRoute('GET', '/health', 'Liveness only; the probe names no org, user or device.'),
   publicRoute('GET', '/api/health', 'Liveness only; the probe names no org, user or device.'),
+
+  // routes/ops-health.ts
+  publicRoute('GET', '/api/ready', 'Readiness probe checking DB connectivity via bounded SELECT 1; names no org, user, device, or error details.'),
+  route('GET', '/api/metrics', 'session-or-metrics-token', 'Secret-free operational server metrics (uptime, active run count, node tunnel counters, DB probe latency, memory RSS); requires the server administrator session or constant-time MOREHELM_METRICS_TOKEN.', ['instance-admin']),
   publicRoute('GET', '/install.sh', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install.ps1', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/launchd.plist.template', 'A closed list of install assets, served file by file with no directory to traverse.'),

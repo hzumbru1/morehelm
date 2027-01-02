@@ -32,6 +32,13 @@ export interface NodeTunnelConnectionSummary {
   hasCallbackProxy: boolean
 }
 
+export interface NodeTunnelMetrics {
+  connected: number
+  connectCount: number
+  reconnectCount: number
+  disconnectCount: number
+}
+
 export interface NodeTunnelManager {
   registerConnection(
     deviceId: string,
@@ -49,6 +56,7 @@ export interface NodeTunnelManager {
   getCallbackProxyPort(deviceId: string): number | null
   getConnectionSummary(deviceId: string): NodeTunnelConnectionSummary | null
   getDeviceTelemetry(deviceId: string): DeviceTunnelTelemetry | null
+  getMetrics(): NodeTunnelMetrics
   fetch(deviceId: string, pathname: string, options?: TunnelFetchOptions): Promise<Response>
   openWebSocket(
     deviceId: string,
@@ -177,6 +185,9 @@ export function toPublicTunnelTelemetry(
 
 export class NodeTunnelTelemetryStore {
   private readonly byDevice = new Map<string, StoredDeviceTunnelTelemetry>()
+  private connectCount = 0
+  private reconnectCount = 0
+  private disconnectCount = 0
 
   private getOrCreate(deviceId: string): StoredDeviceTunnelTelemetry {
     let rec = this.byDevice.get(deviceId)
@@ -188,6 +199,9 @@ export class NodeTunnelTelemetryStore {
   }
 
   recordConnect(deviceId: string, connectedAt: string): void {
+    const isReconnect = this.byDevice.has(deviceId)
+    this.connectCount += 1
+    if (isReconnect) this.reconnectCount += 1
     const rec = this.getOrCreate(deviceId)
     rec.lastConnectedAt = connectedAt
   }
@@ -215,10 +229,19 @@ export class NodeTunnelTelemetryStore {
   }
 
   recordDisconnect(deviceId: string, code: number, reason: string): void {
+    this.disconnectCount += 1
     const rec = this.getOrCreate(deviceId)
     rec.lastDisconnectedAt = new Date().toISOString()
     rec.lastDisconnectCode = code
     rec.lastDisconnectReason = reason.slice(0, 256)
+  }
+
+  getCounters(): { connectCount: number; reconnectCount: number; disconnectCount: number } {
+    return {
+      connectCount: this.connectCount,
+      reconnectCount: this.reconnectCount,
+      disconnectCount: this.disconnectCount,
+    }
   }
 
   get(deviceId: string, connected: boolean): DeviceTunnelTelemetry | null {
