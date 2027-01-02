@@ -224,9 +224,90 @@ fn build_updater_for_endpoint(app: &AppHandle, endpoint: Url) -> Result<Updater,
         .map_err(|e| format!("updater unavailable: {e}"))
 }
 
-fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreReleaseId {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for PreReleaseId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (PreReleaseId::Numeric(a), PreReleaseId::Numeric(b)) => a.cmp(b),
+            (PreReleaseId::AlphaNumeric(a), PreReleaseId::AlphaNumeric(b)) => a.cmp(b),
+            // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence
+            // than non-numeric identifiers.
+            (PreReleaseId::Numeric(_), PreReleaseId::AlphaNumeric(_)) => Ordering::Less,
+            (PreReleaseId::AlphaNumeric(_), PreReleaseId::Numeric(_)) => Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for PreReleaseId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<PreReleaseId>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)) {
+            Ordering::Equal => {}
+            non_eq => return non_eq,
+        }
+        // SemVer 2.0.0 §11.3: a normal version has higher precedence than a
+        // pre-release version with the same major.minor.patch.
+        match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => self.prerelease.cmp(&other.prerelease),
+        }
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver(raw: &str) -> Option<SemVer> {
     let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-    let core = trimmed.split(['-', '+']).next()?;
+    // Strip build metadata (`+...`) which is ignored for precedence (SemVer 2.0.0 §10),
+    // while still rejecting a dangling `+` or invalid characters in build metadata.
+    let without_build = match trimmed.split_once('+') {
+        Some((before, build)) => {
+            if build.is_empty()
+                || build.split('.').any(|part| {
+                    part.is_empty()
+                        || !part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return None;
+            }
+            before
+        }
+        None => trimmed,
+    };
+
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (without_build, None),
+    };
+
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -234,11 +315,39 @@ fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+
+    let mut prerelease = Vec::new();
+    if let Some(pre) = pre_str {
+        if pre.is_empty() {
+            return None;
+        }
+        for ident in pre.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            if ident.bytes().all(|b| b.is_ascii_digit()) {
+                let n = ident.parse::<u64>().ok()?;
+                prerelease.push(PreReleaseId::Numeric(n));
+            } else {
+                prerelease.push(PreReleaseId::AlphaNumeric(ident.to_string()));
+            }
+        }
+    }
+
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
 }
 
 fn is_newer_version(candidate: &str, current: &str) -> bool {
-    match (parse_semver_triplet(candidate), parse_semver_triplet(current)) {
+    match (parse_semver(candidate), parse_semver(current)) {
         (Some(cand), Some(curr)) => cand > curr,
         _ => false,
     }
@@ -265,7 +374,7 @@ fn parse_github_releases_payload(body: &serde_json::Value) -> Option<GitHubRelea
             .get("tag_name")
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| parse_semver_triplet(s).is_some())
+            .filter(|s| parse_semver(s).is_some())
         else {
             continue;
         };
@@ -367,7 +476,7 @@ fn is_allowed_github_redirect_host(host: &str) -> bool {
 
 fn parse_static_feed_version(body: &serde_json::Value) -> Option<String> {
     let raw = body.get("version").and_then(|v| v.as_str())?.trim();
-    parse_semver_triplet(raw)?;
+    parse_semver(raw)?;
     Some(raw.strip_prefix('v').unwrap_or(raw).to_string())
 }
 
@@ -982,5 +1091,67 @@ mod tests {
             resolve_manual_or_up_to_date("0.13.0", "0.13.0", release_url),
             ResolvedUpdate::UpToDate { ref version } if version == "0.13.0"
         ));
+    }
+
+    #[test]
+    fn semver_ordering_handles_prereleases_numeric_ids_and_build_metadata() {
+        // Core prerelease ordering examples.
+        assert!(is_newer_version("0.18.0-alpha.2", "0.18.0-alpha.1"));
+        assert!(!is_newer_version("0.18.0-alpha.1", "0.18.0-alpha.2"));
+        assert!(!is_newer_version("0.18.0-alpha.2", "0.18.0-alpha.2"));
+        assert!(is_newer_version("0.18.0-alpha.10", "0.18.0-alpha.2"));
+        assert!(is_newer_version("0.18.0", "0.18.0-rc.1"));
+        assert!(!is_newer_version("0.18.0-rc.1", "0.18.0"));
+        assert!(is_newer_version("v0.18.0-alpha.2", "0.18.0-alpha.1"));
+
+        // Full SemVer 2.0.0 §11 precedence chain.
+        let chain = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
+        for pair in chain.windows(2) {
+            assert!(
+                is_newer_version(pair[1], pair[0]),
+                "expected {} > {}",
+                pair[1],
+                pair[0]
+            );
+            assert!(
+                !is_newer_version(pair[0], pair[1]),
+                "expected {} not > {}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Numeric prerelease identifiers have lower precedence than alphanumeric.
+        assert!(is_newer_version("1.0.0-alpha", "1.0.0-1"));
+        assert!(!is_newer_version("1.0.0-1", "1.0.0-alpha"));
+
+        // Build metadata does not affect precedence.
+        assert!(!is_newer_version("0.18.0+build.2", "0.18.0+build.1"));
+        assert!(!is_newer_version("0.18.0+build.1", "0.18.0+build.2"));
+        assert!(is_newer_version("0.18.0-alpha.2+sha.abc", "0.18.0-alpha.1+sha.def"));
+
+        // Malformed versions are rejected.
+        for bad in [
+            "",
+            "0.18",
+            "0.18.0-",
+            "0.18.0-alpha..1",
+            "0.18.0-alpha.",
+            "0.18.0-alpha$1",
+            "0.18.0+",
+        ] {
+            assert!(parse_semver(bad).is_none(), "expected invalid semver: {bad:?}");
+            assert!(!is_newer_version(bad, "0.17.0"));
+            assert!(!is_newer_version("0.18.0", bad));
+        }
     }
 }
