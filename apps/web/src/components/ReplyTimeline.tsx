@@ -12,7 +12,7 @@ import {
   stepKind,
 } from '../chat-activity.js'
 import type { ActivityGroup } from '../chat-activity.js'
-import { formatElapsedMs, shouldAutoExpandWorkGroup } from '../ux-wave2.js'
+import { formatElapsedMs, shouldAutoExpandWorkGroup, childLive } from '../ux-wave2.js'
 import { StatusDot } from '../ui/index.js'
 import { computeUnifiedDiff, DiffView, editTargetPath } from './DiffView.js'
 
@@ -123,7 +123,7 @@ function Activity({ group, live }: { group: Pick<ActivityGroup, 'steps'>; live?:
           {group.steps.length === 1 && only ? (
             <StepDetails step={only} />
           ) : (
-            group.steps.map((step, index) => <Activity key={index} group={{ steps: [step] }} live={live} />)
+            group.steps.map((step, index) => <Activity key={index} group={{ steps: [step] }} live={childLive(group.steps, index, live)} />)
           )}
         </div>
       ) : null}

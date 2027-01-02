@@ -375,3 +375,15 @@ export function formatThinkingStepLabel(
       : 'Thought'
   return { label, tone: 'plain' }
 }
+
+/**
+ * Whether one step of a running group is still live. A tool knows when it has
+ * finished; a thought does not, so only the newest one can still be going.
+ */
+export function childLive<T>(
+  steps: readonly { type: string }[],
+  index: number,
+  live: T | undefined,
+): T | undefined {
+  return steps[index]?.type === 'tool' || index === steps.length - 1 ? live : undefined
+}
