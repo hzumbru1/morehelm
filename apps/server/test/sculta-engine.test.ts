@@ -33,3 +33,10 @@ describe('Sculta optional 3D engine (#151)', () => {
     expect(hasCadPromptIntent('Design a sculptural ceramic vase')).toBe(true)
   })
 })
+
+describe('CAD tools are not attached to ordinary writing', () => {
+  it('ignores "sculpt" used as a figure of speech', () => {
+    expect(hasCadPromptIntent('Help me sculpt a better opening paragraph')).toBe(false)
+    expect(hasCadPromptIntent('We are sculpting the roadmap for next year')).toBe(false)
+  })
+})
