@@ -23,7 +23,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use url::{Host, Url};
 
-use crate::config::resolve_hub_url;
+use crate::config::{load_config, resolve_hub_url, save_config};
 use crate::local_agent::{
     assert_authorized_caller, build_augmented_path, candidate_bin_dirs, is_loopback_hub,
     is_safe_tailscale_ipv4,
@@ -498,6 +498,14 @@ pub(crate) async fn run_join_file_installer(
     .await
 }
 
+/// Point the app at a join file's hub, once its installer is running.
+fn adopt_hub(app: &AppHandle, hub: &Url) -> Result<(), String> {
+    let mut cfg = load_config(app);
+    cfg.hub_url = Some(hub.to_string());
+    save_config(app, &cfg)?;
+    crate::local_agent::grant_hub_local_agent_capability(app, hub)
+}
+
 async fn run_installer_with_credential(
     app: AppHandle,
     hub: Url,
@@ -584,6 +592,9 @@ async fn run_installer_with_credential(
                 guard,
             )?;
         }
+    }
+    if matches!(credential, InstallCredential::JoinFile(_)) {
+        adopt_hub(&app, &hub)?;
     }
     Ok(true)
 }

@@ -27,7 +27,6 @@ fn main() {
         "prepare_offline_speech_model",
         "set_active_runs_count",
         "list_wsl_distros",
-        "detect_join_file",
         "pick_join_file",
         "install_local_agent_from_join_file",
     ]);

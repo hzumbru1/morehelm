@@ -329,17 +329,6 @@
     }
   }
 
-  function detectDropInJoinFile() {
-    if (mobile) return
-    invoke('detect_join_file')
-      .then(function (summary) {
-        if (summary && summary.hubUrl) {
-          renderJoinFile(summary)
-        }
-      })
-      .catch(function () {})
-  }
-
   if (pickJoinFileButton) {
     pickJoinFileButton.addEventListener('click', function () {
       clearError()
@@ -364,7 +353,7 @@
       statusBox.textContent = 'Starting setup with join file…'
       invoke('install_local_agent_from_join_file', {
         joinFilePath: activeJoinFile.path,
-        sandboxMode: 'none',
+        sandboxMode: $('join-file-whole').checked ? 'none' : 'workspace',
         sandboxNetwork: null,
       })
         .then(function (started) {
@@ -411,7 +400,6 @@
         return
       }
       refreshLocalAgentStatus()
-      detectDropInJoinFile()
       if (!status.hubUrl && status.localSetupSupported) {
         choose()
         return

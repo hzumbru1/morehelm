@@ -27,7 +27,6 @@
     "allow-prepare-offline-speech-model",
     "allow-set-active-runs-count",
     "allow-list-wsl-distros",
-    "allow-detect-join-file",
     "allow-pick-join-file",
     "allow-install-local-agent-from-join-file"
   ],
