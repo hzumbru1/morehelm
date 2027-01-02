@@ -798,7 +798,7 @@ export function registerDeviceRoutes(
     },
   )
 
-  registerPairClaimRoute(app, db, { enforceLegalAcceptance })
+  registerPairClaimRoute(app, db, { enforceLegalAcceptance, nodeTunnels: options.nodeTunnels })
   registerEnrollmentKeyRoutes(app, db)
 
   app.patch<{ Params: { id: string } }>(

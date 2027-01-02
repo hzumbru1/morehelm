@@ -131,6 +131,10 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:id/git/pr', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/download', 'Raw binary file download on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/hub-workspaces/me', 'Caller\'s own opt-in Hub Workspace status.'),
+  session('POST', '/api/hub-workspaces/me/start', 'Start caller\'s own opt-in Hub Workspace container.'),
+  session('POST', '/api/hub-workspaces/me/stop', 'Stop caller\'s own running Hub Workspace container.'),
+  session('DELETE', '/api/hub-workspaces/me', 'Delete caller\'s own Hub Workspace container and data.'),
 
   // routes/device-file-ops.ts
   session('POST', '/api/devices/:id/files/upload', 'Bounded file upload on the caller\'s own open-terminal device through the writable device-use gate.'),

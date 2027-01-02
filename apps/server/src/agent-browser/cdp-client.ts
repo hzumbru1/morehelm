@@ -1145,6 +1145,7 @@ export class CdpBrowserDriver implements AgentBrowserDriver {
       text,
       hasCaptchaFrame: Boolean(value.hasCaptchaFrame),
       hasOtpInput: Boolean(value.hasOtpInput),
+      hasPasswordInput: elements.some((el) => el.type === 'password'),
     })
     const base = { url, title, text, elements, blocker }
     return {
