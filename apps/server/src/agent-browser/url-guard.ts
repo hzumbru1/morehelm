@@ -150,7 +150,7 @@ const CAPTCHA_TEXT_PATTERNS: readonly RegExp[] = [
   /\bcloudflare turnstile\b/i,
   /\bhcaptcha\b/i,
   /\brecaptcha\b/i,
-  /\battention required\b/i,
+  /\battention required!?\s*\|\s*cloudflare\b/i,
   /\bchecking if the site connection is secure\b/i,
   /\benable javascript and cookies to continue\b/i,
   /\bddos protection by\b/i,

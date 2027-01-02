@@ -126,6 +126,8 @@ interface ManagedSession {
   canGoBack: boolean
   canGoForward: boolean
   controlState: AgentBrowserControlState
+  /** The page a person last handed back to the agent. */
+  releasedUrl?: string
   takeoverReason: string | null
   lastAction: string | null
   createdAt: string
@@ -497,6 +499,9 @@ export class AgentBrowserService {
     session.canGoBack = nav.canGoBack
     session.canGoForward = nav.canGoForward
     this.emitStatus(session)
+    // Leaving a blocked page lifts the pause; arriving on another blocked one (or
+    // the same one again) must not.
+    if (actor === 'agent') await this.agentReadPage(orgId, userId, sessionId)
     return this.summarize(session)
   }
 
@@ -536,6 +541,7 @@ export class AgentBrowserService {
     this.touch(session)
     session.controlState = session.takeoverWaiters.size > 0 ? 'agent' : 'idle'
     session.takeoverReason = null
+    session.releasedUrl = session.url
     session.lastAction = 'Control handed back to agent'
     const waiters = [...session.takeoverWaiters]
     session.takeoverWaiters.clear()
@@ -573,8 +579,8 @@ export class AgentBrowserService {
         resolve,
         timer: setTimeout(() => {
           session.takeoverWaiters.delete(waiter)
+          // Still 'needs_human': giving up waiting is not a person clearing the page.
           if (!session.closed && session.controlState === 'needs_human') {
-            session.controlState = 'idle'
             session.lastAction = 'Takeover request timed out'
             this.emitStatus(session)
           }
@@ -643,7 +649,9 @@ export class AgentBrowserService {
     this.assertAgentControl(session)
     session.url = snap.url
     session.title = snap.title
-    if (snap.blocker.blockerDetected) {
+    // A person already saw this sign-in page and handed it back.
+    const released = snap.blocker.kind === 'login_gate' && snap.url === session.releasedUrl
+    if (snap.blocker.blockerDetected && !released) {
       session.controlState = 'needs_human'
       session.takeoverReason = snap.blocker.reason
       session.lastAction = snap.blocker.reason
