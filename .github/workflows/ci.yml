@@ -157,7 +157,7 @@ jobs:
         run: node --test tests/node-tunnel-client.test.ts
 
       - name: Run standalone node-tunnel chaos tests
-        run: npx --workspace apps/server vitest run --configLoader native test/node-tunnel-chaos.test.ts test/node-tunnel-loopback.test.ts
+        run: npx --workspace apps/server vitest run --configLoader native test/node-tunnel-chaos.test.ts test/node-tunnel-loopback.test.ts test/windows-file-ops-behaviour.test.ts test/windows-native-args.test.ts
 
   desktop-rust-tests:
     name: Desktop Rust tests
