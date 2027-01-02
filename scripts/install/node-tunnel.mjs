@@ -331,6 +331,108 @@ export function checkRevokedMarker(markerPath, token) {
   return 'revoked'
 }
 
+/** Where the single-instance PID lock lives: MOREHELM_TUNNEL_PID_FILE or `node-tunnel.pid` beside tunnel.key. */
+export function resolvePidLockPath(vars, tunnelKeyFile) {
+  const explicit = String(vars?.MOREHELM_TUNNEL_PID_FILE ?? '').trim()
+  if (explicit) return explicit
+  return tunnelKeyFile ? path.join(path.dirname(tunnelKeyFile), 'node-tunnel.pid') : ''
+}
+
+function readPidLock(lockPath) {
+  if (!lockPath || !fs.existsSync(lockPath)) return null
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8').trim()
+    if (!raw) return null
+    if (/^\d+$/.test(raw)) return { pid: Number(raw) }
+    const parsed = JSON.parse(raw)
+    if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 0) return parsed
+  } catch {
+    return null
+  }
+  return null
+}
+
+function isProcessAlive(pid, killFn) {
+  try {
+    killFn(pid, 0)
+    return true
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM')
+  }
+}
+
+/**
+ * Ensures only one `node-tunnel.mjs` instance runs for a given credential directory.
+ * If an older instance is still alive, sends SIGTERM (and SIGKILL after `waitMs`)
+ * before recording our PID, preventing duplicate-process reconnect loops.
+ */
+export async function acquireTunnelPidLock(
+  lockPath,
+  {
+    currentPid = process.pid,
+    deviceId = '',
+    kill = process.kill.bind(process),
+    waitMs = 1500,
+    pollMs = 50,
+    log = (msg) => process.stderr.write(`[node-tunnel] ${msg}\n`),
+  } = {},
+) {
+  if (!lockPath) return { lockPath: '', replacedPid: null, release: () => {} }
+  let replacedPid = null
+  const existing = readPidLock(lockPath)
+  if (existing && existing.pid > 0 && existing.pid !== currentPid && isProcessAlive(existing.pid, kill)) {
+    replacedPid = existing.pid
+    try {
+      kill(existing.pid, 'SIGTERM')
+    } catch {
+      // Already exited or not permitted.
+    }
+    const deadline = Date.now() + Math.max(0, waitMs)
+    while (Date.now() < deadline && isProcessAlive(existing.pid, kill)) {
+      await new Promise((r) => setTimeout(r, Math.max(5, pollMs)))
+    }
+    if (isProcessAlive(existing.pid, kill)) {
+      try {
+        kill(existing.pid, 'SIGKILL')
+      } catch {
+        // Best-effort.
+      }
+    }
+    log(`replaced previous tunnel instance (pid ${existing.pid})`)
+  }
+  const body = `${JSON.stringify({ pid: currentPid, deviceId, startedAt: new Date().toISOString() })}\n`
+  const tmpPath = `${lockPath}.${currentPid}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, body, { mode: 0o600 })
+    fs.renameSync(tmpPath, lockPath)
+  } catch {
+    try {
+      fs.unlinkSync(tmpPath)
+    } catch {
+      // Ignore cleanup errors.
+    }
+    try {
+      fs.writeFileSync(lockPath, body, { mode: 0o600 })
+    } catch {
+      // Best-effort lockfile write.
+    }
+  }
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    const cur = readPidLock(lockPath)
+    if (cur && cur.pid === currentPid) {
+      try {
+        fs.unlinkSync(lockPath)
+      } catch {
+        // Ignore missing/locked file on exit.
+      }
+    }
+  }
+  return { lockPath, replacedPid, release }
+}
+
 /** Strict allowlist for loopback Cloudflare Access agent callback forwarding. */
 export function isAllowedCallbackPath(rawPath) {
   if (!isSafeLocalPath(rawPath)) return false
@@ -1255,6 +1357,9 @@ async function runCli() {
   // until explicit shutdown (SIGTERM/SIGINT) or permanent revocation (4003).
   const cliKeepalive = setInterval(() => {}, 60_000)
 
+  const pidLock = await acquireTunnelPidLock(resolvePidLockPath(merged, tunnelKeyFile), { deviceId })
+  process.on('exit', () => pidLock.release())
+
   const client = createNodeTunnelClient({
     hubUrl,
     deviceId,
@@ -1271,6 +1376,7 @@ async function runCli() {
     watchdogMs,
     onPermanentRevoke: (reason) => {
       clearInterval(cliKeepalive)
+      pidLock.release()
       writeRevokedMarker(revokedMarkerPath, reason, readSecretFile(tunnelKeyFile) || tunnelToken)
       process.stderr.write(`[node-tunnel] Permanently revoked (${reason}); exiting 0.\n`)
       process.exit(0)
@@ -1279,6 +1385,7 @@ async function runCli() {
 
   const shutdown = async () => {
     clearInterval(cliKeepalive)
+    pidLock.release()
     await client.stop()
     process.exit(0)
   }
