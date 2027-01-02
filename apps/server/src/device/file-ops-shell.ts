@@ -12,27 +12,13 @@ import { powerShellCommandLine } from './powershell.js'
 
 const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/
 
+/** System trees: nothing inside them may be recursively deleted. */
 const POSIX_PROTECTED_ROOTS = new Set([
-  'bin',
-  'boot',
-  'dev',
-  'etc',
-  'lib',
-  'lib64',
-  'opt',
-  'proc',
-  'root',
-  'run',
-  'sbin',
-  'sys',
-  'system',
-  'usr',
-  'var',
-  'applications',
-  'library',
-  'volumes',
-  'private',
+  'bin', 'boot', 'dev', 'etc', 'lib', 'lib64', 'proc', 'sbin', 'sys', 'system', 'usr', 'applications', 'library',
 ])
+
+/** These also hold projects and external drives, so only their immediate children are protected. */
+const POSIX_SHARED_ROOTS = new Set(['opt', 'private', 'run', 'var', 'volumes'])
 
 const WINDOWS_PROTECTED_ROOTS = new Set([
   'windows',
@@ -78,7 +64,8 @@ export function assertSafeUnsandboxedRecursiveDelete(targetPath: string, isWindo
       throw new ForbiddenError('refusing to recursively delete a user home directory')
     }
   } else {
-    if (POSIX_PROTECTED_ROOTS.has(first)) {
+    const macEtc = first === 'private' && segments[1]?.toLowerCase() === 'etc'
+    if (POSIX_PROTECTED_ROOTS.has(first) || macEtc || (POSIX_SHARED_ROOTS.has(first) && segments.length === 2)) {
       throw new ForbiddenError('refusing to recursively delete inside a protected system directory')
     }
     if ((first === 'users' || first === 'home') && segments.length === 2) {
@@ -192,6 +179,8 @@ export function buildSymlinkCheckCommand(isWindows: boolean): string {
     "$ErrorActionPreference = 'Stop'",
     '$item = Get-Item -LiteralPath $env:MH_TARGET -Force -ErrorAction SilentlyContinue',
     'if ($item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { exit 18 }',
+    // Without this, a missing destination leaves $? false and PowerShell exits 1.
+    'exit 0',
   ].join('\n')
   return powerShellCommandLine(script)
 }

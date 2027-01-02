@@ -61,6 +61,17 @@ describe('Pre-release known-issue fixes', () => {
     })
   })
 
+  describe('unsandboxed delete on folders that hold user data', () => {
+    it('allows projects on external drives and under /root, but not the drive itself', () => {
+      for (const path of ['/Volumes/Work/project/old-build', '/root/project/old-build', '/opt/team/app/cache', '/var/www/site/cache']) {
+        expect(() => assertSafeUnsandboxedRecursiveDelete(path), `expected ${path} to be allowed`).not.toThrow()
+      }
+      for (const path of ['/Volumes/Work', '/root', '/opt/team', '/var/lib', '/private/etc', '/private/etc/ssh']) {
+        expect(() => assertSafeUnsandboxedRecursiveDelete(path), `expected ${path} to be blocked`).toThrow()
+      }
+    })
+  })
+
   describe('Windows file-ops shell builders', () => {
     it('emits UTF-16LE PowerShell scripts using $env:MH_* for mkdir, rename, delete, symlink, and sandbox resolve', () => {
       const mkdirPs = decodeEncodedCommand(buildMkdirCommand(true))

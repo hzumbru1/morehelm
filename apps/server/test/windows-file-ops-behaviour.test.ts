@@ -27,6 +27,9 @@ describe.skipIf(process.platform !== 'win32')('Windows device scripts in real Po
     expect(res.status, res.stderr).toBe(0)
     writeFileSync(join(dir, 'old.txt'), 'x')
     expect(run(ops.buildSymlinkCheckCommand(true), { MH_TARGET: join(dir, 'old.txt') }).status).toBe(0)
+    const target = run(ops.buildSandboxTargetCheckCommand(true), { MH_TARGET: join(dir, 'old.txt') })
+    expect(target.status, target.stderr).toBe(0)
+    expect(target.stdout.trim().toLowerCase()).toBe(join(dir, 'old.txt').toLowerCase())
   })
 
   it('makes and renames folders and reports conflicts', () => {

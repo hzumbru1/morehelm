@@ -33,6 +33,8 @@ export const INVOKE_NATIVE_PS = [
   `  $psi.Arguments = (@($Argv | ForEach-Object { '"' + (($_ -replace '(\\\\*)"', '$1$1\\"') -replace '(\\\\+)$', '$1$1') + '"' })) -join ' '`,
   "  $feed = $PSBoundParameters.ContainsKey('InputText')",
   '  $psi.RedirectStandardInput = $feed',
+  // .NET Framework writes the console encoding's byte-order mark into redirected input.
+  '  if ($feed) { try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { } }',
   '  $p = [System.Diagnostics.Process]::Start($psi)',
   '  if ($feed) { $p.StandardInput.Write($InputText); $p.StandardInput.Close() }',
   '  $p.WaitForExit()',
