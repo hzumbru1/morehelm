@@ -12,8 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub const PRIVACY_SCREEN_CAPTURE_URL: &str =
@@ -25,11 +24,9 @@ pub const PRIVACY_ACCESSIBILITY_URL: &str =
 pub enum MacosPermissionAction {
     ScreenRecording,
     Accessibility,
-    RevealOpenTerminalPython,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacosPermissionsStatus {
     pub supported: bool,
     pub screen_recording: bool,
@@ -37,28 +34,10 @@ pub struct MacosPermissionsStatus {
     pub open_terminal_python_path: Option<String>,
 }
 
-pub fn parse_permission_action(raw: &str) -> Result<MacosPermissionAction, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "screen_recording" | "screen-recording" | "screen" => {
-            Ok(MacosPermissionAction::ScreenRecording)
-        }
-        "accessibility" | "device_control" | "device-control" => {
-            Ok(MacosPermissionAction::Accessibility)
-        }
-        "reveal_open_terminal_python" | "reveal-open-terminal-python" => {
-            Ok(MacosPermissionAction::RevealOpenTerminalPython)
-        }
-        other => Err(format!(
-            "unsupported macOS permission action '{other}'; expected 'screen_recording', 'accessibility', or 'reveal_open_terminal_python'"
-        )),
-    }
-}
-
-pub fn settings_url_for_action(action: MacosPermissionAction) -> Option<&'static str> {
+pub fn settings_url_for_action(action: MacosPermissionAction) -> &'static str {
     match action {
-        MacosPermissionAction::ScreenRecording => Some(PRIVACY_SCREEN_CAPTURE_URL),
-        MacosPermissionAction::Accessibility => Some(PRIVACY_ACCESSIBILITY_URL),
-        MacosPermissionAction::RevealOpenTerminalPython => None,
+        MacosPermissionAction::ScreenRecording => PRIVACY_SCREEN_CAPTURE_URL,
+        MacosPermissionAction::Accessibility => PRIVACY_ACCESSIBILITY_URL,
     }
 }
 
@@ -95,7 +74,6 @@ fn default_open_terminal_python_path() -> Option<String> {
     let candidates = [
         home.join(".morehelm/bin/open-terminal"),
         home.join(".morehelm/uv/tools/open-terminal/bin/python"),
-        home.join(".overseeker/uv/tools/open-terminal/bin/python"),
     ];
     for candidate in candidates {
         if !candidate.exists() {
@@ -200,19 +178,6 @@ mod native {
         Ok(())
     }
 
-    pub fn reveal_path_in_finder(path: &str) -> Result<(), String> {
-        let status = std::process::Command::new("/usr/bin/open")
-            .args(["-R", path])
-            .status()
-            .map_err(|e| format!("failed to reveal file in Finder: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "Finder reveal returned exit status {:?}",
-                status.code()
-            ));
-        }
-        Ok(())
-    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -237,9 +202,6 @@ mod native {
         Err("macOS Privacy & Security settings are only available on macOS.".to_string())
     }
 
-    pub fn reveal_path_in_finder(_path: &str) -> Result<(), String> {
-        Err("Finder reveal is only available on macOS.".to_string())
-    }
 }
 
 pub fn query_macos_permissions_status() -> MacosPermissionsStatus {
@@ -264,34 +226,16 @@ pub fn query_macos_permissions_status() -> MacosPermissionsStatus {
     }
 }
 
-pub fn execute_permission_action(
-    action: MacosPermissionAction,
-) -> Result<MacosPermissionsStatus, String> {
-    if !cfg!(target_os = "macos") {
-        return Err("macOS permission onboarding is only available on macOS.".to_string());
-    }
+pub fn execute_permission_action(action: MacosPermissionAction) -> Result<(), String> {
     match action {
         MacosPermissionAction::ScreenRecording => {
             let _ = native::request_screen_recording();
-            if let Some(url) = settings_url_for_action(action) {
-                native::open_system_settings_url(url)?;
-            }
         }
         MacosPermissionAction::Accessibility => {
             let _ = native::request_accessibility_prompt();
-            if let Some(url) = settings_url_for_action(action) {
-                native::open_system_settings_url(url)?;
-            }
-        }
-        MacosPermissionAction::RevealOpenTerminalPython => {
-            let path = default_open_terminal_python_path().ok_or_else(|| {
-                "Could not locate an installed Open Terminal Python binary on this Mac."
-                    .to_string()
-            })?;
-            native::reveal_path_in_finder(&path)?;
         }
     }
-    Ok(query_macos_permissions_status())
+    native::open_system_settings_url(settings_url_for_action(action))
 }
 
 pub fn format_permissions_dialog_summary(status: &MacosPermissionsStatus) -> String {
@@ -367,69 +311,19 @@ pub fn open_permissions_interactive(app: &AppHandle) {
         });
 }
 
-#[tauri::command]
-pub fn get_macos_permissions_status(
-    app: AppHandle,
-    window: WebviewWindow,
-) -> Result<MacosPermissionsStatus, String> {
-    crate::local_agent::assert_authorized_caller(&app, &window)?;
-    Ok(query_macos_permissions_status())
-}
-
-#[tauri::command]
-pub fn request_macos_permission(
-    app: AppHandle,
-    window: WebviewWindow,
-    kind: String,
-) -> Result<MacosPermissionsStatus, String> {
-    crate::local_agent::assert_authorized_caller(&app, &window)?;
-    let action = parse_permission_action(&kind)?;
-    execute_permission_action(action)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parse_permission_action_accepts_known_aliases_and_rejects_unknown() {
-        assert_eq!(
-            parse_permission_action("screen_recording").unwrap(),
-            MacosPermissionAction::ScreenRecording
-        );
-        assert_eq!(
-            parse_permission_action("SCREEN-RECORDING").unwrap(),
-            MacosPermissionAction::ScreenRecording
-        );
-        assert_eq!(
-            parse_permission_action("accessibility").unwrap(),
-            MacosPermissionAction::Accessibility
-        );
-        assert_eq!(
-            parse_permission_action("device-control").unwrap(),
-            MacosPermissionAction::Accessibility
-        );
-        assert_eq!(
-            parse_permission_action("reveal_open_terminal_python").unwrap(),
-            MacosPermissionAction::RevealOpenTerminalPython
-        );
-        assert!(parse_permission_action("camera").is_err());
-        assert!(parse_permission_action("").is_err());
-    }
-
-    #[test]
     fn settings_urls_target_exact_privacy_panes() {
         assert_eq!(
             settings_url_for_action(MacosPermissionAction::ScreenRecording),
-            Some(PRIVACY_SCREEN_CAPTURE_URL)
+            PRIVACY_SCREEN_CAPTURE_URL
         );
         assert_eq!(
             settings_url_for_action(MacosPermissionAction::Accessibility),
-            Some(PRIVACY_ACCESSIBILITY_URL)
-        );
-        assert_eq!(
-            settings_url_for_action(MacosPermissionAction::RevealOpenTerminalPython),
-            None
+            PRIVACY_ACCESSIBILITY_URL
         );
     }
 

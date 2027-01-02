@@ -192,8 +192,6 @@ fn main() {
             speech::prepare_offline_speech_model,
             set_active_runs_count,
             wsl::list_wsl_distros,
-            macos_permissions::get_macos_permissions_status,
-            macos_permissions::request_macos_permission,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

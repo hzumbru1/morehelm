@@ -267,8 +267,6 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .permission("allow-set-active-runs-count")
         .permission("allow-list-wsl-distros")
         .permission("allow-start-browser-signin")
-        .permission("allow-get-macos-permissions-status")
-        .permission("allow-request-macos-permission")
 }
 
 /// Register a runtime Tauri capability granting ONLY the 3 local-agent
