@@ -27,6 +27,9 @@ fn main() {
         "prepare_offline_speech_model",
         "set_active_runs_count",
         "list_wsl_distros",
+        "native_desktop_capabilities",
+        "native_desktop_capture",
+        "native_desktop_input",
         "pick_join_file",
         "install_local_agent_from_join_file",
     ]);

@@ -4,6 +4,8 @@ import type { Device } from '@morehelm/shared'
 import { ApiError, errorMessage, listDeviceFiles, readDeviceFile, settleWithin } from '../api.js'
 import type { DeviceFileContent, DeviceFileEntry } from '../api.js'
 import { FileView } from './FileView.js'
+import { fileNameFromPath, isBinaryFilePreviewError } from '../device-file-download.js'
+import { DeviceFileDownload } from './DeviceFileDownload.js'
 import { Banner, EmptyState, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
 
 /** How long the pane waits for a listing before offering a retry. */
@@ -242,8 +244,27 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
                   {selectedPath}
                 </span>
                 {file?.truncated ? <Tag tone="warn">truncated</Tag> : null}
+                <span className="spacer" />
+                <DeviceFileDownload key={selectedPath} deviceId={device.id} path={selectedPath} />
               </div>
-              {fileError ? <Banner tone="danger">{fileError}</Banner> : null}
+              {fileError && isBinaryFilePreviewError(fileError) ? (
+                <EmptyState
+                  title="Binary file"
+                  description="Preview isn't available for this file type, but you can download it directly to this computer."
+                  action={
+                    <DeviceFileDownload
+                      key={selectedPath}
+                      primary
+                      deviceId={device.id}
+                      path={selectedPath}
+                      label={`Download ${fileNameFromPath(selectedPath)}`}
+                    />
+                  }
+                  className="compact-empty"
+                />
+              ) : fileError ? (
+                <Banner tone="danger">{fileError}</Banner>
+              ) : null}
               {!fileError && fileLoading ? <p className="empty-hint">Loading…</p> : null}
               {!fileError && !fileLoading && file ? (
                 <FileView key={file.path} deviceId={device.id} file={file} onSaved={setFile} onReload={() => setFileReloadKey((key) => key + 1)} />
