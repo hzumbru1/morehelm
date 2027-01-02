@@ -125,10 +125,8 @@ import { registerResearchRoutes } from './routes/research.js'
 import { registerSearchRoutes } from './routes/search.js'
 import { startScheduledTaskScheduler } from './scheduled-tasks.js'
 import { registerOfflineQueueRoutes } from './routes/offline-queue.js'
-import {
-  drainQueuedPrompts,
-  startOfflineQueueScheduler,
-} from './offline-queue.js'
+import { drainQueuedPrompts, startOfflineQueueScheduler } from './offline-queue.js'
+import { registerOpsHealthRoutes } from './routes/ops-health.js'
 import { clearPlanUsageCache } from './plan-usage.js'
 import type { CancelAllResult, RunRegistry } from './runs.js'
 import { createRunRegistry } from './runs.js'
@@ -902,6 +900,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerWebSearchRoutes(instance, db, { enforceLegalAcceptance })
     registerPendingSlicesRoutes(instance, db, { acpSessionPool })
     registerQuotaRoutes(instance, db)
+    registerOpsHealthRoutes(instance, db, { runs, nodeTunnels })
   })
 
   registerHealthRoutes(app)

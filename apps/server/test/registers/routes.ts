@@ -35,6 +35,7 @@ export type RoutePrincipal =
   | 'public'
   | 'credentials'
   | 'session'
+  | 'session-or-metrics-token'
   | 'scim-bearer'
   | 'pairing-code'
   | 'computer-use-grant'
@@ -440,9 +441,23 @@ export function checkRouteManifest(input: {
         `[missing-session-gate] ${routeKey(entry)} (${loc}) declares principal 'session' in ${MANIFEST_PATH}, but never unconditionally reaches requireSession/requireAuth (calls behind if(false), after return/throw, or inside conditional/uncalled helpers do not count).`,
       )
     }
-    if (entry.principal !== 'session' && liveSession) {
+    if (entry.principal !== 'session' && entry.principal !== 'session-or-metrics-token' && liveSession) {
       problems.push(
         `[undeclared-session-principal] ${routeKey(entry)} (${loc}) declares principal '${entry.principal}' in ${MANIFEST_PATH}, but its handler reaches requireSession/requireAuth. Declare principal: 'session'.`,
+      )
+    }
+
+    // Metrics dual-auth principal (forward + reverse)
+    const guaranteedMetricsAuth = route.guaranteedCalls.has('requireMetricsAuth')
+    const liveMetricsAuth = route.liveCalls.has('requireMetricsAuth')
+    if (entry.principal === 'session-or-metrics-token' && (!guaranteedMetricsAuth || !liveSession)) {
+      problems.push(
+        `[missing-metrics-auth-gate] ${routeKey(entry)} (${loc}) declares principal 'session-or-metrics-token' in ${MANIFEST_PATH}, but never unconditionally reaches requireMetricsAuth with a live requireSession fallback.`,
+      )
+    }
+    if (entry.principal !== 'session-or-metrics-token' && liveMetricsAuth) {
+      problems.push(
+        `[undeclared-metrics-auth-principal] ${routeKey(entry)} (${loc}) declares principal '${entry.principal}' in ${MANIFEST_PATH}, but its handler reaches requireMetricsAuth. Declare principal: 'session-or-metrics-token'.`,
       )
     }
 
