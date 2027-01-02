@@ -360,3 +360,18 @@ export const NEW_CHAT_STARTERS: readonly NewChatStarter[] = [
     prompt: 'Run the project test suite, explain any failures you find, and propose a focused fix.',
   },
 ]
+
+/** Label & tone for a pure thinking/reasoning step (`Thinking…` while live, `Thought for Xs` when done). */
+export function formatThinkingStepLabel(
+  live?: 'running' | 'waiting',
+  elapsedMs?: number | null,
+): { label: string; tone: 'active' | 'plain' } {
+  if (live) {
+    return { label: 'Thinking…', tone: 'active' }
+  }
+  const label =
+    typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs >= 100
+      ? `Thought for ${formatElapsedMs(elapsedMs)}`
+      : 'Thought'
+  return { label, tone: 'plain' }
+}

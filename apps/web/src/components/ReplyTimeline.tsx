@@ -87,7 +87,8 @@ function Activity({ group, live }: { group: Pick<ActivityGroup, 'steps'>; live?:
     return () => window.clearInterval(timer)
   }, [live, elapsedMs])
 
-  const line = describeGroup(group, live)
+  const isThinkingOnly = group.steps.every((step) => step.type === 'thinking')
+  const line = describeGroup(group, live, elapsedMs)
   const [only] = group.steps
   return (
     <details
@@ -113,7 +114,7 @@ function Activity({ group, live }: { group: Pick<ActivityGroup, 'steps'>; live?:
           </span>
         ) : null}
         {line.note ? <span className="step-line-outcome">{line.note}</span> : null}
-        {elapsedMs !== null && elapsedMs >= 100 ? (
+        {elapsedMs !== null && elapsedMs >= 100 && !(isThinkingOnly && !live) ? (
           <span className="step-line-elapsed">{formatElapsedMs(elapsedMs)}</span>
         ) : null}
       </summary>
