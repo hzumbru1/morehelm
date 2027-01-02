@@ -1454,6 +1454,23 @@ function Install-StartupFallback {
     Write-Detail "registered per-user Startup launcher '$vbsPath' (no administrator rights required)"
 }
 
+# The command an elevated PowerShell runs to register a task. Values travel as
+# base64 data, never as script text, and nothing is read from disk: a file in a
+# user-writable folder could be swapped before the person approves the prompt.
+function New-ElevatedTaskCommand([hashtable]$Values) {
+    $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Values | ConvertTo-Json -Compress)))
+    $body = @'
+$ErrorActionPreference = 'Stop'
+$v = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__DATA__')) | ConvertFrom-Json
+$action = New-ScheduledTaskAction -Execute $v.Execute -Argument $v.Argument -WorkingDirectory $v.WorkingDirectory
+$triggers = @((New-ScheduledTaskTrigger -AtLogOn -User $v.Account), (New-ScheduledTaskTrigger -AtStartup))
+$principal = New-ScheduledTaskPrincipal -UserId $v.Account -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -Hidden
+Register-ScheduledTask -TaskName $v.TaskName -Description $v.Description -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+'@
+    return $body.Replace('__DATA__', $data)
+}
+
 function Register-MoreHelmTask {
     param(
         [Parameter(Mandatory = $true)][string]$TaskName,
@@ -1549,12 +1566,37 @@ function Register-MoreHelmTask {
             -Trigger $triggers `
             -Principal $principal `
             -Settings $settings `
-            -Force | Out-Null
+            -Force `
+            -ErrorAction Stop | Out-Null
         $script:StartupFallbacks.Remove($TaskName)
         Write-Detail "registered scheduled task '$TaskName'"
     } catch {
-        Write-Warn "Task Scheduler could not register '$TaskName' ($($_.Exception.Message)); falling back to per-user Startup folder."
-        Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
+        $regErr = $_.Exception.Message
+        $elevatedOk = $false
+        if (-not $isAdmin -and -not $NonInteractive) {
+            try {
+                Write-Detail "Windows will ask for administrator permission to register scheduled task '$TaskName'."
+                $command = New-ElevatedTaskCommand @{
+                    TaskName = $TaskName; Description = $Description; Execute = $wscriptExe
+                    Argument = $wscriptArgs; WorkingDirectory = $RootPath; Account = $Account
+                }
+                $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+                $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $elev = Start-Process -FilePath $windowsPowerShell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $encoded
+                if ($elev -and $elev.ExitCode -eq 0) {
+                    $elevatedOk = $true
+                }
+            } catch {
+                $regErr = $_.Exception.Message
+            }
+        }
+        if ($elevatedOk) {
+            $script:StartupFallbacks.Remove($TaskName)
+            Write-Detail "registered scheduled task '$TaskName' (elevated)"
+        } else {
+            Write-Warn "Task Scheduler could not register '$TaskName' ($regErr); falling back to per-user Startup folder."
+            Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
+        }
     }
 }
 
